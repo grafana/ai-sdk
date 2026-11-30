@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/grafana/ai-sdk/output"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/grafana/ai-sdk/schema"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
@@ -60,11 +62,13 @@ type Config struct {
 	Tools                 map[string]ToolConfig         `yaml:"tools,omitempty"`
 	ProviderTools         map[string]ProviderToolConfig `yaml:"providerTools,omitempty"`
 	ResponseFormat        *ResponseFormatConfig         `yaml:"responseFormat,omitempty"`
-	AssertOutputValue     bool                          `yaml:"assertOutputValue,omitempty"`
 	Approval              *ApprovalConfig               `yaml:"approval,omitempty"`
 	Approvals             []ApprovalConfig              `yaml:"approvals,omitempty"`
 	ExpectStreamError     bool                          `yaml:"expectStreamError,omitempty"`
 	MaxRetries            *int                          `yaml:"maxRetries,omitempty"`
+
+	AssertOutputValue           bool `yaml:"assertOutputValue,omitempty"`
+	ExpectOutputValidationError bool `yaml:"expectOutputValidationError,omitempty"`
 }
 
 type UIMessageConfig struct {
@@ -231,6 +235,9 @@ func LoadConfig(path string) (*Config, error) {
 	if cfg.Operation != OperationStream && cfg.Operation != OperationGenerate {
 		return nil, fmt.Errorf("unknown operation %q", cfg.Operation)
 	}
+	if cfg.AssertOutputValue && cfg.ExpectOutputValidationError {
+		return nil, fmt.Errorf("assertOutputValue and expectOutputValidationError are mutually exclusive")
+	}
 	if cfg.Operation == OperationGenerate {
 		var unsupported []string
 		if len(cfg.UIMessages) > 0 {
@@ -262,6 +269,9 @@ func LoadConfig(path string) (*Config, error) {
 		}
 		if cfg.AssertOutputValue {
 			unsupported = append(unsupported, "assertOutputValue")
+		}
+		if cfg.ExpectOutputValidationError {
+			unsupported = append(unsupported, "expectOutputValidationError")
 		}
 		if cfg.ExpectStreamError {
 			unsupported = append(unsupported, "expectStreamError")
@@ -767,6 +777,8 @@ func (ptc *ProviderToolConfig) buildTool() (aisdk.Tool, error) {
 
 // --- Replay Server ---
 
+const replayUnaryInput = "input.response.json"
+
 type ReplayServer struct {
 	Server           *httptest.Server
 	providerName     string
@@ -776,6 +788,62 @@ type ReplayServer struct {
 	framing          Framing
 	requestsMu       sync.Mutex
 	requests         []RequestSnapshot
+}
+
+func replayInputFiles(dir string, operation Operation) ([]string, error) {
+	suffix := ".chunks.txt"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		name := entry.Name()
+		isRawSSE := strings.HasPrefix(name, "input") && strings.HasSuffix(name, ".sse")
+		isStreamInput := isRawSSE || (strings.HasPrefix(name, "input") && strings.HasSuffix(name, ".chunks.txt"))
+		if name != replayUnaryInput && !isStreamInput {
+			continue
+		}
+		if !entry.Type().IsRegular() {
+			return nil, fmt.Errorf("replay input %s is not a regular file", filepath.Join(dir, name))
+		}
+		if isRawSSE {
+			suffix = ".sse"
+		}
+		names = append(names, name)
+	}
+	hasUnary := slices.Contains(names, replayUnaryInput)
+	if operation == OperationGenerate || (operation == "" && hasUnary) {
+		if !hasUnary {
+			return nil, fmt.Errorf("unary replay input is required: missing %s (found %v)", replayUnaryInput, names)
+		}
+		if len(names) != 1 {
+			return nil, fmt.Errorf("unary replay requires only %s; found %v", replayUnaryInput, names)
+		}
+		return names, nil
+	}
+	if hasUnary {
+		return nil, fmt.Errorf("stream replay cannot include %s", replayUnaryInput)
+	}
+	single := "input" + suffix
+	if slices.Contains(names, single) {
+		if len(names) != 1 {
+			return nil, fmt.Errorf("%s cannot be combined with other replay inputs: %v", single, names)
+		}
+		return names, nil
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("no streaming replay inputs found in %s", dir)
+	}
+	ordered := make([]string, len(names))
+	for i := range ordered {
+		name := fmt.Sprintf("input-%d%s", i+1, suffix)
+		if !slices.Contains(names, name) {
+			return nil, fmt.Errorf("numbered replay inputs must be contiguous: missing %s (found %v)", name, names)
+		}
+		ordered[i] = name
+	}
+	return ordered, nil
 }
 
 // NewReplayServer creates a replay server using the default SSE framing used by
@@ -789,57 +857,30 @@ func NewReplayServer(fixtureDir string, providerName string) (*ReplayServer, err
 // response body matches the AWS Smithy event-stream binary format the Go
 // Bedrock provider expects.
 func NewReplayServerWithFraming(fixtureDir string, providerName string, framing Framing) (*ReplayServer, error) {
+	names, err := replayInputFiles(fixtureDir, "")
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasSuffix(names[0], ".sse") {
+		if _, ok := framing.(SSEFraming); !ok {
+			return nil, fmt.Errorf("%s replay does not support raw SSE inputs", providerName)
+		}
+		framing = rawSSEFraming{}
+	}
 	rs := &ReplayServer{providerName: providerName, framing: framing}
-
-	generatePath := filepath.Join(fixtureDir, "input.response.json")
-	if data, err := os.ReadFile(generatePath); err == nil {
-		rs.generateResponse = data
-	} else if !os.IsNotExist(err) {
-		return nil, fmt.Errorf("reading unary replay input: %w", err)
-	} else {
-		var err error
-		if _, ok := framing.(SSEFraming); ok {
-			rs.fixtures, err = readReplayFixtures(fixtureDir, ".sse")
-			if err != nil {
-				return nil, err
-			}
-			if len(rs.fixtures) > 0 {
-				rs.framing = rawSSEFraming{}
-			}
-		}
-		if len(rs.fixtures) == 0 {
-			rs.fixtures, err = readReplayFixtures(fixtureDir, ".chunks.txt")
-			if err != nil {
-				return nil, err
-			}
-		}
-		if len(rs.fixtures) == 0 {
-			return nil, fmt.Errorf("no fixture files found in %s", fixtureDir)
-		}
-	}
-
-	rs.Server = httptest.NewServer(http.HandlerFunc(rs.handler))
-	return rs, nil
-}
-
-func readReplayFixtures(dir, suffix string) ([][]byte, error) {
-	if data, err := os.ReadFile(filepath.Join(dir, "input"+suffix)); err == nil {
-		return [][]byte{data}, nil
-	} else if !os.IsNotExist(err) {
-		return nil, fmt.Errorf("reading replay input: %w", err)
-	}
-
-	var fixtures [][]byte
-	for i := 1; ; i++ {
-		data, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("input-%d%s", i, suffix)))
-		if os.IsNotExist(err) {
-			return fixtures, nil
-		}
+	for _, name := range names {
+		data, err := os.ReadFile(filepath.Join(fixtureDir, name))
 		if err != nil {
 			return nil, fmt.Errorf("reading replay input: %w", err)
 		}
-		fixtures = append(fixtures, data)
+		if name == replayUnaryInput {
+			rs.generateResponse = data
+		} else {
+			rs.fixtures = append(rs.fixtures, data)
+		}
 	}
+	rs.Server = httptest.NewServer(http.HandlerFunc(rs.handler))
+	return rs, nil
 }
 
 func (rs *ReplayServer) handler(w http.ResponseWriter, r *http.Request) {
@@ -1185,9 +1226,9 @@ func RunTestCaseWithServer(t *testing.T, tc TestCase, factory ProviderFactory, s
 
 	cfg, err := LoadConfig(filepath.Join(tc.Dir, "config.yaml"))
 	require.NoError(t, err, "loading config")
-	if cfg.Operation == OperationGenerate {
-		require.FileExists(t, filepath.Join(tc.Dir, "input.response.json"), "unary replay input is required")
-	}
+
+	inputFiles, err := replayInputFiles(tc.Dir, cfg.Operation)
+	require.NoError(t, err, "validating replay inputs")
 
 	ts, err := serverFactory(t, tc)
 	require.NoError(t, err, "creating replay server")
@@ -1222,7 +1263,7 @@ func RunTestCaseWithServer(t *testing.T, tc TestCase, factory ProviderFactory, s
 	}
 
 	if cfg.Operation == OperationGenerate {
-		runGenerateTestCase(t, tc, cfg, ts, model, messages, providerOpts, responseFormat)
+		runGenerateTestCase(t, tc, cfg, ts, inputFiles, model, messages, providerOpts, responseFormat)
 		return
 	}
 
@@ -1255,25 +1296,13 @@ func RunTestCaseWithServer(t *testing.T, tc TestCase, factory ProviderFactory, s
 	expected, err := LoadExpected(filepath.Join(tc.Dir, "expected.jsonl"))
 	require.NoError(t, err, "loading expected output")
 
-	require.Positive(t, ts.RequestCount(), "replay server received no requests — check provider URL configuration")
+	assertReplayRequests(t, tc, ts, inputFiles)
 	if cfg.ExpectStreamError {
 		require.Error(t, result.Err(), "expected stream error")
 	} else {
 		require.NoError(t, result.Err(), "stream error")
 	}
 	CompareChunks(t, expected, actual)
-
-	// Request-input assertions are opt-in per fixture: when a fixture ships an
-	// expected-requests.jsonl snapshot, the provider request is compared
-	// semantically. Fixtures without the file (e.g. provider suites that have
-	// not regenerated request snapshots yet) skip this assertion.
-	expectedRequestsPath := filepath.Join(tc.Dir, "expected-requests.jsonl")
-	if _, statErr := os.Stat(expectedRequestsPath); statErr == nil {
-		expectedRequests, err := LoadExpectedRequests(expectedRequestsPath)
-		require.NoError(t, err, "loading expected request inputs")
-		require.NotNil(t, ts.Requests, "test server does not expose captured request inputs")
-		CompareRequestSnapshots(t, expectedRequests, ts.Requests())
-	}
 
 	expectedUsagePath := filepath.Join(tc.Dir, "expected-usage.json")
 	if expectedUsage, readErr := os.ReadFile(expectedUsagePath); readErr == nil {
@@ -1290,8 +1319,21 @@ func RunTestCaseWithServer(t *testing.T, tc TestCase, factory ProviderFactory, s
 	}
 
 	expectedObjectPath := filepath.Join(tc.Dir, "expected-object.json")
-	if _, err := os.Stat(expectedObjectPath); err == nil {
-		compareOutputObject(t, expectedObjectPath, result.OutputValue(), actual, cfg.AssertOutputValue)
+	if cfg.ExpectOutputValidationError {
+		_, err := os.Stat(expectedObjectPath)
+		require.ErrorIs(t, err, os.ErrNotExist, "expected-object.json must be absent when output validation fails")
+		require.Nil(t, result.OutputValue(), "unexpected parsed structured output")
+		var validationError *jsonschema.ValidationError
+		require.ErrorAs(t, result.OutputError(), &validationError, "expected output schema validation error")
+	} else {
+		expectedObj, present, err := loadExpectedOutputObject(expectedObjectPath, cfg.AssertOutputValue)
+		require.NoError(t, err)
+		if cfg.AssertOutputValue {
+			require.NoError(t, result.OutputError(), "parsed structured output")
+		}
+		if present {
+			compareOutputObject(t, expectedObj, result.OutputValue(), actual, cfg.AssertOutputValue)
+		}
 	}
 
 	if recorder != nil {
@@ -1312,6 +1354,7 @@ func runGenerateTestCase(
 	tc TestCase,
 	cfg *Config,
 	ts *TestServer,
+	inputFiles []string,
 	model provider.LanguageModel,
 	messages []provider.Message,
 	providerOpts []provider.ProviderOption,
@@ -1337,8 +1380,8 @@ func runGenerateTestCase(
 	}
 
 	result, err := model.DoGenerate(t.Context(), callOpts)
+	assertReplayRequests(t, tc, ts, inputFiles)
 	require.NoError(t, err, "generate error")
-	require.Equal(t, 1, ts.RequestCount(), "unary replay must receive exactly one request")
 
 	actual := generateResultSnapshot{
 		Content:          result.Content,
@@ -1350,13 +1393,26 @@ func runGenerateTestCase(
 	actualJSON, err := json.Marshal(actual)
 	require.NoError(t, err, "marshaling generate result")
 	require.JSONEq(t, string(expectedJSON), string(actualJSON), "generate result mismatch: %s", expectedPath)
+}
 
-	expectedRequestsPath := filepath.Join(tc.Dir, "expected-requests.jsonl")
-	expectedRequests, err := LoadExpectedRequests(expectedRequestsPath)
-	require.NoError(t, err, "loading expected request inputs %s", expectedRequestsPath)
-	require.Len(t, expectedRequests, 1, "unary replay requires one expected request in %s", expectedRequestsPath)
+func assertReplayRequests(t *testing.T, tc TestCase, ts *TestServer, inputFiles []string) {
+	t.Helper()
+
+	count := len(inputFiles)
+	attempts := ts.RequestCount()
+	if attempts < count {
+		require.FailNowf(t, "replay did not consume all inputs", "replay consumed %d of %d inputs; first unserved input: %s", attempts, count, inputFiles[attempts])
+	}
+	require.Equal(t, count, attempts, "replay must make exactly one HTTP attempt per input")
+
 	require.NotNil(t, ts.Requests, "test server does not expose captured request inputs")
-	CompareRequestSnapshots(t, expectedRequests, ts.Requests())
+	actual := ts.Requests()
+	require.Len(t, actual, count, "replay must capture one Go request per input")
+	expectedPath := filepath.Join(tc.Dir, "expected-requests.jsonl")
+	expected, err := LoadExpectedRequests(expectedPath)
+	require.NoError(t, err, "loading expected request inputs %s", expectedPath)
+	require.Len(t, expected, count, "replay must have one expected request per input in %s", expectedPath)
+	CompareRequestSnapshots(t, expected, actual)
 }
 
 func defaultTestServerFactory(_ *testing.T, tc TestCase) (*TestServer, error) {
@@ -1389,14 +1445,26 @@ func BedrockTestServerFactory(_ *testing.T, tc TestCase) (*TestServer, error) {
 	}, nil
 }
 
-func compareOutputObject(t *testing.T, expectedPath string, actualObj any, chunks []map[string]any, assertOutputValue bool) {
+func loadExpectedOutputObject(path string, required bool) (any, bool, error) {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) && !required {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("reading expected-object.json: %w", err)
+	}
+	var value any
+	if err := json.Unmarshal(data, &value); err != nil {
+		return nil, false, fmt.Errorf("parsing expected-object.json: %w", err)
+	}
+	if required && value == nil {
+		return nil, false, fmt.Errorf("assertOutputValue requires a non-null expected-object.json")
+	}
+	return value, true, nil
+}
+
+func compareOutputObject(t *testing.T, expectedObj, actualObj any, chunks []map[string]any, assertOutputValue bool) {
 	t.Helper()
-
-	expectedData, err := os.ReadFile(expectedPath)
-	require.NoError(t, err, "reading expected-object.json")
-
-	var expectedObj any
-	require.NoError(t, json.Unmarshal(expectedData, &expectedObj), "parsing expected-object.json")
 
 	if actualObj == nil && !assertOutputValue {
 		var textBuilder string

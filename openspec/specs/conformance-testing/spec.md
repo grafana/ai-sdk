@@ -11,11 +11,11 @@ Upstream and legacy streaming fixtures SHALL use `.chunks.txt` files with one JS
 
 #### Scenario: Single-step fixture
 - **WHEN** a streaming test case has one provider response
-- **THEN** the fixture is stored as `input.chunks.txt` in the test case directory
+- **THEN** the fixture is stored as `input.chunks.txt` or `input.sse` in the test case directory
 
 #### Scenario: Multi-step fixture
 - **WHEN** a test case involves multiple `DoStream` calls (multi-step tool calling)
-- **THEN** each step's provider response is stored as `input-1.chunks.txt`, `input-2.chunks.txt`, etc. in the test case directory
+- **THEN** each step's provider response is stored in a contiguous numbered sequence, using the same suffix throughout
 
 #### Scenario: Fixture line format
 - **WHEN** a `.chunks.txt` fixture is read
@@ -68,7 +68,7 @@ Each provider-backed test case SHALL contain `config.yaml` declaring replay conf
 - `stopWhenStepCount` (integer, default 1)
 - `providerOptions` (nested map)
 - `tools` (map of tool name to definition with `description`, `inputSchema` JSON schema, `mockResults` list, optional declarative `modelOutput`, and optional approval configuration)
-- `providerTools`, `responseFormat`, `assertOutputValue`
+- `providerTools`, `responseFormat`, `assertOutputValue`, `expectOutputValidationError`
 - approval-resumption setup for scenarios replaying a second approval call
 - `expectStreamError` (boolean, default false)
 
@@ -117,10 +117,9 @@ Each provider-backed test case SHALL contain `config.yaml` declaring replay conf
 - **WHEN** a config sets `expectStreamError: true`
 - **THEN** the Go runner SHALL require `StreamTextResult.Err()` to be non-nil while still comparing every emitted UI chunk against `expected.jsonl`
 
-#### Scenario: Parsed output assertion config
-- **WHEN** a config sets `assertOutputValue: true` and the test case contains `expected-object.json`
-- **THEN** the Go runner SHALL compare `expected-object.json` directly with `StreamTextResult.OutputValue()`
-- **AND** it SHALL NOT reconstruct a missing output value from text chunks
+#### Scenario: Conflicting structured output expectations
+- **WHEN** a config sets both `assertOutputValue: true` and `expectOutputValidationError: true`
+- **THEN** the Go runner and the TypeScript tools SHALL reject the config
 
 ### Requirement: Configured message content shapes
 
@@ -155,9 +154,17 @@ A conformance test case MAY contain `expected-object.json` with the complete str
 
 #### Scenario: Parsed output matches upstream
 
-- **WHEN** a test case contains `expected-object.json` and sets `assertOutputValue: true`
-- **THEN** the Go test SHALL compare the decoded expected value with `StreamTextResult.OutputValue()`
-- **AND** the test SHALL fail when `OutputValue()` is nil but the expected value is non-nil
+- **WHEN** a test case sets `assertOutputValue: true`
+- **THEN** the Go test SHALL require a non-null `expected-object.json` and compare its decoded value directly with `StreamTextResult.OutputValue()`
+- **AND** the test SHALL fail if parsing fails or produces no value, without reconstructing it from text chunks
+- **AND** regeneration SHALL fail and remove any stale object golden if upstream produces no parsed output
+
+#### Scenario: Adapter output fails schema validation
+
+- **WHEN** a test case sets `expectOutputValidationError: true`
+- **THEN** the Go runner SHALL require a nil `StreamTextResult.OutputValue()` and a schema validation error from `StreamTextResult.OutputError()`
+- **AND** the TypeScript generator SHALL omit or remove `expected-object.json` without claiming upstream schema validation
+- **AND** the Go runner SHALL reject an object golden for the case and continue to compare the request and stream snapshots as usual
 
 #### Scenario: Legacy response-format fixture has no OutputValue
 
@@ -241,11 +248,11 @@ The Go replay server in `test/conformance/runner.go` SHALL use `httptest.Server`
 
 #### Scenario: Single-step SSE replay
 - **WHEN** the replay server receives a request for a single-step SSE streaming test case
-- **THEN** it serves `input.chunks.txt` with SSE framing and `Content-Type: text/event-stream`
+- **THEN** it serves `input.sse` verbatim or `input.chunks.txt` with SSE framing, both as `text/event-stream`
 
 #### Scenario: Multi-step replay
 - **WHEN** the replay server receives sequential requests for a multi-step test case
-- **THEN** it serves `input-1.chunks.txt` for the first request, `input-2.chunks.txt` for the second, etc.
+- **THEN** it serves input 1 for the first request, input 2 for the second, etc.
 
 #### Scenario: SSE framing
 - **WHEN** the replay server serves a fixture line `{"type":"message_start",...}`
@@ -262,6 +269,23 @@ For multi-step cases, the replay server SHALL serve numbered fixtures in request
 #### Scenario: Replay request sequencing
 - **WHEN** a third request arrives when a case contains only two numbered input files
 - **THEN** the server SHALL return an HTTP error after serving those files in request order
+- **AND** the runner SHALL reject the extra request attempt
+
+### Requirement: Complete replay evidence
+
+The Go runner SHALL validate the complete input layout for each discovered provider case and require one HTTP request attempt, one captured Go request, and one upstream request snapshot per input response. The provider-parts comparison is separate: an HTTP response may cause an error before a provider stream is returned.
+
+#### Scenario: Valid input layout
+- **WHEN** a case declares its replay operation
+- **THEN** unary replay SHALL use only `input.response.json` and streaming replay SHALL use one unnumbered file or a contiguous sequence starting at 1, all using the same fixture format
+
+#### Scenario: Unserved response
+- **WHEN** replay uses only the first two responses of a three-input fixture
+- **THEN** the runner SHALL identify the first unserved input and fail even if the requests and output so far match upstream
+
+#### Scenario: Ambiguous or incomplete input layout
+- **WHEN** a fixture mixes input layouts or leaves a gap in its numbered inputs
+- **THEN** the runner SHALL reject the fixture before replay
 
 ### Requirement: Go conformance test runner
 

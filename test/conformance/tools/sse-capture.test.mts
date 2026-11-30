@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
+import { mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,6 +56,13 @@ test("records and replays SSE bytes without replacing evidence after failure", a
   await generateExpected(scenario);
   assert.deepEqual(await readFile(join(dir, "expected.jsonl")), before[1]);
   await assert.rejects(readFile(join(dir, "input.chunks.txt")), { code: "ENOENT" });
+  const { commitRecording } = await import("./record.mts");
+  assert.throws(() => commitRecording(dir, stage => {
+    writeFileSync(join(stage, "input-1.sse"), before[0]);
+    writeFileSync(join(stage, "input-2.chunks.txt"), "{}\n");
+    writeFileSync(join(stage, "expected.jsonl"), "");
+    writeFileSync(join(stage, "expected-requests.jsonl"), "");
+  }), /complete fixture set/);
   const entries = (await readdir(dir)).sort();
 
   await writeFile(join(dir, "config.yaml"), "model: locally-mocked\nprompt: changed\n");
@@ -70,4 +78,11 @@ test("records and replays SSE bytes without replacing evidence after failure", a
     assert.deepEqual((await readdir(dir)).sort(), entries);
     assert.deepEqual(await Promise.all(files.map(file => readFile(join(dir, file)))), before);
   }
+
+  await rename(join(dir, "input.sse"), join(dir, "input-1.sse"));
+  await writeFile(join(dir, "input-3.sse"), before[0]);
+  await assert.rejects(generateExpected(scenario), /missing regular replay input input-2.sse/);
+  await rename(join(dir, "input-3.sse"), join(dir, "input-2.sse"));
+  await assert.rejects(generateExpected(scenario), /replay consumed 1 of 2 response fixtures/);
+  assert.deepEqual(await readFile(join(dir, "expected.jsonl")), before[1]);
 });

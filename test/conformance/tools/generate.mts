@@ -56,20 +56,24 @@ const CONFORMANCE_ROOT = resolve(__dirname, "..");
 // --- Fixtures ---
 
 function loadFixtures(dir: string, framing: Framing): (string | Buffer)[] {
-  const raw = framing === "sse" &&
-    (existsSync(join(dir, "input.sse")) || existsSync(join(dir, "input-1.sse")));
-  const suffix = raw ? ".sse" : ".chunks.txt";
-  const read = (path: string) => raw ? readFileSync(path) : readFileSync(path, "utf8");
-  const singlePath = join(dir, "input" + suffix);
-  if (existsSync(singlePath)) return [read(singlePath)];
-
-  const fixtures: (string | Buffer)[] = [];
-  for (let i = 1; ; i++) {
-    const path = join(dir, `input-${i}${suffix}`);
-    if (!existsSync(path)) break;
-    fixtures.push(read(path));
+  const entries = readdirSync(dir, { withFileTypes: true })
+    .filter(entry => /^input.*\.(?:sse|chunks\.txt)$/.test(entry.name));
+  const raw = entries.some(entry => entry.name.endsWith(".sse"));
+  if (existsSync(join(dir, "input.response.json")) || (raw && framing !== "sse")) {
+    throw new Error(`${dir}: incompatible streaming replay inputs`);
   }
-  return fixtures;
+
+  const suffix = raw ? ".sse" : ".chunks.txt";
+  const single = "input" + suffix;
+  const ordered = entries.length === 1 && entries[0].name === single ? [single] :
+    entries.map((_, i) => `input-${i + 1}${suffix}`);
+  return ordered.map(name => {
+    if (!entries.some(entry => entry.name === name && entry.isFile())) {
+      throw new Error(`${dir}: missing regular replay input ${name}; use one input or a contiguous numbered sequence`);
+    }
+    const path = join(dir, name);
+    return raw ? readFileSync(path) : readFileSync(path, "utf8");
+  });
 }
 
 function extractEventType(json: string): string {
@@ -167,7 +171,7 @@ async function startReplayServer(
   providerName: string,
   fixtures: (string | Buffer)[],
   framing: Framing
-): Promise<{ port: number; close: () => Promise<void>; requests: RequestSnapshot[] }> {
+): Promise<{ port: number; close: () => Promise<void>; requests: RequestSnapshot[]; calls: () => number }> {
   let callIndex = 0;
   const frame = framing === "bedrock" ? fixtureToBedrockEventStream : fixtureToSSE;
   const responses = fixtures.map(fixture => typeof fixture === "string" ? frame(fixture) : fixture);
@@ -213,6 +217,7 @@ async function startReplayServer(
       resolve({
         port: addr.port,
         requests,
+        calls: () => callIndex,
         close: () => new Promise<void>((r) => server.close(() => r())),
       });
     });
@@ -499,7 +504,7 @@ export async function generateExpected(tc: TestCase): Promise<void> {
     return;
   }
 
-  const { port, close, requests } = await startReplayServer(
+  const { port, close, requests, calls } = await startReplayServer(
     tc.provider,
     fixtures,
     framingFor(tc.provider)
@@ -541,8 +546,11 @@ export async function generateExpected(tc: TestCase): Promise<void> {
     const chunks: unknown[] = [];
     const normalizeSourceId =
       tc.provider === "openai" ? createSourceIdNormalizer() : (chunk: unknown) => chunk;
-    const objectPromise = output
-      ? Promise.resolve(result.output).catch((err: unknown) => ({ __error: String(err) }))
+    const objectPromise = output && !cfg.expectOutputValidationError
+      ? Promise.resolve(result.output).then(
+          value => ({ value }),
+          (err: unknown) => ({ error: String(err) }),
+        )
       : undefined;
     const usagePath = join(tc.dir, "expected-usage.json");
     const usagePromise = existsSync(usagePath)
@@ -555,6 +563,9 @@ export async function generateExpected(tc: TestCase): Promise<void> {
 
     const normalizedChunks = normalizeOpenAIApprovalToolCallIds(tc.provider, chunks);
     const jsonl = normalizedChunks.map((c: unknown) => JSON.stringify(c)).join("\n") + "\n";
+    if (calls() !== fixtures.length || requests.length !== fixtures.length) {
+      throw new Error(`replay consumed ${requests.length} of ${fixtures.length} response fixtures (${calls()} calls)`);
+    }
     const outputPath = join(tc.dir, "expected.jsonl");
     writeFileSync(outputPath, jsonl);
     writeRequestSnapshots(join(tc.dir, "expected-requests.jsonl"), requests);
@@ -565,18 +576,25 @@ export async function generateExpected(tc: TestCase): Promise<void> {
       writeFileSync(usagePath, JSON.stringify(await usagePromise, null, 2) + "\n");
     }
 
-    if (objectPromise) {
-      const obj = await objectPromise;
-      const objectPath = join(tc.dir, "expected-object.json");
-      if (obj && typeof obj === "object" && "__error" in obj) {
-        rmSync(objectPath, { force: true });
-        console.log(`  OK: ${chunks.length} chunks, ${requests.length} request(s) -> expected.jsonl + expected-requests.jsonl (output validation failed: ${obj.__error})`);
-      } else {
-        writeFileSync(objectPath, JSON.stringify(obj, null, 2) + "\n");
-        console.log(`  OK: ${chunks.length} chunks, ${requests.length} request(s) -> expected.jsonl + expected-requests.jsonl + expected-object.json`);
-      }
+    const objectPath = join(tc.dir, "expected-object.json");
+    const objectResult = await objectPromise;
+    const outputError = objectResult && "error" in objectResult ? objectResult.error : undefined;
+    const obj = objectResult && "value" in objectResult ? objectResult.value : undefined;
+    const snapshots = `  OK: ${chunks.length} chunks, ${requests.length} request(s) -> expected.jsonl + expected-requests.jsonl`;
+    if (cfg.expectOutputValidationError) {
+      rmSync(objectPath, { force: true });
+      console.log(`${snapshots} (no parsed output golden; Go asserts schema rejection)`);
+    } else if (cfg.assertOutputValue && (obj == null || outputError !== undefined)) {
+      rmSync(objectPath, { force: true });
+      throw new Error(`assertOutputValue requires non-null parsed output: ${outputError ?? "none produced"}`);
+    } else if (outputError !== undefined) {
+      rmSync(objectPath, { force: true });
+      console.log(`${snapshots} (output validation failed: ${outputError})`);
+    } else if (objectPromise) {
+      writeFileSync(objectPath, JSON.stringify(obj, null, 2) + "\n");
+      console.log(`${snapshots} + expected-object.json`);
     } else {
-      console.log(`  OK: ${chunks.length} chunks, ${requests.length} request(s) -> expected.jsonl + expected-requests.jsonl`);
+      console.log(snapshots);
     }
   } finally {
     await close();
