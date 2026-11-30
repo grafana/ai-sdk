@@ -771,7 +771,7 @@ type ReplayServer struct {
 	Server           *httptest.Server
 	providerName     string
 	counter          atomic.Int32
-	fixtures         [][]byte
+	fixtures         []func(http.ResponseWriter)
 	generateResponse []byte
 	framing          Framing
 	requestsMu       sync.Mutex
@@ -789,8 +789,19 @@ func NewReplayServer(fixtureDir string, providerName string) (*ReplayServer, err
 // response body matches the AWS Smithy event-stream binary format the Go
 // Bedrock provider expects.
 func NewReplayServerWithFraming(fixtureDir string, providerName string, framing Framing) (*ReplayServer, error) {
+	if framing == nil {
+		framing = SSEFraming{}
+	}
 	rs := &ReplayServer{providerName: providerName, framing: framing}
 
+	prepare := func(path string, fixture []byte) error {
+		writeFixture, err := framing.PrepareFixture(fixture)
+		if err != nil {
+			return fmt.Errorf("%s:%w", path, err)
+		}
+		rs.fixtures = append(rs.fixtures, writeFixture)
+		return nil
+	}
 	generatePath := filepath.Join(fixtureDir, "input.response.json")
 	if data, err := os.ReadFile(generatePath); err == nil {
 		rs.generateResponse = data
@@ -799,7 +810,9 @@ func NewReplayServerWithFraming(fixtureDir string, providerName string, framing 
 	} else {
 		singlePath := filepath.Join(fixtureDir, "input.chunks.txt")
 		if data, err := os.ReadFile(singlePath); err == nil {
-			rs.fixtures = append(rs.fixtures, data)
+			if err := prepare(singlePath, data); err != nil {
+				return nil, err
+			}
 		} else {
 			for i := 1; ; i++ {
 				path := filepath.Join(fixtureDir, fmt.Sprintf("input-%d.chunks.txt", i))
@@ -810,7 +823,9 @@ func NewReplayServerWithFraming(fixtureDir string, providerName string, framing 
 					}
 					break
 				}
-				rs.fixtures = append(rs.fixtures, data)
+				if err := prepare(path, data); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -848,19 +863,12 @@ func (rs *ReplayServer) handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("no more fixtures (request %d, have %d)", idx+1, len(rs.fixtures)), http.StatusInternalServerError)
 		return
 	}
-	fixture := rs.fixtures[idx]
-
-	framing := rs.framing
-	if framing == nil {
-		framing = SSEFraming{}
-	}
-
-	w.Header().Set("Content-Type", framing.ContentType())
+	w.Header().Set("Content-Type", rs.framing.ContentType())
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 
-	framing.WriteFixture(w, fixture)
+	rs.fixtures[idx](w)
 }
 
 func (rs *ReplayServer) Close() {
