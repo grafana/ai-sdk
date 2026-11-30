@@ -27,10 +27,6 @@ function decodeHeaders(bytes: Uint8Array) {
   const isolated = new Uint8Array(bytes);
   try {
     const headers = headerMarshaller.parse(new DataView(isolated.buffer));
-    const prototype = Object.getPrototypeOf(headers);
-    if (prototype !== Object.prototype) {
-      Object.defineProperty(headers, "__proto__", { value: prototype, enumerable: true });
-    }
     if (headerMarshaller.format(headers).length !== bytes.length) {
       throw new Error("duplicate or unrepresentable header");
     }
