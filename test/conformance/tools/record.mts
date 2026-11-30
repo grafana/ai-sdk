@@ -409,7 +409,8 @@ export function commitRecording(dir: string, writeStagedFiles: (stageDir: string
 
   try {
     writeStagedFiles(stageDir);
-    const names = readdirSync(stageDir);
+    const staged = readdirSync(stageDir, { withFileTypes: true });
+    const names = staged.map(entry => entry.name);
     const stagedNames = names.filter(isManaged);
     const stagedInputs = names.filter(isStreamingInput);
     const suffix = stagedInputs.some(name => name.endsWith(".sse")) ? ".sse" : ".chunks.txt";
@@ -418,17 +419,21 @@ export function commitRecording(dir: string, writeStagedFiles: (stageDir: string
     if (
       !stagedNames.includes("expected.jsonl") ||
       !stagedNames.includes("expected-requests.jsonl") ||
-      names.includes("input.response.json") || stagedInputs.length === 0 || !completeInputs
+      names.includes("input.response.json") || stagedInputs.length === 0 || !completeInputs ||
+      staged.some(entry => isManaged(entry.name) && !entry.isFile())
     ) {
       throw new Error("recording did not stage a complete fixture set");
     }
 
-    const destination = readdirSync(dir);
-    if (destination.some(name => name === "input.response.json" || (isStreamingInput(name) && !isManaged(name)))) {
+    const destination = readdirSync(dir, { withFileTypes: true });
+    const managed = destination.filter(entry => isManaged(entry.name));
+    if (destination.some(({ name }) => name === "input.response.json" || (isStreamingInput(name) && !isManaged(name)))) {
       throw new Error(`${dir}: incompatible existing replay inputs`);
     }
+    const nonFile = managed.find(entry => !entry.isFile());
+    if (nonFile) throw new Error(`${dir}: ${nonFile.name} is not a regular file`);
     mkdirSync(backupDir);
-    const existingNames = destination.filter(isManaged);
+    const existingNames = managed.map(entry => entry.name);
     const movedBackups: string[] = [];
     const committed: string[] = [];
     try {

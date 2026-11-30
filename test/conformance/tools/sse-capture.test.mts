@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -77,7 +77,25 @@ test("records and replays SSE bytes without replacing evidence after failure", a
       writeFileSync(join(stage, "expected-requests.jsonl"), "");
     }), /complete fixture set/);
   }
+  assert.throws(() => commitRecording(dir, stage => {
+    mkdirSync(join(stage, "input.sse"));
+    writeFileSync(join(stage, "expected.jsonl"), "");
+    writeFileSync(join(stage, "expected-requests.jsonl"), "");
+  }), /complete fixture set/);
   const entries = (await readdir(dir)).sort();
+  const nested = join(dir, "input-01.sse");
+  await mkdir(nested);
+  await writeFile(join(nested, "keep"), "not a fixture");
+  await assert.rejects(recordTestCase(scenario, target), /not a regular file/);
+  assert.equal(await readFile(join(nested, "keep"), "utf8"), "not a fixture");
+  await rm(nested, { recursive: true });
+
+  const extra = join(dir, "input\n.chunks.txt");
+  await writeFile(extra, "{}\n");
+  await assert.rejects(generateExpected(scenario), /missing regular replay input/);
+  await assert.rejects(recordTestCase(scenario, target), /incompatible existing replay inputs/);
+  await rm(extra);
+  assert.deepEqual(await Promise.all(files.map(file => readFile(join(dir, file)))), before);
 
   await writeFile(join(dir, "config.yaml"), "model: locally-mocked\nprompt: changed\n");
   for (const [suffix, message] of [

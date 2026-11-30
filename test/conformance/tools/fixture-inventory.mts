@@ -2,7 +2,7 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
 export function isStreamingInput(name: string): boolean {
-  return /^input.*\.(?:sse|chunks\.txt)$/.test(name);
+  return name.startsWith("input") && (name.endsWith(".sse") || name.endsWith(".chunks.txt"));
 }
 
 const providerInputPattern = /^(?:input(?:-\d+)?\.(?:chunks\.txt|sse)|input\.response\.json)$/;
