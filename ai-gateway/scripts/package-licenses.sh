@@ -62,7 +62,7 @@ for arch in amd64 arm64; do
   linked=$(go version -m -json "$binary" | jq -ce --arg arch "$arch" --argjson oss "$oss" '
     select(.Main.Path and ([.Settings[] | {key: .Key, value: .Value}] | from_entries |
       .GOOS == "linux" and .GOARCH == $arch)) |
-    (.Deps // []) + (if $oss then [.Main] else [] end)
+    (.Deps // []) + (if $oss then [.Main + {CommandModule: true}] else [] end)
   ') || fail "expected a Go linux/$arch backend: $binary"
   : >"$output/THIRD_PARTY_MODULES.txt"
   [[ "$linked" != '[]' ]] || continue
@@ -70,15 +70,16 @@ for arch in amd64 arm64; do
   while IFS= read -r module; do
     paths+=("$module")
   done <<<"$(jq -r '.[].Path' <<<"$linked")"
-  modules=$(cd "$go_dir" && go list -mod=readonly -m -json "${paths[@]}" | jq -rs --argjson linked "$linked" '
+  modules=$(cd "$go_dir" && go list -mod=readonly -m -json "${paths[@]}" | jq -rs --argjson linked "$linked" --arg gateway "$gateway" '
     (map({key: .Path, value: .}) | from_entries) as $metadata |
     $linked[] as $module |
     ($module.Replace // $module) as $built |
     $metadata[$module.Path] as $resolved |
     ($resolved.Replace // $resolved) as $source |
     if ($source.Dir // "") == "" then error("missing source directory: " + $module.Path)
-    elif ($built.Version // "(devel)") == "(devel)" and
-         ($resolved.Main or ($resolved.Replace and ($source.Version // "") == "")) then
+    elif (if $module.CommandModule then $resolved.Main and $source.Dir == $gateway
+          else ($built.Version // "(devel)") == "(devel)" and
+               ($resolved.Main or ($resolved.Replace and ($source.Version // "") == "")) end) then
       [$module.Path, "local", "-", $source.Dir]
     elif $built.Path == $source.Path and $built.Version == $source.Version and
          ($built.Sum // "") != "" and $built.Sum == $source.Sum then

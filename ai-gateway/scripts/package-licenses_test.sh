@@ -74,3 +74,31 @@ if package_licenses >"$work/error" 2>&1; then
 fi
 grep -Fq 'expected a Go linux/arm64 backend' "$work/error"
 diff -u "$work/expected-arm64" "$arm64/THIRD_PARTY_MODULES.txt"
+
+oss=$work/oss
+gateway=$oss/ai-gateway
+mkdir -p "$gateway/"{scripts,src,dist}
+cp "$repo/"{LICENSE,NOTICE} "$oss/"
+cp "$repo/ai-gateway/"{LICENSE,NOTICE} "$gateway/"
+cp "$repo/ai-gateway/scripts/package-licenses.sh" "$gateway/scripts/"
+cp "$dist/"{plugin.json,module.js} "$gateway/dist/"
+printf '%s\n' '{"sources":["webpack://fixture/./module.ts"]}' >"$gateway/dist/module.js.map"
+printf '%s\n' 'module example.com/gateway' >"$gateway/go.mod"
+
+go() {
+  if [[ "$1" == version ]]; then
+    jq -cn --arg arch "${4##*_}" '{
+      Main: {Path: "example.com/gateway", Version: "v0.0.0-20261130170000-123456789abc"},
+      Settings: [{Key: "GOOS", Value: "linux"}, {Key: "GOARCH", Value: $arch}]
+    }'
+  else
+    command go "$@"
+  fi
+}
+export -f go
+GOWORK=off GITHUB_ACTIONS=false bash "$gateway/scripts/package-licenses.sh"
+for arch in amd64 arm64; do
+  output=$gateway/dist/licenses/backend-linux_$arch
+  grep -Fxq $'example.com/gateway\tlocal-unverified\t-' "$output/THIRD_PARTY_MODULES.txt"
+  cmp "$gateway/NOTICE" "$output/modules/example.com/gateway@local-unverified/NOTICE"
+done
