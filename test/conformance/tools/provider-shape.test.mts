@@ -187,6 +187,17 @@ test("provider shape does not use a private type in place of an import", async (
   }
 });
 
+test("provider shape rejects type arguments instead of resolving a plain alias", (t) => {
+  const f = fixture(t);
+  f.file(`${v4}/language-model-v4-content.ts`, `
+    import type { Part } from './part';
+    export type LanguageModelV4Content = Part<'argument'> | { type: 'url' };
+  `);
+  const result = f.run();
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /content part.*unsupported type discriminator declaration \(TSTypeReference\)/);
+});
+
 test("provider shape rejects an unextractable variant rather than comparing partial sets", (t) => {
   const f = fixture(t);
   f.file(`${v4}/part.ts`, `export type Part = { type: 'imported' } | { type: string };`);
