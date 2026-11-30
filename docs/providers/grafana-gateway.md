@@ -556,6 +556,11 @@ Use returned sources and text citations to display references, and warnings to
 identify unsupported settings. See the [source guide](../../ai-gateway/docs/sources.md) for citation
 handling. Keep sensitive warning text and response details out of public logs.
 
+The Go client ignores additive fields that do not belong to the selected
+content, event or warning type. It still reports a protocol error if a required
+field is malformed or a type is unsupported. Provider metadata and raw usage
+remain available without enabling raw stream chunks.
+
 One stream can carry several `response-metadata` and `finish` events when the
 provider returns several messages or responses in one call. The stream ends
 when the provider closes it, not at the first `finish`.
@@ -651,8 +656,13 @@ does not list a requested skill. The error is invalid request only when every
 candidate refused. This applies to configured fallback, routed calls and your
 own keys alike; keep the skills policies of models you combine consistent.
 
-`APICallError.Data` and `ResponseBody` contain the error response, which can
-include provider details; keep it out of public logs.
+The Go client classifies registered Gateway errors by status, type and code.
+An error may omit `param` or supply an opaque value without changing that
+classification. Unrecognized combinations return a local protocol error.
+`APICallError.Data` retains the complete registered HTTP error document or the
+supplied `error.data` of a committed stream error. `ResponseBody` is set for
+registered HTTP errors only. These fields can contain provider details; keep
+them out of public logs.
 
 ## Reference
 

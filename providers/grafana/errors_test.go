@@ -110,7 +110,7 @@ func TestStreamError_EvidenceRetention(t *testing.T) {
 	}
 }
 
-const statusLessStreamError = `{"message":"provider stream error","type":"internal_server_error","param":null,"code":"provider_error","retryable":false`
+const statusLessStreamError = `{"message":"provider stream error","type":"internal_server_error","code":"provider_error","retryable":false`
 
 func TestStreamError_StatusLess(t *testing.T) {
 	for _, tc := range []struct {
@@ -119,6 +119,7 @@ func TestStreamError_StatusLess(t *testing.T) {
 	}{
 		{"absent status", "", nil},
 		{"null status", `,"statusCode":null`, nil},
+		{"non-null param", `,"param":{"unused":1}`, nil},
 		{"data", `,"data":{"nativeError":{"message":"[redacted]"}}`, json.RawMessage(`{"nativeError":{"message":"[redacted]"}}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -179,8 +180,6 @@ func TestGatewayError_InvalidEnvelopes(t *testing.T) {
 		{"wrong status", valid, 500},
 		{"stream-only code", `{"error":{"message":"provider stream error","type":"internal_server_error","param":null,"code":"provider_error"}}`, 500},
 		{"empty message", strings.Replace(valid, "safe", "", 1), 400},
-		{"missing param", strings.Replace(valid, `"param":null,`, "", 1), 400},
-		{"non-null param", strings.Replace(valid, `"param":null`, `"param":"private-path"`, 1), 400},
 		{"trailing", valid + valid, 400}, {"html", "private-error-body", 500}, {"null", `{"error":null}`, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
