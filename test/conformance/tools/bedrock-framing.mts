@@ -1,15 +1,17 @@
 import { crc32 } from "node:zlib";
-import { EventStreamCodec } from "@smithy/eventstream-codec";
+import { EventStreamCodec, HeaderMarshaller } from "@smithy/eventstream-codec";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const encoder = new TextEncoder();
-const codec = new EventStreamCodec(bytes => utf8.decode(bytes), value => encoder.encode(value));
+const decodeUTF8 = (bytes: Uint8Array) => utf8.decode(bytes);
+const encodeUTF8 = (value: string) => encoder.encode(value);
+const codec = new EventStreamCodec(decodeUTF8, encodeUTF8);
+const headerMarshaller = new HeaderMarshaller(decodeUTF8, encodeUTF8);
 
 const minFrameLength = 16;
 const maxFrameLength = 16 * 1024 * 1024;
 const maxFixtureLine = 1024 * 1024;
 const maxEventTypeBytes = 32767;
-const maxJSONDepth = 10000;
 
 function checkEventType(name: string): void {
   if (!name || !name.isWellFormed() || Buffer.byteLength(name) > maxEventTypeBytes) {
@@ -21,69 +23,55 @@ function checkFixtureLine(bytes: number): void {
   if (bytes >= maxFixtureLine) throw new Error("event-stream fixture line exceeds size limit");
 }
 
-function checkHeaderBounds(frame: Buffer): void {
-  const end = 12 + frame.readUInt32BE(4);
-  const names = new Set<string>();
-  let i = 12;
-  while (i < end) {
-    const nameLength = frame[i++];
-    if (i + nameLength >= end) throw new Error("truncated event-stream header name or type");
-    const name = utf8.decode(frame.subarray(i, i + nameLength));
-    if (names.has(name)) throw new Error("duplicate event-stream header name");
-    names.add(name);
-    i += nameLength;
-    const type = frame[i++];
-    switch (type) {
-      case 0: case 1: break;
-      case 2: i += 1; break;
-      case 3: i += 2; break;
-      case 4: i += 4; break;
-      case 5: case 8: i += 8; break;
-      case 6: case 7:
-        if (i + 2 > end) throw new Error("truncated event-stream header length");
-        i += 2 + frame.readUInt16BE(i);
-        break;
-      case 9: i += 16; break;
-      default: throw new Error(`unknown event-stream header value type ${type}`);
+function decodeHeaders(bytes: Uint8Array) {
+  const isolated = new Uint8Array(bytes);
+  try {
+    const headers = headerMarshaller.parse(new DataView(isolated.buffer));
+    const prototype = Object.getPrototypeOf(headers);
+    if (prototype !== Object.prototype) {
+      Object.defineProperty(headers, "__proto__", { value: prototype, enumerable: true });
     }
-    if (i > end) throw new Error("truncated event-stream header value");
+    if (headerMarshaller.format(headers).length !== bytes.length) {
+      throw new Error("duplicate or unrepresentable header");
+    }
+    return headers;
+  } catch (cause) {
+    throw new Error(`invalid event-stream headers: ${cause}`, { cause });
   }
 }
 
 function frameToFixtureLine(frame: Buffer): string {
-  checkHeaderBounds(frame);
-  const { headers, body } = codec.decode(frame);
+  const checksumOffset = frame.length - 4;
+  if (crc32(frame.subarray(0, checksumOffset)) !== frame.readUInt32BE(checksumOffset)) {
+    throw new Error("message checksum mismatch");
+  }
+  const headerEnd = 12 + frame.readUInt32BE(4);
+  const headers = decodeHeaders(frame.subarray(12, headerEnd));
+  const body = frame.subarray(headerEnd, checksumOffset);
   const messageType = headers[":message-type"];
   if (messageType?.type !== "string" || messageType.value !== "event") {
     throw new Error("cannot record a frame without :message-type=event in an event-only fixture");
   }
   const eventType = headers[":event-type"];
   if (eventType?.type !== "string") throw new Error("expected a string :event-type header");
-  checkEventType(eventType.value);
-  const payload = utf8.decode(body);
-  checkJSONPayload(payload);
-  const line = `{${JSON.stringify(eventType.value)}:${payload.replace(/[\r\n]/g, " ")}}`;
+  const payload = decodeUTF8(body);
+  const singleLine = payload.replace(/[\r\n]/g, " ");
+  if (singleLine !== payload) checkJSONPayload(payload);
+  const line = `{${JSON.stringify(eventType.value)}:${singleLine}}`;
   checkFixtureLine(Buffer.byteLength(line));
+  readFixtureLine(line);
   return line;
 }
 
 function checkJSONPayload(payload: string): void {
+  let value: unknown;
   try {
-    JSON.parse(payload);
+    value = JSON.parse(payload);
   } catch (cause) {
     throw new Error("invalid JSON payload", { cause });
   }
-  if (!/^[ \t\r\n]*\{/.test(payload)) throw new Error("expected a JSON object payload");
-  let depth = 1;
-  let inString = false;
-  for (let i = 0; i < payload.length; i++) {
-    const ch = payload[i];
-    if (ch === '"') inString = !inString;
-    else if (inString) {
-      if (ch === "\\") i++;
-    } else if (ch === "{" || ch === "[") {
-      if (++depth > maxJSONDepth) throw new Error("event-stream fixture exceeds JSON nesting limit");
-    } else if (ch === "}" || ch === "]") depth--;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("expected a JSON object payload");
   }
 }
 
@@ -133,13 +121,17 @@ export async function captureBedrockFixture(stream: ReadableStream<Uint8Array>):
   }
 }
 
-function isLineWhitespace(ch: string | undefined): boolean {
-  return ch === " " || ch === "\t" || ch === "\r";
-}
-
-function skipLineWhitespaceBackwards(text: string, end: number): number {
-  while (isLineWhitespace(text[end])) end--;
-  return end;
+function readFixtureLine(text: string) {
+  const prefix = /^[ \t\r]*\{[ \t\r]*("(?:[^"\\\u0000-\u001f]|\\.)*")[ \t\r]*:/.exec(text);
+  const wrapper = text.trimEnd();
+  if (!prefix || !wrapper.endsWith("}") || /[^ \t\r]/.test(text.slice(wrapper.length))) {
+    throw new Error("expected an object with one event type");
+  }
+  const eventType: string = JSON.parse(prefix[1]);
+  checkEventType(eventType);
+  const payload = wrapper.slice(prefix[0].length, -1);
+  checkJSONPayload(payload);
+  return { eventType, payload: payload.trim() };
 }
 
 export function replayBedrockFixture(fixture: Buffer, path: string): Buffer {
@@ -151,25 +143,14 @@ export function replayBedrockFixture(fixture: Buffer, path: string): Buffer {
     start = end + 1;
     try {
       checkFixtureLine(bytes.length);
-      const text = utf8.decode(bytes);
-      const match = /^[ \t\r]*\{[ \t\r]*("(?:[^"\\\u0000-\u001f]|\\.)*")[ \t\r]*:/.exec(text);
-      let close = skipLineWhitespaceBackwards(text, text.length - 1);
-      if (!match || text[close] !== "}") throw new Error("expected an object with one event type");
-      const eventType: string = JSON.parse(match[1]);
-      checkEventType(eventType);
-      const start = match[0].length;
-      close = skipLineWhitespaceBackwards(text, close - 1);
-      let payloadStart = start;
-      while (isLineWhitespace(text[payloadStart])) payloadStart++;
-      const payload = text.slice(payloadStart, close + 1);
-      checkJSONPayload(payload);
+      const { eventType, payload } = readFixtureLine(decodeUTF8(bytes));
       frames.push(codec.encode({
         headers: {
           ":message-type": { type: "string", value: "event" },
           ":event-type": { type: "string", value: eventType },
           ":content-type": { type: "string", value: "application/json" },
         },
-        body: encoder.encode(payload),
+        body: encodeUTF8(payload),
       }));
     } catch (cause) {
       throw new Error(`${path}:${line}: ${cause}`, { cause });

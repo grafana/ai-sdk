@@ -515,8 +515,8 @@ The replay server SHALL support a Bedrock framing mode that serves fixture lines
 #### Scenario: Malformed Bedrock fixture fails before replay
 
 - **WHEN** a Bedrock streaming fixture contains an invalid, truncated, oversized, or unrepresentable fixture line
-- **THEN** both Go replay and TypeScript generation SHALL fail before serving any response for the case, with the fixture path and line number
-- **AND** they SHALL NOT skip or repair the input
+- **THEN** the replay reader SHALL report the fixture path and line before serving any response for the case, without skipping or repairing the input
+- **AND** Go replay SHALL reject lines exceeding its JSON decoder's nesting limit; the TypeScript reader and recorder do not duplicate that limit
 
 #### Scenario: Anthropic replay unaffected
 
@@ -560,7 +560,7 @@ The TypeScript tools (`record.mts`, `generate.mts`) SHALL operate on Bedrock fix
 
 - **WHEN** a Bedrock response includes a malformed or truncated binary frame, a bad CRC, or a frame that cannot be represented by the event-only JSONL format
 - **THEN** the recorder SHALL report the scenario, response step and frame location, and SHALL NOT replace any recording files for the case
-- **AND** valid event payload text SHALL be preserved, except for insignificant line-break whitespace needed to fit JSONL
+- **AND** it SHALL validate lines with the TypeScript replay reader before replacing recording files, preserving valid payload text except for insignificant line-break whitespace needed to fit JSONL
 
 #### Scenario: Generate Bedrock expected output
 

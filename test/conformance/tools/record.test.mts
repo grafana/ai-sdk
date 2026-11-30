@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { replayBedrockFixture } from "./bedrock-framing.mts";
+import { captureBedrockFixture, replayBedrockFixture } from "./bedrock-framing.mts";
 import {
   commitRecording,
   makeBedrockFetchTap,
@@ -188,6 +188,15 @@ test("Bedrock fetch capture", async () => {
   }
 });
 
+test("Bedrock capture accepts every Smithy header type and preserves payload numbers", async () => {
+  const wire = Buffer.from(
+    "000000b1000000864c5ed8d80d3a6d6573736167652d747970650700056576656e740b3a6576656e742d747970650700086d65746164617461016100016201016302f9016403ff9c016504000010e1016605ffdfffffffffffff0167060003ff00fe0168070002c3a90169087fffffffffffffff016a09000102030405060708090a0b0c0d0e0f095f5f70726f746f5f5f017b0a2020226e223a20393030373139393235343734303939330a7d945be2c9",
+    "hex",
+  );
+  const capture = await captureBedrockFixture(new Response(wire).body!);
+  assert.equal(capture, '{"metadata":{   "n": 9007199254740993 }}\n');
+});
+
 test("Bedrock fixture replay preserves the raw inner object and validates all lines", () => {
   const path = "recorded/example/input-2.chunks.txt";
   const valid = '{"messageStop":{"stopReason":"end_turn", "n":9007199254740993}}\n';
@@ -206,7 +215,6 @@ test("Bedrock fixture replay preserves the raw inner object and validates all li
     '{"metadata":' + ' '.repeat(512 * 1024),
     '{"\\ud800":{}}',
     '\n{}',
-    `{"metadata":{"n":${"[".repeat(9999)}0${"]".repeat(9999)}}}`,
     '{"first":{},"second":{}}',
     '{"first":{},"first":{}}',
     '{"metadata":null}',
@@ -300,6 +308,9 @@ test("Bedrock fetch capture rejects malformed frames without publishing partial 
     ["prelude CRC", badPrelude, /prelude checksum/i],
     ["message CRC", badMessage, /message checksum/i],
     ["over-limit length without body", Buffer.from("01000001", "hex"), /exceeds/i],
+    ["invalid literal newline in JSON payload", Buffer.from(
+      "0000006c0000002d7c3f19500d3a6d6573736167652d747970650700056576656e740b3a6576656e742d747970650700086d657461646174617b2274657874223a22776f756c642062652072657061697265640a776974686f75742076616c69646174696f6e227d76adea1c", "hex",
+    ), /invalid JSON/i],
     ["invalid JSON payload", invalidJSON, /JSON/i],
     ["header value crosses into payload", Buffer.from(
       "00000045000000323de659d00d3a6d6573736167652d747970650700056576656e740b3a6576656e742d747970650700086d6574616461746101780600037b207dbbb49ee8", "hex",
