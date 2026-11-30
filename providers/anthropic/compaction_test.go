@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
@@ -314,8 +314,8 @@ func TestBuildParams_CompactionReplaySignaturePresence(t *testing.T) {
 				return
 			}
 			require.Len(t, params.Messages, 2)
-			require.Len(t, params.Messages[1].Content, 1)
-			encoded, err := json.Marshal(params.Messages[1].Content[0])
+			require.Len(t, requestMessageContent(t, params.Messages[1]), 1)
+			encoded, err := json.Marshal(requestMessageContent(t, params.Messages[1])[0])
 			require.NoError(t, err)
 			assert.JSONEq(t, tc.block, string(encoded))
 		})
