@@ -26,6 +26,9 @@ func TestResponses_InputTransformations(t *testing.T) {
 		{name: "empty", wire: `[]`, want: `[]`},
 		{name: "null", wire: `null`},
 		{name: "absent"},
+		{name: "non-array", wire: `{}`},
+		{name: "missing-required-field", wire: `[{"type":"reasoning","action":"removed"}]`},
+		{name: "invalid-id", wire: `[{"id":1,"type":"reasoning","action":"removed","reason":"prefix_mismatch"}]`},
 	} {
 		for _, mode := range []struct {
 			name         string
