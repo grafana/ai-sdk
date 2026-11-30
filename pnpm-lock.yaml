@@ -482,6 +482,12 @@ importers:
       '@ai-sdk/amazon-bedrock':
         specifier: 5.0.149
         version: 5.0.149(zod@4.6.7)
+      '@ai-sdk/anthropic':
+        specifier: 4.0.110
+        version: 4.0.110(zod@4.6.7)
+      '@ai-sdk/openai':
+        specifier: 4.0.125
+        version: 4.0.125(zod@4.6.7)
       '@ai-sdk/openai-compatible':
         specifier: 3.0.96
         version: 3.0.96(zod@4.6.7)
