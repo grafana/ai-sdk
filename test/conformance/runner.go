@@ -939,12 +939,11 @@ func (rs *ReplayServer) addRequest(snapshot RequestSnapshot) {
 // --- Request Snapshots ---
 
 type RequestSnapshot struct {
-	provider    string
-	jsonResults jsonToolResultObjects
-	Method      string            `json:"method"`
-	Path        string            `json:"path"`
-	Headers     map[string]string `json:"headers"`
-	Body        any               `json:"body"`
+	provider string
+	Method   string            `json:"method"`
+	Path     string            `json:"path"`
+	Headers  map[string]string `json:"headers"`
+	Body     any               `json:"body"`
 }
 
 const redactedHeaderValue = "<redacted>"
@@ -1001,7 +1000,7 @@ func newRequestSnapshot(providerName string, r *http.Request, body []byte) (Requ
 	}
 	return RequestSnapshot{
 		provider: providerName,
-		Method:   strings.ToUpper(r.Method),
+		Method:   r.Method,
 		Path:     path,
 		Headers:  normalizeRequestHeaders(providerName, r.Header),
 		Body:     decoded,
@@ -1206,12 +1205,6 @@ func RunTestCaseWithServer(t *testing.T, tc TestCase, factory ProviderFactory, s
 		recorder = newRecordingModel(model)
 		model = recorder
 	}
-	requests := ts.Requests
-	if (tc.Provider == "anthropic" || tc.Provider == "openai") && requests != nil {
-		requestModel := &requestSnapshotModel{LanguageModel: model, requests: requests, results: make(map[int]jsonToolResultObjects)}
-		model = requestModel
-		requests = requestModel.snapshots
-	}
 	result := aisdk.StreamText(t.Context(), model, streamOpts...)
 
 	uiStream := result.ToUIMessageStream(cfg.BuildUIMessageStreamOptions()...)
@@ -1229,7 +1222,7 @@ func RunTestCaseWithServer(t *testing.T, tc TestCase, factory ProviderFactory, s
 	expected, err := LoadExpected(filepath.Join(tc.Dir, "expected.jsonl"))
 	require.NoError(t, err, "loading expected output")
 
-	assertReplayRequests(t, tc, ts, inputFiles, requests)
+	assertReplayRequests(t, tc, ts, inputFiles)
 	if cfg.ExpectStreamError {
 		require.Error(t, result.Err(), "expected stream error")
 	} else {
@@ -1313,7 +1306,7 @@ func runGenerateTestCase(
 	}
 
 	result, err := model.DoGenerate(t.Context(), callOpts)
-	assertReplayRequests(t, tc, ts, inputFiles, ts.Requests)
+	assertReplayRequests(t, tc, ts, inputFiles)
 	require.NoError(t, err, "generate error")
 
 	actual := generateResultSnapshot{
@@ -1328,7 +1321,7 @@ func runGenerateTestCase(
 	require.JSONEq(t, string(expectedJSON), string(actualJSON), "generate result mismatch: %s", expectedPath)
 }
 
-func assertReplayRequests(t *testing.T, tc TestCase, ts *TestServer, inputFiles []string, requests func() []RequestSnapshot) {
+func assertReplayRequests(t *testing.T, tc TestCase, ts *TestServer, inputFiles []string) {
 	t.Helper()
 
 	count := len(inputFiles)
@@ -1338,8 +1331,8 @@ func assertReplayRequests(t *testing.T, tc TestCase, ts *TestServer, inputFiles 
 	}
 	require.Equal(t, count, attempts, "replay must make exactly one HTTP attempt per input")
 
-	require.NotNil(t, requests, "test server does not expose captured request inputs")
-	actual := requests()
+	require.NotNil(t, ts.Requests, "test server does not expose captured request inputs")
+	actual := ts.Requests()
 	require.Len(t, actual, count, "replay must capture one Go request per input")
 	expectedPath := filepath.Join(tc.Dir, "expected-requests.jsonl")
 	expected, err := LoadExpectedRequests(expectedPath)
@@ -1454,12 +1447,8 @@ func LoadExpectedRequests(path string) ([]RequestSnapshot, error) {
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			continue
-		}
 		var request RequestSnapshot
-		if err := decodeRequestJSON([]byte(line), &request); err != nil {
+		if err := decodeRequestJSON(scanner.Bytes(), &request); err != nil {
 			return nil, fmt.Errorf("parsing expected request input: %w", err)
 		}
 		requests = append(requests, request)

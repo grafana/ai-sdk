@@ -110,8 +110,6 @@ func TestAnthropicSyntheticPromptConversion(t *testing.T) {
 			})
 			require.NoError(t, err)
 
-			require.Len(t, captured, 1)
-			captured[0].jsonResults = jsonToolResults(tc.Prompt)
 			CompareRequestSnapshots(t, []RequestSnapshot{decodeExpectedRequest(t, expectation.Request)}, captured)
 
 			upstreamWarnings := projectWarnings(expectation.Warnings)

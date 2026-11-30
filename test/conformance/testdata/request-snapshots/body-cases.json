@@ -42,8 +42,7 @@
     "expected": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":\"hello\"}]}]}",
     "actual": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}]}]}",
     "match": false,
-    "goMatch": true,
-    "tsCompareMatch": true
+    "compareMatch": true
   },
   {
     "name": "tool result text metadata",
@@ -78,339 +77,27 @@
     "match": true
   },
   {
-    "name": "Anthropic declaration order",
+    "name": "Anthropic declaration order remains significant",
     "provider": "anthropic",
     "path": "/v1/messages",
     "expected": "{\"tools\":[{\"name\":\"a\",\"input_schema\":{\"type\":\"object\"}},{\"name\":\"b\",\"input_schema\":{\"type\":\"object\"}}]}",
     "actual": "{\"tools\":[{\"name\":\"b\",\"input_schema\":{\"type\":\"object\"}},{\"name\":\"a\",\"input_schema\":{\"type\":\"object\"}}]}",
-    "match": true,
-    "normalized": {
-      "tools": [
-        {
-          "name": "a",
-          "input_schema": {
-            "type": "object"
-          }
-        },
-        {
-          "name": "b",
-          "input_schema": {
-            "type": "object"
-          }
-        }
-      ]
-    }
+    "match": false
   },
   {
-    "name": "Bedrock declaration order",
+    "name": "Bedrock declaration order remains significant",
     "provider": "bedrock",
     "path": "/model/test/converse",
     "expected": "{\"toolConfig\":{\"tools\":[{\"toolSpec\":{\"name\":\"a\"}},{\"toolSpec\":{\"name\":\"b\"}}]}}",
     "actual": "{\"toolConfig\":{\"tools\":[{\"toolSpec\":{\"name\":\"b\"}},{\"toolSpec\":{\"name\":\"a\"}}]}}",
-    "match": true,
-    "normalized": {
-      "toolConfig": {
-        "tools": [
-          {
-            "toolSpec": {
-              "name": "a"
-            }
-          },
-          {
-            "toolSpec": {
-              "name": "b"
-            }
-          }
-        ]
-      }
-    }
+    "match": false
   },
   {
-    "name": "typed JSON tool result member order",
+    "name": "serialized JSON member order remains significant",
     "provider": "openai",
     "path": "/v1/responses",
     "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"}]}",
     "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"b\\\":[1,2],\\\"a\\\":1}\"}]}",
-    "provenance": [
-      {
-        "role": "tool",
-        "content": [
-          {
-            "type": "tool-result",
-            "toolCallId": "x",
-            "toolName": "t",
-            "output": {
-              "type": "json",
-              "value": {
-                "a": 1,
-                "b": [
-                  1,
-                  2
-                ]
-              }
-            }
-          }
-        ]
-      }
-    ],
-    "goMatch": true,
-    "match": false
-  },
-  {
-    "name": "JSON-looking text is opaque",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"}]}",
-    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"b\\\":[1,2],\\\"a\\\":1}\"}]}",
-    "provenance": [
-      {
-        "role": "tool",
-        "content": [
-          {
-            "type": "tool-result",
-            "toolCallId": "x",
-            "toolName": "t",
-            "output": {
-              "type": "text",
-              "value": "{\"a\":1,\"b\":[1,2]}"
-            }
-          }
-        ]
-      }
-    ],
-    "match": false
-  },
-  {
-    "name": "JSON-looking text with no provenance is opaque",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"}]}",
-    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"b\\\":[1,2],\\\"a\\\":1}\"}]}",
-    "provenance": [],
-    "match": false
-  },
-  {
-    "name": "ambiguous tool call ID",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"}]}",
-    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"b\\\":[1,2],\\\"a\\\":1}\"}]}",
-    "provenance": [
-      {
-        "role": "tool",
-        "content": [
-          {
-            "type": "tool-result",
-            "toolCallId": "x",
-            "toolName": "t",
-            "output": {
-              "type": "json",
-              "value": {
-                "a": 1,
-                "b": [
-                  1,
-                  2
-                ]
-              }
-            }
-          }
-        ]
-      },
-      {
-        "role": "tool",
-        "content": [
-          {
-            "type": "tool-result",
-            "toolCallId": "x",
-            "toolName": "t",
-            "output": {
-              "type": "text",
-              "value": "{\"a\":1,\"b\":[1,2]}"
-            }
-          }
-        ]
-      }
-    ],
-    "match": false
-  },
-  {
-    "name": "missing tool call ID",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"}]}",
-    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"output\":\"{\\\"b\\\":[1,2],\\\"a\\\":1}\"}]}",
-    "provenance": [
-      {
-        "role": "tool",
-        "content": [
-          {
-            "type": "tool-result",
-            "toolCallId": "x",
-            "toolName": "t",
-            "output": {
-              "type": "json",
-              "value": {
-                "a": 1,
-                "b": [
-                  1,
-                  2
-                ]
-              }
-            }
-          }
-        ]
-      }
-    ],
-    "match": false
-  },
-  {
-    "name": "typed JSON result with trailing bytes",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"}]}",
-    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"b\\\":[1,2],\\\"a\\\":1} extra\"}]}",
-    "provenance": [
-      {
-        "role": "tool",
-        "content": [
-          {
-            "type": "tool-result",
-            "toolCallId": "x",
-            "toolName": "t",
-            "output": {
-              "type": "json",
-              "value": {
-                "a": 1,
-                "b": [
-                  1,
-                  2
-                ]
-              }
-            }
-          }
-        ]
-      }
-    ],
-    "match": false
-  },
-  {
-    "name": "typed JSON result with reordered array",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"}]}",
-    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"b\\\":[2,1],\\\"a\\\":1}\"}]}",
-    "provenance": [
-      {
-        "role": "tool",
-        "content": [
-          {
-            "type": "tool-result",
-            "toolCallId": "x",
-            "toolName": "t",
-            "output": {
-              "type": "json",
-              "value": {
-                "a": 1,
-                "b": [
-                  1,
-                  2
-                ]
-              }
-            }
-          }
-        ]
-      }
-    ],
-    "match": false
-  },
-  {
-    "name": "typed JSON result with changed value",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"}]}",
-    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"b\\\":[1,2],\\\"a\\\":2}\"}]}",
-    "provenance": [
-      {
-        "role": "tool",
-        "content": [
-          {
-            "type": "tool-result",
-            "toolCallId": "x",
-            "toolName": "t",
-            "output": {
-              "type": "json",
-              "value": {
-                "a": 1,
-                "b": [
-                  1,
-                  2
-                ]
-              }
-            }
-          }
-        ]
-      }
-    ],
-    "match": false
-  },
-  {
-    "name": "typed JSON result is still a string",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"}]}",
-    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":{\"a\":1,\"b\":[1,2]}}]}",
-    "provenance": [
-      {
-        "role": "tool",
-        "content": [
-          {
-            "type": "tool-result",
-            "toolCallId": "x",
-            "toolName": "t",
-            "output": {
-              "type": "json",
-              "value": {
-                "a": 1,
-                "b": [
-                  1,
-                  2
-                ]
-              }
-            }
-          }
-        ]
-      }
-    ],
-    "match": false
-  },
-  {
-    "name": "provenance cannot replace pinned expected value",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"a\\\":2,\\\"b\\\":[1,2]}\"}]}",
-    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"b\\\":[1,2],\\\"a\\\":1}\"}]}",
-    "provenance": [
-      {
-        "role": "tool",
-        "content": [
-          {
-            "type": "tool-result",
-            "toolCallId": "x",
-            "toolName": "t",
-            "output": {
-              "type": "json",
-              "value": {
-                "a": 1,
-                "b": [
-                  1,
-                  2
-                ]
-              }
-            }
-          }
-        ]
-      }
-    ],
     "match": false
   },
   {
@@ -418,38 +105,6 @@
     "provider": "anthropic",
     "path": "/v1/messages",
     "invalid": "{} "
-  },
-  {
-    "name": "unknown endpoint preserves root array",
-    "provider": "anthropic",
-    "path": "/v1/other",
-    "expected": "{\"tools\":[{\"name\":\"a\",\"input_schema\":{\"type\":\"object\"}},{\"name\":\"b\",\"input_schema\":{\"type\":\"object\"}}]}",
-    "actual": "{\"tools\":[{\"name\":\"b\",\"input_schema\":{\"type\":\"object\"}},{\"name\":\"a\",\"input_schema\":{\"type\":\"object\"}}]}",
-    "match": false
-  },
-  {
-    "name": "Chat declaration order",
-    "provider": "openai-compatible",
-    "path": "/v1/chat/completions",
-    "expected": "{\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"a\"}},{\"type\":\"function\",\"function\":{\"name\":\"b\"}}]}",
-    "actual": "{\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"b\"}},{\"type\":\"function\",\"function\":{\"name\":\"a\"}}]}",
-    "match": true,
-    "normalized": {
-      "tools": [
-        {
-          "type": "function",
-          "function": {
-            "name": "a"
-          }
-        },
-        {
-          "type": "function",
-          "function": {
-            "name": "b"
-          }
-        }
-      ]
-    }
   },
   {
     "name": "Anthropic tool result lookalike in tool arguments",
@@ -468,130 +123,13 @@
     "match": false
   },
   {
-    "name": "Bedrock cache point position is significant",
-    "provider": "bedrock",
-    "path": "/model/test/converse",
-    "expected": "{\"toolConfig\":{\"tools\":[{\"toolSpec\":{\"name\":\"a\"}},{\"cachePoint\":{\"type\":\"default\"}}]}}",
-    "actual": "{\"toolConfig\":{\"tools\":[{\"cachePoint\":{\"type\":\"default\"}},{\"toolSpec\":{\"name\":\"a\"}}]}}",
-    "match": false
-  },
-  {
-    "name": "OpenAI MCP declaration order by label",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"tools\":[{\"type\":\"mcp\",\"server_label\":\"a\"},{\"type\":\"mcp\",\"server_label\":\"b\"}]}",
-    "actual": "{\"tools\":[{\"type\":\"mcp\",\"server_label\":\"b\"},{\"type\":\"mcp\",\"server_label\":\"a\"}]}",
-    "match": true,
-    "normalized": {
-      "tools": [
-        {
-          "type": "mcp",
-          "server_label": "a"
-        },
-        {
-          "type": "mcp",
-          "server_label": "b"
-        }
-      ]
-    }
-  },
-  {
-    "name": "OpenAI unknown tools retain order",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"tools\":[{\"type\":\"x\"},{\"type\":\"y\"}]}",
-    "actual": "{\"tools\":[{\"type\":\"y\"},{\"type\":\"x\"}]}",
-    "match": false
-  },
-  {
-    "name": "Chat unknown tools retain order",
-    "provider": "openai-compatible",
-    "path": "/v1/chat/completions",
-    "expected": "{\"tools\":[{\"type\":\"unknown\",\"function\":{\"name\":\"a\"}},{\"type\":\"unknown\",\"function\":{\"name\":\"b\"}}]}",
-    "actual": "{\"tools\":[{\"type\":\"unknown\",\"function\":{\"name\":\"b\"}},{\"type\":\"unknown\",\"function\":{\"name\":\"a\"}}]}",
-    "match": false
-  },
-  {
     "name": "saved Anthropic hosted search age retains null",
     "provider": "anthropic",
     "path": "/v1/messages",
     "expected": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"web_search_tool_result\",\"content\":[{\"type\":\"web_search_result\",\"title\":\"x\",\"page_age\":null}]}]}]}",
     "actual": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"web_search_tool_result\",\"content\":[{\"type\":\"web_search_result\",\"title\":\"x\"}]}]}]}",
-    "goMatch": true,
-    "match": false
-  },
-  {
-    "name": "repeated wire result ID cannot use provenance",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":2}\"},{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"unchanged\"}]}",
-    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"b\\\":2,\\\"a\\\":1}\"},{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"unchanged\"}]}",
-    "provenance": [
-      {
-        "role": "tool",
-        "content": [
-          {
-            "type": "tool-result",
-            "toolCallId": "x",
-            "toolName": "t",
-            "output": {
-              "type": "json",
-              "value": {
-                "a": 1,
-                "b": 2
-              }
-            }
-          }
-        ]
-      }
-    ],
-    "match": false
-  },
-  {
-    "name": "Anthropic breakpoint makes declaration order significant",
-    "provider": "anthropic",
-    "path": "/v1/messages",
-    "expected": "{\"tools\":[{\"name\":\"a\",\"input_schema\":{\"type\":\"object\"}},{\"name\":\"b\",\"input_schema\":{\"type\":\"object\"},\"cache_control\":{\"type\":\"ephemeral\"}}]}",
-    "actual": "{\"tools\":[{\"name\":\"b\",\"input_schema\":{\"type\":\"object\"},\"cache_control\":{\"type\":\"ephemeral\"}},{\"name\":\"a\",\"input_schema\":{\"type\":\"object\"}}]}",
-    "match": false
-  },
-  {
-    "name": "OpenAI top level namespace declaration order",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"tools\":[{\"type\":\"function\",\"name\":\"f\"},{\"type\":\"namespace\",\"name\":\"ops\",\"tools\":[{\"type\":\"function\",\"name\":\"a\"},{\"type\":\"function\",\"name\":\"b\"}]}]}",
-    "actual": "{\"tools\":[{\"type\":\"namespace\",\"name\":\"ops\",\"tools\":[{\"type\":\"function\",\"name\":\"a\"},{\"type\":\"function\",\"name\":\"b\"}]},{\"type\":\"function\",\"name\":\"f\"}]}",
-    "match": true,
-    "normalized": {
-      "tools": [
-        {
-          "type": "function",
-          "name": "f"
-        },
-        {
-          "type": "namespace",
-          "name": "ops",
-          "tools": [
-            {
-              "type": "function",
-              "name": "a"
-            },
-            {
-              "type": "function",
-              "name": "b"
-            }
-          ]
-        }
-      ]
-    }
-  },
-  {
-    "name": "OpenAI namespace tools retain order",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"tools\":[{\"type\":\"function\",\"name\":\"f\"},{\"type\":\"namespace\",\"name\":\"ops\",\"tools\":[{\"type\":\"function\",\"name\":\"a\"},{\"type\":\"function\",\"name\":\"b\"}]}]}",
-    "actual": "{\"tools\":[{\"type\":\"function\",\"name\":\"f\"},{\"type\":\"namespace\",\"name\":\"ops\",\"tools\":[{\"type\":\"function\",\"name\":\"b\"},{\"type\":\"function\",\"name\":\"a\"}]}]}",
-    "match": false
+    "match": false,
+    "compareMatch": true
   },
   {
     "name": "Anthropic scalar shorthand does not reformat plaintext",
@@ -602,304 +140,81 @@
     "match": false
   },
   {
-    "name": "OpenAI grouped output cannot borrow a child ID as provenance",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"call_A\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":2}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_A_0\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":2}\"}]}",
-    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"call_A\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":2}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_A_0\",\"output\":\"{\\\"b\\\":2,\\\"a\\\":1}\"}]}",
-    "match": false,
-    "provenance": [
-      {
-        "role": "tool",
-        "content": [
-          {
-            "type": "tool-result",
-            "toolCallId": "call_A_0",
-            "toolName": "test",
-            "providerOptions": {
-              "openai": {
-                "parallelToolCall": {
-                  "itemId": "item_call_A",
-                  "toolCallId": "call_A",
-                  "toolName": "parallel",
-                  "index": 0,
-                  "count": 1,
-                  "input": "{}"
-                }
-              }
-            },
-            "output": {
-              "type": "json",
-              "value": {
-                "a": 1,
-                "b": 2
-              }
-            }
-          },
-          {
-            "type": "tool-result",
-            "toolCallId": "call_A_0_0",
-            "toolName": "test",
-            "providerOptions": {
-              "openai": {
-                "parallelToolCall": {
-                  "itemId": "item_call_A_0",
-                  "toolCallId": "call_A_0",
-                  "toolName": "parallel",
-                  "index": 0,
-                  "count": 1,
-                  "input": "{}"
-                }
-              }
-            },
-            "output": {
-              "type": "text",
-              "value": "{\"a\":1,\"b\":2}"
-            }
-          }
-        ]
-      }
-    ]
-  },
-  {
-    "name": "Anthropic unknown declaration preserves mixed list order",
+    "name": "Anthropic hosted search age string remains significant",
     "provider": "anthropic",
     "path": "/v1/messages",
-    "expected": "{\"tools\":[{\"name\":\"a\",\"input_schema\":{\"type\":\"object\"}},{\"type\":\"future_kind\",\"name\":\"x\"}]}",
-    "actual": "{\"tools\":[{\"type\":\"future_kind\",\"name\":\"x\"},{\"name\":\"a\",\"input_schema\":{\"type\":\"object\"}}]}",
-    "match": false
+    "expected": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"web_search_tool_result\",\"content\":[{\"type\":\"web_search_result\",\"title\":\"x\",\"page_age\":\"yesterday\"}]}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"web_search_tool_result\",\"content\":[{\"type\":\"web_search_result\",\"title\":\"x\"}]}]}]}",
+    "match": false,
+    "compareMatch": false
   },
   {
-    "name": "Anthropic invalid discriminator preserves mixed list order",
+    "name": "Anthropic missing content is not explicit null",
     "provider": "anthropic",
     "path": "/v1/messages",
-    "expected": "{\"tools\":[{\"name\":\"a\",\"input_schema\":{\"type\":\"object\"}},{\"type\":null,\"name\":\"x\",\"input_schema\":{\"type\":\"object\"}}]}",
-    "actual": "{\"tools\":[{\"type\":null,\"name\":\"x\",\"input_schema\":{\"type\":\"object\"}},{\"name\":\"a\",\"input_schema\":{\"type\":\"object\"}}]}",
+    "expected": "{\"messages\":[{\"role\":\"user\"}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":null}]}",
     "match": false
   },
   {
-    "name": "Azure-namespaced grouped output cannot borrow a child ID as provenance",
+    "name": "Anthropic shorthand is not used for another provider",
     "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"call_A\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":2}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_A_0\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":2}\"}]}",
-    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"call_A\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":2}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_A_0\",\"output\":\"{\\\"b\\\":2,\\\"a\\\":1}\"}]}",
+    "path": "/v1/messages",
+    "expected": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":\"hello\"}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}]}]}",
     "match": false,
-    "provenance": [
-      {
-        "role": "tool",
-        "content": [
-          {
-            "type": "tool-result",
-            "toolCallId": "call_A_0",
-            "toolName": "test",
-            "providerOptions": {
-              "azure": {
-                "parallelToolCall": {
-                  "itemId": "item_call_A",
-                  "toolCallId": "call_A",
-                  "toolName": "parallel",
-                  "index": 0,
-                  "count": 1,
-                  "input": "{}"
-                }
-              }
-            },
-            "output": {
-              "type": "json",
-              "value": {
-                "a": 1,
-                "b": 2
-              }
-            }
-          },
-          {
-            "type": "tool-result",
-            "toolCallId": "call_A_0_0",
-            "toolName": "test",
-            "providerOptions": {
-              "azure": {
-                "parallelToolCall": {
-                  "itemId": "item_call_A_0",
-                  "toolCallId": "call_A_0",
-                  "toolName": "parallel",
-                  "index": 0,
-                  "count": 1,
-                  "input": "{}"
-                }
-              }
-            },
-            "output": {
-              "type": "text",
-              "value": "{\"a\":1,\"b\":2}"
-            }
-          }
-        ]
-      }
-    ]
+    "compareMatch": false
   },
   {
-    "name": "OpenAI grouped output cannot borrow a child ID as provenance with additive differently-cased key",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"call_A\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":2}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_A_0\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":2}\"}]}",
-    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"call_A\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":2}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_A_0\",\"output\":\"{\\\"b\\\":2,\\\"a\\\":1}\"}]}",
-    "match": false,
-    "provenance": [
-      {
-        "role": "tool",
-        "content": [
-          {
-            "type": "tool-result",
-            "toolCallId": "call_A_0",
-            "toolName": "test",
-            "providerOptions": {
-              "openai": {
-                "parallelToolCall": {
-                  "itemId": "item_call_A",
-                  "toolCallId": "call_A",
-                  "toolName": "parallel",
-                  "index": 0,
-                  "count": 1,
-                  "input": "{}"
-                },
-                "paralleltoolCall": true
-              }
-            },
-            "output": {
-              "type": "json",
-              "value": {
-                "a": 1,
-                "b": 2
-              }
-            }
-          },
-          {
-            "type": "tool-result",
-            "toolCallId": "call_A_0_0",
-            "toolName": "test",
-            "providerOptions": {
-              "openai": {
-                "parallelToolCall": {
-                  "itemId": "item_call_A_0",
-                  "toolCallId": "call_A_0",
-                  "toolName": "parallel",
-                  "index": 0,
-                  "count": 1,
-                  "input": "{}"
-                },
-                "paralleltoolCall": true
-              }
-            },
-            "output": {
-              "type": "text",
-              "value": "{\"a\":1,\"b\":2}"
-            }
-          }
-        ]
-      }
-    ]
-  },
-  {
-    "name": "Azure-namespaced grouped output cannot borrow a child ID as provenance with additive differently-cased key",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"call_A\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":2}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_A_0\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":2}\"}]}",
-    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"call_A\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":2}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_A_0\",\"output\":\"{\\\"b\\\":2,\\\"a\\\":1}\"}]}",
-    "match": false,
-    "provenance": [
-      {
-        "role": "tool",
-        "content": [
-          {
-            "type": "tool-result",
-            "toolCallId": "call_A_0",
-            "toolName": "test",
-            "providerOptions": {
-              "azure": {
-                "parallelToolCall": {
-                  "itemId": "item_call_A",
-                  "toolCallId": "call_A",
-                  "toolName": "parallel",
-                  "index": 0,
-                  "count": 1,
-                  "input": "{}"
-                },
-                "paralleltoolCall": true
-              }
-            },
-            "output": {
-              "type": "json",
-              "value": {
-                "a": 1,
-                "b": 2
-              }
-            }
-          },
-          {
-            "type": "tool-result",
-            "toolCallId": "call_A_0_0",
-            "toolName": "test",
-            "providerOptions": {
-              "azure": {
-                "parallelToolCall": {
-                  "itemId": "item_call_A_0",
-                  "toolCallId": "call_A_0",
-                  "toolName": "parallel",
-                  "index": 0,
-                  "count": 1,
-                  "input": "{}"
-                },
-                "paralleltoolCall": true
-              }
-            },
-            "output": {
-              "type": "text",
-              "value": "{\"a\":1,\"b\":2}"
-            }
-          }
-        ]
-      }
-    ]
-  },
-  {
-    "name": "Anthropic duplicate hosted name preserves order",
+    "name": "Anthropic shorthand is not used for lower-case method",
     "provider": "anthropic",
     "path": "/v1/messages",
-    "expected": "{\"tools\": [{\"type\": \"code_execution_20250825\", \"name\": \"code_execution\"}, {\"type\": \"code_execution_20260120\", \"name\": \"code_execution\"}]}",
-    "actual": "{\"tools\": [{\"type\": \"code_execution_20260120\", \"name\": \"code_execution\"}, {\"type\": \"code_execution_20250825\", \"name\": \"code_execution\"}]}",
-    "match": false
+    "expected": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":\"hello\"}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}]}]}",
+    "match": false,
+    "compareMatch": false,
+    "method": "post"
   },
   {
-    "name": "Malformed OpenAI options do not authorize JSON equivalence",
-    "provider": "openai",
-    "path": "/v1/responses",
-    "expected": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"a\\\":1,\\\"b\\\":[1,2]}\"}]}",
-    "actual": "{\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"x\",\"output\":\"{\\\"b\\\":[1,2],\\\"a\\\":1}\"}]}",
-    "provenance": [
-      {
-        "role": "tool",
-        "content": [
-          {
-            "type": "tool-result",
-            "toolCallId": "x",
-            "toolName": "t",
-            "output": {
-              "type": "json",
-              "value": {
-                "a": 1,
-                "b": [
-                  1,
-                  2
-                ]
-              }
-            },
-            "providerOptions": {
-              "openai": true
-            }
-          }
-        ]
-      }
-    ],
-    "match": false
+    "name": "Anthropic shorthand is not used for a dot-segment path",
+    "provider": "anthropic",
+    "path": "/v1/unused/../messages",
+    "expected": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":\"hello\"}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}]}]}",
+    "match": false,
+    "compareMatch": false
+  },
+  {
+    "name": "Anthropic shorthand is not used for a dot-segment absolute path",
+    "provider": "anthropic",
+    "path": "https://example.test/v1/unused/../messages",
+    "expected": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":\"hello\"}]}]}",
+    "actual": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}]}]}",
+    "match": false,
+    "compareMatch": false
+  },
+  {
+    "name": "golden line with trailing junk",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "invalidSnapshot": "{\"method\":\"POST\",\"path\":\"/v1/messages\",\"body\":{}} extra\n"
+  },
+  {
+    "name": "golden line with second JSON value",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "invalidSnapshot": "{\"method\":\"POST\",\"path\":\"/v1/messages\",\"body\":{}} {}\n"
+  },
+  {
+    "name": "golden line with non-JSON whitespace",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "invalidSnapshot": "{\"method\":\"POST\",\"path\":\"/v1/messages\",\"body\":{}} \n"
+  },
+  {
+    "name": "blank golden record between snapshots",
+    "provider": "anthropic",
+    "path": "/v1/messages",
+    "invalidSnapshot": "{\"method\":\"POST\",\"path\":\"/v1/messages\",\"body\":{}}\n\n{\"method\":\"POST\",\"path\":\"/v1/messages\",\"body\":{}}\n"
   }
 ]

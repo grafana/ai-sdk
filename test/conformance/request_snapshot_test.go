@@ -11,16 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/grafana/ai-sdk/provider"
 )
 
 type requestTargetCase struct {
@@ -133,15 +129,16 @@ func TestRequestSnapshot_BodyBoundaries(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "request-snapshots", "body-cases.json"))
 	require.NoError(t, err)
 	var cases []struct {
-		Name       string
-		Provider   string
-		Path       string
-		Expected   string
-		Actual     string
-		Invalid    string
-		Match      bool
-		GoMatch    bool
-		Provenance []provider.Message
+		Name            string
+		Provider        string
+		Method          string
+		Path            string
+		Expected        string
+		Actual          string
+		Invalid         string
+		InvalidSnapshot string
+		Match           bool
+		CompareMatch    bool
 	}
 	require.NoError(t, json.Unmarshal(data, &cases))
 	require.NotEmpty(t, cases)
@@ -151,7 +148,11 @@ func TestRequestSnapshot_BodyBoundaries(t *testing.T) {
 			continue
 		}
 		t.Run(tc.Name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, tc.Path, nil)
+			method := tc.Method
+			if method == "" {
+				method = http.MethodPost
+			}
+			req := httptest.NewRequest(method, tc.Path, nil)
 			if tc.Invalid != "" {
 				_, err := newRequestSnapshot(tc.Provider, req, []byte(tc.Invalid))
 				require.ErrorContains(t, err, "decoding request JSON body")
@@ -159,6 +160,12 @@ func TestRequestSnapshot_BodyBoundaries(t *testing.T) {
 			}
 
 			golden := filepath.Join(t.TempDir(), "expected-requests.jsonl")
+			if tc.InvalidSnapshot != "" {
+				require.NoError(t, os.WriteFile(golden, []byte(tc.InvalidSnapshot), 0o600))
+				_, err := LoadExpectedRequests(golden)
+				require.ErrorContains(t, err, "parsing expected request input")
+				return
+			}
 			line, err := json.Marshal(RequestSnapshot{
 				Method: req.Method, Path: tc.Path, Headers: map[string]string{}, Body: json.RawMessage(tc.Expected),
 			})
@@ -168,13 +175,12 @@ func TestRequestSnapshot_BodyBoundaries(t *testing.T) {
 			require.NoError(t, err)
 			actual, err := newRequestSnapshot(tc.Provider, req, []byte(tc.Actual))
 			require.NoError(t, err)
-			actual.jsonResults = jsonToolResults(tc.Provenance)
 			if helper != "" {
 				CompareRequestSnapshots(t, expected, []RequestSnapshot{actual})
 				return
 			}
 
-			assert.Equal(t, tc.Match || tc.GoMatch, requestBodiesEqual(expected[0], actual))
+			assert.Equal(t, tc.Match || tc.CompareMatch, requestBodiesEqual(expected[0], actual))
 			for _, checked := range []struct {
 				value any
 				input string
@@ -199,74 +205,6 @@ func TestRequestSnapshot_BodyBoundaries(t *testing.T) {
 			var exitErr *exec.ExitError
 			require.ErrorAs(t, err, &exitErr, "%s", output)
 			assert.Contains(t, string(output), "request 0 body mismatch")
-		})
-	}
-}
-
-type snapshotTestModel struct {
-	provider.LanguageModel
-	onStream func()
-}
-
-func (m snapshotTestModel) DoStream(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
-	m.onStream()
-	return &provider.StreamResult{}, nil
-}
-
-func TestRequestSnapshotModel_RequestLocalProvenance(t *testing.T) {
-	const (
-		plain     = `{"a":1,"b":2}`
-		reordered = `{"b":2,"a":1}`
-	)
-	req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-	capture := func(text string) RequestSnapshot {
-		t.Helper()
-		body := `{"input":[{"type":"function_call_output","call_id":"x","output":` + strconv.Quote(text) + `}]}`
-		snapshot, err := newRequestSnapshot("openai", req, []byte(body))
-		require.NoError(t, err)
-		return snapshot
-	}
-	want, got := capture(plain), capture(reordered)
-	message := func(output *provider.ToolResultOutput) provider.Message {
-		return provider.Message{Role: provider.RoleTool, Content: []provider.ContentPart{{
-			Type: provider.ContentPartTypeToolResult, ToolCallID: "x", ToolName: "test", Output: output,
-		}}}
-	}
-	textResult := message(&provider.ToolResultOutput{Type: provider.ToolOutputText, Text: plain})
-	jsonResult := message(&provider.ToolResultOutput{Type: provider.ToolOutputJSON, JSON: json.RawMessage(plain)})
-	var captured, dispatch []RequestSnapshot
-	model := &requestSnapshotModel{
-		LanguageModel: snapshotTestModel{onStream: func() { captured = append(captured, dispatch...) }},
-		requests:      func() []RequestSnapshot { return slices.Clone(captured) },
-		results:       make(map[int]jsonToolResultObjects),
-	}
-	for _, tc := range []struct {
-		prompt   []provider.Message
-		requests []RequestSnapshot
-	}{
-		{[]provider.Message{textResult}, []RequestSnapshot{got}},
-		{[]provider.Message{textResult, jsonResult}, []RequestSnapshot{got}},
-		{[]provider.Message{jsonResult}, []RequestSnapshot{got}},
-		{[]provider.Message{jsonResult}, []RequestSnapshot{got, got}},
-	} {
-		dispatch = tc.requests
-		_, err := model.DoStream(t.Context(), provider.CallOptions{Prompt: tc.prompt})
-		require.NoError(t, err)
-	}
-	var matches []bool
-	for _, snapshot := range model.snapshots() {
-		matches = append(matches, requestBodiesEqual(want, snapshot))
-	}
-	assert.Equal(t, []bool{false, false, true, false, false}, matches)
-}
-
-func TestLoadExpectedRequests_RejectsTrailingBytes(t *testing.T) {
-	for _, suffix := range []string{" junk", " {}"} {
-		t.Run(suffix, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "expected-requests.jsonl")
-			require.NoError(t, os.WriteFile(path, []byte(`{"method":"POST","path":"/v1/messages","body":{}}`+suffix+"\n"), 0o600))
-			_, err := LoadExpectedRequests(path)
-			require.ErrorContains(t, err, "parsing expected request input")
 		})
 	}
 }

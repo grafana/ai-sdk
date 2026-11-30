@@ -18,7 +18,7 @@ import { fileInputGoldenCase } from "./request-cases";
 import { validateStreamEvent, validateUnarySuccess } from "./schema";
 import { generateText, Output, jsonSchema, stepCountIs, streamText, tool, uiMessageChunkSchema, wrapLanguageModel } from "ai";
 import packageManifest from "./package.json" with { type: "json" };
-import { buildTools, loadConfig, mockId, normalizeRequestSnapshot, requestSnapshotForComparison } from "../../../test/conformance/tools/common.mts";
+import { buildTools, loadConfig, mockId, normalizeRequestSnapshot, orderFixtureMockResult, parseRequestSnapshots, requestSnapshotForComparison } from "../../../test/conformance/tools/common.mts";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = resolve(TEST_DIR, "testserver");
@@ -778,7 +778,7 @@ describe("authentic metadata replay with unchanged direct expectations", () => {
       const prompt = cfg.prompt ?? CONFORMANCE_DEFAULT_PROMPT;
       const lines = (name: string) => readFileSync(join(dir, name), "utf8").trim().split("\n").map(line => JSON.parse(line));
       const expectedChunks = lines("expected.jsonl");
-      const expectedRequests = lines("expected-requests.jsonl");
+      const expectedRequests = parseRequestSnapshots(readFileSync(join(dir, "expected-requests.jsonl"), "utf8"));
       const captured = async () => await (await fetch(`${baseURL}/recorded-usage/${fixture.id}/requests`)).json() as { count: number; requests: Array<{ method: string; url: string; headers: Record<string, string[]>; body: string }> };
       const before = (await captured()).count;
       const result = streamText({ model: createGateway({ apiKey: "runtime-test-key", baseURL: `${baseURL}/recorded-usage` })(fixture.id), prompt, ...(cfg.system ? { instructions: cfg.system } : {}), tools: buildTools(cfg.tools, cfg.providerTools), providerOptions: cfg.providerOptions as LanguageModelV4CallOptions["providerOptions"], stopWhen: stepCountIs(cfg.stopWhenStepCount ?? 1), maxRetries: 0, _internal: { generateId: mockId("id") } });
@@ -787,7 +787,7 @@ describe("authentic metadata replay with unchanged direct expectations", () => {
       assert.deepEqual(actualChunks, expectedChunks);
       const definitions = Object.entries(cfg.tools ?? {}).map(([name, definition]) => ({ type: "function", name, description: definition.description, inputSchema: definition.inputSchema, ...(definition.strict != null ? { strict: definition.strict } : {}), ...(definition.providerOptions ? { providerOptions: definition.providerOptions } : {}) }));
       const providerDefinitions = Object.entries(cfg.providerTools ?? {}).map(([name, definition]) => ({ type: "provider", name, id: definition.id, ...(definition.args ? { args: definition.args } : {}) }));
-      const go = await captureGoClient(goClientBinary, { baseURL: `${baseURL}/recorded-usage`, accessToken: "runtime-test-key", modelID: fixture.id, mode: "recorded-ui", instructions: cfg.system ?? "", steps: cfg.stopWhenStepCount ?? 1, toolResults: Object.fromEntries(Object.entries(cfg.tools ?? {}).map(([name, definition]) => [name, definition.mockResults ?? []])), options: { prompt: [{ role: "user", content: [{ type: "text", text: prompt }] }], providerOptions: cfg.providerOptions, tools: [...definitions, ...providerDefinitions] } });
+      const go = await captureGoClient(goClientBinary, { baseURL: `${baseURL}/recorded-usage`, accessToken: "runtime-test-key", modelID: fixture.id, mode: "recorded-ui", instructions: cfg.system ?? "", steps: cfg.stopWhenStepCount ?? 1, toolResults: Object.fromEntries(Object.entries(cfg.tools ?? {}).map(([name, definition]) => [name, (definition.mockResults ?? []).map(orderFixtureMockResult)])), options: { prompt: [{ role: "user", content: [{ type: "text", text: prompt }] }], providerOptions: cfg.providerOptions, tools: [...definitions, ...providerDefinitions] } });
       assert.equal(go.error, undefined);
       assert.deepEqual(go.chunks, expectedChunks);
       const requests = (await captured()).requests.slice(before);

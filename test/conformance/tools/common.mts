@@ -294,6 +294,11 @@ function assertKnownKeys(value: unknown, allowed: readonly string[], path: strin
 
 // --- Tool Builder ---
 
+export function orderFixtureMockResult(result: unknown): unknown {
+  const object = requestObject(result);
+  return object ? Object.fromEntries(Object.keys(object).sort().map(key => [key, object[key]])) : result;
+}
+
 export function buildTools(
   toolConfigs: Record<string, ToolConfig> | undefined,
   providerToolConfigs: Record<string, ProviderToolConfig> | undefined,
@@ -337,7 +342,7 @@ export function buildTools(
                     `No more mock results for tool "${name}" (used ${resultIdx}/${mockResults.length})`
                   );
                 }
-                return mockResults[resultIdx++];
+                return orderFixtureMockResult(mockResults[resultIdx++]);
               },
             }
           : {}),
@@ -363,7 +368,7 @@ export function buildTools(
     }
   }
 
-  return tools;
+  return Object.fromEntries(Object.keys(tools).sort().map(name => [name, tools[name]]));
 }
 
 export function buildToolChoice(cfg: Config): unknown {
@@ -638,10 +643,9 @@ export function normalizeRequestSnapshot(
   req: { method?: string; url?: string; headers: IncomingHttpHeaders },
   bodyText: string,
 ): RequestSnapshot {
-  const method = (req.method ?? "").toUpperCase();
+  const method = req.method ?? "";
   const path = normalizeRequestPath(req.url);
   const body = parseRequestBody(bodyText);
-  if (method === "POST") sortRequestTools(provider, path.split("?", 1)[0], body);
   return { method, path, headers: normalizeRequestHeaders(provider, req.headers), body };
 }
 
@@ -653,6 +657,12 @@ export function serializeRequestSnapshots(snapshots: RequestSnapshot[]): string 
   return snapshots.map(stableStringify).join("\n") + (snapshots.length > 0 ? "\n" : "");
 }
 
+export function parseRequestSnapshots(text: string): RequestSnapshot[] {
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return lines.map(line => JSON.parse(line));
+}
+
 export function requestSnapshotForComparison(provider: string, snapshot: RequestSnapshot): RequestSnapshot {
   if (provider !== "anthropic" || snapshot.method !== "POST" ||
       snapshot.path.split("?", 1)[0] !== "/v1/messages") return snapshot;
@@ -661,10 +671,22 @@ export function requestSnapshotForComparison(provider: string, snapshot: Request
   if (!body || !Array.isArray(body.messages)) return snapshot;
   const messages = body.messages.map(value => {
     const message = requestObject(value);
-    if (message?.role !== "user" || !Array.isArray(message.content)) return value;
+    if (!message || !Array.isArray(message.content)) return value;
     const content = message.content.map(value => {
       const result = requestObject(value);
-      if (result?.type !== "tool_result" || !Array.isArray(result.content) || result.content.length !== 1) {
+      if (message.role === "assistant" && result?.type === "web_search_tool_result" && Array.isArray(result.content)) {
+        return {
+          ...result,
+          content: result.content.map(value => {
+            const hit = requestObject(value);
+            if (hit?.type !== "web_search_result" || hit.page_age !== null) return value;
+            const { page_age: _, ...rest } = hit;
+            return rest;
+          }),
+        };
+      }
+      if (message.role !== "user" || result?.type !== "tool_result" ||
+          !Array.isArray(result.content) || result.content.length !== 1) {
         return value;
       }
       const block = requestObject(result.content[0]);
@@ -679,10 +701,10 @@ export function requestSnapshotForComparison(provider: string, snapshot: Request
 
 function normalizeRequestPath(rawURL: string | undefined): string {
   const target = (rawURL ?? "/").split("#", 1)[0];
-  const url = new URL(target, "http://localhost");
   const queryIndex = target.indexOf("?");
+  const path = queryIndex < 0 ? target : target.slice(0, queryIndex);
   const query = queryIndex < 0 || queryIndex === target.length - 1 ? "" : target.slice(queryIndex);
-  return url.pathname + query;
+  return (path.replace(/^https?:\/\/[^/\\]+/i, "") || "/") + query;
 }
 
 function normalizeRequestHeaders(
@@ -748,80 +770,4 @@ function requestObject(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : undefined;
-}
-
-function sortRequestTools(provider: string, path: string, body: unknown): void {
-  const root = requestObject(body);
-  let envelope: Record<string, unknown> | undefined;
-  if (
-    (provider === "anthropic" && path === "/v1/messages") ||
-    (provider === "openai" && path === "/v1/responses") ||
-    (provider === "openai-compatible" && path === "/v1/chat/completions")
-  ) {
-    envelope = root;
-  } else if (provider === "bedrock" && /^\/model\/[^/]+\/converse(?:-stream)?$/.test(path)) {
-    envelope = requestObject(root?.toolConfig);
-  }
-  if (!envelope || !Array.isArray(envelope.tools) || envelope.tools.length < 2) return;
-  const entries = envelope.tools.map(value => ({ value, key: toolSortKey(value, provider) }));
-  if (entries.some(({ key }) => key === "")) return;
-  if (provider === "anthropic" && new Set(entries.map(({ key }) => key)).size !== entries.length) return;
-  entries.sort((a, b) => Buffer.compare(Buffer.from(a.key), Buffer.from(b.key)));
-  envelope.tools = entries.map(({ value }) => value);
-}
-
-function toolSortKey(value: unknown, provider: string): string {
-  const tool = requestObject(value);
-  const kind = typeof tool?.type === "string" ? tool.type : "";
-  let declaration = tool;
-  if (provider === "anthropic") {
-    if (!tool || Object.hasOwn(tool, "cache_control")) return "";
-    if (!Object.hasOwn(tool, "type")) {
-      if (!requestObject(tool.input_schema)) return "";
-    } else {
-      switch (kind) {
-        case "code_execution_20250825":
-        case "code_execution_20260120":
-        case "tool_search_tool_bm25_20251119":
-        case "tool_search_tool_regex_20251119":
-        case "web_fetch_20260209":
-        case "web_search_20250305":
-          break;
-        default:
-          return "";
-      }
-    }
-  } else if (provider === "bedrock") {
-    declaration = requestObject(tool?.toolSpec);
-  } else if (provider === "openai-compatible") {
-    if (kind !== "function") return "";
-    declaration = requestObject(tool?.function);
-  } else if (provider === "openai") {
-    switch (kind) {
-      case "mcp":
-        return typeof tool?.server_label === "string" && tool.server_label !== ""
-          ? `${tool.server_label}\u0000${kind}` : "";
-      case "function":
-      case "custom":
-      case "namespace":
-        break;
-      case "apply_patch":
-      case "code_interpreter":
-      case "computer":
-      case "file_search":
-      case "image_generation":
-      case "local_shell":
-      case "programmatic_tool_calling":
-      case "shell":
-      case "tool_search":
-      case "web_search":
-      case "web_search_preview":
-        return `\u0000${kind}`;
-      default:
-        return "";
-    }
-  }
-  const name = declaration?.name;
-  if (typeof name !== "string" || name === "") return "";
-  return provider === "anthropic" ? name : `${name}\u0000${kind}`;
 }
