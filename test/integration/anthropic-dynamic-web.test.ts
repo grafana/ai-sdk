@@ -10,8 +10,15 @@ describe("Anthropic implicit code execution from March web tools", () => {
         providerExecuted: true, dynamic: true,
       });
     }
+    const input = { type: "programmatic-tool-call", code: 'print("snowman ☃")\n' };
+    const deltas = chunks.flatMap(chunk =>
+      chunk.type === "tool-input-delta" && chunk.toolCallId === "code-1" ? [chunk.inputTextDelta] : []);
+    expect(deltas[0]).toContain('"type": "programmatic-tool-call"');
+    expect(JSON.parse(deltas.join(""))).toEqual(input);
+    expect(chunks.find(chunk => chunk.type === "tool-input-available" && chunk.toolCallId === "code-1"))
+      .toMatchObject({ input });
     expect(snapshots.at(-1)?.parts.find(part => part.type === "dynamic-tool")).toMatchObject({
-      toolName: "code_execution", toolCallId: "code-1", state: "output-available", providerExecuted: true,
+      toolName: "code_execution", toolCallId: "code-1", state: "output-available", providerExecuted: true, input,
     });
   });
 });
