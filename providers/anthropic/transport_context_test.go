@@ -232,7 +232,7 @@ func TestSDK_RawStreamingRequestEquivalence(t *testing.T) {
 			for _, beta := range params.Betas {
 				opts = append(opts, option.WithHeaderAdd("anthropic-beta", string(beta)))
 			}
-			opts = append(opts, option.WithJSONSet("stream", true))
+			opts = append(opts, option.WithQueryDel("beta"), option.WithJSONSet("stream", true))
 			require.NoError(t, client.Post(context.Background(), "v1/messages?beta=true", params, &response, opts...))
 			decoder := ssestream.NewDecoder(response)
 			rawStream := ssestream.NewStream[sdk.BetaRawMessageStreamEventUnion](decoder, nil)
@@ -251,6 +251,7 @@ func TestSDK_RawStreamingRequestEquivalence(t *testing.T) {
 			require.Len(t, requests, 2)
 			assert.JSONEq(t, requests[0].body, requests[1].body)
 			assert.Equal(t, requests[0].headers, requests[1].headers)
+			assert.Equal(t, "/v1/messages", requests[0].path)
 			assert.Equal(t, requests[0].path, requests[1].path)
 		})
 	}
@@ -411,6 +412,8 @@ func TestModel_VertexTransportContext(t *testing.T) {
 			var body []byte
 			client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 				assert.Equal(t, "Bearer vertex-token", r.Header.Get("Authorization"))
+				assert.Empty(t, r.Header.Get("X-Api-Key"))
+				assert.Empty(t, r.Header.Get("anthropic-version"))
 				assert.Contains(t, r.URL.Path, "/projects/project/locations/us-east5/publishers/anthropic/models/")
 				var err error
 				body, err = io.ReadAll(r.Body)
@@ -439,7 +442,7 @@ func TestModel_VertexTransportContext(t *testing.T) {
 			var wire map[string]any
 			require.NoError(t, json.Unmarshal(body, &wire))
 			assert.NotContains(t, wire, "model")
-			assert.Equal(t, vertexsdk.DefaultVersion, wire["anthropic_version"])
+			assert.Equal(t, "vertex-2023-10-16", wire["anthropic_version"])
 		})
 	}
 }

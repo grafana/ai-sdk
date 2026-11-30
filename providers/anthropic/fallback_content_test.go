@@ -75,7 +75,7 @@ func TestFallbackContent_Continuation(t *testing.T) {
 			p, _, warnings, _, err := buildParams("claude-sonnet-4-6", provider.CallOptions{Prompt: []provider.Message{{Role: provider.RoleAssistant, Content: []provider.ContentPart{before, part, after}}}}, false)
 			require.NoError(t, err)
 			require.Len(t, p.Messages, 1)
-			content := p.Messages[0].Content
+			content := requestMessageContent(t, p.Messages[0])
 			if tc.expected != "" {
 				require.Empty(t, warnings)
 				require.Len(t, content, 3)

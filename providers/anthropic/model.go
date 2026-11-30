@@ -19,7 +19,11 @@ import (
 
 const specVersion = "v4"
 
-const vertexCloudPlatformScope = "https://www.googleapis.com/auth/cloud-platform"
+const (
+	anthropicAPIVersion      = "2023-06-01"
+	vertexAPIVersion         = "vertex-2023-10-16"
+	vertexCloudPlatformScope = "https://www.googleapis.com/auth/cloud-platform"
+)
 
 var vertexGoogleAuth = vertexsdk.WithGoogleAuth
 
@@ -38,7 +42,8 @@ func New(apiKey, modelID string, opts ...Option) provider.LanguageModel {
 	m := &model{
 		client: anthropic.NewClient(
 			option.WithoutEnvironmentDefaults(),
-			option.WithAPIKey(apiKey),
+			option.WithHeader("X-Api-Key", apiKey),
+			option.WithHeader("anthropic-version", anthropicAPIVersion),
 		),
 		requestOpts:  []option.RequestOption{option.WithQueryDel("beta")},
 		modelID:      modelID,
@@ -67,6 +72,7 @@ func NewVertex(ctx context.Context, location, projectID, modelID string, opts ..
 	}
 	m := &model{
 		client:       anthropic.NewClient(authOpt),
+		requestOpts:  []option.RequestOption{option.WithJSONSet("anthropic_version", vertexAPIVersion)},
 		modelID:      modelID,
 		providerName: "anthropic.vertex",
 		resolveModel: ResolveVertexModelID,

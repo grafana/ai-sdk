@@ -344,7 +344,7 @@ func TestNewAnthropic_StaticBearerOverridesOtherAuth(t *testing.T) {
 		assert.NoError(t, err)
 	}))
 	t.Cleanup(server.Close)
-	model, err := NewAnthropic(foundry.Config{BaseURL: server.URL, AuthToken: "foundry-token"}, "claude-sonnet-4-6", "sweden-sonnet", anthropic.WithRequestOptions(option.WithAPIKey("wrong-key"), option.WithHeader("api-key", "wrong-azure-key"), option.WithAuthToken("wrong-token")))
+	model, err := NewAnthropic(foundry.Config{BaseURL: server.URL, AuthToken: "foundry-token"}, "claude-sonnet-4-6", "sweden-sonnet", anthropic.WithRequestOptions(option.WithHeader("x-api-key", "wrong-key"), option.WithHeader("api-key", "wrong-azure-key"), option.WithHeader("Authorization", "Bearer wrong-token")))
 	require.NoError(t, err)
 	_, err = model.DoGenerate(t.Context(), foundryCallOptions())
 	require.NoError(t, err)

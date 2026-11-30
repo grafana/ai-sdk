@@ -89,18 +89,10 @@ func (c Config) RequestOptions() ([]option.RequestOption, error) {
 	if err != nil {
 		return nil, err
 	}
-	apiKey, authToken := strings.TrimSpace(c.APIKey), strings.TrimSpace(c.AuthToken)
-	if c.Credential != nil {
-		// Older Anthropic adapters resolve ambient auth before request middleware.
-		// An explicit non-secret value preempts that chain; middleware replaces it
-		// with the callback credential or aborts before any HTTP request is sent.
-		apiKey = "foundry-credential-callback"
-	}
 	return []option.RequestOption{
 		option.WithoutEnvironmentDefaults(),
 		option.WithBaseURL(baseURL),
-		option.WithAPIKey(apiKey),
-		option.WithAuthToken(authToken),
+		option.WithHeader("anthropic-version", "2023-06-01"),
 		option.WithHTTPClient(&http.Client{CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		}}),

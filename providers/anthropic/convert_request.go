@@ -305,7 +305,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 		switch block.kind {
 		case promptBlockKindSystem:
 			var systemContent []anthropic.BetaTextBlockParam
-			var messageContent []anthropic.BetaContentBlockParamUnion
+			var messageContent []anthropic.BetaSystemMessageParamContentUnion
 			toolChangeCount := 0
 			for _, msg := range block.messages {
 				systemOpts, err := resolveAnthropicSystemMessageOptions(msg.ProviderOptions)
@@ -330,17 +330,25 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 						CacheControl: v.getCacheControl(msg.ProviderOptions, true),
 					}
 					systemContent = append(systemContent, textBlock)
-					messageContent = append(messageContent, anthropic.BetaContentBlockParamUnion{OfText: &textBlock})
+					messageContent = append(messageContent, anthropic.BetaSystemMessageParamContentUnion{OfText: &textBlock})
 				}
 				for _, change := range toolChanges {
+					ref := &anthropic.BetaToolChangeToolReferenceParam{Name: mapping.toProviderToolName(change.ToolName)}
+					switch change.Type {
+					case ToolAddition:
+						messageContent = append(messageContent, anthropic.BetaSystemMessageParamContentUnion{
+							OfToolAddition: &anthropic.BetaRequestToolAdditionBlockParam{
+								Tool: anthropic.BetaRequestToolAdditionBlockToolUnionParam{OfToolReference: ref},
+							},
+						})
+					case ToolRemoval:
+						messageContent = append(messageContent, anthropic.BetaSystemMessageParamContentUnion{
+							OfToolRemoval: &anthropic.BetaRequestToolRemovalBlockParam{
+								Tool: anthropic.BetaRequestToolRemovalBlockToolUnionParam{OfToolReference: ref},
+							},
+						})
+					}
 					toolChangeCount++
-					messageContent = append(messageContent, param.Override[anthropic.BetaContentBlockParamUnion](map[string]any{
-						"type": change.Type,
-						"tool": map[string]any{
-							"type": "tool_reference",
-							"name": mapping.toProviderToolName(change.ToolName),
-						},
-					}))
 				}
 			}
 
@@ -361,8 +369,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 				continue
 			}
 			p.Messages = append(p.Messages, anthropic.BetaMessageParam{
-				Role:    anthropic.BetaMessageParamRoleSystem,
-				Content: messageContent,
+				OfSystem: &anthropic.BetaSystemMessageParam{Content: messageContent},
 			})
 			p.Betas = appendBetaUnique(p.Betas, midConversationSystemBeta)
 			if toolChangeCount > 0 {
@@ -386,10 +393,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 					content = append(content, converted...)
 				}
 			}
-			p.Messages = append(p.Messages, anthropic.BetaMessageParam{
-				Role:    "user",
-				Content: content,
-			})
+			p.Messages = append(p.Messages, anthropic.NewBetaUserMessage(content...))
 		case promptBlockKindAssistant:
 			var content []anthropic.BetaContentBlockParamUnion
 			mcpToolUseIDs := make(map[string]bool)
@@ -413,8 +417,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 			}
 			if len(content) > 0 {
 				p.Messages = append(p.Messages, anthropic.BetaMessageParam{
-					Role:    anthropic.BetaMessageParamRoleAssistant,
-					Content: moveToolUseBlocksToEnd(content),
+					OfAssistant: &anthropic.BetaAssistantMessageParam{Content: moveToolUseBlocksToEnd(content)},
 				})
 				if slices.ContainsFunc(content, func(block anthropic.BetaContentBlockParamUnion) bool {
 					return block.OfCompaction != nil && block.OfCompaction.Signature.Valid()
@@ -427,30 +430,25 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 
 	warnings = append(warnings, v.warnings...)
 
-	if opts.Temperature != nil {
-		temperature := *opts.Temperature
-		if temperature > 1 {
+	temperature, topP, topK := opts.Temperature, opts.TopP, opts.TopK
+	if temperature != nil {
+		value := *temperature
+		if value > 1 {
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "temperature",
-				Details: fmt.Sprintf("%v exceeds anthropic maximum of 1.0. clamped to 1.0", temperature),
+				Details: fmt.Sprintf("%v exceeds anthropic maximum of 1.0. clamped to 1.0", value),
 			})
-			temperature = 1
-		} else if temperature < 0 {
+			value = 1
+		} else if value < 0 {
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "temperature",
-				Details: fmt.Sprintf("%v is below anthropic minimum of 0. clamped to 0", temperature),
+				Details: fmt.Sprintf("%v is below anthropic minimum of 0. clamped to 0", value),
 			})
-			temperature = 0
+			value = 0
 		}
-		p.Temperature = anthropic.Float(temperature)
-	}
-	if opts.TopP != nil {
-		p.TopP = anthropic.Float(*opts.TopP)
-	}
-	if opts.TopK != nil {
-		p.TopK = anthropic.Int(int64(*opts.TopK))
+		temperature = &value
 	}
 	if len(opts.StopSequences) > 0 {
 		p.StopSequences = opts.StopSequences
@@ -618,24 +616,24 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 	}
 
 	if caps.rejectsSamplingParams {
-		if p.Temperature.Valid() {
-			p.Temperature = param.Opt[float64]{}
+		if temperature != nil {
+			temperature = nil
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "temperature",
 				Details: fmt.Sprintf("temperature is not supported by %s and will be ignored", modelID),
 			})
 		}
-		if p.TopK.Valid() {
-			p.TopK = param.Opt[int64]{}
+		if topK != nil {
+			topK = nil
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "topK",
 				Details: fmt.Sprintf("topK is not supported by %s and will be ignored", modelID),
 			})
 		}
-		if p.TopP.Valid() {
-			p.TopP = param.Opt[float64]{}
+		if topP != nil {
+			topP = nil
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "topP",
@@ -650,24 +648,24 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 	// drop the params and emit unsupported warnings.
 	thinkingActive := p.Thinking.OfEnabled != nil || p.Thinking.OfAdaptive != nil || p.Thinking.OfBetweenTools != nil
 	if thinkingActive {
-		if p.Temperature.Valid() {
-			p.Temperature = param.Opt[float64]{}
+		if temperature != nil {
+			temperature = nil
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "temperature",
 				Details: "temperature is not supported when thinking is enabled",
 			})
 		}
-		if p.TopK.Valid() {
-			p.TopK = param.Opt[int64]{}
+		if topK != nil {
+			topK = nil
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "topK",
 				Details: "topK is not supported when thinking is enabled",
 			})
 		}
-		if p.TopP.Valid() {
-			p.TopP = param.Opt[float64]{}
+		if topP != nil {
+			topP = nil
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "topP",
@@ -676,13 +674,30 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 		}
 	}
 
-	if !thinkingActive && caps.isKnownModel && p.Temperature.Valid() && p.TopP.Valid() {
-		p.TopP = param.Opt[float64]{}
+	if !thinkingActive && caps.isKnownModel && temperature != nil && topP != nil {
+		topP = nil
 		warnings = append(warnings, provider.Warning{
 			Type:    provider.WarnUnsupported,
 			Feature: "topP",
 			Details: "topP is not supported when temperature is set. topP is ignored.",
 		})
+	}
+
+	if temperature != nil || topP != nil || topK != nil {
+		fields := p.ExtraFields()
+		if fields == nil {
+			fields = make(map[string]any, 3)
+		}
+		if temperature != nil {
+			fields["temperature"] = *temperature
+		}
+		if topP != nil {
+			fields["top_p"] = *topP
+		}
+		if topK != nil {
+			fields["top_k"] = *topK
+		}
+		p.SetExtraFields(fields)
 	}
 
 	if p.Thinking.OfEnabled != nil {
