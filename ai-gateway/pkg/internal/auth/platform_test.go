@@ -240,6 +240,8 @@ func TestSigningKeys_InlineMemberDecodingAndKeySelection(t *testing.T) {
 		selected, err := keys.Get(ctx, otherKey.KeyID)
 		require.NoError(t, err)
 		assert.True(t, other.PublicKey.Equal(selected.Key))
+		_, err = keys.Get(ctx, strings.ToUpper(otherKey.KeyID))
+		require.ErrorIs(t, err, authn.ErrInvalidSigningKey)
 		authenticator, err := NewPlatformAuthenticator(PlatformConfig{PluginID: testPluginID, Group: testGroup, Keys: keys})
 		require.NoError(t, err)
 		c := chains{t: t, host: host}

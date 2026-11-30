@@ -243,8 +243,8 @@ Recording SHALL map supported prompt, generated, and streamed `file` / `reasonin
 #### Scenario: Tool-call deltas accumulate by tool-call ID
 
 - **GIVEN** a stream emits multiple `PartToolInputDelta` events for the same tool-call ID with incremental JSON argument fragments
-- **WHEN** the recorder is observed
-- **THEN** the recorder SHALL concatenate the argument fragments and apply tool JSON normalization to the resulting value
+- **WHEN** the recorder builds generation output
+- **THEN** it SHALL normalize the non-empty final `PartToolCall.Input` if present, otherwise normalize the concatenated argument fragments
 
 #### Scenario: Streamed media preserves observed assistant-part order
 
@@ -865,7 +865,7 @@ Transformed tool-call inputs, tool results, and input schemas, when present as J
 
 ### Requirement: Signed reasoning metadata is unambiguous before reattachment
 
-Reconstruction SHALL accept original Anthropic reasoning options only if the JSON object contains exactly one `signature` member with a non-empty string value.
+Reconstruction SHALL accept original Anthropic reasoning options only if the JSON object’s sole member is `signature`, with a non-empty string value.
 
 #### Scenario: Repeated signature member fails closed
 
