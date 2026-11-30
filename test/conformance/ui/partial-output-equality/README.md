@@ -1,12 +1,8 @@
 # Partial-output equality
 
-These vectors are synthetic V4 text deltas, not provider recordings. Both
-runners use JSON output mode. The `go` list contains the exact raw bytes
-delivered by Go's `PartialOutputStream()`; the `js` list contains serialized
-values from the pinned TypeScript SDK's `partialOutputStream`. Compare the
-strings directly: comparing parsed floats in Go would hide the regression.
-
-Repeated members let the input change a value while appending deltas to
-one text part. Both decoders use the last value; Go does not rewrite
-duplicate members (or other bytes) in a published snapshot. The expectations
-intentionally differ for precision loss and object member ordering.
+Synthetic V4 text deltas exercise the Go and pinned TypeScript public partial
+streams. Compare the `go` entries as raw bytes to catch lost integer precision;
+the `js` entries are serialized JavaScript values. Repeated names let a later
+delta replace a value without rewriting the input. Go preserves the original
+number spellings and ignores member order; TypeScript compares serialized
+objects after parsing JavaScript numbers.

@@ -72,12 +72,12 @@ func TestUIConformance_PartialOutputEqualityKeepsElementProgress(t *testing.T) {
 type invalidPartialOutput struct{ *output.JSONOutput }
 
 func (invalidPartialOutput) ParsePartial(text string) (any, bool) {
-	snapshot, ok := map[string]string{"a": "1", "ab": "1 2", "abc": "1.0", "abcd": "2"}[text]
+	snapshot, ok := map[string]string{"a": "1", "ab": "9 2", "abc": "9\v", "abcd": " 1 ", "abcde": "2"}[text]
 	return json.RawMessage(snapshot), ok
 }
 
 func TestUIConformance_PartialOutputEqualitySkipsInvalidSnapshots(t *testing.T) {
-	result := aisdk.StreamText(t.Context(), partialEqualityModel("a", "b", "c", "d"),
+	result := aisdk.StreamText(t.Context(), partialEqualityModel("a", "b", "c", "d", "e"),
 		aisdk.WithModelMessages(provider.UserText("test")), aisdk.WithOutput(invalidPartialOutput{output.JSON()}))
 	var deltas, partials []string
 	for part := range result.FullStream() {
@@ -89,7 +89,7 @@ func TestUIConformance_PartialOutputEqualitySkipsInvalidSnapshots(t *testing.T) 
 		partials = append(partials, string(partial))
 	}
 	assert.Equal(t, []string{"1", "2"}, partials)
-	assert.Equal(t, []string{"a", "bcd"}, deltas)
+	assert.Equal(t, []string{"a", "bcde"}, deltas)
 }
 
 func partialEqualityModel(deltas ...string) uiFixtureModel {

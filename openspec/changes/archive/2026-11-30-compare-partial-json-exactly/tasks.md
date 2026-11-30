@@ -1,5 +1,5 @@
-## 1. Validation and implementation
+## 1. Implementation
 
-- [x] Record shared synthetic public-stream vectors and confirm the Go regression fails.
-- [x] Compare parsed partial snapshots with exact decimals and preserve original bytes.
-- [x] Verify element progress, text framing, pinned TypeScript behavior, and Go conformance.
+- [x] Check original Go snapshot bytes and pinned JavaScript publication.
+- [x] Preserve number spellings in the comparison key without normalizing them.
+- [x] Verify unchanged array progress and assembled SSE text.

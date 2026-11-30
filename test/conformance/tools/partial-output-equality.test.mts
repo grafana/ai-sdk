@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { type LanguageModelV4, type LanguageModelV4StreamPart } from "@ai-sdk/provider";
+import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { Output, streamText } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
 
 const vectors = JSON.parse(
   readFileSync(new URL("../ui/partial-output-equality/vectors.json", import.meta.url), "utf8"),
@@ -24,12 +25,7 @@ for (const { name, deltas, js } of vectors) {
         },
       },
     ];
-    const model: LanguageModelV4 = {
-      specificationVersion: "v4",
-      provider: "test",
-      modelId: "test",
-      supportedUrls: {},
-      async doGenerate() { throw new Error("streaming only"); },
+    const model = new MockLanguageModelV4({
       async doStream() {
         return {
           stream: new ReadableStream<LanguageModelV4StreamPart>({
@@ -40,7 +36,7 @@ for (const { name, deltas, js } of vectors) {
           }),
         };
       },
-    };
+    });
     const result = streamText({ model, prompt: "test", maxRetries: 0, output: Output.json() });
     const partials = [];
     for await (const partial of result.partialOutputStream) {

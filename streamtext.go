@@ -1,6 +1,7 @@
 package aisdk
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -2194,6 +2195,20 @@ func (r *StreamTextResult) emitPartialOutput(out Output, text string) bool {
 	r.lastPartialJSON = canonical
 	r.partialOutputStream.send(data)
 	return true
+}
+
+func canonicalPartialJSON(data json.RawMessage) (string, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return "", err
+	}
+	if len(bytes.Trim(data[decoder.InputOffset():], " \t\r\n")) != 0 {
+		return "", errors.New("aisdk: trailing data after partial JSON value")
+	}
+	canonical, err := json.Marshal(value)
+	return string(canonical), err
 }
 
 func (r *StreamTextResult) emitError(err error, onError func(error)) {
