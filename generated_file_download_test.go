@@ -27,6 +27,13 @@ func TestGeneratedFileDownload_DataAndValidation(t *testing.T) {
 		{"base64", "data:text/plain;base64,SGVsbG8=", "Hello"},
 		{"unpadded base64", "data:text/plain;base64,SGVsbG8", "Hello"},
 		{"percent encoded", "data:text/plain,Hello%20World", "Hello World"},
+		{"percent bytes keep plus and comma", "data:text/plain;charset=utf-8,A+B,C%00%FF", "A+B,C\x00\xff"},
+		{"uppercase and escaped base64", "DATA:text/plain;charset=utf-8;BASE64,SGVsbG8%3D", "Hello"},
+		{"base64 parameter is not a marker", "data:text/plain;base64=yes,SGVsbG8=", "SGVsbG8="},
+		{"download does not interpret MIME headers", "data:bad-header;not-a-param,Hello", "Hello"},
+		{"omitted media type", "data:,Hello", "Hello"},
+		{"empty percent payload", "data:text/plain,", ""},
+		{"empty base64 payload", "data:text/plain;base64,", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := downloadGeneratedFile(context.Background(), tc.url)
@@ -41,6 +48,7 @@ func TestGeneratedFileDownload_DataAndValidation(t *testing.T) {
 	require.ErrorContains(t, err, "multiple data sources")
 
 	for _, raw := range []string{
+		"data:text/plain", "data:text/plain,%GG", "data:text/plain;base64,%%", "data:text/plain;base64,***",
 		"ftp://example.com/file", "http://localhost/file", "http://localhost./file",
 		"https://name.local/file", "http://127.0.0.1/file", "http://169.254.169.254/file",
 		"http://[::1]/file", "http://[::ffff:127.0.0.1]/file", "http://[64:ff9b::7f00:1]/file",
@@ -56,6 +64,30 @@ func TestGeneratedFileDownload_DataAndValidation(t *testing.T) {
 	}
 	for _, ip := range []string{"::ffff:127.0.0.1", "::ffff:0:127.0.0.1", "::7f00:1", "64:ff9b:1::7f00:1", "2001:db8::1", "198.51.100.2"} {
 		assert.False(t, isPublicGeneratedFileAddress(netip.MustParseAddr(ip)), ip)
+	}
+}
+
+func TestGeneratedFileDownload_DataURLBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name, url, want string
+	}{
+		{"percent exactly at limit", "data:,%61%62", "ab"},
+		{"base64 exactly at limit", "DATA:;BASE64,%59%57%49%3D", "ab"},
+		{"percent wire bound before unescape", "data:,%%%%%%%", ""},
+		{"base64 wire bound before unescape", "data:;base64,%%%%%%%%%%%%%", ""},
+		{"percent decoded bound", "data:,abc", ""},
+		{"base64 decoded bound", "data:;base64,YWJj", ""},
+		{"noncanonical marker does not relax wire bound", "data:; base64 ,%59%57%49%3D", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := decodeGeneratedFileDataURL(tc.url, 2)
+			if tc.want == "" {
+				require.ErrorContains(t, err, "maximum size of 2 bytes")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(got))
+		})
 	}
 }
 

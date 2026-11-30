@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"mime"
+	"net/url"
 	"sort"
 	"strings"
+	"unicode"
 
+	"github.com/grafana/ai-sdk/internal/dataurl"
 	"github.com/grafana/ai-sdk/internal/mediatype"
 	"github.com/grafana/ai-sdk/internal/toolhistory"
 	"github.com/grafana/ai-sdk/provider"
@@ -670,30 +673,53 @@ func normalizeDataURLFilePart(part provider.ContentPart) (provider.ContentPart, 
 	if part.Data == nil {
 		return part, nil
 	}
-	rawURL := strings.TrimSpace(part.Data.URL)
-	if !strings.HasPrefix(strings.ToLower(rawURL), "data:") {
+	rawURL := strings.TrimLeftFunc(part.Data.URL, unicode.IsSpace)
+	if !dataurl.HasScheme(rawURL) {
 		return part, nil
 	}
-	mediaType, base64Content, ok := splitDataURL(rawURL)
-	if !ok || mediaType == "" || base64Content == "" {
+
+	parsed, ok := dataurl.Parse(rawURL)
+	mediaHeader, _, _ := strings.Cut(parsed.MediaHeader, ";")
+	legacyPayload := strings.TrimRightFunc(parsed.Payload, unicode.IsSpace)
+	if !ok || mediaHeader == "" || legacyPayload == "" {
 		return provider.ContentPart{}, fmt.Errorf("openai: invalid data URL in file part")
 	}
-	part.MediaType = mediaType
-	part.Data = &provider.DataContent{Base64: base64Content}
-	return part, nil
-}
+	part.MediaType = mediaHeader
 
-func splitDataURL(value string) (mediaType string, base64Content string, ok bool) {
-	header, content, found := strings.Cut(value, ",")
-	if !found {
-		return "", "", false
+	data := provider.Base64DataContent(legacyPayload)
+	inline := part
+	inline.Data = &data
+	switch topLevelMediaType(mediaHeader) {
+	case "image":
+		if _, err := resolveFullMediaType(inline); err != nil {
+			return provider.ContentPart{}, err
+		}
+		return part, nil
+	case "audio":
+		if isFullMediaType(mediaHeader) && audioFormat(mediaHeader) == "" {
+			return inline, nil
+		}
+	case "application":
+		if isFullMediaType(mediaHeader) && mediaType(mediaHeader) != "application/pdf" {
+			return inline, nil
+		}
+	case "text":
+	default:
+		return part, nil
 	}
-	prefix, mediaType, found := strings.Cut(header, ":")
-	if !found || strings.ToLower(prefix) != "data" {
-		return "", "", false
+
+	if parsed.IsBase64() {
+		if payload, err := url.PathUnescape(legacyPayload); err == nil {
+			data = provider.Base64DataContent(payload)
+		}
+	} else {
+		payload, err := url.PathUnescape(parsed.Payload)
+		if err != nil {
+			return provider.ContentPart{}, fmt.Errorf("openai: invalid data URL in file part: %w", err)
+		}
+		data = provider.BytesDataContent([]byte(payload))
 	}
-	mediaType, _, _ = strings.Cut(mediaType, ";")
-	return mediaType, content, true
+	return inline, nil
 }
 
 func mediaType(value string) string {
