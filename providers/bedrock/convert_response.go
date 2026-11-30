@@ -3,6 +3,7 @@ package bedrock
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"sort"
 	"strconv"
@@ -324,16 +325,11 @@ func javascriptArrayIndex(key string) (uint64, bool) {
 }
 
 func encodeJSONString(out *bytes.Buffer, value string) error {
-	var encoded bytes.Buffer
-	encoder := json.NewEncoder(&encoded)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(value); err != nil {
-		return err
+	quoted, err := jsontext.AppendQuote(nil, value)
+	if err != nil {
+		return fmt.Errorf("bedrock: encoding JSON string: %w", err)
 	}
-	text := strings.TrimSuffix(encoded.String(), "\n")
-	text = strings.ReplaceAll(text, `\u2028`, "\u2028")
-	text = strings.ReplaceAll(text, `\u2029`, "\u2029")
-	out.WriteString(text)
+	out.Write(quoted)
 	return nil
 }
 
