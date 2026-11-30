@@ -11,84 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestStreamAdapter_CodeExecutionProgressiveInput(t *testing.T) {
-	for _, tc := range []struct {
-		name, tool, initial, want string
-		fragments, beforeStop     []string
-	}{
-		{
-			name:       "late code streams non-code member",
-			tool:       "code_execution",
-			initial:    "{}",
-			fragments:  []string{`{"a":9007199254740993`, `,"code":"print(1)"}`},
-			beforeStop: []string{`{"a":9007199254740993`, `,"code":"print(1)"`},
-			want:       `{"a":9007199254740993,"code":"print(1)","type": "programmatic-tool-call"}`,
-		},
-		{
-			name:       "prepopulated code preserves order and bytes",
-			tool:       "code_execution",
-			initial:    `{"code":"print(1)", "a":9007199254740993}`,
-			beforeStop: []string{`{"type": "programmatic-tool-call","code":"print(1)", "a":9007199254740993}`},
-			want:       `{"type": "programmatic-tool-call","code":"print(1)", "a":9007199254740993}`,
-		},
-		{
-			name:       "empty start placeholder at stop",
-			tool:       "bash_code_execution",
-			initial:    "{}",
-			fragments:  []string{""},
-			beforeStop: []string{""},
-			want:       `{"type": "bash_code_execution"}`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			a := &streamAdapter{blocks: make(map[int64]*blockState), serverToolCalls: make(map[string]string)}
-			ch := make(chan provider.StreamPart, 12)
-			emit := func(raw string) {
-				t.Helper()
-				require.NoError(t, a.handleEvent(unmarshalEvent(t, raw), ch))
-			}
-			emit(fmt.Sprintf(`{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"exec","name":%q,"input":%s}}`, tc.tool, tc.initial))
-			require.NotEmpty(t, ch)
-			require.Equal(t, provider.PartToolInputStart, (<-ch).Type)
-			emitFragment := func(fragment string) {
-				t.Helper()
-				quoted, err := json.Marshal(fragment)
-				require.NoError(t, err)
-				emit(fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%s}}`, quoted))
-			}
-			var deltas string
-			for i, want := range tc.beforeStop {
-				if len(tc.fragments) != 0 {
-					emitFragment(tc.fragments[i])
-				}
-				if want == "" {
-					require.Empty(t, ch)
-					continue
-				}
-				require.Len(t, ch, 1)
-				p := <-ch
-				assert.Equal(t, provider.PartToolInputDelta, p.Type)
-				assert.Equal(t, want, p.Delta)
-				deltas += p.Delta
-			}
-			emit(`{"type":"content_block_stop","index":0}`)
-			close(ch)
-			var final provider.StreamPart
-			for p := range ch {
-				if p.Type == provider.PartToolInputDelta {
-					deltas += p.Delta
-				}
-				if p.Type == provider.PartToolCall {
-					final = p
-				}
-			}
-			require.Equal(t, provider.PartToolCall, final.Type)
-			assert.Equal(t, tc.want, final.Input)
-			assert.Equal(t, final.Input, deltas)
-		})
-	}
-}
-
 func TestStreamAdapter_CodeExecutionArgumentSplits(t *testing.T) {
 	for _, tc := range []struct {
 		name, tool, input, want string
@@ -97,77 +19,150 @@ func TestStreamAdapter_CodeExecutionArgumentSplits(t *testing.T) {
 		{"bash explicit type", "bash_code_execution", `{"command":"echo hi","type":null}`, `{"command":"echo hi","type":null}`},
 		{"editor", "text_editor_code_execution", ` {"command":"view","path":"/tmp/\"x\\y\""}`, `{"type":"text_editor_code_execution","command":"view","path":"/tmp/\"x\\y\""}`},
 		{"empty editor object", "text_editor_code_execution", " { \n } ", `{"type":"text_editor_code_execution"}`},
-		{"programmatic", "code_execution", `{"code" : "print(\"☃\")\n","n":9007199254740993}`, `{"type":"programmatic-tool-call","code":"print(\"☃\")\n","n":9007199254740993}`},
-		{"programmatic late code", "code_execution", " \t" + `{"extra":{"type":"nested"},"co\u0064e":"print(1)"}` + " \n", `{"type":"programmatic-tool-call","extra":{"type":"nested"},"code":"print(1)"}`},
-		{"programmatic late type", "code_execution", `{"code":"print(1)","type":null}`, `{"code":"print(1)","type":null}`},
-		{"generic without code", "code_execution", `{"nested":{"code":"not top-level"}}`, `{"nested":{"code":"not top-level"}}`},
-		{"malformed", "code_execution", `{"extra":"unfinished`, ""},
-		{"malformed with early default", "code_execution", `{"code":"unfinished`, ""},
-		{"trailing document", "code_execution", `{"first":0,"code":"ok"} {}`, ""},
+		{"programmatic", "code_execution", `{"code":"print(\"☃\")\n","n":9007199254740993}`, `{"type":"programmatic-tool-call","code":"print(\"☃\")\n","n":9007199254740993}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mapping := newToolNameMapping([]provider.Tool{{Type: provider.ToolTypeProvider, ID: "anthropic.code_execution_20250825", Name: "execute"}})
 			for split := range len(tc.input) + 1 {
 				if split < len(tc.input) && tc.input[split]&0xc0 == 0x80 {
 					continue
 				}
 				t.Run(fmt.Sprintf("byte_%d", split), func(t *testing.T) {
-					a := &streamAdapter{blocks: make(map[int64]*blockState), mapping: mapping, serverToolCalls: make(map[string]string), markCodeExecutionDynamic: true}
-					ch := make(chan provider.StreamPart, 16)
-					emit := func(raw string) {
-						t.Helper()
-						require.NoError(t, a.handleEvent(unmarshalEvent(t, raw), ch))
-					}
-					emit(fmt.Sprintf(`{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"exec","name":%q,"input":{}}}`, tc.tool))
-					start := <-ch
-					require.Equal(t, provider.PartToolInputStart, start.Type)
-					assert.Equal(t, "execute", start.ToolName)
-					assert.Equal(t, "exec", start.ID)
-					assert.True(t, start.ProviderExecuted)
-					assert.Equal(t, ptrBool(true), start.Dynamic)
-
-					for _, fragment := range []string{tc.input[:split], tc.input[split:]} {
-						quoted, err := json.Marshal(fragment)
-						require.NoError(t, err)
-						emit(fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%s}}`, quoted))
-					}
-					if tc.want != `{"type":"text_editor_code_execution"}` {
-						assert.Positive(t, len(ch), "must emit input before stop")
-					}
-					emit(`{"type":"content_block_stop","index":0}`)
-					close(ch)
-					var parts []provider.StreamPart
-					for p := range ch {
-						parts = append(parts, p)
-					}
-					require.GreaterOrEqual(t, len(parts), 3)
-					var deltas strings.Builder
-					for _, p := range parts[:len(parts)-2] {
-						require.Equal(t, provider.PartToolInputDelta, p.Type)
-						assert.Equal(t, "exec", p.ID)
-						assert.NotEmpty(t, p.Delta)
-						deltas.WriteString(p.Delta)
-					}
-					end, call := parts[len(parts)-2], parts[len(parts)-1]
-					require.Equal(t, provider.PartToolInputEnd, end.Type)
-					assert.Equal(t, "exec", end.ID)
-					require.Equal(t, provider.PartToolCall, call.Type)
-					assert.Equal(t, "exec", call.ToolCallID)
-					assert.Equal(t, "execute", call.ToolName)
-					assert.True(t, call.ProviderExecuted)
-					assert.Equal(t, ptrBool(true), call.Dynamic)
-					assert.Equal(t, call.Input, deltas.String())
-					if tc.want == "" {
-						assert.Equal(t, tc.input, strings.Replace(call.Input, `"type": "programmatic-tool-call",`, "", 1))
-						assert.False(t, json.Valid([]byte(call.Input)))
+					deltas, stop, call := codeExecutionParts(t, tc.tool, "{}", tc.input[:split], tc.input[split:])
+					assert.Empty(t, stop)
+					assert.JSONEq(t, tc.want, call.Input)
+					if tc.tool != "code_execution" || split == 0 || split >= len(`{"code":`) {
+						assert.Equal(t, call.Input, strings.Join(deltas, ""))
 					} else {
-						assert.JSONEq(t, tc.want, call.Input)
-						if strings.Contains(tc.input, `9007199254740993`) {
-							assert.Contains(t, call.Input, `9007199254740993`)
-						}
+						assert.Equal(t, []string{tc.input[:split], tc.input[split:]}, deltas)
+					}
+					if tc.tool == "code_execution" {
+						assert.Contains(t, call.Input, "9007199254740993")
 					}
 				})
 			}
 		})
 	}
+}
+
+func TestStreamAdapter_CodeExecutionKnownSubtypePreview(t *testing.T) {
+	a := &streamAdapter{blocks: make(map[int64]*blockState), serverToolCalls: make(map[string]string)}
+	ch := make(chan provider.StreamPart, 8)
+	require.NoError(t, a.handleEvent(unmarshalEvent(t, `{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"exec","name":"bash_code_execution","input":{}}}`), ch))
+	require.Len(t, ch, 1)
+	require.Equal(t, provider.PartToolInputStart, (<-ch).Type)
+	for _, tc := range []struct{ fragment, want string }{
+		{`{`, ""},
+		{`"command":`, `{"type": "bash_code_execution","command":`},
+		{`"echo hi"}`, `"echo hi"}`},
+	} {
+		quoted, err := json.Marshal(tc.fragment)
+		require.NoError(t, err)
+		event := unmarshalEvent(t, fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%s}}`, quoted))
+		require.NoError(t, a.handleEvent(event, ch))
+		if tc.want == "" {
+			require.Empty(t, ch)
+		} else {
+			require.Len(t, ch, 1)
+			assert.Equal(t, tc.want, (<-ch).Delta)
+		}
+	}
+}
+
+func TestStreamAdapter_CodeExecutionPreviewAndCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, initial, final string
+		fragments, deltas          []string
+		stop                       string
+	}{
+		{"late code", "code_execution", "{}", `{"type": "programmatic-tool-call","extra":{"type":null},"n":9007199254740993,"code":"x"}`,
+			[]string{`{"extra":{"type":null},"n":9007199254740993`, `,"code":"x"}`}, nil, ""},
+		{"escaped key", "code_execution", "{}", `{"type": "programmatic-tool-call","co\u0064e":"x"}`,
+			[]string{`{"co\u00`, `64e":"x"}`}, nil, ""},
+		{"nested code only", "code_execution", "{}", `{"nested":{"code":"x"}}`, []string{`{"nested":{"code":"x"}}`}, nil, ""},
+		{"explicit null", "code_execution", "{}", `{"other":0,"code":"x","type":null}`,
+			[]string{`{"other":0,`, `"code":"x","type":null}`}, nil, ""},
+		{"explicit null overrides early tag", "code_execution", "{}", `{"type": "programmatic-tool-call","code":"x","type":null}`,
+			[]string{`{"code":`, `"x","type":null}`}, []string{`{"type": "programmatic-tool-call","code":`, `"x","type":null}`}, ""},
+		{"malformed after early tag", "code_execution", "{}", `{"type": "programmatic-tool-call","code":"unfinished`,
+			[]string{`{"code":`, `"unfinished`}, []string{`{"type": "programmatic-tool-call","code":`, `"unfinished`}, ""},
+		{"trailing document", "code_execution", "{}", `{"other":0,"code":"x"} {}`, []string{`{"other":0,"code":"x"}`, ` {}`}, nil, ""},
+		{"prepopulated", "code_execution", `{"code":"x", "a":9007199254740993}`, `{"type": "programmatic-tool-call","code":"x", "a":9007199254740993}`,
+			nil, []string{`{"type": "programmatic-tool-call","code":"x", "a":9007199254740993}`}, ""},
+		{"incomplete subtype", "bash_code_execution", "{}", " { ", []string{" { "}, []string{}, " { "},
+		{"empty start", "bash_code_execution", "{}", `{"type": "bash_code_execution"}`, nil, nil, `{"type": "bash_code_execution"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deltas, stop, call := codeExecutionParts(t, tc.tool, tc.initial, tc.fragments...)
+			want := tc.deltas
+			if want == nil {
+				want = tc.fragments
+			}
+			if len(want) == 0 {
+				assert.Empty(t, deltas)
+			} else {
+				assert.Equal(t, want, deltas, "preview deltas before block stop")
+			}
+			assert.Equal(t, tc.stop, stop)
+			assert.Equal(t, tc.final, call.Input)
+			if tc.name == "explicit null overrides early tag" {
+				assert.JSONEq(t, `{"code":"x","type":null}`, call.Input)
+			}
+		})
+	}
+}
+
+func codeExecutionParts(t *testing.T, tool, initial string, fragments ...string) ([]string, string, provider.StreamPart) {
+	t.Helper()
+	mapping := newToolNameMapping([]provider.Tool{{Type: provider.ToolTypeProvider, ID: "anthropic.code_execution_20250825", Name: "execute"}})
+	a := &streamAdapter{blocks: make(map[int64]*blockState), serverToolCalls: make(map[string]string), mapping: mapping, markCodeExecutionDynamic: true}
+	ch := make(chan provider.StreamPart, 16)
+	emit := func(raw string) {
+		t.Helper()
+		require.NoError(t, a.handleEvent(unmarshalEvent(t, raw), ch))
+	}
+	emit(fmt.Sprintf(`{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"exec","name":%q,"input":%s}}`, tool, initial))
+	require.NotEmpty(t, ch)
+	start := <-ch
+	assert.Equal(t, provider.PartToolInputStart, start.Type)
+	assert.Equal(t, "exec", start.ID)
+	assert.Equal(t, "execute", start.ToolName)
+	assert.True(t, start.ProviderExecuted)
+	assert.Equal(t, ptrBool(true), start.Dynamic)
+	var previews []string
+	readDelta := func() string {
+		t.Helper()
+		p := <-ch
+		require.Equal(t, provider.PartToolInputDelta, p.Type)
+		assert.Equal(t, "exec", p.ID)
+		return p.Delta
+	}
+	if len(ch) != 0 {
+		previews = append(previews, readDelta())
+	}
+	for _, fragment := range fragments {
+		quoted, err := json.Marshal(fragment)
+		require.NoError(t, err)
+		emit(fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%s}}`, quoted))
+		if tool == "code_execution" && fragment != "" {
+			require.Len(t, ch, 1, "generic fragments must be delivered on arrival")
+		}
+		if len(ch) != 0 {
+			previews = append(previews, readDelta())
+		}
+	}
+	emit(`{"type":"content_block_stop","index":0}`)
+	var stop string
+	if len(ch) == 3 {
+		stop = readDelta()
+	}
+	require.Len(t, ch, 2)
+	end, call := <-ch, <-ch
+	assert.Equal(t, provider.PartToolInputEnd, end.Type)
+	assert.Equal(t, "exec", end.ID)
+	assert.Equal(t, provider.PartToolCall, call.Type)
+	assert.Equal(t, "exec", call.ToolCallID)
+	assert.Equal(t, "execute", call.ToolName)
+	assert.True(t, call.ProviderExecuted)
+	assert.Equal(t, ptrBool(true), call.Dynamic)
+	return previews, stop, call
 }

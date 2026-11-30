@@ -11,100 +11,70 @@ const (
 )
 
 type codeExecutionInput struct {
-	wireName  string
-	pending   string
-	emitted   strings.Builder
-	started   bool
-	deferType bool
+	wireName string
+	prefix   string
+	input    strings.Builder
 }
 
 func (s *codeExecutionInput) append(delta string) string {
 	if delta == "" {
 		return ""
 	}
-	delta = s.pending + delta
-	if !s.started {
-		var ready bool
-		delta, ready, s.deferType = codeExecutionPrefix(delta, s.wireName)
-		if !ready {
-			s.pending = delta
-			return ""
+	if s.input.Len() == 0 {
+		if s.wireName == "code_execution" {
+			if strings.HasPrefix(strings.TrimLeft(delta, jsonWhitespace), `{"code":`) {
+				delta = prependCodeType(delta, programmaticCallType, ",")
+			}
+		} else {
+			delta = s.prefix + delta
+			object := strings.TrimLeft(delta, jsonWhitespace)
+			if object == "" || object[0] == '{' && strings.TrimLeft(object[1:], jsonWhitespace) == "" {
+				s.prefix = delta
+				return ""
+			}
+			s.prefix = ""
+			if object[0] == '{' {
+				switch strings.TrimLeft(object[1:], jsonWhitespace)[0] {
+				case '"':
+					delta = prependCodeType(delta, s.wireName, ",")
+				case '}':
+					delta = prependCodeType(delta, s.wireName, "")
+				}
+			}
 		}
-		s.started = true
 	}
-	s.pending = ""
-	if s.deferType {
-		if trimmed := strings.TrimRight(delta, jsonWhitespace); strings.HasSuffix(trimmed, "}") {
-			end := len(trimmed) - 1
-			s.pending, delta = delta[end:], delta[:end]
-		}
-	}
-	s.emitted.WriteString(delta)
+	s.input.WriteString(delta)
 	return delta
 }
 
-func codeExecutionPrefix(input, wireName string) (delta string, ready, deferType bool) {
-	object := strings.TrimLeft(input, jsonWhitespace)
-	if object == "" {
-		return input, false, false
+func (s *codeExecutionInput) finish() (delta, input string) {
+	if s.prefix != "" {
+		return s.prefix, s.prefix
 	}
-	if object[0] != '{' {
-		return input, true, false
+	input = s.input.String()
+	if input == "" {
+		delta = s.append("{}")
+		return delta, delta
 	}
-	member := strings.TrimLeft(object[1:], jsonWhitespace)
-	if member == "" {
-		return input, false, false
+	if s.wireName == "code_execution" {
+		input = completeProgrammaticInput(input)
 	}
-	discriminator := wireName
-	comma := ","
-	if wireName == "code_execution" {
-		if member[0] == '}' {
-			return input, true, false
-		}
-		const codeKey = `"code"`
-		if strings.HasPrefix(member, codeKey) {
-			rest := strings.TrimLeft(member[len(codeKey):], jsonWhitespace)
-			if rest == "" {
-				return input, false, false
-			}
-			if rest[0] != ':' {
-				return input, true, false
-			}
-		} else {
-			if strings.HasPrefix(codeKey, member) {
-				return input, false, false
-			}
-			return input, true, true
-		}
-		discriminator = programmaticCallType
-	} else {
-		switch member[0] {
-		case '}':
-			comma = ""
-		case '"':
-		default:
-			return input, true, false
-		}
-	}
-	afterBrace := len(input) - len(object) + 1
-	return input[:afterBrace] + `"type": "` + discriminator + `"` + comma + input[afterBrace:], true, false
+	return "", input
 }
 
-func (s *codeExecutionInput) finish() (delta, input string) {
-	delta = s.pending
-	if s.deferType && strings.HasPrefix(delta, "}") {
-		var fields map[string]json.RawMessage
-		if json.Unmarshal([]byte(s.emitted.String()+delta), &fields) == nil {
-			_, hasCode := fields["code"]
-			_, hasType := fields["type"]
-			if hasCode && !hasType {
-				delta = `,"type": "` + programmaticCallType + `"` + delta
-			}
+func completeProgrammaticInput(input string) string {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(input), &fields) == nil {
+		_, hasCode := fields["code"]
+		_, hasType := fields["type"]
+		if hasCode && !hasType {
+			return prependCodeType(input, programmaticCallType, ",")
 		}
 	}
-	if s.emitted.Len() == 0 && delta == "" {
-		delta, _, _ = codeExecutionPrefix("{}", s.wireName)
-	}
-	s.emitted.WriteString(delta)
-	return delta, s.emitted.String()
+	return input
+}
+
+func prependCodeType(input, discriminator, separator string) string {
+	afterBrace := len(input) - len(strings.TrimLeft(input, jsonWhitespace)) + 1
+	return input[:afterBrace] + `"type": "` + discriminator + `"` + separator + input[afterBrace:]
 }

@@ -96,33 +96,24 @@ The Anthropic provider SHALL support the following bash provider-defined tool ID
 - **THEN** it produces a tool with `type: "bash_20250124"` and `name: "bash"`
 - **AND** returns beta `"computer-use-2025-01-24"`
 
-### Requirement: Chunk-independent code execution input
+### Requirement: Code execution preview and completed input
 
-For Anthropic server-executed code calls, concatenated input deltas SHALL yield
-the same arguments as the final tool call, regardless of provider chunk splits.
-Bash and text editor wire names SHALL map through `code_execution`; their wire
-names supply the default input discriminator. For generic `code_execution`, a
-top-level `code` member supplies the default `programmatic-tool-call` discriminator.
-An explicit input `type`, including null, SHALL take precedence.
+Bash and text editor wire names SHALL map through `code_execution` and supply
+the default input `type`. Generic `code_execution` SHALL add the default
+`programmatic-tool-call` type for a complete JSON object with a top-level `code`
+member and no `type`. An explicit `type`, including null, takes precedence under
+ordinary last-key-wins decoding.
 
-#### Scenario: Early discriminator for known code tool shapes
+#### Scenario: Known early preview discriminator
 
-- **WHEN** a bash or text editor block streams an object, or a generic code execution block starts with an ordinary `"code":` member
-- **THEN** the discriminator is emitted with the first usable input prefix, even when whitespace, the opening brace, or that member is split across deltas
-- **AND** later input continues streaming progressively
-- **AND** if the provider supplies its own `type` after an early default, the original member is preserved and takes precedence under ordinary last-key-wins decoding
+- **WHEN** a bash or text editor block streams an object, or a generic block's first nonempty fragment starts with the ordinary `{"code":` prefix after leading whitespace
+- **THEN** the adapter emits the default discriminator with the initial preview and streams subsequent input incrementally
 
-#### Scenario: Generic code member appears later
+#### Scenario: Ambiguous generic preview
 
-- **WHEN** a generic `code_execution` block starts with a different member
-- **THEN** the input streams incrementally, with at most a possible closing brace and trailing whitespace retained after the first member is recognized
-- **AND** a discriminator is added at completion only for a complete JSON object with top-level `code` and without `type`, without reserializing its other members
-
-#### Scenario: Malformed streamed input
-
-- **WHEN** the accumulated code execution input is malformed
-- **THEN** the adapter does not repair it or choose a late discriminator from it
-- **AND** the final call retains the streamed input, including any default already emitted
+- **WHEN** the generic code key is split, escaped, or follows another member
+- **THEN** the adapter forwards the fragments unchanged and may add a default only to the final call after decoding the complete object
+- **AND** final projection preserves other argument bytes and does not repair malformed input
 
 ### Requirement: Non-streaming programmatic tool call type injection
 

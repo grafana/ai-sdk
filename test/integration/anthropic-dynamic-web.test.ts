@@ -13,8 +13,8 @@ describe("Anthropic implicit code execution from March web tools", () => {
     const input = { type: "programmatic-tool-call", code: 'print("snowman ☃")\n' };
     const deltas = chunks.flatMap(chunk =>
       chunk.type === "tool-input-delta" && chunk.toolCallId === "code-1" ? [chunk.inputTextDelta] : []);
-    expect(deltas[0]).toContain('"type": "programmatic-tool-call"');
-    expect(JSON.parse(deltas.join(""))).toEqual(input);
+    expect(deltas).toEqual([' {\n"code"', ' : "print(\\\"snowman ☃\\\")\\n"} ']);
+    expect(JSON.parse(deltas.join(""))).toEqual({ code: input.code });
     expect(chunks.find(chunk => chunk.type === "tool-input-available" && chunk.toolCallId === "code-1"))
       .toMatchObject({ input });
     expect(snapshots.at(-1)?.parts.find(part => part.type === "dynamic-tool")).toMatchObject({

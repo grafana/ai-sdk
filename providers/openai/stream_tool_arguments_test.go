@@ -84,7 +84,11 @@ func TestStream_ToolArgumentSplits(t *testing.T) {
 						}
 					}
 					if fieldDone {
-						send(tc.eventType+".done", map[string]any{tc.field: payload})
+						fieldValue := payload
+						if !tc.providerExecuted && wantPayload != payload {
+							fieldValue = "different field-done diff"
+						}
+						send(tc.eventType+".done", map[string]any{tc.field: fieldValue})
 					}
 					beforeItemDone := len(ch)
 					send("response.output_item.done", completed)
