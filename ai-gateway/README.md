@@ -15,9 +15,8 @@ client.
   this on Grafana's nightly image.
 - The `appplugins.loadAppManifest`, `appplugins.registerAPIServer` and
   `grafana.useRouterMiddleware` feature toggles. The last one is experimental.
-- The plugin is published only to the dev plugin catalog for Grafana Cloud.
-  For other Grafana instances, build it from this directory and allow it as an
-  unsigned plugin.
+- For self-hosted Grafana, build the plugin from this repository and allow it
+  as an unsigned plugin.
 
 ## Install
 
