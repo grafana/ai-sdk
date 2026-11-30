@@ -91,6 +91,11 @@ Per-call `OpenAIOptions` cover compatible reasoning and schema settings where
 the server supports them. Unsupported values may be ignored or rejected by the
 server, so include the target implementation in integration tests.
 
+When passing raw `openaiCompatible` options on prompt messages or parts, the
+adapter preserves JSON numbers without rounding them to `float64`. These
+extensions override same-name fields at their location, except that a generated
+Google thought signature replaces the extension's tool-call `extra_content`.
+
 ## Read tool-call arguments
 
 Direct `DoGenerate` results and completed `DoStream` tool-call parts preserve

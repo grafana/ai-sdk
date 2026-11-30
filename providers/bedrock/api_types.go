@@ -27,8 +27,8 @@ func (in converseInput) MarshalJSON() ([]byte, error) {
 	type converseInputAlias converseInput
 
 	base, err := json.Marshal(converseInputAlias(in))
-	if err != nil {
-		return nil, err
+	if err != nil || len(in.passthrough) == 0 {
+		return base, err
 	}
 
 	var fields map[string]json.RawMessage
@@ -36,14 +36,9 @@ func (in converseInput) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	for key, value := range in.passthrough {
-		fields[key] = value
-	}
-	if in.ToolConfig != nil {
-		toolConfig, err := json.Marshal(in.ToolConfig)
-		if err != nil {
-			return nil, err
+		if key != "toolConfig" || in.ToolConfig == nil {
+			fields[key] = value
 		}
-		fields["toolConfig"] = toolConfig
 	}
 	return json.Marshal(fields)
 }

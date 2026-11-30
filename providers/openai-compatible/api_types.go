@@ -2,66 +2,50 @@ package openaicompatible
 
 import "encoding/json"
 
-func marshalWithExtra(value any, extra map[string]any) ([]byte, error) {
-	if len(extra) == 0 {
-		return json.Marshal(value)
+func marshalWithExtra(value any, extra map[string]json.RawMessage, protectedKey string) ([]byte, error) {
+	base, err := json.Marshal(value)
+	if err != nil || len(extra) == 0 {
+		return base, err
 	}
 
-	base, err := json.Marshal(value)
-	if err != nil {
-		return nil, err
-	}
-	var fields map[string]any
+	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(base, &fields); err != nil {
 		return nil, err
 	}
 	for k, v := range extra {
-		fields[k] = v
+		if protectedKey == "" || k != protectedKey {
+			fields[k] = v
+		}
 	}
 	return json.Marshal(fields)
 }
 
 type chatMessage struct {
-	Role             string         `json:"role"`
-	Content          any            `json:"content,omitempty"`
-	ReasoningContent string         `json:"reasoning_content,omitempty"`
-	ToolCalls        []chatToolCall `json:"tool_calls,omitempty"`
-	ToolCallID       string         `json:"tool_call_id,omitempty"`
-	ExtraFields      map[string]any `json:"-"`
+	Role             string                     `json:"role"`
+	Content          any                        `json:"content,omitempty"`
+	ReasoningContent string                     `json:"reasoning_content,omitempty"`
+	ToolCalls        []chatToolCall             `json:"tool_calls,omitempty"`
+	ToolCallID       string                     `json:"tool_call_id,omitempty"`
+	ExtraFields      map[string]json.RawMessage `json:"-"`
 }
 
 func (m chatMessage) MarshalJSON() ([]byte, error) {
 	type alias chatMessage
-	return marshalWithExtra(alias(m), m.ExtraFields)
+	return marshalWithExtra(alias(m), m.ExtraFields, "")
 }
 
 type chatContentPart struct {
-	Type        string          `json:"type"`
-	Text        string          `json:"text,omitempty"`
-	ImageURL    *imageURLPart   `json:"image_url,omitempty"`
-	InputAudio  *inputAudioPart `json:"input_audio,omitempty"`
-	File        *filePart       `json:"file,omitempty"`
-	ExtraFields map[string]any  `json:"-"`
+	Type        string                     `json:"type"`
+	Text        *string                    `json:"text,omitempty"`
+	ImageURL    *imageURLPart              `json:"image_url,omitempty"`
+	InputAudio  *inputAudioPart            `json:"input_audio,omitempty"`
+	File        *filePart                  `json:"file,omitempty"`
+	ExtraFields map[string]json.RawMessage `json:"-"`
 }
 
 func (p chatContentPart) MarshalJSON() ([]byte, error) {
-	fields := map[string]any{"type": p.Type}
-	if p.Type == "text" {
-		fields["text"] = p.Text
-	}
-	if p.ImageURL != nil {
-		fields["image_url"] = p.ImageURL
-	}
-	if p.InputAudio != nil {
-		fields["input_audio"] = p.InputAudio
-	}
-	if p.File != nil {
-		fields["file"] = p.File
-	}
-	for k, v := range p.ExtraFields {
-		fields[k] = v
-	}
-	return json.Marshal(fields)
+	type alias chatContentPart
+	return marshalWithExtra(alias(p), p.ExtraFields, "")
 }
 
 type imageURLPart struct {
@@ -92,34 +76,20 @@ type toolFunction struct {
 }
 
 type chatToolCall struct {
-	ID           string           `json:"id"`
-	Type         string           `json:"type"`
-	Function     toolCallFunction `json:"function"`
-	ExtraContent *extraContent    `json:"extra_content,omitempty"`
-	ExtraFields  map[string]any   `json:"-"`
+	ID           string                     `json:"id"`
+	Type         string                     `json:"type"`
+	Function     toolCallFunction           `json:"function"`
+	ExtraContent *extraContent              `json:"extra_content,omitempty"`
+	ExtraFields  map[string]json.RawMessage `json:"-"`
 }
 
 func (tc chatToolCall) MarshalJSON() ([]byte, error) {
 	type alias chatToolCall
-	out, err := marshalWithExtra(alias(tc), tc.ExtraFields)
-	if err != nil || tc.ExtraContent == nil {
-		return out, err
+	protectedKey := ""
+	if tc.ExtraContent != nil {
+		protectedKey = "extra_content"
 	}
-
-	var fields map[string]any
-	if err := json.Unmarshal(out, &fields); err != nil {
-		return nil, err
-	}
-	extra, err := json.Marshal(tc.ExtraContent)
-	if err != nil {
-		return nil, err
-	}
-	var extraValue any
-	if err := json.Unmarshal(extra, &extraValue); err != nil {
-		return nil, err
-	}
-	fields["extra_content"] = extraValue
-	return json.Marshal(fields)
+	return marshalWithExtra(alias(tc), tc.ExtraFields, protectedKey)
 }
 
 type toolCallFunction struct {

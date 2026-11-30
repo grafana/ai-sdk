@@ -12,7 +12,7 @@ func TestUIMessage_WirePartPresence(t *testing.T) {
 	approved := false
 	wantParts := []string{
 		`{"type":"text","text":""}`,
-		`{"type":"tool-example","toolCallId":"c","toolName":"example","state":"approval-responded","approval":{"approved":false}}`,
+		`{"type":"tool-example","toolCallId":"c","toolName":"example","state":"approval-responded","approval":{"id":"a","approved":false}}`,
 		`{"type":"file","mediaType":"application/pdf","url":"","providerReference":{}}`,
 		`{"type":"file","mediaType":"application/pdf","url":""}`,
 		`{"type":"data-example","id":"d","data":null}`,
@@ -20,7 +20,7 @@ func TestUIMessage_WirePartPresence(t *testing.T) {
 	}
 	got, err := json.Marshal(UIMessage{Parts: []Part{
 		TextPart{},
-		ToolInvocationPart{ToolCallID: "c", ToolName: "example", State: ToolStateApprovalResponded, Approval: &ToolApproval{Approved: &approved}},
+		ToolInvocationPart{ToolCallID: "c", ToolName: "example", State: ToolStateApprovalResponded, Approval: &ToolApproval{ID: "a", Approved: &approved}},
 		FilePart{MediaType: "application/pdf", ProviderReference: map[string]string{}},
 		FilePart{MediaType: "application/pdf"},
 		DataPart{DataName: "example", ID: "d"},

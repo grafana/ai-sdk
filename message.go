@@ -171,19 +171,20 @@ type FilePart struct {
 	ProviderMetadata  provider.ProviderMetadata `json:"providerMetadata,omitzero"`
 }
 
+type filePartFields FilePart
+
+type filePartWire struct {
+	filePartFields
+	Type              string            `json:"type,omitempty"`
+	ProviderReference map[string]string `json:"providerReference,omitzero"`
+}
+
+func (p FilePart) wire(typeName string) filePartWire {
+	return filePartWire{filePartFields(p), typeName, p.ProviderReference}
+}
+
 func (p FilePart) MarshalJSON() ([]byte, error) {
-	type filePartAlias FilePart
-	var providerReference *map[string]string
-	if p.ProviderReference != nil {
-		providerReference = &p.ProviderReference
-	}
-	return json.Marshal(struct {
-		filePartAlias
-		ProviderReference *map[string]string `json:"providerReference,omitempty"`
-	}{
-		filePartAlias:     filePartAlias(p),
-		ProviderReference: providerReference,
-	})
+	return json.Marshal(p.wire(""))
 }
 
 // PartType implements Part.

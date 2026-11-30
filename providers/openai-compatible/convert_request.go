@@ -378,7 +378,7 @@ func collectText(parts []provider.ContentPart, role string) (string, error) {
 	return b.String(), nil
 }
 
-func convertUserContent(parts []provider.ContentPart, messageOptions provider.ProviderOptions, providerName string) (any, map[string]any, error) {
+func convertUserContent(parts []provider.ContentPart, messageOptions provider.ProviderOptions, providerName string) (any, map[string]json.RawMessage, error) {
 	if len(parts) == 1 && parts[0].Type == provider.ContentPartTypeText {
 		extra, err := openAICompatibleMetadata(parts[0].ProviderOptions)
 		return parts[0].Text, extra, err
@@ -397,7 +397,7 @@ func convertUserContent(parts []provider.ContentPart, messageOptions provider.Pr
 		}
 		switch part.Type {
 		case provider.ContentPartTypeText:
-			out = append(out, chatContentPart{Type: "text", Text: part.Text, ExtraFields: partExtra})
+			out = append(out, chatContentPart{Type: "text", Text: &part.Text, ExtraFields: partExtra})
 		case provider.ContentPartTypeFile:
 			converted, err := convertFileContent(part, providerName)
 			if err != nil {
@@ -481,8 +481,8 @@ func convertAssistantMessage(parts []provider.ContentPart, messageOptions provid
 	return msg, nil
 }
 
-func openAICompatibleMetadata(opts provider.ProviderOptions) (map[string]any, error) {
-	meta, ok, err := provider.ResolveOption[map[string]any](opts, "openaiCompatible")
+func openAICompatibleMetadata(opts provider.ProviderOptions) (map[string]json.RawMessage, error) {
+	meta, ok, err := provider.ResolveOption[map[string]json.RawMessage](opts, "openaiCompatible")
 	if err != nil {
 		return nil, fmt.Errorf("openai: reading openaiCompatible provider metadata: %w", err)
 	}
@@ -654,7 +654,7 @@ func convertFileContent(part provider.ContentPart, providerName string) (chatCon
 		if err != nil {
 			return chatContentPart{}, err
 		}
-		return chatContentPart{Type: "text", Text: text}, nil
+		return chatContentPart{Type: "text", Text: &text}, nil
 	default:
 		return chatContentPart{}, fmt.Errorf("openai: unsupported file media type %q", part.MediaType)
 	}
