@@ -5,12 +5,12 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
-	"io"
 	"regexp"
 	"sync"
 
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/grafana/ai-sdk/schema"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 type role string
@@ -66,8 +66,7 @@ type function struct {
 	Strict      *bool           `json:"strict"`
 }
 type tool struct {
-	Type     kind      `json:"type"`
-	Function *function `json:"function"`
+	Function function `json:"function"`
 }
 type callFunction struct {
 	Name      string `json:"name"`
@@ -98,24 +97,19 @@ type mappedRequest struct {
 
 //go:embed request_schema.json
 var requestSchemaJSON []byte
-var compileRequestSchema = sync.OnceValues(func() (*schema.CompiledSchema, error) {
-	return schema.CompileSchema(requestSchemaJSON)
+var compileRequestSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
+	compiler := jsonschema.NewCompiler()
+	compiler.UseLoader(jsonschema.SchemeURLLoader{})
+	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(requestSchemaJSON))
+	if err != nil {
+		return nil, err
+	}
+	const resource = "chat-request.json"
+	if err := compiler.AddResource(resource, document); err != nil {
+		return nil, err
+	}
+	return compiler.Compile(resource)
 })
-
-func decodeStrict(data []byte, dst any) error {
-	if !present(data) {
-		return errRequest
-	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if err := d.Decode(dst); err != nil {
-		return errRequest
-	}
-	if d.Decode(new(any)) != io.EOF {
-		return errRequest
-	}
-	return nil
-}
 
 func present(raw json.RawMessage) bool {
 	return len(raw) > 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
@@ -123,23 +117,27 @@ func present(raw json.RawMessage) bool {
 func boolValue(v *bool) bool { return v != nil && *v }
 func ptr[T any](v T) *T      { return &v }
 
-func mapRequest(data []byte) (mappedRequest, error) {
-	var r mappedRequest
-	var document any
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	if decoder.Decode(&document) != nil || decoder.Decode(new(any)) != io.EOF {
-		return r, errRequest
-	}
-	data, err := json.Marshal(document)
+func decodeRequest(data []byte) (request, error) {
+	var r request
+	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
 		return r, errRequest
 	}
 	validator, err := compileRequestSchema()
-	if err != nil || validator.Validate(data) != nil {
+	if err != nil || validator.Validate(document) != nil {
 		return r, errRequest
 	}
-	if decodeStrict(data, &r.request) != nil || r.Model == "" || len(r.Model) > 256 || len(r.Messages) == 0 || len(r.Messages) > 1024 || len(r.Tools) > 128 || (r.N != nil && *r.N != 1) || boolValue(r.Store) || (r.StreamOptions != nil && !boolValue(r.Stream)) {
+	data, err = json.Marshal(document)
+	if err != nil || json.Unmarshal(data, &r) != nil {
+		return r, errRequest
+	}
+	return r, nil
+}
+
+func mapRequest(data []byte) (mappedRequest, error) {
+	decoded, err := decodeRequest(data)
+	r := mappedRequest{request: decoded}
+	if err != nil || len(r.Model) > 256 || (r.N != nil && *r.N != 1) || boolValue(r.Store) || (r.StreamOptions != nil && !boolValue(r.Stream)) {
 		return r, errRequest
 	}
 	if r.MaxTokens != nil && r.MaxCompletionTokens != nil {
@@ -165,10 +163,7 @@ func mapRequest(data []byte) (mappedRequest, error) {
 		var single string
 		if json.Unmarshal(r.Stop, &single) == nil {
 			r.options.StopSequences = []string{single}
-		} else if decodeStrict(r.Stop, &r.options.StopSequences) != nil {
-			return r, errRequest
-		}
-		if len(r.options.StopSequences) == 0 || len(r.options.StopSequences) > 4 {
+		} else if json.Unmarshal(r.Stop, &r.options.StopSequences) != nil {
 			return r, errRequest
 		}
 	}
@@ -197,24 +192,20 @@ func mapRequest(data []byte) (mappedRequest, error) {
 					p.Content = []provider.ContentPart{provider.TextPart(text)}
 				} else {
 					var parts []struct {
-						Type kind    `json:"type"`
-						Text *string `json:"text"`
+						Text string `json:"text"`
 					}
-					if decodeStrict(m.Content, &parts) != nil || len(parts) > 1024 {
+					if json.Unmarshal(m.Content, &parts) != nil {
 						return r, errRequest
 					}
 					for _, part := range parts {
-						if part.Type != kindText || part.Text == nil {
-							return r, errRequest
-						}
-						p.Content = append(p.Content, provider.TextPart(*part.Text))
+						p.Content = append(p.Content, provider.TextPart(part.Text))
 					}
 				}
 			} else if m.Role != roleAssistant || len(m.ToolCalls) == 0 {
 				return r, errRequest
 			}
 			for _, call := range m.ToolCalls {
-				if call.Type != kindFunction || call.ID == "" || len(call.ID) > 256 || used[call.ID] || !namePattern.MatchString(call.Function.Name) || !jsonObject([]byte(call.Function.Arguments)) {
+				if len(call.ID) > 256 || used[call.ID] || !jsonObject([]byte(call.Function.Arguments)) {
 					return r, errRequest
 				}
 				used[call.ID] = true
@@ -239,14 +230,13 @@ func mapRequest(data []byte) (mappedRequest, error) {
 	if len(pending) > 0 {
 		return r, errRequest
 	}
-	names := map[string]bool{}
 	r.toolValidators = map[string]*schema.CompiledSchema{}
 	for _, t := range r.Tools {
-		if t.Type != kindFunction || t.Function == nil || !namePattern.MatchString(t.Function.Name) || names[t.Function.Name] {
+		f := t.Function
+		if _, exists := r.toolValidators[f.Name]; exists {
 			return r, errRequest
 		}
-		f := t.Function
-		if !present(f.Parameters) {
+		if len(f.Parameters) == 0 {
 			f.Parameters = json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)
 		}
 		compiled, err := compileSchema(f.Parameters)
@@ -254,7 +244,6 @@ func mapRequest(data []byte) (mappedRequest, error) {
 			return r, errRequest
 		}
 		r.toolValidators[f.Name] = compiled
-		names[f.Name] = true
 		description := ""
 		if f.Description != nil {
 			description = *f.Description
@@ -262,22 +251,16 @@ func mapRequest(data []byte) (mappedRequest, error) {
 		r.options.Tools = append(r.options.Tools, provider.Tool{Type: provider.ToolTypeFunction, Name: f.Name, Description: description, InputSchema: f.Parameters, Strict: ptr(boolValue(f.Strict))})
 	}
 	if present(r.ToolChoice) {
-		var choice string
+		var choice provider.ToolChoiceType
 		if json.Unmarshal(r.ToolChoice, &choice) == nil {
-			switch choice {
-			case "auto", "none", "required":
-				r.options.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceType(choice)}
-			default:
-				return r, errRequest
-			}
+			r.options.ToolChoice = &provider.ToolChoice{Type: choice}
 		} else {
 			var named struct {
-				Type     kind `json:"type"`
 				Function struct {
 					Name string `json:"name"`
 				} `json:"function"`
 			}
-			if decodeStrict(r.ToolChoice, &named) != nil || named.Type != kindFunction || !names[named.Function.Name] {
+			if json.Unmarshal(r.ToolChoice, &named) != nil || r.toolValidators[named.Function.Name] == nil {
 				return r, errRequest
 			}
 			r.options.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceTool, ToolName: named.Function.Name}
@@ -297,10 +280,9 @@ func mapRequest(data []byte) (mappedRequest, error) {
 			}
 			r.jsonOutput = f.Type == kindJSON
 		case kindSchema:
-			if f.JSONSchema == nil || !namePattern.MatchString(f.JSONSchema.Name) {
+			if f.JSONSchema == nil {
 				return r, errRequest
 			}
-			var err error
 			r.validator, err = compileSchema(f.JSONSchema.Schema)
 			if err != nil {
 				return r, errRequest

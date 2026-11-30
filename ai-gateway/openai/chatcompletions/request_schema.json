@@ -1,9 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+    }
+  },
   "properties": {
     "model": {
-      "type": "string"
+      "type": "string",
+      "minLength": 1
     },
     "messages": {
       "type": "array",
@@ -60,7 +67,8 @@
                   "type": "object",
                   "properties": {
                     "id": {
-                      "type": "string"
+                      "type": "string",
+                      "minLength": 1
                     },
                     "type": {
                       "const": "function"
@@ -69,7 +77,7 @@
                       "type": "object",
                       "properties": {
                         "name": {
-                          "type": "string"
+                          "$ref": "#/$defs/name"
                         },
                         "arguments": {
                           "type": "string"
@@ -112,6 +120,7 @@
         ],
         "additionalProperties": false
       },
+      "minItems": 1,
       "maxItems": 1024
     },
     "stream": {
@@ -226,6 +235,7 @@
               "items": {
                 "type": "string"
               },
+              "minItems": 1,
               "maxItems": 4
             }
           ]
@@ -249,7 +259,7 @@
                 "type": "object",
                 "properties": {
                   "name": {
-                    "type": "string"
+                    "$ref": "#/$defs/name"
                   },
                   "description": {
                     "anyOf": [
@@ -376,7 +386,7 @@
                   "type": "object",
                   "properties": {
                     "name": {
-                      "type": "string"
+                      "$ref": "#/$defs/name"
                     },
                     "description": {
                       "anyOf": [
