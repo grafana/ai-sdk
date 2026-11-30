@@ -17,6 +17,7 @@ None.
 ### Modified Capabilities
 
 - `openai-compatible-request-transform`: Specify prompt extension fidelity and collision precedence before the optional request transform.
+- `provider-v4-core-types`: Validate emitted stream timestamps and source metadata, not discarded values.
 
 ## Impact
 
