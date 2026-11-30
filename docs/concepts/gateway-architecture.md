@@ -18,8 +18,11 @@ follows the Gateway plugin backend in `ai-gateway/pkg`. For setup, see
 
 ## The pieces and their boundaries
 
-The shipped plugin backend accepts **ProviderWire V4**, the model-call protocol used by
-the Go Grafana provider and the server-side Vercel Gateway client. It is not the
+The shipped plugin backend accepts **ProviderWire V4**, used by the Go Grafana provider
+and server-side Vercel Gateway client, a **Chat Completions subset** for
+official OpenAI clients, and an **Anthropic Messages subset** for official
+Anthropic clients and Claude Code. These are separate adapters over one execution runtime.
+Neither is the
 browser UI message stream protocol. A Go application can consume Gateway output
 and then produce a separate [UI message stream](wire-protocol.md) for React.
 
@@ -31,19 +34,31 @@ flowchart LR
   subgraph clients[Application servers]
     go[Go Grafana provider]
     ts[Vercel Gateway client]
+    chatclient[Official OpenAI clients]
+    msgclient[Anthropic clients and Claude Code]
   end
+  admin[Grafana catalog page]
   subgraph gateway[Grafana AI Gateway plugin backend]
     host[HTTP routing and authentication]
+    health[Health and model picker admission]
+    discovery[Catalog discovery admission]
+    inventory[Discovery inventory cache]
+    listing[Bounded provider listing transport]
     subgraph ingress[Inbound protocol]
       pw[ProviderWire V4 decoder and response encoder]
+      chat[Chat Completions decoder and response encoder]
+      messages[Anthropic Messages decoder and response encoder]
     end
     subgraph shared[Model selection and execution]
       runtime[Execution runtime]
       select[Account-access selection]
       catalog[Public model catalog]
+      stack[Stack catalog from the route's ModelCatalog]
       byok[Cloud request accounts: Anthropic or OpenAI]
       compose[Request routing: models, order, only]
       logical[Logical model observation]
+      extensions[Extension pipeline]
+      tenantcfg[Namespace tenant configuration cache]
       routing[Configured or request-composed ordered candidates]
     end
     subgraph outbound[Outbound provider adapters]
@@ -53,19 +68,38 @@ flowchart LR
     end
   end
   apis[Upstream model APIs]
+  grafanaapi[Grafana API: Middleware resources]
   go --> host
   ts --> host
+  chatclient --> host
+  msgclient --> host
+  admin -->|Check health after create or on request; open model suggestions| host
+  host --> health
+  health -->|shared catalog checks| stack
+  host --> discovery
+  discovery -->|shared catalog checks| stack
+  discovery --> inventory
+  inventory -->|cache miss| listing
+  health --> listing
+  listing -->|model listings only| apis
   host --> pw
+  host --> chat --> runtime
+  host --> messages --> runtime
   pw --> runtime -->|first selects| select
   select -->|private| catalog
   catalog -->|no routing controls| routing
   catalog -->|routing controls| compose
   select -->|Cloud| byok
+  select -->|catalog route| stack
+  stack --> compose
   byok -->|routing controls| compose
   compose --> routing
   runtime -->|then observes the selection| logical
-  logical --> routing
-  logical --> byok
+  logical --> extensions
+  extensions --> routing
+  extensions --> byok
+  extensions -->|tenant extensions| tenantcfg
+  tenantcfg -->|read as the plugin| grafanaapi
   byok --> anthropic
   byok --> openai
   routing --> anthropic --> apis
@@ -76,11 +110,48 @@ flowchart LR
 The plugin backend composes its routes from one route table. Each entry names a
 method, a path under the prefix `/apis/{group}/{version}/namespaces/{namespace}`,
 a telemetry label, the adapter's handler and the adapter's host-error writer.
-Every entry gets the same access decision and request telemetry, and a refused
-caller gets that adapter's permission document without its body being read. The
+Every entry uses the shared access middleware and request telemetry, with
+separate namespace and catalog access decisions. A refused caller gets that
+adapter's permission document without its body being read. The
 production table matches the committed manifest: `GET {prefix}/config` and
-`POST {prefix}/language-model`. A request that matches no entry does no access,
+`POST {prefix}/language-model`, `POST {prefix}/v1/chat/completions` and
+`POST {prefix}/v1/messages`. A request that matches no entry does no access,
 selection or provider work, and is labeled `unmatched`.
+
+The manifest also declares two kinds, `ModelCatalog` and `Middleware`. Grafana
+stores their objects, and catalog provider keys, itself, and asks the plugin's
+admission validators to accept or refuse each create and update. Under
+`.../modelcatalogs/{name}` the same route table serves `GET /config`,
+`POST /language-model`, `POST /v1/messages`, `POST /v1/chat/completions` and
+`POST /health` and `POST /available-models`.
+Grafana reads the catalog as the caller, runs the route's declared access check
+(`get` on the declared `modelcatalogs` subresource). The
+`aigateway:modelinvoker` role grants discovery and invocation;
+`aigateway:catalogwriter` grants health and provider inventory. Chat checks `modelcatalogs/chat-completions`
+even though its route tail is `v1/chat/completions`. Grafana then decrypts the
+keys and passes the object, its resource
+version and the keys with the call. The Gateway checks that this parent is the
+catalog the path names before anything else, then decides catalog access. Its
+selector builds that catalog's models for the call with `SelectStackCatalog`,
+and discovery lists it without building models. Discovery can add qualified
+IDs from providers that serve unlisted models. This lookup, health, and the
+provider model ID field's suggestions share the same catalog checks, saved
+keys, and bounded listing transport, outside the execution pipeline. Discovery
+has its own admission slots and caches provider inventory for up to 30 seconds
+per catalog revision. Health and suggestions use their own shared admission and
+stay uncached. Health reports provider statuses even before models are configured
+and target statuses only for configured primaries and fallbacks.
+Without the `model_catalog`
+setting the operator catalog is empty: the namespace routes list no configured
+models and every configured model ID is not found. The `Middleware` spec has
+one typed member per public tenant type in the `tenanttype` registry, and its
+validator checks each member against the tenant extensions the distribution
+implements. The registry holds `default-instructions` and `default-settings`,
+which the shipped Gateway implements. Stored `Middleware` resources decide, per namespace, which tenant
+extensions run and with which configuration: the Gateway reads them through
+the host's API access configuration, as the plugin, and caches each namespace
+(see step 4 below). Without API access, tenant extensions keep their defaults
+and the validator refuses every `Middleware` create and update.
 
 Host failures use a closed set of categories (permission, internal, and BYOK
 discovery unsupported), which each adapter writes in its own format. Discovery
@@ -99,15 +170,36 @@ The plugin backend's `main` only calls `gateway.Run` from the public
 experimental. `Run` owns the plugin runtime, the plugin ID, the authenticator,
 the app provider that receives the host's API access configuration, the
 lifecycle events and the final flush, so another Go module can build a
-Gateway distribution without repeating or missing any of them.
+Gateway distribution without repeating or missing any of them. A distribution
+passes its [extensions](../guides/gateway-extensions.md) in `Options`; the
+shipped backend passes `DefaultExtensions()`, the `default-instructions` and
+`default-settings` tenant extensions.
 
-**Other inbound protocols are not wired into this plugin backend.** In particular,
-`/v1/chat/completions`, `/v1/messages`, and `/v1/responses` are not registered
-routes. An outbound Anthropic provider does not establish Claude Code support;
-an outbound Responses provider does not establish Codex support. Those clients
-need their own compatible ingress and end-to-end evidence. The
-[Chat Completions adapter proposal](https://github.com/grafana/ai-sdk/pull/248)
-is separate work, not an additional path in the diagram.
+The [Chat Completions adapter](../guides/openai-chat-completions.md) maps its
+supported request subset into the same execution runtime. Tenant defaults fill
+unset call fields before its call-scoped translator applies defaults per native
+fallback candidate. Chat supplies its own response and error projection without
+the ProviderWire execution overview. The namespace route uses the operator
+catalog for self-hosted users and service accounts and allowlisted internal
+services in either mode. It refuses cloud-mode user and service-account calls with
+HTTP 400 (`ErrInvalidBYOK`) before native I/O because Chat exposes no BYOK controls.
+Catalog Chat uses the named catalog instead, subject to the same parent and
+access checks as catalog ProviderWire. Selection, extensions, execution,
+cancellation and stream cleanup use the shared runtime and host contract.
+
+The [Anthropic Messages adapter](../guides/anthropic-messages.md) is built the
+same way: it maps a text and client-tool subset into the shared runtime and
+supplies its own response, stream and error documents. Its translator applies
+`disable_parallel_tool_use` per native candidate and `output_config.effort` only
+to Anthropic candidates. Other targets retain their configured effort options.
+It accepts but does not yet apply the fields that tune only the Anthropic wire,
+such as thinking and cache control; the guide lists them. A session of Claude
+Code has completed against it, but the adapter is not yet claimed as Claude Code
+compatible.
+
+`/v1/responses` is not a registered inbound route. An outbound Responses
+provider does not establish Codex support; that client needs its own compatible
+ingress and end-to-end evidence.
 
 ## Follow one request
 
@@ -115,7 +207,8 @@ Imagine `assistant` has an Anthropic primary and an OpenAI backup. The catalog
 and its model objects, which carry the canonical identity, are built at
 startup; selection below looks up those objects rather than constructing the
 whole chain for every request. The runtime then wraps the selected model in the
-logical observers, which are also built at startup, once for each call. This sequence
+extension pipeline and the logical observers, which are also built at startup,
+once for each call. This sequence
 follows the private configured-account path; Cloud selection is described below.
 
 ```mermaid
@@ -134,7 +227,8 @@ sequenceDiagram
   R->>R: Apply host request policy
   R->>M: Resolve public model under request deadline
   M-->>R: Canonical model and configured candidates
-  R->>R: Wrap the selection in its source's logical observers
+  R->>R: Wrap the selection in its extension pipeline and logical observers
+  R->>R: Run admit, request transforms and request inspection
   R->>M: DoGenerate or DoStream
   M->>P: Provider-specific authenticated request
   P-->>M: Native result or native stream
@@ -148,7 +242,8 @@ sequenceDiagram
    telemetry wraps dispatch. Route and method checks happen before the access
    decision; the decision happens before body decoding. The plugin host verifies
    the platform-delegated token against the platform signing keys
-   (`GRAFANA_JWKS_URL` or `GRAFANA_JWKS`). `Decide` then maps the verified token
+   (`GF_JWKS_URL` or `GF_JWKS`, or their legacy names `GRAFANA_JWKS_URL` and
+   `GRAFANA_JWKS`). `Decide` then maps the verified token
    and route namespace to account access under the configured `access_mode`
    (`cloud` or `self-hosted`): the token namespace must cover the route
    namespace, then the mode and the token's actor chain select configured, BYOK,
@@ -179,8 +274,18 @@ sequenceDiagram
    model's candidates in order, filtered by `only` and then moved to the front
    by `order`, with repeated models and destinations skipped and at most 8
    attempts. That chain carries the requested model's canonical identity, like
-   a configured route. Every selection names its source, `operator-catalog`
-   or `request-byok`. Invalid or unknown
+   a configured route. A stack-catalog selection follows the same rules over
+   one stored catalog: it checks the catalog on every request, refuses
+   `gateway.byok`, and constructs only the candidates its chain attempts, with
+   that catalog's keys. An unmatched ID can name an enabled instance and an
+   unblocked backend model as `instance/model` when both the full selector and
+   backend ID fit the public-ID rule. Catalog discovery can add those
+   qualified IDs from bounded provider listings without constructing models.
+   A stack-catalog provider or request account may use a
+   custom endpoint only when the operator's `custom_endpoints` list holds it,
+   checked as a string before any model is built. Every selection names its
+   source, `operator-catalog`,
+   `stack-catalog` or `request-byok`. Invalid or unknown
    controls fail here, before any provider call. This private path refuses
    request credentials; its caller cannot switch to request accounts. See
    [service selection](../../ai-gateway/pkg/internal/service/selection.go),
@@ -189,9 +294,28 @@ sequenceDiagram
    [catalog guide](../../ai-gateway/docs/model-catalog.md).
 4. **The wrapped model performs the call.** After selection, the runtime wraps
    the selected model once in the logical observer chain of the selection's
-   source: the same observers for a configured, aliased or routed call, and a
-   BYOK chain with its own log redaction for request accounts. Logical
-   observation surrounds the configured primary/fallback chain. Candidate-specific option checks and
+   source: the same observers for a configured, aliased or routed call, a
+   BYOK chain with its own log redaction for request accounts, and a
+   stack-catalog chain whose metrics use the fixed model `catalog` and whose
+   logs and exports name the catalog. Inside the observers and outside the
+   selected model, the [extension pipeline](../guides/gateway-extensions.md)
+   runs the distribution's extensions that apply to the call's key ownership.
+   Every extension, operator or tenant, is built once at startup. The shipped
+   tenant extensions apply to every call, so the shipped Gateway reads every
+   namespace it serves. When a tenant extension applies, the pipeline first resolves the call namespace's
+   configuration from a cache that reads the namespace's `Middleware`
+   resources as the plugin, never as the caller, on its own context and
+   timeout. It decodes the namespace's configuration once per change and
+   passes it to each call, refreshes in the background after a one-minute
+   TTL, and never falls back to a default when a read fails. The phases are
+   admit, request transforms with a host policy check after each, request
+   inspection, then response inspection on each output part and one
+   asynchronous observation. Every phase sees the caller, including its
+   identity UID, the requested and canonical model, and the planned candidates;
+   the observation also gets the physical attempts, read from the same attempt
+   capture as the execution overview. A refusal before the model makes no provider call
+   and records no attempt, and fallback never retries an extension outcome.
+   Logical observation surrounds the configured primary/fallback chain. Candidate-specific option checks and
    native adapters run within that chain. When the inbound adapter supplied an
    option translator, each candidate first translates its own copy of the call
    options for its native protocol; host policy re-checks the result before the
@@ -303,7 +427,8 @@ execution overviews describe observed selection decisions: configured
 identities for configured models, and the requested destination with each
 account attempt for BYOK calls. The routing summary next to each overview
 groups the same attempts by the models the call's chain was composed from.
-They do not prove that a selected stream completed. Token usage is
+Logs and Agent Observability exports name the calling user or service account
+by its typed UID (`caller_identity`); metrics never do. They do not prove that a selected stream completed. Token usage is
 provider-reported accounting, not a complete count of all remote work after
 retries or interrupted calls.
 
@@ -311,18 +436,19 @@ See [execution overviews and failures](../providers/grafana-gateway.md#inspect-e
 for access and privacy boundaries, and
 [operator observability](../../ai-gateway/docs/text-observability.md) for logs,
 metrics, and exporters. Native diagnostics can contain provider-authored text;
-summary redaction is not a general filter for generated content or secrets.
+summary redaction protects the configured keys and a stack-catalog call's own
+catalog keys, but is not a general filter for generated content or secrets.
 
 ## Existing code versus deployed capabilities
 
-The plugin backend serves two account paths through one selector and one runtime.
-The access decision chooses the path from the `access_mode` and the verified
-token, not from a caller choosing a different model name:
+The plugin backend serves three account paths through one selector and one
+runtime. The access decision chooses the path from the route, the `access_mode`
+and the verified token, not from a caller choosing a different model name:
 
 - **Configured:** callers granted configured access use configured models and
-  server-held provider credentials. In `self-hosted` mode this is any verified
-  user or service account; in `cloud` mode it is an allowlisted internal
-  service. They cannot switch to request accounts.
+  server-held provider credentials. In either mode this is an allowlisted
+  internal service; in `self-hosted` mode it is also any verified user or
+  service account. They cannot switch to request accounts.
 - **BYOK:** in `cloud` mode, other verified identities get request-scoped
   access; the selector decodes the provider/model destination and credentials
   from the call-level `gateway.byok` controls, plus one destination per
@@ -333,11 +459,20 @@ token, not from a caller choosing a different model name:
   at each attempt position, which the BYOK execution overview is checked
   against. It does not consult the
   configured catalog or fall back to server-held keys. This host supplies no custom base-URL approval map.
+- **Catalog:** on a `ModelCatalog`'s routes, any verified user, service account
+  or service acting alone whose token covers the namespace gets catalog access,
+  whatever the `access_mode`; Grafana's declared checks decide who may invoke.
+  Catalog discovery keeps configured models and adds eligible qualified IDs
+  from opted-in providers' listings when available. An unblocked
+  `instance/model` can be called even if discovery does not list it. The selector uses
+  only that catalog and the keys Grafana decrypted for the call. It checks the catalog again on every call, builds
+  only the candidates the call's chain attempts, and refuses `gateway.byok`.
+  It never reaches the configured catalog, server-held keys or request accounts.
 
 See [service selection](../../ai-gateway/pkg/internal/service/selection.go)
 and [authentication configuration](../guides/gateway-authentication.md).
-`Decide` refuses a token whose namespace does not cover the route namespace, so
-a caller cannot reach another namespace's account path. Source and synthetic
+`Decide` and `DecideCatalog` refuse a token whose namespace does not cover the
+route namespace, so a caller cannot reach another namespace's account path. Source and synthetic
 tests establish service wiring, not production network isolation or live-provider
 acceptance.
 Reusable middleware supports policy hooks, but this plugin backend does not install
@@ -351,10 +486,8 @@ and [stream lifecycle tests](../../ai-gateway/providerwire/v4/stream_test.go).
 The [parity coverage map](../../test/conformance/PARITY.md) distinguishes client
 protocol evidence, synthetic native-provider tests, and live-provider evidence.
 
-The registered upstream reference is recorded in
-[upstream.yaml](../../test/conformance/upstream.yaml), including
-`@ai-sdk/gateway` 4.0.116 and `@ai-sdk/provider` 4.0.29. The corresponding
-[upstream Gateway client](https://github.com/vercel/ai/blob/b7f6255acaae7724adc0fd37aac3dae3f3466578/packages/gateway/src/gateway-language-model.ts)
+The [registered upstream baseline](../../test/conformance/upstream.yaml) pins
+the Vercel AI SDK Gateway client and provider contract. The upstream client
 serializes model calls, forwards `providerOptions.gateway` routing controls
 unchanged, and reads JSON or SSE. It establishes the client-facing protocol,
 not Vercel's private hosted-service implementation or Grafana's routing policy.

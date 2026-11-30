@@ -3,7 +3,7 @@ package nativemodel
 import (
 	"net/http"
 
-	anthropicoption "github.com/anthropics/anthropic-sdk-go/option"
+	anthropicoption "github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/grafana/ai-sdk/provider"
 	anthropicprovider "github.com/grafana/ai-sdk/providers/anthropic"
 	openaiprovider "github.com/grafana/ai-sdk/providers/openai"
@@ -16,6 +16,18 @@ const (
 	AnthropicBaseURL = "https://api.anthropic.com"
 	OpenAIBaseURL    = "https://api.openai.com/v1"
 )
+
+// DefaultBaseURL returns the native endpoint of a provider type, or "" for a
+// type without one, such as openai-compatible.
+func DefaultBaseURL(providerType string) string {
+	switch providerType {
+	case "anthropic":
+		return AnthropicBaseURL
+	case "openai":
+		return OpenAIBaseURL
+	}
+	return ""
+}
 
 type Config struct {
 	APIKey       string `json:"apiKey"`

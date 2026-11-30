@@ -10,7 +10,9 @@ client.
 
 ## Requirements
 
-- Grafana 13.3 or later.
+- Grafana 13.3 or later. Calling a stored catalog also needs Grafana to run the
+  access checks that the catalog routes declare; the end-to-end tests verify
+  this on Grafana's nightly image.
 - The `appplugins.loadAppManifest`, `appplugins.registerAPIServer` and
   `grafana.useRouterMiddleware` feature toggles. The last one is experimental.
 - The plugin is published only to the dev plugin catalog for Grafana Cloud.
@@ -41,10 +43,11 @@ client.
 
 3. Create the model catalog file that `model_catalog` reads, as described in
    the next section.
-4. Restart Grafana and enable **Grafana AI Gateway** under
+4. Restart Grafana and enable **AI Gateway** under
    **Administration > Plugins and data > Plugins**.
 
-The app's overview page shows the Gateway URL that applications use.
+The app's overview page shows the Gateway URL that applications use, and the
+URL of each stored model catalog.
 
 ## Configure models
 
@@ -161,7 +164,8 @@ The Gateway checks its settings and the catalog when Grafana starts it. If
 something is wrong, it does not start, and Grafana's log says why.
 
 The Gateway serves requests only when Grafana gives it the platform signing
-keys, `GRAFANA_JWKS_URL` or `GRAFANA_JWKS`, to verify callers. Without them,
+keys, `GF_JWKS_URL` or `GF_JWKS`, to verify callers; older Grafana versions
+name them `GRAFANA_JWKS_URL` and `GRAFANA_JWKS`, which it also reads. Without them,
 it starts idle: it ignores its settings, serves nothing, and Grafana's log
 warns that plugin requests will be rejected. A Grafana Cloud stack's own Grafana
 runs the Gateway this way, because the platform serves the Gateway API
@@ -173,20 +177,207 @@ elsewhere.
 
 - **`self-hosted`:** every user and service account that can use the app gets
   the configured models. Requests that bring their own provider keys are
-  refused. To limit access, restrict the app with role-based access control,
-  or give access only to service accounts.
+  refused. Using the app takes the `plugins.app:access` permission on scope
+  `plugins:id:grafana-aigateway-app`. Viewers have it for every app by
+  default, through scope `plugins:*`, so to limit access, remove that
+  permission from the basic roles and grant it on the Gateway's scope only to
+  the roles that need it, as described in
+  [Prevent Viewers from accessing an app plugin](https://grafana.com/docs/grafana/latest/administration/roles-and-permissions/access-control/plan-rbac-rollout-strategy/#prevent-viewers-from-accessing-an-app-plugin).
+  Changing basic roles needs Grafana Enterprise. A plugin calling as itself,
+  with no user, is refused unless it is listed in `access_internal_services`.
 - **`cloud`:** for Grafana Cloud. Only the Grafana services listed in
   `access_internal_services` get the configured models. Every other user and
   service account brings its own provider key with each request.
+
+Each `access_internal_services` entry is the service identity a caller
+presents, the `serviceIdentity` claim of its access token, matched exactly. A
+listed service gets the configured models in either mode, as itself and on
+behalf of a user. In self-hosted Grafana, a plugin's service identity is
+`plugin:<plugin ID>`, which needs a Grafana version that signs it
+([grafana/grafana#139015](https://github.com/grafana/grafana/pull/139015)). List
+only the plugins that may use the configured models without a user: a plugin
+calling as itself has no Grafana role, so `plugins.app:access` doesn't limit it.
+
+## Store model catalogs in Grafana
+
+A stack can also store its own model catalogs in Grafana as `ModelCatalog`
+resources, with each provider's API key held as a Grafana secure value, and
+call their models through the catalog's own routes.
+
+Admins manage catalogs on the app's **Model catalogs** page. Create a catalog
+with a name and its first provider. Enter the provider type and API key, and
+a [custom endpoint](#custom-endpoints) if needed. The app saves the catalog
+without models, opens its page, and checks provider health once using the
+saved key if you have permission. You can then connect more providers and add
+models. You can remove the last model, but to remove the last provider you
+must delete the catalog. Adding a model takes only the provider's model
+ID, which applications then request it by; a model's details, such as another
+ID, a display name, aliases and fallbacks, are edited from the model. Each
+change is saved when you confirm it. A key you enter is sent once and never
+shown again. An edit that doesn't replace a key keeps the stored one. When Grafana or the Gateway refuses
+a change, the page shows the message it returns. Viewers and Editors see
+catalogs read-only. The page follows each user's Grafana permissions, so
+granting or removing `aigateway:catalogwriter` changes what it offers them.
+You can also write catalogs through the API, for example:
+
+```yaml
+apiVersion: aigateway.ext.grafana.app/v1alpha1
+kind: ModelCatalog
+metadata:
+  name: default
+spec:
+  providers:
+    anthropic: { type: anthropic }
+  models:
+    balanced:
+      name: Balanced
+      primary: { provider: anthropic, model: claude-sonnet-4-6 }
+secure:
+  anthropic: { create: "<provider key>" }
+```
+
+Reads return `secure.anthropic.name: inline-<generated>` in place of the key.
+Grafana creates that secret for the catalog and owns it there: replacing a key
+deletes the old secret, and deleting the catalog deletes its secrets.
+
+- `spec` uses the catalog format above without `apiKeyEnv`. Providers are
+  named with lowercase letters, digits and `-`, and a custom `baseURL` must be
+  [listed](#custom-endpoints).
+- `spec.providers` must contain at least one provider. `spec.models` can be an
+  empty map. Without an eligible provider listing, discovery then returns
+  `{"models":[]}`. Calls return the unknown-model error unless a provider
+  serves unlisted models. The operator
+  `model_catalog` setting still requires at least one provider and one model
+  when set.
+- Each provider needs exactly one secure value with the provider's name. Reads
+  return secret names, never keys. Updates can omit `secure` to keep the stored
+  keys, and `remove` a key only together with its provider.
+- Catalogs aren't in folders. Viewers and Editors can read them (`aigateway:catalogreader`)
+  and Admins can write them (`aigateway:catalogwriter`).
+- The Gateway validates every create and update, so writes fail while the
+  plugin is unavailable. Deletes always work.
+
+### Serve every model of a provider
+
+Providers connected in the app start with **Serve every model** on, including
+the first provider in a new catalog. You can change the mode on the provider
+card. This does not change existing providers: an omitted `serveAllModels`
+field still means listed models only. In **Serve every model** mode, the picker
+switches to **Blocked model IDs**; adding or removing an ID saves immediately.
+While the switch is off, you can remove saved exclusions but cannot add new
+ones. A blocked ID still cannot be added as a listed model.
+Existing listed models stay visible and editable. To set exclusions and
+enable serving in one API update, set `serveAllModels: true` and optionally `modelBlocklist: ["model-to-block"]`
+on that provider in `spec.providers`.
+The blocklist applies to language-model routing and matches exact,
+case-sensitive backend IDs on that provider instance, not prefixes or other
+accounts. It does not cover provider-hosted tool options that name their own
+model. The blocklist stays saved when you turn unlisted serving off. A listed
+model's primary or fallback cannot use a blocked target. Removing a listed
+model does not block its backend ID; add the ID to the blocklist to stop
+serving it through that instance.
+
+Call an unlisted model as `<provider-instance>/<model-id>`, for example
+`team-openai/gpt-5` for the instance named `team-openai`. Catalog Chat
+Completions accepts the same selector in its `model` field. A listed ID or
+alias wins if it matches the full selector. If no listed ID or alias matches,
+a blocked selector returns `404 model_not_found`. Unlisted models have no
+implicit fallback, but can use or be named in explicit `gateway.models`
+fallbacks. The catalog's `/config` includes configured models and eligible
+qualified IDs from opted-in providers' inventories that fit the discovery
+ID format: up to 320 ASCII bytes, starting with a letter or digit, then letters,
+digits, or `._:/@+-`. Listed IDs, aliases, and blocked IDs use the same format.
+Listings are bounded
+and best-effort, and provider failures do not hide configured models. An ID
+can be callable even if discovery omits it, as long as both the full selector
+and its backend ID fit the model ID format. Discovery reuses provider inventory
+for up to 30 seconds per catalog revision. The next admitted discovery after
+saving the catalog fetches fresh inventory. Health and the model picker query
+providers live and use separate
+admission from discovery.
+
+### Custom endpoints
+
+Stored catalogs, and in `cloud` mode the accounts a caller brings, can set a
+`baseURL` other than the provider's own endpoint. The Gateway accepts only the
+endpoints the operator lists:
+
+```ini
+[plugin.grafana-aigateway-app]
+custom_endpoints = https://llm.corp.example/v1, https://eu.anthropic-proxy.example
+```
+
+- An endpoint matches an entry with the same scheme, host and port, and the
+  same path or one below it: `https://llm.corp.example/v1/team` matches the
+  first entry; `.../v10`, `http://...` and `...:8443/v1` don't. There are no
+  wildcards, and `http` works only where listed.
+- Paths with `.` or `..` segments, a backslash, a `;`, or an encoded `/`, `\`,
+  `%` or `;` are refused.
+- The provider's own endpoint needs no entry. Without the setting, only those
+  endpoints work.
+- The list is checked when a catalog is saved (`400`), on every call to a
+  stored catalog (`424`) and on the accounts a call brings (`400`), without
+  resolving or connecting to anything. Errors don't name the endpoint.
+
+List only endpoints you control, or vendors whose DNS you trust: whoever
+controls a listed host's DNS controls where requests and keys go. In `cloud`
+mode, any user or service account can use a listed endpoint.
+
+### Call a stored catalog
+
+With a service account or caller-managed access token, use the catalog URL,
+for example
+`https://grafana.example.com/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/stacks-123/modelcatalogs/default`.
+
+- ProviderWire clients use the catalog URL as the base URL and append
+  `/config` or `/language-model`.
+- With Go ProviderWire token exchange, keep the Gateway API root and select the
+  catalog with `WithCatalog`. See the
+  [authentication guide](../docs/guides/gateway-authentication.md#call-a-stored-stack-catalog).
+- For an [OpenAI client](../docs/guides/openai-chat-completions.md), append
+  `/v1` to the catalog base URL so the SDK calls
+  `POST .../modelcatalogs/{name}/v1/chat/completions`.
+
+- Editors and Admins can list and call catalog models (`aigateway:modelinvoker`).
+  Viewers can read catalogs but not call them, and anonymous access can't
+  call them even when Grafana's roles would allow it.
+- A Grafana Cloud access policy token needs the
+  `aigateway.ext.grafana.app/modelcatalogs:get` permission. `access_mode` and
+  `access_internal_services` don't apply to catalog routes.
+- Calls use only the catalog's models and keys, never the `model_catalog`
+  setting or server keys, and refuse `providerOptions.gateway.byok`. Routing
+  controls (`models`, `order`, `only`) and fallbacks work as for the
+  configured models.
+- An edit applies on the next call. A key rotated outside the catalog, without
+  changing the resource, can take up to a minute to apply, because Grafana
+  caches decrypted keys for that long.
+- Removing a role, or revoking a token or access policy, can take longer to
+  apply, because Grafana and Grafana Cloud cache permissions and tokens. The
+  catalog page picks up changed permissions on a later reload, once Grafana's
+  permission cache refreshes, and Grafana refuses writes the user can no longer
+  make.
+- Grafana itself answers `403` when the caller can't call the catalog and `404`
+  when the catalog doesn't exist. These are Kubernetes `Status` documents, not
+  Gateway error documents; both clients report them as errors with that status.
+- A stored catalog that the Gateway can't use, such as one whose keys don't match
+  its providers, gets a `424` `failed_dependency` error with a fixed message.
+- This needs the Grafana version and feature toggles in
+  [Requirements](#requirements). Grafana Cloud doesn't store secure values for
+  plugin resources yet, so catalogs with keys are refused there.
+- Catalog models can't allow [agent skills](#allow-anthropic-agent-skills)
+  or [server-side fallbacks](#allow-anthropic-server-side-fallbacks) yet, so
+  they refuse both ([#781](https://github.com/grafana/ai-sdk/issues/781)).
 
 ## Settings
 
 | Setting | Description |
 |---|---|
-| `model_catalog` | The model catalog YAML, usually read from a file with `$__file{}`. Required. |
+| `model_catalog` | The model catalog YAML, usually read from a file with `$__file{}`. Optional: without it, the namespace routes list no configured models and refuse every model ID, while BYOK still works in `cloud` mode. |
 | `access_mode` | `self-hosted` or `cloud`. Required. |
-| `access_internal_services` | Comma-separated Grafana services that get the configured models in `cloud` mode. |
+| `access_internal_services` | Comma-separated service identities of the Grafana services and plugins that get the configured models, in either mode; see [Choose who can use it](#choose-who-can-use-it). |
+| `custom_endpoints` | Comma-separated base URLs that catalogs and BYOK accounts may use; see [Custom endpoints](#custom-endpoints). |
 | `agento11y_*` | Optional export to Agent Observability; see [Monitor the Gateway](docs/text-observability.md#export-to-agent-observability). |
+| `extensions` | Optional YAML configuration of a distribution's operator extensions; see [Extend Grafana AI Gateway](../docs/guides/gateway-extensions.md). |
 
 ## Limits
 
@@ -204,7 +395,8 @@ format, not the Gateway's.
 | 16 MiB per provider response that is not streamed, after decompression | Gateway |
 | 10 seconds for a provider to send response headers; provider redirects are not followed | Gateway |
 | 30 seconds without activity in a stream | Gateway |
-| 64 KiB model catalog; 1,024 model IDs and aliases in total, 128 aliases and 7 fallbacks per model; 128 characters per model ID and alias; 2,048 bytes per `name`, `description`, `providerName`, each `provider` and `model` value and each `serverFallbacks.models` entry | Gateway, at startup |
+| 64 KiB model catalog; 1,024 model IDs and aliases in total, 128 aliases and 7 fallbacks per model; 320 ASCII bytes per public model ID and alias; 2,048 bytes per `name`, `description`, `providerName`, each `provider` and `model` value and each `serverFallbacks.models` entry | Gateway, at startup |
+| The same model limits for `ModelCatalog` resources | Gateway, when a catalog is saved and each time a call uses it |
 
 ### Request duration
 
@@ -245,6 +437,14 @@ mise run build-ai-gateway-plugin
 export ANTHROPIC_API_KEY=...        # optional; needed only to call models
 pnpm --filter ./ai-gateway server
 ```
+
+Grafana runs the nightly image that the end-to-end tests use, pinned by digest
+in `docker-compose.yaml`, because the plugin needs features that only recent
+nightlies have. Set `GRAFANA_VERSION` to another tag to try it.
+
+Any Anthropic API key works. Create one with your own Anthropic account or
+organization; this repository does not provide one. The automated tests use a
+deterministic stand-in for Anthropic and need no key.
 
 Then work from `ai-gateway/`:
 

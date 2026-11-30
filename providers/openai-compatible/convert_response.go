@@ -10,7 +10,7 @@ import (
 	"github.com/grafana/ai-sdk/provider"
 )
 
-func parseGenerateResponse(body []byte, headers http.Header, providerName, metadataKey string, generateID func() string) (*provider.GenerateResult, error) {
+func parseGenerateResponse(body []byte, headers http.Header, providerName, metadataKey string, generateID func() string, preserveChat bool) (*provider.GenerateResult, error) {
 	var parsed chatCompletionResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, fmt.Errorf("openai: decoding response: %w", err)
@@ -25,6 +25,13 @@ func parseGenerateResponse(body []byte, headers http.Header, providerName, metad
 		content = append(content, provider.GenerateContentPart{
 			Type: provider.ContentText,
 			Text: choice.Message.Content,
+		})
+	}
+	hasRefusal := choice.Message.Refusal != ""
+	if hasRefusal {
+		content = append(content, provider.GenerateContentPart{
+			Type: provider.ContentText,
+			Text: string(choice.Message.Refusal),
 		})
 	}
 	if choice.Message.ReasoningContent != "" {
@@ -59,11 +66,23 @@ func parseGenerateResponse(body []byte, headers http.Header, providerName, metad
 		content = append(content, part)
 	}
 
+	metadata := responseProviderMetadata(metadataKey, parsed.Usage)
+	var warnings []provider.Warning
+	if preserveChat {
+		chat, err := decodeChatCompletionMetadata(body, false)
+		if err == nil {
+			metadata, err = withChatCompletionMetadata(metadata, metadataKey, chat)
+		}
+		if err != nil {
+			warnings = append(warnings, provider.Warning{Type: provider.WarnOther, Message: fmt.Sprintf("openai-compatible: dropping invalid chat metadata: %v", err)})
+		}
+	}
 	return &provider.GenerateResult{
 		Content:          content,
-		FinishReason:     mapFinishReason(choice.FinishReason),
+		Warnings:         warnings,
+		FinishReason:     mapFinishReason(choice.FinishReason, hasRefusal),
 		Usage:            convertUsage(parsed.Usage),
-		ProviderMetadata: responseProviderMetadata(metadataKey, parsed.Usage),
+		ProviderMetadata: metadata,
 		Response: &provider.GenerateResponse{
 			ResponseMetadata: responseMetadata(parsed.ID, parsed.Model, providerName, parsed.Created),
 			Headers:          flattenHeaders(headers),
@@ -95,12 +114,17 @@ func responseMetadata(id, modelID, providerName string, created *int64) provider
 	return md
 }
 
-func mapFinishReason(reason *string) provider.FinishReason {
+// mapFinishReason maps a Chat Completions finish reason. OpenAI reports a
+// refusal as a completed response, so a refusal turns stop into content-filter.
+func mapFinishReason(reason *string, hasRefusal bool) provider.FinishReason {
 	if reason == nil {
 		return provider.FinishReason{Unified: provider.FinishReasonOther}
 	}
 	switch *reason {
 	case "stop":
+		if hasRefusal {
+			return provider.FinishReason{Unified: provider.FinishReasonContentFilter, Raw: *reason}
+		}
 		return provider.FinishReason{Unified: provider.FinishReasonStop, Raw: *reason}
 	case "length":
 		return provider.FinishReason{Unified: provider.FinishReasonLength, Raw: *reason}

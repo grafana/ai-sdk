@@ -7,15 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
-	"github.com/anthropics/anthropic-sdk-go/packages/param"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/anthropics/anthropic-sdk-go/v2/packages/param"
+	"github.com/grafana/ai-sdk/internal/anthropicschema"
 	"github.com/grafana/ai-sdk/internal/jsonschema"
+	"github.com/grafana/ai-sdk/internal/toolhistory"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -44,56 +47,46 @@ func trimECMAScriptWhitespace(s string) string {
 
 type buildResult struct {
 	usesJsonResponseTool bool
-	// markCodeExecutionDynamic mirrors upstream
-	// hasWebTool20260209WithoutCodeExecution
-	// (anthropic-language-model.ts:2639): when a web_fetch_20260209 or
-	// web_search_20260209 provider tool is configured without an explicit
-	// code_execution tool, downstream code_execution server_tool_use blocks
-	// must be flagged with dynamic: true so they bypass the strict tool
-	// validation layer.
+	// markCodeExecutionDynamic flags implicit code_execution calls from
+	// dynamic web tools so they bypass strict tool validation.
 	markCodeExecutionDynamic bool
-	warnings                 []provider.Warning
 	requestOptions           []option.RequestOption
 }
 
-func applyResponseFormat(p *anthropic.BetaMessageNewParams, modelID string, rf *provider.ResponseFormat, caps modelCapabilities, defaultEagerInputStreaming bool, opts AnthropicOptions) buildResult {
+func applyResponseFormat(p *anthropic.BetaMessageNewParams, modelID string, rf *provider.ResponseFormat, caps modelCapabilities, defaultEagerInputStreaming bool, mode StructuredOutputMode) (*anthropic.BetaToolParam, []provider.Warning) {
 	if rf.Type == provider.ResponseFormatText {
-		return buildResult{}
+		return nil, nil
 	}
 
 	if rf.Type == provider.ResponseFormatJSON && len(rf.Schema) == 0 {
-		return buildResult{
-			warnings: []provider.Warning{{
-				Type:    provider.WarnUnsupported,
-				Feature: "responseFormat",
-				Details: "Anthropic does not support schemaless JSON mode; provide a schema via output.Object, output.Array, or output.Choice",
-			}},
-		}
+		return nil, []provider.Warning{{
+			Type:    provider.WarnUnsupported,
+			Feature: "responseFormat",
+			Details: "Anthropic does not support schemaless JSON mode; provide a schema via output.Object, output.Array, or output.Choice",
+		}}
 	}
 
 	if rf.Type != provider.ResponseFormatJSON {
-		return buildResult{
-			warnings: []provider.Warning{{
-				Type:    provider.WarnUnsupported,
-				Feature: "responseFormat",
-				Details: fmt.Sprintf("unsupported response format type %q", rf.Type),
-			}},
-		}
+		return nil, []provider.Warning{{
+			Type:    provider.WarnUnsupported,
+			Feature: "responseFormat",
+			Details: fmt.Sprintf("unsupported response format type %q", rf.Type),
+		}}
 	}
 
 	schemaMap, err := jsonschema.DecodeObject(rf.Schema)
 	if err != nil {
-		return buildResult{
-			warnings: []provider.Warning{{
-				Type:    provider.WarnUnsupported,
-				Feature: "responseFormat",
-				Details: fmt.Sprintf("failed to parse response format schema: %v", err),
-			}},
-		}
+		return nil, []provider.Warning{{
+			Type:    provider.WarnUnsupported,
+			Feature: "responseFormat",
+			Details: fmt.Sprintf("failed to parse response format schema: %v", err),
+		}}
 	}
 
 	useStructuredOutput := caps.supportsStructuredOutput
-	switch opts.StructuredOutputMode {
+	switch mode {
+	case "", StructuredOutputAuto:
+		useStructuredOutput = useStructuredOutput && anthropicschema.SupportsNativeStructuredOutput(schemaMap)
 	case StructuredOutputFormat:
 		useStructuredOutput = true
 	case StructuredOutputJSONTool:
@@ -102,10 +95,10 @@ func applyResponseFormat(p *anthropic.BetaMessageNewParams, modelID string, rf *
 
 	var warnings []provider.Warning
 	// The JSON response tool relies on forced tool use, which some models
-	// reject. Fall back to native structured outputs when the model supports
-	// them. Mirrors upstream anthropic-language-model.ts (@ai-sdk/anthropic
-	// 4.0.67).
-	if !useStructuredOutput && caps.rejectsForcedToolUse && caps.supportsStructuredOutput {
+	// reject. Fall back to native structured output only if it can represent
+	// the original schema.
+	if mode == StructuredOutputJSONTool && caps.rejectsForcedToolUse && caps.supportsStructuredOutput &&
+		anthropicschema.SupportsNativeStructuredOutput(schemaMap) {
 		warnings = append(warnings, provider.Warning{
 			Type:    provider.WarnUnsupported,
 			Feature: "providerOptions.anthropic.structuredOutputMode",
@@ -126,7 +119,7 @@ func applyResponseFormat(p *anthropic.BetaMessageNewParams, modelID string, rf *
 		p.OutputConfig.Format = anthropic.BetaJSONOutputFormatParam{
 			Schema: sanitizeJSONSchema(schemaMap),
 		}
-		return buildResult{warnings: warnings}
+		return nil, warnings
 	}
 
 	jsonToolParam := &anthropic.BetaToolParam{
@@ -137,18 +130,21 @@ func applyResponseFormat(p *anthropic.BetaMessageNewParams, modelID string, rf *
 	// Mirror upstream behavior: when the JSON fallback tool is added on a
 	// streaming request, it participates in the model-level
 	// `eager_input_streaming` default just like any other function tool
-	// (anthropic-language-model.ts:519-545, prepareTools is called once with
-	// `[...tools, jsonResponseTool]`).
+	// (anthropic-language-model.ts:1323–1341).
 	if defaultEagerInputStreaming {
 		jsonToolParam.EagerInputStreaming = anthropic.Bool(true)
 	}
-	p.Tools = append(p.Tools, anthropic.BetaToolUnionParam{OfTool: jsonToolParam})
+	return jsonToolParam, warnings
+}
+
+func applyJSONToolChoice(p *anthropic.BetaMessageNewParams, rejectsForcedToolUse bool, disableParallelToolUse *bool) []provider.Warning {
+	var warnings []provider.Warning
 	// Override any user-set tool choice to required (OfAny). The json tool must
 	// be callable, and DisableParallelToolUse prevents multi-tool turns that
 	// would complicate response remapping. This matches upstream behavior.
-	// Models that reject forced tool use get auto instead, as upstream
-	// prepareTools does for a required tool choice.
-	if caps.rejectsForcedToolUse {
+	// Models that reject forced tool use and budget-based thinking requests
+	// get auto instead, as upstream prepareTools does for required choice.
+	if rejectsForcedToolUse || p.Thinking.OfEnabled != nil {
 		warnings = append(warnings, forcedToolChoiceWarning(provider.ToolChoice{Type: provider.ToolChoiceRequired}))
 		p.ToolChoice = anthropic.BetaToolChoiceUnionParam{
 			OfAuto: &anthropic.BetaToolChoiceAutoParam{
@@ -162,14 +158,14 @@ func applyResponseFormat(p *anthropic.BetaMessageNewParams, modelID string, rf *
 			},
 		}
 	}
-	if opts.DisableParallelToolUse != nil && !*opts.DisableParallelToolUse {
+	if disableParallelToolUse != nil && !*disableParallelToolUse {
 		warnings = append(warnings, provider.Warning{
 			Type:    provider.WarnUnsupported,
 			Feature: "providerOptions.anthropic.disableParallelToolUse",
 			Details: "`disableParallelToolUse: false` is ignored when using the JSON response tool. Parallel tool use is disabled to ensure a single coherent JSON tool call.",
 		})
 	}
-	return buildResult{usesJsonResponseTool: true, warnings: warnings}
+	return warnings
 }
 
 func rawToolInputSchema(schema map[string]any) anthropic.BetaToolInputSchemaParam {
@@ -215,6 +211,10 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 	if err != nil {
 		return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, fmt.Errorf("anthropic: invalid provider options: %w", err)
 	}
+	compaction, err := resolveCompactionRequest(anthropicOpts.Compaction, extractRawJSON(opts.ProviderOptions))
+	if err != nil {
+		return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, fmt.Errorf("anthropic: invalid provider options: %w", err)
+	}
 	if err := validateFallbackConfig(anthropicOpts.Fallbacks); err != nil {
 		return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, fmt.Errorf("anthropic: invalid provider options: %w", err)
 	}
@@ -247,8 +247,12 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 	}
 
 	p := anthropic.BetaMessageNewParams{
-		Model:     anthropic.Model(modelID),
-		MaxTokens: maxTok,
+		Model:      anthropic.Model(modelID),
+		MaxTokens:  maxTok,
+		Compaction: compaction,
+	}
+	if compaction.OfSummarize != nil {
+		p.Betas = appendBetaUnique(p.Betas, compactionBeta)
 	}
 
 	// Default eager_input_streaming on function tools when the request is
@@ -256,13 +260,33 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 	// upstream's `defaultEagerInputStreaming = stream && (toolStreaming ?? true)`.
 	defaultEagerInputStreaming := stream && resolveAnthropicToolStreaming(opts.ProviderOptions)
 
+	var jsonTool *anthropic.BetaToolParam
+	var formatWarnings []provider.Warning
+	if opts.ResponseFormat != nil {
+		responseFormatCaps := caps
+		responseFormatCaps.supportsStructuredOutput = supportsNativeStructuredOutput
+		jsonTool, formatWarnings = applyResponseFormat(&p, modelID, opts.ResponseFormat, responseFormatCaps, defaultEagerInputStreaming, anthropicOpts.StructuredOutputMode)
+	}
+
+	tools := opts.Tools
+	if tc := opts.ToolChoice; jsonTool != nil && tc != nil {
+		switch tc.Type {
+		case provider.ToolChoiceNone:
+			tools = nil
+		case provider.ToolChoiceTool:
+			tools = slices.DeleteFunc(slices.Clone(tools), func(tool provider.Tool) bool {
+				return tool.Name != tc.ToolName
+			})
+		}
+	}
+
 	var toolBetas []string
-	if len(opts.Tools) > 0 {
-		if err := validateProviderToolArgs(opts.Tools); err != nil {
+	if len(tools) > 0 {
+		if err := validateProviderToolArgs(tools); err != nil {
 			return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, err
 		}
 		var toolWarnings []provider.Warning
-		p.Tools, toolWarnings, toolBetas = convertToolsWithStrictTools(v, opts.Tools, defaultEagerInputStreaming, supportsStrictTools)
+		p.Tools, toolWarnings, toolBetas = convertToolsWithStrictTools(v, tools, defaultEagerInputStreaming, supportsStrictTools)
 		warnings = append(warnings, toolWarnings...)
 	}
 
@@ -281,7 +305,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 		switch block.kind {
 		case promptBlockKindSystem:
 			var systemContent []anthropic.BetaTextBlockParam
-			var messageContent []anthropic.BetaContentBlockParamUnion
+			var messageContent []anthropic.BetaSystemMessageParamContentUnion
 			toolChangeCount := 0
 			for _, msg := range block.messages {
 				systemOpts, err := resolveAnthropicSystemMessageOptions(msg.ProviderOptions)
@@ -306,17 +330,25 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 						CacheControl: v.getCacheControl(msg.ProviderOptions, true),
 					}
 					systemContent = append(systemContent, textBlock)
-					messageContent = append(messageContent, anthropic.BetaContentBlockParamUnion{OfText: &textBlock})
+					messageContent = append(messageContent, anthropic.BetaSystemMessageParamContentUnion{OfText: &textBlock})
 				}
 				for _, change := range toolChanges {
+					ref := &anthropic.BetaToolChangeToolReferenceParam{Name: mapping.toProviderToolName(change.ToolName)}
+					switch change.Type {
+					case ToolAddition:
+						messageContent = append(messageContent, anthropic.BetaSystemMessageParamContentUnion{
+							OfToolAddition: &anthropic.BetaRequestToolAdditionBlockParam{
+								Tool: anthropic.BetaRequestToolAdditionBlockToolUnionParam{OfToolReference: ref},
+							},
+						})
+					case ToolRemoval:
+						messageContent = append(messageContent, anthropic.BetaSystemMessageParamContentUnion{
+							OfToolRemoval: &anthropic.BetaRequestToolRemovalBlockParam{
+								Tool: anthropic.BetaRequestToolRemovalBlockToolUnionParam{OfToolReference: ref},
+							},
+						})
+					}
 					toolChangeCount++
-					messageContent = append(messageContent, param.Override[anthropic.BetaContentBlockParamUnion](map[string]any{
-						"type": change.Type,
-						"tool": map[string]any{
-							"type": "tool_reference",
-							"name": mapping.toProviderToolName(change.ToolName),
-						},
-					}))
 				}
 			}
 
@@ -337,8 +369,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 				continue
 			}
 			p.Messages = append(p.Messages, anthropic.BetaMessageParam{
-				Role:    anthropic.BetaMessageParamRoleSystem,
-				Content: messageContent,
+				OfSystem: &anthropic.BetaSystemMessageParam{Content: messageContent},
 			})
 			p.Betas = appendBetaUnique(p.Betas, midConversationSystemBeta)
 			if toolChangeCount > 0 {
@@ -362,19 +393,20 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 					content = append(content, converted...)
 				}
 			}
-			p.Messages = append(p.Messages, anthropic.BetaMessageParam{
-				Role:    "user",
-				Content: content,
-			})
+			p.Messages = append(p.Messages, anthropic.NewBetaUserMessage(content...))
 		case promptBlockKindAssistant:
 			var content []anthropic.BetaContentBlockParamUnion
 			mcpToolUseIDs := make(map[string]bool)
 			for messageIndex, msg := range block.messages {
-				converted := convertAssistantContent(v, mapping, msg.Content, msg.ProviderOptions, mcpToolUseIDs, &warnings)
+				parts := msg.Content
+				if slices.ContainsFunc(parts, isEmptyText) {
+					parts = slices.DeleteFunc(slices.Clone(parts), isEmptyText)
+				}
+				converted := convertAssistantContent(v, mapping, parts, msg.ProviderOptions, mcpToolUseIDs, &warnings)
 				isFinalAssistantText := blockIndex == len(blocks)-1 &&
 					messageIndex == len(block.messages)-1 &&
-					len(msg.Content) > 0 &&
-					msg.Content[len(msg.Content)-1].Type == provider.ContentPartTypeText
+					len(parts) > 0 &&
+					parts[len(parts)-1].Type == provider.ContentPartTypeText
 				if isFinalAssistantText && len(converted) > 0 {
 					finalPart := &converted[len(converted)-1]
 					if finalPart.OfText != nil {
@@ -385,59 +417,38 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 			}
 			if len(content) > 0 {
 				p.Messages = append(p.Messages, anthropic.BetaMessageParam{
-					Role:    anthropic.BetaMessageParamRoleAssistant,
-					Content: moveToolUseBlocksToEnd(content),
+					OfAssistant: &anthropic.BetaAssistantMessageParam{Content: moveToolUseBlocksToEnd(content)},
 				})
+				if slices.ContainsFunc(content, func(block anthropic.BetaContentBlockParamUnion) bool {
+					return block.OfCompaction != nil && block.OfCompaction.Signature.Valid()
+				}) {
+					p.Betas = appendBetaUnique(p.Betas, compactionBeta)
+				}
 			}
 		}
 	}
 
 	warnings = append(warnings, v.warnings...)
 
-	// forcedToolChoice is a required or named tool choice for a model that
-	// rejects forced tool use. It is resolved after the response format,
-	// because the JSON response tool replaces the caller's tool choice.
-	var forcedToolChoice *provider.ToolChoice
-	if opts.ToolChoice != nil {
-		if opts.ToolChoice.Type == provider.ToolChoiceNone {
-			// Upstream drops tools for none; sending tool_choice none keeps
-			// tool definitions in the prompt cache prefix.
-			if len(p.Tools) > 0 {
-				p.ToolChoice = anthropic.BetaToolChoiceUnionParam{OfNone: &anthropic.BetaToolChoiceNoneParam{}}
-			}
-		} else if caps.rejectsForcedToolUse && (opts.ToolChoice.Type == provider.ToolChoiceRequired || opts.ToolChoice.Type == provider.ToolChoiceTool) {
-			forcedToolChoice = opts.ToolChoice
-			p.ToolChoice = anthropic.BetaToolChoiceUnionParam{OfAuto: &anthropic.BetaToolChoiceAutoParam{}}
-		} else if opts.ToolChoice.Type != provider.ToolChoiceAuto || len(opts.Tools) > 0 {
-			p.ToolChoice = convertToolChoice(*opts.ToolChoice, mapping)
-		}
-	}
-	applyDisableParallelToolUse(&p, anthropicOpts.DisableParallelToolUse, len(p.Tools) > 0)
-
-	if opts.Temperature != nil {
-		temperature := *opts.Temperature
-		if temperature > 1 {
+	temperature, topP, topK := opts.Temperature, opts.TopP, opts.TopK
+	if temperature != nil {
+		value := *temperature
+		if value > 1 {
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "temperature",
-				Details: fmt.Sprintf("%v exceeds anthropic maximum of 1.0. clamped to 1.0", temperature),
+				Details: fmt.Sprintf("%v exceeds anthropic maximum of 1.0. clamped to 1.0", value),
 			})
-			temperature = 1
-		} else if temperature < 0 {
+			value = 1
+		} else if value < 0 {
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "temperature",
-				Details: fmt.Sprintf("%v is below anthropic minimum of 0. clamped to 0", temperature),
+				Details: fmt.Sprintf("%v is below anthropic minimum of 0. clamped to 0", value),
 			})
-			temperature = 0
+			value = 0
 		}
-		p.Temperature = anthropic.Float(temperature)
-	}
-	if opts.TopP != nil {
-		p.TopP = anthropic.Float(*opts.TopP)
-	}
-	if opts.TopK != nil {
-		p.TopK = anthropic.Int(int64(*opts.TopK))
+		temperature = &value
 	}
 	if len(opts.StopSequences) > 0 {
 		p.StopSequences = opts.StopSequences
@@ -465,32 +476,6 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 		})
 	}
 
-	var br buildResult
-	if opts.ResponseFormat != nil {
-		responseFormatCaps := caps
-		responseFormatCaps.supportsStructuredOutput = supportsNativeStructuredOutput
-		br = applyResponseFormat(&p, modelID, opts.ResponseFormat, responseFormatCaps, defaultEagerInputStreaming, anthropicOpts)
-		warnings = append(warnings, br.warnings...)
-	}
-	// Mirrors upstream prepareTools (@ai-sdk/anthropic 4.0.67): send auto,
-	// and for a named tool send only that tool.
-	if forcedToolChoice != nil && !br.usesJsonResponseTool {
-		warnings = append(warnings, forcedToolChoiceWarning(*forcedToolChoice))
-		if forcedToolChoice.Type == provider.ToolChoiceTool {
-			p.Tools = toolsNamed(p.Tools, mapping.toProviderToolName(forcedToolChoice.ToolName))
-		}
-	}
-	// The JSON response tool forces tool use, so none sends only that tool.
-	// applyResponseFormat appends it last; a caller tool may share its name.
-	noneWithJSONTool := br.usesJsonResponseTool && opts.ToolChoice != nil && opts.ToolChoice.Type == provider.ToolChoiceNone
-	if noneWithJSONTool {
-		p.Tools = p.Tools[len(p.Tools)-1:]
-	}
-	br.markCodeExecutionDynamic = hasWebTool20260209WithoutCodeExecution(opts.Tools)
-	if len(p.Tools) > 0 && !noneWithJSONTool {
-		br.requestOptions = append(br.requestOptions, webToolNumberOptions(opts.Tools, p.Tools)...)
-	}
-
 	// Map top-level Reasoning to Anthropic thinking/effort. Provider options
 	// always take precedence: we only fall back to top-level mapping when
 	// `effort` is unset on AnthropicOptions. If thinking is set on
@@ -498,41 +483,42 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 	// top-level reasoning hint. Mirrors upstream
 	// anthropic-language-model.ts:390-413.
 	if opts.Reasoning != provider.ReasoningProviderDefault && !hasProviderEffort(opts.ProviderOptions) {
-		rc := resolveReasoningConfig(opts.Reasoning, caps, &warnings)
+		rc := resolveReasoningConfig(modelID, opts.Reasoning, caps, &warnings)
 		if rc != nil {
 			providerThinking := providerThinkingType(opts.ProviderOptions)
 			applyReasoningConfigWithProviderHints(&p, rc, providerThinking)
 		}
 	}
 
-	// Some models always think and reject disabled and budget-based enabled
-	// thinking with a 400. Replace the unsupported setting so the request
-	// still succeeds. Mirrors upstream anthropic-language-model.ts
-	// (@ai-sdk/anthropic 4.0.67).
-	if caps.rejectsThinkingDisabled && anthropicOpts.Thinking != nil {
-		switch {
-		case anthropicOpts.Thinking.Type == ThinkingDisabled && caps.supportsBetweenToolsThinking:
+	if caps.rejectsThinkingDisabled && anthropicOpts.Thinking != nil && anthropicOpts.Thinking.Type == ThinkingDisabled {
+		if caps.supportsBetweenToolsThinking {
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "providerOptions.anthropic.thinking",
 				Details: fmt.Sprintf("thinking cannot be disabled for %s. Using 'between_tools' thinking, the lowest thinking setting, instead.", modelID),
 			})
 			anthropicOpts.Thinking = &ThinkingConfig{Type: ThinkingBetweenTools}
-		case anthropicOpts.Thinking.Type == ThinkingDisabled:
+		} else {
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "providerOptions.anthropic.thinking",
 				Details: fmt.Sprintf("thinking cannot be disabled for %s; it always uses adaptive thinking. The thinking setting has been removed. Lower 'effort' to reduce thinking.", modelID),
 			})
 			anthropicOpts.Thinking = nil
-		case anthropicOpts.Thinking.Type == ThinkingEnabled:
-			warnings = append(warnings, provider.Warning{
-				Type:    provider.WarnUnsupported,
-				Feature: "providerOptions.anthropic.thinking",
-				Details: fmt.Sprintf("budget-based thinking is not supported by %s; it always uses adaptive thinking. Using adaptive thinking instead. Use 'effort' to control how much the model thinks.", modelID),
-			})
-			anthropicOpts.Thinking = &ThinkingConfig{Type: ThinkingAdaptive}
 		}
+	}
+
+	if caps.rejectsBudgetThinking && anthropicOpts.Thinking != nil && anthropicOpts.Thinking.Type == ThinkingEnabled {
+		qualifier := ""
+		if caps.rejectsThinkingDisabled {
+			qualifier = "; it always uses adaptive thinking"
+		}
+		warnings = append(warnings, provider.Warning{
+			Type:    provider.WarnUnsupported,
+			Feature: "providerOptions.anthropic.thinking",
+			Details: fmt.Sprintf("budget-based thinking is not supported by %s%s. Using adaptive thinking instead. Use 'effort' to control how much the model thinks.", modelID, qualifier),
+		})
+		anthropicOpts.Thinking = &ThinkingConfig{Type: ThinkingAdaptive}
 	}
 
 	if caps.rejectsThinkingDisabledAboveHighEffort &&
@@ -561,8 +547,52 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 		anthropicOpts.Effort = "high"
 	}
 
+	applyThinkingOption(&p, anthropicOpts.Thinking)
+	warnings = append(warnings, formatWarnings...)
+	br := buildResult{usesJsonResponseTool: jsonTool != nil}
+	if jsonTool != nil {
+		p.Tools = append(p.Tools, anthropic.BetaToolUnionParam{OfTool: jsonTool})
+		warnings = append(warnings, applyJSONToolChoice(&p, caps.rejectsForcedToolUse, anthropicOpts.DisableParallelToolUse)...)
+	} else {
+		if tc := opts.ToolChoice; tc != nil {
+			switch {
+			case tc.Type == provider.ToolChoiceNone:
+				// Keeping tool definitions on none preserves the prompt cache prefix.
+				if len(p.Tools) > 0 {
+					p.ToolChoice = convertToolChoice(*tc, mapping)
+				}
+			case (caps.rejectsForcedToolUse || p.Thinking.OfEnabled != nil) &&
+				(tc.Type == provider.ToolChoiceRequired || tc.Type == provider.ToolChoiceTool):
+				warnings = append(warnings, forcedToolChoiceWarning(*tc))
+				p.ToolChoice = anthropic.BetaToolChoiceUnionParam{OfAuto: &anthropic.BetaToolChoiceAutoParam{}}
+				if tc.Type == provider.ToolChoiceTool {
+					p.Tools = toolsNamed(p.Tools, mapping.toProviderToolName(tc.ToolName))
+				}
+			default:
+				if tc.Type != provider.ToolChoiceAuto || len(opts.Tools) > 0 {
+					p.ToolChoice = convertToolChoice(*tc, mapping)
+				}
+			}
+		}
+		applyDisableParallelToolUse(&p, anthropicOpts.DisableParallelToolUse, len(p.Tools) > 0)
+	}
+	br.markCodeExecutionDynamic = hasDynamicFilteringWebToolWithoutCodeExecution(p.Tools)
+	if len(p.Tools) > 0 {
+		br.requestOptions = append(br.requestOptions, webToolNumberOptions(tools, p.Tools)...)
+	}
+
 	applyFallbacks(&p, anthropicOpts.Fallbacks, providerCaps, &br, &warnings)
 	applyProviderOptions(&p, anthropicOpts, hasAnthropicOpts, opts.Tools, &warnings)
+	// When a fallback widens a restricted choice, disable connectors on this
+	// request so they cannot reintroduce unselected tools. Leave caller
+	// allowlists unchanged.
+	if tc := opts.ToolChoice; tc != nil &&
+		((tc.Type == provider.ToolChoiceTool && p.ToolChoice.OfAuto != nil) ||
+			(br.usesJsonResponseTool && (tc.Type == provider.ToolChoiceTool || tc.Type == provider.ToolChoiceNone))) {
+		for i := range p.MCPServers {
+			p.MCPServers[i].ToolConfiguration.Enabled = anthropic.Bool(false)
+		}
+	}
 	if len(safeguards) > 0 {
 		br.requestOptions = append(br.requestOptions, option.WithJSONSet("safeguards", safeguards))
 		p.Betas = appendBetaUnique(p.Betas, dangerousToolUseBeta)
@@ -586,24 +616,24 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 	}
 
 	if caps.rejectsSamplingParams {
-		if p.Temperature.Valid() {
-			p.Temperature = param.Opt[float64]{}
+		if temperature != nil {
+			temperature = nil
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "temperature",
 				Details: fmt.Sprintf("temperature is not supported by %s and will be ignored", modelID),
 			})
 		}
-		if p.TopK.Valid() {
-			p.TopK = param.Opt[int64]{}
+		if topK != nil {
+			topK = nil
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "topK",
 				Details: fmt.Sprintf("topK is not supported by %s and will be ignored", modelID),
 			})
 		}
-		if p.TopP.Valid() {
-			p.TopP = param.Opt[float64]{}
+		if topP != nil {
+			topP = nil
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "topP",
@@ -618,24 +648,24 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 	// drop the params and emit unsupported warnings.
 	thinkingActive := p.Thinking.OfEnabled != nil || p.Thinking.OfAdaptive != nil || p.Thinking.OfBetweenTools != nil
 	if thinkingActive {
-		if p.Temperature.Valid() {
-			p.Temperature = param.Opt[float64]{}
+		if temperature != nil {
+			temperature = nil
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "temperature",
 				Details: "temperature is not supported when thinking is enabled",
 			})
 		}
-		if p.TopK.Valid() {
-			p.TopK = param.Opt[int64]{}
+		if topK != nil {
+			topK = nil
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "topK",
 				Details: "topK is not supported when thinking is enabled",
 			})
 		}
-		if p.TopP.Valid() {
-			p.TopP = param.Opt[float64]{}
+		if topP != nil {
+			topP = nil
 			warnings = append(warnings, provider.Warning{
 				Type:    provider.WarnUnsupported,
 				Feature: "topP",
@@ -644,13 +674,30 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 		}
 	}
 
-	if !thinkingActive && caps.isKnownModel && p.Temperature.Valid() && p.TopP.Valid() {
-		p.TopP = param.Opt[float64]{}
+	if !thinkingActive && caps.isKnownModel && temperature != nil && topP != nil {
+		topP = nil
 		warnings = append(warnings, provider.Warning{
 			Type:    provider.WarnUnsupported,
 			Feature: "topP",
 			Details: "topP is not supported when temperature is set. topP is ignored.",
 		})
+	}
+
+	if temperature != nil || topP != nil || topK != nil {
+		fields := p.ExtraFields()
+		if fields == nil {
+			fields = make(map[string]any, 3)
+		}
+		if temperature != nil {
+			fields["temperature"] = *temperature
+		}
+		if topP != nil {
+			fields["top_p"] = *topP
+		}
+		if topK != nil {
+			fields["top_k"] = *topK
+		}
+		p.SetExtraFields(fields)
 	}
 
 	if p.Thinking.OfEnabled != nil {
@@ -1118,6 +1165,10 @@ func convertTextDocumentContentPart(p provider.ContentPart, cc anthropic.BetaCac
 	return anthropic.BetaContentBlockParamUnion{OfDocument: &doc}, true
 }
 
+func isEmptyText(part provider.ContentPart) bool {
+	return part.Type == provider.ContentPartTypeText && part.Text == ""
+}
+
 func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, parts []provider.ContentPart, msgOpts provider.ProviderOptions, mcpToolUseIDs map[string]bool, warnings *[]provider.Warning) []anthropic.BetaContentBlockParamUnion {
 	var blocks []anthropic.BetaContentBlockParamUnion
 	for i, p := range parts {
@@ -1125,16 +1176,15 @@ func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, 
 		switch p.Type {
 		case provider.ContentPartTypeText:
 			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true)
-			if isCompaction(p.ProviderOptions) {
-				if p.Text == "" {
-					continue
+			if signature, compaction := compactionReplayMetadata(p.ProviderOptions); compaction {
+				block := &anthropic.BetaCompactionBlockParam{
+					Content:      anthropic.String(p.Text),
+					CacheControl: cc,
 				}
-				blocks = append(blocks, anthropic.BetaContentBlockParamUnion{
-					OfCompaction: &anthropic.BetaCompactionBlockParam{
-						Content:      anthropic.String(p.Text),
-						CacheControl: cc,
-					},
-				})
+				if signature != nil {
+					block.Signature = anthropic.String(*signature)
+				}
+				blocks = append(blocks, anthropic.BetaContentBlockParamUnion{OfCompaction: block})
 			} else {
 				blocks = append(blocks, anthropic.BetaContentBlockParamUnion{
 					OfText: &anthropic.BetaTextBlockParam{
@@ -1284,8 +1334,13 @@ func toAnthropicToolInput(input json.RawMessage) any {
 	if err := json.Unmarshal(input, &value); err != nil {
 		return map[string]any{"rawInvalidInput": string(input)}
 	}
-	if _, ok := value.(map[string]any); ok {
+	switch v := value.(type) {
+	case map[string]any:
 		return input
+	case string:
+		if object, ok := toolhistory.Object(v); ok {
+			return object
+		}
 	}
 	return map[string]any{"rawInvalidInput": value}
 }
@@ -1511,7 +1566,7 @@ func convertInlineWebSearchResult(p provider.ContentPart, cc anthropic.BetaCache
 			OfWebSearchToolResult: &anthropic.BetaWebSearchToolResultBlockParam{
 				ToolUseID: p.ToolCallID,
 				Content: anthropic.BetaWebSearchToolResultBlockParamContentUnion{
-					OfError: &anthropic.BetaWebSearchToolRequestErrorParam{ErrorCode: anthropic.BetaWebSearchToolResultErrorCode(code)},
+					OfError: &anthropic.BetaWebSearchToolRequestErrorObjectParam{ErrorCode: anthropic.BetaWebSearchToolResultErrorCode(code)},
 				},
 				CacheControl: cc,
 			},
@@ -2915,12 +2970,11 @@ func extractWebFetchArgs(args map[string]json.RawMessage) webFetchArgs {
 	return a
 }
 
-// forcedToolChoiceWarning reports a required or named tool choice sent as auto
-// to a model that rejects forced tool use.
+// forcedToolChoiceWarning reports a required or named tool choice sent as auto.
 func forcedToolChoiceWarning(tc provider.ToolChoice) provider.Warning {
-	details := "toolChoice 'required' is not supported by this model because it rejects forced tool use. Using 'auto' instead. Instruct the model to use a tool in the prompt and verify that a tool call was made."
+	details := "toolChoice 'required' is not supported with this model or thinking configuration. Using 'auto' instead. Instruct the model to use a tool in the prompt and verify that a tool call was made."
 	if tc.Type == provider.ToolChoiceTool {
-		details = fmt.Sprintf("toolChoice 'tool' is not supported by this model because it rejects forced tool use. Only the '%s' tool is sent with 'auto' tool choice. Instruct the model to use the tool in the prompt and verify that a tool call was made.", tc.ToolName)
+		details = fmt.Sprintf("toolChoice 'tool' is not supported with this model or thinking configuration. Only the '%s' tool is sent with 'auto' tool choice. Instruct the model to use the tool in the prompt and verify that a tool call was made.", tc.ToolName)
 	}
 	return provider.Warning{Type: provider.WarnUnsupported, Feature: "toolChoice", Details: details}
 }
@@ -3086,17 +3140,13 @@ func hasCodeExecutionTool(tools []provider.Tool) bool {
 	return false
 }
 
-func applyProviderOptions(p *anthropic.BetaMessageNewParams, ao AnthropicOptions, ok bool, tools []provider.Tool, warnings *[]provider.Warning) {
-	if !ok {
-		return
-	}
-
-	if ao.Thinking != nil {
-		switch ao.Thinking.Type {
+func applyThinkingOption(p *anthropic.BetaMessageNewParams, thinking *ThinkingConfig) {
+	if thinking != nil {
+		switch thinking.Type {
 		case ThinkingEnabled:
 			p.Thinking = anthropic.BetaThinkingConfigParamUnion{
 				OfEnabled: &anthropic.BetaThinkingConfigEnabledParam{
-					BudgetTokens: int64(ao.Thinking.BudgetTokens),
+					BudgetTokens: int64(thinking.BudgetTokens),
 				},
 			}
 		case ThinkingDisabled:
@@ -3109,13 +3159,19 @@ func applyProviderOptions(p *anthropic.BetaMessageNewParams, ao AnthropicOptions
 			}
 		case ThinkingAdaptive:
 			adaptive := &anthropic.BetaThinkingConfigAdaptiveParam{}
-			if ao.Thinking.Display != "" {
-				adaptive.Display = anthropic.BetaThinkingConfigAdaptiveDisplay(ao.Thinking.Display)
+			if thinking.Display != "" {
+				adaptive.Display = anthropic.BetaThinkingConfigAdaptiveDisplay(thinking.Display)
 			}
 			p.Thinking = anthropic.BetaThinkingConfigParamUnion{
 				OfAdaptive: adaptive,
 			}
 		}
+	}
+}
+
+func applyProviderOptions(p *anthropic.BetaMessageNewParams, ao AnthropicOptions, ok bool, tools []provider.Tool, warnings *[]provider.Warning) {
+	if !ok {
+		return
 	}
 
 	if ao.Effort != "" {
@@ -3291,10 +3347,6 @@ func extractAnthropicType(opts provider.ProviderOptions) string {
 	return data.Type
 }
 
-func isCompaction(opts provider.ProviderOptions) bool {
-	return extractAnthropicType(opts) == "compaction"
-}
-
 func isMCPToolUse(opts provider.ProviderOptions) bool {
 	return extractAnthropicType(opts) == "mcp-tool-use"
 }
@@ -3367,30 +3419,18 @@ func hasFunctionTools(tools []provider.Tool) bool {
 	return false
 }
 
-// hasWebTool20260209WithoutCodeExecution reports whether the request
-// configures a web_fetch_20260209 or web_search_20260209 provider tool
-// without also configuring any code_execution provider tool. Mirrors
-// upstream anthropic-language-model.ts:2639. When true, callers must mark
-// implicit `code_execution` server_tool_use blocks as `dynamic: true` so the
-// strict tool-validation layer accepts them — the 20260209 web tools
-// internally trigger `code_execution` server-side, and would otherwise be
-// rejected because the caller never declared a `code_execution` tool.
-func hasWebTool20260209WithoutCodeExecution(tools []provider.Tool) bool {
-	var hasWebTool20260209, hasCodeExecutionTool bool
-	for _, t := range tools {
-		if t.Type != provider.ToolTypeProvider {
-			continue
-		}
-		switch t.ID {
-		case "anthropic.web_fetch_20260209", "anthropic.web_search_20260209":
-			hasWebTool20260209 = true
-		case "anthropic.code_execution_20250522",
-			"anthropic.code_execution_20250825",
-			"anthropic.code_execution_20260120":
-			hasCodeExecutionTool = true
+func hasDynamicFilteringWebToolWithoutCodeExecution(tools []anthropic.BetaToolUnionParam) bool {
+	hasDynamicWebTool := false
+	for _, tool := range tools {
+		switch {
+		case tool.OfCodeExecutionTool20250522 != nil, tool.OfCodeExecutionTool20250825 != nil, tool.OfCodeExecutionTool20260120 != nil:
+			return false
+		case tool.OfWebFetchTool20260209 != nil, tool.OfWebFetchTool20260318 != nil,
+			tool.OfWebSearchTool20260209 != nil, tool.OfWebSearchTool20260318 != nil:
+			hasDynamicWebTool = true
 		}
 	}
-	return hasWebTool20260209 && !hasCodeExecutionTool
+	return hasDynamicWebTool
 }
 
 // resolveAnthropicToolStreaming reads AnthropicOptions.ToolStreaming and

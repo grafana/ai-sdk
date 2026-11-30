@@ -13,6 +13,19 @@ import (
 	"github.com/grafana/grafana-app-sdk/app"
 	"github.com/grafana/grafana-app-sdk/resource"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/kube-openapi/pkg/spec3"
+
+	middlewarev1alpha1 "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/middleware/v1alpha1"
+	modelcatalogv1alpha1 "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
+)
+
+var (
+	rawSchemaModelCatalogv1alpha1     = []byte(`{"Model":{"additionalProperties":false,"properties":{"aliases":{"items":{"type":"string"},"type":"array"},"description":{"type":"string"},"fallback":{"items":{"$ref":"#/components/schemas/Target"},"type":"array"},"name":{"type":"string"},"primary":{"$ref":"#/components/schemas/Target"}},"required":["name","primary"],"type":"object"},"ModelCatalog":{"properties":{"secure":{"type":"object","additionalProperties":{"description":"Provider API key, keyed by the provider name","allOf":[{"$ref":"#/components/schemas/com.github.grafana.grafana-app-sdk.resource.InlineSecureValue"}]}},"spec":{"$ref":"#/components/schemas/spec"}},"required":["spec"]},"Provider":{"additionalProperties":false,"properties":{"baseURL":{"type":"string"},"modelBlocklist":{"items":{"type":"string"},"type":"array"},"providerName":{"type":"string"},"serveAllModels":{"type":"boolean"},"supportsStructuredOutputs":{"type":"boolean"},"type":{"type":"string"}},"required":["type"],"type":"object"},"Target":{"additionalProperties":false,"properties":{"model":{"type":"string"},"provider":{"type":"string"}},"required":["provider","model"],"type":"object"},"com.github.grafana.grafana-app-sdk.resource.InlineSecureValue":{"type":"object","oneOf":[{"required":["create"]},{"required":["name"]},{"required":["remove"]}],"not":{"required":["description"],"not":{"required":["create"]}},"properties":{"create":{"description":"Plaintext value to create in the secret service. Used only in create or update requests.","type":"string","maxLength":24576,"minLength":1},"description":{"description":"Optional description for a newly created secret. Only valid when create is set.","type":"string"},"name":{"description":"Reference to an existing value in the secret service.","type":"string","maxLength":253,"minLength":1},"remove":{"description":"Remove this entry from the secure value map, deleting the secret if it is owned by this resource.","type":"boolean"}},"additionalProperties":false},"spec":{"additionalProperties":false,"properties":{"models":{"additionalProperties":{"$ref":"#/components/schemas/Model"},"type":"object"},"providers":{"additionalProperties":{"$ref":"#/components/schemas/Provider"},"type":"object"}},"required":["providers","models"],"type":"object"}}`)
+	versionSchemaModelCatalogv1alpha1 app.VersionSchema
+	_                                 = json.Unmarshal(rawSchemaModelCatalogv1alpha1, &versionSchemaModelCatalogv1alpha1)
+	rawSchemaMiddlewarev1alpha1       = []byte(`{"Middleware":{"properties":{"spec":{"$ref":"#/components/schemas/spec"}},"required":["spec"]},"spec":{"additionalProperties":false,"properties":{"defaultInstructions":{"additionalProperties":false,"description":"Default system messages for calls that have none.","properties":{"messages":{"description":"System messages prepended, in order, to calls whose prompt has no system message.","items":{"additionalProperties":false,"properties":{"content":{"description":"The system message text.","type":"string"}},"required":["content"],"type":"object"},"type":"array"}},"required":["messages"],"type":"object"},"defaultSettings":{"additionalProperties":false,"description":"Default sampling and limit settings for calls that leave them unset.","properties":{"frequencyPenalty":{"description":"The frequency penalty.","type":"number"},"maxOutputTokens":{"description":"The maximum number of tokens to generate.","type":"integer"},"presencePenalty":{"description":"The presence penalty.","type":"number"},"seed":{"description":"The seed for deterministic sampling, where the model supports it.","type":"integer"},"stopSequences":{"description":"Sequences that stop generation.","items":{"type":"string"},"type":"array"},"temperature":{"description":"The sampling temperature.","type":"number"},"topK":{"description":"The number of most likely tokens to sample from.","type":"integer"},"topP":{"description":"The nucleus sampling probability mass.","type":"number"}},"type":"object"},"enabled":{"type":"boolean"},"type":{"type":"string"}},"required":["type","enabled"],"type":"object"}}`)
+	versionSchemaMiddlewarev1alpha1   app.VersionSchema
+	_                                 = json.Unmarshal(rawSchemaMiddlewarev1alpha1, &versionSchemaMiddlewarev1alpha1)
 )
 
 var appManifestData = app.ManifestData{
@@ -24,18 +37,64 @@ var appManifestData = app.ManifestData{
 		{
 			Name:   "v1alpha1",
 			Served: true,
-			Kinds:  []app.ManifestVersionKind{},
+			Kinds: []app.ManifestVersionKind{
+				{
+					Kind:         "ModelCatalog",
+					Plural:       "ModelCatalogs",
+					Resource:     "modelcatalogs",
+					Scope:        "Namespaced",
+					Conversion:   false,
+					FolderScoped: new(false),
+					Admission: &app.AdmissionCapabilities{
+						Validation: &app.ValidationCapability{
+							Operations: []app.AdmissionOperation{
+								app.AdmissionOperationCreate,
+								app.AdmissionOperationUpdate,
+							},
+						},
+					},
+					Schema: &versionSchemaModelCatalogv1alpha1,
+					SecureValues: []app.ManifestVersionKindSecureValue{
+						{Key: "*", Description: "Provider API key, keyed by the provider name"},
+					},
+					Routes: func() map[string]spec3.PathProps {
+						var routes map[string]spec3.PathProps
+						if err := json.Unmarshal([]byte("{\"/available-models\":{\"post\":{\"operationId\":\"listModelCatalogProviderModels\",\"parameters\":[{\"name\":\"provider\",\"in\":\"query\",\"description\":\"Name of a saved provider instance\",\"required\":true,\"schema\":{\"type\":\"string\",\"maxLength\":63}},{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"Bounded model listing for one saved provider\"}},\"x-grafana-declared-authz-resource\":\"modelcatalogs\",\"x-grafana-declared-authz-subresource\":\"available-models\",\"x-grafana-declared-authz-verb\":\"get\"}},\"/config\":{\"get\":{\"operationId\":\"getModelCatalogConfig\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"ProviderWire discovery response for the catalog\"}},\"x-grafana-declared-authz-resource\":\"modelcatalogs\",\"x-grafana-declared-authz-subresource\":\"config\",\"x-grafana-declared-authz-verb\":\"get\"}},\"/health\":{\"post\":{\"operationId\":\"checkModelCatalogHealth\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"Provider and model listing outcomes for the catalog\"}},\"x-grafana-declared-authz-resource\":\"modelcatalogs\",\"x-grafana-declared-authz-subresource\":\"health\",\"x-grafana-declared-authz-verb\":\"get\"}},\"/language-model\":{\"post\":{\"operationId\":\"createModelCatalogLanguageModel\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"ProviderWire language-model response for the catalog\"}},\"x-grafana-declared-authz-resource\":\"modelcatalogs\",\"x-grafana-declared-authz-subresource\":\"language-model\",\"x-grafana-declared-authz-verb\":\"get\"}},\"/v1/chat/completions\":{\"post\":{\"operationId\":\"createModelCatalogChatCompletion\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"OpenAI Chat Completions response for the catalog\"}},\"x-grafana-declared-authz-resource\":\"modelcatalogs\",\"x-grafana-declared-authz-subresource\":\"chat-completions\",\"x-grafana-declared-authz-verb\":\"get\"}},\"/v1/messages\":{\"post\":{\"operationId\":\"createModelCatalogAnthropicMessage\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"Anthropic Messages response for the catalog\"}},\"x-grafana-declared-authz-resource\":\"modelcatalogs\",\"x-grafana-declared-authz-subresource\":\"messages\",\"x-grafana-declared-authz-verb\":\"get\"}}}"), &routes); err != nil {
+							panic(err)
+						}
+						return routes
+					}(),
+				},
+
+				{
+					Kind:         "Middleware",
+					Plural:       "Middlewares",
+					Resource:     "middlewares",
+					Scope:        "Namespaced",
+					Conversion:   false,
+					FolderScoped: new(false),
+					Admission: &app.AdmissionCapabilities{
+						Validation: &app.ValidationCapability{
+							Operations: []app.AdmissionOperation{
+								app.AdmissionOperationCreate,
+								app.AdmissionOperationUpdate,
+							},
+						},
+					},
+					Schema: &versionSchemaMiddlewarev1alpha1,
+				},
+			},
 			// nolint:staticcheck
 			Routes: func() app.ManifestVersionRoutes {
 				var routes app.ManifestVersionRoutes
-				if err := json.Unmarshal([]byte("{\"namespaced\":{\"/config\":{\"get\":{\"operationId\":\"getConfig\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"ProviderWire discovery response\"}}}},\"/language-model\":{\"post\":{\"operationId\":\"createLanguageModel\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"ProviderWire language-model response\"}}}}}}"), &routes); err != nil {
+				if err := json.Unmarshal([]byte("{\"namespaced\":{\"/config\":{\"get\":{\"operationId\":\"getConfig\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"ProviderWire discovery response\"}}}},\"/language-model\":{\"post\":{\"operationId\":\"createLanguageModel\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"ProviderWire language-model response\"}}}},\"/v1/chat/completions\":{\"post\":{\"operationId\":\"createChatCompletion\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"OpenAI Chat Completions response\"}}}},\"/v1/messages\":{\"post\":{\"operationId\":\"createAnthropicMessage\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"Anthropic Messages response\"}}}}}}"), &routes); err != nil {
 					panic(err)
 				}
 				return routes
 			}(),
 			OpenAPI: func() app.ManifestVersionOpenAPI {
 				var openAPI app.ManifestVersionOpenAPI
-				if err := json.Unmarshal([]byte("{\"paths\":{\"/namespaces/{namespace}/config\":{\"get\":{\"operationId\":\"getConfig\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"ProviderWire discovery response\"}}},\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]},\"/namespaces/{namespace}/language-model\":{\"post\":{\"operationId\":\"createLanguageModel\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"ProviderWire language-model response\"}}},\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]}}}"), &openAPI); err != nil {
+				if err := json.Unmarshal([]byte("{\"paths\":{\"/namespaces/{namespace}/config\":{\"get\":{\"operationId\":\"getConfig\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"ProviderWire discovery response\"}}},\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]},\"/namespaces/{namespace}/language-model\":{\"post\":{\"operationId\":\"createLanguageModel\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"ProviderWire language-model response\"}}},\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]},\"/namespaces/{namespace}/modelcatalogs/{name}/available-models\":{\"post\":{\"operationId\":\"listModelCatalogProviderModels\",\"parameters\":[{\"name\":\"provider\",\"in\":\"query\",\"description\":\"Name of a saved provider instance\",\"required\":true,\"schema\":{\"type\":\"string\",\"maxLength\":63}},{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"Bounded model listing for one saved provider\"}},\"x-grafana-declared-authz-resource\":\"modelcatalogs\",\"x-grafana-declared-authz-subresource\":\"available-models\",\"x-grafana-declared-authz-verb\":\"get\"},\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]},\"/namespaces/{namespace}/modelcatalogs/{name}/config\":{\"get\":{\"operationId\":\"getModelCatalogConfig\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"ProviderWire discovery response for the catalog\"}},\"x-grafana-declared-authz-resource\":\"modelcatalogs\",\"x-grafana-declared-authz-subresource\":\"config\",\"x-grafana-declared-authz-verb\":\"get\"},\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]},\"/namespaces/{namespace}/modelcatalogs/{name}/health\":{\"post\":{\"operationId\":\"checkModelCatalogHealth\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"Provider and model listing outcomes for the catalog\"}},\"x-grafana-declared-authz-resource\":\"modelcatalogs\",\"x-grafana-declared-authz-subresource\":\"health\",\"x-grafana-declared-authz-verb\":\"get\"},\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]},\"/namespaces/{namespace}/modelcatalogs/{name}/language-model\":{\"post\":{\"operationId\":\"createModelCatalogLanguageModel\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"ProviderWire language-model response for the catalog\"}},\"x-grafana-declared-authz-resource\":\"modelcatalogs\",\"x-grafana-declared-authz-subresource\":\"language-model\",\"x-grafana-declared-authz-verb\":\"get\"},\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]},\"/namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions\":{\"post\":{\"operationId\":\"createModelCatalogChatCompletion\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"OpenAI Chat Completions response for the catalog\"}},\"x-grafana-declared-authz-resource\":\"modelcatalogs\",\"x-grafana-declared-authz-subresource\":\"chat-completions\",\"x-grafana-declared-authz-verb\":\"get\"},\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]},\"/namespaces/{namespace}/modelcatalogs/{name}/v1/messages\":{\"post\":{\"operationId\":\"createModelCatalogAnthropicMessage\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"Anthropic Messages response for the catalog\"}},\"x-grafana-declared-authz-resource\":\"modelcatalogs\",\"x-grafana-declared-authz-subresource\":\"messages\",\"x-grafana-declared-authz-verb\":\"get\"},\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}},{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]},\"/namespaces/{namespace}/v1/chat/completions\":{\"post\":{\"operationId\":\"createChatCompletion\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"OpenAI Chat Completions response\"}}},\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]},\"/namespaces/{namespace}/v1/messages\":{\"post\":{\"operationId\":\"createAnthropicMessage\",\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}],\"responses\":{\"default\":{\"description\":\"Anthropic Messages response\"}}},\"parameters\":[{\"name\":\"namespace\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]}}}"), &openAPI); err != nil {
 					panic(err)
 				}
 				return openAPI
@@ -43,34 +102,111 @@ var appManifestData = app.ManifestData{
 		},
 	},
 	Roles: map[string]app.ManifestRole{
-		"aigateway:admin": {
-			Title:       "AI Gateway Admin",
-			Description: "Allows all actions on ",
-			Kinds:       []app.ManifestRoleKind{},
-			Routes:      []string{},
+		"aigateway:catalogreader": {
+			Title:       "Model catalog reader",
+			Description: "Read AI Gateway model catalogs",
+			Kinds: []app.ManifestRoleKind{
+				{
+					Kind:          "ModelCatalog",
+					PermissionSet: new("viewer"),
+				},
+			},
+			Routes: []string{},
 		},
-		"aigateway:editor": {
-			Title:       "AI Gateway Editor",
-			Description: "Create, Read, Update, and Delete ",
-			Kinds:       []app.ManifestRoleKind{},
-			Routes:      []string{},
+		"aigateway:catalogwriter": {
+			Title:       "Model catalog writer",
+			Description: "Create, update and delete AI Gateway model catalogs",
+			Kinds: []app.ManifestRoleKind{
+				{
+					Kind:          "ModelCatalog",
+					PermissionSet: new("editor"),
+				},
+				{
+					Kind: "ModelCatalog/health",
+					Verbs: []string{
+						"get",
+					},
+				},
+				{
+					Kind: "ModelCatalog/available-models",
+					Verbs: []string{
+						"get",
+					},
+				},
+			},
+			Routes: []string{},
 		},
-		"aigateway:reader": {
-			Title:       "AI Gateway Reader",
-			Description: "Read ",
-			Kinds:       []app.ManifestRoleKind{},
-			Routes:      []string{},
+		"aigateway:middlewarereader": {
+			Title:       "Middleware reader",
+			Description: "Read AI Gateway tenant extension configuration",
+			Kinds: []app.ManifestRoleKind{
+				{
+					Kind:          "Middleware",
+					PermissionSet: new("viewer"),
+				},
+			},
+			Routes: []string{},
+		},
+		"aigateway:middlewarewriter": {
+			Title:       "Middleware writer",
+			Description: "Create, update and delete AI Gateway tenant extension configuration",
+			Kinds: []app.ManifestRoleKind{
+				{
+					Kind:          "Middleware",
+					PermissionSet: new("editor"),
+				},
+			},
+			Routes: []string{},
+		},
+		"aigateway:modelinvoker": {
+			Title:       "Model invoker",
+			Description: "Discover and invoke models from AI Gateway model catalogs",
+			Kinds: []app.ManifestRoleKind{
+				{
+					Kind: "ModelCatalog",
+					Verbs: []string{
+						"get",
+					},
+				},
+				{
+					Kind: "ModelCatalog/language-model",
+					Verbs: []string{
+						"get",
+					},
+				},
+				{
+					Kind: "ModelCatalog/messages",
+					Verbs: []string{
+						"get",
+					},
+				},
+				{
+					Kind: "ModelCatalog/config",
+					Verbs: []string{
+						"get",
+					},
+				},
+				{
+					Kind: "ModelCatalog/chat-completions",
+					Verbs: []string{
+						"get",
+					},
+				},
+			},
+			Routes: []string{},
 		},
 	},
 	RoleBindings: &app.ManifestRoleBindings{
 		Viewer: []string{
-			"aigateway:reader",
+			"aigateway:catalogreader",
+			"aigateway:middlewarereader",
 		},
 		Editor: []string{
-			"aigateway:editor",
+			"aigateway:modelinvoker",
 		},
 		Admin: []string{
-			"aigateway:admin",
+			"aigateway:catalogwriter",
+			"aigateway:middlewarewriter",
 		},
 	},
 }
@@ -83,7 +219,10 @@ func RemoteManifest() app.Manifest {
 	return app.NewAPIServerManifest("aigateway")
 }
 
-var kindVersionToGoType = map[string]resource.Kind{}
+var kindVersionToGoType = map[string]resource.Kind{
+	"ModelCatalog/v1alpha1": modelcatalogv1alpha1.Kind(),
+	"Middleware/v1alpha1":   middlewarev1alpha1.Kind(),
+}
 
 // ManifestGoTypeAssociator returns the associated resource.Kind instance for a given Kind and Version, if one exists.
 // If there is no association for the provided Kind and Version, exists will return false.

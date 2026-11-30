@@ -233,7 +233,7 @@ Silently diverging is the one option that is not available.
 ```bash
 mise run validate-parity-baseline   # metadata-only check of upstream.yaml
 mise run parity-coverage            # validate fixture inventory and imports
-mise run parity-provider-shape      # report provider API shape drift
+mise run parity-provider-shape      # reject unapproved provider discriminator drift
 mise run parity-check               # full check when changing committed parity behavior
 mise run test-conformance           # replay conformance fixtures
 mise run generate-conformance       # regenerate expected fixtures
@@ -347,6 +347,7 @@ mise run test-short        # skip integration/E2E
 mise run test-race         # short tests with the race detector, Gateway and stream-path modules
 mise run test-integration  # cross-language integration tests (Go server, Vitest client)
 mise run test-conformance  # replay upstream-recorded fixtures
+mise run test-openai-chat-completions-adapter # official OpenAI clients against the Gateway plugin
 ```
 
 Wire-format work needs a cross-language test. If you add or change a
@@ -564,6 +565,20 @@ SDK's Go module dependency graph.
   explicit activation under #245. `MODULE=providers/anthropic mise run verify-module`
   downloads, verifies, builds and tests one module; `mise run verify-modules` runs
   every module.
+- **Narrative-only pull requests:** The fast path keeps documentation lint and
+  the Gateway overview and plugin README link checks. It accepts root narrative
+  paths, the reviewed Gateway guides in the docs classifier, and content edits
+  to `ai-gateway/README.md`. Changes to the packaging README at
+  `ai-gateway/src/README.md`, fallback README additions/removals, and mixed or
+  uncertain changes run source checks.
+- **CI caches:** On canonical `main`, `build-test` saves the Go module downloads
+  from its ordinary successful checks on a manifest-keyed cache miss. The
+  archive can be partial; Go resolves missing modules normally. Native, race,
+  plugin and lint analysis caches retain their separate weekly keys. Pull
+  requests do not write these Go or lint caches or wait for producers. The
+  race, module-resolution and parity-baseline jobs restore the shared pnpm
+  download store before the frozen workspace install; they do not save it.
+  Gateway tag builds neither restore nor save workflow caches.
 - **Gateway plugin:** Gateway builds the plugin backend in `ai-gateway/pkg`, the
   standard plugin backend root, from same-revision SDK source through the
   replacements in `ai-gateway/go.mod`. `mage -v buildPlugin` builds the Linux
@@ -576,7 +591,11 @@ SDK's Go module dependency graph.
   `mise run validate-ai-gateway-plugin` and the plugin test host suites. Eligible
   pushes keep the validated package, built from a clean checkout of the push
   revision, as a workflow artifact. Full Gateway Go source tests run in parallel
-  with the plugin build and checks. The `Validate AI Gateway plugin` check waits
+  with the plugin build and checks. The required `race` job runs the official
+  OpenAI Go and TypeScript Chat Completions contracts once. They share a
+  race-enabled candidate Gateway and host; the Go stack-catalog cases use a
+  separate test-only Gateway build with the same host. Run them locally with
+  `mise run test-openai-chat-completions-adapter`. The `Validate AI Gateway plugin` check waits
   for both jobs to succeed before retaining the validated package; the build
   job hands off a separate, short-lived candidate artifact. Gateway is not published
   as a standalone Go module. The plugin follows the create-plugin scaffold: `ai-gateway/.config/`
@@ -602,21 +621,31 @@ SDK's Go module dependency graph.
   own credentials and runners. Publication does not publish to the ops or prod
   catalogs, or create tags or releases.
 - **Gateway dev rollout:** the deployment repository pins the plugin version that
-  each environment's plugin backend runs. After a successful dev publication, the
-  publish workflow opens an auto-merge pull request there that pins dev to exactly
-  the version just published; the pull request links back to the publish run. A
-  newer publication replaces a pin pull request that has not merged yet. Only a
-  commit that is still the head of `main` is pinned: a run whose commit was
-  superseded, including a rerun of an older run, skips the pin with a notice, so
-  it never moves dev back. Once the
-  pin merges and is applied, the dev plugin backend restarts on that version, so
-  dev runs a commit only after its pin pull request merged. Ops and prod pins are
-  not changed. The pin needs a one-time grant in the deployment repository that
-  lets this workflow open those pull requests, and an existing dev pin to update;
-  without the grant the pin job fails, and without the pin it opens no pull
-  request. To roll dev back, pin an earlier published `<version>+<sha>` in the
-  deployment repository. The next `main` publication replaces that pin, so also
-  revert the faulty commit on `main` to keep dev on a good version.
+  each environment's plugin backend runs. Dev is deployed in two waves, each with
+  its own pin. After a successful dev publication, the publish workflow opens one
+  auto-merge pull request there that pins both dev waves to exactly the version
+  just published, so they move together; the pull request links back to the
+  publish run. A newer publication replaces a pin pull request that has not merged
+  yet. Only a commit that is still the head of `main` is pinned: a run whose
+  commit was superseded, including a rerun of an older run, skips the pin with a
+  notice, so it never moves dev back. Once the pin merges and is applied, the dev
+  plugin backend restarts on that version, so dev runs a commit only after its pin
+  pull request merged. Ops and prod pins are not changed. The pin needs a one-time
+  grant in the deployment repository that lets this workflow open those pull
+  requests, and an existing pin for each dev wave to update; without the grant the
+  pin job fails, and a wave without a pin is left unchanged. To roll dev back, pin
+  both dev waves to an earlier published `<version>+<sha>` in the deployment
+  repository. The next `main` publication replaces those pins, so also revert the
+  faulty commit on `main` to keep dev on a good version.
+- **Gateway staging promotion:** to promote a commit that dev already runs,
+  dispatch the [promotion workflow](.github/workflows/publish-ai-gateway-ops.yml)
+  from `main` with its full SHA. The workflow requires the commit's CI run and
+  dev publication to have succeeded, publishes the same `<version>+<sha>` to the
+  staging catalog (`ops` in the shared workflow) and requests a staging version
+  pin that never merges automatically and needs review. Promotion needs a
+  one-time grant and an existing staging pin in the deployment repository;
+  without the grant the pin request fails after publishing. To roll staging
+  back, promote an earlier commit.
 
 Every `go.mod` replaces each first-party module in its
 build graph with that module's directory, so builds in this repository always use

@@ -105,19 +105,21 @@ func TestValidatePublicID(t *testing.T) {
 	}{
 		{name: "simple", value: "assistant", valid: true},
 		{name: "planned", value: "grafana/assistant:model-v1.2", valid: true},
-		{name: "maximum", value: "a" + strings.Repeat("-", 127), valid: true},
+		{name: "maximum", value: "a" + strings.Repeat("-", MaxPublicIDBytes-1), valid: true},
 		{name: "empty", value: ""},
-		{name: "too long", value: "a" + strings.Repeat("-", 128)},
+		{name: "too long", value: "a" + strings.Repeat("-", MaxPublicIDBytes)},
 		{name: "leading punctuation", value: "/assistant"},
 		{name: "space", value: "grafana assistant"},
 		{name: "control", value: "grafana\nassistant"},
 		{name: "comma", value: "grafana,assistant"},
 		{name: "non ascii", value: "grafaná"},
-		{name: "invalid punctuation", value: "grafana@assistant"},
+		{name: "version", value: "claude-sonnet-4@20250514", valid: true},
+		{name: "literal plus", value: "model+version", valid: true},
+		{name: "invalid punctuation", value: "grafana!assistant"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validatePublicID(tc.value)
+			err := ValidatePublicID(tc.value)
 			if tc.valid {
 				require.NoError(t, err)
 			} else {
@@ -301,7 +303,7 @@ func TestFile_ConfiguredDiscoveryLimits(t *testing.T) {
 				switch field {
 				case "rows":
 					file.Models = map[string]Model{}
-					for i := range maxModelRows + extra {
+					for i := range MaxDiscoveryModelIDs + extra {
 						file.Models[fmt.Sprintf("model-%d", i)] = model
 					}
 				case "public IDs":
@@ -356,6 +358,69 @@ func TestFile_ConfiguredDiscoveryLimits(t *testing.T) {
 		file.Providers["unused-account"] = Provider{Type: "openai-compatible", APIKeyEnv: "DUMMY_SECRET_REFERENCE", BaseURL: "https://backend.invalid", ProviderName: strings.Repeat("a", maxStringBytes+1)}
 		require.NoError(t, file.Validate())
 	})
+}
+
+func TestParseModelCatalog_RequiresProvidersAndModels(t *testing.T) {
+	_, err := ParseModelCatalog("providers: {}\nmodels: {}\n")
+	assert.EqualError(t, err, "config: at least one provider is required")
+	_, err = ParseModelCatalog("providers:\n  claude: {type: anthropic, apiKeyEnv: EXAMPLE_KEY}\nmodels: {}\n")
+	assert.EqualError(t, err, "config: at least one model is required")
+}
+
+func TestFileValidateShape(t *testing.T) {
+	withoutKey := func(file File) File {
+		file.Providers = map[string]Provider{"provider": {Type: "anthropic"}}
+		return file
+	}
+	tests := []struct {
+		name    string
+		mutate  func(*File)
+		wantErr string
+	}{
+		{name: "no key reference", mutate: func(*File) {}},
+		{name: "no providers", mutate: func(file *File) { file.Providers = nil }, wantErr: "config: at least one provider is required"},
+		{name: "unsupported type", mutate: func(file *File) { file.Providers["provider"] = Provider{Type: "unsupported"} }, wantErr: `config: providers.provider.type "unsupported" is unsupported (want anthropic, openai or openai-compatible)`},
+		{name: "missing name", mutate: func(file *File) {
+			model := file.Models["canonical"]
+			model.Name = ""
+			file.Models["canonical"] = model
+		}, wantErr: "config: models.canonical.name is required"},
+		{name: "unknown provider", mutate: func(file *File) {
+			model := file.Models["canonical"]
+			model.Primary.Provider = "missing"
+			file.Models["canonical"] = model
+		}, wantErr: `config: models.canonical.primary.provider references unknown provider "missing"`},
+		{name: "repeated candidate", mutate: func(file *File) {
+			model := file.Models["canonical"]
+			model.Fallback = []Primary{model.Primary}
+			file.Models["canonical"] = model
+		}, wantErr: "config: models.canonical.fallback[0] repeats a candidate"},
+		{name: "alias collision", mutate: func(file *File) {
+			model := file.Models["canonical"]
+			model.Aliases = []string{"canonical"}
+			file.Models["canonical"] = model
+		}, wantErr: `config: alias "canonical" collides with canonical model`},
+		{name: "too many candidates", mutate: func(file *File) {
+			model := file.Models["canonical"]
+			for i := range MaxProviderAttempts {
+				model.Fallback = append(model.Fallback, Primary{Provider: "provider", Model: fmt.Sprintf("native-%d", i)})
+			}
+			file.Models["canonical"] = model
+		}, wantErr: "config: configured discovery cardinality exceeds limit"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			file := withoutKey(cloneFile(testModelConfig()))
+			tc.mutate(&file)
+			err := file.ValidateShape()
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				assert.EqualError(t, file.Validate(), "config: providers.provider.apiKeyEnv is required")
+				return
+			}
+			assert.EqualError(t, err, tc.wantErr)
+		})
+	}
 }
 
 func TestParseModelCatalog_ServerFallbacksPolicy(t *testing.T) {

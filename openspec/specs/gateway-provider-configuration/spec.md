@@ -6,7 +6,7 @@ Define how the authenticated Gateway command configures named provider instances
 ## Requirements
 
 ### Requirement: Configured provider state cannot influence BYOK
-All startup provider-instance and candidate-policy configuration, secret resolution, custom endpoints and account-bound models SHALL belong exclusively to configured-account access. BYOK provider construction SHALL use supported built-in adapters, fixed native destinations and supplied request credentials without consulting that configuration or ambient SDK credentials. Credential-independent transport/lifecycle infrastructure SHALL remain reusable without shared mutable authentication state.
+Startup provider-instance and candidate-policy configuration, secret resolution, configured endpoints and account-bound models SHALL belong only to configured-account access. BYOK construction SHALL use built-in adapters, native destinations or the account's listed baseURL, and request credentials, without that configuration or ambient SDK credentials. Credential-independent transport infrastructure SHALL stay reusable without shared mutable authentication state.
 
 #### Scenario: Configured provider of the same type exists
 - **WHEN** an OpenAI BYOK request arrives and an OpenAI instance has a configured custom endpoint and key
@@ -33,7 +33,7 @@ The Gateway command model configuration SHALL accept `providers.<name>` instance
 - **AND** its models SHALL send requests to `https://api.openai.com/v1/responses`
 
 ### Requirement: Strict OpenAI startup configuration failures
-Configuration SHALL remain strict YAML, and every failure SHALL occur during startup before readiness.
+Configuration SHALL remain strict YAML, and every failure SHALL occur during startup before readiness. Operator model IDs and aliases SHALL follow the shared public-ID grammar, including `@` and `+` after the first character and the 320-byte bound.
 
 #### Scenario: Strict OpenAI startup configuration failures
 - **WHEN** an OpenAI provider YAML contains an unknown key
@@ -246,3 +246,37 @@ The compatible model HTTP client SHALL be the shared model HTTP client used for 
 #### Scenario: Compatible shared bounded transport
 - **WHEN** a compatible backend redirects, exceeds the byte bound in a unary response, stalls response headers, or streams more than 16 MiB
 - **THEN** the shared client SHALL enforce the same bounds without provider-specific settings, and only the long stream SHALL succeed
+
+### Requirement: Stack catalog provider keys
+A stack catalog MAY supply provider keys as decrypted secure values keyed by provider name. Each key SHALL be used only for that catalog's candidates in the request that supplied it, with the provider's listed `baseURL` when set, otherwise its type's native endpoint, through the shared model HTTP client. Operator providers, their keys and endpoints, BYOK accounts and ambient SDK credentials SHALL NOT affect a stack-catalog call, and stack-catalog keys SHALL NOT affect other calls.
+
+#### Scenario: Stack catalog and operator catalog share a provider name
+- **WHEN** the operator catalog's `anthropic` provider has a custom endpoint and key, and a stack catalog's `anthropic` provider has its own key
+- **THEN** a stack-catalog call SHALL send the stack catalog's key to the native Anthropic endpoint, and an operator-catalog call SHALL keep using the operator key and endpoint
+
+#### Scenario: Ambient credentials are present
+- **WHEN** `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENAI_BASE_URL` hold conflicting values
+- **THEN** they SHALL NOT change the destination or authentication of a stack-catalog call
+
+#### Scenario: Concurrent catalogs
+- **WHEN** two requests for different stack catalogs with different keys for the same provider type run at once
+- **THEN** each provider request SHALL carry only its own catalog's key
+
+#### Scenario: Stack catalog with a listed endpoint
+- **WHEN** a stack catalog's `openai-compatible` provider sets a listed `baseURL: https://llm.example.com/v1`
+- **THEN** its key SHALL be sent only to that endpoint, through the shared model client
+
+### Requirement: Serving without an operator catalog
+Without an operator catalog, configured callers SHALL get a discovery document with no models, and every model ID SHALL fail as model not found with zero provider requests. BYOK SHALL behave as with an operator catalog.
+
+#### Scenario: Configured discovery without an operator catalog
+- **WHEN** a configured caller requests `config` on a Gateway started without `model_catalog`
+- **THEN** the response SHALL be a successful discovery document with an empty `models` list
+
+#### Scenario: Configured call without an operator catalog
+- **WHEN** a configured caller requests any model, with or without routing controls
+- **THEN** the call SHALL fail with the model not found document, with zero provider requests
+
+#### Scenario: BYOK without an operator catalog
+- **WHEN** a BYOK caller sends valid accounts in `cloud` mode on a Gateway started without `model_catalog`
+- **THEN** the call SHALL succeed as it would with an operator catalog

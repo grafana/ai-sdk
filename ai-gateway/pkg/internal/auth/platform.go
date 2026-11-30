@@ -17,16 +17,28 @@ const (
 	// DirectCallerServiceKey is the AuthInfo extra holding the signed service
 	// identity of the first actor, the service that called the plugin host.
 	DirectCallerServiceKey = "aigateway.directCallerService"
+	// ServiceChainKey is the AuthInfo extra that is present when the verified
+	// actor chain holds only services: its innermost actor is not a signed-in
+	// identity, such as a user, a service account or an anonymous viewer.
+	ServiceChainKey = "aigateway.serviceChain"
 )
 
 // ErrNoSigningKeys reports that neither signing key source is configured.
 var ErrNoSigningKeys = errors.New("gateway auth: no platform signing keys configured")
 
+// legacySigningKeyEnvVars maps each signing key variable to the name Grafana
+// used before it, which is read when the variable is unset.
+var legacySigningKeyEnvVars = map[string]string{
+	plugin.EnvVarGrafanaJWKSURL: "GRAFANA_JWKS_URL",
+	plugin.EnvVarGrafanaJWKS:    "GRAFANA_JWKS",
+}
+
 // SigningKeys returns the platform signing keys from exactly one of
-// GRAFANA_JWKS_URL or GRAFANA_JWKS, following the plugin host's rules.
+// GF_JWKS_URL or GF_JWKS, following the plugin host's rules. Each falls back
+// to its legacy name, GRAFANA_JWKS_URL or GRAFANA_JWKS, when unset.
 func SigningKeys(lookupEnv func(string) (string, bool)) (authn.KeyRetriever, error) {
-	keysURL, _ := lookupEnv(plugin.EnvVarGrafanaJWKSURL)
-	keysJSON, _ := lookupEnv(plugin.EnvVarGrafanaJWKS)
+	keysURL := signingKeyEnv(lookupEnv, plugin.EnvVarGrafanaJWKSURL)
+	keysJSON := signingKeyEnv(lookupEnv, plugin.EnvVarGrafanaJWKS)
 	switch {
 	case keysURL == "" && keysJSON == "":
 		return nil, ErrNoSigningKeys
@@ -41,6 +53,14 @@ func SigningKeys(lookupEnv func(string) (string, bool)) (authn.KeyRetriever, err
 	default:
 		return parseSigningKeys(keysJSON)
 	}
+}
+
+func signingKeyEnv(lookupEnv func(string) (string, bool), name string) string {
+	if value, _ := lookupEnv(name); value != "" {
+		return value
+	}
+	value, _ := lookupEnv(legacySigningKeyEnvVars[name])
+	return value
 }
 
 type staticKeys map[string]*jose.JSONWebKey
@@ -117,9 +137,13 @@ func (a platformAuthenticator) Authenticate(ctx context.Context, provider authn.
 	if err != nil {
 		return nil, fmt.Errorf("gateway auth: verifying access token: %w", err)
 	}
-	info := platformAuthInfo{AuthInfo: authn.NewAccessTokenAuthInfo(*claims)}
+	info := platformAuthInfo{AuthInfo: authn.NewAccessTokenAuthInfo(*claims), serviceChain: true}
 	if actor := claims.Rest.Actor; actor != nil {
 		info.directCaller = actor.ServiceIdentity
+		for actor.Actor != nil {
+			actor = actor.Actor
+		}
+		info.serviceChain = actor.Type == ""
 	}
 	return info, nil
 }
@@ -127,12 +151,16 @@ func (a platformAuthenticator) Authenticate(ctx context.Context, provider authn.
 type platformAuthInfo struct {
 	types.AuthInfo
 	directCaller string
+	serviceChain bool
 }
 
 func (info platformAuthInfo) GetExtra() map[string][]string {
 	result := info.AuthInfo.GetExtra()
 	if info.directCaller != "" {
 		result[DirectCallerServiceKey] = []string{info.directCaller}
+	}
+	if info.serviceChain {
+		result[ServiceChainKey] = []string{"true"}
 	}
 	return result
 }

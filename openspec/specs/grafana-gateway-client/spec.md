@@ -23,11 +23,15 @@ The repository SHALL expose `github.com/grafana/ai-sdk/providers/grafana` as a s
 
 ### Requirement: Exchange and token constructor defaults and immutability
 
-Token exchange SHALL require CAP token, token-exchange URL, namespace and audience, with no default audience; direct access-token authentication SHALL require a non-empty access token, and service-account authentication SHALL require a non-empty service-account token. Construction SHALL not discover credentials or endpoints from ambient environment variables. Constructors SHALL preserve immutable client/header configuration and refusal to follow redirects.
+Token exchange SHALL require CAP token, token-exchange URL and audience, with no default audience. Direct access-token authentication SHALL require a non-empty access token, and service-account authentication SHALL require a non-empty service-account token. Construction SHALL not discover credentials, endpoints or namespaces from ambient environment variables. Constructors SHALL preserve immutable client/header configuration and refuse redirects, including on token exchanges.
 
 #### Scenario: Exchange and token constructor defaults and immutability
 - **WHEN** token-exchange construction omits audience, or valid construction is followed by caller code mutating its header map
 - **THEN** construction without an audience SHALL fail before I/O, and valid client/header configuration SHALL remain immutable with redirects refused
+
+#### Scenario: Caller trusts a private certificate authority
+- **WHEN** token-exchange construction receives an HTTP client whose transport trusts a private certificate authority
+- **THEN** the token exchange and every Gateway request SHALL use that client
 
 ### Requirement: Authentication preparation failure boundary
 
@@ -39,7 +43,7 @@ Authentication failures and cancellation SHALL occur before Gateway network I/O 
 
 ### Requirement: Exact ProviderWire routes and protected headers
 
-The configured base URL SHALL be the ProviderWire API prefix, `/apis/<group>/<version>/namespaces/<namespace>` on the platform origin for a platform-hosted Gateway, and the client SHALL append exactly `/config` for discovery and `/language-model` for calls without discarding an existing path prefix. Every model call SHALL use `POST`, JSON content type, the requested model ID, specification version `4`, exact streaming value `true` or `false`, and the matching JSON or SSE accept type.
+The client SHALL append exactly `/config` for discovery and `/language-model` for calls to the selected ProviderWire API prefix (namespace or catalog), without discarding an existing path prefix. Every model call SHALL use `POST`, JSON content type, the requested model ID, specification version `4`, exact streaming value `true` or `false`, and the matching JSON or SSE accept type.
 
 #### Scenario: Header ownership applies to every authentication flow
 - **WHEN** constructor or call-level authentication headers are supplied
@@ -76,6 +80,10 @@ The shared guide SHALL cover URL and credential selection, least-privilege servi
 #### Scenario: Public authentication guide security and reference boundaries
 - **WHEN** a user reads credential provisioning instructions
 - **THEN** the guide SHALL cover least privilege, HTTPS, storage and rotation without internal deployment/host/harness details, leaving exhaustive API reference in godoc
+
+#### Scenario: A plugin backend uses a stored catalog on behalf of a user
+- **WHEN** a user reads how to call a stored stack catalog
+- **THEN** the guide SHALL distinguish a direct credential's catalog base URL from token exchange's API root, and show how to select the namespace, user and catalog for both model calls and discovery without replacing Grafana's access checks
 
 ### Requirement: Explicit request projection and presence
 
@@ -659,11 +667,11 @@ The client SHALL continue projecting assistant custom parts with dotted kinds an
 - **THEN** their semantic request bodies SHALL be equal
 
 ### Requirement: Validated platform credential constructors
-The client SHALL provide distinct typed constructors for CAP-to-access-token exchange (`NewWithTokenExchange`), caller-managed access tokens (`NewWithAccessToken`) and Grafana service account tokens (`NewWithServiceAccountToken`). The token-exchange flow SHALL support a per-call on-behalf-of user. The public API SHALL remove `NewWithCloudCredentials`, `CloudCredentialsConfig` and `WithUserIDToken` without compatibility aliases.
+The client SHALL provide distinct typed constructors for CAP-to-access-token exchange (`NewWithTokenExchange`), caller-managed access tokens (`NewWithAccessToken`) and Grafana service account tokens (`NewWithServiceAccountToken`). The token-exchange flow SHALL support a per-call on-behalf-of user and a per-call namespace. The public API SHALL remove `NewWithCloudCredentials`, `CloudCredentialsConfig` and `WithUserIDToken` without compatibility aliases.
 
 #### Scenario: Token-exchange provider is constructed
 - **WHEN** valid token-exchange configuration with an explicit audience is supplied
-- **THEN** the provider SHALL construct an authlib token exchanger for that audience and namespace
+- **THEN** the provider SHALL construct an authlib token exchanger for that audience, with the configured namespace, when set, as the default for calls
 
 #### Scenario: Pre-minted token provider is constructed
 - **WHEN** valid direct access-token configuration is supplied
@@ -678,25 +686,29 @@ The client SHALL provide distinct typed constructors for CAP-to-access-token exc
 - **THEN** no Cloud stack/CAP constructor, Cloud credential configuration type or acting-user context helper SHALL exist
 
 ### Requirement: Platform route base URL and credential validation
-Each constructor SHALL require a valid HTTP(S) ProviderWire API-prefix base URL and reject user info, query and fragment components. It SHALL accept optional configured outer headers and HTTP client, and SHALL NOT accept client-processing limits. Credentials SHALL be nonempty valid UTF-8 without whitespace or control characters and SHALL NOT be parsed or prefix-checked.
+Each constructor SHALL require a valid HTTP(S) base URL of the shape its flow defines and reject user info, query and fragment components. The token-exchange base URL SHALL NOT contain a `namespaces` path segment. Each constructor SHALL accept optional configured outer headers and HTTP client, and SHALL NOT accept client-processing limits. Credentials SHALL be nonempty valid UTF-8 without whitespace or control characters and SHALL NOT be parsed or prefix-checked.
 
 #### Scenario: Unsafe constructor input
 - **WHEN** construction receives user info in its base URL or whitespace in a token
 - **THEN** construction SHALL fail before authentication or Gateway I/O without parsing the token or reading defaults from the environment
 
+#### Scenario: Namespaced token-exchange base URL
+- **WHEN** token-exchange construction receives a base URL ending in `/namespaces/stacks-1`
+- **THEN** construction SHALL fail before I/O
+
 ### Requirement: Selected platform credential flows
-Each request SHALL use only its constructor-selected credential flow, without detection, fallback or retry with another credential. Exchange and access-token flows SHALL send exactly one `X-Access-Token`. A call context MAY carry an on-behalf-of subject token for the exchange flow. The service account flow SHALL send exactly one `Authorization: Bearer <token>`. No flow SHALL send `X-Grafana-Id`, and preparation failures or cancellation SHALL occur before Gateway I/O.
+Each request SHALL use only its constructor-selected credential flow, without detection, fallback or retry with another credential. Exchange and access-token flows SHALL send exactly one `X-Access-Token`. A call context MAY carry an on-behalf-of subject token and a namespace for the exchange flow. The service account flow SHALL send exactly one `Authorization: Bearer <token>`. No flow SHALL send `X-Grafana-Id`, and preparation failures or cancellation SHALL occur before Gateway I/O.
 
 #### Scenario: Token is exchanged
 - **WHEN** a model or discovery call uses the token-exchange constructor
-- **THEN** the configured CAP token SHALL be exchanged through authlib using the call context and the returned token SHALL be sent once as `X-Access-Token`
+- **THEN** the configured CAP token SHALL be exchanged through authlib for the call's resolved exchange namespace using the call context, and the returned token SHALL be sent once as `X-Access-Token`
 
 #### Scenario: Call on behalf of a user
 - **WHEN** a token-exchange call context carries a user ID token or a delegated access token received from the platform
-- **THEN** the exchange SHALL use that token as its subject for the configured namespace, and the request SHALL send only the returned on-behalf-of token as `X-Access-Token`
+- **THEN** the exchange SHALL use that token as its subject for the call's resolved namespace, and the request SHALL send only the returned on-behalf-of token as `X-Access-Token`
 
 #### Scenario: On-behalf-of user with another flow
-- **WHEN** a service-account or access-token call context carries an on-behalf-of subject token, or the exchange namespace is a wildcard
+- **WHEN** a service-account or access-token call context carries an on-behalf-of subject token, or the resolved exchange namespace is the wildcard
 - **THEN** the call SHALL fail before token exchange or Gateway I/O
 
 #### Scenario: Service account authenticates every operation
@@ -726,6 +738,10 @@ Client credential evidence SHALL use the protocol test host's platform header sh
 - **WHEN** Go exchange or access-token clients call configured models in `cloud` mode, directly or on behalf of a user
 - **THEN** the test host SHALL observe the access token only in `X-Access-Token`, and configured discovery, unary and streaming calls SHALL succeed without BYOK
 
+#### Scenario: Go as an internal service for two stacks
+- **WHEN** one Go exchange client without a configured namespace calls configured models in `cloud` mode for two namespaces, directly and on behalf of a user
+- **THEN** the test host SHALL observe each request on its call's namespace route with a token whose namespace covers that route, and configured discovery, unary and streaming calls SHALL succeed for both namespaces
+
 #### Scenario: Both clients as a self-hosted service account
 - **WHEN** Go `NewWithServiceAccountToken` and pinned Vercel `createGateway` call configured models in `self-hosted` mode
 - **THEN** configured discovery, unary and streaming calls SHALL succeed without BYOK
@@ -735,7 +751,7 @@ Client credential evidence SHALL use the protocol test host's platform header sh
 - **THEN** exact-client captures and test-host results SHALL be distinguished from deployed platform authentication, network isolation and live provider acceptance
 
 ### Requirement: Platform-hosted authentication guidance
-The shared guide under docs SHALL explain the plugin route prefix URL and both access modes. It SHALL include tested Go examples and an exact-pinned Vercel service-account example, with no legacy-mode or migration guidance. Deployment configuration SHALL remain in operator guidance.
+The shared guide under docs SHALL explain the plugin route prefix URL, the token-exchange API root URL and both access modes. It SHALL include tested Go examples and an exact-pinned Vercel service-account example, with no legacy-mode or migration guidance. Deployment configuration SHALL remain in operator guidance.
 
 #### Scenario: External caller follows the guide
 - **WHEN** a Go or server-side Vercel caller follows the service account setup
@@ -743,7 +759,12 @@ The shared guide under docs SHALL explain the plugin route prefix URL and both a
 
 #### Scenario: Internal caller follows the guide
 - **WHEN** an internal service follows the token-exchange setup
-- **THEN** the example SHALL use configured model names without BYOK and explain the audience `grafana-aigateway-app`, namespace, caller-owned token refresh and on-behalf-of calls with a user ID token or delegated access token
+- **THEN** the guide SHALL list its inputs: the access policy token, the token-exchange URL, the Gateway API root URL, the stack namespace and, when calling the platform inside its network, an HTTP client that trusts the certificate authority signing the platform's certificate
+- **AND** the example SHALL use configured model names without BYOK and explain the Grafana Cloud audience `aigateway.ext.grafana.app`, which the caller's access policy must allow, namespace selection, caller-owned token refresh and on-behalf-of calls with a user ID token or delegated access token
+
+#### Scenario: Multi-stack service follows the guide
+- **WHEN** a service that serves several stacks follows the token-exchange setup
+- **THEN** the guide SHALL show one provider without a configured namespace whose calls each select their stack namespace, and SHALL state that tokens are exchanged and cached per namespace
 
 #### Scenario: Self-hosted caller follows the guide
 - **WHEN** an application follows the self-hosted setup
@@ -898,3 +919,138 @@ The client SHALL encode `GatewayOptions` without checking model IDs, slugs, acco
 #### Scenario: Routing metadata is passed through
 - **WHEN** a result, stream part or error carries Gateway routing metadata
 - **THEN** the client SHALL return it unchanged in `ProviderMetadata` or the `*provider.APICallError` data, and the documentation SHALL state that metadata is best-effort, that absence does not mean no attempt ran, and that a successful attempt means selection rather than completion
+
+### Requirement: Gateway extension error documents
+The client SHALL accept the Gateway's extension unavailable document, HTTP 503 with type `internal_server_error` and code `unavailable`, as a retryable internal server error, and the extension denial as the existing forbidden document. Both SHALL be accepted as HTTP error documents and as SSE error events, whose retryability SHALL match those categories.
+
+#### Scenario: Unavailable document
+- **WHEN** a model call receives the unavailable document
+- **THEN** `errors.As` SHALL find a `GatewayError` with the internal server category, code `unavailable`, status 503 and retryability true
+
+#### Scenario: In-band extension events
+- **WHEN** a stream carries a forbidden error event with status 403 or an unavailable error event with status 503
+- **THEN** each SHALL become a `PartError` with that status and retryability, and an unavailable event that claims not to be retryable SHALL be refused as a protocol error
+
+### Requirement: Per-call namespace selection
+A token-exchange call context SHALL be able to carry a namespace, set with `WithNamespace`, that selects the stack for `ListModels`, `DoGenerate` and `DoStream`. The client SHALL resolve one namespace per call and SHALL use it both as the route namespace and, unless the configured namespace is the wildcard `*`, as the exchange namespace.
+
+#### Scenario: One provider serves two stacks
+- **WHEN** one token-exchange provider without a configured namespace serves a call with namespace `stacks-1` and a call with namespace `stacks-2`
+- **THEN** each exchange SHALL request its call's namespace, and each Gateway request SHALL target `/namespaces/<namespace>` under the configured root and carry only the token exchanged for that namespace
+
+#### Scenario: Every operation uses the call namespace
+- **WHEN** `ListModels`, `DoGenerate` and `DoStream` run with the same call namespace
+- **THEN** discovery, unary and streaming requests SHALL all use that namespace for route and exchange
+
+### Requirement: Call namespace resolution
+With a concrete configured namespace, a call without a namespace or with the same namespace SHALL use the configured one, and any other call namespace SHALL be a conflict. With no configured namespace, the call namespace SHALL be required. With the wildcard, the call namespace SHALL be required and SHALL select only the route, while the exchange SHALL remain for every namespace.
+
+#### Scenario: Configured namespace is the default
+- **WHEN** a provider configured with namespace `stacks-1` serves a call without a namespace or with namespace `stacks-1`
+- **THEN** the call SHALL use `stacks-1` for route and exchange
+
+#### Scenario: Call namespace conflicts with the configured namespace
+- **WHEN** a provider configured with namespace `stacks-1` serves a call with namespace `stacks-2`
+- **THEN** the call SHALL fail before token exchange or Gateway I/O
+
+#### Scenario: Call namespace is missing
+- **WHEN** a provider with no configured namespace or the wildcard serves a call without a namespace
+- **THEN** the call SHALL fail before token exchange or Gateway I/O
+
+#### Scenario: Wildcard exchange with per-call routes
+- **WHEN** a provider configured with namespace `*` serves calls with namespaces `stacks-1` and `stacks-2` as itself
+- **THEN** both exchanges SHALL request namespace `*`, and each Gateway request SHALL target its call's namespace
+
+### Requirement: Call namespace validation and conflicts
+A call namespace SHALL be a DNS label: 1 to 63 lowercase alphanumerics or `-`, starting and ending with an alphanumeric. A missing, invalid or conflicting call namespace, and any call namespace on a service-account or access-token provider, SHALL fail before token exchange or Gateway I/O without echoing the value in the error.
+
+#### Scenario: Call namespace is invalid
+- **WHEN** a call namespace is empty, `*`, uppercase, longer than 63 bytes or contains `/`, `.` or whitespace
+- **THEN** the call SHALL fail before token exchange or Gateway I/O
+
+#### Scenario: Call namespace on a fixed-stack credential
+- **WHEN** a service-account or access-token provider serves a call with a namespace
+- **THEN** the call SHALL fail before Gateway I/O rather than ignore the namespace
+
+### Requirement: Namespace-scoped exchange sharing
+Concurrent token exchanges SHALL be shared only between calls with the same exchange namespace and subject. An access token exchanged for one namespace SHALL NOT be sent on a call for another namespace, except that a token exchanged for the wildcard SHALL serve every route namespace of its provider. Each caller SHALL still return when its own context ends.
+
+#### Scenario: Concurrent calls for different namespaces
+- **WHEN** calls with the same subject and namespaces `stacks-1` and `stacks-2` exchange concurrently
+- **THEN** the client SHALL perform one exchange per namespace, and each call SHALL send the token for its own namespace
+
+#### Scenario: Concurrent calls for the same namespace and subject
+- **WHEN** several calls with the same namespace and subject exchange concurrently
+- **THEN** they SHALL share one exchange
+
+### Requirement: Token-exchange configured namespace
+The token-exchange namespace SHALL be optional and, when set, SHALL be a DNS label or the wildcard `*`.
+
+#### Scenario: Configured namespace is invalid
+- **WHEN** token-exchange construction receives a namespace that is neither a DNS label nor `*`
+- **THEN** construction SHALL fail before I/O
+
+### Requirement: Base URL shape per credential flow
+
+For a platform-hosted Gateway, direct credential clients SHALL take the full ProviderWire prefix: `/apis/<group>/<version>/namespaces/<namespace>` with `/modelcatalogs/<name>` for catalog routes. Token-exchange clients SHALL take the Gateway API root (`/apis/<group>/<version>`), refuse a base URL with a `namespaces` path segment, and append the resolved namespace and any selected catalog.
+
+#### Scenario: Token-exchange request is emitted
+- **WHEN** a token-exchange provider with base URL `https://grafana.example/apis/aigateway.ext.grafana.app/v1alpha1` invokes `DoGenerate` for resolved namespace `stacks-1` without a selected catalog
+- **THEN** the request SHALL be `POST https://grafana.example/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/stacks-1/language-model`, and discovery without a catalog SHALL use `.../namespaces/stacks-1/config`
+
+#### Scenario: Catalog-prefixed base URL
+- **WHEN** construction receives a valid Grafana base URL ending in `/namespaces/stacks-1/modelcatalogs/team`
+- **THEN** the token-exchange constructor SHALL refuse it before I/O, and the two direct credential constructors SHALL continue to use the prefix as configured
+
+### Requirement: Grafana models and customer catalogs guidance
+
+The client guide SHALL explain how to offer Grafana's configured models and let a customer opt in to a stored catalog. It SHALL cover route selection for both credential flows, storing the customer's choice in the consuming plugin's settings, the Cloud allowlist for operator models, catalog calls on behalf of a user, and why a failed customer model call should not fall back to Grafana's models.
+
+#### Scenario: Plugin developer adds customer catalogs
+- **WHEN** a plugin developer follows the guide to let customers choose their own catalog
+- **THEN** the guide SHALL show where to store the catalog and model choice, how a shared token-exchange client selects the catalog in the call context, and how direct credential clients use fixed Gateway and catalog base URLs
+
+#### Scenario: Customer model fails
+- **WHEN** the guide describes a failing call to the customer's catalog
+- **THEN** it SHALL recommend surfacing the error rather than retrying on Grafana models, and say why
+
+### Requirement: Per-call stack catalog selection
+
+`WithCatalog` SHALL select one `ModelCatalog` for `ListModels`, `DoGenerate` and `DoStream` on a token-exchange client. The client SHALL append `/modelcatalogs/<name>` after the resolved route namespace and before the operation suffix, without altering namespace or exchange rules or ProviderWire shapes. Without a catalog selection, the client SHALL use the existing prefix.
+
+#### Scenario: Discover and invoke one stack catalog on behalf of a user
+- **WHEN** a token-exchange caller selects catalog `team.eu`, namespace `stacks-1` and a user exchange subject in its call context
+- **THEN** the client SHALL use `GET <root>/namespaces/stacks-1/modelcatalogs/team.eu/config` for discovery and `POST <root>/namespaces/stacks-1/modelcatalogs/team.eu/language-model` for unary and streaming calls
+- **AND** each request SHALL carry the access token exchanged for `stacks-1` and that subject, only in `X-Access-Token`
+
+#### Scenario: The same catalog name is selected in two stacks
+- **WHEN** calls on one provider select the same catalog name with different concrete route and exchange namespaces
+- **THEN** each request SHALL go to its own namespace's catalog and send its own namespace's exchanged token
+
+#### Scenario: Catalog selection does not override namespace resolution
+- **WHEN** a call selects a catalog and omits a required call namespace or selects a namespace conflicting with the configured namespace
+- **THEN** it SHALL be refused before token exchange or Gateway I/O
+
+#### Scenario: Wildcard exchange
+- **WHEN** a provider configured to exchange for `*` serves a call that selects a namespace and catalog
+- **THEN** a service calling as itself SHALL route to that namespace's catalog with its wildcard token, and a call on behalf of a user SHALL fail before token exchange or Gateway I/O
+
+#### Scenario: Selected catalog is unavailable
+- **WHEN** a selected catalog route returns an error
+- **THEN** the client SHALL return that error using its existing handling and SHALL NOT retry the call on the namespace route
+
+#### Scenario: Catalog is selected with a direct credential
+- **WHEN** a call on a service-account or caller-managed access-token provider uses `WithCatalog`
+- **THEN** it SHALL fail before I/O rather than ignore the selection or replace the configured prefix
+
+### Requirement: Safe catalog path segment
+
+The client SHALL reject an empty name, `.` or `..`, and any name containing `/` before token exchange or Gateway I/O, without echoing the name. It SHALL escape any other name as one path segment and leave resource-name validity to Grafana.
+
+#### Scenario: Catalog name contains URL syntax
+- **WHEN** a selected name contains characters such as `?`, `#` or `%` but no slash
+- **THEN** the client SHALL send the literal name encoded as one path segment, not as URL syntax or an existing escape
+
+#### Scenario: Catalog name is explicitly empty or could alter path structure
+- **WHEN** the selected name is empty, `.` or `..`, or contains a slash
+- **THEN** the call SHALL fail locally, not select a namespace route

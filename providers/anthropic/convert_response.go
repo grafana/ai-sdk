@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -14,6 +14,10 @@ func convertResponse(msg *anthropic.BetaMessage, mapping toolNameMapping, usesJs
 	mcpToolCalls := make(map[string]mcpToolCallInfo)
 
 	var isJsonResponseFromTool bool
+	textStart := 0
+	if usesJsonResponseTool {
+		textStart = jsonResponseToolFallbackTextStart(msg)
+	}
 	hasWebSearchResults := false
 	for _, block := range msg.Content {
 		if block.Type == "web_search_tool_result" && len(block.AsWebSearchToolResult().Content.OfBetaWebSearchResultBlockArray) > 0 {
@@ -22,7 +26,7 @@ func convertResponse(msg *anthropic.BetaMessage, mapping toolNameMapping, usesJs
 		}
 	}
 
-	for _, block := range msg.Content {
+	for i, block := range msg.Content {
 		callerMetadata, err := marshalCallerMetadata(block.Caller.Type, block.Caller.ToolID)
 		if err != nil {
 			return nil, err
@@ -46,8 +50,25 @@ func convertResponse(msg *anthropic.BetaMessage, mapping toolNameMapping, usesJs
 			content = append(content, provider.GenerateContentPart{
 				Type: provider.ContentCustom, Kind: anthropicContainerUploadKind, ProviderMetadata: provider.ProviderMetadata{"anthropic": metadata},
 			})
+		case "compaction":
+			compaction, err := decodeCompactionBlock(block.RawJSON())
+			if err != nil {
+				return nil, err
+			}
+			if compaction.Content == "" {
+				continue
+			}
+			metadata, err := compaction.metadata()
+			if err != nil {
+				return nil, err
+			}
+			content = append(content, provider.GenerateContentPart{
+				Type:             provider.ContentText,
+				Text:             compaction.Content,
+				ProviderMetadata: metadata,
+			})
 		case "text":
-			if !usesJsonResponseTool {
+			if i >= textStart {
 				var rawCitations []json.RawMessage
 				for _, citation := range block.Citations {
 					rawCitations = append(rawCitations, json.RawMessage(citation.RawJSON()))
@@ -200,11 +221,8 @@ func convertResponse(msg *anthropic.BetaMessage, mapping toolNameMapping, usesJs
 				ProviderExecuted: true,
 				ProviderMetadata: callerMetadata,
 			}
-			// Mirrors upstream anthropic-language-model.ts:1043-1047: when
-			// a 20260209 web tool is configured without an explicit
-			// code_execution tool, mark the implicit code_execution
-			// server_tool_use as dynamic so the tool-validation layer accepts
-			// the call.
+			// Implicit code execution from a prepared dynamic web tool
+			// bypasses validation against the declared tool list.
 			if markCodeExecutionDynamic && resolvedName == "code_execution" {
 				part.Dynamic = ptrBool(true)
 			}
@@ -510,6 +528,30 @@ func convertResponse(msg *anthropic.BetaMessage, mapping toolNameMapping, usesJs
 			},
 		},
 	}, nil
+}
+
+func jsonResponseToolFallbackTextStart(msg *anthropic.BetaMessage) int {
+	if isContinuationStopReason(string(msg.StopReason)) {
+		return len(msg.Content)
+	}
+	start := 0
+	for i, block := range msg.Content {
+		if block.Type == "tool_use" && block.Name == jsonResponseToolName {
+			return len(msg.Content)
+		}
+		if !isTextOrThinkingBlock(block.Type) {
+			start = i + 1
+		}
+	}
+	return start
+}
+
+func isTextOrThinkingBlock(blockType string) bool {
+	return blockType == "text" || blockType == "thinking" || blockType == "redacted_thinking"
+}
+
+func isContinuationStopReason(reason string) bool {
+	return reason == string(anthropic.BetaStopReasonToolUse) || reason == string(anthropic.BetaStopReasonPauseTurn)
 }
 
 func marshalCallerMetadata(callerType, callerToolID string) (provider.ProviderMetadata, error) {

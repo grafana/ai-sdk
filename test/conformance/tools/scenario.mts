@@ -16,13 +16,13 @@ export interface ScenarioResult {
 }
 
 export function generateResultSnapshot(result: LanguageModelV4GenerateResult) {
-  const bedrockMetadata = result.providerMetadata?.bedrock;
+  const { content, finishReason, usage, providerMetadata, warnings } = result;
   return {
-    content: result.content,
-    finishReason: result.finishReason,
-    usage: result.usage,
-    ...(bedrockMetadata ? { providerMetadata: { bedrock: bedrockMetadata } } : {}),
-    ...(result.warnings?.length ? { warnings: result.warnings } : {}),
+    content,
+    finishReason,
+    usage,
+    ...(providerMetadata && Object.keys(providerMetadata).length ? { providerMetadata } : {}),
+    ...(warnings.length ? { warnings } : {}),
   };
 }
 

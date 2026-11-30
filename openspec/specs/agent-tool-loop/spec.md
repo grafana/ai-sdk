@@ -100,6 +100,12 @@ ToolLoopAgent SHALL apply `StepCountIs(20)` as its default stop condition when n
 
 ToolLoopAgent generate and stream methods SHALL delegate to existing `GenerateText` and `StreamText`. Calls SHALL inherit their model message conversion, system prepending, prepare-step overrides, retries, timeouts, local/concurrent/provider-executed/external tools, structured output, stop conditions, pending approval termination, approval resumption, warnings, stream errors, abort handling and result accessors.
 
+#### Scenario: Step startup is canceled
+
+- **WHEN** `PrepareStep` or provider `DoStream` returns an error and the Agent call's operation context is canceled
+- **THEN** Agent streaming SHALL emit `StreamAbort` without `StreamStartStep`, `StreamError` or `StreamFinish` for that cancellation, and SHALL call `OnAbort` once
+- **AND** Agent generation SHALL return a nil result and the error selected by the `GenerateText` startup cancellation rules, without calling `OnError` for the cancellation
+
 #### Scenario: Pending approval stops Agent stream
 - **WHEN** an Agent stream call produces a local tool call that requires user approval
 - **THEN** the stream SHALL emit the same tool approval request stream part and UI chunk as an equivalent `StreamText` call
@@ -223,6 +229,11 @@ The root package SHALL provide an Agent UI stream helper equivalent in intent to
 #### Scenario: Original messages are preserved for response assembly
 - **WHEN** the Agent UI stream helper is called with UI message history
 - **THEN** the resulting UI stream SHALL use its isolated validated/normalized history as original messages for message ID and response assembly behavior in the same manner as `ToUIMessageStream`
+
+#### Scenario: UI step-end callback observes the assembled response
+- **WHEN** the Agent UI stream helper receives `OnUIMessageStreamStepEnd`
+- **THEN** it forwards the option to `ToUIMessageStream`, using the normalized UI history for the callback just as it does for stream finish
+- **AND** the UI callback does not replace or reconfigure the Agent's generation step callback
 
 ### Requirement: Agent tool identity validation
 
@@ -401,3 +412,20 @@ The Agent proposal implementation SHALL document upstream `ai@7.0.19` Agent sett
 - **WHEN** the Agent API and Agent UI helper are implemented
 - **THEN** `test/conformance/PARITY.md` SHALL list the Agent surface with its layer, status and evidence location
 - **AND** Agent UI validation gaps and other accepted deviations SHALL be recorded in `test/conformance/upstream.yaml` `knownGaps`
+
+### Requirement: Agent UI stream helpers support opt-in data conversion
+
+Both Agent UI stream helpers SHALL accept a model data converter as an Agent-specific option separate from UI emission. After validating and normalizing the history, they SHALL delegate data conversion to the existing UI-to-model conversion path and preserve the original normalized history for UI response assembly.
+
+#### Scenario: User and assistant data reaches the model
+- **WHEN** either helper receives a converter and valid user and assistant messages with data parts
+- **THEN** converted text and file parts SHALL reach the provider in their original order
+- **AND** callback mutation of data bytes SHALL NOT affect caller-owned or retained UI history
+
+#### Scenario: No converted result preserves existing behavior
+- **WHEN** no converter is supplied, a nil converter is supplied, or the converter returns no content for a part
+- **THEN** that data SHALL be omitted from the prompt and kept as data in the UI history
+
+#### Scenario: Conversion failure precedes generation
+- **WHEN** a converter fails or returns an unsupported content kind
+- **THEN** the helper SHALL return a contextual conversion error before invoking the Agent stream or writing any SSE response

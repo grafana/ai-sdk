@@ -65,13 +65,9 @@ func ExecuteScenario(ctx context.Context, cfg *Config, providerName string, mode
 			capture.Error = callErr.Error()
 			return capture, nil
 		}
-		var metadata provider.ProviderMetadata
-		if value, ok := result.ProviderMetadata["bedrock"]; ok {
-			metadata = provider.ProviderMetadata{"bedrock": value}
-		}
 		capture.Generate = generateResultSnapshot{
 			Content: result.Content, FinishReason: result.FinishReason, Usage: result.Usage,
-			ProviderMetadata: metadata, Warnings: result.Warnings,
+			ProviderMetadata: result.ProviderMetadata, Warnings: result.Warnings,
 		}
 		return capture, nil
 	}

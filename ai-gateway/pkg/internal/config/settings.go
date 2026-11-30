@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 )
 
 // LookupEnv resolves one environment variable.
@@ -31,6 +32,9 @@ const (
 	// MaxModelCatalogBytes bounds the model catalog setting. It stays well
 	// below the 128 KiB a single environment variable can hold on Linux.
 	MaxModelCatalogBytes = 64 << 10
+	// MaxExtensionsBytes bounds the operator extension setting, for the same
+	// reason.
+	MaxExtensionsBytes = 64 << 10
 	// ProviderResponseHeaderTimeout bounds the wait for a model provider's
 	// response headers.
 	ProviderResponseHeaderTimeout = 10 * time.Second
@@ -47,6 +51,15 @@ const (
 // ModelCatalogSetting is the setting key of the YAML model catalog document.
 const ModelCatalogSetting = "model_catalog"
 
+// CustomEndpointsSetting is the setting key of the comma-separated base URLs
+// that stack-catalog providers and request accounts may use as a custom
+// endpoint.
+const CustomEndpointsSetting = "custom_endpoints"
+
+// ExtensionsSetting is the setting key of the YAML operator extension
+// configuration document.
+const ExtensionsSetting = "extensions"
+
 // AgentObservabilityTokenSetting is the setting key of the Agent
 // Observability bearer token. The token is read only by ResolveAuthSecret,
 // after the other settings and the model configuration are validated.
@@ -62,9 +75,14 @@ type AgentObservabilitySettings struct {
 
 // Settings contains every plugin setting.
 type Settings struct {
+	// ModelCatalog is the operator catalog document. Without one, see
+	// [Settings.HasModelCatalog], the Gateway serves no configured models.
 	ModelCatalog       string
+	Extensions         string
 	Access             auth.AccessPolicy
 	AgentObservability AgentObservabilitySettings
+	// Endpoints are the custom endpoints customers may use.
+	Endpoints outbound.CustomEndpoints
 }
 
 // SettingName returns the environment variable of a plugin setting key, as
@@ -116,6 +134,7 @@ func ParseSettings(lookupEnv LookupEnv) (Settings, error) {
 	env := environment{lookup: lookupEnv}
 	settings := Settings{
 		ModelCatalog: env.string(ModelCatalogSetting, ""),
+		Extensions:   env.string(ExtensionsSetting, ""),
 		AgentObservability: AgentObservabilitySettings{
 			Enabled:  env.bool("agento11y_enabled", false),
 			Protocol: AgentObservabilityProtocol(env.string("agento11y_protocol", string(AgentObservabilityGRPC))),
@@ -126,6 +145,11 @@ func ParseSettings(lookupEnv LookupEnv) (Settings, error) {
 	if env.err != nil {
 		return Settings{}, env.err
 	}
+	endpoints, err := outbound.ParseCustomEndpoints(env.string(CustomEndpointsSetting, ""))
+	if err != nil {
+		return Settings{}, fmt.Errorf("config: %s has an invalid entry: %w", SettingName(CustomEndpointsSetting), err)
+	}
+	settings.Endpoints = endpoints
 	access, err := auth.ParseAccessPolicy(env.string("access_mode", ""), env.string("access_internal_services", ""))
 	if err != nil {
 		return Settings{}, err
@@ -137,15 +161,18 @@ func ParseSettings(lookupEnv LookupEnv) (Settings, error) {
 	return settings, nil
 }
 
+// HasModelCatalog reports whether the operator catalog is set: an unset,
+// empty or whitespace-only document means none.
+func (settings Settings) HasModelCatalog() bool {
+	return strings.TrimSpace(settings.ModelCatalog) != ""
+}
+
 // Validate validates the settings without performing I/O.
 func (settings Settings) Validate() error {
-	if strings.TrimSpace(settings.ModelCatalog) == "" {
-		return fmt.Errorf("config: %s is required", SettingName(ModelCatalogSetting))
+	if len(settings.ModelCatalog) > MaxModelCatalogBytes {
+		return fmt.Errorf("config: %s exceeds %d bytes", SettingName(ModelCatalogSetting), MaxModelCatalogBytes)
 	}
-	if err := settings.AgentObservability.validate(); err != nil {
-		return err
-	}
-	return nil
+	return settings.AgentObservability.validate()
 }
 
 var ambientAgentObservabilityEnvironment = []string{

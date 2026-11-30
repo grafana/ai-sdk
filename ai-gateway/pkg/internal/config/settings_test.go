@@ -1,9 +1,11 @@
 package config
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -82,6 +84,35 @@ func TestParseSettings_EmptyValuesSelectDefaults(t *testing.T) {
 	assert.True(t, settings.AgentObservability.TLS)
 }
 
+func TestParseSettings_CustomEndpoints(t *testing.T) {
+	t.Run("unset lists none", func(t *testing.T) {
+		settings, err := ParseSettings(mapLookup(baseSettingsEnvironment()))
+		require.NoError(t, err)
+		assert.Equal(t, outbound.CustomEndpoints{}, settings.Endpoints)
+	})
+	t.Run("listed endpoints", func(t *testing.T) {
+		environment := baseSettingsEnvironment()
+		environment["GF_PLUGIN_CUSTOM_ENDPOINTS"] = "https://llm.corp.example/v1, http://10.20.0.5:8080"
+		settings, err := ParseSettings(mapLookup(environment))
+		require.NoError(t, err)
+		want, err := outbound.ParseCustomEndpoints("https://llm.corp.example/v1, http://10.20.0.5:8080")
+		require.NoError(t, err)
+		assert.Equal(t, want, settings.Endpoints)
+		_, err = settings.Endpoints.Check("https://llm.corp.example/v1/team", "")
+		require.NoError(t, err)
+	})
+	for _, value := range []string{"https://private-entry.example,,", "https://user:private@llm.example", "https://private-entry.example,https://private-entry.example", " "} {
+		t.Run(value, func(t *testing.T) {
+			environment := baseSettingsEnvironment()
+			environment["GF_PLUGIN_CUSTOM_ENDPOINTS"] = value
+			_, err := ParseSettings(mapLookup(environment))
+			require.Error(t, err)
+			assert.True(t, strings.HasPrefix(err.Error(), "config: GF_PLUGIN_CUSTOM_ENDPOINTS has an invalid entry: "), err.Error())
+			assert.NotContains(t, err.Error(), "private")
+		})
+	}
+}
+
 func TestParseSettings_RemovedSettingsAreIgnored(t *testing.T) {
 	want, err := ParseSettings(mapLookup(baseSettingsEnvironment()))
 	require.NoError(t, err)
@@ -91,6 +122,9 @@ func TestParseSettings_RemovedSettingsAreIgnored(t *testing.T) {
 		{env: "GF_PLUGIN_MAX_REQUEST_BYTES", value: "private-value"},
 		{env: "GF_PLUGIN_MAX_MODEL_DURATION", value: "20s"},
 		{env: "GF_PLUGIN_MAX_MODEL_DURATION", value: "private-value"},
+		{env: "GF_PLUGIN_CUSTOM_ENDPOINT_ALLOW", value: "10.0.0.0/8"},
+		{env: "GF_PLUGIN_CUSTOM_ENDPOINT_DENY", value: "private-value,"},
+		{env: "GF_PLUGIN_STACK_CATALOG_EGRESS_ALLOW", value: "10.0.0.0/8"},
 	} {
 		t.Run(tc.env+"="+tc.value, func(t *testing.T) {
 			environment := baseSettingsEnvironment()
@@ -110,7 +144,7 @@ func TestSettingsValidate_BoundsAndRelationships(t *testing.T) {
 		name   string
 		mutate func(*Settings)
 	}{
-		{name: "model catalog", mutate: func(s *Settings) { s.ModelCatalog = " \n" }},
+		{name: "oversized model catalog", mutate: func(s *Settings) { s.ModelCatalog = strings.Repeat(" ", MaxModelCatalogBytes+1) }},
 		{name: "agento11y protocol", mutate: func(s *Settings) { s.AgentObservability.Protocol = "other" }},
 		{name: "agento11y endpoint", mutate: func(s *Settings) { s.AgentObservability.Endpoint = "" }},
 		{name: "agento11y endpoint credentials", mutate: func(s *Settings) {
@@ -128,6 +162,29 @@ func TestSettingsValidate_BoundsAndRelationships(t *testing.T) {
 			settings := valid
 			tc.mutate(&settings)
 			require.Error(t, settings.Validate())
+		})
+	}
+}
+
+func TestSettings_HasModelCatalog(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		document string
+		want     bool
+	}{
+		{name: "unset"},
+		{name: "whitespace", document: " \n\t"},
+		{name: "document", document: minimalConfigYAML, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			environment := baseSettingsEnvironment()
+			delete(environment, "GF_PLUGIN_MODEL_CATALOG")
+			if tc.document != "" {
+				environment["GF_PLUGIN_MODEL_CATALOG"] = tc.document
+			}
+			settings, err := ParseSettings(mapLookup(environment))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, settings.HasModelCatalog())
 		})
 	}
 }
@@ -301,7 +358,8 @@ func TestParseSettings_AccessPolicy(t *testing.T) {
 		{name: "missing mode", wantErr: "access mode is required"},
 		{name: "unknown mode", mode: "hybrid", wantErr: "cloud or self-hosted"},
 		{name: "mode case", mode: "Cloud", wantErr: "cloud or self-hosted"},
-		{name: "allowlist in self-hosted", mode: "self-hosted", services: "svc-a", wantErr: "requires cloud access mode"},
+		{name: "self-hosted allowlist", mode: "self-hosted", services: "plugin:example-app", want: auth.AccessPolicy{Mode: auth.AccessModeSelfHosted, InternalServices: []string{"plugin:example-app"}}},
+		{name: "self-hosted empty entry", mode: "self-hosted", services: "svc-a,", wantErr: "must not be empty"},
 		{name: "surrounding whitespace is trimmed", mode: "cloud", services: " svc-a , svc-b ", want: auth.AccessPolicy{Mode: auth.AccessModeCloud, InternalServices: []string{"svc-a", "svc-b"}}},
 		{name: "empty entry", mode: "cloud", services: "svc-a,,svc-b", wantErr: "must not be empty"},
 		{name: "trailing comma", mode: "cloud", services: "svc-a,", wantErr: "must not be empty"},

@@ -1,0 +1,223 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/grafana/grafana-app-sdk/resource"
+
+	"github.com/grafana/ai-sdk/ai-gateway/catalog"
+	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativemodel"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativeoptions"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/routing"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/stackcatalog"
+	"github.com/grafana/ai-sdk/provider"
+)
+
+// StackCatalog is one stored stack catalog as a request supplies it.
+type StackCatalog struct {
+	// Name is the catalog's object name.
+	Name string
+	// ResourceVersion is the verified route parent's revision, if supplied.
+	ResourceVersion string
+	// Spec is the stored spec, checked again on every selection.
+	Spec v1alpha1.Spec
+	// Keys are the catalog's decrypted secure values. Each key is a provider
+	// name.
+	Keys resource.DecryptedSecureValues
+}
+
+type stackCatalogKey struct{}
+
+// WithStackCatalog returns ctx carrying the stack catalog a catalog route
+// serves.
+func WithStackCatalog(ctx context.Context, stack StackCatalog) context.Context {
+	return context.WithValue(ctx, stackCatalogKey{}, stack)
+}
+
+// StackCatalogFromContext returns the stack catalog a catalog route serves.
+func StackCatalogFromContext(ctx context.Context) (StackCatalog, bool) {
+	stack, ok := ctx.Value(stackCatalogKey{}).(StackCatalog)
+	return stack, ok
+}
+
+// StackCatalogOptions configures stack-catalog selection.
+type StackCatalogOptions struct {
+	// Client is the shared model HTTP client.
+	Client *http.Client
+	// Endpoints are the custom endpoints a catalog may use.
+	Endpoints outbound.CustomEndpoints
+}
+
+// candidateBuilder constructs the physical model of one catalog candidate.
+type candidateBuilder func(providerConfig config.ResolvedProvider, descriptor config.Primary) (provider.LanguageModel, error)
+
+// SelectStackCatalog selects modelID from one stack catalog for one request.
+// It refuses BYOK and any other unsupported gateway control, checks the stored
+// catalog, failing with [execution.ErrCatalogConfiguration] without its
+// reason, resolves the requested model and models entries within the catalog,
+// and composes the routed chain. Only the chain's candidates are constructed,
+// with the catalog's keys, and no physical attempt records are written. The
+// selection carries the catalog's name and keys.
+func SelectStackCatalog(stack StackCatalog, modelID string, gateway json.RawMessage, options StackCatalogOptions) (execution.Selection, error) {
+	if options.Client == nil {
+		return execution.Selection{}, fmt.Errorf("gateway service: model HTTP client is required")
+	}
+	return selectStackCatalog(stack, modelID, gateway, options.Endpoints, func(providerConfig config.ResolvedProvider, descriptor config.Primary) (provider.LanguageModel, error) {
+		candidate, _, err := newCandidate(providerConfig, descriptor, nativeoptions.AnthropicPolicy{}, options.Client, nativemodel.NewAnthropic)
+		return candidate, err
+	})
+}
+
+func selectStackCatalog(stack StackCatalog, modelID string, gateway json.RawMessage, endpoints outbound.CustomEndpoints, build candidateBuilder) (execution.Selection, error) {
+	controls, err := routing.Decode(gateway, routing.ConfiguredAccess)
+	if err != nil {
+		return execution.Selection{}, err
+	}
+	file, keys, err := parseStackCatalog(stack, endpoints)
+	if err != nil {
+		return execution.Selection{}, err
+	}
+	index := newStackIndex(file)
+	groups, err := resolveGroups(modelID, controls.Models, index.resolve)
+	if err != nil {
+		return execution.Selection{}, err
+	}
+	lower, expected, err := composeRoute(groups, controls, func(group routedGroup, candidate int) (provider.LanguageModel, error) {
+		descriptor := group.descriptors[candidate]
+		return build(resolveStackProvider(file.Providers[descriptor.Provider], stack, descriptor.Provider), descriptor)
+	}, nil)
+	if err != nil {
+		return execution.Selection{}, err
+	}
+	model, err := ConfiguredIdentity(groups[0].canonical, lower)
+	if err != nil {
+		return execution.Selection{}, err
+	}
+	return execution.StackCatalogSelection(groups[0].canonical, stack.Name, model, expected, keys), nil
+}
+
+// parseStackCatalog checks a stack catalog with the keys that have values, and
+// returns it with those values. Any failure is [execution.ErrCatalogConfiguration],
+// without the reason, which names spec identifiers.
+func parseStackCatalog(stack StackCatalog, endpoints outbound.CustomEndpoints) (stackcatalog.Catalog, []string, error) {
+	secureKeys := make([]string, 0, len(stack.Keys))
+	keys := make([]string, 0, len(stack.Keys))
+	for name, value := range stack.Keys {
+		if value.IsZero() {
+			continue
+		}
+		secureKeys = append(secureKeys, name)
+		keys = append(keys, string(value))
+	}
+	file, err := stackcatalog.Parse(stack.Spec, secureKeys, endpoints)
+	if err != nil {
+		return stackcatalog.Catalog{}, nil, execution.ErrCatalogConfiguration
+	}
+	return file, keys, nil
+}
+
+func resolveStackProvider(configured config.Provider, stack StackCatalog, name string) config.ResolvedProvider {
+	return config.ResolvedProvider{
+		Type: configured.Type, APIKey: string(stack.Keys[name]), BaseURL: configured.BaseURL,
+		ProviderName: configured.ProviderName, SupportsStructuredOutputs: configured.SupportsStructuredOutputs,
+	}
+}
+
+var errNoStackCatalog = errors.New("gateway service: the request carries no stack catalog")
+
+// StackCatalogLister lists the models of the stack catalog a catalog route
+// serves, checked like a selection, without constructing any model.
+type StackCatalogLister struct {
+	// Endpoints are the custom endpoints a catalog may use.
+	Endpoints outbound.CustomEndpoints
+	listings  *catalogDiscoveryListings
+}
+
+// NewStackCatalogLister creates a lister with its own provider inventory admission and cache.
+func NewStackCatalogLister(transport http.RoundTripper, endpoints outbound.CustomEndpoints) StackCatalogLister {
+	return StackCatalogLister{
+		Endpoints: endpoints,
+		listings: &catalogDiscoveryListings{
+			checker: NewCatalogHealthChecker(transport, endpoints),
+			entries: make(map[discoveryInventoryKey]discoveryInventoryEntry),
+		},
+	}
+}
+
+// ListModels implements [catalog.ModelLister]. A catalog that fails its checks
+// fails with [execution.ErrCatalogConfiguration].
+func (lister StackCatalogLister) ListModels(ctx context.Context) ([]catalog.ModelInfo, error) {
+	stack, ok := StackCatalogFromContext(ctx)
+	if !ok {
+		return nil, errNoStackCatalog
+	}
+	file, keys, err := parseStackCatalog(stack, lister.Endpoints)
+	if err != nil {
+		return nil, err
+	}
+	index := newStackIndex(file)
+	infos := make([]catalog.ModelInfo, 0, len(file.Models))
+	for _, id := range slices.Sorted(maps.Keys(file.Models)) {
+		model := file.Models[id]
+		group, err := index.resolve(id)
+		if err != nil {
+			return nil, err
+		}
+		infos = append(infos, catalog.ModelInfo{ID: id, Name: model.Name, Description: model.Description, Aliases: slices.Clone(model.Aliases), Candidates: group.candidates})
+	}
+	if lister.listings != nil {
+		infos = lister.listings.appendUnlistedModels(ctx, stack, index, keys, infos)
+	}
+	return infos, nil
+}
+
+// stackIndex resolves a checked stack catalog's public IDs without
+// constructing any model.
+type stackIndex struct {
+	file      stackcatalog.Catalog
+	canonical map[string]string
+}
+
+func newStackIndex(file stackcatalog.Catalog) stackIndex {
+	canonical := make(map[string]string, len(file.Models))
+	for id, model := range file.Models {
+		canonical[id] = id
+		for _, alias := range model.Aliases {
+			canonical[alias] = id
+		}
+	}
+	return stackIndex{file: file, canonical: canonical}
+}
+
+func (index stackIndex) resolve(name string) (routedGroup, error) {
+	id, listed := index.canonical[name]
+	var descriptors []config.Primary
+	if listed {
+		model := index.file.Models[id]
+		descriptors = append([]config.Primary{model.Primary}, model.Fallback...)
+	} else {
+		instance, model, qualified := strings.Cut(name, "/")
+		if !qualified || !index.file.AllowsUnlistedModel(instance, model) {
+			return routedGroup{}, &catalog.UnknownModelError{ModelID: name}
+		}
+		id = name
+		descriptors = []config.Primary{{Provider: instance, Model: model}}
+	}
+	candidates := make([]catalog.ConfiguredCandidate, len(descriptors))
+	for i, descriptor := range descriptors {
+		configured := index.file.Providers[descriptor.Provider]
+		candidates[i] = catalog.ConfiguredCandidate{ProviderInstance: descriptor.Provider, Provider: providerSlug(configured.Type, configured.ProviderName), ModelID: descriptor.Model}
+	}
+	return routedGroup{name: name, canonical: id, candidates: candidates, descriptors: descriptors}, nil
+}

@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAnthropic } from "@ai-sdk/anthropic";
@@ -45,8 +45,11 @@ async function generateExpected(tc: TestCase) {
       writeFileSync(join(tc.dir, "expected.jsonl"), result.chunks.map(chunk => JSON.stringify(chunk)).join("\n") + "\n");
       if (result.providerParts) writeFileSync(join(tc.dir, PROVIDER_PARTS_FILE), formatProviderParts(result.providerParts));
       if (existsSync(join(tc.dir, "expected-usage.json"))) writeFileSync(join(tc.dir, "expected-usage.json"), JSON.stringify(result.usage, null, 2) + "\n");
-      if (result.outputError) console.log(`  output validation failed: ${result.outputError}`);
-      else if (cfg.responseFormat) writeFileSync(join(tc.dir, "expected-object.json"), JSON.stringify(result.object, null, 2) + "\n");
+      const objectPath = join(tc.dir, "expected-object.json");
+      if (result.outputError) {
+        rmSync(objectPath, { force: true });
+        console.log(`  output validation failed: ${result.outputError}`);
+      } else if (cfg.responseFormat) writeFileSync(objectPath, JSON.stringify(result.object, null, 2) + "\n");
     }
     if (replay.errors.length) throw new Error(replay.errors.join("\n"));
     writeRequestSnapshots(join(tc.dir, "expected-requests.jsonl"), replay.requests);

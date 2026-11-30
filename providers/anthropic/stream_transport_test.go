@@ -13,9 +13,8 @@ import (
 	"testing"
 	"time"
 
-	sdk "github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
-	"github.com/anthropics/anthropic-sdk-go/packages/ssestream"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/anthropics/anthropic-sdk-go/v2/packages/ssestream"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -290,7 +289,7 @@ func TestDoStream_StartupBudget(t *testing.T) {
 	}
 }
 
-func TestDoStream_IgnoredFramesPreserveSDKBehavior(t *testing.T) {
+func TestDoStream_UnknownAndPingFramesAreRawOnly(t *testing.T) {
 	for _, eventType := range []string{"ping", "future.event", ""} {
 		for _, before := range []bool{false, true} {
 			t.Run(fmt.Sprintf("event=%s/before=%t", eventType, before), func(t *testing.T) {
@@ -299,14 +298,6 @@ func TestDoStream_IgnoredFramesPreserveSDKBehavior(t *testing.T) {
 				if before {
 					payload = ignored + transportSSE(transportEvents)
 				}
-				sdkStream := ssestream.NewStream[sdk.BetaRawMessageStreamEventUnion](ssestream.NewDecoder(&http.Response{Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(payload))}), nil)
-				defer func() { _ = sdkStream.Close() }()
-				var events int
-				for sdkStream.Next() {
-					events++
-				}
-				require.NoError(t, sdkStream.Err())
-				require.Equal(t, len(transportEvents), events)
 				for _, raw := range []bool{false, true} {
 					m := New("test-key", "claude-sonnet-4-6", WithRequestOptions(option.WithMaxRetries(0), option.WithHTTPClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 						response := transportResponse(r, true)
@@ -336,6 +327,25 @@ func TestDoStream_IgnoredFramesPreserveSDKBehavior(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestPumpMessageStream_GenericMessageFrame(t *testing.T) {
+	data := transportEvents[2]
+	response := &http.Response{
+		Header: http.Header{"Content-Type": {"text/event-stream"}},
+		Body:   io.NopCloser(strings.NewReader("event: message\ndata: " + data + "\n\n")),
+	}
+	items := pumpMessageStream(t.Context(), response, true)
+	item, ok := <-items
+	require.True(t, ok)
+	require.NoError(t, item.err)
+	require.NotNil(t, item.event)
+	assert.Equal(t, "content_block_delta", item.event.Type)
+	assert.Equal(t, "hello", item.event.Delta.Text)
+	assert.True(t, item.hasRaw)
+	assert.JSONEq(t, data, string(item.rawValue))
+	_, ok = <-items
+	assert.False(t, ok)
 }
 
 func TestPumpMessageStream_EmptyEligibleFrame(t *testing.T) {

@@ -12,7 +12,518 @@
             {
                 "name": "v1alpha1",
                 "served": true,
-                "kinds": [],
+                "kinds": [
+                    {
+                        "kind": "ModelCatalog",
+                        "plural": "ModelCatalogs",
+                        "resource": "modelcatalogs",
+                        "scope": "Namespaced",
+                        "userReadable": false,
+                        "folderScoped": false,
+                        "admission": {
+                            "validation": {
+                                "operations": [
+                                    "CREATE",
+                                    "UPDATE"
+                                ]
+                            }
+                        },
+                        "schemas": {
+                            "Model": {
+                                "additionalProperties": false,
+                                "properties": {
+                                    "aliases": {
+                                        "items": {
+                                            "type": "string"
+                                        },
+                                        "type": "array"
+                                    },
+                                    "description": {
+                                        "type": "string"
+                                    },
+                                    "fallback": {
+                                        "items": {
+                                            "$ref": "#/components/schemas/Target"
+                                        },
+                                        "type": "array"
+                                    },
+                                    "name": {
+                                        "type": "string"
+                                    },
+                                    "primary": {
+                                        "$ref": "#/components/schemas/Target"
+                                    }
+                                },
+                                "required": [
+                                    "name",
+                                    "primary"
+                                ],
+                                "type": "object"
+                            },
+                            "ModelCatalog": {
+                                "properties": {
+                                    "secure": {
+                                        "type": "object",
+                                        "additionalProperties": {
+                                            "description": "Provider API key, keyed by the provider name",
+                                            "allOf": [
+                                                {
+                                                    "$ref": "#/components/schemas/com.github.grafana.grafana-app-sdk.resource.InlineSecureValue"
+                                                }
+                                            ]
+                                        }
+                                    },
+                                    "spec": {
+                                        "$ref": "#/components/schemas/spec"
+                                    }
+                                },
+                                "required": [
+                                    "spec"
+                                ]
+                            },
+                            "Provider": {
+                                "additionalProperties": false,
+                                "properties": {
+                                    "baseURL": {
+                                        "type": "string"
+                                    },
+                                    "modelBlocklist": {
+                                        "items": {
+                                            "type": "string"
+                                        },
+                                        "type": "array"
+                                    },
+                                    "providerName": {
+                                        "type": "string"
+                                    },
+                                    "serveAllModels": {
+                                        "type": "boolean"
+                                    },
+                                    "supportsStructuredOutputs": {
+                                        "type": "boolean"
+                                    },
+                                    "type": {
+                                        "type": "string"
+                                    }
+                                },
+                                "required": [
+                                    "type"
+                                ],
+                                "type": "object"
+                            },
+                            "Target": {
+                                "additionalProperties": false,
+                                "properties": {
+                                    "model": {
+                                        "type": "string"
+                                    },
+                                    "provider": {
+                                        "type": "string"
+                                    }
+                                },
+                                "required": [
+                                    "provider",
+                                    "model"
+                                ],
+                                "type": "object"
+                            },
+                            "com.github.grafana.grafana-app-sdk.resource.InlineSecureValue": {
+                                "type": "object",
+                                "oneOf": [
+                                    {
+                                        "required": [
+                                            "create"
+                                        ]
+                                    },
+                                    {
+                                        "required": [
+                                            "name"
+                                        ]
+                                    },
+                                    {
+                                        "required": [
+                                            "remove"
+                                        ]
+                                    }
+                                ],
+                                "not": {
+                                    "required": [
+                                        "description"
+                                    ],
+                                    "not": {
+                                        "required": [
+                                            "create"
+                                        ]
+                                    }
+                                },
+                                "properties": {
+                                    "create": {
+                                        "description": "Plaintext value to create in the secret service. Used only in create or update requests.",
+                                        "type": "string",
+                                        "maxLength": 24576,
+                                        "minLength": 1
+                                    },
+                                    "description": {
+                                        "description": "Optional description for a newly created secret. Only valid when create is set.",
+                                        "type": "string"
+                                    },
+                                    "name": {
+                                        "description": "Reference to an existing value in the secret service.",
+                                        "type": "string",
+                                        "maxLength": 253,
+                                        "minLength": 1
+                                    },
+                                    "remove": {
+                                        "description": "Remove this entry from the secure value map, deleting the secret if it is owned by this resource.",
+                                        "type": "boolean"
+                                    }
+                                },
+                                "additionalProperties": false
+                            },
+                            "spec": {
+                                "additionalProperties": false,
+                                "properties": {
+                                    "models": {
+                                        "additionalProperties": {
+                                            "$ref": "#/components/schemas/Model"
+                                        },
+                                        "type": "object"
+                                    },
+                                    "providers": {
+                                        "additionalProperties": {
+                                            "$ref": "#/components/schemas/Provider"
+                                        },
+                                        "type": "object"
+                                    }
+                                },
+                                "required": [
+                                    "providers",
+                                    "models"
+                                ],
+                                "type": "object"
+                            }
+                        },
+                        "secure": [
+                            {
+                                "key": "*",
+                                "description": "Provider API key, keyed by the provider name"
+                            }
+                        ],
+                        "conversion": false,
+                        "routes": {
+                            "/available-models": {
+                                "post": {
+                                    "operationId": "listModelCatalogProviderModels",
+                                    "parameters": [
+                                        {
+                                            "name": "provider",
+                                            "in": "query",
+                                            "description": "Name of a saved provider instance",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string",
+                                                "maxLength": 63
+                                            }
+                                        },
+                                        {
+                                            "name": "namespace",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
+                                            "name": "name",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        }
+                                    ],
+                                    "responses": {
+                                        "default": {
+                                            "description": "Bounded model listing for one saved provider"
+                                        }
+                                    },
+                                    "x-grafana-declared-authz-resource": "modelcatalogs",
+                                    "x-grafana-declared-authz-subresource": "available-models",
+                                    "x-grafana-declared-authz-verb": "get"
+                                }
+                            },
+                            "/config": {
+                                "get": {
+                                    "operationId": "getModelCatalogConfig",
+                                    "parameters": [
+                                        {
+                                            "name": "namespace",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
+                                            "name": "name",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        }
+                                    ],
+                                    "responses": {
+                                        "default": {
+                                            "description": "ProviderWire discovery response for the catalog"
+                                        }
+                                    },
+                                    "x-grafana-declared-authz-resource": "modelcatalogs",
+                                    "x-grafana-declared-authz-subresource": "config",
+                                    "x-grafana-declared-authz-verb": "get"
+                                }
+                            },
+                            "/health": {
+                                "post": {
+                                    "operationId": "checkModelCatalogHealth",
+                                    "parameters": [
+                                        {
+                                            "name": "namespace",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
+                                            "name": "name",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        }
+                                    ],
+                                    "responses": {
+                                        "default": {
+                                            "description": "Provider and model listing outcomes for the catalog"
+                                        }
+                                    },
+                                    "x-grafana-declared-authz-resource": "modelcatalogs",
+                                    "x-grafana-declared-authz-subresource": "health",
+                                    "x-grafana-declared-authz-verb": "get"
+                                }
+                            },
+                            "/language-model": {
+                                "post": {
+                                    "operationId": "createModelCatalogLanguageModel",
+                                    "parameters": [
+                                        {
+                                            "name": "namespace",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
+                                            "name": "name",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        }
+                                    ],
+                                    "responses": {
+                                        "default": {
+                                            "description": "ProviderWire language-model response for the catalog"
+                                        }
+                                    },
+                                    "x-grafana-declared-authz-resource": "modelcatalogs",
+                                    "x-grafana-declared-authz-subresource": "language-model",
+                                    "x-grafana-declared-authz-verb": "get"
+                                }
+                            },
+                            "/v1/chat/completions": {
+                                "post": {
+                                    "operationId": "createModelCatalogChatCompletion",
+                                    "parameters": [
+                                        {
+                                            "name": "namespace",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
+                                            "name": "name",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        }
+                                    ],
+                                    "responses": {
+                                        "default": {
+                                            "description": "OpenAI Chat Completions response for the catalog"
+                                        }
+                                    },
+                                    "x-grafana-declared-authz-resource": "modelcatalogs",
+                                    "x-grafana-declared-authz-subresource": "chat-completions",
+                                    "x-grafana-declared-authz-verb": "get"
+                                }
+                            },
+                            "/v1/messages": {
+                                "post": {
+                                    "operationId": "createModelCatalogAnthropicMessage",
+                                    "parameters": [
+                                        {
+                                            "name": "namespace",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
+                                            "name": "name",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        }
+                                    ],
+                                    "responses": {
+                                        "default": {
+                                            "description": "Anthropic Messages response for the catalog"
+                                        }
+                                    },
+                                    "x-grafana-declared-authz-resource": "modelcatalogs",
+                                    "x-grafana-declared-authz-subresource": "messages",
+                                    "x-grafana-declared-authz-verb": "get"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "kind": "Middleware",
+                        "plural": "Middlewares",
+                        "resource": "middlewares",
+                        "scope": "Namespaced",
+                        "userReadable": false,
+                        "folderScoped": false,
+                        "admission": {
+                            "validation": {
+                                "operations": [
+                                    "CREATE",
+                                    "UPDATE"
+                                ]
+                            }
+                        },
+                        "schemas": {
+                            "Middleware": {
+                                "properties": {
+                                    "spec": {
+                                        "$ref": "#/components/schemas/spec"
+                                    }
+                                },
+                                "required": [
+                                    "spec"
+                                ]
+                            },
+                            "spec": {
+                                "additionalProperties": false,
+                                "properties": {
+                                    "defaultInstructions": {
+                                        "additionalProperties": false,
+                                        "description": "Default system messages for calls that have none.",
+                                        "properties": {
+                                            "messages": {
+                                                "description": "System messages prepended, in order, to calls whose prompt has no system message.",
+                                                "items": {
+                                                    "additionalProperties": false,
+                                                    "properties": {
+                                                        "content": {
+                                                            "description": "The system message text.",
+                                                            "type": "string"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "content"
+                                                    ],
+                                                    "type": "object"
+                                                },
+                                                "type": "array"
+                                            }
+                                        },
+                                        "required": [
+                                            "messages"
+                                        ],
+                                        "type": "object"
+                                    },
+                                    "defaultSettings": {
+                                        "additionalProperties": false,
+                                        "description": "Default sampling and limit settings for calls that leave them unset.",
+                                        "properties": {
+                                            "frequencyPenalty": {
+                                                "description": "The frequency penalty.",
+                                                "type": "number"
+                                            },
+                                            "maxOutputTokens": {
+                                                "description": "The maximum number of tokens to generate.",
+                                                "type": "integer"
+                                            },
+                                            "presencePenalty": {
+                                                "description": "The presence penalty.",
+                                                "type": "number"
+                                            },
+                                            "seed": {
+                                                "description": "The seed for deterministic sampling, where the model supports it.",
+                                                "type": "integer"
+                                            },
+                                            "stopSequences": {
+                                                "description": "Sequences that stop generation.",
+                                                "items": {
+                                                    "type": "string"
+                                                },
+                                                "type": "array"
+                                            },
+                                            "temperature": {
+                                                "description": "The sampling temperature.",
+                                                "type": "number"
+                                            },
+                                            "topK": {
+                                                "description": "The number of most likely tokens to sample from.",
+                                                "type": "integer"
+                                            },
+                                            "topP": {
+                                                "description": "The nucleus sampling probability mass.",
+                                                "type": "number"
+                                            }
+                                        },
+                                        "type": "object"
+                                    },
+                                    "enabled": {
+                                        "type": "boolean"
+                                    },
+                                    "type": {
+                                        "type": "string"
+                                    }
+                                },
+                                "required": [
+                                    "type",
+                                    "enabled"
+                                ],
+                                "type": "object"
+                            }
+                        },
+                        "conversion": false
+                    }
+                ],
                 "routes": {
                     "namespaced": {
                         "/config": {
@@ -51,6 +562,46 @@
                                 "responses": {
                                     "default": {
                                         "description": "ProviderWire language-model response"
+                                    }
+                                }
+                            }
+                        },
+                        "/v1/chat/completions": {
+                            "post": {
+                                "operationId": "createChatCompletion",
+                                "parameters": [
+                                    {
+                                        "name": "namespace",
+                                        "in": "path",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "OpenAI Chat Completions response"
+                                    }
+                                }
+                            }
+                        },
+                        "/v1/messages": {
+                            "post": {
+                                "operationId": "createAnthropicMessage",
+                                "parameters": [
+                                    {
+                                        "name": "namespace",
+                                        "in": "path",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "Anthropic Messages response"
                                     }
                                 }
                             }
@@ -118,6 +669,370 @@
                                     }
                                 }
                             }
+                        },
+                        "/namespaces/{namespace}/modelcatalogs/{name}/available-models": {
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                },
+                                {
+                                    "in": "path",
+                                    "name": "name",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ],
+                            "post": {
+                                "operationId": "listModelCatalogProviderModels",
+                                "parameters": [
+                                    {
+                                        "description": "Name of a saved provider instance",
+                                        "in": "query",
+                                        "name": "provider",
+                                        "required": true,
+                                        "schema": {
+                                            "maxLength": 63,
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "in": "path",
+                                        "name": "name",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "Bounded model listing for one saved provider"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "available-models",
+                                "x-grafana-declared-authz-verb": "get"
+                            }
+                        },
+                        "/namespaces/{namespace}/modelcatalogs/{name}/config": {
+                            "get": {
+                                "operationId": "getModelCatalogConfig",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "in": "path",
+                                        "name": "name",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "ProviderWire discovery response for the catalog"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "config",
+                                "x-grafana-declared-authz-verb": "get"
+                            },
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                },
+                                {
+                                    "in": "path",
+                                    "name": "name",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ]
+                        },
+                        "/namespaces/{namespace}/modelcatalogs/{name}/health": {
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                },
+                                {
+                                    "in": "path",
+                                    "name": "name",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ],
+                            "post": {
+                                "operationId": "checkModelCatalogHealth",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "in": "path",
+                                        "name": "name",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "Provider and model listing outcomes for the catalog"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "health",
+                                "x-grafana-declared-authz-verb": "get"
+                            }
+                        },
+                        "/namespaces/{namespace}/modelcatalogs/{name}/language-model": {
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                },
+                                {
+                                    "in": "path",
+                                    "name": "name",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ],
+                            "post": {
+                                "operationId": "createModelCatalogLanguageModel",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "in": "path",
+                                        "name": "name",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "ProviderWire language-model response for the catalog"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "language-model",
+                                "x-grafana-declared-authz-verb": "get"
+                            }
+                        },
+                        "/namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions": {
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                },
+                                {
+                                    "in": "path",
+                                    "name": "name",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ],
+                            "post": {
+                                "operationId": "createModelCatalogChatCompletion",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "in": "path",
+                                        "name": "name",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "OpenAI Chat Completions response for the catalog"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "chat-completions",
+                                "x-grafana-declared-authz-verb": "get"
+                            }
+                        },
+                        "/namespaces/{namespace}/modelcatalogs/{name}/v1/messages": {
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                },
+                                {
+                                    "in": "path",
+                                    "name": "name",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ],
+                            "post": {
+                                "operationId": "createModelCatalogAnthropicMessage",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "in": "path",
+                                        "name": "name",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "Anthropic Messages response for the catalog"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            }
+                        },
+                        "/namespaces/{namespace}/v1/chat/completions": {
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ],
+                            "post": {
+                                "operationId": "createChatCompletion",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "OpenAI Chat Completions response"
+                                    }
+                                }
+                            }
+                        },
+                        "/namespaces/{namespace}/v1/messages": {
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ],
+                            "post": {
+                                "operationId": "createAnthropicMessage",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "Anthropic Messages response"
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -125,28 +1040,106 @@
         ],
         "preferredVersion": "v1alpha1",
         "roles": {
-            "aigateway:admin": {
-                "title": "AI Gateway Admin",
-                "description": "Allows all actions on "
+            "aigateway:catalogreader": {
+                "title": "Model catalog reader",
+                "description": "Read AI Gateway model catalogs",
+                "kinds": [
+                    {
+                        "kind": "ModelCatalog",
+                        "permissionSet": "viewer"
+                    }
+                ]
             },
-            "aigateway:editor": {
-                "title": "AI Gateway Editor",
-                "description": "Create, Read, Update, and Delete "
+            "aigateway:catalogwriter": {
+                "title": "Model catalog writer",
+                "description": "Create, update and delete AI Gateway model catalogs",
+                "kinds": [
+                    {
+                        "kind": "ModelCatalog",
+                        "permissionSet": "editor"
+                    },
+                    {
+                        "kind": "ModelCatalog/health",
+                        "verbs": [
+                            "get"
+                        ]
+                    },
+                    {
+                        "kind": "ModelCatalog/available-models",
+                        "verbs": [
+                            "get"
+                        ]
+                    }
+                ]
             },
-            "aigateway:reader": {
-                "title": "AI Gateway Reader",
-                "description": "Read "
+            "aigateway:middlewarereader": {
+                "title": "Middleware reader",
+                "description": "Read AI Gateway tenant extension configuration",
+                "kinds": [
+                    {
+                        "kind": "Middleware",
+                        "permissionSet": "viewer"
+                    }
+                ]
+            },
+            "aigateway:middlewarewriter": {
+                "title": "Middleware writer",
+                "description": "Create, update and delete AI Gateway tenant extension configuration",
+                "kinds": [
+                    {
+                        "kind": "Middleware",
+                        "permissionSet": "editor"
+                    }
+                ]
+            },
+            "aigateway:modelinvoker": {
+                "title": "Model invoker",
+                "description": "Discover and invoke models from AI Gateway model catalogs",
+                "kinds": [
+                    {
+                        "kind": "ModelCatalog",
+                        "verbs": [
+                            "get"
+                        ]
+                    },
+                    {
+                        "kind": "ModelCatalog/language-model",
+                        "verbs": [
+                            "get"
+                        ]
+                    },
+                    {
+                        "kind": "ModelCatalog/messages",
+                        "verbs": [
+                            "get"
+                        ]
+                    },
+                    {
+                        "kind": "ModelCatalog/config",
+                        "verbs": [
+                            "get"
+                        ]
+                    },
+                    {
+                        "kind": "ModelCatalog/chat-completions",
+                        "verbs": [
+                            "get"
+                        ]
+                    }
+                ]
             }
         },
         "roleBindings": {
             "viewer": [
-                "aigateway:reader"
+                "aigateway:catalogreader",
+                "aigateway:middlewarereader"
             ],
             "editor": [
-                "aigateway:editor"
+                "aigateway:modelinvoker"
             ],
             "admin": [
-                "aigateway:admin"
+                "aigateway:catalogwriter",
+                "aigateway:middlewarewriter"
             ]
         }
     }

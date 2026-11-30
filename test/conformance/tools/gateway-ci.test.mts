@@ -18,8 +18,9 @@ test("gateway CI blocks the required conformance check without gating the plugin
   const matrix = job.steps.find((step: { run?: string }) => step.run === "mise run test-conformance-gateway");
   assert.ok(matrix, "gateway job runs the full matrix");
   assert.equal(matrix.env?.AI_GATEWAY_VCS_REF, "${{ github.sha }}");
-  const e2e = workflow.jobs["plugin-build"].steps.find((step: { run?: string }) => step.run === "mise run test-ai-gateway-e2e");
-  assert.equal(matrix.env?.GRAFANA_VERSION, e2e.env.GRAFANA_VERSION, "gateway conformance and plugin e2e use the same Grafana");
+  const pinned = /grafana_version: \$\{GRAFANA_VERSION:-(nightly@sha256:[0-9a-f]{64})\}/.exec(readFileSync(resolve(repository, "ai-gateway/docker-compose.yaml"), "utf8"))?.[1];
+  assert.ok(pinned, "ai-gateway/docker-compose.yaml pins the end-to-end Grafana nightly by digest");
+  assert.equal(matrix.env?.GRAFANA_VERSION, pinned, "gateway conformance and plugin e2e use the same Grafana");
   assert.ok(job.steps.some((step: { uses?: string; if?: string }) => step.uses?.startsWith("actions/upload-artifact@") && step.if?.endsWith("&& (always()) }}")));
   for (const step of job.steps) assert.equal(step["continue-on-error"], undefined);
   const required = workflow.jobs["conformance-test"];

@@ -10,6 +10,8 @@ import (
 	"github.com/grafana/authlib/types"
 
 	"github.com/grafana/grafana-app-sdk/resource"
+
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension"
 )
 
 // AccessMode selects how verified callers map to account access.
@@ -19,7 +21,8 @@ const (
 	// AccessModeCloud grants the catalog to allowlisted internal services and
 	// request-scoped BYOK to other users and service accounts.
 	AccessModeCloud AccessMode = "cloud"
-	// AccessModeSelfHosted grants the catalog to users and service accounts.
+	// AccessModeSelfHosted grants the catalog to allowlisted internal services
+	// and to users and service accounts.
 	AccessModeSelfHosted AccessMode = "self-hosted"
 )
 
@@ -32,6 +35,9 @@ const (
 	ConfiguredAccounts AccountAccess = "configured"
 	// RequestBYOK allows only request-supplied provider credentials.
 	RequestBYOK AccountAccess = "byok"
+	// CatalogAccounts allows only the stack catalog a catalog route serves,
+	// with that catalog's provider keys.
+	CatalogAccounts AccountAccess = "catalog"
 	// Refused allows no account access.
 	Refused AccountAccess = "refused"
 )
@@ -43,7 +49,7 @@ type AccessPolicy struct {
 }
 
 // ParseAccessPolicy validates the access mode and the comma-separated
-// internal service allowlist, which only cloud mode accepts.
+// internal service allowlist, which both modes accept.
 func ParseAccessPolicy(mode, internalServices string) (AccessPolicy, error) {
 	policy := AccessPolicy{Mode: AccessMode(mode)}
 	switch policy.Mode {
@@ -55,9 +61,6 @@ func ParseAccessPolicy(mode, internalServices string) (AccessPolicy, error) {
 	}
 	if internalServices == "" {
 		return policy, nil
-	}
-	if policy.Mode != AccessModeCloud {
-		return AccessPolicy{}, errors.New("config: the internal service allowlist requires cloud access mode")
 	}
 	for entry := range strings.SplitSeq(internalServices, ",") {
 		entry = strings.TrimSpace(entry)
@@ -76,18 +79,26 @@ func ParseAccessPolicy(mode, internalServices string) (AccessPolicy, error) {
 type Caller struct {
 	// Namespace is the route namespace the platform authorized.
 	Namespace string
-	// Identity is the identity actor's typed UID, when present. It is never emitted.
+	// Identity is the identity actor's typed UID, when present. Extensions,
+	// logs and Agent Observability metadata receive it; metric labels and
+	// provider requests never do.
 	Identity          string
 	access            AccountAccess
 	attributedService string
+	callerType        extension.CallerType
 }
 
 // AccountAccess returns the account population the caller may use.
 func (caller Caller) AccountAccess() AccountAccess { return caller.access }
 
 // AttributedService returns the service identity that observations may
-// attribute, which is set only for configured access in cloud mode.
+// attribute, which is set for allowlisted internal services and for catalog
+// access.
 func (caller Caller) AttributedService() string { return caller.attributedService }
+
+// Type returns the kind of caller: an allowlisted internal service, or the
+// identity actor's type. A refused caller has none.
+func (caller Caller) Type() extension.CallerType { return caller.callerType }
 
 // Decide maps the verified caller and route namespace to account access. The
 // token namespace must cover the route namespace. A refused caller carries no
@@ -98,10 +109,10 @@ func (policy AccessPolicy) Decide(info types.AuthInfo, namespace string) Caller 
 		return refused
 	}
 	service := single(info.GetExtra()[DirectCallerServiceKey])
-	caller := Caller{Namespace: namespace, Identity: identityActor(info)}
+	caller := Caller{Namespace: namespace, Identity: identityActor(info), callerType: identityActorType(info)}
 	switch {
-	case policy.Mode == AccessModeCloud && service != "" && slices.Contains(policy.InternalServices, service):
-		caller.access, caller.attributedService = ConfiguredAccounts, service
+	case service != "" && slices.Contains(policy.InternalServices, service):
+		caller.access, caller.attributedService, caller.callerType = ConfiguredAccounts, service, extension.CallerInternalService
 	case caller.Identity == "":
 		return refused
 	case policy.Mode == AccessModeCloud:
@@ -110,6 +121,29 @@ func (policy AccessPolicy) Decide(info types.AuthInfo, namespace string) Caller 
 		caller.access = ConfiguredAccounts
 	default:
 		return refused
+	}
+	return caller
+}
+
+// DecideCatalog maps the verified caller and route namespace to account
+// access on a catalog route, where the platform's declared access checks
+// decide who may invoke. The token namespace must cover the route namespace,
+// and the caller must be a user or service account, or a service acting alone
+// whose actor chain holds only services. The access mode does not apply. The
+// direct caller's service identity is attributed when present. The caller type
+// is the identity actor's, or an internal service for a service acting alone.
+func (policy AccessPolicy) DecideCatalog(info types.AuthInfo, namespace string) Caller {
+	refused := Caller{access: Refused}
+	if info == nil || namespace == "" || !types.NamespaceMatches(info.GetNamespace(), namespace) {
+		return refused
+	}
+	service := single(info.GetExtra()[DirectCallerServiceKey])
+	caller := Caller{Namespace: namespace, Identity: identityActor(info), callerType: identityActorType(info), access: CatalogAccounts, attributedService: service}
+	if caller.Identity == "" {
+		if service == "" || len(info.GetExtra()[ServiceChainKey]) == 0 {
+			return refused
+		}
+		caller.callerType = extension.CallerInternalService
 	}
 	return caller
 }
@@ -123,6 +157,18 @@ func identityActor(info types.AuthInfo) string {
 	return info.GetUID()
 }
 
+// identityActorType returns the caller type of the identity actor when it is a
+// user or service account.
+func identityActorType(info types.AuthInfo) extension.CallerType {
+	if identityActor(info) == "" {
+		return ""
+	}
+	if types.IsIdentityType(info.GetIdentityType(), types.TypeServiceAccount) {
+		return extension.CallerServiceAccount
+	}
+	return extension.CallerUser
+}
+
 func single(values []string) string {
 	if len(values) != 1 {
 		return ""
@@ -132,17 +178,21 @@ func single(values []string) string {
 
 type callerContextKey struct{}
 
+// Decider maps a verified caller and route namespace to account access, such
+// as [AccessPolicy.Decide] or [AccessPolicy.DecideCatalog].
+type Decider func(info types.AuthInfo, namespace string) Caller
+
 // AccessMiddleware derives the caller's account access from the verified
-// identity and route namespace before invoking next. Refused requests are
-// answered by refuse and never reach next.
-func AccessMiddleware(policy AccessPolicy, refuse func(http.ResponseWriter), observe func(context.Context, Caller), next http.Handler) http.Handler {
+// identity and route namespace with decide before invoking next. Refused
+// requests are answered by refuse and never reach next.
+func AccessMiddleware(decide Decider, refuse func(http.ResponseWriter), observe func(context.Context, Caller), next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		info, _ := types.AuthInfoFrom(request.Context())
 		var namespace string
 		if route := resource.RouteRequestInfoFrom(request.Context()); route != nil {
 			namespace = route.Namespace
 		}
-		caller := policy.Decide(info, namespace)
+		caller := decide(info, namespace)
 		observe(request.Context(), caller)
 		if caller.AccountAccess() == Refused {
 			refuse(w)
