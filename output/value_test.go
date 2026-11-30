@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
+	"testing/synctest"
 
 	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/output"
@@ -265,42 +268,139 @@ func TestObjectRepair_FailurePaths(t *testing.T) {
 }
 
 func TestTypedElementStream(t *testing.T) {
-	ch := make(chan provider.StreamPart, 20)
-	go func() {
-		defer close(ch)
-		ch <- provider.StreamPart{Type: provider.PartTextStart, ID: "t1"}
-		ch <- provider.StreamPart{Type: provider.PartTextDelta, ID: "t1", Delta: `{"elements":[{"name":"A`}
-		ch <- provider.StreamPart{Type: provider.PartTextDelta, ID: "t1", Delta: `lice"},{"name":"Bob"}]}`}
-		ch <- provider.StreamPart{Type: provider.PartTextEnd, ID: "t1"}
-		ch <- provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}, Usage: &provider.Usage{InputTokens: provider.InputTokenUsage{Total: valIntPtr(10)}, OutputTokens: provider.OutputTokenUsage{Total: valIntPtr(5)}}}
-	}()
-
-	model := &valTestModel{
-		streamFunc: func(_ context.Context, _ provider.CallOptions) (*provider.StreamResult, error) {
-			return &provider.StreamResult{Stream: ch}, nil
-		},
-	}
-
-	elemSchema := valNameSchema(t)
-	out, err := output.Array[valRecipe](elemSchema)
-	require.NoError(t, err)
-
-	result := output.StreamObject[[]valRecipe](context.Background(), model, out,
-		aisdk.WithModelMessages(provider.UserText("names")),
+	const (
+		text        = `{"elements":[1,"bad",3]}`
+		mixedSchema = `{"type":["integer","string"]}`
 	)
-
-	var elements []valRecipe
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for elem := range output.TypedElementStream[valRecipe](result.StreamTextResult) {
-			elements = append(elements, elem)
+	start := func(t *testing.T, ctx context.Context, input <-chan provider.StreamPart, schemaJSON string, opts ...output.ArrayOption) *aisdk.StreamTextResult {
+		t.Helper()
+		elem, err := schema.SchemaFromJSON(json.RawMessage(schemaJSON))
+		require.NoError(t, err)
+		out, err := output.Array[json.RawMessage](elem, opts...)
+		require.NoError(t, err)
+		model := &valTestModel{
+			streamFunc: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+				return &provider.StreamResult{Stream: input}, nil
+			},
 		}
-	}()
-
-	for range result.FullStream() {
+		return aisdk.StreamText(ctx, model, aisdk.WithOutput(out), aisdk.WithModelMessages(provider.UserText("elements")))
 	}
-	<-done
 
-	require.NoError(t, result.OutputError())
+	for _, tc := range []struct {
+		name     string
+		schema   string
+		wantRaw  []string
+		finalErr string
+	}{
+		{
+			name: "conversion failure", schema: mixedSchema,
+			wantRaw: []string{`1`, `"bad"`, `3`},
+		},
+		{
+			name: "schema failure", schema: `{"type":"integer"}`,
+			wantRaw: []string{`1`, `3`}, finalErr: "schema validation failed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rawResult := start(t, t.Context(), valTextStream(text), tc.schema)
+			for range rawResult.FullStream() {
+			}
+			var rawValues []string
+			for raw := range rawResult.ElementStream() {
+				rawValues = append(rawValues, string(raw))
+			}
+			assert.Equal(t, tc.wantRaw, rawValues)
+
+			typedResult := start(t, t.Context(), valTextStream(text), tc.schema)
+			for range typedResult.FullStream() {
+			}
+			var values []int
+			for value := range output.TypedElementStream[int](typedResult) {
+				values = append(values, value)
+			}
+			assert.Equal(t, []int{1, 3}, values)
+			_, more := <-typedResult.ElementStream()
+			assert.False(t, more, "the typed helper consumes the raw channel")
+			assert.NoError(t, typedResult.ElementStreamError())
+			assert.NoError(t, typedResult.Err())
+			finalErr := typedResult.OutputError()
+			if tc.finalErr != "" {
+				assert.ErrorIs(t, finalErr, aisdk.ErrNoObjectGenerated)
+				assert.ErrorIs(t, finalErr, aisdk.ErrInvalidOutputText)
+				assert.ErrorContains(t, finalErr, tc.finalErr)
+			} else {
+				assert.NoError(t, finalErr)
+				assert.Equal(t, []json.RawMessage{json.RawMessage(`1`), json.RawMessage(`"bad"`), json.RawMessage(`3`)}, typedResult.OutputValue())
+			}
+		})
+	}
+
+	t.Run("overflow closes before generation finishes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			input := make(chan provider.StreamPart, 2)
+			input <- provider.StreamPart{Type: provider.PartTextStart, ID: "t1"}
+			input <- provider.StreamPart{Type: provider.PartTextDelta, ID: "t1", Delta: text}
+			result := start(t, t.Context(), input, mixedSchema, output.WithMaxItems(2))
+			go func() {
+				for range result.FullStream() {
+				}
+			}()
+
+			var got []int
+			for value := range output.TypedElementStream[int](result) {
+				got = append(got, value)
+			}
+			assert.Equal(t, []int{1}, got)
+			elemErr := result.ElementStreamError()
+			assert.ErrorIs(t, elemErr, aisdk.ErrInvalidOutputText)
+			assert.NotErrorIs(t, elemErr, aisdk.ErrNoObjectGenerated)
+			assert.ErrorContains(t, elemErr, "elements array must contain at most 2 items")
+
+			input <- provider.StreamPart{Type: provider.PartTextEnd, ID: "t1"}
+			input <- provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}, Usage: &provider.Usage{}}
+			close(input)
+			finalErr := result.OutputError()
+			assert.ErrorIs(t, finalErr, aisdk.ErrNoObjectGenerated)
+			assert.ErrorIs(t, finalErr, aisdk.ErrInvalidOutputText)
+			assert.ErrorContains(t, finalErr, "elements array must contain at most 2 items")
+			assert.NoError(t, result.Err())
+		})
+	})
+
+	t.Run("cancellation drains queued conversions", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			input := make(chan provider.StreamPart, 2)
+			defer close(input)
+			result := start(t, ctx, input, mixedSchema)
+			elements := output.TypedElementStream[int](result)
+			count := cap(elements) + 1
+			input <- provider.StreamPart{Type: provider.PartTextStart, ID: "t1"}
+			input <- provider.StreamPart{Type: provider.PartTextDelta, ID: "t1", Delta: `{"elements":[` + strings.Repeat(`1,`, count) + `"bad",3]}`}
+			var abortReason string
+			drained := make(chan struct{})
+			go func() {
+				defer close(drained)
+				for part := range result.FullStream() {
+					switch part := part.(type) {
+					case aisdk.StreamAbort:
+						abortReason = part.Reason
+					}
+				}
+			}()
+			synctest.Wait()
+			require.Len(t, elements, cap(elements))
+			cancel()
+			<-drained
+			assert.Equal(t, context.Canceled.Error(), abortReason)
+			assert.NoError(t, result.ElementStreamError())
+
+			var got []int
+			for value := range elements {
+				got = append(got, value)
+			}
+			assert.Equal(t, append(slices.Repeat([]int{1}, count), 3), got)
+		})
+	})
 }

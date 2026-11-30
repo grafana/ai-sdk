@@ -38,10 +38,20 @@ func Value[T any](result OutputAccessor) (T, error) {
 	return typed, nil
 }
 
-// TypedElementStream wraps ElementStream() with per-element json.Unmarshal
-// into the target type T. Elements that fail to unmarshal are silently skipped.
-// It stops at the WithMaxItems bound like ElementStream; check
-// result.ElementStreamError once the channel closes.
+// TypedElementStream is a best-effort view of [aisdk.StreamTextResult.ElementStream].
+// It unmarshals each schema-validated element into T. It skips elements that
+// fail to unmarshal, continues in order, and does not report conversion
+// failures on the result. To handle each conversion error, consume the raw
+// element stream instead and unmarshal the elements yourself.
+//
+// Use one element consumer per result: the raw and typed views read the same
+// channel. Drain FullStream concurrently, and keep reading the typed channel
+// until it closes, even after canceling generation. The typed channel closes
+// after the raw stream closes and the decoded values have been sent.
+//
+// Skipped conversions still count toward [WithMaxItems]. After draining the
+// typed channel, check [aisdk.StreamTextResult.ElementStreamError] for overflow
+// and [aisdk.StreamTextResult.OutputError] for final output validation.
 func TypedElementStream[T any](result *aisdk.StreamTextResult) <-chan T {
 	out := make(chan T, 64)
 	go func() {

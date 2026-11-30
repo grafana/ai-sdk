@@ -2842,20 +2842,25 @@ func (r *StreamTextResult) PartialOutputStream() <-chan json.RawMessage {
 // during streaming. Only produces values when the Output is in array mode.
 // Elements are delivered exactly once and in order. The count carries over
 // between steps: a later step delivers only the elements of its array past the
-// number already delivered, as upstream does. The channel is closed after
-// the stream finishes and all elements are delivered. When the Output reports a
-// maximum through BoundedArrayOutput, the channel closes as soon as the model
-// produces an element past it, in any step, and ElementStreamError reports why.
+// number already delivered, as upstream does. The channel closes after
+// generation ends and queued elements have been sent. If a BoundedArrayOutput
+// maximum is exceeded in any step, the stream stops accepting new elements
+// and closes after sending queued elements, without waiting for generation
+// to end. ElementStreamError reports the overflow.
+//
+// Use one element consumer per result. Repeated calls (including those made by
+// typed wrappers) read from the same channel, not independent copies.
 func (r *StreamTextResult) ElementStream() <-chan json.RawMessage {
 	return r.elementStream.stream()
 }
 
-// ElementStreamError reports why ElementStream closed: an error wrapping
-// ErrInvalidOutputText when the model produced more elements than the
-// maximum, or nil after a normal close. It blocks until the element stream
-// closes, which happens at the overflow or when the stream finishes. Like
-// ElementStream, it needs a concurrent FullStream consumer. The final output
-// is validated separately and reported by OutputError.
+// ElementStreamError reports an error wrapping [ErrInvalidOutputText] when the
+// model produces more schema-validated elements than the maximum, and nil
+// otherwise. If output is configured, it waits for overflow or the end of
+// generation, not for the consumer to drain ElementStream. Like ElementStream,
+// it needs a concurrent FullStream consumer. It does not report cancellation
+// or errors converting elements to consumer-chosen types. Final output
+// validation is reported separately by OutputError.
 func (r *StreamTextResult) ElementStreamError() error {
 	<-r.elementStream.done
 	r.mu.Lock()
