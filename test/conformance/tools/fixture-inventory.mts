@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
-const providerInputPattern = /^(?:input(?:-\d+)?\.chunks\.txt|input\.response\.json)$/;
+const providerInputPattern = /^(?:input(?:-\d+)?\.(?:chunks\.txt|sse)|input\.response\.json)$/;
 
 export function listProviderInputFiles(root: string): string[] {
   const inputs: string[] = [];

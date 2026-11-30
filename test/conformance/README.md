@@ -600,9 +600,12 @@ export ANTHROPIC_API_KEY=sk-ant-...
 SCENARIO=<test-name> mise run record-conformance
 ```
 
-This makes a real API call, captures the response as `input.chunks.txt`,
-and generates `expected.jsonl` plus redacted `expected-requests.jsonl` from
-the same run.
+This makes a real API call and writes the response, `expected.jsonl`, and redacted
+`expected-requests.jsonl` from the same run. New SSE captures use `input.sse`
+(or `input-N.sse`) and replay byte for byte. They require a successful SDK run,
+a complete identity HTTP response, and a final LF-terminated blank line.
+A legal bare-CR ending or a comment tail without that blank line can be refused
+by the recorder. Bedrock and existing `.chunks.txt` fixtures are unchanged.
 
 ### 4. Run the conformance test
 

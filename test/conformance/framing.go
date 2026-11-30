@@ -45,6 +45,12 @@ func (SSEFraming) WriteFixture(w http.ResponseWriter, fixture []byte) {
 	}
 }
 
+type rawSSEFraming struct{ SSEFraming }
+
+func (rawSSEFraming) WriteFixture(w http.ResponseWriter, fixture []byte) {
+	_, _ = w.Write(fixture)
+}
+
 func extractSSEEventType(line string) string {
 	var m struct {
 		Type string `json:"type"`

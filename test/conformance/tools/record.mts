@@ -36,7 +36,6 @@ import {
   normalizeRequestSnapshot,
   writeRequestSnapshots,
 } from "./common.mts";
-import { captureSSEFixture } from "./sse-capture.mts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CONFORMANCE_ROOT = resolve(__dirname, "..");
@@ -109,22 +108,33 @@ async function startRecordingProxy(
               proxyRes.headers
             );
 
-            proxyRes.on("data", (chunk: Buffer) => {
-              responseChunks.push(chunk);
-              clientRes.write(chunk);
+            proxyRes.on("data", (chunk: Buffer) => responseChunks.push(chunk));
+            proxyRes.on("error", () => clientRes.destroy());
+            clientRes.on("close", () => {
+              if (!clientRes.writableFinished) proxyRes.destroy();
             });
-
             proxyRes.on("end", () => {
-              clientRes.end();
-              onResponse(currentIndex, Buffer.concat(responseChunks));
+              const mediaType = proxyRes.headers["content-type"]?.split(";")[0].trim().toLowerCase();
+              const encoding = proxyRes.headers["content-encoding"];
+              if (
+                proxyRes.complete && proxyRes.statusCode === 200 && mediaType === "text/event-stream" &&
+                (encoding === undefined || encoding === "identity")
+              ) {
+                onResponse(currentIndex, Buffer.concat(responseChunks));
+              }
             });
+            proxyRes.pipe(clientRes);
           }
         );
 
         proxyReq.on("error", (err) => {
           console.error(`  Proxy error: ${err.message}`);
-          clientRes.writeHead(502);
-          clientRes.end("Proxy error");
+          if (clientRes.headersSent) {
+            clientRes.destroy();
+          } else {
+            clientRes.writeHead(502);
+            clientRes.end("Proxy error");
+          }
         });
 
         proxyReq.write(requestBody);
@@ -394,34 +404,32 @@ function normalizeRecordingSnapshot(
 export function commitRecording(dir: string, writeStagedFiles: (stageDir: string) => void): void {
   const stageDir = mkdtempSync(join(dir, ".recording-"));
   const backupDir = join(stageDir, "backup");
-  const managedFilePattern = /^(?:input(?:-\d+)?\.chunks\.txt|expected\.jsonl|expected-requests\.jsonl)$/;
+  const inputPattern = /^input(?:-([1-9]\d*))?\.(chunks\.txt|sse)$/;
+  const isManaged = (name: string) => inputPattern.test(name) ||
+    name === "expected.jsonl" || name === "expected-requests.jsonl";
   let removeStage = true;
 
   try {
     writeStagedFiles(stageDir);
-    const stagedNames = readdirSync(stageDir).filter(name => managedFilePattern.test(name));
-    const stagedInputs = stagedNames.filter(name => /^input(?:-\d+)?\.chunks\.txt$/.test(name));
-    const hasSingleInput = stagedInputs.includes("input.chunks.txt");
-    const numberedInputs = stagedInputs
-      .map(name => /^input-(\d+)\.chunks\.txt$/.exec(name))
-      .filter((match): match is RegExpExecArray => match !== null)
-      .map(match => Number(match[1]))
-      .sort((a, b) => a - b);
-    const hasContiguousNumberedInputs =
-      numberedInputs.length > 0 &&
-      numberedInputs.every((number, index) => number === index + 1);
+    const stagedNames = readdirSync(stageDir).filter(isManaged);
+    const stagedInputs = stagedNames
+      .map(name => inputPattern.exec(name))
+      .filter((match): match is RegExpExecArray => match !== null);
+    const indices = stagedInputs.map(match => Number(match[1] ?? 0)).sort((a, b) => a - b);
+    const completeInputs = (indices.length === 1 && indices[0] === 0) ||
+      indices.every((number, index) => number === index + 1);
+    const formats = new Set(stagedInputs.map(match => match[2]));
     if (
       !stagedNames.includes("expected.jsonl") ||
       !stagedNames.includes("expected-requests.jsonl") ||
-      stagedInputs.length === 0 ||
-      (hasSingleInput && numberedInputs.length > 0) ||
-      (!hasSingleInput && !hasContiguousNumberedInputs)
+      formats.size !== 1 ||
+      !completeInputs
     ) {
       throw new Error("recording did not stage a complete fixture set");
     }
 
     mkdirSync(backupDir);
-    const existingNames = readdirSync(dir).filter(name => managedFilePattern.test(name));
+    const existingNames = readdirSync(dir).filter(isManaged);
     const movedBackups: string[] = [];
     const committed: string[] = [];
     try {
@@ -480,8 +488,7 @@ export async function recordTestCase(tc: TestCase): Promise<void> {
     return;
   }
 
-  const fixtures: Map<number, string> = new Map();
-  const sseCaptures = new Map<number, Buffer>();
+  const fixtures = new Map<number, string | Buffer>();
   const requestSnapshots: Map<number, RequestSnapshot> = new Map();
 
   let port = 0;
@@ -508,7 +515,7 @@ export async function recordTestCase(tc: TestCase): Promise<void> {
     const proxy = await startRecordingProxy(
       tc.provider,
       (index, body) => {
-        sseCaptures.set(index, body);
+        fixtures.set(index, body);
       },
       (index, request) => {
         requestSnapshots.set(
@@ -587,13 +594,15 @@ export async function recordTestCase(tc: TestCase): Promise<void> {
     const chunks: unknown[] = [];
     const normalizeSourceId =
       tc.provider === "openai" ? createSourceIdNormalizer() : (chunk: unknown) => chunk;
+    let streamFailed = false;
     for await (const chunk of uiStream) {
+      streamFailed ||= chunk.type === "error" || chunk.type === "abort";
       chunks.push(normalizeSourceId(chunk));
     }
     await waitForCaptures();
 
-    for (const [index, body] of sseCaptures) {
-      fixtures.set(index, captureSSEFixture(body, `${tc.dir}: step ${index + 1}`, tc.provider));
+    if (tc.provider !== "bedrock" && streamFailed) {
+      throw new Error(`${tc.dir}: provider stream failed; no fixtures replaced`);
     }
     if (fixtures.size !== requestSnapshots.size) {
       throw new Error(
@@ -609,7 +618,11 @@ export async function recordTestCase(tc: TestCase): Promise<void> {
 
     for (const key of sortedKeys) {
       const content = fixtures.get(key)!;
-      if (content.trim() === "") {
+      if (Buffer.isBuffer(content)) {
+        if (!/(?:\n\r?\n|\r\r\n)$/.test(content.subarray(-3).toString("latin1"))) {
+          throw new Error(`${tc.dir}: step ${key + 1}: recording requires a final LF-terminated blank line`);
+        }
+      } else if (content.trim() === "") {
         throw new Error(
           `Empty fixture captured for step ${key + 1} — the API likely returned an error`
         );
@@ -624,15 +637,10 @@ export async function recordTestCase(tc: TestCase): Promise<void> {
     const jsonl = chunks.map((c) => JSON.stringify(c)).join("\n") + "\n";
 
     commitRecording(tc.dir, stageDir => {
-      if (sortedKeys.length === 1) {
-        writeFileSync(join(stageDir, "input.chunks.txt"), fixtures.get(sortedKeys[0])!);
-      } else {
-        for (let i = 0; i < sortedKeys.length; i++) {
-          writeFileSync(
-            join(stageDir, `input-${i + 1}.chunks.txt`),
-            fixtures.get(sortedKeys[i])!,
-          );
-        }
+      const suffix = tc.provider === "bedrock" ? ".chunks.txt" : ".sse";
+      for (const key of sortedKeys) {
+        const name = sortedKeys.length === 1 ? "input" : `input-${key + 1}`;
+        writeFileSync(join(stageDir, name + suffix), fixtures.get(key)!);
       }
       writeRequestSnapshots(join(stageDir, "expected-requests.jsonl"), requests);
       writeFileSync(join(stageDir, "expected.jsonl"), jsonl);

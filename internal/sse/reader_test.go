@@ -2,11 +2,9 @@ package sse
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -15,13 +13,29 @@ import (
 )
 
 func TestReader_FramingCorpus(t *testing.T) {
-	input, err := os.ReadFile("testdata/framing.json")
-	require.NoError(t, err)
-	var cases []struct {
+	cases := []struct {
 		Name, Wire string
 		Events     []string
+	}{
+		{"lf-bom", "\ufeff: keepalive\nid: 1\nretry: nope\nunknown: ignored\n\ndata:{\"text\":\"日本🌷\"}\n\ndata: [DONE]\n\n", []string{"{\"text\":\"日本🌷\"}", "[DONE]"}},
+		{"cr", "event: custom\rdata: {\"n\":1}\r\rdata: {\"n\":2}\r\r: trailing\r", []string{"{\"n\":1}", "{\"n\":2}"}},
+		{"crlf-multiline", "data: {\r\n: keepalive\r\nretry: 3\r\ndata:\"n\":9007199254740993,\r\ndata: \"s\":\"a\\nb\"}\r\n\r\n", []string{"{\n\"n\":9007199254740993,\n\"s\":\"a\\nb\"}"}},
+		{"mixed-terminators", "data: {\"a\":1}\r\n\rdata: {\"a\":2}\n\r\ndata: {\"a\":3}\r\n\n", []string{"{\"a\":1}", "{\"a\":2}", "{\"a\":3}"}},
+		{"both-empty-and-bare-data", "event: empty\ndata:\n\ndata\r\rdata\ndata:  {}\ndata:\n\n", []string{"", "", "\n {}\n"}},
+		{"empty-fields-with-object", "data\ndata:  {}\ndata:\n\n", []string{"\n {}\n"}},
+		{"one-space-only", "data:\t{}\n\ndata:  {}\n\n", []string{"\t{}", " {}"}},
+		{"literal-fields", "DATA: wrong\n data: wrong\ndata : wrong\ndata-with-suffix: wrong\n: ignored\nevent: x\nid: y\n\n", []string{}},
+		{"only-one-initial-bom", "\ufeff\ufeffdata: {\"n\":1}\n\ndata: {\"a\":\"\ufeff\"}\n\n", []string{"{\"a\":\"\ufeff\"}"}},
+		{"legacy-mojibake-bom", "ï»¿data: {}\n\n", []string{}},
+		{"terminal-bare-cr", "data: {}\r\r", []string{"{}"}},
+		{"eof-in-data-line", "data: {}\n\ndata: {\"finish\":true}", []string{"{}"}},
+		{"eof-after-data-line", "data: {}\n\ndata: {\"finish\":true}\n", []string{"{}"}},
+		{"eof-after-cr-data-line", "data: {}\n\ndata: {\"finish\":true}\r", []string{"{}"}},
+		{"single-terminal-cr", "data: {}\r", []string{}},
+		{"eof-after-bare-data-line", "data\n", []string{}},
+		{"whitespace-is-not-blank", "data: {}\n \n", []string{}},
+		{"comments-only", ": ping\r\n: pong\r", []string{}},
 	}
-	require.NoError(t, json.Unmarshal(input, &cases))
 	for _, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
 			wire := []byte(tc.Wire)

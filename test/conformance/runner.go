@@ -797,26 +797,49 @@ func NewReplayServerWithFraming(fixtureDir string, providerName string, framing 
 	} else if !os.IsNotExist(err) {
 		return nil, fmt.Errorf("reading unary replay input: %w", err)
 	} else {
-		singlePath := filepath.Join(fixtureDir, "input.chunks.txt")
-		if data, err := os.ReadFile(singlePath); err == nil {
-			rs.fixtures = append(rs.fixtures, data)
-		} else {
-			for i := 1; ; i++ {
-				path := filepath.Join(fixtureDir, fmt.Sprintf("input-%d.chunks.txt", i))
-				data, err := os.ReadFile(path)
-				if err != nil {
-					if i == 1 {
-						return nil, fmt.Errorf("no fixture files found in %s", fixtureDir)
-					}
-					break
-				}
-				rs.fixtures = append(rs.fixtures, data)
+		var err error
+		if _, ok := framing.(SSEFraming); ok {
+			rs.fixtures, err = readReplayFixtures(fixtureDir, ".sse")
+			if err != nil {
+				return nil, err
 			}
+			if len(rs.fixtures) > 0 {
+				rs.framing = rawSSEFraming{}
+			}
+		}
+		if len(rs.fixtures) == 0 {
+			rs.fixtures, err = readReplayFixtures(fixtureDir, ".chunks.txt")
+			if err != nil {
+				return nil, err
+			}
+		}
+		if len(rs.fixtures) == 0 {
+			return nil, fmt.Errorf("no fixture files found in %s", fixtureDir)
 		}
 	}
 
 	rs.Server = httptest.NewServer(http.HandlerFunc(rs.handler))
 	return rs, nil
+}
+
+func readReplayFixtures(dir, suffix string) ([][]byte, error) {
+	if data, err := os.ReadFile(filepath.Join(dir, "input"+suffix)); err == nil {
+		return [][]byte{data}, nil
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("reading replay input: %w", err)
+	}
+
+	var fixtures [][]byte
+	for i := 1; ; i++ {
+		data, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("input-%d%s", i, suffix)))
+		if os.IsNotExist(err) {
+			return fixtures, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reading replay input: %w", err)
+		}
+		fixtures = append(fixtures, data)
+	}
 }
 
 func (rs *ReplayServer) handler(w http.ResponseWriter, r *http.Request) {

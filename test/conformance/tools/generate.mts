@@ -9,7 +9,7 @@ import {
   rmSync,
 } from "node:fs";
 import { join, resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Buffer } from "node:buffer";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
@@ -55,17 +55,19 @@ const CONFORMANCE_ROOT = resolve(__dirname, "..");
 
 // --- Fixtures ---
 
-function loadFixtures(dir: string): string[] {
-  const singlePath = join(dir, "input.chunks.txt");
-  if (existsSync(singlePath)) {
-    return [readFileSync(singlePath, "utf8")];
-  }
+function loadFixtures(dir: string, framing: Framing): (string | Buffer)[] {
+  const raw = framing === "sse" &&
+    (existsSync(join(dir, "input.sse")) || existsSync(join(dir, "input-1.sse")));
+  const suffix = raw ? ".sse" : ".chunks.txt";
+  const read = (path: string) => raw ? readFileSync(path) : readFileSync(path, "utf8");
+  const singlePath = join(dir, "input" + suffix);
+  if (existsSync(singlePath)) return [read(singlePath)];
 
-  const fixtures: string[] = [];
+  const fixtures: (string | Buffer)[] = [];
   for (let i = 1; ; i++) {
-    const path = join(dir, `input-${i}.chunks.txt`);
+    const path = join(dir, `input-${i}${suffix}`);
     if (!existsSync(path)) break;
-    fixtures.push(readFileSync(path, "utf8"));
+    fixtures.push(read(path));
   }
   return fixtures;
 }
@@ -163,14 +165,12 @@ function framingFor(provider: string): Framing {
 
 async function startReplayServer(
   providerName: string,
-  fixtures: string[],
+  fixtures: (string | Buffer)[],
   framing: Framing
 ): Promise<{ port: number; close: () => Promise<void>; requests: RequestSnapshot[] }> {
   let callIndex = 0;
-  const responses: (string | Buffer)[] =
-    framing === "bedrock"
-      ? fixtures.map(fixtureToBedrockEventStream)
-      : fixtures.map(fixtureToSSE);
+  const frame = framing === "bedrock" ? fixtureToBedrockEventStream : fixtureToSSE;
+  const responses = fixtures.map(fixture => typeof fixture === "string" ? frame(fixture) : fixture);
   const contentType =
     framing === "bedrock" ? "application/vnd.amazon.eventstream" : "text/event-stream";
   const requests: RequestSnapshot[] = [];
@@ -486,13 +486,13 @@ function normalizeOpenAIApprovalToolCallIds(
   });
 }
 
-async function generateExpected(tc: TestCase): Promise<void> {
+export async function generateExpected(tc: TestCase): Promise<void> {
   const cfg = loadConfig(tc.dir);
   if (cfg.operation === "generate") {
     await generateExpectedResponse(tc);
     return;
   }
-  const fixtures = loadFixtures(tc.dir);
+  const fixtures = loadFixtures(tc.dir, framingFor(tc.provider));
 
   if (fixtures.length === 0) {
     console.error(`  SKIP: no fixture files found`);
@@ -639,7 +639,9 @@ async function main() {
   console.log("\nDone.");
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

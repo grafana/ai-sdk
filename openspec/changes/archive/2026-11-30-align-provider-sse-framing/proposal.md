@@ -5,7 +5,7 @@ Compatible, Grafana and fixture recording disagree on what constitutes a complet
 ## What Changes
 
 - Frame provider event data according to the HTML event-stream rules, including discarding incomplete events on clean EOF.
-- Validate SSE captures before staging fixtures; store each representable JSON object on one line without re-encoding its values.
+- Record complete SSE response bodies and replay their bytes without inferring event names or re-encoding data. Keep legacy JSONL replay.
 - Leave provider payload, sentinel and finish handling, vendor readers and stream size policy unchanged.
 
 ## Capabilities
@@ -14,7 +14,7 @@ Compatible, Grafana and fixture recording disagree on what constitutes a complet
 
 - `openai-compatible-stream-termination`: require a complete SSE event before considering its finish reason.
 - `grafana-gateway-client`: specify the existing streaming data framing contract.
-- `conformance-testing`: capture complete SSE events or reject the recording.
+- `conformance-testing`: persist and replay successful SSE recordings verbatim.
 
 ## Impact
 
