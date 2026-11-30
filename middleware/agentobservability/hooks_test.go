@@ -797,6 +797,21 @@ func TestApplyTransformedInput_DistinguishesLargeJSONIntegers(t *testing.T) {
 	require.ErrorIs(t, err, ErrHookTransformFailed)
 }
 
+func TestApplyTransformedInput_RejectsEquivalentToolCallCandidates(t *testing.T) {
+	original := []provider.Message{provider.NewAssistantMessage(
+		provider.ToolCallPart("call-1", "lookup", json.RawMessage(`{"n":0,"n":2}`)),
+		provider.ToolCallPart("call-1", "lookup", json.RawMessage(`{"n":2}`)),
+	)}
+	call := agento11y.ToolCallPart(agento11y.ToolCall{ID: "call-1", Name: "lookup", InputJSON: json.RawMessage(`{"n":2}`)})
+	call.Metadata.ProviderType = "tool_use"
+	transformed := agento11y.HookInput{Messages: []agento11y.Message{{
+		Role: agento11y.RoleAssistant, Parts: []agento11y.Part{call},
+	}}}
+	_, err := applyTransformedInput(original, transformed)
+	require.ErrorIs(t, err, ErrHookTransformFailed)
+	require.ErrorContains(t, err, "is ambiguous")
+}
+
 func TestApplyTransformedInput_RequiresExactProviderDiscriminator(t *testing.T) {
 	originalCall := provider.ToolCallPart("call-1", "remote", json.RawMessage(`{"query":"x"}`))
 	originalCall.ProviderExecuted = true
@@ -1062,6 +1077,12 @@ func TestApplyTransformedTools_PreservesRetainedToolsAndRejectsModifiedTools(t *
 	require.NoError(t, err)
 	require.Len(t, transformed, 1)
 	assert.Equal(t, original[1], transformed[0])
+
+	malformed := mapped[1]
+	malformed.InputSchema = json.RawMessage(" \t\n")
+	_, err = applyTransformedTools(original, []agento11y.ToolDefinition{malformed})
+	require.ErrorIs(t, err, ErrHookTransformFailed)
+	require.ErrorContains(t, err, "invalid input schema")
 
 	modified := mapped[0]
 	modified.Description = "changed"

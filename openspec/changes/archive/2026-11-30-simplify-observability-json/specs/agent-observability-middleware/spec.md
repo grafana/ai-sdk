@@ -33,3 +33,79 @@ Reconstruction SHALL accept original Anthropic reasoning options only if the JSO
 
 - **WHEN** reconstruction would reattach original Anthropic reasoning options with repeated spellings of the signature member after JSON unescaping
 - **THEN** middleware SHALL return `ErrHookTransformFailed` without invoking the model
+
+## MODIFIED Requirements
+
+### Requirement: StreamRecorder accumulates streamed generation state
+
+`StreamRecorder.Observe` SHALL accumulate `Generation.Output` from provider stream parts. `Generation()` SHALL contain an assistant message for accumulated model parts and tool-role messages for completed results. Assistant text, reasoning, tool-call, and media parts SHALL retain first-observed provider-event order. Finish reason SHALL come from the last `PartFinish`; every usage-bearing part SHALL use shared streaming aggregation.
+
+#### Scenario: Stream usage preserves strongest values
+
+- **GIVEN** usage is split across multiple stream parts
+- **AND** the finish part omits some normalized counters
+- **WHEN** the recorder produces a generation
+- **THEN** its usage SHALL contain the counters the finish reports and, for the counters it omits, the strongest values observed earlier in its response segment, as supported by the Agent Observability usage schema
+
+#### Scenario: Multi-finish usage follows the last finish
+
+- **GIVEN** a stream emits several `PartFinish` parts, each reporting usage
+- **WHEN** the recorder produces a generation
+- **THEN** its usage SHALL be the last finish's segment usage under shared streaming usage aggregation
+- **AND** counters SHALL NOT be summed or take the greatest value across segments
+
+#### Scenario: Later finish reason wins
+
+- **WHEN** a stream emits a `PartFinish` with tool calls and later a `PartFinish` with stop
+- **THEN** the generation's stop reason SHALL map the later finish reason
+
+#### Scenario: Reused text and reasoning IDs start new parts after a finish
+
+- **GIVEN** one segment emits text and reasoning with ID `"0"` and ends with `PartFinish`
+- **WHEN** the next segment emits text and reasoning that reuse ID `"0"`
+- **THEN** the assistant output SHALL contain the first segment's parts followed by separate parts for the second segment
+- **AND** the second segment's deltas SHALL NOT be appended to the first segment's parts
+
+#### Scenario: Reasoning text accumulates across deltas
+
+- **GIVEN** a stream that emits three `PartReasoningDelta` events with text fragments `"I "`, `"think "`, `"so"`
+- **WHEN** `StreamRecorder.Observe` is called for each
+- **AND** `StreamRecorder.Generation()` is called at end-of-stream
+- **THEN** the resulting reasoning part in `Generation.Output` SHALL contain the concatenated reasoning text `"I think so"`
+
+#### Scenario: Signature-only reasoning is omitted
+
+- **GIVEN** a stream emits a reasoning block containing an Anthropic signature but no reasoning text
+- **WHEN** `StreamRecorder.Generation()` is called
+- **THEN** `Generation.Output` SHALL NOT contain an empty thinking part
+
+#### Scenario: Text deltas concatenate
+
+- **GIVEN** a stream emits `PartTextDelta{Text: "Hello, "}` then `PartTextDelta{Text: "world"}`
+- **WHEN** the recorder is observed for each
+- **THEN** the resulting assistant message's text part SHALL equal `"Hello, world"`
+
+#### Scenario: Tool-call deltas accumulate by tool-call ID
+
+- **GIVEN** a stream emits multiple `PartToolInputDelta` events for the same tool-call ID with incremental JSON argument fragments
+- **WHEN** the recorder is observed
+- **THEN** the recorder SHALL concatenate the argument fragments and apply tool JSON normalization to the resulting value
+
+#### Scenario: Streamed media preserves observed assistant-part order
+
+- **GIVEN** a stream interleaves supported file, text, reasoning, tool-call, and reasoning-file events
+- **WHEN** the recorder observes the stream and produces a generation
+- **THEN** the assistant output parts SHALL follow the order in which each part was first observed
+- **AND** the first supported file event SHALL set `FirstChunkAt()` when no earlier payload-bearing event was observed
+
+#### Scenario: Deltas and supported files accumulate into assistant parts
+- **WHEN** `Observe` receives text, reasoning, tool-input, and supported file events
+- **THEN** `PartTextDelta` SHALL append to the active assistant text part, non-empty `PartReasoningDelta` to reasoning, and `PartToolInputDelta` to the active tool-call part
+- **AND** signature-only reasoning without visible text SHALL NOT produce a thinking part
+- **AND** supported `PartFile` and `PartReasoningFile` SHALL map to media parts
+
+#### Scenario: Preliminary tool results coalesce without collapsing completed results
+- **WHEN** a stream emits tool results
+- **THEN** preliminary updates SHALL coalesce by exact tool-call ID and tool name
+- **AND** only completed tool results SHALL enter final output
+- **AND** distinct completed results SHALL remain distinct even when an ID is reused

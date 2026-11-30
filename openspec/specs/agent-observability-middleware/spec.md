@@ -244,7 +244,7 @@ Recording SHALL map supported prompt, generated, and streamed `file` / `reasonin
 
 - **GIVEN** a stream emits multiple `PartToolInputDelta` events for the same tool-call ID with incremental JSON argument fragments
 - **WHEN** the recorder is observed
-- **THEN** the resulting tool-call part SHALL have the concatenated argument JSON
+- **THEN** the recorder SHALL concatenate the argument fragments and apply tool JSON normalization to the resulting value
 
 #### Scenario: Streamed media preserves observed assistant-part order
 

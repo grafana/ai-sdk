@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/go-jose/go-jose/v4"
@@ -229,17 +230,16 @@ func TestSigningKeys_InlineMemberDecodingAndKeySelection(t *testing.T) {
 			return "", false
 		})
 	}
-	t.Run("last field selects the set and the key id", func(t *testing.T) {
-		repeatedID := `{"KID":"discarded",` + string(hostJWK[1:])
-		keys, err := load(`{"keys":[],"Keys":[` + string(otherJWK) + `,` + repeatedID + `],"future":true}`)
+	t.Run("last set field replaces the earlier array", func(t *testing.T) {
+		discardedJWK := strings.Replace(string(otherJWK), `"kid":"other"`, `"kid":"discarded"`, 1)
+		keys, err := load(`{"keys":[` + discardedJWK + `],"Keys":[` + string(otherJWK) + `,` + string(hostJWK) + `],"future":true}`)
 		require.NoError(t, err)
 		ctx := context.Background()
-		selected, err := keys.Get(ctx, otherKey.KeyID)
-		require.NoError(t, err)
-		assert.Equal(t, otherKey.KeyID, selected.KeyID)
-		assert.True(t, other.PublicKey.Equal(selected.Key))
 		_, err = keys.Get(ctx, "discarded")
 		require.ErrorIs(t, err, authn.ErrInvalidSigningKey)
+		selected, err := keys.Get(ctx, otherKey.KeyID)
+		require.NoError(t, err)
+		assert.True(t, other.PublicKey.Equal(selected.Key))
 		authenticator, err := NewPlatformAuthenticator(PlatformConfig{PluginID: testPluginID, Group: testGroup, Keys: keys})
 		require.NoError(t, err)
 		c := chains{t: t, host: host}
@@ -247,6 +247,16 @@ func TestSigningKeys_InlineMemberDecodingAndKeySelection(t *testing.T) {
 		info, err := authenticator.Authenticate(ctx, platformTokens{access: token})
 		require.NoError(t, err)
 		assert.Equal(t, []string{"svc-a"}, info.GetExtra()[DirectCallerServiceKey])
+	})
+	t.Run("JWK member names are case-sensitive", func(t *testing.T) {
+		key := strings.Replace(string(hostJWK), `"kid":`, `"KID":`, 1)
+		_, err := load(`{"keys":[` + key + `]}`)
+		require.ErrorContains(t, err, "has no key ID")
+	})
+	t.Run("repeated decoded JWK member is refused", func(t *testing.T) {
+		key := `{"\u006bid":"repeated",` + string(hostJWK[1:])
+		_, err := load(`{"keys":[` + key + `]}`)
+		require.ErrorContains(t, err, "is not a JSON Web Key Set")
 	})
 	t.Run("distinct keys with the same id are refused", func(t *testing.T) {
 		duplicate := otherKey

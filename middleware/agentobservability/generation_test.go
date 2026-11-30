@@ -191,13 +191,18 @@ func TestMapGenerateResult_CanonicalRoundTrip(t *testing.T) {
 	assert.Empty(t, gen.SpanID, "SpanID is set by recorder")
 }
 
+const (
+	duplicateToolJSON  = ` {"n":{"old":1},"N":true,"\u006e":{"keep":9007199254740993,"array":[],"veryLarge":1e400}} `
+	normalizedToolJSON = `{"N":true,"n":{"array":[],"keep":9007199254740993,"veryLarge":1e400}}`
+)
+
 func TestMapGenerateResult_ToolJSONNormalization(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		raw  string
 		want string
 	}{
-		{name: "last member wins with exact case", raw: ` {"n":{"old":1},"N":true,"\u006e":{"keep":9007199254740993,"array":[],"veryLarge":1e400}} `, want: `{"N":true,"n":{"array":[],"keep":9007199254740993,"veryLarge":1e400}}`},
+		{name: "last member wins with exact case", raw: duplicateToolJSON, want: normalizedToolJSON},
 		{name: "non-object value", raw: ` [ {}, 1.00, -0, null ] `, want: `[{},1.00,-0,null]`},
 		{name: "opaque bytes", raw: " opaque\n", want: " opaque\n"},
 		{name: "second value", raw: `{} []`, want: `{} []`},
@@ -211,7 +216,10 @@ func TestMapGenerateResult_ToolJSONNormalization(t *testing.T) {
 		for _, name := range []string{"first", "second"} {
 			t.Run(tc.name+"/"+name, func(t *testing.T) {
 				t.Parallel()
-				got := MapGenerateResult(params, nil, ContextInfo{})
+				result := &provider.GenerateResult{Content: []provider.GenerateContentPart{{
+					Type: provider.ContentToolCall, ToolCallID: "result", ToolName: "lookup", Input: raw,
+				}}}
+				got := MapGenerateResult(params, result, ContextInfo{})
 				require.Len(t, got.Input, 1)
 				require.Len(t, got.Input[0].Parts, 1)
 				require.NotNil(t, got.Input[0].Parts[0].ToolCall)
@@ -220,7 +228,16 @@ func TestMapGenerateResult_ToolJSONNormalization(t *testing.T) {
 				schema := got.Tools[0].InputSchema
 				assert.Equal(t, tc.want, string(input))
 				assert.Equal(t, tc.want, string(schema))
-				input[0], schema[0] = '!', '!'
+				require.Len(t, got.Output, 1)
+				require.Len(t, got.Output[0].Parts, 1)
+				require.NotNil(t, got.Output[0].Parts[0].ToolCall)
+				output := got.Output[0].Parts[0].ToolCall.InputJSON
+				assert.Equal(t, tc.want, string(output))
+				input[0] = '!'
+				assert.Equal(t, tc.want, string(schema))
+				schema[0] = '!'
+				assert.Equal(t, tc.want, string(output))
+				output[0] = '!'
 				assert.Equal(t, tc.raw, string(raw))
 			})
 		}
