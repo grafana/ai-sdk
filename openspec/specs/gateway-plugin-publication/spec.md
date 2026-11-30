@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Publish validated Gateway app plugin packages to a plugin catalog, so Grafana Cloud environments can install a traceable version of the plugin built from a known commit.
+Separate public Gateway source validation and packaging from Grafana Cloud catalog publication and deployment pinning.
 
 ## Requirements
 
