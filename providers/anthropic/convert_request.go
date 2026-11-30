@@ -1566,7 +1566,7 @@ func convertInlineWebSearchResult(p provider.ContentPart, cc anthropic.BetaCache
 			OfWebSearchToolResult: &anthropic.BetaWebSearchToolResultBlockParam{
 				ToolUseID: p.ToolCallID,
 				Content: anthropic.BetaWebSearchToolResultBlockParamContentUnion{
-					OfError: &anthropic.BetaWebSearchToolRequestErrorParam{ErrorCode: anthropic.BetaWebSearchToolResultErrorCode(code)},
+					OfError: &anthropic.BetaWebSearchToolRequestErrorObjectParam{ErrorCode: anthropic.BetaWebSearchToolResultErrorCode(code)},
 				},
 				CacheControl: cc,
 			},
