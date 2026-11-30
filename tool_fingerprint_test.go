@@ -2,6 +2,7 @@ package aisdk
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -92,6 +93,100 @@ func TestFingerprintTools(t *testing.T) {
 
 		assert.Equal(t, first["search"], second["search"])
 	})
+}
+
+func TestFingerprintCanonicalJSON_PinnedBytes(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{"controls", `"\u0000\u0001\b\t\n\u000b\f\r\u001f\u007f<>&\"\\"`, `"\u0000\u0001\b\t\n\u000b\f\r\u001f` + "\x7f" + `<>&\"\\"`},
+		{"actual separators", `"p\u2028q\u2029r"`, "\"p\u2028q\u2029r\""},
+		{"literal separators", `"p\\u2028q\\u2029r"`, `"p\\u2028q\\u2029r"`},
+		{"numeric spellings", `[1,1.0,1e0,-0,1e-6,1e-7,1e20,1e21]`, `[1,1,1,0,0.000001,1e-7,100000000000000000000,1e+21]`},
+		{"precise decimals", `[0.100,5e-324,9007199254740992,1.2345678901234567,-0e999999999999999999999]`, `[0.1,5e-324,9007199254740992,1.2345678901234567,0]`},
+		{"cancelling exponent", "1" + strings.Repeat("0", 20000) + "e-20000", "1"},
+		{"keys", `{"\uE000":1,"𝄞":2,"10":3,"2":4}`, "{\"10\":3,\"2\":4,\"𝄞\":2,\"\uE000\":1}"},
+		{"last duplicate wins", `{"x":1,"\u0078":2}`, `{"x":2}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value, err := decodeCanonicalJSON([]byte(tc.input))
+			require.NoError(t, err)
+			got, err := appendFingerprintJSON(nil, value)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(got))
+		})
+	}
+}
+
+func TestFingerprintTools_PinnedCanonicalBytes(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		definition string
+		want       string
+	}{
+		{
+			name:       "absent title, UTF-16 order, control, separator and number",
+			definition: `{"type":"object","properties":{"\uE000":{"const":1.0},"𝄞":{"const":"\u000b\u2028"}}}`,
+			want:       "ltaq27_Puv24AAjyqojsdDLrwUcnR6JE6cn94dBKAi4",
+		},
+		{
+			name:       "equivalent member order and numeric spelling",
+			definition: `{"properties":{"𝄞":{"const":"\u000b\u2028"},"\uE000":{"const":1e0}},"type":"object"}`,
+			want:       "ltaq27_Puv24AAjyqojsdDLrwUcnR6JE6cn94dBKAi4",
+		},
+		{
+			name:       "harmless duplicate member uses last value",
+			definition: `{"type":"object","properties":{"\uE000":{"const":2,"\u0063onst":1.0},"𝄞":{"const":"\u000b\u2028"}}}`,
+			want:       "ltaq27_Puv24AAjyqojsdDLrwUcnR6JE6cn94dBKAi4",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inputSchema, err := schema.SchemaFromJSON(json.RawMessage(tc.definition))
+			require.NoError(t, err)
+			tool := Tool{InputSchema: inputSchema}
+			canonical, err := fingerprintCanonicalJSON(tool)
+			require.NoError(t, err)
+			want := `{"description":{"type":"none"},"inputSchema":{"properties":{"𝄞":{"const":"\u000b` + "\u2028" +
+				`"},"` + "\uE000" + `":{"const":1}},"type":"object"},"title":undefined}`
+			assert.Equal(t, want, string(canonical))
+
+			got, err := FingerprintTools(ToolSet{"search": tool})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got["search"])
+		})
+	}
+}
+
+func TestFingerprintTools_RejectLossySchemaNumbers(t *testing.T) {
+	for _, number := range []string{
+		"9007199254740993", "1.0000000000000001", "1e400", "1e-400",
+		"1e99999999999999999999999", "1e-99999999999999999999999",
+	} {
+		t.Run(number, func(t *testing.T) {
+			inputSchema, err := schema.SchemaFromJSON(json.RawMessage(`{"const":` + number + `}`))
+			require.NoError(t, err)
+			got, err := FingerprintTools(ToolSet{"search": {InputSchema: inputSchema}})
+			assert.ErrorContains(t, err, "precision")
+			assert.Nil(t, got)
+		})
+	}
+}
+
+func TestFingerprintTools_RejectOverwrittenLossyNumber(t *testing.T) {
+	inputSchema, err := schema.SchemaFromJSON(json.RawMessage(`{"const":9007199254740993,"\u0063onst":1}`))
+	require.NoError(t, err)
+	got, err := FingerprintTools(ToolSet{"search": {InputSchema: inputSchema}})
+	assert.ErrorContains(t, err, "precision")
+	assert.Nil(t, got)
+}
+
+func TestFingerprintTools_RejectNonScalarStrings(t *testing.T) {
+	for _, raw := range []string{`{"const":"\ud800"}`, "{\"const\":\"\xff\"}"} {
+		inputSchema, err := schema.SchemaFromJSON(json.RawMessage(raw))
+		require.NoError(t, err)
+		_, err = FingerprintTools(ToolSet{"search": {InputSchema: inputSchema}})
+		assert.ErrorContains(t, err, "Unicode")
+	}
 }
 
 func TestDetectToolDrift(t *testing.T) {

@@ -177,6 +177,21 @@ Lifecycle hooks support input streaming and observability. Keep hook handling at
 an infrastructure boundary so ordinary tool business logic remains focused on
 validation and execution.
 
+## Migrate a trusted tool fingerprint baseline
+
+[`FingerprintTools`](https://pkg.go.dev/github.com/grafana/ai-sdk#FingerprintTools)
+hashes the static description, input schema, and title. It rejects schema
+numbers that cannot round-trip through the TypeScript number format without
+changing their exact decimal value, as well as malformed Unicode. If a
+definition cannot be fingerprinted, correct and review it before establishing
+a baseline.
+
+If a stored digest predates this encoding, a tool may be reported as changed
+even when its definition did not change. Recompute the digest from the
+previously trusted definition. If you only stored the digest, review the
+current definition before recording a new baseline. Do not accept a digest
+mismatch by automatically trusting a fresh tool list.
+
 ## Reference
 
 - [`TypedTool`](https://pkg.go.dev/github.com/grafana/ai-sdk#TypedTool)
