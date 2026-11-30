@@ -11,12 +11,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/anthropics/anthropic-sdk-go/v2/packages/param"
 	"github.com/grafana/ai-sdk/internal/anthropicschema"
+	"github.com/grafana/ai-sdk/internal/ecmascript"
 	"github.com/grafana/ai-sdk/internal/jsonschema"
 	"github.com/grafana/ai-sdk/internal/toolhistory"
 	"github.com/grafana/ai-sdk/provider"
@@ -33,17 +33,6 @@ const (
 	defaultServerToolErrorCode     = "unavailable"
 	toolSearchToolResultErrorType  = "tool_search_tool_result_error"
 )
-
-func trimECMAScriptWhitespace(s string) string {
-	return strings.TrimFunc(s, func(r rune) bool {
-		switch r {
-		case '\t', '\v', '\f', '\n', '\r', '\u2028', '\u2029', '\ufeff':
-			return true
-		default:
-			return unicode.Is(unicode.Zs, r)
-		}
-	})
-}
 
 type buildResult struct {
 	usesJsonResponseTool bool
@@ -410,7 +399,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 				if isFinalAssistantText && len(converted) > 0 {
 					finalPart := &converted[len(converted)-1]
 					if finalPart.OfText != nil {
-						finalPart.OfText.Text = trimECMAScriptWhitespace(finalPart.OfText.Text)
+						finalPart.OfText.Text = ecmascript.TrimSpace(finalPart.OfText.Text)
 					}
 				}
 				content = append(content, converted...)
