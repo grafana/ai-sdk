@@ -75,16 +75,23 @@ func TestHandler_RejectsInvalidChatBeforeSelection(t *testing.T) {
 	withContent := func(content string) string { return strings.Replace(basic, `"hello"`, content, 1) }
 	arrayOf := func(item string, count int) string { return "[" + strings.Repeat(item+",", count-1) + item + "]" }
 	tool := `{"type":"function","function":{"name":"run"}}`
+	tools := make([]string, 129)
+	for i := range tools {
+		tools[i] = strings.Replace(tool, `"run"`, fmt.Sprintf(`"run%d"`, i), 1)
+	}
 	call := `{"id":"call","type":"function","function":{"name":"run","arguments":"{}"}}`
 	withCall := func(call, next string) string {
 		return with(`"messages":[{"role":"assistant","content":null,"tool_calls":[` + call + `]}` + next + `]`)
 	}
 	result := `,{"role":"tool","tool_call_id":"call","content":"ok"}`
+	withID := func(id string) string {
+		return withCall(strings.Replace(call, `"call"`, id, 1), strings.Replace(result, `"call"`, id, 1))
+	}
 	for _, tc := range []struct{ name, body string }{
 		{"case variant alongside exact key", with(`"Model":"alias"`)},
 		{"unknown nested field", with(`"tools":[{"type":"function","function":{"name":"run","extension":false}}]`)},
-		{"case variant in text part", withContent(`[{"type":"text","Text":"text"}]`)},
-		{"case variant in named choice", with(`"tools":[` + tool + `],"tool_choice":{"type":"function","function":{"Name":"run"}}`)},
+		{"case variant in text part", withContent(`[{"type":"text","text":"good","Text":"wrong case"}]`)},
+		{"case variant in named choice", with(`"tools":[` + tool + `],"tool_choice":{"type":"function","function":{"name":"run","Name":"run"}}`)},
 		{"last duplicate is invalid", with(`"model":null`)},
 		{"trailing JSON document", basic + ` {}`},
 		{"empty model", with(`"model":""`)},
@@ -108,6 +115,7 @@ func TestHandler_RejectsInvalidChatBeforeSelection(t *testing.T) {
 		{"token overflow", with(`"max_completion_tokens":2147483648`)},
 		{"integer spelling", with(`"n":1.0`)},
 		{"sampling above range", with(`"temperature":2.000000000000001`)},
+		{"tool declaration count", with(`"tools":[` + strings.Join(tools, ",") + `]`)},
 		{"repeated tool name", with(`"tools":[` + tool + `,` + tool + `]`)},
 		{"undeclared named choice", with(`"tools":[` + tool + `],"tool_choice":{"type":"function","function":{"name":"other"}}`)},
 		{"unresolved call", withCall(call, "")},
@@ -115,9 +123,12 @@ func TestHandler_RejectsInvalidChatBeforeSelection(t *testing.T) {
 		{"unsupported historical call type", withCall(strings.Replace(call, `"type":"function"`, `"type":"custom"`, 1), result)},
 		{"nonobject arguments", withCall(strings.Replace(call, `"{}"`, `"[]"`, 1), result)},
 		{"nonstring result", withCall(call, strings.Replace(result, `"ok"`, `[{"type":"text","text":"ok"}]`, 1))},
-		{"call ID byte bound", withCall(strings.Replace(call, `"call"`, fmt.Sprintf("%q", strings.Repeat("é", 129)), 1), strings.Replace(result, `"call"`, fmt.Sprintf("%q", strings.Repeat("é", 129)), 1))},
+		{"empty call ID with matching result", withID(`""`)},
+		{"call ID byte bound", withID(fmt.Sprintf("%q", strings.Repeat("é", 129)))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			_, err := mapRequest([]byte(tc.body))
+			require.ErrorIs(t, err, errRequest)
 			req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
