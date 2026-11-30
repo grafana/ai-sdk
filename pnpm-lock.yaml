@@ -476,6 +476,12 @@ importers:
 
   test/integration:
     devDependencies:
+      '@ai-sdk/amazon-bedrock':
+        specifier: 5.0.146
+        version: 5.0.146(zod@4.6.7)
+      '@ai-sdk/openai-compatible':
+        specifier: 3.0.94
+        version: 3.0.94(zod@4.6.7)
       '@ai-sdk/provider-utils':
         specifier: 5.0.83
         version: 5.0.83(zod@4.6.7)
@@ -485,6 +491,9 @@ importers:
       '@testing-library/react':
         specifier: ^16.3.2
         version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
+      '@types/node':
+        specifier: 26.6.11
+        version: 26.6.11
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.1.1(vite@8.3.0(@types/node@26.6.11)(esbuild@0.28.2)(sass@1.105.2)(terser@5.51.2)(tsx@4.23.12)(yaml@2.9.1))
