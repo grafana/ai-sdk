@@ -73,7 +73,12 @@ the chunks written to it, so the caller writes its own `start` and `finish`
 chunks or merges a stream that already carries them.
 
 For server-side consumers, `StreamUIMessage` produces progressive message
-snapshots and `AssembleUIMessage` returns one final message.
+snapshots and `AssembleUIMessage` returns one final message. Both readers
+merge paired metadata objects, preserving untouched JSON number literals.
+An omitted update leaves metadata unchanged. For top-level non-object updates,
+Go replaces the entire value. The TypeScript reader instead ignores top-level
+`null` and applies object-overlay rules to other non-null values when metadata
+already exists.
 
 ## Scope the UI stream correctly
 

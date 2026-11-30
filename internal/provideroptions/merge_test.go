@@ -47,7 +47,7 @@ func raw(key, data string) provider.RawProviderOption {
 	return provider.RawProviderOption{Key: key, Raw: json.RawMessage(data)}
 }
 
-func TestMergeObject(t *testing.T) {
+func TestMergeRaw_UpstreamMergeObjects(t *testing.T) {
 	tests := []struct {
 		name     string
 		base     string
@@ -82,14 +82,16 @@ func TestMergeObject(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			base := decodeObject(t, tc.base)
-			override := decodeObject(t, tc.override)
+			var base, override provider.ProviderOptions
+			require.NoError(t, json.Unmarshal([]byte(tc.base), &base))
+			require.NoError(t, json.Unmarshal([]byte(tc.override), &override))
 
-			merged := mergeObject(base, override)
+			merged, err := MergeRaw(base, override)
+			require.NoError(t, err)
 
-			assert.JSONEq(t, tc.want, encode(t, merged))
-			assert.JSONEq(t, tc.base, encode(t, base))
-			assert.JSONEq(t, tc.override, encode(t, override))
+			assert.Equal(t, decodeObject(t, tc.want), decodeObject(t, encode(t, merged)))
+			assert.Equal(t, decodeObject(t, tc.base), decodeObject(t, encode(t, base)))
+			assert.Equal(t, decodeObject(t, tc.override), decodeObject(t, encode(t, override)))
 		})
 	}
 }

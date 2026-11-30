@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 
+	"github.com/grafana/ai-sdk/internal/jsonmerge"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -22,7 +23,7 @@ func Merge(base, override provider.ProviderOptions) (provider.ProviderOptions, e
 	}
 	result := maps.Clone(base)
 	for key, value := range override {
-		if ignoredKey(key) {
+		if jsonmerge.ProtectedKey(key) {
 			continue
 		}
 		if baseValue, ok := base[key]; ok {
@@ -55,7 +56,7 @@ func MergeRaw(base, override provider.ProviderOptions) (provider.ProviderOptions
 	if err != nil {
 		return nil, fmt.Errorf("marshaling override options: %w", err)
 	}
-	merged := mergeObject(baseObject, overrideObject)
+	merged := jsonmerge.Objects(baseObject, overrideObject)
 
 	result := make(provider.ProviderOptions, len(merged))
 	for key, value := range merged {
@@ -73,12 +74,11 @@ func mergeNamespace(key string, base, override provider.ProviderOption) (provide
 	if err != nil {
 		return nil, fmt.Errorf("marshaling option %q: %w", key, err)
 	}
-	baseObject, baseOK := pair["base"].(map[string]any)
-	overrideObject, overrideOK := pair["override"].(map[string]any)
-	if !baseOK || !overrideOK {
+	merged, ok := jsonmerge.IfObjects(pair["base"], pair["override"])
+	if !ok {
 		return override, nil
 	}
-	raw, err := json.Marshal(mergeObject(baseObject, overrideObject))
+	raw, err := json.Marshal(merged)
 	if err != nil {
 		return nil, fmt.Errorf("marshaling merged option %q: %w", key, err)
 	}
@@ -97,28 +97,4 @@ func optionsObject(options provider.ProviderOptions) (map[string]any, error) {
 		return nil, err
 	}
 	return object, nil
-}
-
-func mergeObject(base, override map[string]any) map[string]any {
-	result := make(map[string]any, len(base)+len(override))
-	for key, value := range base {
-		result[key] = value
-	}
-	for key, value := range override {
-		if ignoredKey(key) {
-			continue
-		}
-		baseObject, baseOK := result[key].(map[string]any)
-		overrideObject, overrideOK := value.(map[string]any)
-		if baseOK && overrideOK {
-			result[key] = mergeObject(baseObject, overrideObject)
-			continue
-		}
-		result[key] = value
-	}
-	return result
-}
-
-func ignoredKey(key string) bool {
-	return key == "__proto__" || key == "constructor" || key == "prototype"
 }

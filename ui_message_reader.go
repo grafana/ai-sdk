@@ -1,10 +1,12 @@
 package aisdk
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
 
+	"github.com/grafana/ai-sdk/internal/jsonmerge"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -514,43 +516,36 @@ func mergeRawJSONObjects(current, next json.RawMessage) (json.RawMessage, error)
 	if len(current) == 0 {
 		return cloneRawMessage(next), nil
 	}
-	var currentValue any
-	var nextValue any
-	if err := json.Unmarshal(current, &currentValue); err != nil {
+	currentValue, err := decodeMessageMetadata(current)
+	if err != nil {
 		return nil, fmt.Errorf("aisdk: parsing current message metadata: %w", err)
 	}
-	if err := json.Unmarshal(next, &nextValue); err != nil {
+	nextValue, err := decodeMessageMetadata(next)
+	if err != nil {
 		return nil, fmt.Errorf("aisdk: parsing message metadata: %w", err)
 	}
-	merged := mergeJSONValues(currentValue, nextValue)
-	raw, err := json.Marshal(merged)
+	if object, ok := jsonmerge.IfObjects(currentValue, nextValue); ok {
+		nextValue = object
+	}
+	raw, err := json.Marshal(nextValue)
 	if err != nil {
 		return nil, fmt.Errorf("aisdk: marshaling message metadata: %w", err)
 	}
 	return raw, nil
 }
 
-func mergeJSONValues(current, next any) any {
-	currentObj, currentOK := current.(map[string]any)
-	nextObj, nextOK := next.(map[string]any)
-	if !currentOK || !nextOK {
-		return next
+func decodeMessageMetadata(raw json.RawMessage) (any, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	err := decoder.Decode(&value)
+	if err == nil && len(bytes.Trim(raw[decoder.InputOffset():], " \t\r\n")) == 0 {
+		return value, nil
 	}
-	for key, value := range nextObj {
-		if isUnsafeJSONMergeKey(key) {
-			continue
-		}
-		if existing, ok := currentObj[key]; ok {
-			currentObj[key] = mergeJSONValues(existing, value)
-			continue
-		}
-		currentObj[key] = value
+	if syntaxErr := json.Unmarshal(raw, new(json.RawMessage)); syntaxErr != nil {
+		return nil, syntaxErr
 	}
-	return currentObj
-}
-
-func isUnsafeJSONMergeKey(key string) bool {
-	return key == "__proto__" || key == "constructor" || key == "prototype"
+	return nil, err
 }
 
 func chunkToolTitle(chunk UIMessageChunk) *string {

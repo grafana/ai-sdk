@@ -697,13 +697,108 @@ func TestStreamUIMessage_PartialToolInputInvalidJSONOmitted(t *testing.T) {
 
 func TestStreamUIMessage_MetadataMerge(t *testing.T) {
 	messages := collectMessages(StreamUIMessage(chunks(
-		UIMessageChunk{Type: ChunkStart, MessageID: "msg-1", MessageMetadata: json.RawMessage(`{"nested":{"x":1},"keep":true}`)},
-		UIMessageChunk{Type: ChunkMessageMetadata, MessageMetadata: json.RawMessage(`{"nested":{"y":2},"arr":[1]}`)},
-		UIMessageChunk{Type: ChunkFinish, MessageMetadata: json.RawMessage(`{"nested":{"z":3},"arr":[2]}`)},
+		UIMessageChunk{Type: ChunkStart, MessageID: "msg-1", MessageMetadata: json.RawMessage(`{"nested":{"x":1,"constructor":"base"},"keep":true}`)},
+		UIMessageChunk{Type: ChunkMessageMetadata, MessageMetadata: json.RawMessage(`{"nested":{"y":2},"arr":[1],"prototype":"ignored","opaque":{"prototype":"kept"}}`)},
+		UIMessageChunk{Type: ChunkFinish, MessageMetadata: json.RawMessage(`{"nested":{"z":3,"__proto__":{},"constructor":"ignored","prototype":"ignored"},"arr":[2],"keep":null}`)},
 	)))
 
 	require.Len(t, messages, 3)
-	assert.JSONEq(t, `{"nested":{"x":1,"y":2,"z":3},"keep":true,"arr":[2]}`, string(messages[2].Metadata))
+	assert.JSONEq(t, `{"nested":{"x":1,"y":2,"z":3,"constructor":"base"},"keep":null,"arr":[2],"opaque":{"prototype":"kept"}}`, string(messages[2].Metadata))
+}
+
+func TestUIMessageReaders_MetadataNumberFidelity(t *testing.T) {
+	base := json.RawMessage(`{ "nested": {"count":9007199254740993}, "keep":[0.1234567890123456789] }`)
+	update := json.RawMessage(`{"nested":{"small":1.2300e-5}}`)
+	input := []UIMessageChunk{
+		{Type: ChunkStart, MessageID: "msg-1", MessageMetadata: base},
+		{Type: ChunkMessageMetadata, MessageMetadata: update},
+	}
+	messages := collectMessages(StreamUIMessage(chunks(input...)))
+	require.Len(t, messages, 2)
+	assert.Equal(t, base, messages[0].Metadata)
+	finished, err := AssembleUIMessage(chunks(input...))
+	require.NoError(t, err)
+	assert.Equal(t, messages[1].Metadata, finished.Metadata)
+	var metadata struct {
+		Nested map[string]json.RawMessage `json:"nested"`
+		Keep   []json.RawMessage          `json:"keep"`
+	}
+	require.NoError(t, json.Unmarshal(finished.Metadata, &metadata))
+	assert.Equal(t, json.RawMessage(`9007199254740993`), metadata.Nested["count"])
+	assert.Equal(t, json.RawMessage(`1.2300e-5`), metadata.Nested["small"])
+	assert.Equal(t, []json.RawMessage{json.RawMessage(`0.1234567890123456789`)}, metadata.Keep)
+	assert.Equal(t, `{ "nested": {"count":9007199254740993}, "keep":[0.1234567890123456789] }`, string(base))
+	assert.Equal(t, `{"nested":{"small":1.2300e-5}}`, string(update))
+
+	t.Run("unbounded exponent", func(t *testing.T) {
+		msg, err := AssembleUIMessage(chunks(
+			UIMessageChunk{Type: ChunkStart, MessageMetadata: json.RawMessage(`{"large":1e400}`)},
+			UIMessageChunk{Type: ChunkFinish, MessageMetadata: json.RawMessage(`{"done":true}`)},
+		))
+		require.NoError(t, err)
+		var fields map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(msg.Metadata, &fields))
+		assert.Equal(t, json.RawMessage(`1e400`), fields["large"])
+		assert.Equal(t, json.RawMessage(`true`), fields["done"])
+	})
+}
+
+func TestUIMessageReaders_MetadataReplacement(t *testing.T) {
+	input := []UIMessageChunk{
+		{Type: ChunkStart, MessageID: "msg-1", MessageMetadata: json.RawMessage(`{ "prototype":true }`)},
+		{Type: ChunkMessageMetadata, MessageMetadata: json.RawMessage(`[2]`)},
+		{Type: ChunkMessageMetadata, MessageMetadata: json.RawMessage(`null`)},
+		{Type: ChunkMessageMetadata, MessageMetadata: json.RawMessage(`{"constructor":"opaque"}`)},
+		{Type: ChunkFinish},
+	}
+	messages := collectMessages(StreamUIMessage(chunks(input...)))
+	require.Len(t, messages, 4)
+	for i, msg := range messages {
+		assert.Equal(t, input[i].MessageMetadata, msg.Metadata)
+	}
+	messages[0].Metadata[2] = '!'
+	assert.Equal(t, `{ "prototype":true }`, string(input[0].MessageMetadata))
+
+	finished, err := AssembleUIMessage(chunks(input...))
+	require.NoError(t, err)
+	assert.Equal(t, input[3].MessageMetadata, finished.Metadata)
+}
+
+func TestStreamUIMessage_CopiesFirstMetadata(t *testing.T) {
+	input := make(chan UIMessageChunk)
+	defer close(input)
+	messages := StreamUIMessage(input)
+	raw := json.RawMessage(`{"count":1}`)
+	input <- UIMessageChunk{Type: ChunkStart, MessageID: "msg-1", MessageMetadata: raw}
+	first := <-messages
+	require.Equal(t, `{"count":1}`, string(first.Metadata))
+
+	raw[9] = '2'
+	input <- UIMessageChunk{Type: ChunkMessageMetadata, MessageMetadata: json.RawMessage(`{"done":true}`)}
+	next := <-messages
+	assert.JSONEq(t, `{"count":1,"done":true}`, string(next.Metadata))
+}
+
+func TestAssembleUIMessage_MetadataMergeRequiresCompleteJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name, current, next, wantError string
+	}{
+		{"current", `{} []`, `{}`, "parsing current message metadata"},
+		{"update", `{}`, `{} []`, "parsing message metadata"},
+		{"invalid suffix", `{}`, `{} trailing`, "parsing message metadata"},
+		{"non-JSON whitespace", `{}`, "{}\u00a0", "parsing message metadata"},
+		{"truncated update", `{}`, `{"x":`, "parsing message metadata"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := AssembleUIMessage(chunks(
+				UIMessageChunk{Type: ChunkStart, MessageMetadata: json.RawMessage(tc.current)},
+				UIMessageChunk{Type: ChunkMessageMetadata, MessageMetadata: json.RawMessage(tc.next)},
+			))
+			require.ErrorContains(t, err, tc.wantError)
+			var syntaxError *json.SyntaxError
+			require.ErrorAs(t, err, &syntaxError)
+		})
+	}
 }
 
 func TestStreamUIMessage_SnapshotIsolation(t *testing.T) {

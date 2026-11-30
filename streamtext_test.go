@@ -267,6 +267,13 @@ func TestStreamTextPrepareStep_SystemMessages(t *testing.T) {
 	}, state.Messages)
 }
 
+type stepMergeTestOption struct {
+	Key   string `json:"-"`
+	Value string `json:"value"`
+}
+
+func (o stepMergeTestOption) ProviderKey() string { return o.Key }
+
 func TestStreamTextPrepareStep_CallSettings(t *testing.T) {
 	t.Run("overrides apply to the current step", func(t *testing.T) {
 		maxOutputTokens := 1
@@ -444,19 +451,22 @@ func TestStreamTextPrepareStep_CallSettings(t *testing.T) {
 			}
 			return &provider.StreamResult{Stream: textStreamParts("done")}, nil
 		}}
-		outer := provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(`{"thinking":{"type":"enabled","budgetTokens":1000},"effort":"high"}`)}
-		step := provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(`{"thinking":{"budgetTokens":2000}}`)}
+		outer := provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(`{"thinking":{"type":"enabled","budgetTokens":1000,"opaque":9007199254740993,"arr":[1,2]},"effort":"high"}`)}
+		step := provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(`{"thinking":{"budgetTokens":2000,"arr":[3],"constructor":"ignored"},"effort":null}`)}
+		baseOnly := stepMergeTestOption{Key: "base", Value: "base-only"}
+		stepOnly := stepMergeTestOption{Key: "step", Value: "step-only"}
+		overrides := provider.BuildProviderOptions(step, stepOnly)
 
 		result := StreamText(context.Background(), model,
 			WithModelMessages(provider.UserText("hello")),
 			WithTools(ToolSet{"lookup": {Execute: func(context.Context, json.RawMessage, ToolExecutionOptions) (json.RawMessage, error) {
 				return json.RawMessage(`{"ok":true}`), nil
 			}}}),
-			WithProviderOptions(outer),
+			WithProviderOptions(outer, baseOnly),
 			WithStopWhen(StepCountIs(2)),
 			WithPrepareStep(func(state PrepareStepState) (*PrepareStepResult, error) {
 				if state.StepNumber == 0 {
-					return &PrepareStepResult{ProviderOptions: provider.BuildProviderOptions(step)}, nil
+					return &PrepareStepResult{ProviderOptions: overrides}, nil
 				}
 				return nil, nil
 			}),
@@ -464,13 +474,22 @@ func TestStreamTextPrepareStep_CallSettings(t *testing.T) {
 		for range result.FullStream() {
 		}
 
+		require.NoError(t, result.Err())
 		require.Len(t, calls, 2)
-		first, err := json.Marshal(calls[0].ProviderOptions)
-		require.NoError(t, err)
-		assert.JSONEq(t, `{"anthropic":{"thinking":{"type":"enabled","budgetTokens":2000},"effort":"high"}}`, string(first))
-		second, err := json.Marshal(calls[1].ProviderOptions)
-		require.NoError(t, err)
-		assert.JSONEq(t, `{"anthropic":{"thinking":{"type":"enabled","budgetTokens":1000},"effort":"high"}}`, string(second))
+		merged := calls[0].ProviderOptions
+		assert.Equal(t, provider.RawProviderOption{Key: "base", Raw: json.RawMessage(`{"value":"base-only"}`)}, merged["base"])
+		assert.Equal(t, provider.RawProviderOption{Key: "step", Raw: json.RawMessage(`{"value":"step-only"}`)}, merged["step"])
+		assert.Equal(t, provider.ProviderOptions{"anthropic": outer, "base": baseOnly}, calls[1].ProviderOptions)
+		assert.Equal(t, provider.ProviderOptions{"anthropic": step, "step": stepOnly}, overrides)
+
+		option, ok := merged["anthropic"].(provider.RawProviderOption)
+		require.True(t, ok)
+		assert.JSONEq(t, `{"thinking":{"type":"enabled","budgetTokens":2000,"opaque":9007199254740993,"arr":[3]},"effort":null}`, string(option.Raw))
+		var value struct {
+			Thinking map[string]json.RawMessage `json:"thinking"`
+		}
+		require.NoError(t, json.Unmarshal(option.Raw, &value))
+		assert.Equal(t, json.RawMessage(`9007199254740993`), value.Thinking["opaque"])
 	})
 }
 
