@@ -20,6 +20,16 @@ func TestMessage_UnmarshalUpstreamSystemString(t *testing.T) {
 	assert.Equal(t, []ContentPart{{Type: ContentPartTypeText, Text: "be helpful"}}, m.Content)
 }
 
+func TestMessage_UnmarshalLegacySystemArray(t *testing.T) {
+	var m Message
+	require.NoError(t, json.Unmarshal([]byte(`{"role":"system","content":[{"type":"text","text":"be "},{"type":"text","text":"helpful"}],"providerOptions":{"test":{"flag":false}}}`), &m))
+	assert.Equal(t, RoleSystem, m.Role)
+	assert.Equal(t, []ContentPart{TextPart("be "), TextPart("helpful")}, m.Content)
+	encoded, err := json.Marshal(m)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"role":"system","content":"be helpful","providerOptions":{"test":{"flag":false}}}`, string(encoded))
+}
+
 func TestMessage_UnmarshalCanonicalArrayStillWorks(t *testing.T) {
 	var m Message
 	require.NoError(t, json.Unmarshal([]byte(`{"role":"user","content":[{"type":"text","text":"hi"}]}`), &m))
@@ -63,10 +73,67 @@ func TestToolResultOutput_UnmarshalUpstreamValue(t *testing.T) {
 	}
 }
 
-func TestToolResultOutput_UnmarshalCanonicalSplitStillWorks(t *testing.T) {
-	var out ToolResultOutput
-	require.NoError(t, json.Unmarshal([]byte(`{"type":"text","text":"ok"}`), &out))
-	assert.Equal(t, ToolResultOutput{Type: ToolOutputText, Text: "ok"}, out)
+func TestToolResultOutput_UnmarshalLegacySplit(t *testing.T) {
+	cases := []struct {
+		name      string
+		legacy    string
+		canonical string
+		want      ToolResultOutput
+	}{
+		{
+			name:      "text",
+			legacy:    `{"type":"text","text":"ok"}`,
+			canonical: `{"type":"text","value":"ok"}`,
+			want:      ToolResultOutput{Type: ToolOutputText, Text: "ok"},
+		},
+		{
+			name:      "error text",
+			legacy:    `{"type":"error-text","text":""}`,
+			canonical: `{"type":"error-text","value":""}`,
+			want:      ToolResultOutput{Type: ToolOutputErrorText},
+		},
+		{
+			name:      "json",
+			legacy:    `{"type":"json","json":null}`,
+			canonical: `{"type":"json","value":null}`,
+			want:      ToolResultOutput{Type: ToolOutputJSON, JSON: json.RawMessage(`null`)},
+		},
+		{
+			name:      "error json",
+			legacy:    `{"type":"error-json","json":{"code":9007199254740993}}`,
+			canonical: `{"type":"error-json","value":{"code":9007199254740993}}`,
+			want:      ToolResultOutput{Type: ToolOutputErrorJSON, JSON: json.RawMessage(`{"code":9007199254740993}`)},
+		},
+		{
+			name:      "content",
+			legacy:    `{"type":"content","content":[{"type":"file-data","mediaType":"image/png","data":"AQID"}]}`,
+			canonical: `{"type":"content","value":[{"type":"file","mediaType":"image/png","data":{"type":"data","data":"AQID"}}]}`,
+			want: ToolResultOutput{Type: ToolOutputContent, Content: []ToolResultContentValue{
+				{Type: ToolContentFile, MediaType: "image/png", Data: &DataContent{Base64: "AQID"}},
+			}},
+		},
+		{
+			name:      "empty content",
+			legacy:    `{"type":"content","content":[]}`,
+			canonical: `{"type":"content","value":[]}`,
+			want:      ToolResultOutput{Type: ToolOutputContent, Content: []ToolResultContentValue{}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var legacy ToolResultOutput
+			require.NoError(t, json.Unmarshal([]byte(tc.legacy), &legacy))
+			assert.Equal(t, tc.want, legacy)
+			encoded, err := json.Marshal(legacy)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.canonical, string(encoded))
+			if tc.want.JSON != nil {
+				var fields map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(encoded, &fields))
+				assert.Equal(t, tc.want.JSON, fields["value"])
+			}
+		})
+	}
 }
 
 func TestDataContent_UnmarshalUpstreamUnion(t *testing.T) {
@@ -94,10 +161,56 @@ func TestDataContent_UnmarshalUpstreamUnion(t *testing.T) {
 	}
 }
 
-func TestDataContent_UnmarshalCanonicalStillWorks(t *testing.T) {
-	var d DataContent
-	require.NoError(t, json.Unmarshal([]byte(`{"url":"https://example.com/x.png"}`), &d))
-	assert.Equal(t, DataContent{URL: "https://example.com/x.png"}, d)
+func TestDataContent_UnmarshalLegacyUntagged(t *testing.T) {
+	cases := []struct {
+		name      string
+		legacy    string
+		want      DataContent
+		canonical string
+	}{
+		{"bytes", `{"bytes":"AQID"}`, DataContent{Bytes: []byte{1, 2, 3}}, `{"type":"data","data":"AQID"}`},
+		{"base64", `{"base64":"AQID"}`, DataContent{Base64: "AQID"}, `{"type":"data","data":"AQID"}`},
+		{"URL", `{"url":"https://example.com/x.png"}`, DataContent{URL: "https://example.com/x.png"}, `{"type":"url","url":"https://example.com/x.png"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var d DataContent
+			require.NoError(t, json.Unmarshal([]byte(tc.legacy), &d))
+			assert.Equal(t, tc.want, d)
+			encoded, err := json.Marshal(d)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.canonical, string(encoded))
+		})
+	}
+}
+
+func TestDataContent_UnmarshalMalformedUntagged(t *testing.T) {
+	for _, raw := range []string{`{"bytes":"*"}`, `{"base64":""}`, `{"bytes":"AQID","url":"https://example.com"}`} {
+		t.Run(raw, func(t *testing.T) {
+			var d DataContent
+			require.Error(t, json.Unmarshal([]byte(raw), &d))
+		})
+	}
+}
+
+func TestLegacyUntaggedDataInFileParts(t *testing.T) {
+	t.Run("prompt", func(t *testing.T) {
+		var msg Message
+		require.NoError(t, json.Unmarshal([]byte(`{"role":"user","content":[{"type":"file","mediaType":"image/png","data":{"bytes":"AQID"}}]}`), &msg))
+		require.Len(t, msg.Content, 1)
+		assert.Equal(t, &DataContent{Bytes: []byte{1, 2, 3}}, msg.Content[0].Data)
+		encoded, err := json.Marshal(msg)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"role":"user","content":[{"type":"file","mediaType":"image/png","data":{"type":"data","data":"AQID"}}]}`, string(encoded))
+	})
+	t.Run("unary", func(t *testing.T) {
+		var part GenerateContentPart
+		require.NoError(t, json.Unmarshal([]byte(`{"type":"file","mediaType":"image/png","data":{"base64":"AQID"}}`), &part))
+		assert.Equal(t, &DataContent{Base64: "AQID"}, part.Data)
+		encoded, err := json.Marshal(part)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"type":"file","mediaType":"image/png","data":{"type":"data","data":"AQID"}}`, string(encoded))
+	})
 }
 
 func TestStreamPart_FileData_RoundTrip(t *testing.T) {
@@ -268,8 +381,8 @@ func TestToolResultOutput_UnmarshalMalformedValueFailsClosed(t *testing.T) {
 			in:   `{"type":"content","value":[{"type":"file","mediaType":"image/png"}]}`,
 		},
 		{
-			name: "content file data type is missing",
-			in:   `{"type":"content","value":[{"type":"file","data":{},"mediaType":"image/png"}]}`,
+			name: "canonical tool-result file does not accept an untagged data member",
+			in:   `{"type":"content","value":[{"type":"file","data":{"base64":"AQID"},"mediaType":"image/png"}]}`,
 		},
 		{
 			name: "content file mediaType is missing",
