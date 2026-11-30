@@ -118,7 +118,7 @@ type ToolInvocationPart struct {
 	ToolName               string                     `json:"toolName"`
 	State                  ToolInvocationState        `json:"state"`
 	Title                  *string                    `json:"title,omitempty"`
-	ToolMetadata           map[string]json.RawMessage `json:"toolMetadata,omitempty"`
+	ToolMetadata           map[string]json.RawMessage `json:"toolMetadata,omitzero"`
 	Input                  json.RawMessage            `json:"input,omitempty"`
 	RawInput               json.RawMessage            `json:"rawInput,omitempty"`
 	Output                 json.RawMessage            `json:"output,omitempty"`
@@ -145,7 +145,7 @@ type DynamicToolUIPart struct {
 	ToolName               string                     `json:"toolName"`
 	State                  ToolInvocationState        `json:"state"`
 	Title                  *string                    `json:"title,omitempty"`
-	ToolMetadata           map[string]json.RawMessage `json:"toolMetadata,omitempty"`
+	ToolMetadata           map[string]json.RawMessage `json:"toolMetadata,omitzero"`
 	Input                  json.RawMessage            `json:"input,omitempty"`
 	RawInput               json.RawMessage            `json:"rawInput,omitempty"`
 	Output                 json.RawMessage            `json:"output,omitempty"`
@@ -167,7 +167,7 @@ type FilePart struct {
 	MediaType         string                    `json:"mediaType"`
 	URL               string                    `json:"url"`
 	Filename          *string                   `json:"filename,omitempty"`
-	ProviderReference map[string]string         `json:"providerReference,omitempty"`
+	ProviderReference map[string]string         `json:"providerReference,omitzero"`
 	ProviderMetadata  provider.ProviderMetadata `json:"providerMetadata,omitzero"`
 }
 
@@ -175,12 +175,11 @@ type filePartFields FilePart
 
 type filePartWire struct {
 	filePartFields
-	Type              string            `json:"type,omitempty"`
-	ProviderReference map[string]string `json:"providerReference,omitzero"`
+	Type string `json:"type,omitempty"`
 }
 
 func (p FilePart) wire(typeName string) filePartWire {
-	return filePartWire{filePartFields(p), typeName, p.ProviderReference}
+	return filePartWire{filePartFields(p), typeName}
 }
 
 func (p FilePart) MarshalJSON() ([]byte, error) {

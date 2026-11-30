@@ -42,6 +42,17 @@ func TestStreamPart_WireProjection(t *testing.T) {
 	}
 }
 
+func TestStreamPart_SourceCollisionRejectsInvalidFlatMetadata(t *testing.T) {
+	_, err := json.Marshal(StreamPart{
+		Type: PartSource,
+		Source: &SourceInfo{
+			ProviderMetadata: ProviderMetadata{"test": json.RawMessage(`{"ok":true}`)},
+		},
+		ProviderMetadata: ProviderMetadata{"test": json.RawMessage(`{`)},
+	})
+	require.Error(t, err)
+}
+
 func TestGenerateContentPart_WireInputPresence(t *testing.T) {
 	for _, tc := range []struct {
 		name string

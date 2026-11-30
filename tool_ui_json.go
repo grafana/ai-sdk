@@ -13,10 +13,9 @@ type toolPartJSON ToolInvocationPart
 func marshalToolPart(p toolPartJSON, typeName string, dynamic *bool) ([]byte, error) {
 	return json.Marshal(struct {
 		toolPartJSON
-		Type         string                     `json:"type,omitempty"`
-		Dynamic      *bool                      `json:"dynamic,omitempty"`
-		ToolMetadata map[string]json.RawMessage `json:"toolMetadata,omitzero"`
-	}{p, typeName, dynamic, p.ToolMetadata})
+		Type    string `json:"type,omitempty"`
+		Dynamic *bool  `json:"dynamic,omitempty"`
+	}{p, typeName, dynamic})
 }
 
 func (p ToolInvocationPart) MarshalJSON() ([]byte, error) {

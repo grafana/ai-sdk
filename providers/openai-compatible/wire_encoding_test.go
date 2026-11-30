@@ -1,6 +1,7 @@
 package openaicompatible
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 func TestDoGenerate_PromptExtensionEncoding(t *testing.T) {
 	type object = map[string]json.RawMessage
 	var request struct {
+		TopLevel json.RawMessage `json:"topLevel"`
 		Messages []struct {
 			Role      string          `json:"role"`
 			Content   json.RawMessage `json:"content"`
@@ -35,7 +37,7 @@ func TestDoGenerate_PromptExtensionEncoding(t *testing.T) {
 		return provider.RawProviderOption{Key: key, Raw: json.RawMessage(data)}
 	}
 	text := provider.TextPart("")
-	text.ProviderOptions = provider.BuildProviderOptions(raw("openaiCompatible", `{"extension":{"n":9007199254740993},"flag":false}`))
+	text.ProviderOptions = provider.BuildProviderOptions(raw("openaiCompatible", `{"extension":{"mode":"first","mode":"last","n":9007199254740993},"flag":false}`))
 	user := provider.NewUserMessage(text, provider.TextPart(""))
 	user.ProviderOptions = provider.BuildProviderOptions(raw("openaiCompatible", `{"role":"user-extension"}`))
 
@@ -47,8 +49,15 @@ func TestDoGenerate_PromptExtensionEncoding(t *testing.T) {
 	unsigned := provider.ToolCallPart("unsigned", "example", json.RawMessage(`{}`))
 	unsigned.ProviderOptions = provider.BuildProviderOptions(raw("openaiCompatible", `{"extra_content":{"n":9007199254740993}}`))
 
-	_, err := New("test-model", WithBaseURL(server.URL)).DoGenerate(context.Background(), provider.CallOptions{
-		Prompt: []provider.Message{user, provider.NewAssistantMessage(tool, unsigned)},
+	var transformed []byte
+	model := New("test-model", WithBaseURL(server.URL), WithProviderName("custom"), WithRequestTransform(func(body map[string]any) (map[string]any, error) {
+		var err error
+		transformed, err = json.Marshal(body)
+		return body, err
+	}))
+	_, err := model.DoGenerate(context.Background(), provider.CallOptions{
+		Prompt:          []provider.Message{user, provider.NewAssistantMessage(tool, unsigned)},
+		ProviderOptions: provider.BuildProviderOptions(raw("custom", `{"topLevel":9007199254740993}`)),
 	})
 	require.NoError(t, err)
 	require.Len(t, request.Messages, 2)
@@ -61,9 +70,11 @@ func TestDoGenerate_PromptExtensionEncoding(t *testing.T) {
 	assert.Equal(t, `""`, string(parts[1]["text"]))
 	assert.Equal(t, "false", string(parts[0]["flag"]))
 	assert.NotContains(t, parts[1], "flag")
-	var extension object
-	require.NoError(t, json.Unmarshal(parts[0]["extension"], &extension))
-	assert.Equal(t, "9007199254740993", string(extension["n"]))
+	wantExtension := `{"mode":"last","n":9007199254740993}`
+	assert.Equal(t, wantExtension, string(parts[0]["extension"]))
+	assert.Contains(t, string(transformed), wantExtension)
+	assert.Equal(t, 1, bytes.Count(transformed, []byte(`"mode":`)))
+	assert.Equal(t, "9007199254740992", string(request.TopLevel))
 
 	assistant := request.Messages[1]
 	assert.Equal(t, "null", string(assistant.Content))

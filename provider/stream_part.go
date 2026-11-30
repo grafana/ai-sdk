@@ -268,6 +268,11 @@ func (p StreamPart) MarshalJSON() ([]byte, error) {
 			wire.URL = s.URL
 			p.ID, p.Title, p.MediaType, p.Filename = s.ID, s.Title, s.MediaType, s.Filename
 			if len(s.ProviderMetadata) > 0 {
+				if len(p.ProviderMetadata) > 0 {
+					if _, err := json.Marshal(p.ProviderMetadata); err != nil {
+						return nil, err
+					}
+				}
 				p.ProviderMetadata = s.ProviderMetadata
 			}
 		}
