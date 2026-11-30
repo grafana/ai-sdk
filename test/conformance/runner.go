@@ -795,6 +795,8 @@ func NewReplayServerWithFraming(fixtureDir string, providerName string, framing 
 	generatePath := filepath.Join(fixtureDir, "input.response.json")
 	if data, err := os.ReadFile(generatePath); err == nil {
 		rs.generateResponse = data
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("reading unary replay input: %w", err)
 	} else {
 		singlePath := filepath.Join(fixtureDir, "input.chunks.txt")
 		if data, err := os.ReadFile(singlePath); err == nil {
@@ -1161,6 +1163,9 @@ func RunTestCaseWithServer(t *testing.T, tc TestCase, factory ProviderFactory, s
 
 	cfg, err := LoadConfig(filepath.Join(tc.Dir, "config.yaml"))
 	require.NoError(t, err, "loading config")
+	if cfg.Operation == OperationGenerate {
+		require.FileExists(t, filepath.Join(tc.Dir, "input.response.json"), "unary replay input is required")
+	}
 
 	ts, err := serverFactory(t, tc)
 	require.NoError(t, err, "creating replay server")
@@ -1169,21 +1174,14 @@ func RunTestCaseWithServer(t *testing.T, tc TestCase, factory ProviderFactory, s
 	model, err := factory(ts.BaseURL, cfg)
 	require.NoError(t, err, "creating provider")
 
+	var expectedGenerate []byte
+	if cfg.Operation == OperationGenerate {
+		expectedGenerate = loadExpectedGenerate(t, tc)
+	}
 	result, err := ExecuteScenario(t.Context(), cfg, tc.Provider, model)
 	require.NoError(t, err, "executing scenario")
 	if cfg.Operation == OperationGenerate {
-		require.Equal(t, "bedrock", tc.Provider, "operation generate is currently supported only for Bedrock")
-		require.Empty(t, result.Error, "generate error")
-		require.Positive(t, ts.RequestCount(), "replay server received no requests")
-		expectedPath := filepath.Join(tc.Dir, "expected-generate.json")
-		expectedJSON, err := os.ReadFile(expectedPath)
-		require.NoError(t, err, "loading expected generate result %s; run `mise run generate-conformance`", expectedPath)
-		actualJSON, err := json.Marshal(result.Generate)
-		require.NoError(t, err)
-		require.JSONEq(t, string(expectedJSON), string(actualJSON), "generate result mismatch: %s", expectedPath)
-		expectedRequests, err := LoadExpectedRequests(filepath.Join(tc.Dir, "expected-requests.jsonl"))
-		require.NoError(t, err)
-		CompareRequestSnapshots(t, expectedRequests, ts.Requests())
+		compareGenerateResult(t, tc, ts, expectedGenerate, result)
 		return
 	}
 	actual := result.Chunks
@@ -1236,6 +1234,31 @@ type generateResultSnapshot struct {
 	Usage            provider.Usage                 `json:"usage"`
 	ProviderMetadata provider.ProviderMetadata      `json:"providerMetadata,omitempty"`
 	Warnings         []provider.Warning             `json:"warnings,omitempty"`
+}
+
+func loadExpectedGenerate(t *testing.T, tc TestCase) []byte {
+	t.Helper()
+	expectedPath := filepath.Join(tc.Dir, "expected-generate.json")
+	expectedJSON, err := os.ReadFile(expectedPath)
+	require.NoError(t, err, "loading expected generate result %s; run `mise run generate-conformance`", expectedPath)
+	return expectedJSON
+}
+
+func compareGenerateResult(t *testing.T, tc TestCase, ts *TestServer, expectedJSON []byte, result ScenarioResult) {
+	t.Helper()
+	require.Empty(t, result.Error, "generate error")
+	require.Equal(t, 1, ts.RequestCount(), "unary replay must receive exactly one request")
+
+	actualJSON, err := json.Marshal(result.Generate)
+	require.NoError(t, err, "marshaling generate result")
+	require.JSONEq(t, string(expectedJSON), string(actualJSON), "generate result mismatch: %s", filepath.Join(tc.Dir, "expected-generate.json"))
+
+	expectedRequestsPath := filepath.Join(tc.Dir, "expected-requests.jsonl")
+	expectedRequests, err := LoadExpectedRequests(expectedRequestsPath)
+	require.NoError(t, err, "loading expected request inputs %s", expectedRequestsPath)
+	require.Len(t, expectedRequests, 1, "unary replay requires one expected request in %s", expectedRequestsPath)
+	require.NotNil(t, ts.Requests, "test server does not expose captured request inputs")
+	CompareRequestSnapshots(t, expectedRequests, ts.Requests())
 }
 
 func defaultTestServerFactory(_ *testing.T, tc TestCase) (*TestServer, error) {

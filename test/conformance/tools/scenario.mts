@@ -69,7 +69,6 @@ export async function executeScenario(tc: TestCase, model: LanguageModelV4, sign
   const cfg = loadConfig(tc.dir);
   const capture: ScenarioResult = { chunks: [], usage: [], object: null };
   if (cfg.operation === "generate") {
-    if (tc.provider !== "bedrock") throw new Error("operation: generate is currently supported only for Bedrock");
     const unsupported = unsupportedGenerateFields(cfg);
     if (unsupported.length) throw new Error(`operation: generate does not support: ${unsupported.join(", ")}`);
     const prompt = cfg.messages
@@ -81,17 +80,23 @@ export async function executeScenario(tc: TestCase, model: LanguageModelV4, sign
       ...(cfg.responseFormat.name ? { name: cfg.responseFormat.name } : {}),
       ...(cfg.responseFormat.description ? { description: cfg.responseFormat.description } : {}),
     } : undefined;
+    let result: LanguageModelV4GenerateResult;
     try {
-      capture.generate = generateResultSnapshot(await model.doGenerate({
+      result = await model.doGenerate({
         prompt: prompt as LanguageModelV4CallOptions["prompt"],
         ...(responseFormat ? { responseFormat } : {}),
         ...(cfg.providerOptions ? { providerOptions: cfg.providerOptions as LanguageModelV4CallOptions["providerOptions"] } : {}),
         ...(cfg.headers ? { headers: cfg.headers } : {}),
         ...(signal ? { abortSignal: signal } : {}),
-      }));
+      });
     } catch (error) {
       capture.error = String(error);
+      return capture;
     }
+    if (result.structuredOutputText !== undefined) {
+      throw new Error("unary result field structuredOutputText is not supported by the golden projection");
+    }
+    capture.generate = generateResultSnapshot(result);
     return capture;
   }
   const providerParts = PROVIDER_PARTS_PROVIDERS.has(tc.provider) ? recordProviderParts(model) : undefined;

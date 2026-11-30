@@ -35,11 +35,15 @@ export function createModel(providerName: string, modelID: string, baseURL: stri
 
 async function generateExpected(tc: TestCase) {
   const cfg = loadConfig(tc.dir);
+  if (cfg.operation === "generate" && !existsSync(join(tc.dir, "input.response.json"))) {
+    throw new Error(`unary replay input is required: ${join(tc.dir, "input.response.json")}`);
+  }
   const replay = await startReplay(tc);
   try {
     const result = await executeScenario(tc, createModel(tc.provider, cfg.model, replay.url));
     if (cfg.operation === "generate") {
       if (result.error) throw new Error(result.error);
+      if (replay.requests.length !== 1) throw new Error(`expected one unary request, got ${replay.requests.length}`);
       writeFileSync(join(tc.dir, "expected-generate.json"), JSON.stringify(result.generate, null, 2) + "\n");
     } else {
       writeFileSync(join(tc.dir, "expected.jsonl"), result.chunks.map(chunk => JSON.stringify(chunk)).join("\n") + "\n");
