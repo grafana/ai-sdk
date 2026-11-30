@@ -183,7 +183,7 @@ function providerTypes(root: string) {
           return tagged[0] ?? [];
         }
         case "TSTypeReference":
-          if (type.typeName.type === "Identifier" && !type.typeParameters) return named(path, type.typeName.name);
+          if (type.typeName.type === "Identifier" && !type.typeArguments) return named(path, type.typeName.name);
       }
       throw new Error(`${path}: unsupported ${property} discriminator declaration (${type.type})`);
     }

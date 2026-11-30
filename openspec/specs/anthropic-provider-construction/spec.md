@@ -53,7 +53,7 @@ Direct unary and streaming models SHALL use `/v1/messages` without implicit `bet
 
 ### Requirement: Vertex Anthropic requests use the upstream Vertex targets
 
-Vertex Anthropic SHALL send unary requests to `:rawPredict` and streaming requests to `:streamRawPredict` with no implicit query, matching the registered TypeScript Vertex adapter. The provider SHALL remove the SDK's implicit `beta=true` before applying explicit caller request options. Existing Vertex routing, authentication, beta feature headers, and body conversion SHALL remain intact.
+Vertex Anthropic SHALL send unary requests to `:rawPredict` and streaming requests to `:streamRawPredict` with no implicit query, matching the registered TypeScript Vertex adapter. The provider SHALL remove any implicit `beta=true` before applying explicit caller request options. Existing Vertex routing, authentication, beta feature headers, and body conversion SHALL remain intact.
 
 #### Scenario: Default Vertex unary and streaming targets
 - **WHEN** a Vertex Anthropic model sends a unary or streaming request without explicit query options
@@ -62,6 +62,6 @@ Vertex Anthropic SHALL send unary requests to `:rawPredict` and streaming reques
 
 #### Scenario: Explicit Vertex caller query options
 - **WHEN** a caller supplies raw SDK request options with unrelated query parameters or an explicit `beta` query
-- **THEN** unary and streaming requests retain those values, including repeated-value order, without an extra SDK-supplied `beta=true`
+- **THEN** unary and streaming requests retain those values, including repeated-value order, without an extra implicit `beta=true`
 
 Credential-free transport tests compare the complete request target without filtering. They do not establish live Vertex acceptance.
