@@ -633,16 +633,43 @@ export function normalizeRequestSnapshot(
   req: { method?: string; url?: string; headers: IncomingHttpHeaders },
   bodyText: string,
 ): RequestSnapshot {
-  return {
-    method: (req.method ?? "").toUpperCase(),
-    path: normalizeRequestPath(req.url),
-    headers: normalizeRequestHeaders(provider, req.headers),
-    body: parseRequestBody(bodyText),
-  };
+  const method = (req.method ?? "").toUpperCase();
+  const path = normalizeRequestPath(req.url);
+  const body = parseRequestBody(bodyText);
+  if (method === "POST") sortRequestTools(provider, path.split("?", 1)[0], body);
+  return { method, path, headers: normalizeRequestHeaders(provider, req.headers), body };
 }
 
 export function writeRequestSnapshots(path: string, snapshots: RequestSnapshot[]): void {
-  writeFileSync(path, snapshots.map(stableStringify).join("\n") + (snapshots.length > 0 ? "\n" : ""));
+  writeFileSync(path, serializeRequestSnapshots(snapshots));
+}
+
+export function serializeRequestSnapshots(snapshots: RequestSnapshot[]): string {
+  return snapshots.map(stableStringify).join("\n") + (snapshots.length > 0 ? "\n" : "");
+}
+
+export function requestSnapshotForComparison(provider: string, snapshot: RequestSnapshot): RequestSnapshot {
+  if (provider !== "anthropic" || snapshot.method !== "POST" ||
+      snapshot.path.split("?", 1)[0] !== "/v1/messages") return snapshot;
+
+  const body = requestObject(snapshot.body);
+  if (!body || !Array.isArray(body.messages)) return snapshot;
+  const messages = body.messages.map(value => {
+    const message = requestObject(value);
+    if (message?.role !== "user" || !Array.isArray(message.content)) return value;
+    const content = message.content.map(value => {
+      const result = requestObject(value);
+      if (result?.type !== "tool_result" || !Array.isArray(result.content) || result.content.length !== 1) {
+        return value;
+      }
+      const block = requestObject(result.content[0]);
+      return block?.type === "text" && typeof block.text === "string" && Object.keys(block).length === 2
+        ? { ...result, content: block.text }
+        : value;
+    });
+    return { ...message, content };
+  });
+  return { ...snapshot, body: { ...body, messages } };
 }
 
 function normalizeRequestPath(rawURL: string | undefined): string {
@@ -691,9 +718,7 @@ function normalizeBetaHeader(value: string): string {
 }
 
 function parseRequestBody(bodyText: string): unknown {
-  const trimmed = bodyText.trim();
-  if (trimmed === "") return null;
-  return JSON.parse(trimmed);
+  return /^[ \t\r\n]*$/.test(bodyText) ? null : JSON.parse(bodyText);
 }
 
 function stableStringify(value: unknown): string {
@@ -701,76 +726,97 @@ function stableStringify(value: unknown): string {
 }
 
 function stableJSONValue(value: unknown): unknown {
-  return stableJSONValueForKey("", value);
-}
-
-function stableJSONValueForKey(key: string, value: unknown): unknown {
-  if (Array.isArray(value)) {
-    const normalized = value.map((item) => stableJSONValueForKey("", item));
-    if (key === "tools") {
-      return normalized.sort((a, b) => toolSortKey(a).localeCompare(toolSortKey(b)));
-    }
-    return normalized;
-  }
-  if (value !== null && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    if (record.type === "tool_result" && "content" in record) {
-      record.content = normalizeToolResultContent(record.content);
-    }
-    // OpenAI function_call_output carries the tool result as a JSON string;
-    // parse it so object field ordering is compared insensitively, matching the
-    // upstream serialization which preserves tool-result key order.
-    if (record.type === "function_call_output" && typeof record.output === "string") {
-      record.output = parseJSONIfPossible(record.output);
-    }
-    if (record.type === "web_search_result" && record.page_age == null) {
-      delete record.page_age;
-    }
-    return sortObject(record);
-  }
-  return value;
-}
-
-function normalizeToolResultContent(content: unknown): unknown {
-  if (typeof content === "string") {
-    return parseJSONIfPossible(content);
-  }
-  if (Array.isArray(content) && content.length === 1) {
-    const first = content[0];
-    if (first !== null && typeof first === "object") {
-      const block = first as Record<string, unknown>;
-      if (block.type === "text" && typeof block.text === "string") {
-        return parseJSONIfPossible(block.text);
-      }
-    }
-  }
-  return content;
-}
-
-function parseJSONIfPossible(value: string): unknown {
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
+  if (Array.isArray(value)) return value.map(stableJSONValue);
+  const object = requestObject(value);
+  return object ? sortObject(object) : value;
 }
 
 function sortObject(obj: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(obj)
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, value]) => [key, stableJSONValueForKey(key, value)]),
+      .map(([key, value]) => [key, stableJSONValue(value)]),
   );
 }
 
-function toolSortKey(value: unknown): string {
-  if (value !== null && typeof value === "object") {
-    const tool = value as Record<string, unknown>;
-    if (tool.toolSpec !== null && typeof tool.toolSpec === "object") {
-      const spec = tool.toolSpec as Record<string, unknown>;
-      return `${String(spec.name ?? "")}\u0000toolSpec`;
-    }
-    return `${String(tool.name ?? "")}\u0000${String(tool.type ?? "")}`;
+function requestObject(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function sortRequestTools(provider: string, path: string, body: unknown): void {
+  const root = requestObject(body);
+  let envelope: Record<string, unknown> | undefined;
+  if (
+    (provider === "anthropic" && path === "/v1/messages") ||
+    (provider === "openai" && path === "/v1/responses") ||
+    (provider === "openai-compatible" && path === "/v1/chat/completions")
+  ) {
+    envelope = root;
+  } else if (provider === "bedrock" && /^\/model\/[^/]+\/converse(?:-stream)?$/.test(path)) {
+    envelope = requestObject(root?.toolConfig);
   }
-  return "";
+  if (!envelope || !Array.isArray(envelope.tools) || envelope.tools.length < 2) return;
+  const entries = envelope.tools.map(value => ({ value, key: toolSortKey(value, provider) }));
+  if (entries.some(({ key }) => key === "")) return;
+  if (provider === "anthropic" && new Set(entries.map(({ key }) => key)).size !== entries.length) return;
+  entries.sort((a, b) => Buffer.compare(Buffer.from(a.key), Buffer.from(b.key)));
+  envelope.tools = entries.map(({ value }) => value);
+}
+
+function toolSortKey(value: unknown, provider: string): string {
+  const tool = requestObject(value);
+  const kind = typeof tool?.type === "string" ? tool.type : "";
+  let declaration = tool;
+  if (provider === "anthropic") {
+    if (!tool || Object.hasOwn(tool, "cache_control")) return "";
+    if (!Object.hasOwn(tool, "type")) {
+      if (!requestObject(tool.input_schema)) return "";
+    } else {
+      switch (kind) {
+        case "code_execution_20250825":
+        case "code_execution_20260120":
+        case "tool_search_tool_bm25_20251119":
+        case "tool_search_tool_regex_20251119":
+        case "web_fetch_20260209":
+        case "web_search_20250305":
+          break;
+        default:
+          return "";
+      }
+    }
+  } else if (provider === "bedrock") {
+    declaration = requestObject(tool?.toolSpec);
+  } else if (provider === "openai-compatible") {
+    if (kind !== "function") return "";
+    declaration = requestObject(tool?.function);
+  } else if (provider === "openai") {
+    switch (kind) {
+      case "mcp":
+        return typeof tool?.server_label === "string" && tool.server_label !== ""
+          ? `${tool.server_label}\u0000${kind}` : "";
+      case "function":
+      case "custom":
+      case "namespace":
+        break;
+      case "apply_patch":
+      case "code_interpreter":
+      case "computer":
+      case "file_search":
+      case "image_generation":
+      case "local_shell":
+      case "programmatic_tool_calling":
+      case "shell":
+      case "tool_search":
+      case "web_search":
+      case "web_search_preview":
+        return `\u0000${kind}`;
+      default:
+        return "";
+    }
+  }
+  const name = declaration?.name;
+  if (typeof name !== "string" || name === "") return "";
+  return provider === "anthropic" ? name : `${name}\u0000${kind}`;
 }

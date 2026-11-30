@@ -24,6 +24,8 @@ import {
   createSourceIdNormalizer,
   normalizeRequestSnapshot,
   parseConfig,
+  requestSnapshotForComparison,
+  serializeRequestSnapshots,
   unsupportedGenerateFields,
 } from "./common.mts";
 import { checkRequestSnapshots, requestTargetCases } from "./request-snapshots.mts";
@@ -63,6 +65,50 @@ describe("request snapshot targets", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe("request snapshot body boundaries", () => {
+  const cases: {
+    name: string;
+    provider: string;
+    path: string;
+    expected: string;
+    actual: string;
+    invalid?: string;
+    match: boolean;
+    tsCompareMatch?: boolean;
+    normalized?: unknown;
+  }[] = JSON.parse(
+    readFileSync(new URL("../testdata/request-snapshots/body-cases.json", import.meta.url), "utf8"),
+  );
+
+  for (const tc of cases) {
+    it(tc.name, () => {
+      const req = { method: "POST", url: tc.path, headers: {} };
+      const invalid = tc.invalid;
+      if (invalid !== undefined) {
+        assert.throws(() => normalizeRequestSnapshot(tc.provider, req, invalid), SyntaxError);
+        return;
+      }
+      const serialize = (body: string) =>
+        serializeRequestSnapshots([normalizeRequestSnapshot(tc.provider, req, body)]);
+      const expected = serialize(tc.expected);
+      const actual = serialize(tc.actual);
+      const expectedSnapshot = JSON.parse(expected);
+      const actualSnapshot = JSON.parse(actual);
+      assert.deepEqual(expectedSnapshot.body, tc.normalized ?? JSON.parse(tc.expected));
+      assert.deepEqual(actualSnapshot.body, tc.normalized ?? JSON.parse(tc.actual));
+      assert.equal(actual === expected, tc.match);
+      const project = (snapshot: typeof actualSnapshot) => requestSnapshotForComparison(tc.provider, snapshot);
+      if (tc.match || tc.tsCompareMatch) {
+        assert.deepEqual(project(actualSnapshot), project(expectedSnapshot));
+      } else {
+        assert.notDeepEqual(project(actualSnapshot), project(expectedSnapshot));
+      }
+      assert.deepEqual(actualSnapshot, JSON.parse(actual));
+      assert.deepEqual(expectedSnapshot, JSON.parse(expected));
+    });
+  }
 });
 
 describe("conformance common config", () => {

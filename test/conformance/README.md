@@ -391,26 +391,33 @@ Comparison rules:
 
 - `path` is the escaped request target: pathname plus any nonempty query, without scheme, authority or fragment. Empty paths become `/`; a bare empty `?` is omitted.
 - Query spelling and all parameter ordering are compared exactly, including repeated values, percent escaping, `+` versus `%20`, empty values and key-only parameters. Queries are not sorted, decoded or re-encoded.
-- JSON request bodies are decoded and compared semantically, so object field ordering does not matter.
-- Array order remains significant for messages, content blocks, stop sequences, and multi-step request order.
-- Tool declaration arrays are sorted by tool name/type before comparison because Go exposes tools as a map.
+- Nonempty bodies and snapshot lines must contain exactly one complete JSON value. JSON object field ordering does not matter.
+- Array order remains significant, including in application fields named `tools`. Only recognized declarations in Anthropic Messages, OpenAI Responses, and OpenAI-compatible Chat Completions `tools`, or Bedrock Converse `toolConfig.tools`, are sorted by identity. Go exposes tools as a map.
 - Missing fields, extra fields, and different scalar values fail the test.
 - Headers are provider-specific allowlists of behavior-affecting headers; volatile transport headers are ignored.
 - Anthropic beta header values are normalized as unordered comma-separated sets.
 - Secret header values are redacted as `<redacted>` before snapshots are written or compared.
-- Anthropic `tool_result` JSON content is compared semantically across SDK serialization shapes.
-- Anthropic `web_search_result.page_age: null` is treated the same as an omitted `page_age`.
+- Tool results retain their wire shape in snapshots: scalar text, objects and block lists are distinct. In comparison only, Anthropic Messages user `tool_result.content` permits the same text as a string or a single bare `{type:"text",text:...}` block. Extra block fields remain significant.
+- For Anthropic tool-result text and OpenAI Responses function-output strings, Go ignores serialized JSON object member order only when a unique typed client result in that request's prompt proves that both strings encode the same JSON object for that call. JSON-looking plaintext is not parsed as evidence of its type.
+- Anthropic `page_age: null` equals omission only in hosted web search result blocks.
 - Bedrock authenticates via SigV4, so only `content-type` is asserted; `authorization`, `x-amz-*`, `host`, `user-agent`, `content-length`, and `accept` are excluded as volatile or non-behavioral. The request path preserves percent-encoding (model-ID colons become `%3A`) so the captured path matches the upstream `encodeURIComponent` form on the wire.
 
-### Request-target harness regression
+### Request snapshot harness regression
 
 `testdata/request-snapshots/` contains controlled nonsecret synthetic URL cases
 and a TypeScript-generated `expected-requests.jsonl`. TypeScript asserts explicit
 targets and checks golden freshness without rewriting it; Go loads the same
 snapshot through the production loader and capture/comparison functions.
 Isolated comparator tests reject query-only version, duplicate-order, presence
-and escape-spelling mismatches. This proves harness sensitivity, not provider
-response provenance, live acceptance, or Azure provider support.
+and escape-spelling mismatches. Both tools also run `body-cases.json`: Go runs
+the production comparator, and TypeScript verifies that the writer preserves
+distinctions, including ones Go may tolerate with explicit comparison evidence.
+These tests prove harness sensitivity, not input provenance or live acceptance.
+
+Some older Anthropic and OpenAI request expectations stored a parsed object
+instead of the pinned adapter's outbound string. The corrected expectations
+come from offline `generate.mts` replay against the registered package pins,
+using the original inputs and configuration. No provider responses were re-recorded.
 
 ```bash
 cd test/conformance/tools
@@ -669,9 +676,6 @@ Recording caveats:
 - **MCP tool-approval** requires a live remote MCP server; pinned upstream MCP
   approval fixtures provide provider input, with focused request/response unit
   tests covering additional edge cases.
-- Normalization: `function_call_output.output` carries the tool result as a JSON
-  string; both the Go runner and `common.mts` parse it so object field ordering
-  is compared insensitively.
 
 ## Relationship to Other Test Layers
 

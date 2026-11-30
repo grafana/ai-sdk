@@ -886,10 +886,12 @@ func (rs *ReplayServer) addRequest(snapshot RequestSnapshot) {
 // --- Request Snapshots ---
 
 type RequestSnapshot struct {
-	Method  string            `json:"method"`
-	Path    string            `json:"path"`
-	Headers map[string]string `json:"headers"`
-	Body    any               `json:"body"`
+	provider    string
+	jsonResults jsonToolResultObjects
+	Method      string            `json:"method"`
+	Path        string            `json:"path"`
+	Headers     map[string]string `json:"headers"`
+	Body        any               `json:"body"`
 }
 
 const redactedHeaderValue = "<redacted>"
@@ -945,103 +947,39 @@ func newRequestSnapshot(providerName string, r *http.Request, body []byte) (Requ
 		path += "?" + r.URL.RawQuery
 	}
 	return RequestSnapshot{
-		Method:  strings.ToUpper(r.Method),
-		Path:    path,
-		Headers: normalizeRequestHeaders(providerName, r.Header),
-		Body:    decoded,
+		provider: providerName,
+		Method:   strings.ToUpper(r.Method),
+		Path:     path,
+		Headers:  normalizeRequestHeaders(providerName, r.Header),
+		Body:     decoded,
 	}, nil
 }
 
 func decodeJSONBody(body []byte) (any, error) {
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 {
+	if len(bytes.Trim(body, " \t\r\n")) == 0 {
 		return nil, nil
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
 	var decoded any
-	if err := dec.Decode(&decoded); err != nil {
+	if err := decodeRequestJSON(body, &decoded); err != nil {
 		return nil, fmt.Errorf("decoding request JSON body: %w", err)
 	}
-	return normalizeJSONValue("", decoded), nil
+	return decoded, nil
 }
 
-func normalizeJSONValue(key string, value any) any {
-	switch v := value.(type) {
-	case []any:
-		result := make([]any, len(v))
-		for i, item := range v {
-			result[i] = normalizeJSONValue("", item)
-		}
-		if key == "tools" {
-			sort.SliceStable(result, func(i, j int) bool {
-				return toolSortKey(result[i]) < toolSortKey(result[j])
-			})
-		}
-		return result
-	case map[string]any:
-		result := make(map[string]any, len(v))
-		for k, item := range v {
-			result[k] = normalizeJSONValue(k, item)
-		}
-		if result["type"] == "tool_result" {
-			if content, ok := result["content"]; ok {
-				result["content"] = normalizeToolResultContent(content)
-			}
-		}
-		// OpenAI function_call_output carries the tool result as a JSON string;
-		// parse it so object field ordering is compared insensitively, matching
-		// the upstream serialization which preserves tool-result key order.
-		if result["type"] == "function_call_output" {
-			if out, ok := result["output"].(string); ok {
-				result["output"] = parseJSONIfPossible(out)
-			}
-		}
-		if result["type"] == "web_search_result" && result["page_age"] == nil {
-			delete(result, "page_age")
-		}
-		return result
+func decodeRequestJSON(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	switch err := dec.Decode(new(any)); err {
+	case io.EOF:
+		return nil
+	case nil:
+		return fmt.Errorf("expected exactly one JSON value")
 	default:
-		return value
+		return err
 	}
-}
-
-func normalizeToolResultContent(content any) any {
-	if text, ok := content.(string); ok {
-		return parseJSONIfPossible(text)
-	}
-	blocks, ok := content.([]any)
-	if !ok || len(blocks) != 1 {
-		return content
-	}
-	block, ok := blocks[0].(map[string]any)
-	if !ok || block["type"] != "text" {
-		return content
-	}
-	text, ok := block["text"].(string)
-	if !ok {
-		return content
-	}
-	return parseJSONIfPossible(text)
-}
-
-func parseJSONIfPossible(text string) any {
-	decoded, err := decodeJSONBody([]byte(text))
-	if err != nil {
-		return text
-	}
-	return decoded
-}
-
-func toolSortKey(value any) string {
-	tool, ok := value.(map[string]any)
-	if !ok {
-		return ""
-	}
-	if spec, ok := tool["toolSpec"].(map[string]any); ok {
-		return fmt.Sprintf("%v\x00%v", spec["name"], "toolSpec")
-	}
-	return fmt.Sprintf("%v\x00%v", tool["name"], tool["type"])
 }
 
 func normalizeRequestHeaders(providerName string, headers http.Header) map[string]string {
@@ -1215,6 +1153,11 @@ func RunTestCaseWithServer(t *testing.T, tc TestCase, factory ProviderFactory, s
 		recorder = newRecordingModel(model)
 		model = recorder
 	}
+	var requestModel *requestSnapshotModel
+	if (tc.Provider == "anthropic" || tc.Provider == "openai") && ts.Requests != nil {
+		requestModel = &requestSnapshotModel{LanguageModel: model, requests: ts.Requests, results: make(map[int]jsonToolResultObjects)}
+		model = requestModel
+	}
 	result := aisdk.StreamText(t.Context(), model, streamOpts...)
 
 	uiStream := result.ToUIMessageStream(cfg.BuildUIMessageStreamOptions()...)
@@ -1249,7 +1192,11 @@ func RunTestCaseWithServer(t *testing.T, tc TestCase, factory ProviderFactory, s
 		expectedRequests, err := LoadExpectedRequests(expectedRequestsPath)
 		require.NoError(t, err, "loading expected request inputs")
 		require.NotNil(t, ts.Requests, "test server does not expose captured request inputs")
-		CompareRequestSnapshots(t, expectedRequests, ts.Requests())
+		actualRequests := ts.Requests()
+		if requestModel != nil {
+			actualRequests = requestModel.snapshots()
+		}
+		CompareRequestSnapshots(t, expectedRequests, actualRequests)
 	}
 
 	expectedUsagePath := filepath.Join(tc.Dir, "expected-usage.json")
@@ -1435,12 +1382,9 @@ func LoadExpectedRequests(path string) ([]RequestSnapshot, error) {
 			continue
 		}
 		var request RequestSnapshot
-		dec := json.NewDecoder(strings.NewReader(line))
-		dec.UseNumber()
-		if err := dec.Decode(&request); err != nil {
+		if err := decodeRequestJSON([]byte(line), &request); err != nil {
 			return nil, fmt.Errorf("parsing expected request input: %w", err)
 		}
-		request.Body = normalizeJSONValue("", request.Body)
 		requests = append(requests, request)
 	}
 	if err := scanner.Err(); err != nil {
@@ -1569,10 +1513,12 @@ func CompareRequestSnapshots(t *testing.T, expected, actual []RequestSnapshot) {
 		require.Equalf(t, expected[i].Path, actual[i].Path, "request %d path mismatch", i)
 		require.Equalf(t, expected[i].Headers, actual[i].Headers, "request %d headers mismatch", i)
 
-		expJSON, _ := json.MarshalIndent(expected[i].Body, "", "  ")
-		actJSON, _ := json.MarshalIndent(actual[i].Body, "", "  ")
-		require.Equalf(t, expected[i].Body, actual[i].Body,
-			"request %d body mismatch\nexpected:\n%s\nactual:\n%s", i, expJSON, actJSON)
+		if !requestBodiesEqual(expected[i], actual[i]) {
+			expJSON, _ := json.MarshalIndent(expected[i].Body, "", "  ")
+			actJSON, _ := json.MarshalIndent(actual[i].Body, "", "  ")
+			require.FailNowf(t, "request body mismatch",
+				"request %d body mismatch\nexpected:\n%s\nactual:\n%s", i, expJSON, actJSON)
+		}
 	}
 
 	require.Equalf(t, len(expected), len(actual),

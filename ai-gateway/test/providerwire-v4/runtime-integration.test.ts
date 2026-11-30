@@ -18,7 +18,7 @@ import { fileInputGoldenCase } from "./request-cases";
 import { validateStreamEvent, validateUnarySuccess } from "./schema";
 import { generateText, Output, jsonSchema, stepCountIs, streamText, tool, uiMessageChunkSchema, wrapLanguageModel } from "ai";
 import packageManifest from "./package.json" with { type: "json" };
-import { buildTools, loadConfig, mockId, normalizeRequestSnapshot, writeRequestSnapshots } from "../../../test/conformance/tools/common.mts";
+import { buildTools, loadConfig, mockId, normalizeRequestSnapshot, requestSnapshotForComparison } from "../../../test/conformance/tools/common.mts";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = resolve(TEST_DIR, "testserver");
@@ -793,19 +793,12 @@ describe("authentic metadata replay with unchanged direct expectations", () => {
       const requests = (await captured()).requests.slice(before);
       assert.equal(requests.length, expectedRequests.length * 2);
       const normalized = requests.map(request => normalizeRequestSnapshot(fixture.family, request, request.body));
-      const snapshotDir = mkdtempSync(join(tmpdir(), "gateway-metadata-replay-"));
-      try {
-        const expected = readFileSync(join(dir, "expected-requests.jsonl"), "utf8");
-        for (const [client, snapshots] of [
-          ["typescript", normalized.slice(0, expectedRequests.length)],
-          ["go", normalized.slice(expectedRequests.length)],
-        ] as const) {
-          const path = join(snapshotDir, `${client}.jsonl`);
-          writeRequestSnapshots(path, snapshots);
-          assert.equal(readFileSync(path, "utf8"), expected, `${client} native request snapshots`);
-        }
-      } finally {
-        rmSync(snapshotDir, { recursive: true, force: true });
+      const project = (snapshot: (typeof normalized)[number]) => requestSnapshotForComparison(fixture.family, snapshot);
+      for (const [client, snapshots] of [
+        ["typescript", normalized.slice(0, expectedRequests.length)],
+        ["go", normalized.slice(expectedRequests.length)],
+      ] as const) {
+        assert.deepEqual(snapshots.map(project), expectedRequests.map(project), `${client} native request snapshots`);
       }
     });
   }
