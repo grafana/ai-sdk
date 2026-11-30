@@ -331,9 +331,10 @@ func failedAttemptsError(failures []failedAttempt) error {
 // DefaultDecider is the decider New installs. It returns true (try next
 // candidate) for retryable API errors and unknown errors, and false (stop) for
 // non-retryable API errors and [ErrStreamBufferLimit]. It also returns false for
-// context-window/context-length failures, because the next candidate would fail
-// identically. A custom decider passed to [Model.WithDecider] can delegate to it
-// for the errors it does not decide itself.
+// HTTP 400 errors with a context-window phrase in Message or Data, even if
+// explicitly retryable. This conservative heuristic can match unrelated text
+// and does not establish whether a different candidate could accept the input.
+// A custom decider passed to [Model.WithDecider] can delegate to it.
 func DefaultDecider(err error) bool {
 	if errors.Is(err, ErrStreamBufferLimit) {
 		return false
@@ -353,10 +354,8 @@ func DefaultDecider(err error) bool {
 // upstream has no context-window error category, and we do not expose one.
 var contextLengthSignal = regexp.MustCompile(`(?i)context (length|window)|maximum context|too many tokens|prompt is too long`)
 
-// isContextWindowError reports whether apiErr represents a context-window/
-// context-length overflow. Anthropic surfaces this as an invalid_request_error
-// at HTTP 400 with a context-length message rather than a dedicated type, so we
-// match on status plus the structured Data/Message signal.
+// isContextWindowError uses HTTP 400 and a text signal because providers such
+// as Anthropic can report overflow without a dedicated error type.
 func isContextWindowError(apiErr *provider.APICallError) bool {
 	if apiErr.StatusCode != 400 {
 		return false

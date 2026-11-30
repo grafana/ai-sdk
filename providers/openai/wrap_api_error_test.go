@@ -68,7 +68,7 @@ func TestDoStream_NestedSSEErrorReturnsStructuredError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("X-Test-Response", "present")
-		_, _ = w.Write([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"quota exhausted\",\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\"}}\n\n"))
+		_, _ = w.Write([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"quota exhausted\",\"type\":\"insufficient_quota\"}}\n\n"))
 	}))
 	defer srv.Close()
 
@@ -81,19 +81,24 @@ func TestDoStream_NestedSSEErrorReturnsStructuredError(t *testing.T) {
 	var apiErr *provider.APICallError
 	require.True(t, errors.As(err, &apiErr))
 	assert.Equal(t, 429, apiErr.StatusCode)
-	assert.True(t, apiErr.IsRetryable)
+	assert.False(t, apiErr.IsRetryable)
 	assert.Contains(t, apiErr.URL, srv.URL)
 	assert.Equal(t, []string{"present"}, apiErr.ResponseHeaders["X-Test-Response"])
-	assert.JSONEq(t, `{"type":"error","error":{"message":"quota exhausted","type":"insufficient_quota","code":"insufficient_quota"}}`, string(apiErr.Data))
+	assert.JSONEq(t, `{"type":"error","error":{"message":"quota exhausted","type":"insufficient_quota"}}`, string(apiErr.Data))
 }
 
 func TestDoStream_LateNestedSSEErrorEmitsErrorAndFinish(t *testing.T) {
+	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher := w.(http.Flusher)
 		_, _ = w.Write([]byte("data: {\"type\":\"response.in_progress\",\"sequence_number\":1,\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\n"))
 		flusher.Flush()
-		time.Sleep(acceptedStreamErrorGrace + 25*time.Millisecond)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
 		_, _ = w.Write([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"late quota error\",\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\"}}\n\n"))
 		flusher.Flush()
 	}))
@@ -102,8 +107,11 @@ func TestDoStream_LateNestedSSEErrorEmitsErrorAndFinish(t *testing.T) {
 	m := NewResponses("test-key", "gpt-4o",
 		WithRequestOptions(option.WithBaseURL(srv.URL), option.WithHTTPClient(srv.Client()), option.WithMaxRetries(0)),
 	)
-	result, err := m.DoStream(context.Background(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("hi")}})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	result, err := m.DoStream(ctx, provider.CallOptions{Prompt: []provider.Message{provider.UserText("hi")}})
 	require.NoError(t, err)
+	close(release)
 
 	var errorsSeen, finishesSeen int
 	for part := range result.Stream {
@@ -112,6 +120,7 @@ func TestDoStream_LateNestedSSEErrorEmitsErrorAndFinish(t *testing.T) {
 			errorsSeen++
 			require.NotNil(t, part.APICallError)
 			assert.Equal(t, 429, part.APICallError.StatusCode)
+			assert.False(t, part.APICallError.IsRetryable)
 		case provider.PartFinish:
 			finishesSeen++
 			require.NotNil(t, part.FinishReason)
@@ -205,7 +214,7 @@ func (*fallbackSuccessModel) DoStream(context.Context, provider.CallOptions) (*p
 func TestDoStream_NestedSSEErrorAllowsFallback(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"quota exhausted\",\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\"}}\n\n"))
+		_, _ = w.Write([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"rate limit reached\",\"type\":\"rate_limit_error\",\"code\":\"rate_limit_exceeded\"}}\n\n"))
 	}))
 	defer srv.Close()
 
