@@ -42,21 +42,31 @@ func TestStreamPart_WireProjection(t *testing.T) {
 	}
 }
 
-func TestStreamPart_ZeroTimestampRejectsInvalidOffset(t *testing.T) {
-	timestamp := time.Date(1, 1, 2, 0, 0, 0, 0, time.FixedZone("invalid", 24*60*60))
-	require.True(t, timestamp.IsZero())
-	_, err := json.Marshal(StreamPart{Type: PartResponseMeta, Timestamp: timestamp})
+func TestStreamPart_TimestampOnlyValidatesEmittedValue(t *testing.T) {
+	zero := time.Date(1, 1, 2, 0, 0, 0, 0, time.FixedZone("invalid", 24*60*60))
+	require.True(t, zero.IsZero())
+	got, err := json.Marshal(StreamPart{Type: PartResponseMeta, Timestamp: zero})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"type":"response-metadata"}`, string(got))
+
+	_, err = json.Marshal(StreamPart{Type: PartResponseMeta, Timestamp: zero.Add(time.Second)})
 	require.Error(t, err)
 }
 
-func TestStreamPart_SourceCollisionRejectsInvalidFlatMetadata(t *testing.T) {
-	_, err := json.Marshal(StreamPart{
-		Type: PartSource,
-		Source: &SourceInfo{
-			ProviderMetadata: ProviderMetadata{"test": json.RawMessage(`{"ok":true}`)},
-		},
-		ProviderMetadata: ProviderMetadata{"test": json.RawMessage(`{`)},
-	})
+func TestStreamPart_SourceOnlyValidatesSelectedMetadata(t *testing.T) {
+	invalid := ProviderMetadata{"test": json.RawMessage(`{`)}
+	valid := ProviderMetadata{"test": json.RawMessage(`{"ok":true}`)}
+	part := StreamPart{Type: PartSource, Source: &SourceInfo{ProviderMetadata: valid}, ProviderMetadata: invalid}
+	got, err := json.Marshal(part)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"type":"source","providerMetadata":{"test":{"ok":true}}}`, string(got))
+
+	part.Source.ProviderMetadata = nil
+	_, err = json.Marshal(part)
+	require.Error(t, err)
+
+	part.Source.ProviderMetadata, part.ProviderMetadata = invalid, valid
+	_, err = json.Marshal(part)
 	require.Error(t, err)
 }
 

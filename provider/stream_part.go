@@ -217,6 +217,7 @@ const streamTimestampLayout = "2006-01-02T15:04:05.000Z"
 
 // MarshalJSON emits the LanguageModelV4 wire shape, keeping the flat struct's
 // tags except where a variant requires different field names or presence.
+// Zero timestamps and flat metadata replaced by source metadata are not validated.
 func (p StreamPart) MarshalJSON() ([]byte, error) {
 	type alias StreamPart
 	wire := struct {
@@ -230,11 +231,11 @@ func (p StreamPart) MarshalJSON() ([]byte, error) {
 		Error      *APICallError `json:"error,omitempty"`
 	}{alias: (*alias)(&p)}
 
-	var buf [64]byte
-	if _, err := p.Timestamp.AppendText(buf[:0]); err != nil {
-		return nil, err
-	}
 	if !p.Timestamp.IsZero() {
+		var buf [64]byte
+		if _, err := p.Timestamp.AppendText(buf[:0]); err != nil {
+			return nil, err
+		}
 		wire.Timestamp = p.Timestamp.UTC().Format(streamTimestampLayout)
 	}
 	if p.Delta != "" {
@@ -268,11 +269,6 @@ func (p StreamPart) MarshalJSON() ([]byte, error) {
 			wire.URL = s.URL
 			p.ID, p.Title, p.MediaType, p.Filename = s.ID, s.Title, s.MediaType, s.Filename
 			if len(s.ProviderMetadata) > 0 {
-				if len(p.ProviderMetadata) > 0 {
-					if _, err := json.Marshal(p.ProviderMetadata); err != nil {
-						return nil, err
-					}
-				}
 				p.ProviderMetadata = s.ProviderMetadata
 			}
 		}
