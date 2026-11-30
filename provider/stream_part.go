@@ -230,11 +230,11 @@ func (p StreamPart) MarshalJSON() ([]byte, error) {
 		Error      *APICallError `json:"error,omitempty"`
 	}{alias: (*alias)(&p)}
 
+	var buf [64]byte
+	if _, err := p.Timestamp.AppendText(buf[:0]); err != nil {
+		return nil, err
+	}
 	if !p.Timestamp.IsZero() {
-		var buf [64]byte
-		if _, err := p.Timestamp.AppendText(buf[:0]); err != nil {
-			return nil, err
-		}
 		wire.Timestamp = p.Timestamp.UTC().Format(streamTimestampLayout)
 	}
 	if p.Delta != "" {

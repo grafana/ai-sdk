@@ -42,6 +42,13 @@ func TestStreamPart_WireProjection(t *testing.T) {
 	}
 }
 
+func TestStreamPart_ZeroTimestampRejectsInvalidOffset(t *testing.T) {
+	timestamp := time.Date(1, 1, 2, 0, 0, 0, 0, time.FixedZone("invalid", 24*60*60))
+	require.True(t, timestamp.IsZero())
+	_, err := json.Marshal(StreamPart{Type: PartResponseMeta, Timestamp: timestamp})
+	require.Error(t, err)
+}
+
 func TestStreamPart_SourceCollisionRejectsInvalidFlatMetadata(t *testing.T) {
 	_, err := json.Marshal(StreamPart{
 		Type: PartSource,
