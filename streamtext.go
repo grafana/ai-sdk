@@ -2196,18 +2196,6 @@ func (r *StreamTextResult) emitPartialOutput(out Output, text string) bool {
 	return true
 }
 
-func canonicalPartialJSON(data json.RawMessage) (string, error) {
-	var value any
-	if err := json.Unmarshal(data, &value); err != nil {
-		return "", err
-	}
-	canonical, err := json.Marshal(value)
-	if err != nil {
-		return "", err
-	}
-	return string(canonical), nil
-}
-
 func (r *StreamTextResult) emitError(err error, onError func(error)) {
 	r.emitStreamError(err, onError)
 	r.emit(StreamFinish{})
