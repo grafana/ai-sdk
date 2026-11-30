@@ -741,7 +741,7 @@ type responseInputTransformation struct {
 }
 
 func responseInputTransformations(resp *responses.Response) []responseInputTransformation {
-	raw := resp.JSON.ExtraFields["input_transformations"].Raw()
+	raw := resp.JSON.InputTransformations.Raw()
 	if raw == "" {
 		return nil
 	}
