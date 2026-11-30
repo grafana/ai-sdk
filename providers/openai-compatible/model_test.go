@@ -1307,7 +1307,7 @@ func TestDoStreamUsageIgnoresTotalTokensForGenericReasoningAccounting(t *testing
 	require.Equal(t, 10, *finish.Usage.OutputTokens.Reasoning)
 }
 
-func TestDoStreamProcessesFinalDataLineAtEOF(t *testing.T) {
+func TestDoStreamDiscardsUnterminatedFinishAtEOF(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1327,10 +1327,12 @@ func TestDoStreamProcessesFinalDataLineAtEOF(t *testing.T) {
 	parts := collectStreamParts(result)
 	finish := parts[len(parts)-1]
 	require.Equal(t, provider.PartFinish, finish.Type)
-	require.Equal(t, provider.FinishReasonStop, finish.FinishReason.Unified)
-	require.NotNil(t, finish.Usage)
-	require.Equal(t, 2, *finish.Usage.InputTokens.Total)
-	require.Equal(t, 3, *finish.Usage.OutputTokens.Total)
+	require.Equal(t, provider.FinishReasonError, finish.FinishReason.Unified)
+	require.Nil(t, finish.Usage.InputTokens.Total)
+	require.Nil(t, finish.Usage.OutputTokens.Total)
+	require.Equal(t, provider.PartError, parts[len(parts)-2].Type)
+	require.ErrorContains(t, parts[len(parts)-2].APICallError, "response stream ended without a finish reason")
+	require.Contains(t, parts, provider.StreamPart{Type: provider.PartTextDelta, ID: "txt-0", Delta: "hello"})
 }
 
 func TestDoStreamStructuredError(t *testing.T) {

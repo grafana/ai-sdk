@@ -1,7 +1,6 @@
 package openaicompatible
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/grafana/ai-sdk/internal/sse"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -71,7 +71,7 @@ func (m *model) runStream(ctx context.Context, endpoint string, requestBody []by
 		return
 	}
 
-	reader := newOpenAISSEReader(body)
+	reader := sse.NewReader(body)
 	firstChunk := true
 	for {
 		data, err := reader.Next()
@@ -526,54 +526,5 @@ func sendStreamPart(ctx context.Context, ch chan<- provider.StreamPart, part pro
 		return false
 	case ch <- part:
 		return true
-	}
-}
-
-type openAISSEReader struct {
-	br *bufio.Reader
-}
-
-func newOpenAISSEReader(r io.Reader) *openAISSEReader {
-	return &openAISSEReader{br: bufio.NewReader(r)}
-}
-
-func (r *openAISSEReader) Next() ([]byte, error) {
-	var data strings.Builder
-	for {
-		line, err := r.br.ReadString('\n')
-		eof := errors.Is(err, io.EOF)
-		if err != nil && !eof {
-			return nil, err
-		}
-
-		if line != "" {
-			line = strings.TrimRight(line, "\r\n")
-			if line == "" {
-				if data.Len() == 0 {
-					if eof {
-						return nil, io.EOF
-					}
-					continue
-				}
-				return []byte(data.String()), nil
-			}
-			if !strings.HasPrefix(line, ":") {
-				field, value, ok := strings.Cut(line, ":")
-				if ok && field == "data" {
-					value = strings.TrimPrefix(value, " ")
-					if data.Len() > 0 {
-						data.WriteByte('\n')
-					}
-					data.WriteString(value)
-				}
-			}
-		}
-
-		if eof {
-			if data.Len() == 0 {
-				return nil, io.EOF
-			}
-			return []byte(data.String()), nil
-		}
 	}
 }

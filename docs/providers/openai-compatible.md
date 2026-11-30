@@ -91,6 +91,13 @@ Per-call `OpenAIOptions` cover compatible reasoning and schema settings where
 the server supports them. Unsupported values may be ignored or rejected by the
 server, so include the target implementation in integration tests.
 
+## Terminate streamed events with a blank line
+
+Compatible servers must end each SSE event with a blank line. A final
+`data:` frame without that delimiter is discarded, including any finish reason
+or usage it carries. If the stream otherwise ends cleanly without a finish
+reason or a prior terminal error, it reports a missing-finish error.
+
 ## Recognize refusals
 
 A refusal the server returns instead of content arrives as text, and a `stop`

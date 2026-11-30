@@ -36,6 +36,7 @@ import {
   normalizeRequestSnapshot,
   writeRequestSnapshots,
 } from "./common.mts";
+import { captureSSEFixture } from "./sse-capture.mts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CONFORMANCE_ROOT = resolve(__dirname, "..");
@@ -55,7 +56,7 @@ const PROVIDER_BASE_URLS: Record<string, string> = {
 
 async function startRecordingProxy(
   providerName: string,
-  onResponse: (index: number, body: string) => void,
+  onResponse: (index: number, body: Buffer) => void,
   onRequest: (index: number, request: RequestSnapshot) => void,
 ): Promise<{ port: number; close: () => Promise<void> }> {
   let callIndex = 0;
@@ -115,15 +116,7 @@ async function startRecordingProxy(
 
             proxyRes.on("end", () => {
               clientRes.end();
-              const fullBuf = Buffer.concat(responseChunks);
-              let lines: string[];
-              if (providerName === "bedrock") {
-                lines = decodeBedrockEventStreamToJSONLines(fullBuf);
-              } else {
-                const fullBody = fullBuf.toString("utf8");
-                lines = extractDataLines(fullBody);
-              }
-              onResponse(currentIndex, lines.join("\n") + "\n");
+              onResponse(currentIndex, Buffer.concat(responseChunks));
             });
           }
         );
@@ -149,14 +142,6 @@ async function startRecordingProxy(
       });
     });
   });
-}
-
-function extractDataLines(sseBody: string): string[] {
-  return sseBody
-    .split("\n")
-    .filter((line) => line.startsWith("data: "))
-    .map((line) => line.slice(6).trim())
-    .filter((line) => line !== "[DONE]" && line !== "");
 }
 
 // makeBedrockFetchTap returns a fetch implementation that delegates to the
@@ -480,7 +465,7 @@ export function commitRecording(dir: string, writeStagedFiles: (stageDir: string
   }
 }
 
-async function recordTestCase(tc: TestCase): Promise<void> {
+export async function recordTestCase(tc: TestCase): Promise<void> {
   const resolved = resolveRecordingPlaceholders(loadConfig(tc.dir));
   const cfg = {
     ...resolved.value,
@@ -496,6 +481,7 @@ async function recordTestCase(tc: TestCase): Promise<void> {
   }
 
   const fixtures: Map<number, string> = new Map();
+  const sseCaptures = new Map<number, Buffer>();
   const requestSnapshots: Map<number, RequestSnapshot> = new Map();
 
   let port = 0;
@@ -522,7 +508,7 @@ async function recordTestCase(tc: TestCase): Promise<void> {
     const proxy = await startRecordingProxy(
       tc.provider,
       (index, body) => {
-        fixtures.set(index, body);
+        sseCaptures.set(index, body);
       },
       (index, request) => {
         requestSnapshots.set(
@@ -606,6 +592,9 @@ async function recordTestCase(tc: TestCase): Promise<void> {
     }
     await waitForCaptures();
 
+    for (const [index, body] of sseCaptures) {
+      fixtures.set(index, captureSSEFixture(body, `${tc.dir}: step ${index + 1}`, tc.provider));
+    }
     if (fixtures.size !== requestSnapshots.size) {
       throw new Error(
         `Captured ${fixtures.size} response(s) for ${requestSnapshots.size} request(s)`,
