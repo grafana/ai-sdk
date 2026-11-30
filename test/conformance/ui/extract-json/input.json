@@ -1,0 +1,28 @@
+{
+  "default": [
+    {"type":"text-start","id":"a"},
+    {"type":"text-start","id":"b"},
+    {"type":"text-delta","id":"a","delta":"``"},
+    {"type":"text-delta","id":"b","delta":"{\"n\":    "},
+    {"type":"text-delta","id":"a","delta":"`json\n{\"text\":\"😀0123456789"},
+    {"type":"text-delta","id":"a","delta":"  ``"},
+    {"type":"text-delta","id":"b","delta":"2}"},
+    {"type":"text-delta","id":"a","delta":"`  ticks\"}\n  `"},
+    {"type":"text-delta","id":"a","delta":"``      "},
+    {"type":"text-delta","id":"a","delta":"                         \t\r\n"},
+    {"type":"text-end","id":"b"},
+    {"type":"text-delta","id":"a","delta":"                   \u00a0\ufeff"},
+    {"type":"text-end","id":"a"}
+  ],
+  "custom": [
+    {"type":"text-start","id":"a"},
+    {"type":"text-start","id":"b"},
+    {"type":"text-delta","id":"a","delta":"PREFIX{\"text\":\"😀0123456789\"}"},
+    {"type":"text-delta","id":"b","delta":"PREFIX{\"n\":    "},
+    {"type":"text-delta","id":"a","delta":"SUF"},
+    {"type":"text-delta","id":"b","delta":"2}SUFFIX"},
+    {"type":"text-end","id":"b"},
+    {"type":"text-delta","id":"a","delta":"FIX"},
+    {"type":"text-end","id":"a"}
+  ]
+}
