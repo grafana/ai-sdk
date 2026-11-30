@@ -224,6 +224,7 @@ const streamTimestampLayout = "2006-01-02T15:04:05.000Z"
 // from upstream, and re-marshaling. The transformed types and their mappings:
 //
 //   - text-delta / reasoning-delta / tool-input-delta: preserves the required `delta` field when empty
+//   - tool-call: preserves the required `input` field when empty
 //   - tool-result: suppresses the Go-only `providerExecuted` field
 //   - source:                nested `source` -> flat `sourceType`/`id`/`url`/`title`/`mediaType`/`filename`
 //   - error:                 `apiCallError` -> `error`
@@ -283,6 +284,10 @@ func (p StreamPart) MarshalJSON() ([]byte, error) {
 			return nil, derr
 		}
 		m["delta"] = delta
+	case PartToolCall:
+		if p.Input == "" {
+			m["input"] = json.RawMessage(`""`)
+		}
 	case PartToolResult:
 		delete(m, "providerExecuted")
 	case PartSource:

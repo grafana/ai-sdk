@@ -91,6 +91,14 @@ Per-call `OpenAIOptions` cover compatible reasoning and schema settings where
 the server supports them. Unsupported values may be ignored or rejected by the
 server, so include the target implementation in integration tests.
 
+## Read tool-call arguments
+
+Direct `DoGenerate` results and completed `DoStream` tool-call parts preserve
+Chat argument strings, including empty strings, whitespace, and malformed
+JSON. If you use `StreamText` or `GenerateText` to execute tools, the SDK core
+uses `{}` for blank arguments and rejects malformed nonblank arguments before
+execution.
+
 ## Recognize refusals
 
 A refusal the server returns instead of content arrives as text, and a `stop`

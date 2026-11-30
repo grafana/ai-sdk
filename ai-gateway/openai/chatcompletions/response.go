@@ -171,7 +171,11 @@ func mapGenerate(result *provider.GenerateResult, r mappedRequest, id, model str
 			hasText = true
 		case provider.ContentReasoning:
 		case provider.ContentToolCall:
-			call := toolCall{ID: p.ToolCallID, Type: kindFunction, Function: callFunction{Name: p.ToolName, Arguments: string(p.Input)}}
+			args := string(p.Input)
+			if p.Input != nil && !partialFinish(finish) && strings.TrimSpace(args) == "" {
+				args = "{}"
+			}
+			call := toolCall{ID: p.ToolCallID, Type: kindFunction, Function: callFunction{Name: p.ToolName, Arguments: args}}
 			if p.ProviderExecuted || boolValue(p.Dynamic) || boolValue(p.Preliminary) || used[call.ID] || validateCall(call, r) != nil || (!partialFinish(finish) && validateCallArguments(call, r) != nil) {
 				return out, errOutput
 			}

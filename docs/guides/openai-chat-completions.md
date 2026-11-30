@@ -85,6 +85,12 @@ Empty completions are valid. A token limit or content filter can leave function
 arguments incomplete: inspect `finish_reason` before parsing or executing a tool
 call. Successful complete strict tool calls remain schema-validated.
 
+For a completed unary tool call, the adapter represents present blank arguments
+as the string `"{}"`. For streaming tool calls, it emits `"{}"` once when an
+empty final argument string follows a start and end with no argument bytes.
+Nonempty malformed streamed arguments are not repaired. These rules apply to
+the Gateway's Chat output; direct provider results still expose raw arguments.
+
 ## Streaming and failures
 
 Use `Chat.Completions.NewStreaming` in Go or `stream: true` in TypeScript.

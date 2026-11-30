@@ -108,7 +108,9 @@ configured fallback attempts.
   fallback attempts.
 
 The Gateway runs no tools. It returns `tool_use` blocks and the client executes
-them.
+them. For a completed unary tool call, present blank arguments become
+`input: {}` in the Messages response. The adapter does not repair missing,
+malformed, or incomplete arguments.
 
 ## What is accepted and not applied
 
