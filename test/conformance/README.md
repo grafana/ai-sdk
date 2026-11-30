@@ -162,7 +162,8 @@ test/conformance/
     recorded/                    # unmodified real provider captures
       <test-name>/
         config.yaml              # includes prompt for provenance and re-recording
-        input.chunks.txt         # or input-1.chunks.txt, input-2.chunks.txt for multi-step
+        input.sse                # new SSE recordings; input-N.sse for multi-step
+                                 # legacy and Bedrock use .chunks.txt
         expected.jsonl
         expected-requests.jsonl
 ```
@@ -622,9 +623,12 @@ a complete identity HTTP response, and a final LF-terminated blank line.
 A legal bare-CR ending or a comment tail without that blank line can be refused
 by the recorder. Bedrock and existing `.chunks.txt` fixtures are unchanged.
 
-### 4. Run the conformance test
+### 4. Regenerate offline and run the conformance test
+
+Generate the provider-part expectations before testing the fixture:
 
 ```bash
+pnpm --filter @ai-sdk/conformance-tools generate --scenario <test-name>
 mise run test-conformance
 ```
 

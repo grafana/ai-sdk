@@ -36,6 +36,7 @@ import {
   normalizeRequestSnapshot,
   writeRequestSnapshots,
 } from "./common.mts";
+import { isStreamingInput } from "./fixture-inventory.mts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CONFORMANCE_ROOT = resolve(__dirname, "..");
@@ -55,13 +56,11 @@ const PROVIDER_BASE_URLS: Record<string, string> = {
 
 async function startRecordingProxy(
   providerName: string,
+  targetBase: string,
   onResponse: (index: number, body: Buffer) => void,
   onRequest: (index: number, request: RequestSnapshot) => void,
 ): Promise<{ port: number; close: () => Promise<void> }> {
   let callIndex = 0;
-  const targetBase = PROVIDER_BASE_URLS[providerName];
-  if (!targetBase) throw new Error(`No base URL for provider: ${providerName}`);
-
   const targetURL = new URL(targetBase);
 
   const server = createServer(
@@ -115,7 +114,7 @@ async function startRecordingProxy(
             });
             proxyRes.on("end", () => {
               const mediaType = proxyRes.headers["content-type"]?.split(";")[0].trim().toLowerCase();
-              const encoding = proxyRes.headers["content-encoding"];
+              const encoding = proxyRes.headers["content-encoding"]?.toLowerCase();
               if (
                 proxyRes.complete && proxyRes.statusCode === 200 && mediaType === "text/event-stream" &&
                 (encoding === undefined || encoding === "identity")
@@ -404,32 +403,32 @@ function normalizeRecordingSnapshot(
 export function commitRecording(dir: string, writeStagedFiles: (stageDir: string) => void): void {
   const stageDir = mkdtempSync(join(dir, ".recording-"));
   const backupDir = join(stageDir, "backup");
-  const inputPattern = /^input(?:-([1-9]\d*))?\.(chunks\.txt|sse)$/;
-  const isManaged = (name: string) => inputPattern.test(name) ||
+  const isManaged = (name: string) => /^input(?:-\d+)?\.(?:chunks\.txt|sse)$/.test(name) ||
     name === "expected.jsonl" || name === "expected-requests.jsonl";
   let removeStage = true;
 
   try {
     writeStagedFiles(stageDir);
-    const stagedNames = readdirSync(stageDir).filter(isManaged);
-    const stagedInputs = stagedNames
-      .map(name => inputPattern.exec(name))
-      .filter((match): match is RegExpExecArray => match !== null);
-    const indices = stagedInputs.map(match => Number(match[1] ?? 0)).sort((a, b) => a - b);
-    const completeInputs = (indices.length === 1 && indices[0] === 0) ||
-      indices.every((number, index) => number === index + 1);
-    const formats = new Set(stagedInputs.map(match => match[2]));
+    const names = readdirSync(stageDir);
+    const stagedNames = names.filter(isManaged);
+    const stagedInputs = names.filter(isStreamingInput);
+    const suffix = stagedInputs.some(name => name.endsWith(".sse")) ? ".sse" : ".chunks.txt";
+    const completeInputs = (stagedInputs.length === 1 && stagedInputs[0] === "input" + suffix) ||
+      stagedInputs.every((_, i) => stagedInputs.includes(`input-${i + 1}${suffix}`));
     if (
       !stagedNames.includes("expected.jsonl") ||
       !stagedNames.includes("expected-requests.jsonl") ||
-      formats.size !== 1 ||
-      !completeInputs
+      names.includes("input.response.json") || stagedInputs.length === 0 || !completeInputs
     ) {
       throw new Error("recording did not stage a complete fixture set");
     }
 
+    const destination = readdirSync(dir);
+    if (destination.some(name => name === "input.response.json" || (isStreamingInput(name) && !isManaged(name)))) {
+      throw new Error(`${dir}: incompatible existing replay inputs`);
+    }
     mkdirSync(backupDir);
-    const existingNames = readdirSync(dir).filter(isManaged);
+    const existingNames = destination.filter(isManaged);
     const movedBackups: string[] = [];
     const committed: string[] = [];
     try {
@@ -473,7 +472,7 @@ export function commitRecording(dir: string, writeStagedFiles: (stageDir: string
   }
 }
 
-export async function recordTestCase(tc: TestCase): Promise<void> {
+export async function recordTestCase(tc: TestCase, targetBase = PROVIDER_BASE_URLS[tc.provider]): Promise<void> {
   const resolved = resolveRecordingPlaceholders(loadConfig(tc.dir));
   const cfg = {
     ...resolved.value,
@@ -512,8 +511,10 @@ export async function recordTestCase(tc: TestCase): Promise<void> {
     bedrockFetch = tap.fetch;
     waitForCaptures = tap.waitForCaptures;
   } else {
+    if (!targetBase) throw new Error(`No base URL for provider: ${tc.provider}`);
     const proxy = await startRecordingProxy(
       tc.provider,
+      targetBase,
       (index, body) => {
         fixtures.set(index, body);
       },
@@ -601,7 +602,8 @@ export async function recordTestCase(tc: TestCase): Promise<void> {
     }
     await waitForCaptures();
 
-    if (tc.provider !== "bedrock" && streamFailed) {
+    if (tc.provider !== "bedrock" &&
+        (streamFailed || (await result.steps).some(step => step.finishReason === "error"))) {
       throw new Error(`${tc.dir}: provider stream failed; no fixtures replaced`);
     }
     if (fixtures.size !== requestSnapshots.size) {

@@ -7,6 +7,7 @@ import {
   readdirSync,
   existsSync,
   rmSync,
+  type Dirent,
 } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -49,17 +50,16 @@ import {
   unsupportedGenerateFields,
   writeRequestSnapshots,
 } from "./common.mts";
+import { isStreamingInput } from "./fixture-inventory.mts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CONFORMANCE_ROOT = resolve(__dirname, "..");
 
 // --- Fixtures ---
 
-function loadFixtures(dir: string, framing: Framing): (string | Buffer)[] {
-  const entries = readdirSync(dir, { withFileTypes: true })
-    .filter(entry => /^input.*\.(?:sse|chunks\.txt)$/.test(entry.name));
+function loadFixtures(dir: string, framing: Framing, entries: Dirent[]): (string | Buffer)[] {
   const raw = entries.some(entry => entry.name.endsWith(".sse"));
-  if (existsSync(join(dir, "input.response.json")) || (raw && framing !== "sse")) {
+  if (raw && framing !== "sse") {
     throw new Error(`${dir}: incompatible streaming replay inputs`);
   }
 
@@ -493,16 +493,20 @@ function normalizeOpenAIApprovalToolCallIds(
 
 export async function generateExpected(tc: TestCase): Promise<void> {
   const cfg = loadConfig(tc.dir);
+  const inputs = readdirSync(tc.dir, { withFileTypes: true });
+  const unary = inputs.find(entry => entry.name === "input.response.json");
+  const streaming = inputs.filter(entry => isStreamingInput(entry.name));
   if (cfg.operation === "generate") {
+    if (!unary?.isFile() || streaming.length > 0) {
+      throw new Error(`${tc.dir}: unary replay requires only input.response.json`);
+    }
     await generateExpectedResponse(tc);
     return;
   }
-  const fixtures = loadFixtures(tc.dir, framingFor(tc.provider));
-
-  if (fixtures.length === 0) {
-    console.error(`  SKIP: no fixture files found`);
-    return;
+  if (unary || streaming.length === 0) {
+    throw new Error(`${tc.dir}: streaming replay requires only streaming inputs`);
   }
+  const fixtures = loadFixtures(tc.dir, framingFor(tc.provider), streaming);
 
   const { port, close, requests, calls } = await startReplayServer(
     tc.provider,

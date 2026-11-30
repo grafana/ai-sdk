@@ -1,6 +1,10 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
+export function isStreamingInput(name: string): boolean {
+  return /^input.*\.(?:sse|chunks\.txt)$/.test(name);
+}
+
 const providerInputPattern = /^(?:input(?:-\d+)?\.(?:chunks\.txt|sse)|input\.response\.json)$/;
 
 export function listProviderInputFiles(root: string): string[] {
