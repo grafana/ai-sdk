@@ -71,6 +71,17 @@ discriminators are discarded also fail closed rather than becoming ordinary
 tool calls. The client adds available conversation and trace correlation to hook
 requests; media remains excluded.
 
+Recording and hook requests normalize tool-call inputs and tool schemas using
+ordinary JSON object semantics: the last member with the same decoded name
+wins, and different casing denotes a different name. Number spellings are
+preserved. When matching retained tools and parts, the middleware ignores
+formatting and object member order but distinguishes number spellings such as
+`1` and `1.0`. A match keeps the original payload and provider fields.
+Malformed JSON that remains after client normalization still fails
+reconstruction; the recording mapper instead copies opaque bytes unchanged.
+The duplicate-member rule does not apply to original signed-reasoning metadata,
+which still requires exactly one non-empty signature.
+
 ## Record media
 
 Recording maps provider `file` and `reasoning-file` content to Agent

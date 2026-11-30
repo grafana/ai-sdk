@@ -41,7 +41,7 @@ func TestProjectRawValue(t *testing.T) {
 		},
 		{name: "invalid UTF-8", raw: "{\"delta\":\"\xff\"}", absent: true},
 		{name: "duplicate key", raw: `{"response":{"tools":[{"type":"mcp","headers":{"a":"secret-header"}}]},"response":{}}`, absent: true},
-		{name: "duplicate key after unescaping", raw: `{"tools":[{"type":"mcp","headers":{"a":"secret-header"},"type":"function"}]}`, absent: true},
+		{name: "duplicate key after unescaping", raw: `{"tools":[{"type":"mcp","headers":{"a":"secret-header"},"\u0074ype":"function"}]}`, absent: true},
 		{name: "duplicate key in array element", raw: `[{"a":1},{"a":1,"a":2}]`, absent: true},
 		{name: "repeated keys in sibling objects", raw: `[{"a":1},{"a":{"a":[]}}]`, want: `[{"a":1},{"a":{"a":[]}}]`},
 		{name: "unescaped surrogate kept when nothing changes", raw: `{"note":"\ud800"}`, want: `{"note":"\ud800"}`},
@@ -118,6 +118,7 @@ func TestRuntimeRawOutput(t *testing.T) {
 			{Type: provider.PartRaw, RawValue: json.RawMessage(" \n")},
 			// Adapters check JSON syntax only, so invalid UTF-8 can arrive.
 			{Type: provider.PartRaw, RawValue: json.RawMessage("{\"delta\":\"\xff\"}")},
+			{Type: provider.PartRaw, RawValue: json.RawMessage(`{"response":{"tools":[{"type":"mcp","headers":{"Authorization":"Bearer secret-ambiguous"},"\u0074ype":"function"}]}}`)},
 			{Type: provider.PartTextDelta, ID: "a", Delta: "hello"},
 			{Type: provider.PartRaw, RawValue: json.RawMessage(`{"type":"message_stop"}`)},
 			{Type: provider.PartTextEnd, ID: "a"},

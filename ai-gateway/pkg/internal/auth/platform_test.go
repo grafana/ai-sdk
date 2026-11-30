@@ -205,6 +205,63 @@ func TestSigningKeys(t *testing.T) {
 	}
 }
 
+func TestSigningKeys_InlineMemberDecodingAndKeySelection(t *testing.T) {
+	host := newHost(t, platformhost.TopologyCloud)
+	raw, err := host.JWKS()
+	require.NoError(t, err)
+	var set jose.JSONWebKeySet
+	require.NoError(t, json.Unmarshal(raw, &set))
+	require.Len(t, set.Keys, 1)
+	hostKey := set.Keys[0]
+	hostJWK, err := json.Marshal(hostKey)
+	require.NoError(t, err)
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	otherKey := jose.JSONWebKey{Key: &other.PublicKey, KeyID: "other", Algorithm: string(jose.ES256), Use: "sig"}
+	otherJWK, err := json.Marshal(otherKey)
+	require.NoError(t, err)
+
+	load := func(keysJSON string) (authn.KeyRetriever, error) {
+		return SigningKeys(func(name string) (string, bool) {
+			if name == plugin.EnvVarGrafanaJWKS {
+				return keysJSON, true
+			}
+			return "", false
+		})
+	}
+	t.Run("last field selects the set and the key id", func(t *testing.T) {
+		repeatedID := `{"KID":"discarded",` + string(hostJWK[1:])
+		keys, err := load(`{"keys":[],"Keys":[` + string(otherJWK) + `,` + repeatedID + `],"future":true}`)
+		require.NoError(t, err)
+		ctx := context.Background()
+		selected, err := keys.Get(ctx, otherKey.KeyID)
+		require.NoError(t, err)
+		assert.Equal(t, otherKey.KeyID, selected.KeyID)
+		assert.True(t, other.PublicKey.Equal(selected.Key))
+		_, err = keys.Get(ctx, "discarded")
+		require.ErrorIs(t, err, authn.ErrInvalidSigningKey)
+		authenticator, err := NewPlatformAuthenticator(PlatformConfig{PluginID: testPluginID, Group: testGroup, Keys: keys})
+		require.NoError(t, err)
+		c := chains{t: t, host: host}
+		token := c.cloud(c.service("svc-a", testNamespace))
+		info, err := authenticator.Authenticate(ctx, platformTokens{access: token})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"svc-a"}, info.GetExtra()[DirectCallerServiceKey])
+	})
+	t.Run("distinct keys with the same id are refused", func(t *testing.T) {
+		duplicate := otherKey
+		duplicate.KeyID = hostKey.KeyID
+		raw, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{hostKey, duplicate}})
+		require.NoError(t, err)
+		_, err = load(string(raw))
+		require.ErrorContains(t, err, "duplicate key IDs")
+	})
+	t.Run("second document is refused", func(t *testing.T) {
+		_, err := load(string(raw) + ` {}`)
+		require.ErrorContains(t, err, "is not a JSON Web Key Set")
+	})
+}
+
 func optional(value string) []string {
 	if value == "" {
 		return nil

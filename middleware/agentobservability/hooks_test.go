@@ -563,12 +563,12 @@ func TestApplyTransformedInput_RejectsMalformedContent(t *testing.T) {
 			}}},
 		},
 		{
-			name:     "duplicate-key tool JSON",
+			name:     "trailing tool JSON value",
 			original: []provider.Message{provider.UserText("input")},
 			transformed: agento11y.HookInput{Messages: []agento11y.Message{{
 				Role: agento11y.RoleAssistant,
 				Parts: []agento11y.Part{agento11y.ToolCallPart(agento11y.ToolCall{
-					ID: "call-1", Name: "lookup", InputJSON: json.RawMessage(`{"value":1,"\u0076alue":2}`),
+					ID: "call-1", Name: "lookup", InputJSON: json.RawMessage(`{"value":1} []`),
 				})},
 			}}},
 		},
@@ -583,12 +583,12 @@ func TestApplyTransformedInput_RejectsMalformedContent(t *testing.T) {
 			}}},
 		},
 		{
-			name:     "duplicate-key tool result JSON",
+			name:     "trailing tool result JSON value",
 			original: []provider.Message{provider.UserText("input")},
 			transformed: agento11y.HookInput{Messages: []agento11y.Message{{
 				Role: agento11y.RoleTool,
 				Parts: []agento11y.Part{agento11y.ToolResultPart(agento11y.ToolResult{
-					ToolCallID: "call-1", Name: "lookup", ContentJSON: json.RawMessage(`{"value":1,"value":2}`),
+					ToolCallID: "call-1", Name: "lookup", ContentJSON: json.RawMessage(`{"value":1} null`),
 				})},
 			}}},
 		},
@@ -676,6 +676,21 @@ func TestApplyTransformedInput_RejectsMalformedContent(t *testing.T) {
 			}}},
 		},
 		{
+			name: "duplicate reasoning signature members",
+			original: []provider.Message{provider.NewAssistantMessage(provider.ContentPart{
+				Type: provider.ContentPartTypeReasoning,
+				Text: "original",
+				ProviderOptions: provider.ProviderOptions{
+					"anthropic": provider.RawProviderOption{
+						Key: "anthropic", Raw: json.RawMessage(`{"signature":"first","\u0073ignature":"second"}`),
+					},
+				},
+			})},
+			transformed: agento11y.HookInput{Messages: []agento11y.Message{{
+				Role: agento11y.RoleAssistant, Parts: []agento11y.Part{agento11y.ThinkingPart("original")},
+			}}},
+		},
+		{
 			name:     "changed signed reasoning",
 			original: []provider.Message{provider.NewAssistantMessage(signedReasoning)},
 			transformed: agento11y.HookInput{Messages: []agento11y.Message{{
@@ -741,26 +756,33 @@ func TestApplyTransformedInput_DistinguishesLargeJSONIntegers(t *testing.T) {
 	require.ErrorIs(t, err, ErrHookTransformFailed)
 
 	duplicateInput := json.RawMessage(`{"value":1,"value":2}`)
-	require.Equal(t, string(duplicateInput), string(normalizeJSONObject(duplicateInput)))
 	duplicateCall := provider.ToolCallPart("call-2", "server_tool", duplicateInput)
 	duplicateCall.ProviderExecuted = true
 	collapsedCall := agento11y.ToolCallPart(agento11y.ToolCall{
 		ID: "call-2", Name: "server_tool", InputJSON: json.RawMessage(`{"value":2}`),
 	})
 	collapsedCall.Metadata.ProviderType = "server_tool_use"
-	_, err = applyTransformedInput(
+	retained, err := applyTransformedInput(
 		[]provider.Message{provider.NewAssistantMessage(duplicateCall)},
 		agento11y.HookInput{Messages: []agento11y.Message{{
 			Role: agento11y.RoleAssistant, Parts: []agento11y.Part{collapsedCall},
 		}}},
 	)
-	require.ErrorIs(t, err, ErrHookTransformFailed)
+	require.NoError(t, err)
+	assert.Equal(t, duplicateCall, retained[0].Content[0])
+	assert.Equal(t, `{"value":1,"value":2}`, string(duplicateInput))
 
 	duplicateSchemaTools := []provider.Tool{{
 		Type: provider.ToolTypeFunction, Name: "lookup",
 		InputSchema: json.RawMessage(`{"type":"object"}`),
 	}}
 	duplicateSchema := toolsToAgento11y(duplicateSchemaTools)[0]
+	duplicateSchema.InputSchema = json.RawMessage(`{"type":"array","\u0074ype":"object"}`)
+	retainedTools, err := applyTransformedTools(duplicateSchemaTools, []agento11y.ToolDefinition{duplicateSchema})
+	require.NoError(t, err)
+	assert.Equal(t, duplicateSchemaTools, retainedTools)
+	assert.Equal(t, `{"type":"object"}`, string(retainedTools[0].InputSchema))
+
 	duplicateSchema.InputSchema = json.RawMessage(`{"type":"object","type":"array"}`)
 	_, err = applyTransformedTools(duplicateSchemaTools, []agento11y.ToolDefinition{duplicateSchema})
 	require.ErrorIs(t, err, ErrHookTransformFailed)

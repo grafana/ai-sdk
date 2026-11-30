@@ -191,6 +191,42 @@ func TestMapGenerateResult_CanonicalRoundTrip(t *testing.T) {
 	assert.Empty(t, gen.SpanID, "SpanID is set by recorder")
 }
 
+func TestMapGenerateResult_ToolJSONNormalization(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "last member wins with exact case", raw: ` {"n":{"old":1},"N":true,"\u006e":{"keep":9007199254740993,"array":[],"veryLarge":1e400}} `, want: `{"N":true,"n":{"array":[],"keep":9007199254740993,"veryLarge":1e400}}`},
+		{name: "non-object value", raw: ` [ {}, 1.00, -0, null ] `, want: `[{},1.00,-0,null]`},
+		{name: "opaque bytes", raw: " opaque\n", want: " opaque\n"},
+		{name: "second value", raw: `{} []`, want: `{} []`},
+		{name: "invalid suffix", raw: `{} !`, want: `{} !`},
+	} {
+		raw := json.RawMessage(tc.raw)
+		params := provider.CallOptions{
+			Prompt: []provider.Message{provider.NewAssistantMessage(provider.ToolCallPart("call", "lookup", raw))},
+			Tools:  []provider.Tool{{Type: provider.ToolTypeFunction, Name: "lookup", InputSchema: raw}},
+		}
+		for _, name := range []string{"first", "second"} {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				got := MapGenerateResult(params, nil, ContextInfo{})
+				require.Len(t, got.Input, 1)
+				require.Len(t, got.Input[0].Parts, 1)
+				require.NotNil(t, got.Input[0].Parts[0].ToolCall)
+				require.Len(t, got.Tools, 1)
+				input := got.Input[0].Parts[0].ToolCall.InputJSON
+				schema := got.Tools[0].InputSchema
+				assert.Equal(t, tc.want, string(input))
+				assert.Equal(t, tc.want, string(schema))
+				input[0], schema[0] = '!', '!'
+				assert.Equal(t, tc.raw, string(raw))
+			})
+		}
+	}
+}
+
 func TestMapGenerateResult_ServerToolUsageMetadata(t *testing.T) {
 	result := &provider.GenerateResult{Usage: provider.Usage{
 		Raw: json.RawMessage(`{"server_tool_use":{"web_search_requests":2,"web_fetch_requests":1}}`),
