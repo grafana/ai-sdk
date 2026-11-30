@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -282,11 +281,12 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 
 	var toolBetas []string
 	if len(tools) > 0 {
-		if err := validateProviderToolArgs(tools); err != nil {
+		var toolWarnings []provider.Warning
+		var err error
+		p.Tools, toolWarnings, toolBetas, err = convertToolsWithStrictTools(v, tools, defaultEagerInputStreaming, supportsStrictTools)
+		if err != nil {
 			return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, err
 		}
-		var toolWarnings []provider.Warning
-		p.Tools, toolWarnings, toolBetas = convertToolsWithStrictTools(v, tools, defaultEagerInputStreaming, supportsStrictTools)
 		warnings = append(warnings, toolWarnings...)
 	}
 
@@ -2347,27 +2347,6 @@ func validateAdvisorResult(output *provider.ToolResultOutput) error {
 	return nil
 }
 
-func validateProviderToolArgs(tools []provider.Tool) error {
-	for _, tool := range tools {
-		if tool.Type != provider.ToolTypeProvider {
-			continue
-		}
-		if tool.ID == "anthropic.advisor_20260301" {
-			if err := validateAdvisorToolArgs(tool.Args); err != nil {
-				return fmt.Errorf("anthropic: invalid advisor tool arguments: %w", err)
-			}
-			continue
-		}
-		if !isWebTool(tool.ID) {
-			continue
-		}
-		if err := validateWebToolArgs(tool.ID, tool.Args); err != nil {
-			return fmt.Errorf("anthropic: invalid %s tool arguments: %w", tool.ID, err)
-		}
-	}
-	return nil
-}
-
 func isWebTool(id string) bool {
 	switch id {
 	case "anthropic.web_search_20250305", "anthropic.web_search_20260209", "anthropic.web_search_20260318",
@@ -2376,83 +2355,6 @@ func isWebTool(id string) bool {
 	default:
 		return false
 	}
-}
-
-func validateWebToolArgs(id string, args map[string]json.RawMessage) error {
-	search := strings.HasPrefix(id, "anthropic.web_search_")
-	latest := strings.HasSuffix(id, "20260318")
-	for key, raw := range args {
-		switch key {
-		case "maxUses", "maxContentTokens":
-			if key == "maxContentTokens" && search {
-				continue
-			}
-			var value *float64
-			if err := json.Unmarshal(raw, &value); err != nil || value == nil {
-				return fmt.Errorf("%s must be a number", key)
-			}
-			if math.IsInf(*value, 0) || math.IsNaN(*value) {
-				return fmt.Errorf("%s must be a finite number", key)
-			}
-		case "allowedDomains", "blockedDomains":
-			var values []json.RawMessage
-			if err := json.Unmarshal(raw, &values); err != nil || values == nil {
-				return fmt.Errorf("%s must be a string array", key)
-			}
-			for _, value := range values {
-				if !validJSONString(value) {
-					return fmt.Errorf("%s must be a string array", key)
-				}
-			}
-		case "citations":
-			if search {
-				continue
-			}
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &fields); err != nil || fields == nil || !validJSONBool(fields["enabled"]) {
-				return errors.New("citations.enabled must be a boolean")
-			}
-		case "userLocation":
-			if !search {
-				continue
-			}
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &fields); err != nil || fields == nil || !validJSONString(fields["type"]) {
-				return errors.New("userLocation.type must be approximate")
-			}
-			var locationType string
-			if err := json.Unmarshal(fields["type"], &locationType); err != nil || locationType != "approximate" {
-				return errors.New("userLocation.type must be approximate")
-			}
-			for _, name := range []string{"city", "region", "country", "timezone"} {
-				if value, ok := fields[name]; ok && !validJSONString(value) {
-					return fmt.Errorf("userLocation.%s must be a string", name)
-				}
-			}
-		case "useCache":
-			if !search && latest && !validJSONBool(raw) {
-				return errors.New("useCache must be a boolean")
-			}
-		case "responseInclusion":
-			if latest {
-				var value string
-				if err := json.Unmarshal(raw, &value); err != nil || (value != "full" && value != "excluded") {
-					return errors.New("responseInclusion must be full or excluded")
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func validJSONString(raw json.RawMessage) bool {
-	var value *string
-	return json.Unmarshal(raw, &value) == nil && value != nil
-}
-
-func validJSONBool(raw json.RawMessage) bool {
-	var value *bool
-	return json.Unmarshal(raw, &value) == nil && value != nil
 }
 
 func webToolNumberOptions(tools []provider.Tool, converted []anthropic.BetaToolUnionParam) []option.RequestOption {
@@ -2466,9 +2368,11 @@ func webToolNumberOptions(tools []provider.Tool, converted []anthropic.BetaToolU
 		if tool.Type != provider.ToolTypeProvider {
 			continue
 		}
-		_, _, warning := convertProviderTool(tool)
-		if warning != nil {
-			continue
+		if !isWebTool(tool.ID) {
+			convertedTool, _, _ := convertProviderTool(tool)
+			if convertedTool.GetName() == nil {
+				continue
+			}
 		}
 		if index >= len(converted) {
 			break
@@ -2522,20 +2426,23 @@ func validateAdvisorToolArgs(args map[string]json.RawMessage) error {
 	return nil
 }
 
-func convertTools(v *cacheControlValidator, tools []provider.Tool, defaultEagerInputStreaming bool) ([]anthropic.BetaToolUnionParam, []provider.Warning, []string) {
-	return convertToolsWithStrictTools(v, tools, defaultEagerInputStreaming, true)
-}
-
-func convertToolsWithStrictTools(v *cacheControlValidator, tools []provider.Tool, defaultEagerInputStreaming, supportsStrictTools bool) ([]anthropic.BetaToolUnionParam, []provider.Warning, []string) {
+func convertToolsWithStrictTools(v *cacheControlValidator, tools []provider.Tool, defaultEagerInputStreaming, supportsStrictTools bool) ([]anthropic.BetaToolUnionParam, []provider.Warning, []string, error) {
 	var result []anthropic.BetaToolUnionParam
 	var warnings []provider.Warning
 	betaSet := map[string]struct{}{}
 	for _, t := range tools {
 		switch t.Type {
 		case provider.ToolTypeProvider:
-			param, betas, warning := convertProviderTool(t)
-			if warning != nil {
-				warnings = append(warnings, *warning)
+			param, betas, err := convertProviderTool(t)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if param.GetName() == nil {
+				warnings = append(warnings, provider.Warning{
+					Type:    provider.WarnUnsupported,
+					Feature: fmt.Sprintf("provider tool %s", t.ID),
+					Message: fmt.Sprintf("Anthropic provider does not support provider tool: %s", t.ID),
+				})
 				continue
 			}
 			result = append(result, param)
@@ -2627,38 +2534,18 @@ func convertToolsWithStrictTools(v *cacheControlValidator, tools []provider.Tool
 	for b := range betaSet {
 		betas = append(betas, b)
 	}
-	return result, warnings, betas
+	return result, warnings, betas, nil
 }
 
-func convertProviderTool(t provider.Tool) (anthropic.BetaToolUnionParam, []string, *provider.Warning) {
+func convertProviderTool(t provider.Tool) (anthropic.BetaToolUnionParam, []string, error) {
+	if isWebTool(t.ID) {
+		param, betas, err := convertWebTool(t)
+		if err != nil {
+			return anthropic.BetaToolUnionParam{}, nil, fmt.Errorf("anthropic: invalid %s tool arguments: %w", t.ID, err)
+		}
+		return param, betas, nil
+	}
 	switch t.ID {
-	case "anthropic.web_search_20250305":
-		param := &anthropic.BetaWebSearchTool20250305Param{}
-		if raw, ok := t.Args["maxUses"]; ok {
-			var v int64
-			if json.Unmarshal(raw, &v) == nil {
-				param.MaxUses = anthropic.Int(v)
-			}
-		}
-		if raw, ok := t.Args["allowedDomains"]; ok {
-			var v []string
-			if json.Unmarshal(raw, &v) == nil {
-				param.AllowedDomains = v
-			}
-		}
-		if raw, ok := t.Args["blockedDomains"]; ok {
-			var v []string
-			if json.Unmarshal(raw, &v) == nil {
-				param.BlockedDomains = v
-			}
-		}
-		if raw, ok := t.Args["userLocation"]; ok {
-			var loc anthropic.BetaUserLocationParam
-			if json.Unmarshal(raw, &loc) == nil {
-				param.UserLocation = loc
-			}
-		}
-		return anthropic.BetaToolUnionParam{OfWebSearchTool20250305: param}, nil, nil
 
 	case "anthropic.tool_search_bm25_20251119":
 		return anthropic.BetaToolUnionParam{
@@ -2768,117 +2655,10 @@ func convertProviderTool(t provider.Tool) (anthropic.BetaToolUnionParam, []strin
 			OfMemoryTool20250818: &anthropic.BetaMemoryTool20250818Param{},
 		}, []string{"context-management-2025-06-27"}, nil
 
-	case "anthropic.web_fetch_20250910":
-		a := extractWebFetchArgs(t.Args)
-		param := &anthropic.BetaWebFetchTool20250910Param{
-			AllowedDomains: a.AllowedDomains,
-			BlockedDomains: a.BlockedDomains,
-			Citations:      a.Citations,
-		}
-		if a.HasMaxUses {
-			param.MaxUses = anthropic.Opt(a.MaxUses)
-		}
-		if a.HasMaxContent {
-			param.MaxContentTokens = anthropic.Opt(a.MaxContentTokens)
-		}
-		return anthropic.BetaToolUnionParam{OfWebFetchTool20250910: param}, []string{"web-fetch-2025-09-10"}, nil
-
-	case "anthropic.web_fetch_20260318":
-		a := extractWebFetchArgs(t.Args)
-		param := &anthropic.BetaWebFetchTool20260318Param{
-			AllowedDomains: a.AllowedDomains,
-			BlockedDomains: a.BlockedDomains,
-			Citations:      a.Citations,
-		}
-		if a.HasMaxUses {
-			param.MaxUses = anthropic.Opt(a.MaxUses)
-		}
-		if a.HasMaxContent {
-			param.MaxContentTokens = anthropic.Opt(a.MaxContentTokens)
-		}
-		if raw, ok := t.Args["useCache"]; ok {
-			var value bool
-			if json.Unmarshal(raw, &value) == nil {
-				param.UseCache = anthropic.Bool(value)
-			}
-		}
-		if raw, ok := t.Args["responseInclusion"]; ok {
-			var value string
-			if json.Unmarshal(raw, &value) == nil {
-				param.ResponseInclusion = anthropic.BetaWebFetchTool20260318ResponseInclusion(value)
-			}
-		}
-		return anthropic.BetaToolUnionParam{OfWebFetchTool20260318: param}, nil, nil
-
-	case "anthropic.web_fetch_20260209":
-		a := extractWebFetchArgs(t.Args)
-		param := &anthropic.BetaWebFetchTool20260209Param{
-			AllowedDomains: a.AllowedDomains,
-			BlockedDomains: a.BlockedDomains,
-			Citations:      a.Citations,
-		}
-		if a.HasMaxUses {
-			param.MaxUses = anthropic.Opt(a.MaxUses)
-		}
-		if a.HasMaxContent {
-			param.MaxContentTokens = anthropic.Opt(a.MaxContentTokens)
-		}
-		return anthropic.BetaToolUnionParam{OfWebFetchTool20260209: param}, []string{"code-execution-web-tools-2026-02-09"}, nil
-
-	case "anthropic.web_search_20260318":
-		param := &anthropic.BetaWebSearchTool20260318Param{}
-		if raw, ok := t.Args["maxUses"]; ok {
-			var value int64
-			if json.Unmarshal(raw, &value) == nil {
-				param.MaxUses = anthropic.Opt(value)
-			}
-		}
-		if raw, ok := t.Args["allowedDomains"]; ok {
-			_ = json.Unmarshal(raw, &param.AllowedDomains)
-		}
-		if raw, ok := t.Args["blockedDomains"]; ok {
-			_ = json.Unmarshal(raw, &param.BlockedDomains)
-		}
-		if raw, ok := t.Args["userLocation"]; ok {
-			_ = json.Unmarshal(raw, &param.UserLocation)
-		}
-		if raw, ok := t.Args["responseInclusion"]; ok {
-			var value string
-			if json.Unmarshal(raw, &value) == nil {
-				param.ResponseInclusion = anthropic.BetaWebSearchTool20260318ResponseInclusion(value)
-			}
-		}
-		return anthropic.BetaToolUnionParam{OfWebSearchTool20260318: param}, nil, nil
-
-	case "anthropic.web_search_20260209":
-		param := &anthropic.BetaWebSearchTool20260209Param{}
-		if raw, ok := t.Args["maxUses"]; ok {
-			var v int64
-			if json.Unmarshal(raw, &v) == nil {
-				param.MaxUses = anthropic.Opt(v)
-			}
-		}
-		if raw, ok := t.Args["allowedDomains"]; ok {
-			var v []string
-			if json.Unmarshal(raw, &v) == nil {
-				param.AllowedDomains = v
-			}
-		}
-		if raw, ok := t.Args["blockedDomains"]; ok {
-			var v []string
-			if json.Unmarshal(raw, &v) == nil {
-				param.BlockedDomains = v
-			}
-		}
-		if raw, ok := t.Args["userLocation"]; ok {
-			var loc anthropic.BetaUserLocationParam
-			if json.Unmarshal(raw, &loc) == nil {
-				param.UserLocation = loc
-			}
-		}
-		return anthropic.BetaToolUnionParam{OfWebSearchTool20260209: param}, []string{"code-execution-web-tools-2026-02-09"}, nil
-
 	case "anthropic.advisor_20260301":
+		if err := validateAdvisorToolArgs(t.Args); err != nil {
+			return anthropic.BetaToolUnionParam{}, nil, fmt.Errorf("anthropic: invalid advisor tool arguments: %w", err)
+		}
 		param := &anthropic.BetaAdvisorTool20260301Param{}
 		if raw, ok := t.Args["model"]; ok {
 			var model string
@@ -2913,11 +2693,7 @@ func convertProviderTool(t provider.Tool) (anthropic.BetaToolUnionParam, []strin
 		return anthropic.BetaToolUnionParam{OfAdvisorTool20260301: param}, []string{"advisor-tool-2026-03-01"}, nil
 
 	default:
-		return anthropic.BetaToolUnionParam{}, nil, &provider.Warning{
-			Type:    provider.WarnUnsupported,
-			Feature: fmt.Sprintf("provider tool %s", t.ID),
-			Message: fmt.Sprintf("Anthropic provider does not support provider tool: %s", t.ID),
-		}
+		return anthropic.BetaToolUnionParam{}, nil, nil
 	}
 }
 
@@ -2934,40 +2710,6 @@ func extractDisplayDimensions(args map[string]json.RawMessage, width, height *in
 			*height = v
 		}
 	}
-}
-
-type webFetchArgs struct {
-	MaxUses          int64
-	AllowedDomains   []string
-	BlockedDomains   []string
-	Citations        anthropic.BetaCitationsConfigParam
-	MaxContentTokens int64
-	HasMaxUses       bool
-	HasMaxContent    bool
-}
-
-func extractWebFetchArgs(args map[string]json.RawMessage) webFetchArgs {
-	var a webFetchArgs
-	if raw, ok := args["maxUses"]; ok {
-		if json.Unmarshal(raw, &a.MaxUses) == nil {
-			a.HasMaxUses = true
-		}
-	}
-	if raw, ok := args["allowedDomains"]; ok {
-		json.Unmarshal(raw, &a.AllowedDomains) //nolint:errcheck
-	}
-	if raw, ok := args["blockedDomains"]; ok {
-		json.Unmarshal(raw, &a.BlockedDomains) //nolint:errcheck
-	}
-	if raw, ok := args["citations"]; ok {
-		json.Unmarshal(raw, &a.Citations) //nolint:errcheck
-	}
-	if raw, ok := args["maxContentTokens"]; ok {
-		if json.Unmarshal(raw, &a.MaxContentTokens) == nil {
-			a.HasMaxContent = true
-		}
-	}
-	return a
 }
 
 // forcedToolChoiceWarning reports a required or named tool choice sent as auto.
