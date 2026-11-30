@@ -2,20 +2,19 @@ package aisdk
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
-	"encoding/json/jsontext"
 	"fmt"
-	"io"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"unicode/utf16"
 )
 
 type canonicalUndefined struct{}
+
+type toolDescriptionFingerprint struct {
+	Type  string `json:"type"`
+	Value string `json:"value,omitempty"`
+}
 
 // ToolDrift describes differences between two tool fingerprint maps.
 type ToolDrift struct {
@@ -26,7 +25,6 @@ type ToolDrift struct {
 
 // FingerprintTools returns a stable digest for each tool's security-relevant
 // definition fields: string description, input JSON schema, and title.
-// It returns an error if serialization would change an exact schema number.
 func FingerprintTools(tools ToolSet) (map[string]string, error) {
 	fingerprints := make(map[string]string, len(tools))
 	for name, tool := range tools {
@@ -80,18 +78,9 @@ func DetectToolDrift(current, baseline map[string]string) ToolDrift {
 }
 
 func fingerprintTool(tool Tool) (string, error) {
-	data, err := fingerprintCanonicalJSON(tool)
-	if err != nil {
-		return "", err
-	}
-	digest := sha256.Sum256(data)
-	return base64.RawURLEncoding.EncodeToString(digest[:]), nil
-}
-
-func fingerprintCanonicalJSON(tool Tool) ([]byte, error) {
 	inputSchema, err := toolFingerprintSchema(tool)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 
 	title := any(canonicalUndefined{})
@@ -104,14 +93,14 @@ func fingerprintCanonicalJSON(tool Tool) ([]byte, error) {
 		"inputSchema": inputSchema,
 		"title":       title,
 	}
-	return appendFingerprintJSON(nil, payload)
+	return hashCanonical(payload)
 }
 
-func tagToolDescription(description string) map[string]any {
+func tagToolDescription(description string) toolDescriptionFingerprint {
 	if description == "" {
-		return map[string]any{"type": "none"}
+		return toolDescriptionFingerprint{Type: "none"}
 	}
-	return map[string]any{"type": "string", "value": description}
+	return toolDescriptionFingerprint{Type: "string", Value: description}
 }
 
 func toolFingerprintSchema(tool Tool) (any, error) {
@@ -123,127 +112,7 @@ func toolFingerprintSchema(tool Tool) (any, error) {
 			"additionalProperties": false,
 		}, nil
 	}
-	decoder := jsontext.NewDecoder(bytes.NewBuffer(raw), jsontext.AllowDuplicateNames(true))
-	for {
-		token, err := decoder.ReadToken()
-		if err == io.EOF {
-			return decodeCanonicalJSON(raw)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("tool fingerprint schema is not valid Unicode JSON: %w", err)
-		}
-		if token.Kind() == '0' {
-			var scratch [32]byte
-			if _, err := appendFingerprintNumber(scratch[:0], json.Number(token.String())); err != nil {
-				return nil, err
-			}
-		}
-	}
-}
-
-func appendFingerprintJSON(dst []byte, value any) ([]byte, error) {
-	switch v := value.(type) {
-	case nil:
-		return append(dst, "null"...), nil
-	case canonicalUndefined:
-		return append(dst, "undefined"...), nil
-	case bool:
-		return strconv.AppendBool(dst, v), nil
-	case string:
-		return jsontext.AppendQuote(dst, v)
-	case json.Number:
-		return appendFingerprintNumber(dst, v)
-	case []any:
-		dst = append(dst, '[')
-		for i, item := range v {
-			if i > 0 {
-				dst = append(dst, ',')
-			}
-			var err error
-			dst, err = appendFingerprintJSON(dst, item)
-			if err != nil {
-				return nil, err
-			}
-		}
-		return append(dst, ']'), nil
-	case map[string]any:
-		type objectKey struct {
-			name  string
-			units []uint16
-		}
-		keys := make([]objectKey, 0, len(v))
-		for name := range v {
-			keys = append(keys, objectKey{name, utf16.Encode([]rune(name))})
-		}
-		slices.SortFunc(keys, func(a, b objectKey) int { return slices.Compare(a.units, b.units) })
-		dst = append(dst, '{')
-		for i, key := range keys {
-			if i > 0 {
-				dst = append(dst, ',')
-			}
-			var err error
-			dst, err = jsontext.AppendQuote(dst, key.name)
-			if err != nil {
-				return nil, err
-			}
-			dst, err = appendFingerprintJSON(append(dst, ':'), v[key.name])
-			if err != nil {
-				return nil, err
-			}
-		}
-		return append(dst, '}'), nil
-	default:
-		return nil, fmt.Errorf("unsupported tool fingerprint value %T", value)
-	}
-}
-
-func appendFingerprintNumber(dst []byte, n json.Number) ([]byte, error) {
-	digits, exponent, ok := fingerprintDecimal(n.String())
-	if digits == "" && ok {
-		return append(dst, '0'), nil
-	}
-	if ok {
-		f, err := strconv.ParseFloat(digits+"e"+strconv.Itoa(exponent), 64)
-		if err == nil {
-			start := len(dst)
-			dst = jsontext.AppendFloat(dst, f, 64)
-			formatted := string(dst[start:])
-			if n.String() == formatted {
-				return dst, nil
-			}
-			wantDigits, wantExponent, valid := fingerprintDecimal(formatted)
-			if valid && digits == wantDigits && exponent == wantExponent {
-				return dst, nil
-			}
-		}
-	}
-	return nil, fmt.Errorf("schema number %q cannot be serialized without losing precision", n)
-}
-
-func fingerprintDecimal(number string) (digits string, exponent int, ok bool) {
-	rawExponent := "0"
-	if i := strings.IndexAny(number, "eE"); i != -1 {
-		number, rawExponent = number[:i], number[i+1:]
-	}
-	negative := strings.HasPrefix(number, "-")
-	whole, fraction, _ := strings.Cut(strings.TrimPrefix(number, "-"), ".")
-	coefficient := strings.TrimLeft(whole+fraction, "0")
-	digits = strings.TrimRight(coefficient, "0")
-	if digits == "" {
-		return "", 0, true
-	}
-	const maxFloat64Digits = 17
-	const minDecimalExponent, maxDecimalExponent = -324, 308
-	shift := len(coefficient) - len(digits) - len(fraction)
-	e, err := strconv.Atoi(rawExponent)
-	if err != nil || len(digits) > maxFloat64Digits ||
-		e < minDecimalExponent-shift || e > maxDecimalExponent-shift {
-		return "", 0, false
-	}
-	if negative {
-		digits = "-" + digits
-	}
-	return digits, e + shift, true
+	return decodeCanonicalJSON(raw)
 }
 
 func canonicalJSONString(value any) (string, error) {

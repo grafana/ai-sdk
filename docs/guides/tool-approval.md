@@ -90,18 +90,6 @@ the approval ID, tool call ID, tool name, and proposed input so modified client
 state is rejected. Keep the secret server-side and rotate it with a deliberate
 migration strategy for in-flight approvals.
 
-The v1 signature tuple uses the same JSON string escaping as TypeScript, but
-the Go input digest retains number spellings in the decoded value, not in
-raw tokens discarded by JSON decoding. Do not rely on signatures being
-portable between Go and TypeScript for arbitrary inputs.
-
-When upgrading from the older Go tuple encoder, existing v1 signatures are
-unchanged unless an approval ID, call ID, or tool name contains a literal
-backslash followed by `u2028` or `u2029`. Actual Unicode separators are
-unaffected. Drain such pending approvals before upgrading, or issue a new
-request that requires approval again. Do not re-sign client-supplied history.
-Legacy newline-delimited signatures retain their existing delimiter check.
-
 Only approvals for locally executed tools are signed and verified. Approvals
 for provider-executed tools, such as OpenAI MCP calls, are unsigned and go to
 the provider without signature or policy checks, because the provider runs
