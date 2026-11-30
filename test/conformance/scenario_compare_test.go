@@ -19,15 +19,18 @@ func TestCompareScenario_Artifacts(t *testing.T) {
 		name   string
 		mutate func(*ScenarioResult, []RequestSnapshot)
 		want   string
+		object *string
 	}{
-		{"matching", func(*ScenarioResult, []RequestSnapshot) {}, ""},
-		{"chunks", func(r *ScenarioResult, _ []RequestSnapshot) { r.Chunks = nil }, "chunk count"},
-		{"request", func(_ *ScenarioResult, requests []RequestSnapshot) { requests[0].Path = "/wrong" }, "path mismatch"},
-		{"object", func(r *ScenarioResult, _ []RequestSnapshot) { r.Object = nil }, "expected-object.json"},
-		{"usage", func(r *ScenarioResult, _ []RequestSnapshot) { r.Usage = nil }, "expected-usage.json"},
-		{"error", func(r *ScenarioResult, _ []RequestSnapshot) { r.Error = "rejected" }, "unexpected execution error"},
-		{"provider parts", func(r *ScenarioResult, _ []RequestSnapshot) { r.ProviderParts[0][0]["type"] = "text-start" }, "provider parts differ"},
-		{"missing provider parts", func(r *ScenarioResult, _ []RequestSnapshot) { r.ProviderParts = nil }, "model call count"},
+		{"matching", func(*ScenarioResult, []RequestSnapshot) {}, "", nil},
+		{"chunks", func(r *ScenarioResult, _ []RequestSnapshot) { r.Chunks = nil }, "chunk count", nil},
+		{"request", func(_ *ScenarioResult, requests []RequestSnapshot) { requests[0].Path = "/wrong" }, "path mismatch", nil},
+		{"object", func(r *ScenarioResult, _ []RequestSnapshot) { r.Object = nil }, "expected-object.json", nil},
+		{"usage", func(r *ScenarioResult, _ []RequestSnapshot) { r.Usage = nil }, "expected-usage.json", nil},
+		{"error", func(r *ScenarioResult, _ []RequestSnapshot) { r.Error = "rejected" }, "unexpected execution error", nil},
+		{"provider parts", func(r *ScenarioResult, _ []RequestSnapshot) { r.ProviderParts[0][0]["type"] = "text-start" }, "provider parts differ", nil},
+		{"missing provider parts", func(r *ScenarioResult, _ []RequestSnapshot) { r.ProviderParts = nil }, "model call count", nil},
+		{"asserted object golden missing", func(*ScenarioResult, []RequestSnapshot) {}, "reading expected-object.json", new("")},
+		{"asserted object golden null", func(*ScenarioResult, []RequestSnapshot) {}, "non-null expected-object.json", new("null")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -40,6 +43,14 @@ func TestCompareScenario_Artifacts(t *testing.T) {
 				providerPartsFile:         "{\"parts\":[{\"type\":\"stream-start\"}]}\n",
 			} {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600))
+			}
+			if tc.object != nil {
+				path := filepath.Join(dir, "expected-object.json")
+				if *tc.object == "" {
+					require.NoError(t, os.Remove(path))
+				} else {
+					require.NoError(t, os.WriteFile(path, []byte(*tc.object), 0o600))
+				}
 			}
 			result := ScenarioResult{Chunks: []map[string]any{{"type": "start"}}, Object: map[string]any{"value": true}, Usage: []provider.Usage{}, ProviderParts: []providerPartsCall{{{"type": "stream-start"}}}}
 			requests := []RequestSnapshot{{Method: "POST", Path: "/v1", Headers: map[string]string{}, Body: map[string]any{"count": float64(1)}}}

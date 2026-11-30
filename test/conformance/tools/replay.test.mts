@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fixtureResponse, loadReplayFixture, startReplay, startReplayServer } from "./replay.mts";
+import { fixtureResponse, loadReplayFixture, replayInputFiles, startReplay, startReplayServer } from "./replay.mts";
 
 test("replay isolates multi-step attempts and captures extra requests", async () => {
   const dir = mkdtempSync(join(tmpdir(), "replay-unit-"));
@@ -73,9 +73,24 @@ test("shared replay serves only the active row and reports requests outside it",
     assert.equal(server.stray.length, 2);
     assert.match(server.stray[0], /outside its row \(after no row\)/);
     assert.match(server.stray[1], /outside its row \(after row-a\)/);
-    assert.throws(() => loadReplayFixture({ name: "empty", dir: mkdtempSync(join(tmpdir(), "replay-empty-")), provider: "anthropic" }), /no fixtures: empty/);
+    assert.throws(() => loadReplayFixture({ name: "empty", dir: mkdtempSync(join(tmpdir(), "replay-empty-")), provider: "anthropic" }), /no replay inputs found/);
   } finally {
     await server.close();
     for (const path of [first.dir, second.dir]) rmSync(path, { recursive: true, force: true });
   }
+});
+
+test("replay inputs fail closed on mixed layouts and numbering gaps", () => {
+  const layout = (...files: string[]) => {
+    const dir = mkdtempSync(join(tmpdir(), "replay-layout-"));
+    for (const file of files) writeFileSync(join(dir, file), "{}\n");
+    try { return replayInputFiles(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  assert.deepEqual(layout("input.response.json", "config.yaml"), ["input.response.json"]);
+  assert.deepEqual(layout("input.chunks.txt"), ["input.chunks.txt"]);
+  assert.deepEqual(layout("input-2.chunks.txt", "input-1.chunks.txt", "input-10.chunks.txt", ...Array.from({ length: 7 }, (_, i) => `input-${i + 3}.chunks.txt`)).slice(0, 3), ["input-1.chunks.txt", "input-2.chunks.txt", "input-3.chunks.txt"]);
+  assert.throws(() => layout("input.response.json", "input.chunks.txt"), /cannot be combined/);
+  assert.throws(() => layout("input.chunks.txt", "input-1.chunks.txt"), /cannot be combined/);
+  assert.throws(() => layout("input-1.chunks.txt", "input-3.chunks.txt"), /missing input-2.chunks.txt/);
+  assert.throws(() => layout("config.yaml"), /no replay inputs found/);
 });

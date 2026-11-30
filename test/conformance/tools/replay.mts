@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { existsSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { normalizeRequestSnapshot, type RequestSnapshot, type TestCase } from "./common.mts";
 
@@ -69,15 +69,32 @@ export interface ReplaySession {
   errors: string[];
 }
 
-export function loadReplayFixture(tc: TestCase): ReplayFixture {
-  const unary = existsSync(join(tc.dir, "input.response.json"));
-  const responses: Buffer[] = [];
-  if (unary) responses.push(readFileSync(join(tc.dir, "input.response.json")));
-  else if (existsSync(join(tc.dir, "input.chunks.txt"))) responses.push(fixtureResponse(readFileSync(join(tc.dir, "input.chunks.txt"), "utf8"), tc.provider));
-  else for (let i = 1; existsSync(join(tc.dir, `input-${i}.chunks.txt`)); i++) {
-    responses.push(fixtureResponse(readFileSync(join(tc.dir, `input-${i}.chunks.txt`), "utf8"), tc.provider));
+const unaryInput = "input.response.json";
+const singleInput = "input.chunks.txt";
+
+export function replayInputFiles(dir: string): string[] {
+  const names = readdirSync(dir, { withFileTypes: true })
+    .filter(entry => entry.name === unaryInput || (entry.name.startsWith("input") && entry.name.endsWith(".chunks.txt")))
+    .map(entry => {
+      if (!entry.isFile()) throw new Error(`replay input ${join(dir, entry.name)} is not a regular file`);
+      return entry.name;
+    })
+    .sort();
+  if (names.includes(unaryInput) || names.includes(singleInput)) {
+    if (names.length !== 1) throw new Error(`${names.includes(unaryInput) ? unaryInput : singleInput} cannot be combined with other replay inputs: ${names.join(", ")}`);
+    return names;
   }
-  if (!responses.length) throw new Error(`no fixtures: ${tc.name}`);
+  if (!names.length) throw new Error(`no replay inputs found in ${dir}`);
+  const ordered = names.map((_, i) => `input-${i + 1}.chunks.txt`);
+  const missing = ordered.find(name => !names.includes(name));
+  if (missing) throw new Error(`numbered replay inputs must be contiguous: missing ${missing} (found ${names.join(", ")})`);
+  return ordered;
+}
+
+export function loadReplayFixture(tc: TestCase): ReplayFixture {
+  const names = replayInputFiles(tc.dir);
+  const unary = names[0] === unaryInput;
+  const responses = names.map(name => unary ? readFileSync(join(tc.dir, name)) : fixtureResponse(readFileSync(join(tc.dir, name), "utf8"), tc.provider));
   return { responses, unary };
 }
 

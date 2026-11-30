@@ -70,6 +70,11 @@ func CompareScenario(dir string, result ScenarioResult, requests []RequestSnapsh
 		}
 	}
 	CompareRequestSnapshots(log, expectedRequests, requests)
+	if cfg.AssertOutputValue {
+		if _, _, err := loadExpectedOutputObject(filepath.Join(dir, "expected-object.json"), true); err != nil {
+			log.Errorf("%v", err)
+		}
+	}
 	for _, artifact := range []struct {
 		name  string
 		value any

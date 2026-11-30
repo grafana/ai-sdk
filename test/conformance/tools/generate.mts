@@ -50,7 +50,13 @@ async function generateExpected(tc: TestCase) {
       if (result.providerParts) writeFileSync(join(tc.dir, PROVIDER_PARTS_FILE), formatProviderParts(result.providerParts));
       if (existsSync(join(tc.dir, "expected-usage.json"))) writeFileSync(join(tc.dir, "expected-usage.json"), JSON.stringify(result.usage, null, 2) + "\n");
       const objectPath = join(tc.dir, "expected-object.json");
-      if (result.outputError) {
+      if (cfg.expectOutputValidationError) {
+        rmSync(objectPath, { force: true });
+        console.log("  no parsed output golden; Go asserts schema rejection");
+      } else if (cfg.assertOutputValue && (result.object == null || result.outputError !== undefined)) {
+        rmSync(objectPath, { force: true });
+        throw new Error(`assertOutputValue requires non-null parsed output: ${result.outputError ?? "none produced"}`);
+      } else if (result.outputError !== undefined) {
         rmSync(objectPath, { force: true });
         console.log(`  output validation failed: ${result.outputError}`);
       } else if (cfg.responseFormat) writeFileSync(objectPath, JSON.stringify(result.object, null, 2) + "\n");

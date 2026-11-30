@@ -20,6 +20,8 @@ type ScenarioResult struct {
 	// ProviderParts holds the normalized stream parts of each model call when
 	// the fixture provider has a provider-parts golden.
 	ProviderParts []providerPartsCall `json:"providerParts,omitempty"`
+
+	outputErr error
 }
 
 func ExecuteScenario(ctx context.Context, cfg *Config, providerName string, model provider.LanguageModel) (ScenarioResult, error) {
@@ -100,6 +102,7 @@ func ExecuteScenario(ctx context.Context, cfg *Config, providerName string, mode
 		capture.Usage = append(capture.Usage, step.Usage)
 	}
 	capture.Object = result.OutputValue()
+	capture.outputErr = result.OutputError()
 	if err := result.Err(); err != nil {
 		capture.Error = err.Error()
 	}
