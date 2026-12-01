@@ -1,7 +1,7 @@
 # Merged library authorization
 
-Publication remains disabled. The next authorization stage consumes evidence for
-one exact merged library candidate; it does not create tags or GitHub Releases.
+This read-only command consumes evidence for exact merged Go module candidates.
+It does not create tags or GitHub Releases.
 
 ## Retained PR readiness evidence
 
@@ -11,8 +11,8 @@ removes any stale output first, so a failed or ordinary run cannot reuse an old
 record. The workflow uploads only after success, using the artifact name
 `library-readiness-<run-id>-<attempt>` and 90-day retention.
 
-Schema version 1 records canonical repository identity, PR number, component and
-version, release head, tested base, test-merge SHA and complete tree SHA. It also
+Schema version 2 records canonical repository identity, PR number, components and
+versions, release head, tested base, test-merge SHA and complete tree SHA. It also
 records SHA-256 digests of the exact UTF-8 PR title/body, the base tooling revision,
 readiness workflow blob, and GitHub run ID/attempt. It includes no credentials.
 The tooling revision is the base because the validated release footprint permits
@@ -91,10 +91,16 @@ injection variables.
 Missing/expired artifacts, skipped or failed required jobs, proxy outages, unsigned
 heads, edited release metadata and unsupported merge history block the affected
 candidate. Retrying is read-only. If a tag or GitHub Release already exists, even
-at the expected revision, this command blocks. The disabled [publication integration](PUBLICATION.md) has
+at the expected revision, this command blocks. The [publication integration](PUBLICATION.md) has
 a separate matching-state recovery path.
-Gateway is explicitly unsupported. Historical candidates without retained evidence
-are not automatically grandfathered into authorization.
+When a mixed PR stays pending, this read-only report can still flag a newer
+version of a component as ambiguous. Only the publisher's recovery path can
+revalidate whether the older version was already exactly published.
+
+Gateway module candidates use the same evidence and also require the successful
+`Test AI Gateway source` job at the squash SHA. Plugin validation and catalog
+results do not authorize or block Go module publication. Historical candidates
+without retained evidence are not automatically grandfathered into authorization.
 
 An approved result is not standing permission to publish. The publisher must
 revalidate and use the same frozen candidate; a handwritten report, a later rescan

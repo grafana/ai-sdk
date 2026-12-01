@@ -507,10 +507,8 @@ maintainer to trigger CI.
 
 ## Releases and independent modules
 
-Core, providers, and middleware are released independently as Go libraries.
-Gateway is an independently versioned Grafana app plugin built from same-revision source.
-After #245 activates release automation, versions, changelogs, tags, and GitHub
-Releases will be produced by
+Core, providers, middleware and (after explicit opt-in) Gateway are independently
+versioned Go modules. Versions, changelogs, tags and GitHub Releases are produced by
 [release-please](https://github.com/googleapis/release-please) from the
 Conventional Commits that land on `main`. Pull requests are squash-merged with
 their title as the subject, so a pull request records its release intent by
@@ -521,9 +519,8 @@ using the right type in its title:
 - `feat!:` or a `BREAKING CHANGE:` footer produces a major release.
 - `chore:`, `ci:`, `docs:`, `test:`, and `build:` produce no release.
 
-A library change is attributed to its module by the files it touches. #245 will
-also attribute relevant SDK, provider, and middleware changes to the
-Gateway plugin release. While the modules are in the `alpha`
+A module change is attributed to its module by the files it touches. Gateway
+plugin delivery is independent of Go module releases. While modules are in the `alpha`
 channel, each release advances the prerelease counter
 (`v0.1.0-alpha.1` to `v0.1.0-alpha.2`).
 
@@ -534,12 +531,10 @@ mise run release-check      # configuration and readiness policy tests
 mise run release-preview    # dry-run of the next release pull request
 ```
 
-Library automation defaults off and requires the reviewed settings and explicit
-mode in the [activation rollout](release/tooling/ACTIVATION.md). Gateway work does
-not gate library activation.
-After activation, all pending libraries release from one release pull request;
-Gateway keeps its own. The complete workflow is in the
-[release runbook](release/README.md).
+Release automation requires the reviewed settings and explicit mode in the
+[activation rollout](release/tooling/ACTIVATION.md). Pending libraries release
+from one release PR; Gateway joins it only in `libraries-and-gateway` mode. See
+the [release runbook](release/README.md).
 
 ## Dependency management
 
@@ -561,8 +556,8 @@ SDK's Go module dependency graph.
   whose CI is the release evidence. Readiness additionally checks current-base
   metadata and that first-party requirements are tagged or released together, and
   each published version is verified as an external consumer through the public
-  Go proxy; see the [release runbook](release/README.md). Publication requires
-  explicit activation under #245. `MODULE=providers/anthropic mise run verify-module`
+  Go proxy; see the [release runbook](release/README.md). Gateway module release
+  requires a separate opt-in. `MODULE=providers/anthropic mise run verify-module`
   downloads, verifies, builds and tests one module; `mise run verify-modules` runs
   every module.
 - **Narrative-only pull requests:** The fast path keeps documentation lint and
@@ -578,7 +573,6 @@ SDK's Go module dependency graph.
   requests do not write these Go or lint caches or wait for producers. The
   race, module-resolution and parity-baseline jobs restore the shared pnpm
   download store before the frozen workspace install; they do not save it.
-  Gateway tag builds neither restore nor save workflow caches.
 - **Gateway plugin:** Gateway builds the plugin backend in `ai-gateway/pkg`, the
   standard plugin backend root, from same-revision SDK source through the
   replacements in `ai-gateway/go.mod`. `mage -v buildPlugin` builds the Linux
@@ -597,8 +591,8 @@ SDK's Go module dependency graph.
   separate test-only Gateway build with the same host. Run them locally with
   `mise run test-openai-chat-completions-adapter`. The `Validate AI Gateway plugin` check waits
   for both jobs to succeed before retaining the validated package; the build
-  job hands off a separate, short-lived candidate artifact. Gateway is not published
-  as a standalone Go module. The plugin follows the create-plugin scaffold: `ai-gateway/.config/`
+  job hands off a separate, short-lived candidate artifact. Gateway Go module tags
+  do not start this plugin flow. The plugin follows the create-plugin scaffold: `ai-gateway/.config/`
   changes only through `create-plugin update`, and `ai-gateway/kinds/` holds
   the app manifest source for `pnpm generate:kinds`.
 - **Gateway dev publication:** for each push to `main`, the [publish

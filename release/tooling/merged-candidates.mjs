@@ -37,19 +37,28 @@ export async function discoverMerged(github, component) {
     '.release-please-manifest.json', {}, component);
   const releases = await manifest.buildReleases();
   const candidates = [];
+  const configsByParent = new Map();
   for (const release of releases) {
     const { data: pr } = await github.octokit.pulls.get({ ...REPO, pull_number: release.pullRequest.number });
     assert.equal(pr.merge_commit_sha, release.sha, 'discovered merge changed');
     const { data: commit } = await github.octokit.repos.getCommit({ ...REPO, ref: release.sha });
+    const parents = commit.parents.map(parent => parent.sha);
+    let candidateConfig = config;
+    if (parents.length === 1 && SHA.test(parents[0])) {
+      if (!configsByParent.has(parents[0])) {
+        configsByParent.set(parents[0], await github.getFileJson('release-please-config.json', parents[0]));
+      }
+      candidateConfig = configsByParent.get(parents[0]);
+    }
     const version = release.tag.version.toString();
-    const raw = combinedNotes(pr.body).get(`${config.packages[release.path]?.component ?? ''}@${version}`);
+    const raw = combinedNotes(pr.body).get(`${candidateConfig.packages[release.path]?.component ?? ''}@${version}`);
     candidates.push({
       repositoryId: REPOSITORY_ID, component: release.path, version,
       tag: release.tag.toString(), notes: raw ?? release.notes, name: release.name,
       draft: !!release.draft, prerelease: !!release.prerelease,
       prNumber: pr.number, headSha: pr.head.sha, mergeSha: release.sha,
-      parents: commit.parents.map(parent => parent.sha), treeSha: commit.commit.tree.sha,
-      config, pr,
+      parents, treeSha: commit.commit.tree.sha,
+      config: candidateConfig, pr,
     });
   }
   const after = (await github.octokit.repos.getCommit({ ...REPO, ref: 'main' })).data.sha;
@@ -58,7 +67,8 @@ export async function discoverMerged(github, component) {
   return freeze(JSON.parse(JSON.stringify({ mainSha: before, candidates })));
 }
 
-export function duplicateCandidates(candidates) {
+export function duplicateCandidates(candidates, published = new Set()) {
   return new Set(candidates.filter(candidate => candidates.some(other => other !== candidate &&
-    (other.component === candidate.component || other.tag === candidate.tag))).map(candidate => candidate.prNumber));
+    (other.tag === candidate.tag || (other.component === candidate.component &&
+      !published.has(other.tag) && !published.has(candidate.tag))))).map(candidate => candidate.prNumber));
 }

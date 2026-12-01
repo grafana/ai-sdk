@@ -18,9 +18,10 @@ The activation PR introduces `RELEASE_LIBRARY_MODE`:
 | --- | --- |
 | Absent or any other value | No release job or writes |
 | `root` | Historical bootstrap for merged root #490; obsolete since the combined release configuration |
-| `libraries` | Publish verified pending libraries, then prepare library release PRs |
+| `libraries` | Publish and prepare the existing libraries only (no Gateway version bump or tag) |
+| `libraries-and-gateway` | Include Gateway Go module candidates in the same PR and publisher |
 
-No mode includes Gateway. The CLI repeats the mode, repository, event and branch
+The CLI repeats the mode, repository, event and branch
 checks. Manual dispatch is not supported by the App broker. The workflow's path
 and non-cancelling concurrency group stay the same. Every main push can run it;
 there is no workflow-file path filter. The retired smoke and one-shot App PR jobs
@@ -120,14 +121,40 @@ Preparation uses release-please 17.6.0 with the temporary `last-release-sha` ove
 removed in memory; actual published releases delimit later notes, while
 `bootstrap-sha` remains the boundary for never-published modules. The combined
 release configuration changed the committed release config, so root bootstrap mode
-can no longer authorize #490; that bootstrap is complete. The historical PR header describes publication as disabled; this activation runbook
-and the live mode are authoritative until that header is updated after bootstrap.
+can no longer authorize #490; that bootstrap is complete. The live mode controls which components the workflow can prepare and publish.
 
 Renovate does not update first-party modules; release pull requests update those
 requirements, so no requirement update is needed between releases. Ordinary source
 PRs retain candidate-source CI. Publication rechecks tag origin, ancestry and
 co-released prerequisites and tags prerequisites first; the release verification
 workflow then checks each published version as an external consumer. Record the first combined library release in #468.
+
+## Gateway Go module opt-in
+
+Keep `RELEASE_LIBRARY_MODE=libraries` while merging the Gateway release
+implementation. Release owners must approve the module-only contract and review
+the preview, pending App PRs and protections before opting in.
+
+1. In `grafana/ai-sdk`, go to **Settings → Secrets and variables → Actions →
+   Variables**. Change the repository variable `RELEASE_LIBRARY_MODE` from
+   `libraries` to `libraries-and-gateway`. Leave `RELEASE_TAG_RULESET`, the
+   rulesets and App permissions unchanged.
+2. The next ordinary canonical `main` push runs the opted-in workflow. Wait for
+   the shared App PR to refresh and pass current-base readiness before merging.
+   Do not dispatch the release workflow or create a tag manually.
+3. After the first Gateway release, check the published version in the
+   read-only Release verification workflow. It builds an external importer and
+   builds and short-tests a copy of the proxy source without replacements.
+   If it fails, investigate and fix forward with a new release. Same-revision
+   CI does not compare the source in prerequisite tags to current main.
+
+To stop Gateway module releases without stopping the other libraries, switch
+back to `libraries`. This does not cancel in-flight jobs or undo writes.
+Do not merge an open Gateway-bearing release PR; let the App refresh it without
+Gateway or close it if there are no pending library changes. A merged mixed
+PR with unfinished Gateway work stays pending for a later opted-in run, without
+suppressing newer versions of libraries that have already finished publishing.
+Existing dev and ops plugin delivery is independent of this setting.
 
 ## Stop and recovery
 

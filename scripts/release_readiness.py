@@ -197,8 +197,6 @@ def verify_clean_checkout():
 
 def verify_release_files(components, files, entries=None):
     allowed = {MANIFEST} | {changelog_path(component) for component in components}
-    if GATEWAY in components:
-        allowed.add("ai-gateway/package.json")
     if not all(path in allowed or path == "go.mod" or path.endswith("/go.mod") for path in files) or MANIFEST not in files:
         raise ValueError("release candidate may only update its generated changelogs, module requirements and version manifest")
     if entries is not None and any(not entries[path].startswith("100644 blob ") for path in files):
@@ -248,8 +246,6 @@ def verify_tagged(root, version, base):
 
 
 def verify_requirements(component, components, versions, base):
-    if component == GATEWAY:
-        raise ValueError("Gateway application readiness awaits a versioned plugin publication workflow and Gateway release attribution; versioned publication remains disabled")
     manifest = json.loads(run("go", "mod", "edit", "-json", str(Path(component, "go.mod"))))
     requirements = []
     for requirement in manifest.get("Require") or []:
@@ -343,6 +339,8 @@ def main():
         return
     config = json.loads(run("git", "show", f"{base}:release-please-config.json"))
     components = verify_release(pr, before, after, config)
+    if GATEWAY in components and os.environ.get("RELEASE_LIBRARY_MODE") != "libraries-and-gateway":
+        raise ValueError("Gateway module releases require RELEASE_LIBRARY_MODE=libraries-and-gateway")
     verify_clean_checkout()
     run("git", "fetch", "--no-tags", CANONICAL, "refs/heads/main")
     canonical = run("git", "rev-parse", "FETCH_HEAD")

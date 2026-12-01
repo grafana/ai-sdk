@@ -4,7 +4,7 @@ import { GitHub, Manifest } from 'release-please';
 import { readFileSync } from 'node:fs';
 import { fixture, base, config } from './authorization-fixture.mjs';
 import { GATEWAY_PUBLICATION_JOBS, SOURCE_JOBS } from './authorization-evidence.mjs';
-import { activationContext, selectInventory, verifyProtections, waitForToolingCI, preparationTransport, prepareLibraries } from './activation.mjs';
+import { activationContext, selectInventory, verifyProtections, waitForToolingCI, preparationTransport, prepareLibraries, GATEWAY_MODE } from './activation.mjs';
 import { DEV_PUBLICATION_JOB, main as publicationGate, promotionCommit, publicationCommit, requireDevPublication,
   requireSourceCI } from './gateway-publication-gate.mjs';
 import { REPOSITORY_ID } from './merged-candidates.mjs';
@@ -24,6 +24,8 @@ test('activation rejects unapproved modes and noncanonical events', () => {
   const inventory = { candidates: [root, { component: 'providers/openai' }, { component: 'ai-gateway' }] };
   assert.deepEqual(selectInventory(inventory, 'root').candidates, [root]);
   assert.equal(selectInventory(inventory, 'libraries').candidates.length, 2);
+  assert.equal(activationContext({ ...env, RELEASE_LIBRARY_MODE: GATEWAY_MODE }), GATEWAY_MODE);
+  assert.deepEqual(selectInventory(inventory, GATEWAY_MODE), inventory);
   assert.throws(() => selectInventory({ candidates: [{ ...root, prNumber: 491 }] }, 'root'));
 });
 
@@ -135,16 +137,13 @@ test('Renovate never proposes first-party requirement updates', () => {
 });
 
 
-const combined = { ...config, 'separate-pull-requests': false, packages: { ...config.packages,
-  'ai-gateway': { ...config.packages['ai-gateway'], 'separate-pull-requests': true } } };
-
 const modules = {
   'go.mod': 'module github.com/grafana/ai-sdk\n\ngo 1.27.3\n',
   'providers/openai/go.mod': 'module github.com/grafana/ai-sdk/providers/openai\n\ngo 1.27.3\n\nrequire github.com/grafana/ai-sdk v0.1.0-alpha.1\n\nreplace github.com/grafana/ai-sdk => ../..\n',
   'providers/bedrock/go.mod': 'module github.com/grafana/ai-sdk/providers/bedrock\n\ngo 1.27.3\n\nrequire (\n\tgithub.com/grafana/ai-sdk v0.1.0-alpha.1 // indirect\n\tgithub.com/grafana/ai-sdk/providers/openai v0.1.0-alpha.1\n)\n',
 };
 
-function combinedFixture(settings = combined) {
+function combinedFixture(settings = config) {
   const source = fixture();
   const { github } = source;
   github.getFileJson = async path => path === 'release-please-config.json' ? structuredClone(settings) : { '.': '0.1.0-alpha.1', 'providers/openai': '0.1.0-alpha.1' };
@@ -175,7 +174,7 @@ test('preparation combines pending libraries and skips merged pending components
   mergedOnly(github);
   const created = [], updates = [];
   github.createPullRequest = async (pr, target, message, files) => { created.push(pr); updates.push(files); return { number: 999 }; };
-  const result = await prepareLibraries(github, base);
+  const result = await prepareLibraries(github, base, 'libraries');
   assert.deepEqual(result, [{ components: ['middleware/logger', 'providers/openai'],
     requirements: ['providers/bedrock/go.mod'], prNumber: 999 }]);
   assert.equal(created.length, 1);
@@ -186,18 +185,44 @@ test('preparation combines pending libraries and skips merged pending components
   assert.equal(created[0].title, 'chore: release main');
   assert.match(created[0].body, /provider change[\s\S]*logger change|logger change[\s\S]*provider change/);
   assert.doesNotMatch(created[0].body, /gateway change|root change/);
-  await assert.rejects(prepareLibraries(github, 'e'.repeat(40)), /advanced/);
+  await assert.rejects(prepareLibraries(github, 'e'.repeat(40), 'libraries'), /advanced/);
+});
+
+test('preparation does not suppress a published sibling of a pending release', async () => {
+  const { github, candidate } = combinedFixture();
+  github.mergeCommitIterator = libraryChanges;
+  mergedOnly(github);
+  github.octokit.git.getRef = async () => ({ data: { object: { type: 'commit', sha: candidate.mergeSha } } });
+  github.octokit.repos.getReleaseByTag = async () => ({ data: {
+    id: 123, tag_name: candidate.tag, target_commitish: candidate.mergeSha, name: candidate.name,
+    body: candidate.notes, draft: false, prerelease: true,
+  } });
+  github.createPullRequest = async () => ({ number: 999 });
+  const result = await prepareLibraries(github, base, 'libraries');
+  assert.deepEqual(result[0].components, ['.', 'middleware/logger', 'providers/openai']);
+});
+
+test('opted-in preparation adds Gateway to the shared PR', async () => {
+  const { github } = combinedFixture();
+  github.mergeCommitIterator = libraryChanges;
+  mergedOnly(github);
+  const created = [];
+  github.createPullRequest = async pr => { created.push(pr); return { number: 999 }; };
+  const result = await prepareLibraries(github, base, GATEWAY_MODE);
+  assert.deepEqual(result.map(entry => entry.components), [['ai-gateway', 'middleware/logger', 'providers/openai']]);
+  assert.deepEqual(created.map(pr => pr.headBranchName), ['release-please--branches--main']);
+  assert.match(created[0].body, /gateway change/);
 });
 
 test('a separately configured library keeps its own release pull request', async () => {
-  const settings = structuredClone(combined);
+  const settings = structuredClone(config);
   settings.packages['providers/openai']['separate-pull-requests'] = true;
   const { github } = combinedFixture(settings);
   github.mergeCommitIterator = libraryChanges;
   mergedOnly(github);
   const created = [];
   github.createPullRequest = async pr => { created.push(pr); return { number: 900 + created.length }; };
-  const result = await prepareLibraries(github, base);
+  const result = await prepareLibraries(github, base, 'libraries');
   assert.deepEqual(result.map(entry => entry.components).sort(), [['middleware/logger'], ['providers/openai']]);
   assert.deepEqual(result.find(entry => entry.components[0] === 'providers/openai').requirements, ['providers/bedrock/go.mod']);
   assert.deepEqual(created.map(pr => pr.headBranchName).sort(), [
@@ -215,7 +240,7 @@ test('preparation refreshes an unchanged open release against the current base',
     openPR = { ...pr, number: 99 };
     return { number: 99 };
   };
-  await prepareLibraries(github, base);
+  await prepareLibraries(github, base, 'libraries');
   let updated = 0;
   github.updatePullRequest = async (number, candidate) => {
     assert.equal(number, 99);
@@ -223,11 +248,11 @@ test('preparation refreshes an unchanged open release against the current base',
     updated++;
     return { number };
   };
-  await prepareLibraries(github, base);
+  await prepareLibraries(github, base, 'libraries');
   assert.equal(updated, 1);
   openPR.labels = ['autorelease: snooze'];
   github.pullRequestIterator = async function* (branch, state) { if (state === 'CLOSED') yield openPR; };
-  await prepareLibraries(github, base);
+  await prepareLibraries(github, base, 'libraries');
   assert.equal(updated, 1, 'unchanged closed snoozed PR must stay snoozed');
 });
 
@@ -244,7 +269,7 @@ test('preparation rejects candidate files outside the manifest and library chang
     return candidates;
   };
   try {
-    await assert.rejects(prepareLibraries(github, base), /only update the manifest and library changelogs: providers\/openai\/go.mod/);
+    await assert.rejects(prepareLibraries(github, base, 'libraries'), /only update the manifest and library changelogs: providers\/openai\/go.mod/);
   } finally {
     Manifest.prototype.buildPullRequests = original;
   }
@@ -305,7 +330,7 @@ test('changed snoozed release uses the pinned labeled creation path and actual r
     yield { sha: 'e'.repeat(40), message: 'fix: new root change', files: ['stream.go'] };
   };
   github.buildChangeSet = async updates => new Map(updates.map(update => [update.path, { content: 'generated content' }]));
-  const result = await prepareLibraries(github, base);
+  const result = await prepareLibraries(github, base, 'libraries');
   assert.deepEqual(result, [{ components: ['.'], requirements: [], prNumber: 100 }]);
   assert.deepEqual(replacement.labels, [{ name: 'autorelease: pending' }]);
   assert.equal(requests.some(r => r.method === 'PATCH' && r.path.endsWith('/pulls/99')), false);

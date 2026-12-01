@@ -39,9 +39,9 @@ export async function main(args, env = process.env) {
     fetchImpl: async (url, options) => { await verifyProtections(github, approval, app); return fetch(url, options); } });
   console.log(JSON.stringify(report, null, 2));
   const { data: current } = await github.octokit.repos.getCommit({ ...REPO, ref: 'main' });
-  if (mode === 'libraries' && current.sha !== toolingRevision) {
+  if (mode !== 'root' && current.sha !== toolingRevision) {
     console.log(`::notice::main advanced to ${current.sha}; the release run for that push prepares the next release pull request`);
-  } else if (mode === 'libraries') {
+  } else if (mode !== 'root') {
     const beforeWrite = async () => {
       assert.equal(diagnostics.length, 0, 'resolve commit parsing diagnostics before preparation writes');
       await verifyProtections(github, approval, app);
@@ -50,7 +50,7 @@ export async function main(args, env = process.env) {
     };
     const writer = await GitHub.create({ ...REPO, defaultBranch: 'main', token: env.GH_TOKEN, logger,
       fetch: preparationTransport(beforeWrite) });
-    console.log(JSON.stringify({ prepared: await prepareLibraries(writer, toolingRevision) }, null, 2));
+    console.log(JSON.stringify({ prepared: await prepareLibraries(writer, toolingRevision, mode) }, null, 2));
   }
   if (report.candidates.some(candidate => candidate.status === 'blocked')) process.exitCode = 1;
 }

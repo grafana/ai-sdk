@@ -20,6 +20,10 @@ export function childEnvironment(env = process.env) {
     GIT_TERMINAL_PROMPT: '0', GOWORK: 'off', GOENV: 'off' };
 }
 
+function sourceJobs(candidate) {
+  return candidate.component === 'ai-gateway' ? [...SOURCE_JOBS, 'Test AI Gateway source'] : SOURCE_JOBS;
+}
+
 function git(args, cwd = tooling) {
   return execFileSync('git', args, { cwd, env: childEnvironment(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
@@ -27,7 +31,7 @@ function git(args, cwd = tooling) {
 export async function recheckCandidate(github, candidate, { source, readiness, artifactId }) {
   const { data: current } = await github.octokit.pulls.get({ ...REPO, pull_number: candidate.prNumber });
   sameCandidate(candidate.pr, current);
-  assert.deepEqual(await successfulRun(github, 'ci.yml', 'push', candidate.mergeSha, 'main', SOURCE_JOBS), source,
+  assert.deepEqual(await successfulRun(github, 'ci.yml', 'push', candidate.mergeSha, 'main', sourceJobs(candidate)), source,
     'source evidence changed during validation');
   assert.deepEqual(await successfulRun(github, 'release-readiness.yml', 'pull_request',
     candidate.headSha, candidate.pr.head.ref, ['release-readiness']), readiness, 'readiness evidence changed');
@@ -60,10 +64,10 @@ export function blockDependents(entries) {
   return entries;
 }
 
-export async function authorizeInventory(github, inventory, validate, toolingRevision, publicationState = assertUnpublished) {
+export async function authorizeInventory(github, inventory, validate, toolingRevision, publicationState = assertUnpublished, published) {
   const report = { schemaVersion: 1, publicationEnabled: false, mainSha: inventory.mainSha,
     toolingRevision, candidates: [] };
-  const duplicates = duplicateCandidates(inventory.candidates);
+  const duplicates = duplicateCandidates(inventory.candidates, published);
   for (const candidate of inventory.candidates) {
     const identity = { repositoryId: candidate.repositoryId, component: candidate.component,
       version: candidate.version, tag: candidate.tag, prNumber: candidate.prNumber,
@@ -71,11 +75,10 @@ export async function authorizeInventory(github, inventory, validate, toolingRev
       treeSha: candidate.treeSha, name: candidate.name, notes: candidate.notes };
     try {
       assert.equal(duplicates.has(candidate.prNumber), false, 'ambiguous component or tag in frozen inventory');
-      assert.notEqual(candidate.component, 'ai-gateway', 'Gateway is unsupported by library authorization');
       const initialState = await publicationState(github, candidate.tag, candidate);
       const { data: head } = await github.octokit.repos.getCommit({ ...REPO, ref: candidate.headSha });
       verifyMergedIdentity(candidate, head);
-      const source = await successfulRun(github, 'ci.yml', 'push', candidate.mergeSha, 'main', SOURCE_JOBS);
+      const source = await successfulRun(github, 'ci.yml', 'push', candidate.mergeSha, 'main', sourceJobs(candidate));
       const readiness = await successfulRun(github, 'release-readiness.yml', 'pull_request',
         candidate.headSha, candidate.pr.head.ref, ['release-readiness']);
       const artifactId = await readinessArtifact(github, readiness);

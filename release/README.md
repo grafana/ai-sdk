@@ -1,10 +1,9 @@
 # Release runbook
 
-The repository publishes the core SDK, providers, and middleware as independently
-versioned Go libraries. Gateway is an independently versioned plugin application;
-its Go module is an internal build and license boundary. Releases are driven by [release-please](https://github.com/googleapis/release-please): merged
-Conventional Commits become versions, changelogs, tags, and GitHub Releases
-without a maintainer calculating anything.
+The repository publishes independently versioned Go modules: the core SDK,
+providers, middleware and, when explicitly enabled, Gateway. [release-please](https://github.com/googleapis/release-please)
+derives versions, changelogs, tags and GitHub Releases from merged Conventional
+Commits.
 
 Configuration lives in two files:
 
@@ -24,17 +23,19 @@ The committed `last-release-sha` remains for configuration history only.
 
 Root releases are tagged `vX.Y.Z`; nested releases are tagged
 `<module-directory>/vX.Y.Z`, which is what the Go tool requires to resolve a
-library module inside a repository. Gateway retains `ai-gateway/vX.Y.Z` application
-tags without promising standalone `go install` or external Go imports.
+module inside a repository. A published `ai-gateway/vX.Y.Z` tag lets a
+separate distribution import `github.com/grafana/ai-sdk/ai-gateway/pkg/gateway`.
+It does not publish a plugin package or promise a standalone `go install` command.
 
-## Release libraries together
+## Release Go modules together
 
 release-please proposes every pending library in one release pull request,
 `chore: release main` on `release-please--branches--main`. It carries each
 library's version and changelog entry, the manifest update, and the first-party
 requirement updates described below. Merging it tags every released library at the
-merge commit and creates one GitHub Release per library. Gateway keeps its own
-release pull request. Only libraries with release-worthy commits are released.
+merge commit and creates one GitHub Release per library. Gateway joins that same
+PR when the release owners enable `libraries-and-gateway`. Only modules with
+release-worthy commits get a version bump.
 
 Every `go.mod` replaces each first-party module in its build graph with that
 module's directory, and requires it at its version in the manifest. Go applies
@@ -42,7 +43,8 @@ module's directory, and requires it at its version in the manifest. Go applies
 tags, while every build in this repository uses the source at the same revision.
 Release preparation sets those requirements to the versions being released, so a
 provider that uses unreleased root behavior is released together with root and
-requires the new root version, although that tag does not exist until the merge.
+requires the new root version, although that tag does not exist until the merge. The same
+rewrite covers `ai-gateway/go.mod`, without changing its local replacements.
 Publication tags prerequisites before their dependents.
 
 If a merged library cannot be published, the manifest on `main` already records its
@@ -89,9 +91,10 @@ Library attribution follows actual module ownership: root-owned files such as
 `middleware/extract_json.go` release core; nested `middleware/logger/` files release
 Logger. A provider-only change can also affect the Gateway plugin package, which is
 built from same-revision source.
-Gateway attribution and delivery are separate from library activation; do not
-manufacture dependency bumps or assume path-only attribution is enough. Scopes are still worth
-writing because they appear in the changelog.
+Go module release intent for Gateway follows the same path attribution as the
+other modules. A dependency release alone updates Gateway's requirements without
+bumping Gateway's version. Scopes are still worth writing because they appear
+in the changelog.
 
 Squash merging is load-bearing. Under merge commits both the branch commit and
 the merge commit reach `main` with the same subject, and release-please only
@@ -133,24 +136,11 @@ It rejects write requests and does not authorize publication.
 
 ## Publication status and readiness
 
-Release automation is inactive pending #245 activation. The release-please job
-is unconditionally skipped and cannot prepare release PRs, create tags, or
-publish GitHub Releases. A separate token smoke test runs on main pushes changing
-`.github/workflows/release-please.yml`. It mints a brokered token, checks that its
-repository scope is exactly `grafana/ai-sdk`, and reads the main branch reference.
-It performs no repository writes and does not check out repository code. The
-pinned token action attempts token revocation during post-job cleanup; inspect
-that step for confirmation or warnings. Successful read access does not prove
-write permissions or signed release-PR creation.
+Library automation is active in `libraries` mode. Gateway module releases
+require separate approval and the [activation step](tooling/ACTIVATION.md#gateway-go-module-opt-in).
+The release App only writes from the canonical main-push workflow, after
+rechecking branch and tag protections.
 
-The broker only authorizes main push events. Manual dispatch skips both jobs;
-rerun the eligible push run to repeat the smoke test. The pinned
-action also retains `skip-github-release: true` as a second guard. #245 must
-complete Gateway attribution and artifact readiness before enabling the
-release-please job. Review pending release PRs and already-merged candidates before
-removing the publication guard; activation must not publish an unvalidated version.
-
-The `release-readiness` check is informational until maintainers make it required.
 A library candidate may change only the manifest versions of the libraries it
 releases, their generated changelogs, and first-party requirement lines set to the
 candidate manifest versions. The validator checks the dedicated bot's
@@ -203,22 +193,19 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/release_consumer.py providers/openai/v
 
 Only run the consumer check for a version that is already tagged.
 
-Library verification, App-signed PR creation and read-only merged-root authorization
-have live evidence in #468. Publication/recovery tooling is tested with mocked writes.
-The [activation rollout](tooling/ACTIVATION.md) records the remaining settings, root
-publication, external consumption and dependency progression evidence. Gateway image
-work is excluded. Release writes default off until explicit activation.
+For a published Gateway tag, the same verification job builds a fresh external
+importer and then builds and short-tests the proxy-downloaded Gateway source in
+a temporary copy with all replacements removed. The two streaming replay tests
+that need fixtures from the repository's separate conformance module stay in
+same-revision CI, as do the cross-language command suites. There is no pre-merge check
+that tagged prerequisites contain all source that Gateway used in same-revision
+CI. If verification fails, investigate and fix forward with a new version.
+Do not retag or treat a green source PR as proof of external consumption.
 
-Gateway has a separate application contract: main and versioned plugin packages build
-from same-revision source through the replacements in `ai-gateway/go.mod` and pass plugin build, licensing and validator checks,
-with no dependency on prior SDK tags. CI keeps the
-validated package of eligible pushes as a workflow artifact, and publishes `main` builds
-to the dev plugin catalog only; versioned plugin releases are not published yet. Its release also updates `ai-gateway/package.json`, the plugin's
-version source. Gateway release readiness fails closed pending a versioned plugin publication
-workflow. Gateway integration is separate: library readiness does not substitute for
-application/package readiness, and Gateway attribution and delivery do not gate library
-activation. Library protection settings and live publication follow the activation
-rollout under #245.
+The plugin has a separate delivery flow. It builds from same-revision source with
+local replacements. The module release does not update `ai-gateway/package.json`,
+build or sign a plugin, upload release assets, or publish to a catalog. Existing
+main-push dev catalog publication and manual ops promotion are unchanged.
 
 Never move or delete published tags. Correct a bad release with a new version.
 
@@ -286,7 +273,6 @@ Three things must be true before the first release.
 **A clean history boundary.** The adoption configuration intentionally ignores
 pre-adoption release history. After this pull request merges, create
 release-worthy changes rather than trying to reconstruct historical changelogs.
-Gateway uses its independent application contract.
 Preparation ignores the temporary `last-release-sha` setting in memory so published
 modules advance independently of modules that have no first tag.
 

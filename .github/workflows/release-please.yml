@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   release-please:
-    if: ${{ github.repository == 'grafana/ai-sdk' && github.event_name == 'push' && github.ref == 'refs/heads/main' && (vars.RELEASE_LIBRARY_MODE == 'root' || vars.RELEASE_LIBRARY_MODE == 'libraries') }}
+    if: ${{ github.repository == 'grafana/ai-sdk' && github.event_name == 'push' && github.ref == 'refs/heads/main' && (vars.RELEASE_LIBRARY_MODE == 'root' || vars.RELEASE_LIBRARY_MODE == 'libraries' || vars.RELEASE_LIBRARY_MODE == 'libraries-and-gateway') }}
     runs-on: ubuntu-latest
     timeout-minutes: 55
     permissions:

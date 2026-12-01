@@ -16,8 +16,10 @@ same run. It does not trust a saved authorization report or rescan for new
 candidates. An unready provider does not prevent ready root from proceeding. Each
 published GitHub Release triggers the separate release verification workflow, which
 checks the new version as an external consumer through the public Go proxy; its
-result never moves the tag. Gateway remains
-unsupported. Duplicate component or tag claims block the affected candidates.
+result never moves the tag. `libraries-and-gateway` includes Gateway Go module
+releases without plugin packaging, assets or delivery. `libraries` excludes
+Gateway; a mixed PR stays pending while Gateway publication is withheld.
+Duplicate component or tag claims block the affected candidates.
 
 The writer permits only four operations for the current candidate:
 
@@ -35,11 +37,10 @@ the exact intended target. API errors stop that candidate's remaining operations
 Other independently validated candidates retain their own outcomes.
 
 The process rejects overlapping invocations and handles candidates sequentially.
-Future workflow integration must retain the canonical workflow's non-cancelling
-concurrency group. This in-process guard does not coordinate arbitrary separate
+The canonical workflow uses a non-cancelling concurrency group. This in-process guard does not coordinate arbitrary separate
 processes. Canonical serialization and repository tag protections remain necessary
 external boundaries; API checks cannot make separate GitHub operations atomic.
-This change neither changes protections nor enables that workflow integration.
+The publisher does not change protections or select its own release mode.
 
 ## Recovery
 
