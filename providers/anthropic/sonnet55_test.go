@@ -131,7 +131,7 @@ func TestSonnet55DropsSamplingParameters(t *testing.T) {
 	temperature := 0.2
 	p, _, warnings, _, err := buildParams("claude-sonnet-5-5", provider.CallOptions{Reasoning: provider.ReasoningNone, Temperature: &temperature}, false)
 	require.NoError(t, err)
-	assert.False(t, p.Temperature.Valid())
+	assert.NotContains(t, requestJSON(t, p), "temperature")
 	assert.Contains(t, warningFeatures(warnings), "temperature")
 }
 

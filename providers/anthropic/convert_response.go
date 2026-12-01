@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -49,6 +49,23 @@ func convertResponse(msg *anthropic.BetaMessage, mapping toolNameMapping, usesJs
 			}
 			content = append(content, provider.GenerateContentPart{
 				Type: provider.ContentCustom, Kind: anthropicContainerUploadKind, ProviderMetadata: provider.ProviderMetadata{"anthropic": metadata},
+			})
+		case "compaction":
+			compaction, err := decodeCompactionBlock(block.RawJSON())
+			if err != nil {
+				return nil, err
+			}
+			if compaction.Content == "" {
+				continue
+			}
+			metadata, err := compaction.metadata()
+			if err != nil {
+				return nil, err
+			}
+			content = append(content, provider.GenerateContentPart{
+				Type:             provider.ContentText,
+				Text:             compaction.Content,
+				ProviderMetadata: metadata,
 			})
 		case "text":
 			if i >= textStart {
