@@ -855,7 +855,7 @@ Agent Observability SHALL compare normalized hook tool payloads as JSON values w
 
 #### Scenario: Equivalent tool schema or payload retains the original
 
-- **WHEN** a normalized tool schema or part payload differs only in object member order or formatting and the remaining fields uniquely identify an original
+- **WHEN** a normalized tool schema or part payload differs only in object member order or formatting, and exactly one original passes all reconstruction checks, including any applicable provider discriminator match
 - **THEN** reconstruction SHALL keep the matched original tool or part unchanged, including its original bytes and provider fields
 
 ### Requirement: Signed reasoning metadata is unambiguous before reattachment
