@@ -264,8 +264,6 @@ export const validRequests: SchemaCase[] = [
 
 export const invalidRequests: SchemaCase[] = [
   { name: "missing prompt", value: {} },
-  { name: "unknown root member", value: { prompt: [], unknown: true } },
-  { name: "abort signal member", value: { prompt: [], abortSignal: {} } },
   { name: "typed null", value: { prompt: [], temperature: null } },
   { name: "fractional max output tokens", value: { prompt: [], maxOutputTokens: 1.5 } },
   { name: "fractional top k", value: { prompt: [], topK: 1.5 } },
@@ -273,10 +271,6 @@ export const invalidRequests: SchemaCase[] = [
   { name: "array provider namespace", value: { prompt: [], providerOptions: { provider: [] } } },
   { name: "null provider namespace", value: { prompt: [], providerOptions: { provider: null } } },
   { name: "scalar provider namespace", value: { prompt: [], providerOptions: { provider: 1 } } },
-  {
-    name: "unknown message member",
-    value: { prompt: [{ role: "system", content: "", unknown: true }] },
-  },
   {
     name: "role incompatible content",
     value: { prompt: [{ role: "user", content: [{ type: "reasoning", text: "" }] }] },

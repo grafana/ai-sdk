@@ -222,9 +222,9 @@ sequenceDiagram
   C->>H: POST model call with Gateway credentials
   H->>H: Match route and method, authenticate
   H->>W: Authenticated request and caller context
-  W->>W: Validate and map protocol
+  W->>W: Validate request shape, decode and map
   W->>R: Call with mapped options
-  R->>R: Apply host request policy
+  R->>R: Check tool history and apply host request policy
   R->>M: Resolve public model under request deadline
   M-->>R: Canonical model and configured candidates
   R->>R: Wrap the selection in its extension pipeline and logical observers
@@ -252,13 +252,14 @@ sequenceDiagram
    [authentication](../guides/gateway-authentication.md) and the
    [access decision](../../ai-gateway/pkg/internal/auth/access.go).
 2. **ProviderWire translates the request.** The handler validates protocol
-   headers, reads the whole body, which the platform's route message size
-   bounds, checks UTF-8 and the request schema, and maps
-   the body to `provider.CallOptions` and checks tool-call history. The
-   execution runtime then refuses credential-bearing call headers and removes
-   the call-level `gateway` options, which only the selector reads. Every other
-   provider-option namespace reaches the model unchanged. Invalid input can
-   fail before model selection. See the
+   headers and reads the whole UTF-8 JSON body within the host's route bound.
+   The request schema checks required members, nullability and tagged shapes;
+   it does not inspect the contents of opaque JSON. Go decoding and mapping
+   check representability and supported capabilities as they build
+   `provider.CallOptions`. The execution runtime then checks tool-call history,
+   refuses credential-bearing call headers and removes the call-level
+   `gateway` options for the selector. Other provider-option namespaces retain
+   their spelling and values during mapping. See the
    [handler](../../ai-gateway/providerwire/v4/handler.go) and
    [request mapper](../../ai-gateway/providerwire/v4/request.go).
 3. **Selection resolves a public name.** The shared
