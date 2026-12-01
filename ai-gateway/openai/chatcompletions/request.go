@@ -2,15 +2,13 @@ package chatcompletions
 
 import (
 	"bytes"
-	_ "embed"
 	"encoding/json"
 	"errors"
+	"io"
 	"regexp"
-	"sync"
 
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/grafana/ai-sdk/schema"
-	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 type role string
@@ -31,24 +29,24 @@ var namePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 var errRequest = errors.New("chat completions: invalid request")
 
 type request struct {
-	Model               string                   `json:"model"`
-	Messages            []message                `json:"messages"`
-	Stream              *bool                    `json:"stream"`
-	N                   *int                     `json:"n"`
-	Store               *bool                    `json:"store"`
-	Temperature         *float64                 `json:"temperature"`
-	TopP                *float64                 `json:"top_p"`
-	FrequencyPenalty    *float64                 `json:"frequency_penalty"`
-	PresencePenalty     *float64                 `json:"presence_penalty"`
-	Seed                *int                     `json:"seed"`
-	MaxTokens           *int                     `json:"max_tokens"`
-	MaxCompletionTokens *int                     `json:"max_completion_tokens"`
-	Stop                json.RawMessage          `json:"stop"`
-	Tools               []tool                   `json:"tools"`
-	ToolChoice          json.RawMessage          `json:"tool_choice"`
-	Parallel            *bool                    `json:"parallel_tool_calls"`
-	Reasoning           provider.ReasoningEffort `json:"reasoning_effort"`
-	ResponseFormat      *responseFormat          `json:"response_format"`
+	Model               string                    `json:"model"`
+	Messages            []message                 `json:"messages"`
+	Stream              *bool                     `json:"stream"`
+	N                   *int                      `json:"n"`
+	Store               *bool                     `json:"store"`
+	Temperature         *float64                  `json:"temperature"`
+	TopP                *float64                  `json:"top_p"`
+	FrequencyPenalty    *float64                  `json:"frequency_penalty"`
+	PresencePenalty     *float64                  `json:"presence_penalty"`
+	Seed                *int                      `json:"seed"`
+	MaxTokens           *int                      `json:"max_tokens"`
+	MaxCompletionTokens *int                      `json:"max_completion_tokens"`
+	Stop                json.RawMessage           `json:"stop"`
+	Tools               []tool                    `json:"tools"`
+	ToolChoice          json.RawMessage           `json:"tool_choice"`
+	Parallel            *bool                     `json:"parallel_tool_calls"`
+	Reasoning           *provider.ReasoningEffort `json:"reasoning_effort"`
+	ResponseFormat      *responseFormat           `json:"response_format"`
 	StreamOptions       *struct {
 		IncludeUsage *bool `json:"include_usage"`
 	} `json:"stream_options"`
@@ -66,6 +64,7 @@ type function struct {
 	Strict      *bool           `json:"strict"`
 }
 type tool struct {
+	Type     kind     `json:"type"`
 	Function function `json:"function"`
 }
 type callFunction struct {
@@ -95,21 +94,17 @@ type mappedRequest struct {
 	strictOutput   bool
 }
 
-//go:embed request_schema.json
-var requestSchemaJSON []byte
-var compileRequestSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
-	compiler := jsonschema.NewCompiler()
-	compiler.UseLoader(jsonschema.SchemeURLLoader{})
-	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(requestSchemaJSON))
-	if err != nil {
-		return nil, err
+func decodeChatJSON(data []byte, dst any) error {
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if err := d.Decode(dst); err != nil {
+		return errRequest
 	}
-	const resource = "chat-request.json"
-	if err := compiler.AddResource(resource, document); err != nil {
-		return nil, err
+	if _, err := d.Token(); err != io.EOF {
+		return errRequest
 	}
-	return compiler.Compile(resource)
-})
+	return nil
+}
 
 func present(raw json.RawMessage) bool {
 	return len(raw) > 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
@@ -117,27 +112,12 @@ func present(raw json.RawMessage) bool {
 func boolValue(v *bool) bool { return v != nil && *v }
 func ptr[T any](v T) *T      { return &v }
 
-func decodeRequest(data []byte) (request, error) {
-	var r request
-	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
-	if err != nil {
-		return r, errRequest
-	}
-	validator, err := compileRequestSchema()
-	if err != nil || validator.Validate(document) != nil {
-		return r, errRequest
-	}
-	data, err = json.Marshal(document)
-	if err != nil || json.Unmarshal(data, &r) != nil {
-		return r, errRequest
-	}
-	return r, nil
-}
-
 func mapRequest(data []byte) (mappedRequest, error) {
-	decoded, err := decodeRequest(data)
-	r := mappedRequest{request: decoded}
-	if err != nil || len(r.Model) > 256 || (r.N != nil && *r.N != 1) || boolValue(r.Store) || (r.StreamOptions != nil && !boolValue(r.Stream)) {
+	var r mappedRequest
+	if decodeChatJSON(data, &r.request) != nil || len(r.Model) == 0 || len(r.Model) > 256 || len(r.Messages) == 0 || len(r.Messages) > 1024 || len(r.Tools) > 128 {
+		return r, errRequest
+	}
+	if (r.N != nil && *r.N != 1) || boolValue(r.Store) || (r.StreamOptions != nil && !boolValue(r.Stream)) {
 		return r, errRequest
 	}
 	if r.MaxTokens != nil && r.MaxCompletionTokens != nil {
@@ -158,13 +138,30 @@ func mapRequest(data []byte) (mappedRequest, error) {
 			return r, errRequest
 		}
 	}
-	r.options = provider.CallOptions{MaxOutputTokens: maxTokens, Temperature: r.Temperature, TopP: r.TopP, FrequencyPenalty: r.FrequencyPenalty, PresencePenalty: r.PresencePenalty, Seed: r.Seed, Reasoning: r.Reasoning}
+	r.options = provider.CallOptions{MaxOutputTokens: maxTokens, Temperature: r.Temperature, TopP: r.TopP, FrequencyPenalty: r.FrequencyPenalty, PresencePenalty: r.PresencePenalty, Seed: r.Seed}
+	if r.Reasoning != nil {
+		switch *r.Reasoning {
+		case provider.ReasoningNone, provider.ReasoningMinimal, provider.ReasoningLow, provider.ReasoningMedium, provider.ReasoningHigh, provider.ReasoningXHigh:
+			r.options.Reasoning = *r.Reasoning
+		default:
+			return r, errRequest
+		}
+	}
 	if present(r.Stop) {
 		var single string
 		if json.Unmarshal(r.Stop, &single) == nil {
 			r.options.StopSequences = []string{single}
-		} else if json.Unmarshal(r.Stop, &r.options.StopSequences) != nil {
-			return r, errRequest
+		} else {
+			var list []*string
+			if json.Unmarshal(r.Stop, &list) != nil || len(list) == 0 || len(list) > 4 {
+				return r, errRequest
+			}
+			for _, stop := range list {
+				if stop == nil {
+					return r, errRequest
+				}
+				r.options.StopSequences = append(r.options.StopSequences, *stop)
+			}
 		}
 	}
 	pending := map[string]string{}
@@ -192,20 +189,27 @@ func mapRequest(data []byte) (mappedRequest, error) {
 					p.Content = []provider.ContentPart{provider.TextPart(text)}
 				} else {
 					var parts []struct {
-						Text string `json:"text"`
+						Type kind    `json:"type"`
+						Text *string `json:"text"`
 					}
-					if json.Unmarshal(m.Content, &parts) != nil {
+					if decodeChatJSON(m.Content, &parts) != nil || len(parts) > 1024 {
 						return r, errRequest
 					}
 					for _, part := range parts {
-						p.Content = append(p.Content, provider.TextPart(part.Text))
+						if part.Type != kindText || part.Text == nil {
+							return r, errRequest
+						}
+						p.Content = append(p.Content, provider.TextPart(*part.Text))
 					}
 				}
 			} else if m.Role != roleAssistant || len(m.ToolCalls) == 0 {
 				return r, errRequest
 			}
+			if len(m.ToolCalls) > 128 {
+				return r, errRequest
+			}
 			for _, call := range m.ToolCalls {
-				if len(call.ID) > 256 || used[call.ID] || !jsonObject([]byte(call.Function.Arguments)) {
+				if call.Type != kindFunction || len(call.ID) == 0 || len(call.ID) > 256 || used[call.ID] || !namePattern.MatchString(call.Function.Name) || !jsonObject([]byte(call.Function.Arguments)) {
 					return r, errRequest
 				}
 				used[call.ID] = true
@@ -233,7 +237,7 @@ func mapRequest(data []byte) (mappedRequest, error) {
 	r.toolValidators = map[string]*schema.CompiledSchema{}
 	for _, t := range r.Tools {
 		f := t.Function
-		if _, exists := r.toolValidators[f.Name]; exists {
+		if t.Type != kindFunction || !namePattern.MatchString(f.Name) || r.toolValidators[f.Name] != nil {
 			return r, errRequest
 		}
 		if len(f.Parameters) == 0 {
@@ -253,14 +257,20 @@ func mapRequest(data []byte) (mappedRequest, error) {
 	if present(r.ToolChoice) {
 		var choice provider.ToolChoiceType
 		if json.Unmarshal(r.ToolChoice, &choice) == nil {
-			r.options.ToolChoice = &provider.ToolChoice{Type: choice}
+			switch choice {
+			case provider.ToolChoiceAuto, provider.ToolChoiceNone, provider.ToolChoiceRequired:
+				r.options.ToolChoice = &provider.ToolChoice{Type: choice}
+			default:
+				return r, errRequest
+			}
 		} else {
 			var named struct {
+				Type     kind `json:"type"`
 				Function struct {
 					Name string `json:"name"`
 				} `json:"function"`
 			}
-			if json.Unmarshal(r.ToolChoice, &named) != nil || r.toolValidators[named.Function.Name] == nil {
+			if decodeChatJSON(r.ToolChoice, &named) != nil || named.Type != kindFunction || r.toolValidators[named.Function.Name] == nil {
 				return r, errRequest
 			}
 			r.options.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceTool, ToolName: named.Function.Name}
@@ -280,9 +290,10 @@ func mapRequest(data []byte) (mappedRequest, error) {
 			}
 			r.jsonOutput = f.Type == kindJSON
 		case kindSchema:
-			if f.JSONSchema == nil {
+			if f.JSONSchema == nil || !namePattern.MatchString(f.JSONSchema.Name) {
 				return r, errRequest
 			}
+			var err error
 			r.validator, err = compileSchema(f.JSONSchema.Schema)
 			if err != nil {
 				return r, errRequest

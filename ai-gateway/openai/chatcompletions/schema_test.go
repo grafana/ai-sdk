@@ -38,4 +38,6 @@ func TestChatSchema_NumberPrecision(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, compiled.Validate(json.RawMessage(`9007199254740993`)))
 	require.Error(t, compiled.Validate(json.RawMessage(`9007199254740992`)))
+	_, err = compileSchema(json.RawMessage(`true`))
+	require.ErrorIs(t, err, errRequest)
 }
