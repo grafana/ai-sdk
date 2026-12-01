@@ -25,11 +25,12 @@ return no raw output.
 Raw events are for debugging. Their shape is whatever the provider sends and can
 change without notice, so do not build application logic on them. Events keep
 their JSON values but not their exact bytes: whitespace, key order and escaping
-can differ from the provider's. An event that is not valid JSON arrives as a raw
-part without a value. An event that repeats an object key or is not valid UTF-8
-is skipped. Provider error events pass through, so they can
-contain more detail than the Gateway's own errors. Treat raw events as
-sensitive. The Gateway does not log or export them.
+can differ from the provider's. If the adapter supplies a raw part without a
+value, the Gateway forwards it without a value. The Gateway skips a supplied
+value if it has invalid JSON syntax, invalid UTF-8, unpaired escaped Unicode
+surrogates, or duplicate object member names after unescaping. Provider error
+events pass through and can contain more detail than the Gateway's own errors.
+Treat raw events as sensitive. The Gateway does not log or export them.
 
 The Gateway removes MCP tool credentials that OpenAI echoes from your request
 before it sends an event: headers, the authorization value, and credential
