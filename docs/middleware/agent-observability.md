@@ -74,9 +74,10 @@ requests; media remains excluded.
 Recording and hook requests normalize tool-call inputs and tool input schemas
 without rounding numbers. When matching retained tools and parts, the middleware
 compares JSON values rather than formatting. A match keeps the original payload
-and provider fields. The mapper copies opaque bytes unchanged. Original
-signed-reasoning metadata still requires one non-empty signature and no other
-members.
+and provider fields. When the hook client discards a tool-call discriminator,
+only ordinary calls can be rebuilt from the normalized response. The mapper
+copies opaque bytes unchanged. Original signed-reasoning metadata still
+requires one non-empty signature and no other members.
 
 ## Record media
 
