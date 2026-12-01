@@ -5,6 +5,6 @@
 
 ## 2. Simplify Agent Observability
 
-- [x] Reproduce the duplicate-value behavior in mapper and hook tests, then use standard complete-value decoding.
-- [x] Preserve number literals, original bytes and strict reasoning reconstruction.
+- [x] Use standard complete-value decoding and verify canonical tool input, hooks and recording.
+- [x] Preserve number precision, original bytes and strict reasoning reconstruction.
 - [x] Document normalization scope and failure behavior.

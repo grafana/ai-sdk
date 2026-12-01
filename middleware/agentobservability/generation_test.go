@@ -192,8 +192,8 @@ func TestMapGenerateResult_CanonicalRoundTrip(t *testing.T) {
 }
 
 const (
-	duplicateToolJSON  = ` {"n":{"old":1},"N":true,"\u006e":{"keep":9007199254740993,"array":[],"veryLarge":1e400}} `
-	normalizedToolJSON = `{"N":true,"n":{"array":[],"keep":9007199254740993,"veryLarge":1e400}}`
+	formattedToolJSON  = ` { "unit": "ms", "offset": 9007199254740993 } `
+	normalizedToolJSON = `{"offset":9007199254740993,"unit":"ms"}`
 )
 
 func TestMapGenerateResult_ToolJSONNormalization(t *testing.T) {
@@ -202,11 +202,8 @@ func TestMapGenerateResult_ToolJSONNormalization(t *testing.T) {
 		raw  string
 		want string
 	}{
-		{name: "last member wins with exact case", raw: duplicateToolJSON, want: normalizedToolJSON},
-		{name: "non-object value", raw: ` [ {}, 1.00, -0, null ] `, want: `[{},1.00,-0,null]`},
-		{name: "opaque bytes", raw: " opaque\n", want: " opaque\n"},
-		{name: "second value", raw: `{} []`, want: `{} []`},
-		{name: "invalid suffix", raw: `{} !`, want: `{} !`},
+		{name: "normalizes tool input without rounding", raw: formattedToolJSON, want: normalizedToolJSON},
+		{name: "incomplete provider input stays opaque", raw: `{"query":"unfin`, want: `{"query":"unfin`},
 	} {
 		raw := json.RawMessage(tc.raw)
 		params := provider.CallOptions{

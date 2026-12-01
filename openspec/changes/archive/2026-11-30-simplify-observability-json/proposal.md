@@ -4,7 +4,7 @@ The Agent Observability mapper and hook reconstruction use the same recursive du
 
 ## What Changes
 
-- Use the standard decoder for complete tool JSON values and preserve number literals. Use ordinary last-member-wins semantics in normalization and comparison.
+- Use the standard decoder for recording, hook requests and comparisons without rounding numbers. Leave hook response JSON syntax to the client’s normalization.
 - Keep signed reasoning reconstruction strict with a separate one-member check.
 - Add regression tests for current JWKS decoding and verification-key selection and for the existing raw output ambiguity and credential boundary. Neither Gateway path changes at runtime.
 - Inventory nearby JSON helpers by caller and contract.
@@ -17,4 +17,4 @@ The Agent Observability mapper and hook reconstruction use the same recursive du
 
 ## Impact
 
-The only runtime change is in the Go Agent Observability extension. Recording and hook requests normalize duplicate members in ordinary tool-call inputs and schemas; hook transforms no longer fail solely because an ordinary JSON value has duplicate members. Matched originals remain unchanged. There is no provider wire, auth, credential projection, API, dependency or toolchain change.
+The only runtime change is in the Go Agent Observability extension. Recording and hooks use ordinary JSON semantics for tool payloads without promising specific duplicate-member or casing behavior beyond what the decoder provides. Matched originals remain unchanged. There is no provider wire, auth, credential projection, API, dependency or toolchain change.

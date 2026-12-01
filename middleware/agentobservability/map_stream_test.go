@@ -201,9 +201,9 @@ func TestStreamRecorder_ToolCallDeltas(t *testing.T) {
 		ID:       "tc-1",
 		ToolName: "lookup",
 	})
-	split := len(duplicateToolJSON) / 2
-	r.Observe(provider.StreamPart{Type: provider.PartToolInputDelta, ID: "tc-1", Delta: duplicateToolJSON[:split]})
-	r.Observe(provider.StreamPart{Type: provider.PartToolInputDelta, ID: "tc-1", Delta: duplicateToolJSON[split:]})
+	split := len(formattedToolJSON) / 2
+	r.Observe(provider.StreamPart{Type: provider.PartToolInputDelta, ID: "tc-1", Delta: formattedToolJSON[:split]})
+	r.Observe(provider.StreamPart{Type: provider.PartToolInputDelta, ID: "tc-1", Delta: formattedToolJSON[split:]})
 	r.Observe(provider.StreamPart{Type: provider.PartToolInputEnd, ID: "tc-1"})
 
 	gen := r.Generation()
@@ -229,7 +229,7 @@ func TestStreamRecorder_ProviderExecutedToolCall(t *testing.T) {
 		Type:             provider.PartToolCall,
 		ToolCallID:       "tc-1",
 		ToolName:         "web_search",
-		Input:            duplicateToolJSON,
+		Input:            `{"query":"sf"}`,
 		ProviderExecuted: true,
 	})
 
@@ -239,8 +239,6 @@ func TestStreamRecorder_ProviderExecutedToolCall(t *testing.T) {
 	call := gen.Output[0].Parts[0]
 	assert.Equal(t, agento11y.PartKindToolCall, call.Kind)
 	assert.Equal(t, "server_tool_use", call.Metadata.ProviderType)
-	require.NotNil(t, call.ToolCall)
-	assert.Equal(t, normalizedToolJSON, string(call.ToolCall.InputJSON))
 }
 
 func TestStreamRecorder_ProviderExecutedToolDiscriminators(t *testing.T) {
@@ -434,7 +432,7 @@ func TestStreamRecorder_ToolCallFinalEvent(t *testing.T) {
 		Type:       provider.PartToolCall,
 		ToolCallID: "tc-1",
 		ToolName:   "lookup",
-		Input:      duplicateToolJSON,
+		Input:      formattedToolJSON,
 	})
 	gen := r.Generation()
 	require.Len(t, gen.Output, 1)

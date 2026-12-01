@@ -4,7 +4,7 @@
 
 ### Requirement: Number-preserving normalization for tool JSON
 
-Agent Observability SHALL normalize tool-call inputs and tool input schemas for recording and hook requests without rewriting JSON number literals. Normalization SHALL sort object keys and retain the last value for each decoded object name.
+Agent Observability SHALL normalize tool-call inputs and tool input schemas with ordinary JSON decoding for recording and hook requests without rounding numbers or mutating the original input.
 
 #### Scenario: Opaque payload stays opaque
 
@@ -13,17 +13,12 @@ Agent Observability SHALL normalize tool-call inputs and tool input schemas for 
 
 ### Requirement: Ordinary tool JSON comparison for hook reconstruction
 
-Transformed tool-call inputs, tool results, and input schemas, when present as JSON, SHALL contain one complete JSON value. Comparison SHALL ignore formatting and object member order, use the last value per case-sensitive decoded name, retain array order, and compare number literals without coercion. The JSON comparison policy SHALL NOT replace provider discriminator or reconstruction checks.
+Agent Observability SHALL compare normalized hook tool payloads as JSON values without rounding numbers. Provider discriminator and reconstruction checks SHALL still apply.
 
 #### Scenario: Equivalent tool schema or payload retains the original
 
-- **WHEN** a normalized hook transform supplies a tool schema or retained part payload that differs only in object member order, formatting, or earlier values for a repeated decoded name
+- **WHEN** a normalized hook transform supplies a tool schema or retained part payload that differs only in object member order or formatting
 - **THEN** reconstruction SHALL keep the matched original tool or part unchanged, including its original bytes and provider fields
-
-#### Scenario: Invalid suffix fails reconstruction
-
-- **WHEN** a normalized transformed tool payload contains a valid value followed by another value or invalid JSON
-- **THEN** middleware SHALL return `ErrHookTransformFailed` without invoking the model
 
 ### Requirement: Signed reasoning metadata is unambiguous before reattachment
 
