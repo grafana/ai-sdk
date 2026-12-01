@@ -1,18 +1,18 @@
 upstream:
   repository: https://github.com/vercel/ai
-  commit: 9b8c25e582bb2ca97e459ba3f8f6b325cb9dfb22
+  commit: 0411a13df36b20bf6c67c82c1056e99d0e48257b
   packageSource: npm
-  verifiedAt: 2026-11-24
+  verifiedAt: 2026-11-30
 packages:
-  ai: 7.0.179
-  "@ai-sdk/anthropic": 4.0.107
-  "@ai-sdk/amazon-bedrock": 5.0.146
-  "@ai-sdk/gateway": 4.0.152
-  "@ai-sdk/openai": 4.0.122
-  "@ai-sdk/openai-compatible": 3.0.94
+  ai: 7.0.183
+  "@ai-sdk/anthropic": 4.0.110
+  "@ai-sdk/amazon-bedrock": 5.0.149
+  "@ai-sdk/gateway": 4.0.156
+  "@ai-sdk/openai": 4.0.125
+  "@ai-sdk/openai-compatible": 3.0.96
   "@ai-sdk/provider": 4.0.39
-  "@ai-sdk/provider-utils": 5.0.83
-  "@ai-sdk/react": 4.0.183
+  "@ai-sdk/provider-utils": 5.0.85
+  "@ai-sdk/react": 4.0.188
 verification:
   status: enforced
   conformanceScope: full
