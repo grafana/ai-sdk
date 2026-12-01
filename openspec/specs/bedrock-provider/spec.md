@@ -554,21 +554,6 @@ When Converse selects the JSON-tool fallback, it SHALL filter caller function an
 - **WHEN** Converse selects the JSON-tool fallback with supported caller tools and the caller chooses `auto` or `required`
 - **THEN** the request SHALL retain those tools and append `json`, using the effective required choice
 
-### Requirement: Unary synthetic JSON-tool text
-
-In a unary Converse response, the provider SHALL surface the injected `json` tool's input as JSON text, not as a tool-call part. For responses accepted by the pinned adapter whose tool input contains Unicode scalar values and finite binary64 numbers, this text SHALL match the pinned adapter's stringification for separator escaping, object member order, duplicate members, and number formatting.
-
-#### Scenario: Real and literal separator sequences
-
-- **WHEN** the synthetic tool input contains U+2028 or U+2029 and literal backslash-u sequences in property names or string values
-- **THEN** the text SHALL contain the real separators as characters and keep literal backslashes correctly escaped so parsing the text recovers both forms
-
-#### Scenario: Ordered compact unary result
-
-- **WHEN** the synthetic tool returns a JSON object with duplicate members, index-like keys, or numbers in exponent notation, and Converse reports `tool_use`
-- **THEN** the text SHALL retain the last duplicate value in its property's original position, order index keys before other keys as JavaScript does, and render numbers as in the pinned adapter
-- **AND** the unified finish reason SHALL be `stop` with raw reason `tool_use`
-
 ### Requirement: Native output schema representability
 
 A schema SHALL be representable for automatic native output unless it has a circular local `$ref` reachable from the root, an open object (`additionalProperties` true or a schema, non-empty `patternProperties`, or object type without `properties` and without `additionalProperties:false`), or more than ten optional properties counted across nested subschemas and at every use of a referenced definition. Unrepresentable schemas SHALL use the route the model takes without native support.
@@ -762,8 +747,18 @@ For `DoGenerate`, the provider SHALL decode the JSON response body and convert i
 
 #### Scenario: Tool call response
 
-- **WHEN** the response contains a `{toolUse: {toolUseId, name, input}}` block
+- **WHEN** the response contains a `{toolUse: {toolUseId, name, input}}` block other than the injected `json` tool
 - **THEN** the `Content` array includes a `ToolCallPart` with the same id, name, and JSON-stringified input
+
+#### Scenario: Synthetic JSON-tool response
+
+- **WHEN** the response invokes the injected `json` tool with valid JSON input and reports `tool_use`
+- **THEN** the provider SHALL surface the input as JSON text, not as a tool-call part, and report unified `stop` with raw `tool_use`
+
+#### Scenario: Real separators and literal backslash sequences
+
+- **WHEN** the formatter quotes a property name or string value from the injected `json` tool's input as unary text
+- **THEN** it SHALL emit real U+2028/U+2029 separators as characters and keep literal backslashes escaped so parsing the text recovers both forms
 
 #### Scenario: Reasoning content with signature
 
@@ -782,7 +777,7 @@ For `DoGenerate`, the provider SHALL decode the JSON response body and convert i
 
 #### Scenario: Finish reason mapping
 
-- **WHEN** the response `stopReason` is `end_turn`, `max_tokens`, `tool_use`, `content_filtered`, or `guardrail_intervened`
+- **WHEN** the response `stopReason` is `end_turn`, `max_tokens`, `tool_use` (without a synthetic `json` tool result), `content_filtered`, or `guardrail_intervened`
 - **THEN** the `FinishReason.Unified` is `stop`, `length`, `tool-calls`, `content-filter`, `content-filter` respectively
 
 ### Requirement: Streaming response decoding via Smithy event stream
