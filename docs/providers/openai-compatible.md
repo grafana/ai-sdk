@@ -91,6 +91,14 @@ Per-call `OpenAIOptions` cover compatible reasoning and schema settings where
 the server supports them. Unsupported values may be ignored or rejected by the
 server, so include the target implementation in integration tests.
 
+## Read array-valued response content
+
+Some compatible servers return an array instead of a string in assistant
+`message.content` or streaming `delta.content`. The adapter emits supported
+blocks in order: `text` becomes text, and the text fragments inside a
+`thinking` block are joined into reasoning. Unsupported block types are
+ignored. This applies to responses only; it does not change request formatting.
+
 ## Terminate streamed events with a blank line
 
 Compatible servers must end each SSE event with a blank line. A final
