@@ -655,17 +655,21 @@ describe("Go module release activation", () => {
     assert.deepEqual(releaseDocument.errors, []);
     const release = releaseDocument.toJS() as { on: unknown; jobs: typeof jobs };
     assert.deepEqual(release.on, { push: { branches: ["main"] } });
+    assert.deepEqual(Object.keys(release.jobs), ["release-please"]);
     const job = release.jobs["release-please"]!;
     assert.equal(normalize(job.if),
       "${{ github.repository == 'grafana/ai-sdk' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.RELEASE_MODE == 'all' }}");
-    const guard = job.steps![0];
+    const [guard, ...afterGuard] = job.steps!;
     assert.equal(guard?.env?.RELEASE_MODE, "${{ vars.RELEASE_MODE }}");
-    assert.equal(guard?.run, 'test "$RELEASE_MODE" = all');
+    const command = 'test "$RELEASE_MODE" = all';
+    assert.equal(guard?.run, command);
+    assert.notEqual(guard?.["continue-on-error"], true);
+    assert.ok(afterGuard.every(step => step.if === undefined));
     for (const mode of ["all", "ALL", "libraries", ""]) {
-      const result = spawnSync("bash", ["-c", guard.run], { env: { ...process.env, RELEASE_MODE: mode } });
-      assert.equal(result.status, mode === "all" ? 0 : 1, mode);
+      const { status } = spawnSync("bash", ["-c", command], { env: { ...process.env, RELEASE_MODE: mode } });
+      assert.equal(status, mode === "all" ? 0 : 1, mode);
     }
-    const publisher = job.steps!.find(step => step.run === "node release/tooling/publish.mjs");
+    const publisher = afterGuard.find(step => step.run === "node release/tooling/publish.mjs");
     assert.equal(publisher?.env?.RELEASE_MODE, "${{ vars.RELEASE_MODE }}");
     assert.equal(publisher?.env?.RELEASE_LIBRARY_MODE, undefined);
   });

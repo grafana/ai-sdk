@@ -65,7 +65,7 @@ SHALL create one tag and GitHub Release per released module.
 
 #### Scenario: Pending Gateway release
 
-- **WHEN** release-worthy Gateway changes land on the default branch, and Gateway is enabled
+- **WHEN** release-worthy Gateway changes land on the default branch and `RELEASE_MODE=all`
 - **THEN** Gateway is proposed in the same release PR as any other eligible pending Go modules
 - **AND** its version is independent of the other modules' versions
 
