@@ -71,8 +71,11 @@ func NewVertex(ctx context.Context, location, projectID, modelID string, opts ..
 		return nil, err
 	}
 	m := &model{
-		client:       anthropic.NewClient(authOpt),
-		requestOpts:  []option.RequestOption{option.WithJSONSet("anthropic_version", vertexAPIVersion)},
+		client: anthropic.NewClient(authOpt),
+		requestOpts: []option.RequestOption{
+			option.WithJSONSet("anthropic_version", vertexAPIVersion),
+			option.WithQueryDel("beta"),
+		},
 		modelID:      modelID,
 		providerName: "anthropic.vertex",
 		resolveModel: ResolveVertexModelID,

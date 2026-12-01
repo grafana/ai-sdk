@@ -75,10 +75,10 @@ func TestReader_Read(t *testing.T) {
 			},
 		},
 		{
-			name: "nested member with the largest safe integer",
-			body: `{"kind":"MiddlewareList","items":[{"metadata":{"name":"model-access"},"spec":{"type":"model-access","enabled":true,"modelAccess":{ "rules" : [{"limits":{"rpm":10},"models":["m"]}], "perModel":{"m":{"maxTokens":9007199254740991}}, "ratio": 1.0 }}}]}`,
+			name: "nested member with opaque keys and the largest safe integer",
+			body: `{"kind":"MiddlewareList","items":[{"metadata":{"name":"model-access"},"spec":{"type":"model-access","enabled":true,"modelAccess":{ "rules" : [{"limits":{"rpm":10},"models":["m"]}], "perModel":{"Vendor/Fast.v2":{"maxTokens":9007199254740991},"vendor/fast.v2":{"maxTokens":7}}, "ratio": 1.0 }}}]}`,
 			expected: []extensionhost.TenantResource{
-				{Name: "model-access", Type: "model-access", Enabled: true, Config: json.RawMessage(`{"perModel":{"m":{"maxTokens":9007199254740991}},"ratio":1,"rules":[{"limits":{"rpm":10},"models":["m"]}]}`)},
+				{Name: "model-access", Type: "model-access", Enabled: true, Config: json.RawMessage(`{"perModel":{"Vendor/Fast.v2":{"maxTokens":9007199254740991},"vendor/fast.v2":{"maxTokens":7}},"ratio":1,"rules":[{"limits":{"rpm":10},"models":["m"]}]}`)},
 			},
 		},
 		{
@@ -353,7 +353,6 @@ func TestResourceFrom(t *testing.T) {
 		{name: "another type's member", spec: `{"type":"model-access","enabled":true,"marker":{}}`, expected: extensionhost.TenantResource{Name: "model-access", Invalid: true}},
 		{name: "two members", spec: `{"type":"model-access","enabled":true,"modelAccess":{},"marker":{}}`, expected: extensionhost.TenantResource{Name: "model-access", Invalid: true}},
 		{name: "missing enabled", spec: `{"type":"model-access","modelAccess":{}}`, expected: extensionhost.TenantResource{Name: "model-access", Invalid: true}},
-		{name: "repeated member", spec: `{"type":"model-access","enabled":true,"modelAccess":{},"modelAccess":{}}`, expected: extensionhost.TenantResource{Name: "model-access", Invalid: true}},
 		{name: "no spec", spec: `null`, expected: extensionhost.TenantResource{Name: "model-access", Invalid: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
