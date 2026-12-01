@@ -4,7 +4,7 @@ The independent Go Gateway client projects JSON through an exact-name field filt
 
 ## What changes
 
-- Decode the selected response arm using ordinary Go JSON matching. Preserve required fields, presence, order and opaque data.
+- Decode the selected response arm with ordinary typed JSON decoding. Preserve required fields, presence, order and opaque data.
 - Ignore error `param` for HTTP and committed stream error classification. Keep the public Grafana Go error categories, bounded messages, status and retryability.
 - Verify the typed projection and its limits against the registered TypeScript Gateway client using synthetic local endpoints.
 

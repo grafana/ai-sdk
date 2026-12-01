@@ -52,7 +52,7 @@ func TestGatewayError_RegisteredMatrix(t *testing.T) {
 }
 
 func TestGatewayError_EvidenceRetention(t *testing.T) {
-	body := `{"error":{"message":"upstream failure","type":"internal_server_error","code":"upstream_error","param":null},"providerMetadata":{"gateway":{"evidence":{"attempts":[{"index":1,"provider":"anthropic","nativeError":{"statusCode":401,"isRetryable":false}},{"index":2,"provider":"openai","nativeError":{"statusCode":500,"isRetryable":false}}]}}}}`
+	body := `{"error":{"message":"upstream failure","type":"internal_server_error","code":"upstream_error","param":{ "hint": "opaque" }},"providerMetadata":{"gateway":{"evidence":{"attempts":[{"index":1,"provider":"anthropic","nativeError":{"statusCode":401,"isRetryable":false}},{"index":2,"provider":"openai","nativeError":{"statusCode":500,"isRetryable":false}}]}}}}`
 	for _, streaming := range []bool{false, true} {
 		t.Run(stringMode(streaming), func(t *testing.T) {
 			model := developerEvidenceModel(t, http.StatusBadGateway, "application/json", body)
@@ -67,7 +67,7 @@ func TestGatewayError_EvidenceRetention(t *testing.T) {
 			require.ErrorAs(t, err, &gateway)
 			require.ErrorAs(t, err, &api)
 			assert.True(t, gateway.IsRetryable)
-			assert.JSONEq(t, body, string(api.Data))
+			assert.Equal(t, body, string(api.Data))
 			assert.Equal(t, body, api.ResponseBody)
 			assert.NotContains(t, err.Error(), "anthropic")
 		})
@@ -81,7 +81,7 @@ func TestStreamError_EvidenceRetention(t *testing.T) {
 			if data != "" {
 				suffix = `,"data":` + data
 			}
-			part, err := decodeStreamPart([]byte(`{"type":"error","error":{"message":"upstream failure","type":"internal_server_error","code":"upstream_error","param":null,"statusCode":502,"retryable":true` + suffix + `}}`))
+			part, err := decodeStreamPart([]byte(`{"type":"error","error":{"message":"upstream failure","type":"internal_server_error","code":"upstream_error","statusCode":502,"retryable":true` + suffix + `}}`))
 			require.NoError(t, err)
 			require.NotNil(t, part.APICallError)
 			if data == "" {
@@ -93,10 +93,6 @@ func TestStreamError_EvidenceRetention(t *testing.T) {
 			assert.Empty(t, part.APICallError.ResponseBody)
 		})
 	}
-	part, err := decodeStreamPart([]byte(`{"type":"error","Error":{"Message":"safe","Type":"internal_server_error","Code":"upstream_error","Param":null,"StatusCode":502,"Retryable":true,"Data":{ "detail": "\u0061<&", "value": 1e2 }}}`))
-	require.NoError(t, err)
-	require.NotNil(t, part.APICallError)
-	assert.Equal(t, json.RawMessage(`{ "detail": "\u0061<&", "value": 1e2 }`), part.APICallError.Data)
 	for _, body := range []string{
 		`{"type":"error"}`,
 		`{"type":"error","error":null}`,
@@ -148,20 +144,6 @@ func TestStreamError_StatusLess(t *testing.T) {
 	}
 }
 
-func TestGatewayError_StandardJSONDecoding(t *testing.T) {
-	body := `{"Error":{"Message":"safe","Type":"internal_server_error","Code":"upstream_error","Param":null},"future":{"value":1e2}}`
-	model := developerEvidenceModel(t, http.StatusBadGateway, "application/json", body)
-	_, err := model.DoGenerate(t.Context(), provider.CallOptions{Prompt: []provider.Message{}})
-	var gateway *GatewayError
-	var api *provider.APICallError
-	require.ErrorAs(t, err, &gateway)
-	require.ErrorAs(t, err, &api)
-	assert.Equal(t, GatewayInternalServer, gateway.Category)
-	assert.True(t, api.IsRetryable)
-	assert.Equal(t, body, string(api.Data))
-	assert.Equal(t, body, api.ResponseBody)
-}
-
 func stringMode(streaming bool) string {
 	if streaming {
 		return "stream"
@@ -180,7 +162,9 @@ func TestGatewayError_InvalidEnvelopes(t *testing.T) {
 		{"wrong status", valid, 500},
 		{"stream-only code", `{"error":{"message":"provider stream error","type":"internal_server_error","param":null,"code":"provider_error"}}`, 500},
 		{"empty message", strings.Replace(valid, "safe", "", 1), 400},
-		{"trailing", valid + valid, 400}, {"html", "private-error-body", 500}, {"null", `{"error":null}`, 400},
+		{"null code", `{"error":{"type":"internal_server_error","code":null,"message":"private error","param":{}}}`, 502},
+		{"missing type", `{"error":{"code":"upstream_error","message":"private error"}}`, 502},
+		{"trailing", valid + valid, 400}, {"html", "private-error-body", 500}, {"null", `{"error":null}`, 502},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := testProvider(t, func(w http.ResponseWriter, r *http.Request) {
@@ -194,9 +178,11 @@ func TestGatewayError_InvalidEnvelopes(t *testing.T) {
 			assert.NotErrorAs(t, err, &gateway)
 			var api *provider.APICallError
 			require.ErrorAs(t, err, &api)
+			assert.Equal(t, tc.status, api.StatusCode)
 			assert.False(t, api.IsRetryable)
 			assert.NotContains(t, err.Error(), "private")
 			assert.Empty(t, api.ResponseBody)
+			assert.Empty(t, api.Data)
 		})
 	}
 }

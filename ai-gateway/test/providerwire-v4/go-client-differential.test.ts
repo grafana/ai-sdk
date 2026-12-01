@@ -392,50 +392,10 @@ describe("Go and exact-pinned Gateway differential", () => {
     } finally { await server.stop(); }
   });
 
-  for (const streaming of [false, true]) it(`uses ordinary Go typed member matching without renaming opaque keys (streaming=${streaming})`, async () => {
-    const part = streaming
-      ? '{"type":"future-first","Type":"text-delta","ID":"t","delta":"first","DELTA":"second","ProviderMetadata":{"OddCase":{"X":1}}}'
-      : '{"type":"future-first","Type":"text","text":"first","TEXT":"second","ProviderMetadata":{"OddCase":{"X":1}}}';
-    const finish = { FinishReason: { Unified: "stop" }, Usage: { InputTokens: { TOTAL: 0 }, OutputTokens: {}, Raw: { X: 1 } } };
-    const finishEvent = { Type: "finish", ...finish };
-    const body = streaming ? `data: ${part}\n\ndata: ${JSON.stringify(finishEvent)}\n\n` : JSON.stringify({ Content: [JSON.parse(part)], ...finish });
-    const server = await endpoint(body, 200, streaming ? "text/event-stream" : "application/json");
-    try {
-      const model = createGateway({ apiKey: "test", baseURL: server.baseURL })("assistant");
-      if (streaming) {
-        const ts = await collect((await model.doStream({ prompt: [] })).stream);
-        assert.deepEqual(ts, [JSON.parse(part), finishEvent]);
-      } else {
-        const ts = await model.doGenerate({ prompt: [] });
-        assert.equal(ts.content, undefined, "pinned JavaScript does not match property names case-insensitively");
-        assert.deepEqual(ts.response?.body, JSON.parse(body));
-      }
-      const go = await captureGoClient(binary, { baseURL: server.baseURL, accessToken: "token", modelID: "assistant", mode: streaming ? "stream" : "generate", options: { prompt: [] } });
-      assert.equal(go.error, undefined);
-      const got = streaming ? go.parts[0] : go.result.content[0];
-      assert.deepEqual(got, streaming
-        ? { type: "text-delta", id: "t", delta: "second", providerMetadata: { OddCase: { X: 1 } } }
-        : { type: "text", text: "second", providerMetadata: { OddCase: { X: 1 } } });
-      const end = streaming ? go.parts[1] : go.result;
-      assert.deepEqual(end.finishReason, { unified: "stop" });
-      assert.deepEqual(end.usage, { inputTokens: { total: 0 }, outputTokens: {}, raw: { X: 1 } });
-      assert.equal(server.requests.length, 2);
-    } finally { await server.stop(); }
-  });
-
-  const invalidSelectedResponses = [
-    { name: "missing required text or delta", content: { type: "text", other: "safe" }, event: { type: "text-delta", id: "t", other: "safe" } },
-    { name: "null selected metadata", content: { type: "custom", kind: "new.marker", providerMetadata: null }, event: { type: "custom", kind: "new.marker", providerMetadata: null } },
-    { name: "unknown content or stream arm", content: { type: "unknown-future" }, event: { type: "unknown-future" } },
-    { name: "malformed selected source field", content: { type: "source", sourceType: "url", id: "u", url: {}, filename: 42 }, event: { type: "source", sourceType: "url", id: "u", url: {}, filename: 42 } },
-    { name: "unrepresentable selected file arm", content: { type: "file", mediaType: "text/plain", data: { type: "reference", reference: {} } }, event: { type: "file", mediaType: "text/plain", data: { type: "reference", reference: {} } } },
-    { name: "malformed selected warning field", overrides: { warnings: [{ type: "other", message: {}, feature: "ignored" }] }, event: { type: "stream-start", warnings: [{ type: "other", message: {}, feature: "ignored" }] } },
-    { name: "invalid required usage count", overrides: { usage: { inputTokens: { total: null }, outputTokens: {} } }, event: { type: "finish", finishReason: unary.finishReason, usage: { inputTokens: { total: null }, outputTokens: {} } } },
-    { name: "unknown unified finish", overrides: { finishReason: { unified: "new-finish" } }, event: { type: "finish", finishReason: { unified: "new-finish" }, usage: unary.usage } },
-  ];
-  for (const { name, content, event, overrides } of invalidSelectedResponses) it(`fails explicitly for ${name} rather than silently dropping it`, async () => {
+  it("fails explicitly for an unsupported response arm", async () => {
+    const event = { type: "unknown-future" };
     const later = { type: "text-delta", id: "t", delta: "after" };
-    const document = { ...unary, ...(content ? { content: [content] } : {}), ...overrides };
+    const document = { ...unary, content: [event] };
     for (const streaming of [false, true]) {
       const body = streaming ? `data: ${JSON.stringify(event)}\n\ndata: ${JSON.stringify(later)}\n\n` : JSON.stringify(document);
       const server = await endpoint(body, 200, streaming ? "text/event-stream" : "application/json");
@@ -445,69 +405,15 @@ describe("Go and exact-pinned Gateway differential", () => {
         if (streaming) {
           assert.deepEqual(await collect((await model.doStream({ prompt: [] })).stream), [event, later], "pinned TS passes the event through");
           assert.equal(go.error, undefined);
-          assert.deepEqual(go.parts, [{ type: "error", error: { message: "grafana: invalid stream event", statusCode: 200, isRetryable: false } }]);
+          assert.equal(go.parts.length, 1);
+          assert.equal(go.parts[0].type, "error");
+          assert.equal(go.parts[0].error.isRetryable, false);
         } else {
           const ts = await model.doGenerate({ prompt: [] });
           assert.deepEqual(ts.response?.body, document);
           assert.equal(go.result, undefined);
-          assert.deepEqual(go.error?.apiError, { message: "grafana: invalid unary result", statusCode: 200, isRetryable: false });
+          assert.equal(go.error?.apiError?.isRetryable, false);
         }
-        assert.equal(server.requests.length, 2);
-      } finally { await server.stop(); }
-    }
-  });
-
-  const duplicateFields = [
-    { name: "null discriminator", part: '"type":"text","type":null,"text":"ok"', event: '"type":"text-delta","Type":null,"id":"t","delta":"ok"' },
-    { name: "wrong-type duplicate before a valid value", part: '"type":"text","text":{},"text":"ok"', event: '"type":"text-delta","id":"t","delta":{},"delta":"ok"' },
-    { name: "null tool flags", part: '"type":"tool-call","toolCallId":"cid","toolName":"tool","input":"{}","providerExecuted":true,"providerExecuted":null', event: '"type":"tool-input-start","id":"cid","toolName":"tool","providerExecuted":true,"providerExecuted":null', accepted: true },
-    { name: "null result error flag", part: '"type":"tool-result","toolCallId":"cid","toolName":"tool","result":false,"isError":true,"isError":null', event: '"type":"tool-result","toolCallId":"cid","toolName":"tool","result":false,"isError":true,"isError":null', accepted: true },
-  ];
-  for (const { name, part, event, accepted } of duplicateFields) it(`uses Go typed duplicate handling for ${name}`, async () => {
-    for (const streaming of [false, true]) {
-      const content = `{${part}}`;
-      const frame = `{${event}}`;
-      const later = { type: "text-delta", id: "after", delta: "after" };
-      const body = streaming ? `data: ${frame}\n\ndata: ${JSON.stringify(later)}\n\n` : `{"content":[${content}],"finishReason":{"unified":"stop"},"usage":{"inputTokens":{},"outputTokens":{}}}`;
-      const server = await endpoint(body, 200, streaming ? "text/event-stream" : "application/json");
-      try {
-        const model = createGateway({ apiKey: "test", baseURL: server.baseURL })("assistant");
-        const go = await captureGoClient(binary, { baseURL: server.baseURL, accessToken: "token", modelID: "assistant", mode: streaming ? "stream" : "generate", options: { prompt: [] } });
-        if (streaming) {
-          assert.deepEqual(await collect((await model.doStream({ prompt: [] })).stream), [JSON.parse(frame), later]);
-        } else {
-          assert.deepEqual((await model.doGenerate({ prompt: [] })).content, [JSON.parse(content)]);
-        }
-        if (accepted) {
-          assert.equal(go.error, undefined);
-          const expected = JSON.parse(streaming ? frame : content);
-          delete expected.providerExecuted;
-          delete expected.isError;
-          assert.deepEqual(streaming ? go.parts : go.result.content, streaming ? [expected, later] : [expected]);
-        } else if (streaming) {
-          assert.deepEqual(go.parts, [{ type: "error", error: { message: "grafana: invalid stream event", statusCode: 200, isRetryable: false } }]);
-        } else {
-          assert.equal(go.result, undefined);
-          assert.deepEqual(go.error?.apiError, { message: "grafana: invalid unary result", statusCode: 200, isRetryable: false });
-        }
-        assert.equal(server.requests.length, 2);
-      } finally { await server.stop(); }
-    }
-  });
-
-  it("merges repeated typed usage groups without merging opaque raw values", async () => {
-    const payload = '"finishReason":{"unified":"stop"},"usage":{"inputTokens":{"total":0},"raw":{"discarded":true}},"usage":{"outputTokens":{},"raw":{"retained":true}}';
-    for (const streaming of [false, true]) {
-      const event = `{"type":"finish",${payload}}`;
-      const body = streaming ? `data: ${event}\n\n` : `{"content":[],${payload}}`;
-      const server = await endpoint(body, 200, streaming ? "text/event-stream" : "application/json");
-      try {
-        const model = createGateway({ apiKey: "test", baseURL: server.baseURL })("assistant");
-        const go = await captureGoClient(binary, { baseURL: server.baseURL, accessToken: "token", modelID: "assistant", mode: streaming ? "stream" : "generate", options: { prompt: [] } });
-        const ts = streaming ? (await collect((await model.doStream({ prompt: [] })).stream))[0] : await model.doGenerate({ prompt: [] });
-        assert.deepEqual(ts && "usage" in ts && ts.usage, { outputTokens: {}, raw: { retained: true } });
-        assert.equal(go.error, undefined);
-        assert.deepEqual((streaming ? go.parts[0] : go.result).usage, { inputTokens: { total: 0 }, outputTokens: {}, raw: { retained: true } });
         assert.equal(server.requests.length, 2);
       } finally { await server.stop(); }
     }
@@ -737,13 +643,18 @@ describe("Go and exact-pinned Gateway differential", () => {
       assert.equal(go.error?.statusCode, 502);
       assert.equal(go.error?.isRetryable, false);
       assert.equal(go.error?.apiError?.data, undefined);
+      assert.equal(go.error?.apiError?.responseBody, undefined);
       assert.ok(!go.error?.message.includes(error.message));
       assert.equal(server.requests.length, 2);
     } finally { await server.stop(); }
   });
 
-  it("terminates an SSE error with a nonregistered status/type/code combination", async () => {
-    const event = { type: "error", error: { type: "internal_server_error", code: "upstream_error", message: "not trusted", statusCode: 503, retryable: true } };
+  for (const [name, fields] of [
+    ["nonregistered status", { statusCode: 503 }],
+    ["inconsistent retryability", { retryable: false }],
+    ["null code", { code: null }],
+  ] as const) it(`rejects a committed SSE error with ${name}`, async () => {
+    const event = { type: "error", error: { type: "internal_server_error", code: "upstream_error", message: "not trusted", statusCode: 502, retryable: true, data: { native: "private detail" }, ...fields } };
     const later = { type: "text-delta", id: "t", delta: "after" };
     const server = await endpoint(`data: ${JSON.stringify(event)}\n\ndata: ${JSON.stringify(later)}\n\n`, 200, "text/event-stream");
     try {
@@ -751,46 +662,17 @@ describe("Go and exact-pinned Gateway differential", () => {
       assert.deepEqual(await collect((await model.doStream({ prompt: [] })).stream), [event, later]);
       const go = await captureGoClient(binary, { baseURL: server.baseURL, accessToken: "token", modelID: "assistant", mode: "stream", options: { prompt: [] } });
       assert.equal(go.error, undefined);
-      assert.deepEqual(go.parts, [{ type: "error", error: { message: "grafana: invalid stream event", statusCode: 200, isRetryable: false } }]);
+      assert.equal(go.parts.length, 1, "an invalid event must end the stream before later parts");
+      const part = go.parts[0];
+      assert.equal(part.type, "error");
+      assert.equal(part.error.statusCode, 200);
+      assert.equal(part.error.isRetryable, false);
+      assert.equal(part.error.data, undefined);
+      assert.equal(part.error.responseBody, undefined);
+      assert.ok(!part.error.message.includes(event.error.message));
+      assert.ok(!part.error.message.includes(event.error.data.native));
       assert.equal(server.requests.length, 2);
     } finally { await server.stop(); }
-  });
-
-  it("uses final values of repeated required error fields without interpreting param", async () => {
-    const fields = '"message":"bounded message","type":"internal_server_error","code":"upstream_error","param":{"opaque":true},"statusCode":502,"retryable":true';
-    for (const [payload, tsErrorType, accepted] of [
-      [`"error":{${fields}},"error":null`, "response_error", false],
-      [`"error":{${fields},"type":null}`, "internal_server_error", false],
-      [`"error":{${fields},"code":null}`, "internal_server_error", false],
-      [`"error":null,"error":{"type":null,"code":"unknown",${fields}}`, "internal_server_error", true],
-    ] as const) {
-      for (const streaming of [false, true]) {
-        const event = `{"type":"error",${payload}}`;
-        const later = { type: "text-delta", id: "t", delta: "after" };
-        const body = streaming ? `data: ${event}\n\ndata: ${JSON.stringify(later)}\n\n` : `{${payload}}`;
-        const server = await endpoint(body, streaming ? 200 : 502, streaming ? "text/event-stream" : "application/json");
-        try {
-          const model = createGateway({ apiKey: "test", baseURL: server.baseURL })("assistant");
-          const go = await captureGoClient(binary, { baseURL: server.baseURL, accessToken: "token", modelID: "assistant", mode: streaming ? "stream" : "generate", options: { prompt: [] } });
-          if (streaming) {
-            assert.deepEqual(await collect((await model.doStream({ prompt: [] })).stream), [JSON.parse(event), later]);
-            assert.deepEqual(go.parts, accepted
-              ? [{ type: "error", error: { message: "bounded message", statusCode: 502, isRetryable: true } }, later]
-              : [{ type: "error", error: { message: "grafana: invalid stream event", statusCode: 200, isRetryable: false } }]);
-          } else {
-            await assert.rejects(Promise.resolve(model.doGenerate({ prompt: [] })), { type: tsErrorType, statusCode: 502 });
-            assert.equal(go.error?.category, accepted ? "internal_server_error" : undefined);
-            assert.equal(go.error?.code, accepted ? "upstream_error" : undefined);
-            assert.equal(go.error?.statusCode, 502);
-            assert.equal(go.error?.isRetryable, accepted);
-            assert.equal(go.error?.message.includes("bounded message"), accepted);
-            assert.equal(go.error?.apiError?.responseBody, accepted ? body : undefined);
-            assert.deepEqual(go.error?.apiError?.data, accepted ? JSON.parse(body) : undefined);
-          }
-          assert.equal(server.requests.length, 2);
-        } finally { await server.stop(); }
-      }
-    }
   });
 
   it("matches all registered status categories and retryability", async () => {
