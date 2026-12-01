@@ -71,11 +71,12 @@ discriminators are discarded also fail closed rather than becoming ordinary
 tool calls. The client adds available conversation and trace correlation to hook
 requests; media remains excluded.
 
-Recording and hook requests normalize tool JSON without rounding numbers.
-When matching retained tools and parts, the middleware compares JSON values
-rather than formatting. A match keeps the original payload and provider fields.
-Recording copies opaque bytes unchanged. Original signed-reasoning metadata
-still requires exactly one non-empty signature and no other members.
+Recording and hook requests normalize tool-call inputs and tool input schemas
+without rounding numbers. When matching retained tools and parts, the middleware
+compares JSON values rather than formatting. A match keeps the original payload
+and provider fields. The mapper copies opaque bytes unchanged. Original
+signed-reasoning metadata still requires one non-empty signature and no other
+members.
 
 ## Record media
 

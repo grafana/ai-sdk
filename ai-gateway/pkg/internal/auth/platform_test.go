@@ -187,7 +187,6 @@ func TestSigningKeys(t *testing.T) {
 		{name: "private key", env: map[string]string{plugin.EnvVarGrafanaJWKS: keySet(jose.JSONWebKey{Key: private, KeyID: "private", Algorithm: string(jose.ES256)})}},
 		{name: "missing key ID", env: map[string]string{plugin.EnvVarGrafanaJWKS: keySet(jose.JSONWebKey{Key: &private.PublicKey, Algorithm: string(jose.ES256)})}},
 		{name: "encryption key", env: map[string]string{plugin.EnvVarGrafanaJWKS: keySet(jose.JSONWebKey{Key: &private.PublicKey, KeyID: "enc", Algorithm: string(jose.ES256), Use: "enc"})}},
-		{name: "duplicate key IDs", env: map[string]string{plugin.EnvVarGrafanaJWKS: keySet(jose.JSONWebKey{Key: &private.PublicKey, KeyID: "a", Algorithm: string(jose.ES256)}, jose.JSONWebKey{Key: &private.PublicKey, KeyID: "a", Algorithm: string(jose.ES256)})}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

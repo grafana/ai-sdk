@@ -22,7 +22,7 @@ The audit covered complete-value walkers, decode helpers and their adjacent stri
 | **Incomplete input, not payload validation** | `output/fix_json.go` supports object/JSON and array/choice partial output; `ui_message_reader.go` also previews unfinished tool input. Bedrock `jsonObjectTextExtractor` extracts the first object from prose in `parseResponse` and the stream consumer, retaining quote and brace state across deltas. | `TestFixJSON_*`, `TestUIMessageReader_PartialInputResume`, `TestParseResponse_JSONInstructionExtractsObject`, `TestRunStream_JSONInstructionExtractsObjectAcrossDeltas`. Parser consolidation belongs to [#649](https://github.com/grafana/ai-sdk/issues/649). |
 | **Transport framing, not payload validation** | Anthropic/OpenAI stream transport and Compatible/Grafana stream readers separate SSE frame data from payload JSON. Bedrock `convert_stream.go` calls `decodeEventStream` for binary headers, CRC and payload boundaries. | Provider stream replay, ProviderWire runtime integration, Bedrock `TestEncodeFrame_PartialReads`; SSE and recorder framing stay with [#992](https://github.com/grafana/ai-sdk/issues/992) and [#991](https://github.com/grafana/ai-sdk/issues/991). |
 
-Logger BYOK rewriting is already owned by its redactor extension, not a generic JSON sanitation pass. No rules or tests for recorded provider inputs were changed.
+Logger BYOK rewriting is already owned by its redactor extension, not a generic JSON sanitation pass. No captured provider fixtures or logger redaction rules changed.
 
 ## Registered reference
 

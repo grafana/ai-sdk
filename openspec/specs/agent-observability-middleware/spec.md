@@ -480,7 +480,7 @@ Middleware SHALL adopt the pinned client's normalized hook semantics and SHALL N
 #### Scenario: Client normalization may discard wire distinctions
 - **WHEN** the pinned client normalizes a wire transform before middleware validation
 - **THEN** unknown roles may become user roles, unsupported or empty parts may be dropped or normalized to text, JSON payloads may be recovered from base64 or strings, and part metadata may be discarded
-- **AND** middleware SHALL validate only the remaining normalized content
+- **AND** the client SHALL supply valid JSON or absence for tool JSON fields; middleware SHALL check reconstruction without revalidating their syntax
 
 #### Scenario: Non-empty transformed system prompt becomes one system message
 - **WHEN** a non-nil normalized transform has a non-empty `SystemPrompt`
