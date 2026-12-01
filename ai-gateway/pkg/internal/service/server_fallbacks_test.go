@@ -31,6 +31,7 @@ const (
 type serverFallbackRequest struct {
 	host string
 	beta string
+	key  string
 	body map[string]any
 }
 
@@ -53,7 +54,7 @@ func (b *serverFallbackBackend) client() *http.Client {
 			return nil, err
 		}
 		b.mu.Lock()
-		b.seen = append(b.seen, serverFallbackRequest{host: r.URL.Host, beta: r.Header.Get("Anthropic-Beta"), body: body})
+		b.seen = append(b.seen, serverFallbackRequest{host: r.URL.Host, beta: r.Header.Get("Anthropic-Beta"), key: r.Header.Get("X-Api-Key"), body: body})
 		b.mu.Unlock()
 		streaming, _ := body["stream"].(bool)
 		contentType, response := "application/json", anthropicFallbackResponse(b.marker, streaming)
