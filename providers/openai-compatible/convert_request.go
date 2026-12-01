@@ -1,7 +1,6 @@
 package openaicompatible
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -482,31 +481,12 @@ func convertAssistantMessage(parts []provider.ContentPart, messageOptions provid
 	return msg, nil
 }
 
-type promptExtensionFields map[string]any
-
-func (f *promptExtensionFields) UnmarshalJSON(data []byte) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	return decoder.Decode((*map[string]any)(f))
-}
-
 func openAICompatibleMetadata(opts provider.ProviderOptions) (map[string]json.RawMessage, error) {
-	meta, ok, err := provider.ResolveOption[promptExtensionFields](opts, "openaiCompatible")
+	meta, _, err := provider.ResolveOption[map[string]json.RawMessage](opts, "openaiCompatible")
 	if err != nil {
 		return nil, fmt.Errorf("openai: reading openaiCompatible provider metadata: %w", err)
 	}
-	if !ok || len(meta) == 0 {
-		return nil, nil
-	}
-	fields := make(map[string]json.RawMessage, len(meta))
-	for key, value := range meta {
-		raw, err := json.Marshal(value)
-		if err != nil {
-			return nil, fmt.Errorf("openai: encoding openaiCompatible provider metadata %q: %w", key, err)
-		}
-		fields[key] = raw
-	}
-	return fields, nil
+	return meta, nil
 }
 
 type googleOptions struct {

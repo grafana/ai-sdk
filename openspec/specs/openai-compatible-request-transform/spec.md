@@ -69,7 +69,7 @@ The provider SHALL create request bodies and conversion-warning slices per call 
 
 ### Requirement: Prompt extension fields retain opaque JSON values
 
-Before any request transform, forwarded `openaiCompatible` prompt options SHALL retain JSON numbers without floating-point conversion and decode duplicate object members as last-member-wins. Forwarded extension members SHALL override same-name built-in members, except that generated thought-signature `extra_content` SHALL replace the extension's entire `extra_content` value.
+Before any request transform, the provider SHALL forward `openaiCompatible` prompt extension values as opaque JSON, without decoding nested values or converting numbers to floating point. Forwarded extension members SHALL override same-name built-in members, except that generated thought-signature `extra_content` SHALL replace the extension's entire `extra_content` value.
 
 #### Scenario: Raw numeric extension and tool-call collisions
 
