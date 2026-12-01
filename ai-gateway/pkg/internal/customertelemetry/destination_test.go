@@ -43,6 +43,12 @@ func destinationInput(namespace string) DestinationInput {
 }
 
 func TestStackFromCaller_Authorization(t *testing.T) {
+	catalogCaller := func(namespace, route string) auth.Caller {
+		var claims authn.Claims[authn.AccessTokenClaims]
+		claims.Rest.Namespace = namespace
+		claims.Rest.Actor = &authn.ActorClaims{IDTokenClaims: authn.IDTokenClaims{Type: types.TypeUser, Identifier: "catalog-user"}}
+		return (auth.AccessPolicy{Mode: auth.AccessModeCloud}).DecideCatalog(authn.NewAccessTokenAuthInfo(claims), route)
+	}
 	for _, tc := range []struct {
 		name   string
 		caller auth.Caller
@@ -50,6 +56,10 @@ func TestStackFromCaller_Authorization(t *testing.T) {
 	}{
 		{name: "byok", caller: authorizedCaller("Stack-A", auth.AccessModeCloud), want: "Stack-A"},
 		{name: "configured", caller: authorizedCaller("Stack-B", auth.AccessModeSelfHosted), want: "Stack-B"},
+		{name: "catalog", caller: catalogCaller("Stack-C", "Stack-C"), want: "Stack-C"},
+		{name: "catalog namespace mismatch", caller: catalogCaller("Stack-C", "Stack-D")},
+		{name: "catalog empty route", caller: catalogCaller("Stack-C", "")},
+		{name: "catalog missing identity", caller: (auth.AccessPolicy{Mode: auth.AccessModeCloud}).DecideCatalog(nil, "Stack-C")},
 		{name: "missing", caller: auth.Caller{}},
 		{name: "fabricated namespace without authorization", caller: auth.Caller{Namespace: "Stack-A"}},
 		{name: "refused", caller: (auth.AccessPolicy{Mode: auth.AccessModeCloud}).Decide(nil, "Stack-A")},

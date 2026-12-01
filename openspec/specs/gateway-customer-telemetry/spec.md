@@ -17,6 +17,11 @@ Customer telemetry resolution SHALL be scoped to the stack established by Gatewa
 - **WHEN** attribution is empty or access is refused
 - **THEN** no customer recording plan can be validated
 
+#### Scenario: Authorized stack catalog caller
+- **WHEN** Gateway authorization grants catalog access for the verified route namespace
+- **THEN** telemetry attribution retains that namespace without treating catalog credentials as ingestion authority
+- **AND** a missing identity or mismatched namespace remains refused by Gateway authorization
+
 ### Requirement: Independent signal destinations
 Resolution SHALL represent generation, trace, metric, and log destinations independently, including ingestion identities and credential references. Unavailable signals SHALL be explicit. A destination SHALL NOT imply product eligibility or authorize recording. Invalid destinations SHALL be rejected before transport use.
 

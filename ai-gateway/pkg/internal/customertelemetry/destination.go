@@ -44,7 +44,7 @@ func StackFromCaller(caller auth.Caller) (Stack, error) {
 		return Stack{}, ErrStack
 	}
 	switch caller.AccountAccess() {
-	case auth.ConfiguredAccounts, auth.RequestBYOK:
+	case auth.ConfiguredAccounts, auth.RequestBYOK, auth.CatalogAccounts:
 		return Stack{namespace: caller.Namespace}, nil
 	default:
 		return Stack{}, ErrStack

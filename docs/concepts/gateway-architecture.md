@@ -464,6 +464,10 @@ stack. It is not connected to request handling: changing a client's Gateway URL
 does not yet activate this delivery. Existing operator telemetry continues through
 the paths described above.
 
+Stack attribution accepts authorized operator-catalog, request-BYOK and
+stack-catalog callers. It retains only their verified namespace; catalog access
+does not grant telemetry ingestion authority.
+
 The contracts separate three decisions:
 
 | Decision | Source and boundary |
