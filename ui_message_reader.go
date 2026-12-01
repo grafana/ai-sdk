@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 
 	"github.com/grafana/ai-sdk/internal/jsonmerge"
@@ -538,14 +539,13 @@ func decodeMessageMetadata(raw json.RawMessage) (any, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var value any
-	err := decoder.Decode(&value)
-	if err == nil && len(bytes.Trim(raw[decoder.InputOffset():], " \t\r\n")) == 0 {
-		return value, nil
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
 	}
-	if syntaxErr := json.Unmarshal(raw, new(json.RawMessage)); syntaxErr != nil {
-		return nil, syntaxErr
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, fmt.Errorf("unexpected data after JSON value")
 	}
-	return nil, err
+	return value, nil
 }
 
 func chunkToolTitle(chunk UIMessageChunk) *string {

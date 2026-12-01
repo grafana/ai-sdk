@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/grafana/ai-sdk/internal/jsonmerge"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -47,7 +48,7 @@ func raw(key, data string) provider.RawProviderOption {
 	return provider.RawProviderOption{Key: key, Raw: json.RawMessage(data)}
 }
 
-func TestMergeRaw_UpstreamMergeObjects(t *testing.T) {
+func TestMergeObject(t *testing.T) {
 	tests := []struct {
 		name     string
 		base     string
@@ -75,23 +76,21 @@ func TestMergeRaw_UpstreamMergeObjects(t *testing.T) {
 		{
 			name:     "NestedPrototypeKeysIgnored",
 			base:     `{"metadata":{"user":"alice"}}`,
-			override: `{"metadata":{"__proto__":{"polluted":true},"role":"admin"}}`,
-			want:     `{"metadata":{"user":"alice","role":"admin"}}`,
+			override: `{"metadata":{"__proto__":{"polluted":true},"role":"admin","new":{"prototype":"keep"}}}`,
+			want:     `{"metadata":{"user":"alice","role":"admin","new":{"prototype":"keep"}}}`,
 		},
 		{name: "LargeNumbersPreserved", base: `{"a":{"n":1}}`, override: `{"a":{"m":12345678901234567890}}`, want: `{"a":{"n":1,"m":12345678901234567890}}`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var base, override provider.ProviderOptions
-			require.NoError(t, json.Unmarshal([]byte(tc.base), &base))
-			require.NoError(t, json.Unmarshal([]byte(tc.override), &override))
+			base := decodeObject(t, tc.base)
+			override := decodeObject(t, tc.override)
 
-			merged, err := MergeRaw(base, override)
-			require.NoError(t, err)
+			merged := jsonmerge.Objects(base, override)
 
-			assert.Equal(t, decodeObject(t, tc.want), decodeObject(t, encode(t, merged)))
-			assert.Equal(t, decodeObject(t, tc.base), decodeObject(t, encode(t, base)))
-			assert.Equal(t, decodeObject(t, tc.override), decodeObject(t, encode(t, override)))
+			assert.JSONEq(t, tc.want, encode(t, merged))
+			assert.JSONEq(t, tc.base, encode(t, base))
+			assert.JSONEq(t, tc.override, encode(t, override))
 		})
 	}
 }
