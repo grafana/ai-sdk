@@ -2466,11 +2466,6 @@ func TestSerializeToolOutput_FileEntries(t *testing.T) {
 	reference := func(mediaType, raw string) provider.ToolResultContentValue {
 		return file(mediaType, provider.ReferenceDataContent(json.RawMessage(raw)))
 	}
-	legacy := func(t *testing.T, raw string) provider.ToolResultContentValue {
-		var entry provider.ToolResultContentValue
-		require.NoError(t, json.Unmarshal([]byte(raw), &entry))
-		return entry
-	}
 	text := provider.ToolResultContentValue{Type: provider.ToolContentText, Text: "attachments"}
 	tests := []struct {
 		name         string
@@ -2561,14 +2556,6 @@ func TestSerializeToolOutput_FileEntries(t *testing.T) {
 				return []provider.ToolResultContentValue{reference("application/pdf", `{"anthropic":"f","openai":"g"}`)}
 			},
 			wantContent: `[{"type":"document","source":{"type":"file","file_id":"f"}}]`,
-			wantBetas:   []sdk.AnthropicBeta{filesAPIBeta},
-		},
-		{
-			name: "legacy file-reference entry",
-			entries: func(t *testing.T) []provider.ToolResultContentValue {
-				return []provider.ToolResultContentValue{legacy(t, `{"type":"file-reference","mediaType":"image/png","providerReference":{"anthropic":"file_legacy"}}`)}
-			},
-			wantContent: `[{"type":"image","source":{"type":"file","file_id":"file_legacy"}}]`,
 			wantBetas:   []sdk.AnthropicBeta{filesAPIBeta},
 		},
 		{

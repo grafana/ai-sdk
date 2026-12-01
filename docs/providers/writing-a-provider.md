@@ -63,6 +63,19 @@ The baseline is recorded in `test/conformance/upstream.yaml`; do not compare
 against upstream `main` silently. See the
 [conformance test guide](../../test/conformance/README.md).
 
+## Local provider JSON
+
+The Go `provider` types read and write the current LanguageModelV4 JSON
+representation. For example, prompt messages use tagged file data and a single
+tool-result `value`. Prompt tool-call input is a JSON value; generated and
+streamed tool-call input is a string.
+
+**Breaking read change:** Older Go-only provider JSON is no longer supported.
+Stored payloads can fail to decode or lose fields that are no longer read. JSON
+emitted by the current SDK is unchanged. This applies to local provider values,
+not [ProviderWire V4](../concepts/gateway-glossary.md) or
+[UI message streams](../concepts/wire-protocol.md).
+
 ## Reference
 
 - [`provider` package](https://pkg.go.dev/github.com/grafana/ai-sdk/provider)
