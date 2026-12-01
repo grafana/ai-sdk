@@ -135,6 +135,13 @@ Metadata waiting SHALL have a finite budget and honor each request's cancellatio
 - **WHEN** no usable snapshots exist and the request's remaining time is below the configured lookup budget plus headroom
 - **THEN** the cache returns a bounded budget outcome without starting a lookup
 
+#### Scenario: Tight deadline with a valid sibling component
+
+- **WHEN** one component is expired and another remains valid but the request cannot afford a cold lookup
+- **THEN** the valid component and its latest outcome remain available without waiting or extending validity
+- **AND** the missing component reports the budget outcome and the request counts as activity for idle retention
+- **AND** the incomplete result cannot authorize recording
+
 #### Scenario: Resolver timeout
 
 - **WHEN** a lookup reaches its budget
@@ -203,6 +210,11 @@ The cache SHALL bound retained entries and outstanding resolver calls, reclaim i
 
 - **WHEN** close begins while requests and resolver completions are in flight
 - **THEN** new work is refused, waiters are released, and late results are ignored
+
+#### Scenario: Repeated close after completed shutdown
+
+- **WHEN** all cache workers have exited and close is called again with a canceled or expired context
+- **THEN** close succeeds because no shutdown work remains
 
 ### Requirement: Cache introduction preserves runtime activation boundaries
 

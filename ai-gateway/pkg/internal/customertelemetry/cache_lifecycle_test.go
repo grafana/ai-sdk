@@ -57,6 +57,22 @@ func TestCache_NonCooperativeResolverRemainsCharged(t *testing.T) {
 	})
 }
 
+func TestCache_CloseAfterCompletion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newTestCache(t, &cacheTestResolver{}, cacheTestOptions())
+		require.NoError(t, c.Close(context.Background()))
+		canceled, cancel := context.WithCancel(context.Background())
+		cancel()
+		expired, expire := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer expire()
+		for _, ctx := range []context.Context{canceled, expired} {
+			for range 100 {
+				require.NoError(t, c.Close(ctx))
+			}
+		}
+	})
+}
+
 func TestCache_Close(t *testing.T) {
 	for _, cooperative := range []bool{true, false} {
 		name := "cooperative"

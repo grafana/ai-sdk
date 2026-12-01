@@ -159,8 +159,22 @@ func (c *Cache) Lookup(ctx context.Context, stack Stack) CacheResult {
 	if cold {
 		if deadline, ok := ctx.Deadline(); ok && (deadline.Sub(now) < c.options.LookupTimeout ||
 			deadline.Sub(now)-c.options.LookupTimeout < c.options.InferenceHeadroom) {
+			result := cacheOutcome(LookupBudget)
+			if entry != nil {
+				entry.lastUsed = now
+				available := c.result(entry, now)
+				if entry.slots[destinationComponent].value.validUntil.After(now) {
+					result.Destinations = available.Destinations
+					result.DestinationOutcome = available.DestinationOutcome
+				}
+				if entry.slots[policyComponent].value.validUntil.After(now) {
+					result.Policy = available.Policy
+					result.PolicyOutcome = available.PolicyOutcome
+				}
+				c.notify()
+			}
 			c.mu.Unlock()
-			return cacheOutcome(LookupBudget)
+			return result
 		}
 	}
 	if entry == nil {
@@ -222,7 +236,12 @@ func (c *Cache) Close(ctx context.Context) error {
 	case <-c.done:
 		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		select {
+		case <-c.done:
+			return nil
+		default:
+			return ctx.Err()
+		}
 	}
 }
 

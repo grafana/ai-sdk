@@ -510,8 +510,11 @@ request's lookup, and the cache does not retain caller context values or credent
 
 Cold lookup waits have a finite metadata timeout. A request with a deadline must
 have enough time left for that timeout plus configured inference headroom;
-otherwise lookup returns a budget outcome without starting new work. The cache
-never invokes or retries inference. Its explicit limits are deployment choices,
+otherwise missing components return a budget outcome without waiting for new
+metadata. Any still-valid component remains available with its existing outcome,
+and the request counts as activity for idle retention. A missing component still
+prevents recording; this does not extend validity. The cache never invokes or
+retries inference. Its explicit limits are deployment choices,
 not measured defaults or an automatic guarantee of inference latency.
 
 Positive snapshots refresh at the earlier of the configured refresh interval and
@@ -535,7 +538,8 @@ spacing has elapsed. Idle entries retained for that cooldown do not refresh and
 still count toward capacity. A timed-out call that ignores
 cancellation remains charged to capacity and cannot spawn replacement calls.
 The owner must close the cache with a finite shutdown deadline; closure cancels
-lookups, wakes waiters, and stops admission and maintenance. Real adapters must
+lookups, wakes waiters, and stops admission and maintenance. Once shutdown
+has completed, another close succeeds even if its context has expired. Real adapters must
 honor cancellation and bound their transports because Go cannot terminate arbitrary
 resolver code.
 

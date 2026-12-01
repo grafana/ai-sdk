@@ -199,6 +199,71 @@ func TestCache_RequestBudget(t *testing.T) {
 	})
 }
 
+func TestCache_RequestBudgetPreservesWarmComponent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind cacheComponent
+	}{
+		{name: "expired destination", kind: destinationComponent},
+		{name: "expired policy", kind: policyComponent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kind := tc.kind
+			synctest.Test(t, func(t *testing.T) {
+				o := cacheTestOptions()
+				o.MaxEntries, o.IdleRetention = 1, 6*time.Second
+				r := &cacheTestResolver{}
+				if kind == destinationComponent {
+					r.destination = func(_ context.Context, stack Stack, now time.Time) (Destinations, error) {
+						if r.destinationCalls.Load() > 1 {
+							return Destinations{}, errors.New("metadata unavailable")
+						}
+						return cacheDestinations(stack, now, 4*time.Second)
+					}
+				} else {
+					r.policy = func(_ context.Context, stack Stack, now time.Time) (Policy, error) {
+						if r.policyCalls.Load() > 1 {
+							return Policy{}, ErrPolicyUnavailable
+						}
+						return cachePolicy(stack, now, 4*time.Second, PreferenceAbsent)
+					}
+				}
+				c := newTestCache(t, r, o)
+				stack := testStack(t, "A")
+				initial := c.Lookup(context.Background(), stack)
+				assertCacheRecording(t, stack, initial, true)
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				for range 2 {
+					before := time.Now()
+					destinationCalls, policyCalls := r.destinationCalls.Load(), r.policyCalls.Load()
+					ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+					result := c.Lookup(ctx, stack)
+					cancel()
+					assert.Equal(t, before, time.Now())
+					assert.Equal(t, destinationCalls, r.destinationCalls.Load())
+					assert.Equal(t, policyCalls, r.policyCalls.Load())
+					assertCacheRecording(t, stack, result, false)
+					if kind == destinationComponent {
+						assert.Zero(t, result.Destinations)
+						assert.Equal(t, LookupBudget, result.DestinationOutcome)
+						assert.Equal(t, initial.Policy, result.Policy)
+						assert.Equal(t, LookupReady, result.PolicyOutcome)
+					} else {
+						assert.Equal(t, initial.Destinations, result.Destinations)
+						assert.Equal(t, LookupReady, result.DestinationOutcome)
+						assert.Zero(t, result.Policy)
+						assert.Equal(t, LookupBudget, result.PolicyOutcome)
+					}
+					time.Sleep(2 * time.Second)
+					synctest.Wait()
+				}
+				assert.Equal(t, LookupCapacity, c.Lookup(context.Background(), testStack(t, "B")).DestinationOutcome)
+			})
+		})
+	}
+}
+
 func TestCache_ResultValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
