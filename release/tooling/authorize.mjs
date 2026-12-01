@@ -64,10 +64,10 @@ export function blockDependents(entries) {
   return entries;
 }
 
-export async function authorizeInventory(github, inventory, validate, toolingRevision, publicationState = assertUnpublished, published) {
+export async function authorizeInventory(github, inventory, validate, toolingRevision, publicationState = assertUnpublished) {
   const report = { schemaVersion: 1, publicationEnabled: false, mainSha: inventory.mainSha,
     toolingRevision, candidates: [] };
-  const duplicates = duplicateCandidates(inventory.candidates, published);
+  const duplicates = duplicateCandidates(inventory.candidates);
   for (const candidate of inventory.candidates) {
     const identity = { repositoryId: candidate.repositoryId, component: candidate.component,
       version: candidate.version, tag: candidate.tag, prNumber: candidate.prNumber,

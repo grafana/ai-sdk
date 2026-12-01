@@ -67,8 +67,7 @@ export async function discoverMerged(github, component) {
   return freeze(JSON.parse(JSON.stringify({ mainSha: before, candidates })));
 }
 
-export function duplicateCandidates(candidates, published = new Set()) {
+export function duplicateCandidates(candidates) {
   return new Set(candidates.filter(candidate => candidates.some(other => other !== candidate &&
-    (other.tag === candidate.tag || (other.component === candidate.component &&
-      !published.has(other.tag) && !published.has(candidate.tag))))).map(candidate => candidate.prNumber));
+    (other.component === candidate.component || other.tag === candidate.tag))).map(candidate => candidate.prNumber));
 }

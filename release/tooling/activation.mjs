@@ -4,33 +4,14 @@ import { Manifest } from 'release-please';
 import { SOURCE_JOBS, successfulRun } from './authorization-evidence.mjs';
 import { REPO, REPOSITORY_ID, SHA, discoverMerged } from './merged-candidates.mjs';
 import { readOnlyFetch } from './preview.mjs';
-import { isPublished } from './publication.mjs';
 import { MANIFEST, withRequirementUpdates } from './requirements.mjs';
 
-export const GATEWAY_MODE = 'libraries-and-gateway';
-const MODES = ['root', 'libraries', GATEWAY_MODE];
-
 export function activationContext(env) {
-  assert.ok(MODES.includes(env.RELEASE_LIBRARY_MODE), 'library publication is disabled');
+  assert.equal(env.RELEASE_MODE, 'all', 'module publication is disabled');
   assert.equal(env.GITHUB_REPOSITORY, 'grafana/ai-sdk');
   assert.equal(env.GITHUB_EVENT_NAME, 'push');
   assert.equal(env.GITHUB_REF, 'refs/heads/main');
   assert.match(env.GITHUB_SHA ?? '', SHA);
-  return env.RELEASE_LIBRARY_MODE;
-}
-
-export function selectInventory(inventory, mode) {
-  assert.ok(MODES.includes(mode));
-  if (mode === GATEWAY_MODE) return inventory;
-  const candidates = inventory.candidates.filter(candidate => candidate.component !== 'ai-gateway');
-  if (mode === 'libraries') return { ...inventory, candidates,
-    withheld: inventory.candidates.filter(candidate => candidate.component === 'ai-gateway') };
-  return { ...inventory, candidates: candidates.filter(candidate => candidate.component === '.').map(candidate => {
-    assert.equal(candidate.prNumber, 490, 'root bootstrap only permits PR #490');
-    assert.equal(candidate.mergeSha, 'c8e497f3ca45571ef57c3556ebde32a836e8b918');
-    assert.equal(candidate.tag, 'v0.1.0-alpha.2');
-    return candidate;
-  }) };
 }
 
 export async function verifyProtections(github, approval, repositoryReader = github) {
@@ -124,19 +105,15 @@ function releasedLibraries(libraries, updates) {
   return components.sort();
 }
 
-export async function prepareLibraries(github, expectedSha, mode) {
-  assert.ok(mode === 'libraries' || mode === GATEWAY_MODE);
+export async function prepareLibraries(github, expectedSha) {
   const inventory = await discoverMerged(github);
   assert.equal(inventory.mainSha, expectedSha, 'main advanced before preparation');
   const config = await github.getFileJson('release-please-config.json', 'main');
-  const libraries = Object.keys(config.packages).filter(path => mode === GATEWAY_MODE || path !== 'ai-gateway');
+  const libraries = Object.keys(config.packages);
   const manifest = await Manifest.fromManifest(github, 'main', 'release-please-config.json', MANIFEST, {});
   manifest.lastReleaseSha = undefined;
-  if (mode !== GATEWAY_MODE) delete manifest.repositoryConfig['ai-gateway'];
-  for (const candidate of inventory.candidates) {
-    if (Object.hasOwn(manifest.repositoryConfig, candidate.component) && !await isPublished(github, candidate)) {
-      delete manifest.repositoryConfig[candidate.component];
-    }
+  for (const { component } of inventory.candidates) {
+    delete manifest.repositoryConfig[component];
   }
   const candidates = await manifest.buildPullRequests();
   const open = await manifest.findOpenReleasePullRequests();

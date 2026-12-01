@@ -649,6 +649,28 @@ describe("candidate-source workflow gates", () => {
 });
 
 
+describe("Go module release activation", () => {
+  it("allows only the all mode on canonical main pushes and passes it to the publisher", () => {
+    const releaseDocument = parseDocument(readFileSync(resolve(root, ".github/workflows/release-please.yml"), "utf8"));
+    assert.deepEqual(releaseDocument.errors, []);
+    const release = releaseDocument.toJS() as { on: unknown; jobs: typeof jobs };
+    assert.deepEqual(release.on, { push: { branches: ["main"] } });
+    const job = release.jobs["release-please"]!;
+    assert.equal(normalize(job.if),
+      "${{ github.repository == 'grafana/ai-sdk' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.RELEASE_MODE == 'all' }}");
+    const guard = job.steps![0];
+    assert.equal(guard?.env?.RELEASE_MODE, "${{ vars.RELEASE_MODE }}");
+    assert.equal(guard?.run, 'test "$RELEASE_MODE" = all');
+    for (const mode of ["all", "ALL", "libraries", ""]) {
+      const result = spawnSync("bash", ["-c", guard.run], { env: { ...process.env, RELEASE_MODE: mode } });
+      assert.equal(result.status, mode === "all" ? 0 : 1, mode);
+    }
+    const publisher = job.steps!.find(step => step.run === "node release/tooling/publish.mjs");
+    assert.equal(publisher?.env?.RELEASE_MODE, "${{ vars.RELEASE_MODE }}");
+    assert.equal(publisher?.env?.RELEASE_LIBRARY_MODE, undefined);
+  });
+});
+
 describe("documentation-only CI selection", () => {
   const guard = "github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true'";
   const workers = ["build-test", "lint", "race", "module-resolution", "parity-baseline", "integration-test", "plugin-build", "gateway-test", "conformance-test"];

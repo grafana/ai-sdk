@@ -1,9 +1,7 @@
-# Library publication integration
+# Go module publication
 
-Publication defaults to disabled. The command and workflow require an explicit
-`RELEASE_LIBRARY_MODE`; see [activation and completion](ACTIVATION.md).
-This slice tests publication with mocked GitHub writes through the pinned
-release-please 17.6.0 writer. It does not establish live publication evidence.
+Publication defaults to disabled. The command and workflow require
+`RELEASE_MODE=all`; see the [activation runbook](ACTIVATION.md).
 
 ## Candidate and write boundaries
 
@@ -16,9 +14,8 @@ same run. It does not trust a saved authorization report or rescan for new
 candidates. An unready provider does not prevent ready root from proceeding. Each
 published GitHub Release triggers the separate release verification workflow, which
 checks the new version as an external consumer through the public Go proxy; its
-result never moves the tag. `libraries-and-gateway` includes Gateway Go module
-releases without plugin packaging, assets or delivery. `libraries` excludes
-Gateway; a mixed PR stays pending while Gateway publication is withheld.
+result never moves the tag. Gateway Go module releases follow the same path,
+without plugin packaging, assets or delivery.
 Duplicate component or tag claims block the affected candidates.
 
 The writer permits only four operations for the current candidate:
@@ -69,23 +66,7 @@ repeating completed writes. The CLI accepts no saved inventory or report input.
 The read-only authorizer continues to reject all existing tags/releases; only the
 publisher has the matching-state recovery path.
 
-## Bootstrap and activation still pending
-
-Root PR #490 is the first bootstrap candidate: version `0.1.0-alpha.2`, intended
-tag `v0.1.0-alpha.2`, squash `c8e497f3ca45571ef57c3556ebde32a836e8b918`.
-Its previous read-only authorization is historical evidence, not permission for a
-later write. Before activation, discover again and revalidate the current canonical
-inventory, artifacts, source checks, tag/release state and selected library.
-
-The [activation rollout](ACTIVATION.md) connects the entrypoint to the canonical
-serialized workflow with separate read and App write credentials. Live settings
-and publication still require explicit approval. Do not switch to stock
-`Manifest.createReleases()`, which rescans candidates.
-
-The remaining live proof is exact root tag/release creation, lifecycle completion
-and downstream consumption of the published root version. Provider publication
-requires each provider's own prerequisites and readiness. Issues #245 and #468
-remain open for activation and that evidence.
+Use the bounded publisher, not `Manifest.createReleases()`, which rescans candidates.
 
 ## Validation
 

@@ -19,7 +19,6 @@ REPOSITORY_ID = 1315458055
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 LIBRARY_BRANCH = "release-please--branches--main"
 COMBINED_TITLE = "chore: release main"
-GATEWAY = "ai-gateway"
 COMBINED_DETAILS = re.compile(
     r"<details><summary>(?:(?P<component>[^:<]+): )?(?P<version>[^<]+)</summary>\n\n(?P<notes>.*?)\n</details>", re.S)
 
@@ -339,8 +338,6 @@ def main():
         return
     config = json.loads(run("git", "show", f"{base}:release-please-config.json"))
     components = verify_release(pr, before, after, config)
-    if GATEWAY in components and os.environ.get("RELEASE_LIBRARY_MODE") != "libraries-and-gateway":
-        raise ValueError("Gateway module releases require RELEASE_LIBRARY_MODE=libraries-and-gateway")
     verify_clean_checkout()
     run("git", "fetch", "--no-tags", CANONICAL, "refs/heads/main")
     canonical = run("git", "rev-parse", "FETCH_HEAD")

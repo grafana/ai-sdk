@@ -45,14 +45,6 @@ export async function publicationState(github, tag, candidate) {
   return { tagObject: ref?.object ?? null, releaseId: release?.id ?? null };
 }
 
-export async function isPublished(github, candidate) {
-  try {
-    return (await publicationState(github, candidate.tag, candidate)).releaseId !== null;
-  } catch {
-    return false;
-  }
-}
-
 export function publicationTransport(candidate, beforeWrite, afterWrite, fetchImpl = globalThis.fetch) {
   const approved = structuredClone(candidate);
   const read = readOnlyFetch(fetchImpl);
@@ -113,40 +105,12 @@ export async function publishInventory({ github, inventory, validate, toolingRev
   try {
     const frozen = structuredClone(inventory);
     const states = new Map();
-    const published = new Map();
-    const invalidated = new Set();
-    const checkPublished = async (reader, candidate) => {
-      assert.ok(!invalidated.has(candidate.component), 'completed sibling publication state changed');
-      let ownState;
-      for (const [other, prior] of published) {
-        if (other.component !== candidate.component) continue;
-        try {
-          const current = await publicationState(reader, other.tag, other);
-          assert.deepEqual(current, prior, 'completed sibling publication state changed');
-          if (other === candidate) ownState = current;
-        } catch (error) {
-          invalidated.add(candidate.component);
-          throw error;
-        }
-      }
-      return ownState;
-    };
     const inspect = async (reader, tag, candidate) => {
-      const current = await checkPublished(reader, candidate) ?? await publicationState(reader, tag, candidate);
+      const current = await publicationState(reader, tag, candidate);
       if (!states.has(tag)) states.set(tag, current);
       return current;
     };
-    for (const candidate of frozen.candidates) {
-      if (!frozen.candidates.some(other => other.component === candidate.component && other.tag !== candidate.tag)) continue;
-      try {
-        const state = await publicationState(github, candidate.tag, candidate);
-        if (state.releaseId) published.set(candidate, state);
-      } catch {
-        continue;
-      }
-    }
-    const report = await authorizeInventory(github, frozen, validate, toolingRevision, inspect,
-      new Set([...published.keys()].map(candidate => candidate.tag)));
+    const report = await authorizeInventory(github, frozen, validate, toolingRevision, inspect);
     const order = publicationOrder(report.candidates);
     const results = [];
     for (const evidence of order) {
@@ -163,10 +127,8 @@ export async function publishInventory({ github, inventory, validate, toolingRev
         assert.equal(missing, undefined, `co-released prerequisite ${missing} was not published in this run`);
         let state = states.get(candidate.tag);
         const initial = structuredClone(state);
-        const withheld = (frozen.withheld ?? []).filter(other => other.prNumber === candidate.prNumber);
         const recheck = async operation => {
           await recheckCandidate(github, candidate, evidence);
-          await checkPublished(github, candidate);
           assert.deepEqual(await publicationState(github, candidate.tag, candidate), state,
             'publication state changed before mutation');
           if (operation === 'tag') assert.equal(state.releaseId, null);
@@ -174,12 +136,7 @@ export async function publishInventory({ github, inventory, validate, toolingRev
             assert.ok(state.tagObject, 'create the immutable tag before release');
             assert.equal(state.releaseId, null);
           }
-          if (operation.startsWith('label')) {
-            assert.ok(state.releaseId, 'verify publication before labels');
-            for (const other of withheld) {
-              assert.ok(await isPublished(github, other), 'withheld sibling has not published');
-            }
-          }
+          if (operation.startsWith('label')) assert.ok(state.releaseId, 'verify publication before labels');
           if (operation === 'label-remove') {
             const { data: pr } = await github.octokit.pulls.get({ ...REPO, pull_number: candidate.prNumber });
             assert.ok(pr.labels.some(label => label.name === tagged), 'retain pending until tagged label exists');
@@ -209,7 +166,7 @@ export async function publishInventory({ github, inventory, validate, toolingRev
         const siblings = order.filter(entry => entry.prNumber === candidate.prNumber);
         const released = siblings.at(-1) === evidence && siblings.slice(0, -1).every(other => results.some(result =>
           result.prNumber === other.prNumber && result.component === other.component && result.status !== 'blocked'));
-        if (released && (await Promise.all(withheld.map(other => isPublished(github, other)))).every(Boolean)) {
+        if (released) {
           await recheck('label-add');
           const { data: pr } = await github.octokit.pulls.get({ ...REPO, pull_number: candidate.prNumber });
           if (!pr.labels.some(label => label.name === tagged)) await writer.addIssueLabels([tagged], candidate.prNumber);

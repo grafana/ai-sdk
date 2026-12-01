@@ -93,10 +93,6 @@ heads, edited release metadata and unsupported merge history block the affected
 candidate. Retrying is read-only. If a tag or GitHub Release already exists, even
 at the expected revision, this command blocks. The [publication integration](PUBLICATION.md) has
 a separate matching-state recovery path.
-When a mixed PR stays pending, this read-only report can still flag a newer
-version of a component as ambiguous. Only the publisher's recovery path can
-revalidate whether the older version was already exactly published.
-
 Gateway module candidates use the same evidence and also require the successful
 `Test AI Gateway source` job at the squash SHA. Plugin validation and catalog
 results do not authorize or block Go module publication. Historical candidates
@@ -104,7 +100,8 @@ without retained evidence are not automatically grandfathered into authorization
 
 An approved result is not standing permission to publish. The publisher must
 revalidate and use the same frozen candidate; a handwritten report, a later rescan
-or the stock unrestricted publication action cannot replace that boundary. The separate publication command defaults off and requires explicit activation. #245 and #468 remain open.
+or the stock unrestricted publication action cannot replace that boundary. The separate publication command defaults off and requires `RELEASE_MODE=all`.
+The read-only report does not require this variable.
 
 ## Regression evidence
 

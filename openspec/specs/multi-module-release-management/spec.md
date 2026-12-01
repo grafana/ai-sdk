@@ -150,8 +150,8 @@ of Go module activation and SHALL NOT gate it.
 
 #### Scenario: Incomplete Gateway integration
 
-- **WHEN** Gateway Go module releasing is not approved or the plugin delivery flow does not complete
-- **THEN** independently verified libraries can still publish after their prerequisites and explicit approval
+- **WHEN** plugin delivery does not complete
+- **THEN** independently verified Go modules can still publish when release automation is enabled
 - **AND** catalog publication follows the independent `gateway-plugin-publication` capability
 
 ### Requirement: Publishable module validation
@@ -413,32 +413,23 @@ The publication entrypoint SHALL remain disabled until separate activation appro
 - **WHEN** read-only authorization sees any existing candidate tag
 - **THEN** it remains blocked regardless of publisher recovery support
 
-### Requirement: Explicit staged library activation
+### Requirement: Explicit Go module release activation
 
-Library automation SHALL require explicit activation on canonical main pushes and
-verified protection settings. Root bootstrap SHALL select only the retained
-initial root candidate. `libraries` SHALL exclude Gateway; `libraries-and-gateway`
-SHALL include eligible Gateway module releases. An absent or unknown mode SHALL
-prevent writes. When main advanced since the run started, preparation SHALL be
-skipped without failing the run.
+Release automation SHALL require `RELEASE_MODE=all` on canonical main pushes
+and verified protection settings. This mode SHALL include every registered Go
+module, including Gateway. An absent or different value SHALL prevent App credential minting and all release writes. If main advanced since the run started,
+preparation SHALL be skipped without failing the run.
 
-#### Scenario: Root bootstrap
+#### Scenario: Release automation is off
 
-- **WHEN** root mode is selected
-- **THEN** only the retained bootstrap root candidate can publish
-- **AND** no additional release PR is prepared
+- **WHEN** `RELEASE_MODE` is missing or differs from `all`
+- **THEN** the workflow does not mint an App token or write releases, and the publisher refuses before credentials or network operations
 
-#### Scenario: Library progression
+#### Scenario: All modules are included
 
-- **WHEN** `libraries` mode is selected and one component remains blocked
-- **THEN** other independently valid libraries can publish and prepare releases
-- **AND** Gateway release readiness does not pass, and Gateway is not prepared or published
-
-#### Scenario: Gateway is turned off during recovery
-
-- **WHEN** a merged mixed release has unpublished Gateway work and the next run selects `libraries`
-- **THEN** the publisher can finish the other libraries but retains the PR's pending label for Gateway recovery
-- **AND** a finished library with a matching published tag and release can continue to its next version
+- **WHEN** `RELEASE_MODE=all` and several modules have release-worthy changes
+- **THEN** the shared release PR includes eligible modules, including Gateway
+- **AND** a blocked module does not prevent publication of other independently valid modules
 
 #### Scenario: Missing protections
 

@@ -1,7 +1,7 @@
 # Release runbook
 
 The repository publishes independently versioned Go modules: the core SDK,
-providers, middleware and, when explicitly enabled, Gateway. [release-please](https://github.com/googleapis/release-please)
+providers, middleware and Gateway. [release-please](https://github.com/googleapis/release-please)
 derives versions, changelogs, tags and GitHub Releases from merged Conventional
 Commits.
 
@@ -34,8 +34,7 @@ release-please proposes every pending library in one release pull request,
 library's version and changelog entry, the manifest update, and the first-party
 requirement updates described below. Merging it tags every released library at the
 merge commit and creates one GitHub Release per library. Gateway joins that same
-PR when the release owners enable `libraries-and-gateway`. Only modules with
-release-worthy commits get a version bump.
+PR. Only modules with release-worthy commits get a version bump.
 
 Every `go.mod` replaces each first-party module in its build graph with that
 module's directory, and requires it at its version in the manifest. Go applies
@@ -136,10 +135,11 @@ It rejects write requests and does not authorize publication.
 
 ## Publication status and readiness
 
-Library automation is active in `libraries` mode. Gateway module releases
-require separate approval and the [activation step](tooling/ACTIVATION.md#gateway-go-module-opt-in).
+Module release automation requires `RELEASE_MODE=all`. Release owners follow the
+[cutover runbook](tooling/ACTIVATION.md#cut-over-without-pausing-releases).
 The release App only writes from the canonical main-push workflow, after
-rechecking branch and tag protections.
+rechecking branch and tag protections. An absent or different value stops all
+release writes on future runs.
 
 A library candidate may change only the manifest versions of the libraries it
 releases, their generated changelogs, and first-party requirement lines set to the

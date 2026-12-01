@@ -507,7 +507,7 @@ maintainer to trigger CI.
 
 ## Releases and independent modules
 
-Core, providers, middleware and (after explicit opt-in) Gateway are independently
+Core, providers, middleware and Gateway are independently
 versioned Go modules. Versions, changelogs, tags and GitHub Releases are produced by
 [release-please](https://github.com/googleapis/release-please) from the
 Conventional Commits that land on `main`. Pull requests are squash-merged with
@@ -531,10 +531,9 @@ mise run release-check      # configuration and readiness policy tests
 mise run release-preview    # dry-run of the next release pull request
 ```
 
-Release automation requires the reviewed settings and explicit mode in the
-[activation rollout](release/tooling/ACTIVATION.md). Pending libraries release
-from one release PR; Gateway joins it only in `libraries-and-gateway` mode. See
-the [release runbook](release/README.md).
+Release automation requires `RELEASE_MODE=all` and the protections in the
+[activation runbook](release/tooling/ACTIVATION.md). Ready modules, including
+Gateway, release from one shared release PR. See the [release runbook](release/README.md).
 
 ## Dependency management
 
@@ -556,8 +555,7 @@ SDK's Go module dependency graph.
   whose CI is the release evidence. Readiness additionally checks current-base
   metadata and that first-party requirements are tagged or released together, and
   each published version is verified as an external consumer through the public
-  Go proxy; see the [release runbook](release/README.md). Gateway module release
-  requires a separate opt-in. `MODULE=providers/anthropic mise run verify-module`
+  Go proxy; see the [release runbook](release/README.md). `MODULE=providers/anthropic mise run verify-module`
   downloads, verifies, builds and tests one module; `mise run verify-modules` runs
   every module.
 - **Narrative-only pull requests:** The fast path keeps documentation lint and

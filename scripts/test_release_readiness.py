@@ -590,18 +590,19 @@ class ReleaseReadinessTest(unittest.TestCase):
         self.assertEqual(record["runAttempt"], "2")
         self.assertNotIn("do-not-retain", json.dumps(record))
 
-    def test_library_activation_keeps_workflow_permissions_and_mode_explicit(self):
+    def test_release_activation_keeps_workflow_permissions_and_mode_explicit(self):
         root = Path(__file__).resolve().parent.parent
         workflow = (root / ".github/workflows/release-please.yml").read_text()
         for expected in ["github.event_name == 'push'", "github.ref == 'refs/heads/main'",
-                         "github.repository == 'grafana/ai-sdk'", "vars.RELEASE_LIBRARY_MODE == 'root'",
-                         "vars.RELEASE_LIBRARY_MODE == 'libraries'", "cancel-in-progress: false",
+                         "github.repository == 'grafana/ai-sdk'", "vars.RELEASE_MODE == 'all'",
+                         "RELEASE_MODE: ${{ vars.RELEASE_MODE }}", "cancel-in-progress: false",
                          "GH_READ_TOKEN: ${{ github.token }}", "persist-credentials: false",
                          "checks: read", "actions: read", "node release/tooling/publish.mjs"]:
             self.assertIn(expected, workflow)
         self.assertNotIn("contents: write", workflow)
         self.assertNotIn("token-smoke-test:", workflow)
         self.assertNotIn("app-pr-test:", workflow)
+        self.assertNotIn("RELEASE_LIBRARY_MODE", workflow)
 
 
     def test_release_verification_workflow_is_read_only_and_tag_scoped(self):

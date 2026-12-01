@@ -7,7 +7,7 @@ Gateway's local replacements let it build against the SDK in the same checkout, 
 - Include Gateway in the shared release-please PR when explicitly enabled and release-worthy. The existing requirement rewrite covers `ai-gateway/go.mod`; local replacements remain in Git.
 - Authorize and publish Gateway through the existing Go-module pipeline, after its co-released prerequisites. Verify the published module through the public Go proxy, both as an external dependency and in a temporary copy with replacements removed.
 - Replace the separate Gateway release PR and plugin-version coupling with a Go-module tag. Keep same-revision plugin CI on PRs and main and leave dev catalog publication and ops promotion unchanged. No plugin packaging, signing, GitHub Release assets or catalog publication from module tags.
-- Document the release owners' opt-in. This change does not alter settings, tags, generated versions or changelogs, and adds no reverse dependency on Gateway from an SDK module.
+- Replace the old release variable and staged modes with one activation value, `RELEASE_MODE=all`, and document the cutover. This change does not alter settings, tags, generated versions or changelogs, and adds no reverse dependency on Gateway from an SDK module.
 
 ## Capabilities
 
@@ -23,4 +23,4 @@ None.
 
 ## Impact
 
-Release-please config, preparation, readiness, authorization, verification, and release runbooks. The Gateway Go API, protocol behavior, licenses and catalog workflows do not change. Release owners must approve the change from the separate application contract before opting in to Gateway module releases.
+Release-please config, preparation, readiness, authorization, verification, and release runbooks. The Gateway Go API, protocol behavior, licenses and catalog workflows do not change. Release owners must approve the change from the separate application contract and stage the new activation variable before merging.

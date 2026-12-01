@@ -19,6 +19,35 @@ uploads or catalog publication.
 - **THEN** it creates the Go module tag and its ordinary GitHub Release after the co-released prerequisites
 - **AND** the plugin version and catalog workflows are unaffected
 
+### Requirement: Explicit Go module release activation
+
+Release automation SHALL require `RELEASE_MODE=all` on canonical main pushes
+and verified protection settings. This mode SHALL include every registered Go
+module, including Gateway. An absent or different value SHALL prevent App credential minting and all release writes. If main advanced since the run started,
+preparation SHALL be skipped without failing the run.
+
+#### Scenario: Release automation is off
+
+- **WHEN** `RELEASE_MODE` is missing or differs from `all`
+- **THEN** the workflow does not mint an App token or write releases, and the publisher refuses before credentials or network operations
+
+#### Scenario: All modules are included
+
+- **WHEN** `RELEASE_MODE=all` and several modules have release-worthy changes
+- **THEN** the shared release PR includes eligible modules, including Gateway
+- **AND** a blocked module does not prevent publication of other independently valid modules
+
+#### Scenario: Missing protections
+
+- **WHEN** strict source/readiness checks or immutable tag protections cannot be verified
+- **THEN** activation refuses all release writes
+
+#### Scenario: Main advanced during the run
+
+- **WHEN** another commit lands on main while a release run waits for its source checks
+- **THEN** the run publishes its frozen inventory, skips preparation with a notice and succeeds unless a candidate is blocked
+- **AND** the run for the newer push prepares the release pull request
+
 ## MODIFIED Requirements
 
 ### Requirement: Reviewable release pull request
@@ -60,8 +89,8 @@ of Go module activation and SHALL NOT gate it.
 
 #### Scenario: Incomplete Gateway integration
 
-- **WHEN** Gateway Go module releasing is not approved or the plugin delivery flow does not complete
-- **THEN** independently verified libraries can still publish after their prerequisites and explicit approval
+- **WHEN** plugin delivery does not complete
+- **THEN** independently verified Go modules can still publish when release automation is enabled
 - **AND** catalog publication follows the independent `gateway-plugin-publication` capability
 
 ### Requirement: Independent library authorization decisions
@@ -82,44 +111,6 @@ other ready candidates. Existing candidate-source checks SHALL remain required.
 - **WHEN** a merged Gateway module candidate is selected
 - **THEN** it requires the same provenance and source evidence as the other libraries and successful Gateway source tests at the squash revision
 - **AND** a missing plugin publication result does not block it
-
-### Requirement: Explicit staged library activation
-
-Library automation SHALL require explicit activation on canonical main pushes and
-verified protection settings. Root bootstrap SHALL select only the retained
-initial root candidate. `libraries` SHALL exclude Gateway; `libraries-and-gateway`
-SHALL include eligible Gateway module releases. An absent or unknown mode SHALL
-prevent writes. When main advanced since the run started, preparation SHALL be
-skipped without failing the run.
-
-#### Scenario: Root bootstrap
-
-- **WHEN** root mode is selected
-- **THEN** only the retained bootstrap root candidate can publish
-- **AND** no additional release PR is prepared
-
-#### Scenario: Library progression
-
-- **WHEN** `libraries` mode is selected and one component remains blocked
-- **THEN** other independently valid libraries can publish and prepare releases
-- **AND** Gateway release readiness does not pass, and Gateway is not prepared or published
-
-#### Scenario: Gateway is turned off during recovery
-
-- **WHEN** a merged mixed release has unpublished Gateway work and the next run selects `libraries`
-- **THEN** the publisher can finish the other libraries but retains the PR's pending label for Gateway recovery
-- **AND** a finished library with a matching published tag and release can continue to its next version
-
-#### Scenario: Missing protections
-
-- **WHEN** strict source/readiness checks or immutable tag protections cannot be verified
-- **THEN** activation refuses all release writes
-
-#### Scenario: Main advanced during the run
-
-- **WHEN** another commit lands on main while a release run waits for its source checks
-- **THEN** the run publishes its frozen inventory, skips preparation with a notice and succeeds unless a candidate is blocked
-- **AND** the run for the newer push prepares the release pull request
 
 ### Requirement: Post-publication proxy verification
 
@@ -152,6 +143,11 @@ release and SHALL NOT move or delete tags.
 - **THEN** verification waits and retries until it resolves or the bounded wait ends
 
 ## REMOVED Requirements
+
+### Requirement: Explicit staged library activation
+
+**Reason**: One activation value includes every module; there is no staged bootstrap or module-specific mode.
+**Migration**: Enable all modules with `RELEASE_MODE=all` or leave releases disabled.
 
 ### Requirement: Gateway application release
 

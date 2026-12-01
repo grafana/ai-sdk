@@ -31,7 +31,6 @@ jobs:
 
       - name: Validate selected library publication readiness
         env:
-          RELEASE_LIBRARY_MODE: ${{ vars.RELEASE_LIBRARY_MODE }}
           PYTHONDONTWRITEBYTECODE: "1"
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release_readiness.py --pull-request "$RUNNER_TEMP/release-pr.json" --evidence "$RUNNER_TEMP/library-readiness.json"
