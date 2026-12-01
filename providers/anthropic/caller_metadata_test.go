@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	sdk "github.com/anthropics/anthropic-sdk-go"
+	sdk "github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -83,8 +83,8 @@ func TestCallerMetadata_ServerToolRoundTrip(t *testing.T) {
 				params, _, _, _, err := buildParams("claude-sonnet-4-6", provider.CallOptions{Prompt: []provider.Message{provider.NewAssistantMessage(continuation)}}, false)
 				require.NoError(t, err)
 				require.Len(t, params.Messages, 1)
-				require.Len(t, params.Messages[0].Content, 1)
-				encoded, err := json.Marshal(params.Messages[0].Content[0])
+				require.Len(t, requestMessageContent(t, params.Messages[0]), 1)
+				encoded, err := json.Marshal(requestMessageContent(t, params.Messages[0])[0])
 				require.NoError(t, err)
 				var fields map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal(encoded, &fields))
