@@ -134,7 +134,8 @@ test/conformance/
   PARITY.md                      # coverage map for parity-sensitive surfaces
   runner.go                      # shared: replay server, config loader, comparison
   tools/                         # TypeScript tooling
-    generate.mts                 # regenerate expected.jsonl from fixtures (no API keys)
+    generate.mts                 # CLI entry point for offline fixture generation
+    generate-fixtures.mts        # fixture generation implementation
     record.mts                   # capture new fixtures from real APIs (needs API keys)
     request-snapshots.mts         # check/regenerate synthetic request-target goldens
     validate-baseline.mts        # validate manifest/package version consistency
@@ -448,7 +449,7 @@ committing their snapshots; review generated targets for secrets.
 
 When a fixture needs another upstream-visible option, add the YAML field, wire
 it through to `StreamText` or `ToUIMessageStream` in `runner.go`, and mirror the
-same field in `generate.mts` / `record.mts`.
+same field in `generate-fixtures.mts` / `record.mts`.
 
 ## Guide: Importing a Test from Upstream
 
@@ -647,7 +648,7 @@ mise run test-conformance
      custom base URL pointing at the replay server
    - Call `conformance.DiscoverTestCases` and `conformance.RunTestCase`
 
-3. Add the provider to `createModel()` in `tools/generate.mts` and
+3. Add the provider to `createModel()` in `tools/generate-fixtures.mts` and
    `tools/record.mts`.
 
 4. Add provider base URL to `PROVIDER_BASE_URLS` in `tools/record.mts`.

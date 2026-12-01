@@ -1,11 +1,36 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+
+test("generator runs from a symlinked CLI path but not on import", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "generate-cli-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const tools = join(dir, "tools");
+  await symlink(import.meta.dirname, tools, "dir");
+  const scenario = "__missing_generate_cli_guard_fixture__";
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--import", "tsx", ...args], {
+    cwd: import.meta.dirname,
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+
+  const cli = run(join(tools, "generate.mts"), "--scenario", scenario);
+  assert.ifError(cli.error);
+  assert.equal(cli.status, 1, cli.stderr);
+  assert.match(cli.stderr, new RegExp(`No test cases matching: ${scenario}`));
+
+  const imported = run("--input-type=module", "--eval", 'await import("./generate-fixtures.mts")',
+    "--", "import-probe", "--scenario", scenario);
+  assert.ifError(imported.error);
+  assert.equal(imported.status, 0, imported.stderr);
+  assert.equal(imported.stdout + imported.stderr, "");
+});
 
 test("records and replays SSE bytes without replacing evidence after failure", async t => {
   const dir = await mkdtemp(join(tmpdir(), "sse-recording-"));
@@ -53,7 +78,7 @@ test("records and replays SSE bytes without replacing evidence after failure", a
   const before = await Promise.all(files.map(file => readFile(join(dir, file))));
   assert.deepEqual(before[0], Buffer.from(wire));
   assert.match(before[1].toString(), /"delta":"hello"/);
-  const { generateExpected } = await import("./generate.mts");
+  const { generateExpected } = await import("./generate-fixtures.mts");
   const replayWire = Buffer.concat([before[0], Buffer.from(": tail\r")]);
   await writeFile(join(dir, "input.sse"), replayWire);
   const request = globalThis.fetch;
