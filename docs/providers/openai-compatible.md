@@ -98,6 +98,14 @@ Forwarded extensions override same-name fields at their location, except that a
 generated Google thought signature replaces the extension's tool-call
 `extra_content`.
 
+## Read array-valued response content
+
+Some compatible servers return an array instead of a string in assistant
+`message.content` or streaming `delta.content`. The adapter emits supported
+blocks in order: `text` becomes text, and the text fragments inside a
+`thinking` block are joined into reasoning. Unsupported block types are
+ignored. This applies to responses only; it does not change request formatting.
+
 ## Read tool-call arguments
 
 Direct `DoGenerate` results and completed `DoStream` tool-call parts preserve
