@@ -9,17 +9,21 @@ import (
 	"strings"
 	"time"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
-	"github.com/anthropics/anthropic-sdk-go/packages/param"
-	vertexsdk "github.com/anthropics/anthropic-sdk-go/vertex"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/anthropics/anthropic-sdk-go/v2/packages/param"
+	vertexsdk "github.com/anthropics/anthropic-sdk-go/v2/vertex"
 	"github.com/grafana/ai-sdk/internal/streamrecover"
 	"github.com/grafana/ai-sdk/provider"
 )
 
 const specVersion = "v4"
 
-const vertexCloudPlatformScope = "https://www.googleapis.com/auth/cloud-platform"
+const (
+	anthropicAPIVersion      = "2023-06-01"
+	vertexAPIVersion         = "vertex-2023-10-16"
+	vertexCloudPlatformScope = "https://www.googleapis.com/auth/cloud-platform"
+)
 
 var vertexGoogleAuth = vertexsdk.WithGoogleAuth
 
@@ -38,7 +42,8 @@ func New(apiKey, modelID string, opts ...Option) provider.LanguageModel {
 	m := &model{
 		client: anthropic.NewClient(
 			option.WithoutEnvironmentDefaults(),
-			option.WithAPIKey(apiKey),
+			option.WithHeader("X-Api-Key", apiKey),
+			option.WithHeader("anthropic-version", anthropicAPIVersion),
 		),
 		requestOpts:  []option.RequestOption{option.WithQueryDel("beta")},
 		modelID:      modelID,
@@ -67,6 +72,7 @@ func NewVertex(ctx context.Context, location, projectID, modelID string, opts ..
 	}
 	m := &model{
 		client:       anthropic.NewClient(authOpt),
+		requestOpts:  []option.RequestOption{option.WithJSONSet("anthropic_version", vertexAPIVersion)},
 		modelID:      modelID,
 		providerName: "anthropic.vertex",
 		resolveModel: ResolveVertexModelID,
