@@ -40,7 +40,10 @@ flowchart LR
   admin[Grafana catalog page]
   subgraph gateway[Grafana AI Gateway plugin backend]
     host[HTTP routing and authentication]
-    health[Stored catalog health check]
+    health[Health and model picker admission]
+    discovery[Catalog discovery admission]
+    inventory[Discovery inventory cache]
+    listing[Bounded provider listing transport]
     subgraph ingress[Inbound protocol]
       pw[ProviderWire V4 decoder and response encoder]
       chat[Chat Completions decoder and response encoder]
@@ -73,7 +76,12 @@ flowchart LR
   admin -->|Check health after create or on request; open model suggestions| host
   host --> health
   health -->|shared catalog checks| stack
-  health -->|model listings only| apis
+  host --> discovery
+  discovery -->|shared catalog checks| stack
+  discovery --> inventory
+  inventory -->|cache miss| listing
+  health --> listing
+  listing -->|model listings only| apis
   host --> pw
   host --> chat --> runtime
   host --> messages --> runtime
@@ -102,8 +110,9 @@ flowchart LR
 The plugin backend composes its routes from one route table. Each entry names a
 method, a path under the prefix `/apis/{group}/{version}/namespaces/{namespace}`,
 a telemetry label, the adapter's handler and the adapter's host-error writer.
-Every entry gets the same access decision and request telemetry, and a refused
-caller gets that adapter's permission document without its body being read. The
+Every entry uses the shared access middleware and request telemetry, with
+separate namespace and catalog access decisions. A refused caller gets that
+adapter's permission document without its body being read. The
 production table matches the committed manifest: `GET {prefix}/config` and
 `POST {prefix}/language-model`, `POST {prefix}/v1/chat/completions` and
 `POST {prefix}/v1/messages`. A request that matches no entry does no access,
@@ -111,22 +120,27 @@ selection or provider work, and is labeled `unmatched`.
 
 The manifest also declares two kinds, `ModelCatalog` and `Middleware`. Grafana
 stores their objects, and catalog provider keys, itself, and asks the plugin's
-admission validators to accept or refuse each create and update. Each catalog
-also has five routes in the same table: `GET .../modelcatalogs/{name}/config`,
-`POST .../modelcatalogs/{name}/language-model`, `POST .../modelcatalogs/{name}/v1/messages`,
-`POST .../modelcatalogs/{name}/health`, and `POST .../modelcatalogs/{name}/available-models`.
-Grafana reads the catalog as the caller, runs the route's declared `get` access
-check (`aigateway:modelinvoker` grants discovery and invocation;
-`aigateway:catalogwriter` grants health and provider inventory), and only then decrypts the catalog's keys and passes the object, its resource
+admission validators to accept or refuse each create and update. Under
+`.../modelcatalogs/{name}` the same route table serves `GET /config`,
+`POST /language-model`, `POST /v1/messages`, `POST /v1/chat/completions` and
+`POST /health` and `POST /available-models`.
+Grafana reads the catalog as the caller, runs the route's declared access check
+(`get` on the declared `modelcatalogs` subresource). The
+`aigateway:modelinvoker` role grants discovery and invocation;
+`aigateway:catalogwriter` grants health and provider inventory. Chat checks `modelcatalogs/chat-completions`
+even though its route tail is `v1/chat/completions`. Grafana then decrypts the
+keys and passes the object, its resource
 version and the keys with the call. The Gateway checks that this parent is the
 catalog the path names before anything else, then decides catalog access. Its
 selector builds that catalog's models for the call with `SelectStackCatalog`,
-and discovery lists it without building models. Health and the provider model
-ID field's suggestions share the same catalog checks, saved keys, bounded
-provider listing and admission, outside the model execution pipeline. Health
-reports provider statuses even before models are configured, and target
-statuses only for configured primaries and fallbacks. Suggestions use IDs
-from one saved provider without caching them.
+and discovery lists it without building models. Discovery can add qualified
+IDs from providers that serve unlisted models. This lookup, health, and the
+provider model ID field's suggestions share the same catalog checks, saved
+keys, and bounded listing transport, outside the execution pipeline. Discovery
+has its own admission slots and caches provider inventory for up to 30 seconds
+per catalog revision. Health and suggestions use their own shared admission and
+stay uncached. Health reports provider statuses even before models are configured
+and target statuses only for configured primaries and fallbacks.
 Without the `model_catalog`
 setting the operator catalog is empty: the namespace routes list no configured
 models and every configured model ID is not found. The `Middleware` spec has
@@ -162,14 +176,15 @@ shipped backend passes `DefaultExtensions()`, the `default-instructions` and
 `default-settings` tenant extensions.
 
 The [Chat Completions adapter](../guides/openai-chat-completions.md) maps its
-supported request subset into the same execution runtime. Its call-scoped
-translator applies defaults per native fallback candidate. It supplies its own
-response/error projection and no BYOK controls; the shared selector therefore
-rejects Cloud user and service-account calls without provider accounts with
-HTTP 400 (`ErrInvalidBYOK`), before native I/O. Host access-policy refusal remains
-HTTP 403; the adapter does not add a separate access dispatcher.
-Self-hosted users/service accounts and allowlisted internal services use the
-configured catalog. Chat parses its own request body; selection, execution,
+supported request subset into the same execution runtime. Tenant defaults fill
+unset call fields before its call-scoped translator applies defaults per native
+fallback candidate. Chat supplies its own response and error projection without
+the ProviderWire execution overview. The namespace route uses the operator
+catalog for self-hosted users and service accounts and allowlisted internal
+services in either mode. It refuses cloud-mode user and service-account calls with
+HTTP 400 (`ErrInvalidBYOK`) before native I/O because Chat exposes no BYOK controls.
+Catalog Chat uses the named catalog instead, subject to the same parent and
+access checks as catalog ProviderWire. Selection, extensions, execution,
 cancellation and stream cleanup use the shared runtime and host contract.
 
 The [Anthropic Messages adapter](../guides/anthropic-messages.md) is built the
@@ -227,7 +242,8 @@ sequenceDiagram
    telemetry wraps dispatch. Route and method checks happen before the access
    decision; the decision happens before body decoding. The plugin host verifies
    the platform-delegated token against the platform signing keys
-   (`GRAFANA_JWKS_URL` or `GRAFANA_JWKS`). `Decide` then maps the verified token
+   (`GF_JWKS_URL` or `GF_JWKS`, or their legacy names `GRAFANA_JWKS_URL` and
+   `GRAFANA_JWKS`). `Decide` then maps the verified token
    and route namespace to account access under the configured `access_mode`
    (`cloud` or `self-hosted`): the token namespace must cover the route
    namespace, then the mode and the token's actor chain select configured, BYOK,
@@ -261,7 +277,11 @@ sequenceDiagram
    a configured route. A stack-catalog selection follows the same rules over
    one stored catalog: it checks the catalog on every request, refuses
    `gateway.byok`, and constructs only the candidates its chain attempts, with
-   that catalog's keys. A stack-catalog provider or request account may use a
+   that catalog's keys. An unmatched ID can name an enabled instance and an
+   unblocked backend model as `instance/model` when both the full selector and
+   backend ID fit the public-ID rule. Catalog discovery can add those
+   qualified IDs from bounded provider listings without constructing models.
+   A stack-catalog provider or request account may use a
    custom endpoint only when the operator's `custom_endpoints` list holds it,
    checked as a string before any model is built. Every selection names its
    source, `operator-catalog`,
@@ -380,6 +400,15 @@ when a provider error follows that part, as the direct provider stream does.
 Idle time, the deadline and cancellation still end with their terminal error,
 even after a written `finish`.
 
+ProviderWire preserves an `interrupted` finish after partial text, reasoning or
+tool input without adding block ends. Only this finish reason may end a segment
+with open blocks, and an unfinished tool result preview still makes any finish
+invalid. A later segment may reuse text and reasoning IDs, but it cannot resume
+or reuse an abandoned tool input ID. Native adapters still reject a finish
+with open blocks. Extension inspection and observation use the same call policy
+as the shared lifecycle validator. A finish rejected by that validator is not
+inspected; adapter-specific representation checks still run separately.
+
 A provider error event can be followed by more content and a valid finish. It
 is different from a handler-terminal failure such as invalid ordering,
 premature EOF, an invalid value, or a deadline. After commitment, failures
@@ -426,9 +455,9 @@ runtime. The access decision chooses the path from the route, the `access_mode`
 and the verified token, not from a caller choosing a different model name:
 
 - **Configured:** callers granted configured access use configured models and
-  server-held provider credentials. In `self-hosted` mode this is any verified
-  user or service account; in `cloud` mode it is an allowlisted internal
-  service. They cannot switch to request accounts.
+  server-held provider credentials. In either mode this is an allowlisted
+  internal service; in `self-hosted` mode it is also any verified user or
+  service account. They cannot switch to request accounts.
 - **BYOK:** in `cloud` mode, other verified identities get request-scoped
   access; the selector decodes the provider/model destination and credentials
   from the call-level `gateway.byok` controls, plus one destination per
@@ -442,9 +471,10 @@ and the verified token, not from a caller choosing a different model name:
 - **Catalog:** on a `ModelCatalog`'s routes, any verified user, service account
   or service acting alone whose token covers the namespace gets catalog access,
   whatever the `access_mode`; Grafana's declared checks decide who may invoke.
-  A valid catalog with no models lists none and returns the unknown-model
-  error on invocation. The selector uses only that catalog and the keys Grafana
-  decrypted for the call. It checks the catalog again on every call, builds
+  Catalog discovery keeps configured models and adds eligible qualified IDs
+  from opted-in providers' listings when available. An unblocked
+  `instance/model` can be called even if discovery does not list it. The selector uses
+  only that catalog and the keys Grafana decrypted for the call. It checks the catalog again on every call, builds
   only the candidates the call's chain attempts, and refuses `gateway.byok`.
   It never reaches the configured catalog, server-held keys or request accounts.
 

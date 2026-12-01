@@ -13,16 +13,16 @@
     "update-goldens": "tsx update-goldens.ts"
   },
   "dependencies": {
-    "ai": "7.0.173",
-    "@ai-sdk/gateway": "4.0.146",
-    "@ai-sdk/provider": "4.0.38",
-    "@ai-sdk/provider-utils": "5.0.81",
+    "ai": "7.0.183",
+    "@ai-sdk/gateway": "4.0.156",
+    "@ai-sdk/provider": "4.0.39",
+    "@ai-sdk/provider-utils": "5.0.85",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1"
   },
   "devDependencies": {
     "@types/json-schema": "7.0.15",
-    "@types/node": "25.9.9",
+    "@types/node": "26.6.11",
     "tsx": "4.23.15",
     "typescript": "7.0.2"
   }
