@@ -15,6 +15,11 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import type {
+  LanguageModelV4CallOptions,
+  LanguageModelV4GenerateResult,
+  LanguageModelV4Prompt,
+} from "@ai-sdk/provider";
 import {
   convertToModelMessages,
   streamText,
@@ -72,10 +77,6 @@ function extractEventType(json: string): string {
   } catch {
     return "unknown";
   }
-}
-
-function loadGenerateFixture(dir: string): string {
-  return readFileSync(join(dir, "input.response.json"), "utf8");
 }
 
 function fixtureToSSE(fixture: string): string {
@@ -220,7 +221,7 @@ async function startReplayServer(
 
 async function startGenerateReplayServer(
   providerName: string,
-  fixture: string,
+  fixture: Buffer,
 ): Promise<{ port: number; close: () => Promise<void>; requests: RequestSnapshot[] }> {
   const requests: RequestSnapshot[] = [];
   let served = false;
@@ -345,31 +346,28 @@ function createModel(
 
 // --- Generate Expected Output ---
 
-function generateResultSnapshot(result: any): Record<string, unknown> {
-  const bedrockMetadata = result.providerMetadata?.bedrock;
+function generateResultSnapshot(result: LanguageModelV4GenerateResult): Record<string, unknown> {
+  const { content, finishReason, usage, providerMetadata, warnings } = result;
   return {
-    content: result.content,
-    finishReason: result.finishReason,
-    usage: result.usage,
-    ...(bedrockMetadata ? { providerMetadata: { bedrock: bedrockMetadata } } : {}),
-    ...(result.warnings?.length ? { warnings: result.warnings } : {}),
+    content,
+    finishReason,
+    usage,
+    ...(providerMetadata && Object.keys(providerMetadata).length ? { providerMetadata } : {}),
+    ...(warnings.length ? { warnings } : {}),
   };
 }
 
 async function generateExpectedResponse(tc: TestCase): Promise<void> {
   const cfg = loadConfig(tc.dir);
-  if (tc.provider !== "bedrock") {
-    throw new Error("operation: generate is currently supported only for Bedrock");
-  }
   const unsupported = unsupportedGenerateFields(cfg);
   if (unsupported.length > 0) {
     throw new Error(`operation: generate does not support: ${unsupported.join(", ")}`);
   }
-  const fixture = loadGenerateFixture(tc.dir);
+  const fixture = readFileSync(join(tc.dir, "input.response.json"));
   const { port, close, requests } = await startGenerateReplayServer(tc.provider, fixture);
 
   try {
-    const model = createModel(tc.provider, cfg.model, port) as any;
+    const model = createModel(tc.provider, cfg.model, port);
     const prompt = cfg.messages
       ? [
           ...(cfg.system ? [{ role: "system", content: cfg.system }] : []),
@@ -382,7 +380,7 @@ async function generateExpectedResponse(tc: TestCase): Promise<void> {
             content: [{ type: "text", text: cfg.prompt ?? "test" }],
           },
         ];
-    const responseFormat = cfg.responseFormat
+    const responseFormat: LanguageModelV4CallOptions["responseFormat"] = cfg.responseFormat
       ? {
           type: "json",
           schema: cfg.responseFormat.schema,
@@ -394,12 +392,20 @@ async function generateExpectedResponse(tc: TestCase): Promise<void> {
       : undefined;
 
     const result = await model.doGenerate({
-      prompt,
+      prompt: prompt as LanguageModelV4Prompt,
       ...(responseFormat ? { responseFormat } : {}),
-      ...(cfg.providerOptions ? { providerOptions: cfg.providerOptions } : {}),
+      ...(cfg.providerOptions
+        ? { providerOptions: cfg.providerOptions as LanguageModelV4CallOptions["providerOptions"] }
+        : {}),
       ...(cfg.headers ? { headers: cfg.headers } : {}),
     });
 
+    if (requests.length !== 1) {
+      throw new Error(`expected one unary request, got ${requests.length}`);
+    }
+    if (result.structuredOutputText !== undefined) {
+      throw new Error("unary result field structuredOutputText is not supported by the golden projection");
+    }
     writeFileSync(
       join(tc.dir, "expected-generate.json"),
       JSON.stringify(generateResultSnapshot(result), null, 2) + "\n",
@@ -535,8 +541,11 @@ async function generateExpected(tc: TestCase): Promise<void> {
     const chunks: unknown[] = [];
     const normalizeSourceId =
       tc.provider === "openai" ? createSourceIdNormalizer() : (chunk: unknown) => chunk;
-    const objectPromise = output
-      ? Promise.resolve(result.output).catch((err: unknown) => ({ __error: String(err) }))
+    const objectPromise = output && !cfg.expectOutputValidationError
+      ? Promise.resolve(result.output).then(
+          value => ({ value }),
+          (err: unknown) => ({ error: String(err) }),
+        )
       : undefined;
     const usagePath = join(tc.dir, "expected-usage.json");
     const usagePromise = existsSync(usagePath)
@@ -559,18 +568,25 @@ async function generateExpected(tc: TestCase): Promise<void> {
       writeFileSync(usagePath, JSON.stringify(await usagePromise, null, 2) + "\n");
     }
 
-    if (objectPromise) {
-      const obj = await objectPromise;
-      const objectPath = join(tc.dir, "expected-object.json");
-      if (obj && typeof obj === "object" && "__error" in obj) {
-        rmSync(objectPath, { force: true });
-        console.log(`  OK: ${chunks.length} chunks, ${requests.length} request(s) -> expected.jsonl + expected-requests.jsonl (output validation failed: ${obj.__error})`);
-      } else {
-        writeFileSync(objectPath, JSON.stringify(obj, null, 2) + "\n");
-        console.log(`  OK: ${chunks.length} chunks, ${requests.length} request(s) -> expected.jsonl + expected-requests.jsonl + expected-object.json`);
-      }
+    const objectPath = join(tc.dir, "expected-object.json");
+    const objectResult = await objectPromise;
+    const outputError = objectResult && "error" in objectResult ? objectResult.error : undefined;
+    const obj = objectResult && "value" in objectResult ? objectResult.value : undefined;
+    const snapshots = `  OK: ${chunks.length} chunks, ${requests.length} request(s) -> expected.jsonl + expected-requests.jsonl`;
+    if (cfg.expectOutputValidationError) {
+      rmSync(objectPath, { force: true });
+      console.log(`${snapshots} (no parsed output golden; Go asserts schema rejection)`);
+    } else if (cfg.assertOutputValue && (obj == null || outputError !== undefined)) {
+      rmSync(objectPath, { force: true });
+      throw new Error(`assertOutputValue requires non-null parsed output: ${outputError ?? "none produced"}`);
+    } else if (outputError !== undefined) {
+      rmSync(objectPath, { force: true });
+      console.log(`${snapshots} (output validation failed: ${outputError})`);
+    } else if (objectPromise) {
+      writeFileSync(objectPath, JSON.stringify(obj, null, 2) + "\n");
+      console.log(`${snapshots} + expected-object.json`);
     } else {
-      console.log(`  OK: ${chunks.length} chunks, ${requests.length} request(s) -> expected.jsonl + expected-requests.jsonl`);
+      console.log(snapshots);
     }
   } finally {
     await close();
