@@ -44,7 +44,7 @@ func TestVertexCatalog_NativeIngress(t *testing.T) {
 	var breakStream bool
 	var directHeaders http.Header
 	client := &http.Client{Transport: selectionTransport(func(r *http.Request) (*http.Response, error) {
-		defer r.Body.Close()
+		defer func() { _ = r.Body.Close() }()
 		var status int
 		var reply string
 		contentType := "application/json"
@@ -211,7 +211,7 @@ func TestVertexCatalog_AccountIsolationAndModelConstruction(t *testing.T) {
 	exchanges := map[string]int{}
 	modelCalls := []string{}
 	client := &http.Client{Transport: selectionTransport(func(r *http.Request) (*http.Response, error) {
-		defer r.Body.Close()
+		defer func() { _ = r.Body.Close() }()
 		var body string
 		switch r.URL.Host {
 		case "oauth2.googleapis.com":

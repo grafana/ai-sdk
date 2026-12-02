@@ -142,7 +142,7 @@ func TestVertexCredentialFailures_BeforeFallbackObservation(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/stream=%t/exhausted=%t", tc.name, streaming, exhausted), func(t *testing.T) {
 					var tokens, inference, backups atomic.Int32
 					client := &http.Client{Transport: selectionTransport(func(r *http.Request) (*http.Response, error) {
-						defer r.Body.Close()
+						defer func() { _ = r.Body.Close() }()
 						if r.URL.Host != "oauth2.googleapis.com" {
 							inference.Add(1)
 							return nil, errors.New("unexpected inference request")
@@ -214,7 +214,7 @@ func TestVertexInferenceFailures_RetainNativeErrorAndDecision(t *testing.T) {
 		t.Run(fmt.Sprintf("stream=%t", streaming), func(t *testing.T) {
 			var tokens, inference atomic.Int32
 			client := &http.Client{Transport: selectionTransport(func(r *http.Request) (*http.Response, error) {
-				defer r.Body.Close()
+				defer func() { _ = r.Body.Close() }()
 				status, body := 200, `{"access_token":"synthetic","token_type":"Bearer","expires_in":3600}`
 				switch r.URL.Host {
 				case "oauth2.googleapis.com":

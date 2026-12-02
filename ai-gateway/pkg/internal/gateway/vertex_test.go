@@ -269,7 +269,7 @@ func startGatewayVertexRequest(r *http.Request) <-chan gatewayVertexOutcome {
 			done <- gatewayVertexOutcome{err: err}
 			return
 		}
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		body, err := io.ReadAll(response.Body)
 		done <- gatewayVertexOutcome{status: response.StatusCode, body: string(body), err: err}
 	}()
