@@ -25,9 +25,10 @@ return no raw output.
 Raw events are for debugging. Their shape is whatever the provider sends and can
 change without notice, so do not build application logic on them. Events keep
 their JSON values but not their exact bytes: whitespace, key order and escaping
-can differ from the provider's. If the adapter supplies a raw part without a
-value, the Gateway forwards it without a value. The Gateway skips a supplied
-value if it has invalid JSON syntax, invalid UTF-8, unpaired escaped Unicode
+can differ from the provider's. The Gateway trims surrounding whitespace before
+validating a raw value. If the value is absent or empty after trimming, the
+Gateway forwards the raw part without a value. It drops the part if the trimmed
+value has invalid JSON syntax, invalid UTF-8, unpaired escaped Unicode
 surrogates, or duplicate object member names after unescaping. Provider error
 events pass through and can contain more detail than the Gateway's own errors.
 Treat raw events as sensitive. The Gateway does not log or export them.
