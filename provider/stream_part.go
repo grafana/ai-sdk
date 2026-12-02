@@ -200,121 +200,67 @@ type StreamPart struct {
 // streamTimestampLayout matches JavaScript's Date#toISOString.
 const streamTimestampLayout = "2006-01-02T15:04:05.000Z"
 
-// MarshalJSON emits the upstream Vercel AI SDK LanguageModelV4 stream-part
-// JSON shape. In addition to mapping the "id" field (ResponseID for
-// response-metadata parts, ID for all others), it reconciles divergent parts.
-//
-// It works by marshaling the flat struct once (via the "alias" type to avoid
-// recursion), unmarshaling that into a map, mutating only the keys that differ
-// from upstream, and re-marshaling. The transformed types and their mappings:
-//
-//   - text-delta / reasoning-delta / tool-input-delta: preserves the required `delta` field when empty
-//   - tool-call: preserves the required `input` field when empty
-//   - tool-result: suppresses the Go-only `providerExecuted` field
-//   - source:                nested `source` -> flat `sourceType`/`id`/`url`/`title`/`mediaType`/`filename`
-//   - error:                 `apiCallError` -> `error`
-//   - stream-start:          always emits `warnings`, empty when there are none
-//   - all types:             zero-value `timestamp` is suppressed; others are UTC with milliseconds
-//
-// Every other type flows through unchanged via the base alias marshal, so a new
-// struct field with a plain json tag Just Works for non-transformed types. A
-// new field on one of the transformed types above may need explicit handling in
-// the corresponding switch case.
+// MarshalJSON emits the LanguageModelV4 wire shape, keeping the flat struct's
+// tags except where a variant requires different field names or presence.
+// Zero timestamps and flat metadata replaced by source metadata are not validated.
 func (p StreamPart) MarshalJSON() ([]byte, error) {
 	type alias StreamPart
-	id := p.ID
-	if p.Type == PartResponseMeta {
-		id = p.ResponseID
-	}
-	cp := p
-	cp.ID = ""
-	cp.ResponseID = ""
-	base, err := json.Marshal(struct {
+	wire := struct {
 		*alias
-		ID string `json:"id,omitempty"`
-	}{
-		alias: (*alias)(&cp),
-		ID:    id,
-	})
-	if err != nil {
-		return nil, err
-	}
+		Delta      *string       `json:"delta,omitempty"`
+		Input      *string       `json:"input,omitempty"`
+		Warnings   *[]Warning    `json:"warnings,omitempty"`
+		Timestamp  string        `json:"timestamp,omitempty"`
+		SourceType SourceType    `json:"sourceType,omitempty"`
+		URL        string        `json:"url,omitempty"`
+		Error      *APICallError `json:"error,omitempty"`
+	}{alias: (*alias)(&p)}
 
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(base, &m); err != nil {
-		return nil, err
-	}
-
-	// Suppress zero-value timestamps that leak from the flat struct and encode
-	// the rest as JavaScript's Date#toISOString does (UTC, milliseconds).
-	if p.Timestamp.IsZero() {
-		delete(m, "timestamp")
-	} else {
-		timestamp, terr := json.Marshal(p.Timestamp.UTC().Format(streamTimestampLayout))
-		if terr != nil {
-			return nil, terr
+	if !p.Timestamp.IsZero() {
+		var buf [64]byte
+		if _, err := p.Timestamp.AppendText(buf[:0]); err != nil {
+			return nil, err
 		}
-		m["timestamp"] = timestamp
+		wire.Timestamp = p.Timestamp.UTC().Format(streamTimestampLayout)
+	}
+	if p.Delta != "" {
+		wire.Delta = &p.Delta
+	}
+	if p.Input != "" {
+		wire.Input = &p.Input
+	}
+	if len(p.Warnings) > 0 {
+		wire.Warnings = &p.Warnings
 	}
 
 	switch p.Type {
+	case PartResponseMeta:
+		p.ID = p.ResponseID
 	case PartStreamStart:
-		if len(p.Warnings) == 0 {
-			m["warnings"] = json.RawMessage("[]")
+		if p.Warnings == nil {
+			p.Warnings = []Warning{}
 		}
+		wire.Warnings = &p.Warnings
 	case PartTextDelta, PartReasoningDelta, PartToolInputDelta:
-		delta, derr := json.Marshal(p.Delta)
-		if derr != nil {
-			return nil, derr
-		}
-		m["delta"] = delta
+		wire.Delta = &p.Delta
 	case PartToolCall:
-		if p.Input == "" {
-			m["input"] = json.RawMessage(`""`)
-		}
+		wire.Input = &p.Input
 	case PartToolResult:
-		delete(m, "providerExecuted")
+		p.ProviderExecuted = false
 	case PartSource:
-		delete(m, "source")
-		if p.Source != nil {
-			s := p.Source
-			setJSONString(m, "sourceType", string(s.SourceType))
-			setJSONString(m, "id", s.ID)
-			setJSONString(m, "url", s.URL)
-			setJSONString(m, "title", s.Title)
-			setJSONString(m, "mediaType", s.MediaType)
-			setJSONString(m, "filename", s.Filename)
+		if s := p.Source; s != nil {
+			p.Source = nil
+			wire.SourceType = s.SourceType
+			wire.URL = s.URL
+			p.ID, p.Title, p.MediaType, p.Filename = s.ID, s.Title, s.MediaType, s.Filename
 			if len(s.ProviderMetadata) > 0 {
-				pmb, merr := json.Marshal(s.ProviderMetadata)
-				if merr != nil {
-					return nil, merr
-				}
-				m["providerMetadata"] = pmb
+				p.ProviderMetadata = s.ProviderMetadata
 			}
 		}
 	case PartError:
-		delete(m, "apiCallError")
-		if p.APICallError != nil {
-			eb, eerr := json.Marshal(p.APICallError)
-			if eerr != nil {
-				return nil, eerr
-			}
-			m["error"] = eb
-		}
+		wire.Error, p.APICallError = p.APICallError, nil
 	}
-
-	return json.Marshal(m)
-}
-
-// setJSONString sets m[key] to the JSON-encoded string v, or removes it when v
-// is empty.
-func setJSONString(m map[string]json.RawMessage, key, v string) {
-	if v == "" {
-		delete(m, key)
-		return
-	}
-	b, _ := json.Marshal(v)
-	m[key] = b
+	return json.Marshal(wire)
 }
 
 // UnmarshalJSON decodes LanguageModelV4 stream parts. Unrepresentable file and

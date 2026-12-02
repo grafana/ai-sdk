@@ -10,36 +10,28 @@ import (
 
 type toolPartJSON ToolInvocationPart
 
-func marshalToolPart(p toolPartJSON, dynamic *bool) ([]byte, error) {
-	var toolMetadata *map[string]json.RawMessage
-	var callMetadata, resultMetadata *provider.ProviderMetadata
-	if p.ToolMetadata != nil {
-		toolMetadata = &p.ToolMetadata
-	}
-	if p.CallProviderMetadata != nil {
-		callMetadata = &p.CallProviderMetadata
-	}
-	if p.ResultProviderMetadata != nil {
-		resultMetadata = &p.ResultProviderMetadata
-	}
+func marshalToolPart(p toolPartJSON, typeName string, dynamic *bool) ([]byte, error) {
 	return json.Marshal(struct {
 		toolPartJSON
-		Dynamic                *bool                       `json:"dynamic,omitempty"`
-		ToolMetadata           *map[string]json.RawMessage `json:"toolMetadata,omitempty"`
-		CallProviderMetadata   *provider.ProviderMetadata  `json:"callProviderMetadata,omitempty"`
-		ResultProviderMetadata *provider.ProviderMetadata  `json:"resultProviderMetadata,omitempty"`
-	}{p, dynamic, toolMetadata, callMetadata, resultMetadata})
+		Type    string `json:"type,omitempty"`
+		Dynamic *bool  `json:"dynamic,omitempty"`
+	}{p, typeName, dynamic})
 }
 
 func (p ToolInvocationPart) MarshalJSON() ([]byte, error) {
-	return marshalToolPart(toolPartJSON(p), nil)
+	return marshalToolPart(toolPartJSON(p), "", nil)
 }
 
 func (p DynamicToolUIPart) MarshalJSON() ([]byte, error) {
+	return p.marshalJSON("")
+}
+
+func (p DynamicToolUIPart) marshalJSON(typeName string) ([]byte, error) {
+	var dynamic *bool
 	if p.toolUnavailable {
-		return marshalToolPart(toolPartJSON(p), new(false))
+		dynamic = new(false)
 	}
-	return marshalToolPart(toolPartJSON(p), nil)
+	return marshalToolPart(toolPartJSON(p), typeName, dynamic)
 }
 
 func validToolInputEncoding(encoding provider.ToolInputEncoding) bool {

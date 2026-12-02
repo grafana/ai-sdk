@@ -373,6 +373,10 @@ Anthropic SHALL accept anthropic.web_search_20260318 and anthropic.web_fetch_202
 - **WHEN** `useCache` or `responseInclusion` is present on an older web variant that does not declare that field
 - **THEN** that field SHALL be omitted from the resulting request, preserving the version's own beta rule
 
+#### Scenario: Explicit values and nested extension fields
+- **WHEN** a supported web tool supplies explicit zero limits, empty domain lists, or `citations.enabled: false`, where declared
+- **THEN** those explicit values SHALL be preserved in the native declaration and unknown nested fields SHALL be stripped
+
 ### Requirement: Validate declared web-tool arguments before a request
 
 Every supported web ID SHALL validate declared optional args before HTTP in generate/stream. Invalid present types, null or enum SHALL error without HTTP; omissions SHALL stay omitted. Unknown fields SHALL be stripped as upstream object-schema projection. Unsupported IDs SHALL retain warning-and-skip behavior. These checks SHALL run after caller tool filtering on the JSON-tool fallback path.
