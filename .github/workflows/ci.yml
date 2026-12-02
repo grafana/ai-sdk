@@ -733,10 +733,10 @@ jobs:
         run: |
           pnpm install --frozen-lockfile --filter @ai-sdk/conformance-tools
           printf 'GOCACHE=%s\n' "$(mktemp -d "$RUNNER_TEMP/gateway-inbound-cache-XXXXXX")" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/inbound-evidence"/{full,exact,legacy}
+          mkdir -p "$RUNNER_TEMP/inbound-evidence"/{full,exact,cancellation,legacy}
 
       - name: Inbound inventory and oracle regression tests
-        run: pnpm --filter @ai-sdk/conformance-tools exec tsx --test gateway-conformance.test.mts gateway-inbound-native.test.mts gateway-chat-protocol.test.mts
+        run: pnpm --filter @ai-sdk/conformance-tools exec tsx --test gateway-conformance.test.mts gateway-inbound-native.test.mts gateway-chat-protocol.test.mts gateway-chat-platform.test.mts
 
       - name: Full inbound inventory (cold Go build cache)
         if: ${{ !cancelled() && steps.inbound-setup.outcome == 'success' }}
@@ -754,6 +754,19 @@ jobs:
               --row inbound/chat-tool-continuation/openai-responses/openai-node \
               --output "$CHAT_CONTINUATION_EVIDENCE"
           pnpm --filter @ai-sdk/conformance-tools exec tsx --test gateway-chat-protocol.test.mts
+
+      - name: Exact compatible cancellation row and mounted platform witnesses
+        if: ${{ !cancelled() && steps.inbound-setup.outcome == 'success' }}
+        env:
+          CHAT_CANDIDATE_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          export CHAT_PLATFORM_EVIDENCE="$RUNNER_TEMP/inbound-evidence/full"
+          evidence="$RUNNER_TEMP/inbound-evidence/cancellation"
+          /usr/bin/time -f 'Go build cache: reused; wall_seconds=%e; max_rss_kib=%M' -o "$evidence/timing.txt" \
+            mise run gateway-conformance -- \
+              --row inbound/chat-cancellation/openai-chat-completions/openai-node \
+              --output "$evidence"
+          pnpm --filter @ai-sdk/conformance-tools exec tsx --test gateway-chat-platform.test.mts
 
       - name: Standalone Chat shadow run on the same candidate checkout
         if: ${{ !cancelled() && steps.inbound-setup.outcome == 'success' }}

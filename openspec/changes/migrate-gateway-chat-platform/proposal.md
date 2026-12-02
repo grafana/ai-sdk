@@ -1,0 +1,17 @@
+## Why
+
+The mounted inbound conformance suite covers Chat Completions protocol translation. Platform behavior still needs equivalent evidence before the separate command contracts can be retired.
+
+## What Changes
+
+- Add race-enabled mounted Chat scenarios for caller and route boundaries, catalog isolation, cancellation, deadlines, reply redaction, and fallback timing.
+- Reconcile the observed Chat inventory against reviewed row IDs and run the legacy contracts in shadow on the same candidate checkout.
+- Keep the existing required check and standalone invocation unchanged during verification.
+
+## Capabilities
+
+- Modified: `conformance-testing` — require observable transport behavior and a complete, reviewed Chat inventory.
+
+## Impact
+
+Test code and CI evidence only. Existing Gateway routes, policies, client pins and provider fixture provenance are unchanged.

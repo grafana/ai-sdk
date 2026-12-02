@@ -85,15 +85,21 @@ standalone suite returned exit 0 on the same candidate SHA. See the
 [sanitized evidence](https://github.com/grafana/ai-sdk/actions/runs/46952639818/artifacts/15643953106).
 The platform cases below remain legacy-owned; this is not a cutover.
 
-## Platform assertions kept in the legacy suite
+## Platform assertions in shadow
 
-| Legacy source | Client / backend | Assertions kept for platform cutover |
+The standalone suite remains required in `race`. The rows below are synthetic
+and use the mounted platform test host; Cloud means simulated access mode. The
+[reviewed Chat inventory](tools/gateway-chat-required-ids.txt) is independent of
+scenario registration. Linux verification is pending.
+
+| Legacy source | Row / client / backend | SDK and native assertions |
 | --- | --- | --- |
-| Go `TestOfficialSDKRealCommand/stream remains incremental and cancellation reaches backend`; Node `holdNext` / cancellation / recovery | Go/R; Node/R,C | First `hello` while upstream stays open; client abort, native disconnect and one attempt; Node successfully recovers on the next request |
-| Go `auth resolution route and safe failure` | Go / R | Typed 401 and zero attempts, typed 404, undeclared/wrong-method routes, 503 and safe upstream error redaction |
-| Go `TestOfficialSDK_CloudAccess` | Go / R | Namespace service account rejected before invocation; platform-minted internal service credential succeeds with `hello` and exactly one native hit |
-| Go `TestOfficialSDK_HostDeadline` | Go / R | Host deadline wins before SDK deadline; bounded error, one attempt and native disconnect |
-| Node `unary` key-redaction assertion; Node `failNext` / `toolFallback` | Node / R,C,A for redaction; A → A for fallback | No leaked native credential; pre-output 503 selects the alternate Anthropic model and consumes exactly two attempts; follow-on tool call finishes (without a second forced failure) |
-| Node `truncateNext` on `public/fallback` | Node / A → A | SDK rejects after visible `hello`; no replay, exactly one attempt |
-| Go `startCommandWithOptions` / `TestMain`, Node shared host lifecycle | Per case | Bounded startup and clean process exit, Go stderr credential absence, no race reports, closed connections and cleaned resources |
-| `catalog_test.go` → `TestOfficialSDK_StackCatalog/{self-hosted,cloud}` / `saveSDKCatalog` | Go / R | Catalog save returns 201; distinct secure credential and isolated test endpoint/CA; alias resolves to `gpt-4o`, unary and streamed completions redact key, visible text/terminal/usage, exactly two catalog calls and zero operator calls; cloud namespace rejects with 400 and self-hosted resolves `gpt-4.1` with only one operator call; bounded cleanup and no race reports |
+| Go `TestOfficialSDKRealCommand/stream remains incremental and cancellation reaches backend`; Node `holdNext` / cancellation / recovery | `chat-cancellation` / Go/R; Node/R,C | First `hello` while the native response is held open, explicit client abort, incomplete-response disconnect before teardown within 1s Go/2s Node, one native stream attempt. Node waits for disconnect, then proves one successful unary recovery. Legacy compatible `holdNext` ended normally; normal completion now fails the disconnect witness. |
+| Go `auth resolution route and safe failure` | `chat-auth-route-safe-failure` / Go/R | Typed 401 and 404, two unauthenticated GET probes with 4xx/no private body, two authenticated probes to distinguish missing `/v1/models` from wrong GET on `/v1/chat/completions`. No native attempt on any rejection. One native 503 with a private marker, typed SDK 503 and marker absent from its error. |
+| Go `TestOfficialSDK_CloudAccess` | `chat-cloud-access` / Go/R | Namespace service account typed 400 before invocation. Host credential mint returns 200; SDK uses `X-Access-Token` without Authorization, receives `hello`; one native hit. |
+| Go `TestOfficialSDK_HostDeadline` | `chat-host-deadline` / Go/R | Held unary, 10s host deadline with 15s client context still live, SDK error before 12s, one native attempt and disconnect observed within 1s before teardown. |
+| Node `unary` key-redaction assertion | `chat-unary-identity` / Node/R,C,A | Backend key absent from SDK JSON before artifact redaction. |
+| Node `failNext`, `recovered` and `toolFallback` | `chat-pre-output-fallback` / Node/A → A | Sonnet 503, Haiku `hello`, two ordered native attempts; next tool request on primary returns `tool_calls` without a second forced failure. |
+| Node `truncateNext` on `public/fallback` | `chat-post-output-no-replay` / Node/A → A | SDK iteration rejects after exactly `hello`; no successful terminal and exactly one native attempt (primary only). |
+| Go `startCommandWithOptions` / `TestMain`, Node shared host lifecycle | All mounted rows | Bounded readiness/cleanup, graceful zero exit, no native key in raw host stderr or race report, close fixture listeners and remove invocation build/CA files. |
+| `catalog_test.go` → `TestOfficialSDK_StackCatalog/{self-hosted,cloud}` / `saveSDKCatalog` | `chat-catalog-self-hosted`, `chat-catalog-cloud` / Go/R | Mounted save 201, isolated native authority via local CA, distinct saved key and operator key. `chat` alias resolves to `gpt-4o` on unary and all stream chunks, `hello`, single `stop` and one usage-only 5; no key in raw capture. Exactly two catalog native hits and zero operator hits on catalog calls. Separate namespace call reaches `gpt-4.1` only in self-hosted (one operator hit), or typed 400 in Cloud (zero operator hits). |

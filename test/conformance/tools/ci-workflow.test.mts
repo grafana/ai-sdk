@@ -652,6 +652,9 @@ describe("candidate-source workflow gates", () => {
     assert.equal(Array.from(commands(job).matchAll(/--lane inbound/g)).length, 1);
     assert.match(commands(job), /--row inbound\/chat-tool-continuation\/openai-responses\/openai-node/);
     assert.match(commands(job), /CHAT_CONTINUATION_EVIDENCE/);
+    assert.match(commands(job), /--row inbound\/chat-cancellation\/openai-chat-completions\/openai-node/);
+    assert.match(commands(job), /CHAT_PLATFORM_EVIDENCE/);
+    assert.match(commands(job), /gateway-chat-platform\.test\.mts/);
     assert.equal(Array.from(commands(job).matchAll(/mise run test-openai-chat-completions-adapter/g)).length, 1);
     assert.match(commands(job), /candidate_revision=%s[^\n]+git rev-parse HEAD/);
     const upload = steps(job).find(step => step.uses?.startsWith("actions/upload-artifact@"));

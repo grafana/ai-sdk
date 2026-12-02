@@ -11,7 +11,7 @@ export const weatherTool = { type: "function", function: {
 const warnings = (value: object) => (value as { grafana?: { warnings?: Warning[] } }).grafana?.warnings;
 
 export async function runNodeProtocol(client: OpenAI, input: DriverInput): Promise<ProtocolCapture> {
-  const result: ProtocolCapture = { completed: false, turns: [] };
+  const result: ProtocolCapture & { firstText?: string; aborted?: boolean; disconnected?: boolean } = { completed: false, turns: [] };
   const base = { model: input.model, messages: [{ role: "user" as const, content: input.prompt }] };
   const signal = AbortSignal.timeout(15_000);
   const tools = [weatherTool];
@@ -23,6 +23,7 @@ export async function runNodeProtocol(client: OpenAI, input: DriverInput): Promi
       result.turns.push({ id: response.id, model: response.model, created: response.created, warnings: warnings(response),
         text: choice?.message.content ?? undefined, finishes: choice ? [choice.finish_reason] : [],
         choices: response.choices.length, usage: response.usage ? [response.usage.total_tokens] : [],
+        private: JSON.stringify(response).includes(input.backendKey),
         tools: choice?.message.tool_calls?.flatMap(call => call.type === "function" ? [{ id: call.id, ...call.function }] : []),
       });
     } catch (error) {
@@ -37,8 +38,10 @@ export async function runNodeProtocol(client: OpenAI, input: DriverInput): Promi
     result.turns.push(turn);
     const calls = new Map<number, { id: string; name: string; arguments: string }>();
     const choices = new Set<number>();
+    let iterating = false;
     try {
       const response = await client.chat.completions.create({ ...base, ...extra, stream: true }, { signal });
+      iterating = true;
       for await (const chunk of response) {
         turn.chunks.push({ id: chunk.id, model: chunk.model, created: chunk.created, warnings: warnings(chunk) });
         if (!chunk.choices.length && chunk.usage) turn.usage.push(chunk.usage.total_tokens);
@@ -62,6 +65,7 @@ export async function runNodeProtocol(client: OpenAI, input: DriverInput): Promi
       turn.choices = choices.size;
     } catch (error) {
       turn.error = String(error);
+      turn.iterationError = iterating;
       if (error instanceof OpenAI.APIError) turn.status = error.status;
     }
   }
@@ -70,6 +74,36 @@ export async function runNodeProtocol(client: OpenAI, input: DriverInput): Promi
     switch (input.scenario) {
       case "chat-unary-identity":
         await unary();
+        break;
+      case "chat-cancellation": {
+        if (!input.disconnectURL) throw new Error("missing native disconnect observation endpoint");
+        const controller = new AbortController();
+        const cursor = await client.chat.completions.create({ ...base, stream: true }, {
+          signal: AbortSignal.any([signal, controller.signal]),
+        });
+        result.firstText = "";
+        for await (const chunk of cursor) {
+          result.firstText += chunk.choices[0]?.delta.content ?? "";
+          if (result.firstText) {
+            result.aborted = !signal.aborted;
+            controller.abort();
+            break;
+          }
+        }
+        if (result.aborted) {
+          const observed = await fetch(input.disconnectURL, { signal: AbortSignal.timeout(2_000) });
+          result.disconnected = observed.status === 204;
+          await observed.body?.cancel();
+        }
+        await unary();
+        break;
+      }
+      case "chat-pre-output-fallback":
+        await unary();
+        await unary({ tools });
+        break;
+      case "chat-post-output-no-replay":
+        await stream();
         break;
       case "chat-warnings":
         await unary({ seed: 7 });

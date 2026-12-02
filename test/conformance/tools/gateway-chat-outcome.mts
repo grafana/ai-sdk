@@ -29,6 +29,7 @@ export interface ChatTurn extends Partial<ChatIdentity> {
   iterationError?: boolean;
   done?: boolean;
   parsed?: unknown;
+  private?: boolean;
 }
 
 export interface ProtocolCapture {
