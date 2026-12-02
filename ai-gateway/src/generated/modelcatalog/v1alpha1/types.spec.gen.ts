@@ -5,6 +5,7 @@ export interface Provider {
 	baseURL?: string;
 	providerName?: string;
 	supportsStructuredOutputs?: boolean;
+	useMaxCompletionTokens?: boolean;
 	serveAllModels?: boolean;
 	modelBlocklist?: string[];
 }

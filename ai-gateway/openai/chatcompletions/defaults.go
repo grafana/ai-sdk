@@ -7,7 +7,6 @@ import (
 
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/provider"
-	compatible "github.com/grafana/ai-sdk/providers/openai-compatible"
 )
 
 func chatTranslator(r mappedRequest) execution.Translator {
@@ -28,11 +27,6 @@ func chatTranslator(r mappedRequest) execution.Translator {
 				values["disableParallelToolUse"] = !*r.Parallel
 			}
 		case execution.TargetOpenAICompatible:
-			if r.MaxCompletionTokens != nil {
-				values["maxTokensField"] = compatible.MaxTokensFieldCompletion
-			} else if r.MaxTokens != nil {
-				values["maxTokensField"] = compatible.MaxTokensFieldLegacy
-			}
 			namespace, _, _ = strings.Cut(namespace, ".")
 			namespace = strings.TrimSpace(namespace)
 			if namespace == "" {

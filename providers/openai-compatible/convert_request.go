@@ -27,15 +27,6 @@ func (m *model) buildRequest(opts provider.CallOptions, streaming bool) (map[str
 		return nil, warnings, err
 	}
 
-	field := openAIOpts.MaxTokensField
-	switch field {
-	case "":
-		field = MaxTokensFieldLegacy
-	case MaxTokensFieldLegacy, MaxTokensFieldCompletion:
-	default:
-		return nil, warnings, fmt.Errorf("openai: unsupported token limit field %q", field)
-	}
-
 	metadataKey := resolveMetadataKey(opts.ProviderOptions, m.providerName)
 	messages, err := convertPrompt(opts.Prompt, providerOptionsName(m.providerName), metadataKey)
 	if err != nil {
@@ -54,7 +45,7 @@ func (m *model) buildRequest(opts provider.CallOptions, streaming bool) (map[str
 		body["user"] = openAIOpts.User
 	}
 	if opts.MaxOutputTokens != nil {
-		body[string(field)] = *opts.MaxOutputTokens
+		body["max_tokens"] = *opts.MaxOutputTokens
 	}
 	if opts.Temperature != nil {
 		body["temperature"] = *opts.Temperature
@@ -299,7 +290,7 @@ func unknownProviderOptionFields(opt provider.ProviderOption) (map[string]any, e
 
 	out := make(map[string]any)
 	for k, rawValue := range fields {
-		if _, known := openAIOptionFields[k]; known || strings.EqualFold(k, "maxTokensField") {
+		if _, known := openAIOptionFields[k]; known {
 			continue
 		}
 		var v any
@@ -315,9 +306,6 @@ func unknownProviderOptionFields(opt provider.ProviderOption) (map[string]any, e
 }
 
 func mergeOpenAIOptions(dst *OpenAIOptions, src OpenAIOptions) {
-	if src.MaxTokensField != "" {
-		dst.MaxTokensField = src.MaxTokensField
-	}
 	if src.User != "" {
 		dst.User = src.User
 	}

@@ -1,7 +1,7 @@
 # Tasks
 
 - [x] Compare pinned compatible request conversion.
-- [x] Add typed local selector and Chat mapping.
-- [x] Protect common budget against both native aliases.
-- [x] Test unary/stream HTTP requests, consumption, and case-sensitive guards.
-- [x] Document capability and intentional deviation.
+- [x] Carry the provider setting through operator and stack catalogs.
+- [x] Select the native field when constructing each compatible candidate.
+- [x] Test both input fields, unary and streaming fallback, and raw ProviderWire options.
+- [x] Document the provider setting and update the Chat adapter specification.

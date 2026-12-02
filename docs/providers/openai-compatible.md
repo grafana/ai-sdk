@@ -12,10 +12,6 @@ The [OpenAI provider](openai.md) supports OpenAI's Responses API.
 go get github.com/grafana/ai-sdk/providers/openai-compatible
 ```
 
-The provider uses `max_tokens` for the common output budget by default. For
-endpoints that require `max_completion_tokens`, set the typed
-`OpenAIOptions.MaxTokensField` to `MaxTokensFieldCompletion`.
-
 ## Connect to a server
 
 ```go

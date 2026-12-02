@@ -1,6 +1,7 @@
-# Preserve the Chat token-limit field
+# Configure the Chat token-limit field per provider
 
-Pinned compatible 3.0.96 always emits max_tokens. Reasoning Chat endpoints may
-require max_completion_tokens. Add a typed local selector that changes only the
-field name for the common budget; defaults remain pinned. Chat derives the
-selector from its public input and shared guards prevent alternate raw budgets.
+The pinned compatible provider uses `max_tokens` for the common output
+budget. Some Chat endpoints require `max_completion_tokens`. Operators can
+select that field per provider so clients can use either spelling across
+fallback candidates. The gateway uses the provider's existing request
+transform. ProviderWire callers retain their raw native options.

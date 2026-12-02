@@ -71,8 +71,10 @@ without overwriting the resolved prompt or settings. These Chat defaults do
 not change ProviderWire requests.
 
 For OpenAI-compatible backends, send either `max_tokens` or
-`max_completion_tokens`. The gateway sends the effective limit under the
-field name you chose, for both unary and streaming calls.
+`max_completion_tokens`. Each compatible backend receives the effective limit as
+`max_tokens` by default. Set `useMaxCompletionTokens: true` on a provider
+that requires `max_completion_tokens`. The setting applies to both unary and
+streaming calls, including fallback attempts.
 
 Structured response and function schemas support self-contained JSON Schema,
 including local references and unions produced by SDK helpers such as
