@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/grafana/ai-sdk/internal/ecmascript"
+	"github.com/grafana/ai-sdk/internal/mediatype"
 	"github.com/grafana/ai-sdk/internal/toolhistory"
 	"github.com/grafana/ai-sdk/provider"
 )
@@ -487,7 +489,7 @@ func resolveFullMediaType(p provider.ContentPart) (string, error) {
 	}
 	// Match upstream by restricting signature detection to the declared top-level
 	// type instead of reclassifying data whose bytes contradict that declaration.
-	if detected := detectMediaType(data, topLevelMediaType(p.MediaType)); detected != "" {
+	if detected := matchMediaTypePrefix(data, topLevelMediaType(p.MediaType)); detected != "" {
 		return detected, nil
 	}
 	return "", fmt.Errorf("bedrock: file of media type %q must specify subtype since it could not be auto-detected", p.MediaType)
@@ -545,55 +547,18 @@ func sanitizeToolName(name string) string {
 	return sanitized
 }
 
-type mediaTypeSignature struct {
-	mediaType string
-	prefix    []int
-}
-
-func detectMediaType(data []byte, topLevelType string) string {
-	var signatures []mediaTypeSignature
-	switch topLevelType {
+func matchMediaTypePrefix(data []byte, topLevel string) string {
+	switch topLevel {
 	case "image":
-		signatures = []mediaTypeSignature{
-			{mediaType: "image/gif", prefix: []int{0x47, 0x49, 0x46}},
-			{mediaType: "image/png", prefix: []int{0x89, 0x50, 0x4e, 0x47}},
-			{mediaType: "image/jpeg", prefix: []int{0xff, 0xd8}},
-			{mediaType: "image/webp", prefix: []int{0x52, 0x49, 0x46, 0x46, -1, -1, -1, -1, 0x57, 0x45, 0x42, 0x50}},
-			{mediaType: "image/bmp", prefix: []int{0x42, 0x4d}},
-			{mediaType: "image/tiff", prefix: []int{0x49, 0x49, 0x2a, 0x00}},
-			{mediaType: "image/tiff", prefix: []int{0x4d, 0x4d, 0x00, 0x2a}},
-			{mediaType: "image/avif", prefix: []int{0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66}},
-			{mediaType: "image/heic", prefix: []int{0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63}},
-		}
-	case "video":
-		signatures = []mediaTypeSignature{
-			{mediaType: "video/mp4", prefix: []int{0x00, 0x00, 0x00, -1, 0x66, 0x74, 0x79, 0x70}},
-			{mediaType: "video/webm", prefix: []int{0x1a, 0x45, 0xdf, 0xa3}},
-			{mediaType: "video/quicktime", prefix: []int{0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74}},
-		}
+		return mediatype.MatchPrefix(data, mediatype.GIF, mediatype.PNG, mediatype.JPEG, mediatype.WebP,
+			mediatype.BMP, mediatype.TIFFLittleEndian, mediatype.TIFFBigEndian, mediatype.AVIF, mediatype.HEIC)
 	case "application":
-		signatures = []mediaTypeSignature{
-			{mediaType: "application/pdf", prefix: []int{0x25, 0x50, 0x44, 0x46}},
-		}
+		return mediatype.MatchPrefix(data, mediatype.PDF)
+	case "video":
+		return mediatype.MatchPrefix(data, mediatype.VideoMP4, mediatype.VideoWebM, mediatype.QuickTime)
+	default:
+		return ""
 	}
-	for _, signature := range signatures {
-		if hasSignature(data, signature.prefix) {
-			return signature.mediaType
-		}
-	}
-	return ""
-}
-
-func hasSignature(data []byte, prefix []int) bool {
-	if len(data) < len(prefix) {
-		return false
-	}
-	for i, value := range prefix {
-		if value >= 0 && data[i] != byte(value) {
-			return false
-		}
-	}
-	return true
 }
 
 func convertToolContent(parts []provider.ContentPart, documentCounter *int, warnings *[]provider.Warning, isMistral bool) ([]contentBlock, error) {
@@ -626,12 +591,12 @@ func convertAssistantContent(parts []provider.ContentPart, documentCounter *int,
 		case provider.ContentPartTypeText:
 			// Skip empty text parts unless they coexist with reasoning blocks
 			// (matches upstream `trimIfLast`/empty-text behavior).
-			if trimECMAScriptWhitespace(p.Text) == "" && !containsReasoning(parts) {
+			if ecmascript.TrimSpace(p.Text) == "" && !containsReasoning(parts) {
 				continue
 			}
 			text := p.Text
 			if trimLastText && partIndex == len(parts)-1 {
-				text = trimECMAScriptWhitespace(text)
+				text = ecmascript.TrimSpace(text)
 			}
 			emit(converseRoleAssistant, contentBlock{Text: text})
 
@@ -725,17 +690,6 @@ func containsReasoning(parts []provider.ContentPart) bool {
 		}
 	}
 	return false
-}
-
-func trimECMAScriptWhitespace(text string) string {
-	return strings.TrimFunc(text, func(r rune) bool {
-		switch r {
-		case '\t', '\n', '\v', '\f', '\r', ' ', '\u00a0', '\u1680', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff':
-			return true
-		default:
-			return r >= '\u2000' && r <= '\u200a'
-		}
-	})
 }
 
 // buildToolResult converts a tool-result part into a Converse toolResult

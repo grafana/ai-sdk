@@ -1271,6 +1271,23 @@ func TestBuildParams_AssistantPrefillWhitespace(t *testing.T) {
 			want: []string{"\u0085Final assistant prefill\u0085"},
 		},
 		{
+			name: "ECMAScript line separators are trimmed only at the edges",
+			prompt: []provider.Message{
+				provider.NewAssistantMessage(
+					provider.TextPart(" \u2028earlier\u2029 "),
+					provider.TextPart(" \u2028a\u2029b\u2029 "),
+				),
+			},
+			want: []string{" \u2028earlier\u2029 ", "a\u2029b"},
+		},
+		{
+			name: "nonempty whitespace-only text still retains a block",
+			prompt: []provider.Message{
+				provider.AssistantText(" \ufeff\u2028\u2029 "),
+			},
+			want: []string{""},
+		},
+		{
 			name: "text before final tool call is preserved",
 			prompt: []provider.Message{
 				provider.UserText("Question"),
@@ -2771,22 +2788,37 @@ func TestBuildParams_UserImageFromURL(t *testing.T) {
 }
 
 func TestBuildParams_UserImageWildcardMediaType(t *testing.T) {
+	const pngPrefix = "iVBORw=="
+	const unrecognized = "abc123"
 	opts := provider.CallOptions{
 		Prompt: []provider.Message{
-			provider.NewUserMessage(provider.ContentPart{Type: provider.ContentPartTypeFile,
-				Data:      &provider.DataContent{Base64: "abc123"},
-				MediaType: "image/*",
-			}),
+			provider.NewUserMessage(
+				provider.FilePart("image/*", provider.DataContent{Base64: pngPrefix}),
+				provider.FilePart("image/*", provider.DataContent{Base64: unrecognized}),
+				provider.FilePart("image/png", provider.DataContent{Base64: pngPrefix}),
+				provider.FilePart("video", provider.DataContent{Base64: "GkXfow=="}),
+				provider.FilePart("audio", provider.DataContent{Base64: "//s="}),
+			),
 		},
 	}
 
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	block := requestMessageContent(t, p.Messages[0])[0]
-	require.NotNil(t, block.OfImage)
-	require.NotNil(t, block.OfImage.Source.OfBase64)
-	assert.EqualValues(t, "image/jpeg", block.OfImage.Source.OfBase64.MediaType)
+	content := requestMessageContent(t, p.Messages[0])
+	want := []struct{ mediaType, data string }{
+		{"image/jpeg", pngPrefix},
+		{"image/jpeg", unrecognized},
+		{"image/png", pngPrefix},
+	}
+	require.Len(t, content, len(want))
+	for i, tc := range want {
+		require.NotNil(t, content[i].OfImage)
+		source := content[i].OfImage.Source.OfBase64
+		require.NotNil(t, source)
+		assert.EqualValues(t, tc.mediaType, source.MediaType)
+		assert.Equal(t, tc.data, source.Data)
+	}
 }
 
 func TestBuildParams_FileFromURL(t *testing.T) {
