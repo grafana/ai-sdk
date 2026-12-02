@@ -2,19 +2,19 @@ import { readFileSync } from "node:fs";
 import OpenAI from "openai";
 import type { ChatCapture, DriverInput } from "./gateway-inbound-scenarios.mts";
 import { continuationScenario, type ContinuationCapture } from "./gateway-chat-protocol.mts";
+import { runNodeProtocol, weatherTool } from "./gateway-chat-node-protocol.mts";
 
 const input = JSON.parse(readFileSync(0, "utf8")) as DriverInput;
 const { baseURL, token } = input;
 const client = new OpenAI({ baseURL, apiKey: token, maxRetries: 0, timeout: 15_000 });
-const capture = input.scenario === continuationScenario ? await continueTool() : await streamText();
+const capture = input.scenario === continuationScenario ? await continueTool()
+  : input.scenario === "chat-text-stream" ? await streamText() : await runNodeProtocol(client, input);
 console.log(JSON.stringify(capture));
 
 async function continueTool(): Promise<ContinuationCapture> {
   const { model, prompt } = input;
   const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [{ role: "user", content: prompt }];
-  const tools: OpenAI.Chat.Completions.ChatCompletionTool[] = [{ type: "function", function: {
-    name: "weather", parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
-  } }];
+  const tools = [weatherTool];
   const signal = AbortSignal.timeout(15_000);
   try {
     const first = await client.chat.completions.create({ model, messages, tools }, { signal });
@@ -33,8 +33,7 @@ async function continueTool(): Promise<ContinuationCapture> {
 }
 
 async function streamText(): Promise<ChatCapture> {
-  const { model, prompt, scenario } = input;
-  if (scenario !== "chat-text-stream") throw new Error(`unknown OpenAI Node scenario ${scenario}`);
+  const { model, prompt } = input;
   const result: ChatCapture = { text: "", finishes: [], usage: [], choices: 0, completed: false };
   const choices = new Set<number>();
   try {
