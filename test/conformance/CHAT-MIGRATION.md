@@ -75,7 +75,15 @@ at `a623fd0c` checked the two initial text rows and the new Node/R continuation
 at the same candidate SHA (exit 0). The sensitivity test passed the captured
 SDK outcome and native requests through the row's own assertions, then changed
 only the observed outbound result ID: the native assertion rejected it while
-the SDK outcome still passed. Full protocol matrix evidence is pending.
+the SDK outcome still passed.
+
+The [full shadow job](https://github.com/grafana/ai-sdk/actions/runs/46952639818/job/143718209010)
+at `21fcdb4e` verified every protocol row in this ledger: 32/32 passed and
+invoked, with no aggregate errors. The exact Node/R continuation passed and
+the corrupt-ID witness independently rejected the changed native ID. The
+standalone suite returned exit 0 on the same candidate SHA. See the
+[sanitized evidence](https://github.com/grafana/ai-sdk/actions/runs/46952639818/artifacts/15643953106).
+The platform cases below remain legacy-owned; this is not a cutover.
 
 ## Platform assertions kept in the legacy suite
 
