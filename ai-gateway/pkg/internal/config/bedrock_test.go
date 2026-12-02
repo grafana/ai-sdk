@@ -37,7 +37,7 @@ func TestBedrockOperatorConfig(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.ErrorContains(t, catalog.ValidateShape(), "only supported in the operator catalog")
+			assert.NoError(t, catalog.ValidateShape())
 			resolved, err := catalog.ResolveProviderSecrets(func(name string) (string, bool) {
 				assert.Fail(t, "workload identity must not look up an API-key reference", "%q", name)
 				return "", false

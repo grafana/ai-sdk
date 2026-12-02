@@ -65,7 +65,7 @@
                                     "secure": {
                                         "type": "object",
                                         "additionalProperties": {
-                                            "description": "Provider API key, keyed by the provider name",
+                                            "description": "Provider credential, keyed by the provider name",
                                             "allOf": [
                                                 {
                                                     "$ref": "#/components/schemas/com.github.grafana.grafana-app-sdk.resource.InlineSecureValue"
@@ -94,6 +94,9 @@
                                         "type": "array"
                                     },
                                     "providerName": {
+                                        "type": "string"
+                                    },
+                                    "region": {
                                         "type": "string"
                                     },
                                     "serveAllModels": {
@@ -206,7 +209,7 @@
                         "secure": [
                             {
                                 "key": "*",
-                                "description": "Provider API key, keyed by the provider name"
+                                "description": "Provider credential, keyed by the provider name"
                             }
                         ],
                         "conversion": false,

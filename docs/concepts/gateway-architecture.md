@@ -66,7 +66,7 @@ flowchart LR
       anthropic[Anthropic Messages]
       openai[OpenAI Responses]
       compatible[OpenAI-compatible Chat Completions]
-      bedrock[Amazon Bedrock Converse with workload SigV4]
+      bedrock[Amazon Bedrock Converse with SigV4]
     end
   end
   apis[Upstream model APIs]
@@ -107,7 +107,7 @@ flowchart LR
   routing --> anthropic --> apis
   routing --> openai --> apis
   routing --> compatible --> apis
-  routing -->|Operator catalog only| bedrock --> apis
+  routing -->|Operator workload or saved credentials| bedrock --> apis
 ```
 
 The plugin backend composes its routes from one route table. Each entry names a
@@ -280,12 +280,16 @@ sequenceDiagram
    a configured route. A stack-catalog selection follows the same rules over
    one stored catalog: it checks the catalog on every request, refuses
    `gateway.byok`, and constructs only the candidates its chain attempts, with
-   that catalog's keys. An unmatched ID can name an enabled instance and an
+   that catalog's credentials. A saved Bedrock candidate signs Converse with
+   the SigV4 bundle held in its own secure slot and uses the configured source
+   region. It cannot use the operator's AWS workload identity. Bedrock uses
+   explicitly listed targets only; listing and health report it not checked.
+   For other supported providers an unmatched ID can name an enabled instance and an
    unblocked backend model as `instance/model` when both the full selector and
    backend ID fit the public-ID rule. Catalog discovery can add those
    qualified IDs from bounded provider listings without constructing models.
-   A stack-catalog provider or request account may use a
-   custom endpoint only when the operator's `custom_endpoints` list holds it,
+   A stack-catalog provider or request account with custom endpoint support
+   may use one only when the operator's `custom_endpoints` list holds it,
    checked as a string before any model is built. Every selection names its
    source, `operator-catalog`,
    `stack-catalog` or `request-byok`. Invalid or unknown

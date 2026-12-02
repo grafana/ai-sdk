@@ -16,6 +16,7 @@ import (
 
 const (
 	providerAnthropic  = "anthropic"
+	providerBedrock    = "bedrock"
 	providerOpenAI     = "openai"
 	providerCompatible = "openai-compatible"
 )
@@ -58,11 +59,35 @@ func checkPolicy(spec v1alpha1.Spec) error {
 		if !validName(name) {
 			return fmt.Errorf("modelcatalog: provider names must be DNS labels: 1 to 63 lowercase letters, digits or '-', starting and ending with a letter or digit")
 		}
-		switch spec.Providers[name].Type {
+		provider := spec.Providers[name]
+		switch provider.Type {
+		case providerBedrock:
+			if err := checkBedrockFields(name, provider); err != nil {
+				return err
+			}
 		case providerAnthropic, providerOpenAI, providerCompatible:
+			if provider.Region != nil {
+				return fmt.Errorf("modelcatalog: providers.%s.region is only supported for bedrock providers", name)
+			}
 		default:
-			return fmt.Errorf("modelcatalog: providers.%s.type must be %s, %s or %s", name, providerAnthropic, providerOpenAI, providerCompatible)
+			return fmt.Errorf("modelcatalog: providers.%s.type must be %s, %s, %s or %s", name, providerAnthropic, providerBedrock, providerOpenAI, providerCompatible)
 		}
+	}
+	return nil
+}
+
+func checkBedrockFields(name string, provider v1alpha1.Provider) error {
+	switch {
+	case provider.BaseURL != nil:
+		return fmt.Errorf("modelcatalog: providers.%s.baseURL is not supported for bedrock providers", name)
+	case provider.ProviderName != nil:
+		return fmt.Errorf("modelcatalog: providers.%s.providerName is not supported for bedrock providers", name)
+	case provider.SupportsStructuredOutputs != nil:
+		return fmt.Errorf("modelcatalog: providers.%s.supportsStructuredOutputs is not supported for bedrock providers", name)
+	case deref(provider.ServeAllModels):
+		return fmt.Errorf("modelcatalog: providers.%s.serveAllModels is not supported for bedrock providers", name)
+	case len(provider.ModelBlocklist) != 0:
+		return fmt.Errorf("modelcatalog: providers.%s.modelBlocklist is not supported for bedrock providers", name)
 	}
 	return nil
 }
@@ -91,7 +116,7 @@ func checkEndpoints(file config.File, endpoints outbound.CustomEndpoints) error 
 func convert(spec v1alpha1.Spec) config.File {
 	file := config.File{Providers: make(map[string]config.Provider, len(spec.Providers)), Models: make(map[string]config.Model, len(spec.Models))}
 	for name, provider := range spec.Providers {
-		file.Providers[name] = config.Provider{Type: provider.Type, BaseURL: deref(provider.BaseURL), ProviderName: deref(provider.ProviderName), SupportsStructuredOutputs: deref(provider.SupportsStructuredOutputs)}
+		file.Providers[name] = config.Provider{Type: provider.Type, Region: deref(provider.Region), BaseURL: deref(provider.BaseURL), ProviderName: deref(provider.ProviderName), SupportsStructuredOutputs: deref(provider.SupportsStructuredOutputs)}
 	}
 	for id, model := range spec.Models {
 		converted := config.Model{Name: model.Name, Primary: target(model.Primary), Aliases: slices.Clone(model.Aliases)}

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/grafana/grafana-app-sdk/resource"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -152,7 +153,7 @@ type recordedConfigs struct {
 	configs []config.ResolvedProvider
 }
 
-func (builds *recordedConfigs) build(providerConfig config.ResolvedProvider, _ config.Primary) (provider.LanguageModel, error) {
+func (builds *recordedConfigs) build(providerConfig config.ResolvedProvider, _ config.Primary, _ aws.Credentials) (provider.LanguageModel, error) {
 	builds.configs = append(builds.configs, providerConfig)
 	return &observabilityTestModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
 		return &provider.GenerateResult{FinishReason: provider.FinishReason{Unified: provider.FinishReasonStop}}, nil

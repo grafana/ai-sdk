@@ -23,20 +23,22 @@ type Validator struct {
 	Endpoints outbound.CustomEndpoints
 }
 
-// Validate merges the request's secure values with the stored ones, as the
-// platform will store them, and parses the catalog with the merged keys.
+// Validate checks the resulting secure key set and any new inline Bedrock
+// bundle. Kept values are not decrypted.
 func (validator Validator) Validate(_ context.Context, request *app.AdmissionRequest) error {
 	catalog, ok := request.Object.(*v1alpha1.ModelCatalog)
 	if !ok {
 		return apierrors.NewBadRequest("modelcatalog: the admission object is not a ModelCatalog")
 	}
 	var stored resource.InlineSecureValues
+	var previousProviders map[string]v1alpha1.Provider
 	if request.Action == resource.AdmissionActionUpdate {
 		previous, ok := request.OldObject.(*v1alpha1.ModelCatalog)
 		if !ok {
 			return apierrors.NewBadRequest("modelcatalog: the stored object is not a ModelCatalog")
 		}
 		stored = previous.Secure
+		previousProviders = previous.Spec.Providers
 	}
 	keys, err := expectedSecureKeys(stored, catalog.Secure)
 	if err != nil {
@@ -45,16 +47,31 @@ func (validator Validator) Validate(_ context.Context, request *app.AdmissionReq
 	if _, err := Parse(catalog.Spec, keys, validator.Endpoints); err != nil {
 		return apierrors.NewBadRequest(err.Error())
 	}
+	for _, name := range slices.Sorted(maps.Keys(catalog.Spec.Providers)) {
+		isBedrock := catalog.Spec.Providers[name].Type == providerBedrock
+		wasBedrock := previousProviders[name].Type == providerBedrock
+		value := catalog.Secure[name].Create
+		if value.IsZero() {
+			if _, kept := stored[name]; kept && wasBedrock != isBedrock {
+				return apierrors.NewBadRequest(fmt.Sprintf("modelcatalog: %s.create is required when changing to or from bedrock", securePath(name)))
+			}
+			continue
+		}
+		if isBedrock {
+			if _, err := ParseBedrockCredentials(value); err != nil {
+				return apierrors.NewBadRequest(fmt.Sprintf("modelcatalog: %s.create %s", securePath(name), err))
+			}
+		}
+	}
 	return nil
 }
 
 // expectedSecureKeys predicts the secure keys Grafana will store for the
 // object. Grafana's storage does the actual merge after admission (apistore
 // prepareSecureValues): it keeps keys the update omits, applies remove, and
-// turns create into a stored secret. Admission only needs the resulting key
-// set, to check it one to one against the providers, and refuses a name
-// unless it repeats the name stored under the same key, because any other
-// name references a secret the catalog does not own.
+// turns create into a stored secret. This check refuses a name unless it
+// repeats the name stored under the same key. Any other name references a
+// secret this provider in this catalog does not own.
 func expectedSecureKeys(stored, incoming resource.InlineSecureValues) ([]string, error) {
 	keys := make(map[string]struct{}, len(stored)+len(incoming))
 	for key := range stored {

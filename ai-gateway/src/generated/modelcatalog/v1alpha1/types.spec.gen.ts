@@ -2,6 +2,7 @@
 
 export interface Provider {
 	type: string;
+	region?: string;
 	baseURL?: string;
 	providerName?: string;
 	supportsStructuredOutputs?: boolean;

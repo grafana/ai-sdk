@@ -149,9 +149,6 @@ func (file File) validate(operator bool) error {
 		}
 		switch provider.Type {
 		case "bedrock":
-			if !operator {
-				return fmt.Errorf("config: providers.%s.type bedrock is only supported in the operator catalog", name)
-			}
 			if err := validateBedrockProvider(name, provider); err != nil {
 				return err
 			}
@@ -181,10 +178,7 @@ func (file File) validate(operator bool) error {
 				return fmt.Errorf("config: providers.%s.providerName %q is reserved by the runtime as the host provider-option namespace; rename the provider", name, execution.ControlNamespace)
 			}
 		default:
-			if operator {
-				return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, bedrock, openai or openai-compatible)", name, provider.Type)
-			}
-			return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, openai or openai-compatible)", name, provider.Type)
+			return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, bedrock, openai or openai-compatible)", name, provider.Type)
 		}
 		if operator && strings.TrimSpace(provider.APIKeyEnv) == "" {
 			return fmt.Errorf("config: providers.%s.apiKeyEnv is required", name)

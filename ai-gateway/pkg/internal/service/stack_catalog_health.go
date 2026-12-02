@@ -79,6 +79,7 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 	}
 
 	names := slices.Sorted(maps.Keys(file.Providers))
+	probeNames := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return file.Providers[name].Type == "bedrock" })
 	targets := make(map[string]map[string]struct{}, len(names))
 	for _, name := range names {
 		targets[name] = make(map[string]struct{})
@@ -91,12 +92,12 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 	}
 
 	containsKey := listingKeyMatcher(keys)
-	results := make([]providerHealth, min(len(names), healthMaxProviders))
+	results := make([]providerHealth, min(len(probeNames), healthMaxProviders))
 	var workers sync.WaitGroup
 	for worker := range min(healthProviderWorkers, len(results)) {
 		workers.Go(func() {
 			for i := worker; i < len(results) && ctx.Err() == nil; i += healthProviderWorkers {
-				name := names[i]
+				name := probeNames[i]
 				results[i] = c.list(ctx, resolveStackProvider(file.Providers[name], stack, name), targets[name], containsKey)
 			}
 		})
@@ -105,11 +106,14 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 
 	providers := make(map[string]HealthStatus, len(names))
 	byName := make(map[string]providerHealth, len(results))
-	for i, name := range names {
+	for _, name := range names {
 		providers[name] = HealthNotChecked
-		if i < len(results) && results[i].status != "" {
-			byName[name] = results[i]
-			providers[name] = results[i].status
+	}
+	for i, result := range results {
+		if result.status != "" {
+			name := probeNames[i]
+			byName[name] = result
+			providers[name] = result.status
 		}
 	}
 	models := make(map[string]ModelHealth, len(file.Models))

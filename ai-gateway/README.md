@@ -90,9 +90,9 @@ primary model fails before it starts answering, the Gateway tries the
 
 ### Configure an operator Bedrock model
 
-Bedrock Converse is available in the operator catalog only. It uses the
-deployment's AWS workload credentials. See
-[Bedrock configuration and IAM prerequisites](../docs/providers/grafana-gateway.md#configure-an-operator-bedrock-model).
+Operator Bedrock Converse routes use the deployment's AWS workload credentials.
+See [Bedrock configuration and IAM prerequisites](../docs/providers/grafana-gateway.md#configure-an-operator-bedrock-model).
+Saved stack catalogs instead use their own [saved Bedrock credentials](docs/model-catalog.md#save-a-bedrock-provider-through-the-resource-api).
 
 ### Allow Anthropic server-side fallbacks
 

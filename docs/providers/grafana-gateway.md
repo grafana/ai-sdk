@@ -489,9 +489,11 @@ resources. See [AWS Converse permissions](https://docs.aws.amazon.com/bedrock/la
 
 Startup checks the catalog without contacting AWS or checking invocation
 permissions. Only callers authorized for the operator catalog can discover
-and invoke these IDs and aliases. Bedrock is not available through BYOK or
-saved stack catalogs. To roll back, restore the previous target for the alias
-and remove the Bedrock instance when no routes use it.
+and invoke these IDs and aliases with the operator's workload identity. A
+[saved stack catalog](../../ai-gateway/docs/model-catalog.md#save-a-bedrock-provider-through-the-resource-api)
+uses its own credentials instead. This setup does not enable Bedrock BYOK.
+To roll back, restore the previous target for the alias and remove the operator
+Bedrock instance when no routes use it.
 
 ## Structured output
 
