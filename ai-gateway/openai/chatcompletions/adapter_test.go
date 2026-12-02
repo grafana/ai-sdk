@@ -70,7 +70,7 @@ func TestRequestDefaultsAndRejections(t *testing.T) {
 			assert.JSONEq(t, `{"openai":{"store":false,"strictJsonSchema":false}}`, string(b))
 		})
 	}
-	for _, extra := range []string{`,"max_tokens":0`, `,"max_tokens":1,"max_completion_tokens":2`, `,"stream_options":{}`, `,"tool_choice":"required"`, `,"response_format":{"type":"json_schema","json_schema":{"name":"x","schema":{"type":"object","$ref":"https://private/"}}}}`} {
+	for _, extra := range []string{`,"max_tokens":0`, `,"max_tokens":1,"max_completion_tokens":2`, `,"stream_options":{}`, `,"tool_choice":"required"`, `,"response_format":{"type":"json_schema","json_schema":{"name":"x","schema":{"type":"object","$ref":"https://private/"}}}`} {
 		t.Run(extra, func(t *testing.T) {
 			_, err := mapRequest([]byte(strings.TrimSuffix(basic, "}") + extra + "}"))
 			require.Error(t, err)
