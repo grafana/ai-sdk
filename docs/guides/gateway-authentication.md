@@ -377,6 +377,48 @@ the delegated user needs catalog invocation access (`aigateway:modelinvoker`).
 See [Call a stored catalog](../../ai-gateway/README.md#call-a-stored-catalog)
 for the platform requirements and Grafana Cloud access policy scope.
 
+#### Save a Claude on Vertex account
+
+A catalog writer can add a named `vertex` provider through the ModelCatalog
+API. Set the inference project and location on the provider. In its secure
+value, send a JSON string containing the service-account email and private
+key. For example, these are the relevant fields of a catalog write:
+
+```yaml
+spec:
+  providers:
+    team-vertex: { type: vertex, project: inference-project, location: global }
+  models:
+    assistant:
+      name: Assistant
+      primary: { provider: team-vertex, model: claude-sonnet-4-6 }
+secure:
+  team-vertex:
+    create: '{"clientEmail":"<service-account email>","privateKey":"<PEM key>"}'
+```
+
+The example uses placeholders. Encode PEM newlines in the JSON string and
+send the actual credential only in `secure.team-vertex.create`. Do not send
+the full Google credential file or set a token URL, custom inference endpoint
+or auth mode. The Gateway uses the named provider's explicit key and Google's
+fixed token endpoint; neither the operator account nor deployment identity
+can substitute for it. Saving checks the key locally, not Google IAM,
+entitlement, quota or billing.
+
+Reads return only the secure value's name. Omit the secure entry to retain
+it on an ordinary edit; send a new `create` value to rotate it or when
+changing the instance's type into or out of Vertex. New calls use the new
+credential. A stream already authorized can finish on the account it started
+with. A locally unusable selected credential returns the catalog's fixed
+`424`; a rejected token exchange on a single-candidate route returns a safe
+upstream `502`.
+
+Configured Vertex models appear in discovery. Catalog health and
+available-models report `notChecked` for Vertex without calling Google.
+Opted-in qualified selectors do not require a listing. A Vertex blocklist
+blocks both the exact ID and spellings the Gateway resolves to that same
+backend ID, on that provider instance only.
+
 ## Get your service allowed in Grafana Cloud
 
 In Grafana Cloud, the Gateway gives its configured models only to the services

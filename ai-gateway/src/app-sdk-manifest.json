@@ -65,7 +65,7 @@
                                     "secure": {
                                         "type": "object",
                                         "additionalProperties": {
-                                            "description": "Provider API key, keyed by the provider name",
+                                            "description": "Provider credential, keyed by the provider name",
                                             "allOf": [
                                                 {
                                                     "$ref": "#/components/schemas/com.github.grafana.grafana-app-sdk.resource.InlineSecureValue"
@@ -84,7 +84,16 @@
                             "Provider": {
                                 "additionalProperties": false,
                                 "properties": {
+                                    "apiKeyEnv": {
+                                        "type": "string"
+                                    },
+                                    "auth": {
+                                        "type": "string"
+                                    },
                                     "baseURL": {
+                                        "type": "string"
+                                    },
+                                    "location": {
                                         "type": "string"
                                     },
                                     "modelBlocklist": {
@@ -93,14 +102,26 @@
                                         },
                                         "type": "array"
                                     },
+                                    "project": {
+                                        "type": "string"
+                                    },
                                     "providerName": {
+                                        "type": "string"
+                                    },
+                                    "quotaProject": {
                                         "type": "string"
                                     },
                                     "serveAllModels": {
                                         "type": "boolean"
                                     },
+                                    "serviceAccountKeyEnv": {
+                                        "type": "string"
+                                    },
                                     "supportsStructuredOutputs": {
                                         "type": "boolean"
+                                    },
+                                    "tokenURI": {
+                                        "type": "string"
                                     },
                                     "type": {
                                         "type": "string"
@@ -206,7 +227,7 @@
                         "secure": [
                             {
                                 "key": "*",
-                                "description": "Provider API key, keyed by the provider name"
+                                "description": "Provider credential, keyed by the provider name"
                             }
                         ],
                         "conversion": false,

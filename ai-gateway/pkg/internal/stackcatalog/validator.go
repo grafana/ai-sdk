@@ -12,6 +12,7 @@ import (
 	"github.com/grafana/grafana-app-sdk/resource"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativemodel"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 )
 
@@ -30,9 +31,10 @@ func (validator Validator) Validate(_ context.Context, request *app.AdmissionReq
 	if !ok {
 		return apierrors.NewBadRequest("modelcatalog: the admission object is not a ModelCatalog")
 	}
+	var previous *v1alpha1.ModelCatalog
 	var stored resource.InlineSecureValues
 	if request.Action == resource.AdmissionActionUpdate {
-		previous, ok := request.OldObject.(*v1alpha1.ModelCatalog)
+		previous, ok = request.OldObject.(*v1alpha1.ModelCatalog)
 		if !ok {
 			return apierrors.NewBadRequest("modelcatalog: the stored object is not a ModelCatalog")
 		}
@@ -42,8 +44,31 @@ func (validator Validator) Validate(_ context.Context, request *app.AdmissionReq
 	if err != nil {
 		return apierrors.NewBadRequest(err.Error())
 	}
-	if _, err := Parse(catalog.Spec, keys, validator.Endpoints); err != nil {
+	parsed, err := Parse(catalog.Spec, keys, validator.Endpoints)
+	if err != nil {
 		return apierrors.NewBadRequest(err.Error())
+	}
+	for _, name := range slices.Sorted(maps.Keys(parsed.Providers)) {
+		provider := parsed.Providers[name]
+		inline := catalog.Secure[name]
+		if previous != nil {
+			old, exists := previous.Spec.Providers[name]
+			if exists && (old.Type == providerVertex) != (provider.Type == providerVertex) && inline.Create.IsZero() {
+				return apierrors.NewBadRequest(fmt.Sprintf("modelcatalog: %s.create is required when changing the provider type into or out of Vertex", securePath(name)))
+			}
+		}
+		if provider.Type != providerVertex || inline.Create.IsZero() {
+			continue
+		}
+		path := securePath(name) + ".create"
+		credential, err := decodeVertexCredential(inline.Create.DangerouslyExposeAndConsumeValue())
+		if err != nil {
+			return apierrors.NewBadRequest(fmt.Sprintf("modelcatalog: %s must contain a Vertex service-account credential with clientEmail and privateKey", path))
+		}
+		account, err := credential.account(provider)
+		if err != nil || nativemodel.ValidateVertexKey(account.Project, account.Location, account.ServiceAccountKey) != nil {
+			return apierrors.NewBadRequest(fmt.Sprintf("modelcatalog: %s must contain a valid Vertex service-account key", path))
+		}
 	}
 	return nil
 }

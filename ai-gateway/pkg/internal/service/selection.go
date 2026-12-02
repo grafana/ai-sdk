@@ -75,7 +75,7 @@ func NewSelector(models ConfiguredModels, byokOptions *BYOKOptions, stackOptions
 			if !ok {
 				return execution.Selection{}, execution.ErrAccountAccess
 			}
-			return SelectStackCatalog(stack, id, gateway, *stackOptions)
+			return SelectStackCatalog(ctx, stack, id, gateway, *stackOptions)
 		default:
 			return execution.Selection{}, execution.ErrAccountAccess
 		}

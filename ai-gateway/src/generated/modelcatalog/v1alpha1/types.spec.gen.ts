@@ -2,6 +2,13 @@
 
 export interface Provider {
 	type: string;
+	project?: string;
+	location?: string;
+	auth?: string;
+	apiKeyEnv?: string;
+	serviceAccountKeyEnv?: string;
+	tokenURI?: string;
+	quotaProject?: string;
 	baseURL?: string;
 	providerName?: string;
 	supportsStructuredOutputs?: boolean;

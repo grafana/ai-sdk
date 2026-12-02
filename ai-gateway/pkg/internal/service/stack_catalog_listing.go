@@ -66,6 +66,8 @@ func (c *CatalogHealthChecker) walkListing(ctx context.Context, p config.Resolve
 		if !custom {
 			return HealthRefused, false, true
 		}
+	case "vertex":
+		return HealthNotChecked, false, true
 	default:
 		return HealthRefused, false, true
 	}

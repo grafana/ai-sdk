@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, verify as verifySignature } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createNetServer } from "node:net";
@@ -565,6 +565,239 @@ describe("metadata observation policies", () => {
 });
 
 describe("stack-catalog routes through the authenticated command", () => {
+  it("isolates and rotates saved Vertex signing identities across clients", async () => {
+    const catalogAccounts = ["first", "other", "rotated", "rejected", "operator", "ambient"].map(label => {
+      const key = generateKeyPairSync("rsa", { modulusLength: 2048 });
+      const email = `${label}-account@example.invalid`;
+      const privateKey = key.privateKey.export({ type: "pkcs1", format: "pem" });
+      const bearer = `synthetic-vertex-bearer-${label}`;
+      return { label, email, privateKey, publicKey: key.publicKey, bearer };
+    });
+    const [first, other, rotated, rejected, operator, ambient] = catalogAccounts;
+    const serviceAccountDocument = (account: typeof first) => JSON.stringify({
+      type: "service_account", client_email: account.email, private_key: account.privateKey,
+    });
+    const adcFile = join(buildDirectory, "saved-vertex-synthetic-adc.json");
+    writeFileSync(adcFile, serviceAccountDocument(ambient), { mode: 0o600 });
+    const modelID = "claude-sonnet-4-5";
+    const effectiveID = "claude-sonnet-4-5@20250929";
+    const rotatedID = "claude-sonnet-4-6";
+    const endpoint = (model: string, stream: boolean) =>
+      `/v1/projects/saved-project/locations/global/publishers/anthropic/models/${model}:${stream ? "streamRawPredict" : "rawPredict"}`;
+    const exchanges: string[] = [];
+    const inference: Array<{ label: string; target: string | undefined; stream: boolean }> = [];
+    const violations: string[] = [];
+    const rejectionSentinel = "vertex-saved-oauth-response-marker";
+    const heldPrompt = "hold-saved-vertex-sse";
+    let closeHeld!: () => void;
+    const heldClosed = new Promise<void>(resolve => { closeHeld = resolve; });
+    const fake = createServer(async (request, response) => {
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of request) chunks.push(chunk as Uint8Array);
+      const payload = Buffer.concat(chunks).toString();
+      try {
+        if (request.headers.host === "oauth2.googleapis.com") {
+          assert.equal(request.method, "POST");
+          assert.equal(request.url, "/token");
+          const form = new URLSearchParams(payload);
+          assert.equal(form.get("grant_type"), "urn:ietf:params:oauth:grant-type:jwt-bearer");
+          const [header, claims, signature] = (form.get("assertion") ?? "").split(".");
+          const jwt = JSON.parse(Buffer.from(claims, "base64url").toString());
+          const account = catalogAccounts.find(item => item.email === jwt.iss);
+          assert.ok(account && account !== ambient && account !== operator);
+          assert.equal(jwt.aud, "https://oauth2.googleapis.com/token");
+          assert.ok(verifySignature("RSA-SHA256", Buffer.from(`${header}.${claims}`), account.publicKey, Buffer.from(signature, "base64url")));
+          exchanges.push(account.label);
+          if (account === rejected) {
+            response.writeHead(401, { "Content-Type": "application/json" }).end(JSON.stringify({
+              error: "invalid_grant", error_description: `${rejectionSentinel} ${account.email} ${account.bearer}`,
+            }));
+            return;
+          }
+          response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+            access_token: account.bearer, token_type: "Bearer", expires_in: 3600,
+          }));
+          return;
+        }
+        assert.equal(request.method, "POST");
+        assert.equal(request.headers.host, "aiplatform.googleapis.com");
+        assert.equal(request.headers["x-api-key"], undefined);
+        assert.equal(request.headers["x-goog-user-project"], undefined);
+        const body = JSON.parse(payload);
+        assert.equal(body.anthropic_version, "vertex-2023-10-16");
+        assert.equal(body.model, undefined);
+        const account = catalogAccounts.find(item => request.headers.authorization === `Bearer ${item.bearer}`);
+        assert.ok(account && account !== ambient && account !== operator && account !== rejected);
+        const stream = body.stream === true;
+        inference.push({ label: account.label, target: request.url, stream });
+        assert.equal(request.url, endpoint(account === rotated ? rotatedID : effectiveID, stream));
+        const message = { id: "msg_saved_vertex", type: "message", role: "assistant", model: "actual-saved-vertex", content: [], usage: { input_tokens: 2, output_tokens: 0 } };
+        const answer = `saved ${account.label}`;
+        if (!stream) {
+          response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+            ...message, content: [{ type: "text", text: answer }], stop_reason: "end_turn", usage: { input_tokens: 2, output_tokens: 1 },
+          }));
+          return;
+        }
+        const events = [
+          { type: "message_start", message },
+          { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+          { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: answer } },
+          { type: "content_block_stop", index: 0 },
+          { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+          { type: "message_stop" },
+        ];
+        const frame = (event: typeof events[number]) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+        response.writeHead(200, { "Content-Type": "text/event-stream" });
+        if (payload.includes(heldPrompt)) {
+          response.once("close", closeHeld);
+          response.write(events.slice(0, 3).map(frame).join(""));
+          return;
+        }
+        response.end(events.map(frame).join(""));
+      } catch {
+        violations.push("unexpected saved Vertex request");
+        response.writeHead(500).end();
+      }
+    });
+    await new Promise<void>(resolve => fake.listen(0, "127.0.0.1", resolve));
+    const address = fake.address();
+    assert.ok(address && typeof address !== "string");
+    const fakeURL = `http://127.0.0.1:${address.port}`;
+    const proxy = await startNativeProviderProxy({ "oauth2.googleapis.com:443": fakeURL, "aiplatform.googleapis.com:443": fakeURL }, { cert: readFileSync(nativeVertexProxyCertificate) });
+    let gateway: GatewayProcess | undefined;
+    try {
+      const operatorCatalog = `providers:
+  gcp:
+    type: vertex
+    project: operator-project
+    location: global
+    auth: service-account
+    serviceAccountKeyEnv: SAVED_VERTEX_TEST_OPERATOR
+models:
+  balanced:
+    name: Operator collision
+    aliases: [assistant]
+    primary: {provider: gcp, model: ${modelID}}
+`;
+      gateway = await GatewayProcess.start(nativeProxyBinaryPath, fakeURL, [], {
+        ...nativeProxyEnvironment(proxy.url, nativeVertexProxyCertificate),
+        SAVED_VERTEX_TEST_OPERATOR: serviceAccountDocument(operator),
+        GOOGLE_APPLICATION_CREDENTIALS: adcFile,
+        GOOGLE_CLOUD_QUOTA_PROJECT: "ambient-quota",
+      }, "access-token", operatorCatalog);
+      const baseURL = gateway.baseURL;
+      const safe = (body: string) => {
+        for (const item of catalogAccounts) {
+          assert.equal(body.includes(item.email) || body.includes(item.bearer), false, "credential marker must not escape");
+        }
+        assert.equal(body.includes("PRIVATE KEY") || body.includes(rejectionSentinel), false, "OAuth response detail must not escape");
+      };
+      const headers = { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" };
+      const catalogURL = (name: string) => `${baseURL}/modelcatalogs/${name}`;
+      const save = async (name: string, account: typeof first, model: string, method: "POST" | "PUT" = "POST") => {
+        const response = await fetch(method === "POST" ? `${baseURL}/modelcatalogs` : catalogURL(name), {
+          method, headers, signal: AbortSignal.timeout(5_000),
+          body: JSON.stringify({
+            apiVersion: "aigateway.ext.grafana.app/v1alpha1", kind: "ModelCatalog", metadata: { name },
+            spec: {
+              providers: { gcp: { type: "vertex", project: "saved-project", location: "global", serveAllModels: true } },
+              models: { balanced: { name: "Saved", aliases: ["assistant"], primary: { provider: "gcp", model } } },
+            },
+            secure: { gcp: { create: JSON.stringify({ clientEmail: account.email, privateKey: account.privateKey }) } },
+          }),
+        });
+        const body = await response.text();
+        safe(body);
+        assert.equal(response.status, method === "POST" ? 201 : 200, body);
+        const secure = JSON.parse(body).secure.gcp;
+        assert.deepEqual(Object.keys(secure), ["name"]);
+      };
+      await save("team-a", first, modelID);
+      await save("team-b", other, modelID);
+      await save("team-rejected", rejected, modelID);
+      const rows = await fetchConfiguredModels({ baseURL: catalogURL("team-a"), headers });
+      assert.deepEqual(rows.models.map(row => row.gateway?.primary), [{ providerInstance: "gcp", provider: "vertex", providerModelId: modelID }]);
+      assert.equal(exchanges.length, 0);
+      assert.equal(inference.length, 0);
+
+      const options = { prompt: [{ role: "user" as const, content: [{ type: "text" as const, text: "fixture" }] }], maxOutputTokens: 32 };
+      const goCall = (name: string, mode: "generate" | "stream") =>
+        captureGoClient(goClientBinaryPath, { baseURL: catalogURL(name), serviceAccountToken: TEST_TOKEN, modelID: "assistant", mode, options });
+      const tsModel = (name: string) => createGateway({ baseURL: catalogURL(name), apiKey: TEST_TOKEN })("assistant");
+      const [a, b] = await Promise.all([
+        generateText({ model: tsModel("team-a"), prompt: "first", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) }),
+        goCall("team-b", "stream"),
+      ]);
+      assert.equal(a.text, "saved first");
+      assert.equal(b.error, undefined, JSON.stringify(b.error));
+      assert.match(JSON.stringify(b), /saved other/);
+      await save("team-a", rotated, rotatedID, "PUT");
+      const [newUnary, newSSE] = await Promise.all([
+        goCall("team-a", "generate"),
+        streamText({ model: tsModel("team-a"), prompt: "after rotation", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) }).text,
+      ]);
+      assert.equal(newUnary.error, undefined, JSON.stringify(newUnary.error));
+      assert.match(JSON.stringify(newUnary), /saved rotated/);
+      assert.equal(newSSE, "saved rotated");
+
+      const abort = new AbortController();
+      const deadline = AbortSignal.timeout(10_000);
+      try {
+        const response = await fetch(`${catalogURL("team-a")}/language-model`, {
+          method: "POST",
+          headers: { ...headers, "ai-language-model-id": "assistant", "ai-language-model-specification-version": "4", "ai-language-model-streaming": "true" },
+          signal: AbortSignal.any([abort.signal, deadline]),
+          body: JSON.stringify({ ...options, prompt: [{ role: "user", content: [{ type: "text", text: heldPrompt }] }] }),
+        });
+        assert.equal(response.status, 200);
+        const reader = response.body!.getReader();
+        const decoder = new TextDecoder();
+        let seen = "";
+        while (!seen.includes("saved rotated")) {
+          const part = await reader.read();
+          assert.equal(part.done, false, "the native stream must remain open until the caller cancels");
+          seen += decoder.decode(part.value, { stream: true });
+        }
+        safe(seen);
+      } finally {
+        abort.abort();
+      }
+      const tooSlow = new Promise<never>((_, reject) => {
+        if (deadline.aborted) reject(deadline.reason);
+        else deadline.addEventListener("abort", () => reject(deadline.reason), { once: true });
+      });
+      await Promise.race([heldClosed, tooSlow]);
+
+      const failed = await goCall("team-rejected", "generate");
+      assert.equal(failed.error?.statusCode, 502);
+      safe(JSON.stringify(failed));
+      assert.match(JSON.stringify(failed), /upstream token exchange failed/);
+      for (const path of [`${baseURL}/modelcatalogs`, catalogURL("team-a")]) {
+        const response = await fetch(path, { headers, signal: AbortSignal.timeout(5_000) });
+        assert.equal(response.status, 200);
+        safe(await response.text());
+      }
+      assert.deepEqual(exchanges.sort(), ["first", "other", "rejected", "rotated", "rotated", "rotated"]);
+      assert.deepEqual(inference.sort((x, y) => x.label.localeCompare(y.label) || Number(x.stream) - Number(y.stream)), [
+        { label: "first", target: endpoint(effectiveID, false), stream: false },
+        { label: "other", target: endpoint(effectiveID, true), stream: true },
+        { label: "rotated", target: endpoint(rotatedID, false), stream: false },
+        { label: "rotated", target: endpoint(rotatedID, true), stream: true },
+        { label: "rotated", target: endpoint(rotatedID, true), stream: true },
+      ]);
+      assert.deepEqual(violations, []);
+      const metrics = await gateway.metrics();
+      await gateway.stop();
+      safe(gateway.stderr + metrics);
+    } finally {
+      await settleCleanup(() => gateway?.stop() ?? Promise.resolve(), () => proxy.stop(), () => {
+        fake.closeAllConnections();
+        return new Promise<void>(resolve => fake.close(() => resolve()));
+      });
+    }
+  });
+
   const CATALOG_KEY = "integration-stack-catalog-key";
   const CATALOG_NAME = "team";
 

@@ -253,6 +253,8 @@ deletes the old secret, and deleting the catalog deletes its secrets.
 - Each provider needs exactly one secure value with the provider's name. Reads
   return secret names, never keys. Updates can omit `secure` to keep the stored
   keys, and `remove` a key only together with its provider.
+  See [Save a Claude on Vertex account](../docs/guides/gateway-authentication.md#save-a-claude-on-vertex-account)
+  for the Vertex API fields and write-only credential.
 - Catalogs aren't in folders. Viewers and Editors can read them (`aigateway:catalogreader`)
   and Admins can write them (`aigateway:catalogwriter`).
 - The Gateway validates every create and update, so writes fail while the
@@ -272,7 +274,8 @@ enable serving in one API update, set `serveAllModels: true` and optionally `mod
 on that provider in `spec.providers`.
 The blocklist applies to language-model routing and matches exact,
 case-sensitive backend IDs on that provider instance, not prefixes or other
-accounts. It does not cover provider-hosted tool options that name their own
+accounts. Vertex also matches IDs that resolve to the same backend ID.
+The blocklist does not cover provider-hosted tool options that name their own
 model. The blocklist stays saved when you turn unlisted serving off. A listed
 model's primary or fallback cannot use a blocked target. Removing a listed
 model does not block its backend ID; add the ID to the blocklist to stop
@@ -299,8 +302,9 @@ admission from discovery.
 
 ### Custom endpoints
 
-Stored catalogs, and in `cloud` mode the accounts a caller brings, can set a
-`baseURL` other than the provider's own endpoint. The Gateway accepts only the
+Supported providers in stored catalogs and, in `cloud` mode, in the accounts
+a caller brings can set a `baseURL` other than the provider's own endpoint.
+Saved Vertex providers do not accept `baseURL`. The Gateway accepts only the
 endpoints the operator lists:
 
 ```ini

@@ -19,7 +19,8 @@ const (
 	VertexDeploymentIdentity VertexAuth = "deployment-identity"
 )
 
-const vertexTokenEndpoint = "https://oauth2.googleapis.com/token"
+// VertexTokenEndpoint is Google's OAuth token endpoint for Vertex service-account keys.
+const VertexTokenEndpoint = "https://oauth2.googleapis.com/token"
 
 var (
 	vertexProjectPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -35,7 +36,7 @@ type ResolvedVertex struct {
 	ServiceAccountKey string `json:"-"`
 }
 
-func (p Provider) validateVertex(name string) error {
+func (p Provider) validateVertexShape(name string) error {
 	path := "providers." + name
 	if !vertexProjectPattern.MatchString(p.Project) || len(p.Project) > MaxListedModelIDBytes {
 		return fmt.Errorf("config: %s.project must be a non-empty Vertex project path segment", path)
@@ -46,6 +47,14 @@ func (p Provider) validateVertex(name string) error {
 	if p.APIKeyEnv != "" || p.BaseURL != "" || p.ProviderName != "" || p.SupportsStructuredOutputs {
 		return fmt.Errorf("config: %s does not support apiKeyEnv, baseURL, providerName or supportsStructuredOutputs for Vertex", path)
 	}
+	return nil
+}
+
+func (p Provider) validateVertex(name string) error {
+	if err := p.validateVertexShape(name); err != nil {
+		return err
+	}
+	path := "providers." + name
 	switch p.Auth {
 	case VertexServiceAccount:
 		if p.ServiceAccountKeyEnv == nil || !vertexSecretEnv.MatchString(*p.ServiceAccountKeyEnv) {
@@ -62,10 +71,15 @@ func (p Provider) validateVertex(name string) error {
 }
 
 func validateVertexModel(path, providerType, modelID string) error {
-	if providerType == "vertex" && (len(modelID) > MaxListedModelIDBytes || !vertexModelPattern.MatchString(modelID)) {
+	if providerType == "vertex" && !ValidVertexModelID(modelID) {
 		return fmt.Errorf("config: %s.model must be a Vertex model path segment", path)
 	}
 	return nil
+}
+
+// ValidVertexModelID reports whether the ID fits one Vertex model path segment.
+func ValidVertexModelID(modelID string) bool {
+	return len(modelID) <= MaxListedModelIDBytes && vertexModelPattern.MatchString(modelID)
 }
 
 func (p Provider) resolveVertex(name string, lookup func(string) string) (ResolvedVertex, error) {
@@ -88,7 +102,7 @@ func (p Provider) resolveVertex(name string, lookup func(string) string) (Resolv
 	}
 	if len(doc.TokenURI) != 0 {
 		var endpoint string
-		if err := json.Unmarshal(doc.TokenURI, &endpoint); err != nil || endpoint != vertexTokenEndpoint {
+		if err := json.Unmarshal(doc.TokenURI, &endpoint); err != nil || endpoint != VertexTokenEndpoint {
 			return ResolvedVertex{}, fmt.Errorf("config: providers.%s.serviceAccountKeyEnv must use the Google OAuth token endpoint", name)
 		}
 	}

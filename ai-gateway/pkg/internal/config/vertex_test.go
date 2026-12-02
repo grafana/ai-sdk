@@ -51,7 +51,7 @@ func TestVertexOperatorCatalog_Validate(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, "claude-future-13@latest", file.Models["assistant-main"].Primary.Model)
-			require.ErrorContains(t, file.ValidateShape(), "only supported in the operator catalog")
+			require.NoError(t, file.ValidateShape())
 		})
 	}
 }

@@ -5,6 +5,13 @@ package v1alpha1
 // +k8s:openapi-gen=true
 type Provider struct {
 	Type                      string   `json:"type"`
+	Project                   *string  `json:"project,omitempty"`
+	Location                  *string  `json:"location,omitempty"`
+	Auth                      *string  `json:"auth,omitempty"`
+	ApiKeyEnv                 *string  `json:"apiKeyEnv,omitempty"`
+	ServiceAccountKeyEnv      *string  `json:"serviceAccountKeyEnv,omitempty"`
+	TokenURI                  *string  `json:"tokenURI,omitempty"`
+	QuotaProject              *string  `json:"quotaProject,omitempty"`
 	BaseURL                   *string  `json:"baseURL,omitempty"`
 	ProviderName              *string  `json:"providerName,omitempty"`
 	SupportsStructuredOutputs *bool    `json:"supportsStructuredOutputs,omitempty"`

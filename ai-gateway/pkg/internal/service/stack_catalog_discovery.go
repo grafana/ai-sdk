@@ -89,7 +89,7 @@ func (c *catalogDiscoveryListings) appendUnlistedModels(ctx context.Context, sta
 	names := make([]string, 0, healthMaxProviders)
 	for _, name := range slices.Sorted(maps.Keys(index.file.Providers)) {
 		provider := index.file.Providers[name]
-		if index.file.ServesUnlistedModels(name) && !containsKey(name) && !containsKey(providerSlug(provider.Type, provider.ProviderName)) {
+		if provider.Type != "vertex" && index.file.ServesUnlistedModels(name) && !containsKey(name) && !containsKey(providerSlug(provider.Type, provider.ProviderName)) {
 			names = append(names, name)
 			if len(names) == healthMaxProviders {
 				break

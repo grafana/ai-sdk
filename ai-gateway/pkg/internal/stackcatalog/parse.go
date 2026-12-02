@@ -18,6 +18,7 @@ const (
 	providerAnthropic  = "anthropic"
 	providerOpenAI     = "openai"
 	providerCompatible = "openai-compatible"
+	providerVertex     = "vertex"
 )
 
 // Catalog is a checked stack catalog without provider keys.
@@ -58,10 +59,38 @@ func checkPolicy(spec v1alpha1.Spec) error {
 		if !validName(name) {
 			return fmt.Errorf("modelcatalog: provider names must be DNS labels: 1 to 63 lowercase letters, digits or '-', starting and ending with a letter or digit")
 		}
-		switch spec.Providers[name].Type {
-		case providerAnthropic, providerOpenAI, providerCompatible:
+		provider := spec.Providers[name]
+		switch provider.Type {
+		case providerAnthropic, providerOpenAI, providerCompatible, providerVertex:
 		default:
-			return fmt.Errorf("modelcatalog: providers.%s.type must be %s, %s or %s", name, providerAnthropic, providerOpenAI, providerCompatible)
+			return fmt.Errorf("modelcatalog: providers.%s.type must be %s, %s, %s or %s", name, providerAnthropic, providerOpenAI, providerCompatible, providerVertex)
+		}
+		prefix := "providers." + name
+		for _, field := range []struct {
+			name  string
+			value *string
+		}{
+			{"auth", provider.Auth},
+			{"apiKeyEnv", provider.ApiKeyEnv},
+			{"serviceAccountKeyEnv", provider.ServiceAccountKeyEnv},
+			{"tokenURI", provider.TokenURI},
+			{"quotaProject", provider.QuotaProject},
+		} {
+			if deref(field.value) != "" {
+				return fmt.Errorf("modelcatalog: %s.%s is not supported in saved catalogs", prefix, field.name)
+			}
+		}
+		if provider.Type == providerVertex {
+			switch {
+			case provider.BaseURL != nil:
+				return fmt.Errorf("modelcatalog: %s.baseURL is not supported for Vertex", prefix)
+			case provider.ProviderName != nil:
+				return fmt.Errorf("modelcatalog: %s.providerName is not supported for Vertex", prefix)
+			case provider.SupportsStructuredOutputs != nil:
+				return fmt.Errorf("modelcatalog: %s.supportsStructuredOutputs is not supported for Vertex", prefix)
+			}
+		} else if provider.Project != nil || provider.Location != nil {
+			return fmt.Errorf("modelcatalog: %s.project and %s.location are only supported for Vertex", prefix, prefix)
 		}
 	}
 	return nil
@@ -91,7 +120,10 @@ func checkEndpoints(file config.File, endpoints outbound.CustomEndpoints) error 
 func convert(spec v1alpha1.Spec) config.File {
 	file := config.File{Providers: make(map[string]config.Provider, len(spec.Providers)), Models: make(map[string]config.Model, len(spec.Models))}
 	for name, provider := range spec.Providers {
-		file.Providers[name] = config.Provider{Type: provider.Type, BaseURL: deref(provider.BaseURL), ProviderName: deref(provider.ProviderName), SupportsStructuredOutputs: deref(provider.SupportsStructuredOutputs)}
+		file.Providers[name] = config.Provider{
+			Type: provider.Type, BaseURL: deref(provider.BaseURL), ProviderName: deref(provider.ProviderName),
+			SupportsStructuredOutputs: deref(provider.SupportsStructuredOutputs), Project: deref(provider.Project), Location: deref(provider.Location),
+		}
 	}
 	for id, model := range spec.Models {
 		converted := config.Model{Name: model.Name, Primary: target(model.Primary), Aliases: slices.Clone(model.Aliases)}
