@@ -2357,7 +2357,7 @@ describe("Cloud BYOK attempt overviews (test-signed identities, dummy keys, fake
     try {
       const native = resources.native as FakeOpenAI;
       native.accountKeys = [FIRST, SECOND];
-      native.keyPreflightErrors.add(FIRST);
+      native.keyPreflightErrors.set(FIRST, "overloaded");
       const expected = {
         requestedModelId: resources.modelID,
         attempts: [
@@ -2370,6 +2370,45 @@ describe("Cloud BYOK attempt overviews (test-signed identities, dummy keys, fake
         const metadata = await byokMetadata(resources.gateway, language, "stream", resources.modelID, byokOptions("openai", [FIRST, SECOND]));
         assert.deepEqual(metadata?.gateway?.execution, expected, language);
         assert.deepEqual(resources.keys().slice(before), [FIRST, SECOND], language);
+      }
+      assert.deepEqual(native.violations, []);
+    } finally {
+      await resources.stop();
+    }
+  });
+
+  it("returns an OpenAI quota setup error without trying the next account through either client", async () => {
+    const resources = await startBYOKAttemptGateway("openai");
+    try {
+      const native = resources.native as FakeOpenAI;
+      native.accountKeys = [FIRST, SECOND];
+      native.keyPreflightErrors.set(FIRST, "insufficient_quota");
+      const expected = {
+        requestedModelId: resources.modelID,
+        attempts: [{
+          provider: "openai", modelId: native.backendModel, outcome: "failed",
+          error: { message: `preflight failure ${FIRST}`, type: "error", code: "insufficient_quota", statusCode: 429 },
+        }],
+      };
+      for (const language of ["go", "typescript"] as const) {
+        const before = resources.keys().length;
+        const { gateway, modelID } = resources;
+        const options = byokOptions("openai", [FIRST, SECOND]);
+        const rateLimit = { status: 429, category: "rate_limit_exceeded", retryable: true };
+        if (language === "go") {
+          const result = await captureGoClient(goClientBinaryPath, { mode: "stream", modelID, options, baseURL: gateway.baseURL, serviceAccountToken: TEST_TOKEN });
+          const error = result.error;
+          assert.deepEqual({ status: error?.statusCode, category: error?.category, retryable: error?.isRetryable }, rateLimit);
+          assert.equal(error.code, "rate_limit_exceeded");
+          assert.deepEqual(error.apiError.data.providerMetadata.gateway.execution, expected);
+        } else {
+          await assert.rejects(async () => await gateway.client()(modelID).doStream(options), (error: any) => {
+            assert.deepEqual({ status: error.statusCode, category: error.type, retryable: error.isRetryable }, rateLimit);
+            assert.deepEqual(error.cause.data.providerMetadata.gateway.execution, expected);
+            return true;
+          });
+        }
+        assert.deepEqual(resources.keys().slice(before), [FIRST], language);
       }
       assert.deepEqual(native.violations, []);
     } finally {
@@ -4659,7 +4698,7 @@ class FakeOpenAI {
   sources = false;
   accountKeys: string[] = [];
   keyFailures = new Map<string, number>();
-  keyPreflightErrors = new Set<string>();
+  keyPreflightErrors = new Map<string, string>();
   apiKey = "integration-openai-key";
   backendModel = "backend-private";
   private readonly server: ReturnType<typeof createServer>;
@@ -4709,13 +4748,14 @@ class FakeOpenAI {
       response.end();return;
     }
 
-    if (body.stream === true && this.keyPreflightErrors.has(apiKey)) {
+    const preflightError = this.keyPreflightErrors.get(apiKey);
+    if (body.stream === true && preflightError != null) {
       const started = { id: "resp_preflight", object: "response", created_at: 1, status: "in_progress", model: this.backendModel, output: [], usage: null };
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       for (const [index, event] of [
         { type: "response.created", response: started },
         { type: "response.in_progress", response: started },
-        { type: "error", code: "overloaded", message: `preflight failure ${apiKey}`, param: null },
+        { type: "error", code: preflightError, message: `preflight failure ${apiKey}`, param: null },
       ].entries()) response.write(`event: ${event.type}\ndata: ${JSON.stringify({ ...event, sequence_number: index })}\n\n`);
       response.end();
       return;
