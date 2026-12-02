@@ -86,23 +86,25 @@ function chunkIdentity(turn: ChatTurn, target: Target, fields: ("id" | "model" |
   }
 }
 
-function checkResponsesLink(body: any) {
-  assert.ok(Array.isArray(body.input), "native Responses input");
-  const calls = body.input.filter((item: any) => item.type === "function_call");
-  const results = body.input.filter((item: any) => item.type === "function_call_output");
+function checkResponsesLink(body: unknown) {
+  const { input } = body as { input: { type?: string; call_id?: string; name?: string; arguments?: string; output?: string }[] };
+  assert.ok(Array.isArray(input), "native Responses input");
+  const calls = input.filter(item => item.type === "function_call");
+  const results = input.filter(item => item.type === "function_call_output");
   assert.equal(calls.length, 1, "native continued call count");
   assert.equal(results.length, 1, "native result count");
-  assert.ok(body.input.indexOf(calls[0]) < body.input.indexOf(results[0]), "native call precedes result");
+  assert.ok(input.indexOf(calls[0]) < input.indexOf(results[0]), "native call precedes result");
   assert.equal(calls[0].call_id, callID, "native continued call ID");
   assert.equal(calls[0].name, toolName, "native continued call name");
+  assert.ok(calls[0].arguments, "native continued call arguments exist");
   assert.deepEqual(JSON.parse(calls[0].arguments), weatherArgs, "native continued call arguments");
   assert.equal(results[0].call_id, calls[0].call_id, "native tool-result call ID");
   assert.equal(results[0].output, toolResult, "native continued result");
 }
 
-function checkMessagesLink(provider: "openai-compatible" | "anthropic", body: any) {
-  const messages = body.messages as { role: string; content: any; tool_calls?: any[]; tool_call_id?: string }[];
+function checkMessagesLink(provider: "openai-compatible" | "anthropic", body: unknown) {
   if (provider === "openai-compatible") {
+    const { messages } = body as { messages: { role: string; content?: string; tool_calls?: { id: string }[]; tool_call_id?: string }[] };
     const call = messages.find(message => message.role === "assistant")?.tool_calls;
     assert.equal(call?.length, 1, "native Chat continued call count");
     const result = messages.filter(message => message.role === "tool");
@@ -111,8 +113,11 @@ function checkMessagesLink(provider: "openai-compatible" | "anthropic", body: an
     assert.equal(result[0].tool_call_id, call![0].id, "native Chat result ID");
     assert.equal(result[0].content, toolResult, "native Chat result content");
   } else {
-    const assistant = messages.filter(message => message.role === "assistant").flatMap(message => message.content);
-    const user = messages.filter(message => message.role === "user").flatMap(message => message.content);
+    type Block = { type: string; id?: string; tool_use_id?: string; content?: string | { text: string }[] };
+    const { messages } = body as { messages: { role: string; content: Block[] | string }[] };
+    const blocks = (role: string) => messages.filter(message => message.role === role)
+      .flatMap(message => typeof message.content === "string" ? [] : message.content);
+    const assistant = blocks("assistant"), user = blocks("user");
     const call = assistant.filter(block => block.type === "tool_use");
     const result = user.filter(block => block.type === "tool_result");
     assert.equal(call.length, 1, "native Messages continued call count");
@@ -120,7 +125,7 @@ function checkMessagesLink(provider: "openai-compatible" | "anthropic", body: an
     assert.equal(call[0].id, callID, "native Messages continued call ID");
     assert.equal(result[0].tool_use_id, call[0].id, "native Messages result ID");
     const resultText = typeof result[0].content === "string" ? result[0].content
-      : result[0].content.map((block: { text: string }) => block.text).join("");
+      : result[0].content?.map(block => block.text).join("");
     assert.equal(resultText, toolResult, "native Messages result content");
   }
 }
@@ -218,8 +223,14 @@ const emptyArgsRow = row("chat-empty-tool-args", node, [A], [nativeReply(A, "emp
 
 const refusalRows = nodeTargets.map(target => row("chat-multiple-choices-refused", node, [target], [], capture => typedError(turns(capture, 1)[0], 400)));
 
-function checkFormat(body: any, provider: Dialect, strict: boolean) {
-  const format = provider === "openai" ? body.text?.format : body.response_format?.json_schema;
+function checkFormat(body: unknown, provider: Dialect, strict: boolean) {
+  type Format = { name?: string; strict?: boolean };
+  const request = body as { text?: { format?: Format }; response_format?: unknown };
+  if (provider === "openai-compatible") {
+    assert.deepEqual(request.response_format, { type: "json_object" }, "native compatible format without schema opt-in");
+    return;
+  }
+  const format = request.text?.format;
   assert.equal(format?.name, "answer", "native format name");
   assert.equal(format.strict, strict, "native format strictness");
 }
@@ -232,6 +243,12 @@ const structuredRows = ([[go, R], [node, nodeR], [node, C]] as const).map(([driv
       assert.deepEqual(JSON.parse(value.text!), { answer: "yes" }, "SDK structured text");
     }
     if (driver === node) assert.deepEqual(values[1].parsed, { answer: "yes" }, "Node Zod structured projection");
+    if (target.provider === "openai-compatible") {
+      for (const value of values) {
+        assert.ok(value.warnings?.some(warning => warning.type === "unsupported" && warning.feature === "responseFormat"),
+          "compatible SDK reports omitted native response schema");
+      }
+    }
   }, requests => requests.forEach(({ body }, index) => checkFormat(body, target.provider, driver === node || index === 2)),
 ));
 

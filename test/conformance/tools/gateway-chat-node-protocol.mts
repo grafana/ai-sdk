@@ -95,7 +95,7 @@ export async function runNodeProtocol(client: OpenAI, input: DriverInput): Promi
         const parsed = await client.chat.completions.parse({
           ...base, response_format: zodResponseFormat(z.object({ answer: z.union([z.string(), z.null()]) }), "answer"),
         }, { signal });
-        result.turns.push({ parsed: parsed.choices[0]?.message.parsed });
+        result.turns.push({ parsed: parsed.choices[0]?.message.parsed, warnings: warnings(parsed) });
         break;
       }
       case "chat-parallel-fallback":

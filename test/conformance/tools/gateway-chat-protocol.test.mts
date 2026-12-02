@@ -5,6 +5,41 @@ import test from "node:test";
 import type { RequestSnapshot } from "./common.mts";
 import type { Result } from "./gateway-conformance-report.mts";
 import { continuationRow, nodeResponsesContinuation } from "./gateway-chat-protocol.mts";
+import { inboundInventory } from "./gateway-inbound.mts";
+
+const R = "openai-responses", C = "openai-chat-completions", A = "anthropic-messages";
+const direct = [R, C, A];
+const mixed = direct.map(backend => `${R}-to-${backend}`);
+
+test("Chat inventory retains each legacy protocol client/backend combination", () => {
+  const expected: [string, string[], string[]][] = [
+    ["chat-text-stream", [R], [R]],
+    ["chat-unary-identity", [R], direct],
+    ["chat-warnings", [R], [A]],
+    ["chat-semantic-defaults", [R], []],
+    ["chat-tool-continuation", [R], direct],
+    ["chat-tool-stream", [R], direct],
+    ["chat-partial-and-empty", [], [C]],
+    ["chat-empty-tool-args", [], [A]],
+    ["chat-multiple-choices-refused", [], direct],
+    ["chat-structured", [R], [R, C]],
+    ["chat-structured-invalid", [R], []],
+    ["chat-reasoning", [R], []],
+    ["chat-parallel-fallback", [`${R}-to-${C}`], mixed],
+    ["chat-parallel-fallback-anthropic", [`${R}-to-${A}`], []],
+  ];
+  const ids = expected.flatMap(([scenario, go, node]) => [
+    ...go.map(backend => `inbound/${scenario}/${backend}/openai-go`),
+    ...node.map(backend => `inbound/${scenario}/${backend}/openai-node`),
+  ]);
+  const rows = inboundInventory({ "openai-go": "test-go", "openai-node": "test-node" })
+    .filter(row => row.inboundAPI === "openai-chat-completions");
+  assert.deepEqual(rows.map(row => row.id).sort(), ids.sort());
+  for (const row of rows) {
+    assert.equal(row.host, "platform-test-host");
+    assert.equal(row.source, "synthetic");
+  }
+});
 
 function verifySensitivity(capture: unknown, requests: RequestSnapshot[]) {
   nodeResponsesContinuation.checkOutcome(capture);
