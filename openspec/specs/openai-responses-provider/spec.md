@@ -1179,6 +1179,20 @@ The adapter SHALL project `input_transformations` to `inputTransformations` in t
 - **THEN** the metadata contains `inputTransformations: []`
 - **AND** the metadata omits the key for missing or null arrays
 
+### Requirement: Native GPT-6.2 model catalog
+
+The native Responses advisory `ModelIDs()` list SHALL include `gpt-6.2-astra` and `gpt-6.2-sol`. Both exact IDs SHALL support reasoning efforts `low`, `medium`, `high`, `xhigh`, and `max`, developer system messages, configuration updates, async tools and priority processing. They SHALL NOT support flex processing or non-reasoning sampling parameters.
+
+#### Scenario: Native GPT-6.2 reasoning and service tiers
+- **WHEN** either exact native GPT-6.2 model receives portable reasoning `none`
+- **THEN** it sends reasoning effort `low` with a compatibility warning
+- **AND** a requested `flex` service tier is omitted with an unsupported `serviceTier` warning
+- **AND** a requested `priority` service tier is retained without a service-tier warning
+
+#### Scenario: Mantle remains separately verified
+- **WHEN** a model ID has the `openai.` Mantle prefix
+- **THEN** the native GPT-6.2 catalog entries do not enable new endpoint capabilities or add Mantle advisory IDs
+
 ### Requirement: Bounded Responses stream startup and native error eligibility
 
 OpenAI Responses SHALL treat `response.created` as provisional and wait up to 50 ms per startup read after `response.in_progress`, subject to existing buffer limits and cancellation. The adapter SHALL return a classified failure found before handoff as a setup error and emit subsequent failures in the selected stream.

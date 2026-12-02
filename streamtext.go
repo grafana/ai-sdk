@@ -1,6 +1,7 @@
 package aisdk
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -336,7 +337,7 @@ func translateToChunksWithMetadata(part TextStreamPart, cfg uiMessageStreamConfi
 		}
 		return []UIMessageChunk{{Type: ChunkToolInputAvailable, ToolCallID: p.ToolCallID, ToolName: p.ToolName, Input: p.Input, ProviderExecuted: p.ProviderExecuted, Dynamic: dynamic, Title: p.Title, ProviderMetadata: p.ProviderMetadata, ToolMetadata: toolMetadataFromProviderMetadata(p.ProviderMetadata)}}
 	case StreamToolApprovalRequest:
-		return []UIMessageChunk{{Type: ChunkToolApprovalRequest, ApprovalID: p.ApprovalID, ToolCallID: p.ToolCallID, IsAutomatic: p.IsAutomatic, Signature: p.Signature}}
+		return []UIMessageChunk{{Type: ChunkToolApprovalRequest, ApprovalID: p.ApprovalID, ToolCallID: p.ToolCallID, IsAutomatic: p.IsAutomatic, Signature: p.Signature, Reason: p.Reason}}
 	case StreamToolApprovalResponse:
 		approved := p.Approved
 		return []UIMessageChunk{{Type: ChunkToolApprovalResponse, ApprovalID: p.ApprovalID, Approved: approved, Reason: p.Reason, ProviderExecuted: p.ProviderExecuted, ProviderMetadata: p.ProviderMetadata}}
@@ -1799,6 +1800,7 @@ func (r *StreamTextResult) executeTools(
 		case ToolApprovalUserApproval:
 			approvalID := generateConfigID(cfg)
 			req := newToolApprovalRequest(approvalID, tc, false)
+			req.Reason = decision.Reason
 			if err := maybeSignToolApproval(cfg.toolApprovalSecret, &req); err != nil {
 				return err
 			}
@@ -2197,15 +2199,17 @@ func (r *StreamTextResult) emitPartialOutput(out Output, text string) bool {
 }
 
 func canonicalPartialJSON(data json.RawMessage) (string, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
 	var value any
-	if err := json.Unmarshal(data, &value); err != nil {
+	if err := decoder.Decode(&value); err != nil {
 		return "", err
+	}
+	if len(bytes.Trim(data[decoder.InputOffset():], " \t\r\n")) != 0 {
+		return "", errors.New("aisdk: trailing data after partial JSON value")
 	}
 	canonical, err := json.Marshal(value)
-	if err != nil {
-		return "", err
-	}
-	return string(canonical), nil
+	return string(canonical), err
 }
 
 func (r *StreamTextResult) emitError(err error, onError func(error)) {
@@ -3029,6 +3033,7 @@ func buildResponseContent(step StepResult) []provider.ContentPart {
 				ToolCallID:      ar.ToolCallID,
 				ToolName:        ar.ToolName,
 				Signature:       ar.Signature,
+				Reason:          ar.Reason,
 				IsAutomatic:     ar.IsAutomatic,
 				ProviderOptions: providerMetadataToOptions(ar.ProviderMetadata),
 			})
@@ -3146,6 +3151,7 @@ func buildResponseContent(step StepResult) []provider.ContentPart {
 				ToolCallID:      ar.ToolCallID,
 				ToolName:        ar.ToolName,
 				Signature:       ar.Signature,
+				Reason:          ar.Reason,
 				IsAutomatic:     ar.IsAutomatic,
 				ProviderOptions: providerMetadataToOptions(ar.ProviderMetadata),
 			})
