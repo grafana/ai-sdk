@@ -397,7 +397,7 @@ func convertUserContent(parts []provider.ContentPart, messageOptions provider.Pr
 		}
 		switch part.Type {
 		case provider.ContentPartTypeText:
-			out = append(out, chatContentPart{Type: "text", Text: &part.Text, ExtraFields: partExtra})
+			out = append(out, chatContentPart{Type: "text", Text: new(part.Text), ExtraFields: partExtra})
 		case provider.ContentPartTypeFile:
 			converted, err := convertFileContent(part, providerName)
 			if err != nil {
