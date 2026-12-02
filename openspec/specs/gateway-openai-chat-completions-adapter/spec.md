@@ -11,17 +11,17 @@ not silently truncated according to a different protocol's semantics.
 
 ### Requirement: Explicit unary request subset
 
-The adapter SHALL validate a closed schema before typed mapping. It SHALL
-represent text, client-owned functions and continuations, structured response
-formats, reasoning effort and supported sampling settings. Unsupported fields,
-multiple choices, storage true and invalid settings SHALL fail before model
-resolution. Duplicate keys SHALL use their last value; incorrectly cased keys
-SHALL fail.
+The adapter SHALL decode requests into typed Chat fields for the current clients.
+The subset supports text, client-owned functions, structured output, reasoning
+effort and sampling settings. Unknown protocol fields and unsupported values,
+including multiple choices and storage true, SHALL fail before model resolution.
+Mapping SHALL enforce collection, byte and numeric bounds and relationships
+across fields and messages using the same decoded values.
 
-#### Scenario: Duplicate and incorrectly cased fields
-- **WHEN** a request repeats the model key or includes `Model` instead
-- **THEN** the repeated exact key uses its last value and the incorrectly cased
-  key fails validation.
+#### Scenario: Unsupported request feature
+- **WHEN** an otherwise valid text request enables storage or includes a field
+  for an unsupported feature
+- **THEN** the adapter rejects the request before model resolution.
 
 #### Scenario: Function continuation
 - **WHEN** history contains an assistant function call followed by its matching
@@ -197,6 +197,26 @@ enforced. Unsupported text-encoded function input SHALL be rejected.
 #### Scenario: Contradicting final call
 - **WHEN** the final function input differs from its streamed fragments
 - **THEN** the adapter fails safely without a successful terminator.
+
+### Requirement: Chat output represents completed no-argument calls as an object
+
+The native Chat output adapter SHALL represent a present blank unary argument string as `{}` for a complete function call. It SHALL NOT synthesize arguments for a missing unary input or for a partial unary result. A streamed call with a matching start and end, no accumulated argument bytes, and an empty final input SHALL use the same single `{}` argument delta as a call finalized with `{}`. Completed output SHALL still pass argument and strict-schema validation.
+
+#### Scenario: Complete unary no-argument function
+
+- **WHEN** a completed unary function call has a present empty or whitespace-only argument string
+- **THEN** Chat emits the string `"{}"` if the declared tool accepts the empty object
+
+#### Scenario: Streamed no-argument function
+
+- **WHEN** a function finalizes with an empty string after an empty argument sequence
+- **THEN** Chat emits exactly one `{}` argument delta
+- **AND** a strict schema requiring a field still rejects successful completion
+
+#### Scenario: Nonempty streamed fragments
+
+- **WHEN** the accumulated argument sequence contains whitespace bytes but no JSON object
+- **THEN** the adapter does not normalize those bytes into `{}` and cannot successfully complete the tool call
 
 ### Requirement: Streaming runtime ownership
 

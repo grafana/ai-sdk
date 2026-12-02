@@ -68,7 +68,7 @@ func TestDoStream_NestedSSEErrorReturnsStructuredError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("X-Test-Response", "present")
-		_, _ = w.Write([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"quota exhausted\",\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\"}}\n\n"))
+		_, _ = w.Write([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"quota exhausted\",\"type\":\"insufficient_quota\"}}\n\n"))
 	}))
 	defer srv.Close()
 
@@ -81,46 +81,73 @@ func TestDoStream_NestedSSEErrorReturnsStructuredError(t *testing.T) {
 	var apiErr *provider.APICallError
 	require.True(t, errors.As(err, &apiErr))
 	assert.Equal(t, 429, apiErr.StatusCode)
-	assert.True(t, apiErr.IsRetryable)
+	assert.False(t, apiErr.IsRetryable)
 	assert.Contains(t, apiErr.URL, srv.URL)
 	assert.Equal(t, []string{"present"}, apiErr.ResponseHeaders["X-Test-Response"])
-	assert.JSONEq(t, `{"type":"error","error":{"message":"quota exhausted","type":"insufficient_quota","code":"insufficient_quota"}}`, string(apiErr.Data))
+	assert.JSONEq(t, `{"type":"error","error":{"message":"quota exhausted","type":"insufficient_quota"}}`, string(apiErr.Data))
 }
 
-func TestDoStream_LateNestedSSEErrorEmitsErrorAndFinish(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		flusher := w.(http.Flusher)
-		_, _ = w.Write([]byte("data: {\"type\":\"response.in_progress\",\"sequence_number\":1,\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\n"))
-		flusher.Flush()
-		time.Sleep(acceptedStreamErrorGrace + 25*time.Millisecond)
-		_, _ = w.Write([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"late quota error\",\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\"}}\n\n"))
-		flusher.Flush()
-	}))
-	defer srv.Close()
+func TestDoStream_LateSSEErrorEmitsErrorAndFinish(t *testing.T) {
+	for _, tc := range []struct {
+		name, frame, metadata string
+	}{
+		{
+			name:     "nested error",
+			frame:    `{"type":"error","sequence_number":2,"error":{"message":"late quota error","type":"insufficient_quota","code":"insufficient_quota"}}`,
+			metadata: `{"responseId":null}`,
+		},
+		{
+			name:     "response.failed",
+			frame:    `{"type":"response.failed","sequence_number":2,"response":{"id":"resp_1","status":"failed","error":{"message":"late quota error","code":"insufficient_quota"}}}`,
+			metadata: `{"responseId":"resp_1"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				flusher := w.(http.Flusher)
+				_, _ = w.Write([]byte("data: " + `{"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_1","created_at":1,"model":"gpt-4o","status":"in_progress"}}` + "\n\n"))
+				flusher.Flush()
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+				_, _ = w.Write([]byte("data: " + tc.frame + "\n\n"))
+			}))
+			defer srv.Close()
 
-	m := NewResponses("test-key", "gpt-4o",
-		WithRequestOptions(option.WithBaseURL(srv.URL), option.WithHTTPClient(srv.Client()), option.WithMaxRetries(0)),
-	)
-	result, err := m.DoStream(context.Background(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("hi")}})
-	require.NoError(t, err)
+			m := NewResponses("test-key", "gpt-4o",
+				WithRequestOptions(option.WithBaseURL(srv.URL), option.WithHTTPClient(srv.Client()), option.WithMaxRetries(0)),
+			)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			result, err := m.DoStream(ctx, provider.CallOptions{Prompt: []provider.Message{provider.UserText("hi")}})
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			start, ok := <-result.Stream
+			require.True(t, ok)
+			require.Equal(t, provider.PartStreamStart, start.Type)
+			close(release)
 
-	var errorsSeen, finishesSeen int
-	for part := range result.Stream {
-		switch part.Type {
-		case provider.PartError:
-			errorsSeen++
-			require.NotNil(t, part.APICallError)
-			assert.Equal(t, 429, part.APICallError.StatusCode)
-		case provider.PartFinish:
-			finishesSeen++
-			require.NotNil(t, part.FinishReason)
-			assert.Equal(t, provider.FinishReasonError, part.FinishReason.Unified)
-			assert.JSONEq(t, `{"responseId":null}`, string(part.ProviderMetadata["openai"]))
-		}
+			var parts []provider.StreamPart
+			for part := range result.Stream {
+				parts = append(parts, part)
+			}
+			require.Equal(t, []provider.StreamPartType{provider.PartError, provider.PartFinish}, partTypes(parts))
+			apiErr := parts[0].APICallError
+			require.NotNil(t, apiErr)
+			assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+			assert.False(t, apiErr.IsRetryable)
+			assert.Equal(t, "late quota error", apiErr.Message)
+			assert.JSONEq(t, tc.frame, apiErr.ResponseBody)
+			assert.JSONEq(t, tc.frame, string(apiErr.Data))
+			require.NotNil(t, parts[1].FinishReason)
+			assert.Equal(t, provider.FinishReasonError, parts[1].FinishReason.Unified)
+			assert.JSONEq(t, tc.metadata, string(parts[1].ProviderMetadata["openai"]))
+		})
 	}
-	assert.Equal(t, 1, errorsSeen)
-	assert.Equal(t, 1, finishesSeen)
 }
 
 func TestDoStream_CancelWithoutConsumingReleasesResponse(t *testing.T) {
@@ -205,7 +232,7 @@ func (*fallbackSuccessModel) DoStream(context.Context, provider.CallOptions) (*p
 func TestDoStream_NestedSSEErrorAllowsFallback(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"quota exhausted\",\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\"}}\n\n"))
+		_, _ = w.Write([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"rate limit reached\",\"type\":\"rate_limit_error\",\"code\":\"rate_limit_exceeded\"}}\n\n"))
 	}))
 	defer srv.Close()
 

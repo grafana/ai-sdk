@@ -44,29 +44,8 @@
   },
   "additionalProperties": false,
   "$defs": {
-    "jsonValue": {
-      "oneOf": [
-        { "type": "null" },
-        { "type": "string" },
-        { "type": "number" },
-        { "type": "boolean" },
-        {
-          "type": "array",
-          "items": { "$ref": "#/$defs/jsonValue" }
-        },
-        {
-          "type": "object",
-          "additionalProperties": { "$ref": "#/$defs/jsonValue" }
-        }
-      ]
-    },
     "jsonObject": {
-      "type": "object",
-      "additionalProperties": { "$ref": "#/$defs/jsonValue" }
-    },
-    "opaqueJsonSchema": {
-      "type": "object",
-      "additionalProperties": { "$ref": "#/$defs/jsonValue" }
+      "type": "object"
     },
     "providerOptions": {
       "type": "object",
@@ -193,7 +172,7 @@
         "type": { "const": "tool-call" },
         "toolCallId": { "type": "string" },
         "toolName": { "type": "string" },
-        "input": { "$ref": "#/$defs/jsonValue" },
+        "input": {},
         "providerExecuted": { "type": "boolean" },
         "providerOptions": { "$ref": "#/$defs/providerOptions" }
       },
@@ -248,7 +227,7 @@
       "required": ["type", "value"],
       "properties": {
         "type": { "const": "json" },
-        "value": { "$ref": "#/$defs/jsonValue" },
+        "value": {},
         "providerOptions": { "$ref": "#/$defs/providerOptions" }
       },
       "additionalProperties": false
@@ -278,7 +257,7 @@
       "required": ["type", "value"],
       "properties": {
         "type": { "const": "error-json" },
-        "value": { "$ref": "#/$defs/jsonValue" },
+        "value": {},
         "providerOptions": { "$ref": "#/$defs/providerOptions" }
       },
       "additionalProperties": false
@@ -394,7 +373,7 @@
         "type": { "const": "function" },
         "name": { "type": "string" },
         "description": { "type": "string" },
-        "inputSchema": { "$ref": "#/$defs/opaqueJsonSchema" },
+        "inputSchema": { "$ref": "#/$defs/jsonObject" },
         "inputExamples": {
           "type": "array",
           "items": { "$ref": "#/$defs/inputExample" }
@@ -475,7 +454,7 @@
       "required": ["type"],
       "properties": {
         "type": { "const": "json" },
-        "schema": { "$ref": "#/$defs/opaqueJsonSchema" },
+        "schema": { "$ref": "#/$defs/jsonObject" },
         "name": { "type": "string" },
         "description": { "type": "string" }
       },

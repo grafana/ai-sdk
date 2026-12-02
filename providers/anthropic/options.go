@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 
@@ -20,6 +21,15 @@ func WithRequestOptions(opts ...option.RequestOption) Option {
 	return func(m *model) {
 		m.requestOpts = append(m.requestOpts, opts...)
 	}
+}
+
+// WithHTTPClient sets the HTTP client for model requests and, on Vertex, for
+// the OAuth token requests of key-based credentials. Metadata-server
+// credentials use their own client. On Vertex, authorization is layered onto
+// the client; passing a raw SDK client option through [WithRequestOptions]
+// instead can replace the authorized client.
+func WithHTTPClient(client *http.Client) Option {
+	return func(m *model) { m.httpClient = client }
 }
 
 // StructuredOutputMode controls how Anthropic JSON response formats are requested.

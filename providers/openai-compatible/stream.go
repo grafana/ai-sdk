@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/grafana/ai-sdk/internal/sse"
 	"github.com/grafana/ai-sdk/provider"
@@ -496,15 +495,11 @@ func (s *streamState) finishToolCall(tc *streamToolCall) bool {
 	}) {
 		return false
 	}
-	input := tc.args
-	if strings.TrimSpace(input) == "" {
-		input = "{}"
-	}
 	if !sendStreamPart(s.ctx, s.out, provider.StreamPart{
 		Type:             provider.PartToolCall,
 		ToolCallID:       tc.id,
 		ToolName:         tc.name,
-		Input:            input,
+		Input:            tc.args,
 		ProviderMetadata: tc.providerMetadata,
 	}) {
 		return false

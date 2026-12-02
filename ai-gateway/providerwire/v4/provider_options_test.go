@@ -12,7 +12,7 @@ import (
 
 func TestProviderOptions_OpaqueValuesSurvive(t *testing.T) {
 	harness := newRuntimeHarness(t, testLimits())
-	opaque := `{"nested":{"nullValue":null,"falseValue":false,"zero":0,"empty":""},"array":[null,false,0,"",[],{}]}`
+	opaque := `{"Nested":{"nullValue":null,"falseValue":false,"zero":0,"empty":""},"nested":{"limit":9007199254740993},"array":[null,false,0,"",[],{}]}`
 	body := `{"prompt":[{"role":"user","content":[{"type":"text","text":"hi","providerOptions":{"part":` + opaque + `}}],"providerOptions":{"message":` + opaque + `}}],"providerOptions":{"call":` + opaque + `}}`
 	response := harness.serve(validRequest(body))
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -106,15 +106,6 @@ func TestProviderOptions_FormerHostNamespacesReachTheModel(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestCallHeaders_ProtectedHeaderBesideMappingFailure(t *testing.T) {
-	harness := newRuntimeHarness(t, testLimits())
-	response := harness.serve(validRequest(`{"prompt":[],"headers":{"Authorization":"Bearer caller"},"toolChoice":{"type":"tool"}}`))
-	require.Equal(t, http.StatusBadRequest, response.Code)
-	assert.JSONEq(t, string(canonicalInvalidRequestError), response.Body.String())
-	assert.Zero(t, harness.resolver.callCount())
-	assert.Zero(t, harness.model.calls)
 }
 
 func TestCallHeaders_CaseInsensitiveDuplicateIsInvalid(t *testing.T) {

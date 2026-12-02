@@ -14,13 +14,13 @@
     "record": "tsx record.mts"
   },
   "dependencies": {
-    "@ai-sdk/amazon-bedrock": "5.0.149",
-    "@ai-sdk/anthropic": "4.0.110",
+    "@ai-sdk/amazon-bedrock": "5.0.150",
+    "@ai-sdk/anthropic": "4.0.111",
     "@ai-sdk/openai": "4.0.125",
     "@ai-sdk/openai-compatible": "3.0.96",
     "@ai-sdk/provider": "4.0.39",
     "@ai-sdk/provider-utils": "5.0.85",
-    "ai": "7.0.183",
+    "ai": "7.0.184",
     "yaml": "^2.7.0",
     "zod": "4.6.7"
   },

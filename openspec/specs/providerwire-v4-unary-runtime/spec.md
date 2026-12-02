@@ -51,23 +51,17 @@ After envelope validation, the handler SHALL read the request body to EOF and cl
 - **WHEN** the body is invalid UTF-8, malformed JSON, contains trailing JSON, or violates the request schema
 - **THEN** it SHALL fail before resolution or model invocation
 
-#### Scenario: Standard JSON normalization
-- **WHEN** a bounded request repeats an object member
-- **THEN** the last decoded value SHALL be authoritative
-- **WHEN** a JSON string contains an escaped lone UTF-16 surrogate
-- **THEN** it SHALL normalize to U+FFFD
-
 #### Scenario: Registered unsupported branch
-- **WHEN** a request uses a schema-valid registered branch that the unary text runtime does not execute
+- **WHEN** a request uses a schema-valid registered branch that the runtime does not execute
 - **THEN** schema validation SHALL succeed and supported-subset mapping SHALL make the support decision
 
-### Requirement: Standard request duplicate and surrogate normalization
+### Requirement: Canonical request decoding
 
-Standard Go/schema JSON semantics SHALL apply: duplicate object members use the last decoded value, and escaped lone UTF-16 surrogates normalize to U+FFFD.
+Clients SHALL emit the canonical V4 request shape. The handler SHALL use ordinary Go JSON decoding for typed mapping, without a separate pass to rewrite or reject alternate spellings or repeated members. The request schema still owns canonical structural validation; alternate spellings and repeated members are not supported by contract. Opaque application keys and discriminator values SHALL NOT be normalized.
 
-#### Scenario: Standard request duplicate and surrogate normalization
-- **WHEN** a bounded request repeats a member and contains an escaped lone surrogate
-- **THEN** the last decoded member SHALL win and the surrogate SHALL normalize to U+FFFD
+#### Scenario: Canonical request decoding
+- **WHEN** a current Go or registered TypeScript client sends a valid canonical request for a supported capability
+- **THEN** the handler SHALL map its requested values without rewriting protocol field names or opaque keys
 
 ### Requirement: Unary text and scalar mapping
 
@@ -77,11 +71,9 @@ The handler SHALL preserve ordered system messages and user or assistant text pa
 - **WHEN** a schema-valid unary request contains text messages and supported scalar controls
 - **THEN** the model SHALL receive the same text order, scalar presence, zero values, stop-sequence order, and reasoning value
 
-#### Scenario: Integer lexical form
-- **WHEN** an integer control uses a plain integer token such as `1`, `0`, or `-1`
-- **THEN** it SHALL map to that Go integer
-- **WHEN** it uses `1.0`, `1e0`, `-0.0`, or exceeds the Go integer range
-- **THEN** mapping SHALL return an invalid request before resolution or invocation
+#### Scenario: Integer control outside Go range
+- **WHEN** an integer control exceeds the Go integer range
+- **THEN** typed decoding SHALL fail before resolution or invocation
 
 #### Scenario: Empty optional values
 - **WHEN** tools, headers, and provider-options namespaces are empty, raw chunks are false, and response format is text
@@ -103,17 +95,9 @@ The handler SHALL map call-level, message-level and text-part provider options t
 - **WHEN** call, message and text-part options include nested null/false/zero/empty values and an empty namespace object
 - **THEN** nested JSON SHALL be preserved byte for byte and empty objects SHALL remain present; non-object namespaces SHALL fail before resolution
 
-### Requirement: Exact namespace comparison unsupported-scope refusal and header spelling
+### Requirement: Exact namespace comparison and header spelling
 
-Namespace names SHALL be compared exactly, because provider-option namespaces are case-significant. Provider options carried by a message role or part type the runtime does not support SHALL NOT be inspected, so such a request SHALL report the family of that role or part type. The handler SHALL map body-carried call headers to provider call headers, preserving each key's original case.
-
-#### Scenario: Unsupported custom-part options are not interpreted during mapping
-- **WHEN** a schema-valid request has an assistant `custom` content part of kind `example.custom` carrying an object-valued opaque provider-options namespace
-- **THEN** complete schema validation SHALL succeed and, because custom content is now supported under gateway-custom-content, the part's options SHALL reach the model unchanged without a `custom-content` refusal
-
-#### Scenario: Options on a still-unsupported part type are not interpreted
-- **WHEN** a schema-valid request has no unsupported features except a tool-approval response carrying an object-valued opaque provider-options namespace
-- **THEN** supported-subset mapping SHALL report the `tool-approvals` family without interpreting that part's provider options
+Namespace names SHALL be compared exactly, because provider-option namespaces are case-significant. The handler SHALL map body-carried call headers to provider call headers, preserving each key's original case.
 
 #### Scenario: Supported namespace and header case is preserved
 - **WHEN** a supported text request carries distinct `anthropic` and `Anthropic` provider-option namespaces and a body header named `X-Request-ID`
@@ -137,15 +121,11 @@ A body-carried header whose name belongs to the runtime's own protocol namespace
 
 ### Requirement: Unsupported capability families
 
-Schema-valid provider tools and tool approvals SHALL return a stable invalid-request document naming the unsupported family before resolution or model invocation. Structured output SHALL execute within gateway-structured-output. Ordinary file inputs and message/file-part options SHALL execute within gateway-file-inputs, alongside existing call-level options and body-carried headers. Requested raw output SHALL follow gateway-raw-output.
+ProviderWire SHALL refuse requested capabilities that the current mapper cannot represent, without resolving or invoking a model. Capability-specific support is defined in the owning Gateway specs.
 
-#### Scenario: One unsupported family
-- **WHEN** a request activates one unsupported family
-- **THEN** the response SHALL name that family and no model SHALL be resolved or invoked
-
-#### Scenario: Malformed unsupported branch
-- **WHEN** an unsupported branch violates the complete request schema
-- **THEN** it SHALL fail as schema-invalid rather than as a valid unsupported capability
+#### Scenario: Unsupported scope on compound tool output
+- **WHEN** a compound tool result supplies provider options on the output object rather than a content entry
+- **THEN** the request shape SHALL be invalid and rejected before resolution or invocation
 
 #### Scenario: Reasoning continuation is supported
 - **WHEN** a valid assistant reasoning part carries supported scoped continuation options
@@ -163,13 +143,13 @@ Schema-valid provider tools and tool approvals SHALL return a stable invalid-req
 - **WHEN** a schema-valid unary or streaming request contains assistant custom history or custom tool-result content
 - **THEN** it SHALL map without a `custom-content` or `tools` refusal and continue through the existing execution boundary
 
-### Requirement: Supported function continuation and deferred result option scopes
+### Requirement: Scoped provider options in function continuations
 
-Function definitions/choices and assistant-call/tool-result history SHALL execute only within the gateway-unary-function-tools and gateway-streaming-function-tools subsets, including the ordinary file-result and custom-result extensions. Function-tool, ordinary file-entry and custom-entry provider options SHALL be supported within those subsets; deferred output-level and text-entry nested result options SHALL remain unsupported.
+Function definitions, choices and history SHALL follow gateway-unary-function-tools and gateway-streaming-function-tools. Compound tool results SHALL scope provider options to individual content entries, not to the whole output object.
 
-#### Scenario: Supported function continuation and deferred result option scopes
-- **WHEN** a request carries function definitions and tool history whose content has file entries with options and custom entries with options
-- **THEN** it SHALL execute only in the unary/streaming function subsets without enabling deferred output-level or text-entry nested options
+#### Scenario: Scoped provider options in function continuations
+- **WHEN** tool history carries a compound result with options on text, file or custom entries
+- **THEN** mapping SHALL preserve the options on their respective entries
 
 ### Requirement: Reasoning history options and unsupported-family precedence boundary
 
@@ -193,7 +173,7 @@ Call-level `gateway` controls SHALL be consumed only by the selector, and protec
 - **AND** Outer authentication SHALL remain independent from body-carried provider call headers; unrelated outer HTTP headers SHALL NOT be forwarded automatically.
 - **AND** Provider-option protections SHALL follow gateway-native-provider-options: actual native consumption and precedence at the consuming namespace and scope SHALL justify any check preventing credential/account/destination, model/prompt, role/union, tool-ownership or transport/execution bypass.
 - **AND** A blanket case/underscore/hyphen-folded field list SHALL NOT reject ordinary fields that cannot cause the bypass.
-- **AND** Native-specific checks SHALL fail before external provider I/O; schema and mapping refusals SHALL precede the protected-header refusal, and both SHALL precede selection.
+- **AND** Native-specific checks SHALL fail before external provider I/O; schema, mapping and protected-header refusals SHALL occur before selection.
 - **AND** These refusals SHALL use fixed documents that never echo the offending namespace, field name, header name or value.
 
 #### Scenario: Reserved namespace
@@ -217,10 +197,6 @@ Call-level `gateway` controls SHALL be consumed only by the selector, and protec
 - **WHEN** a request carries a credential-bearing body header in any letter case
 - **THEN** the response SHALL be a stable invalid-request document
 - **AND** no model SHALL be resolved or invoked
-
-#### Scenario: Protected call header beside a mapping failure
-- **WHEN** a request carries a credential-bearing body header and also fails a mapping rule
-- **THEN** the response SHALL be the mapping failure's fixed invalid-request document, and no model SHALL be resolved or invoked
 
 #### Scenario: Protocol header in the body
 - **WHEN** a request carries a protocol header name such as `AI-Language-Model-Id` as a body-carried call header
@@ -265,7 +241,7 @@ Provider-option protections SHALL follow gateway-native-provider-options: actual
 
 ### Requirement: Protection processing order and fixed refusal privacy
 
-Native-specific checks SHALL fail before external provider I/O. Schema and mapping refusals SHALL precede the protected-header refusal, and all of them SHALL precede selection. Provider-option and protected-header refusals SHALL use fixed documents that never echo the offending namespace, field name, header name or value.
+Native-specific checks SHALL fail before external provider I/O. Schema, mapping and protected-header refusals SHALL all precede selection. Provider-option and protected-header refusals SHALL use fixed documents that never echo the offending namespace, field name, header name or value.
 
 #### Scenario: Protection processing order and fixed refusal privacy
 - **WHEN** a protected call header or native bypass is detected

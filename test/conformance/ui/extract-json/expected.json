@@ -1,0 +1,10 @@
+{
+  "default": {
+    "lifecycle": ["start:b", "start:a", "end:b", "end:a"],
+    "text": ["{\"n\":    2}", "{\"text\":\"😀0123456789  ```  ticks\"}"]
+  },
+  "custom": {
+    "lifecycle": ["start:b", "end:b", "start:a", "end:a"],
+    "text": ["{\"n\":    2}", "{\"text\":\"😀0123456789\"}"]
+  }
+}

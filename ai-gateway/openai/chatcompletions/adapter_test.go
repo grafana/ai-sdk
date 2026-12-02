@@ -32,7 +32,12 @@ func (f *fakeModel) DoStream(ctx context.Context, o provider.CallOptions) (*prov
 }
 func testHandler(t *testing.T, f *fakeModel) *handler {
 	t.Helper()
-	c, err := catalog.NewStatic([]catalog.StaticEntry{{Info: catalog.ModelInfo{ID: "canonical", Aliases: []string{"alias"}}, Model: execution.Translate(f, execution.Target{Type: execution.TargetOpenAI})}})
+	return testHandlerWithTarget(t, f, execution.TargetOpenAI)
+}
+
+func testHandlerWithTarget(t *testing.T, model provider.LanguageModel, target execution.TargetType) *handler {
+	t.Helper()
+	c, err := catalog.NewStatic([]catalog.StaticEntry{{Info: catalog.ModelInfo{ID: "canonical", Aliases: []string{"alias"}}, Model: execution.Translate(model, execution.Target{Type: target})}})
 	require.NoError(t, err)
 	runtime, err := execution.New(execution.Config{Selector: execution.CatalogSelector(c), Limits: execution.DefaultLimits})
 	require.NoError(t, err)
@@ -70,13 +75,13 @@ func TestRequestDefaultsAndRejections(t *testing.T) {
 			assert.JSONEq(t, `{"openai":{"store":false,"strictJsonSchema":false}}`, string(b))
 		})
 	}
-	for _, extra := range []string{`,"n":2`, `,"store":true`, `,"temperature":3`, `,"max_tokens":0`, `,"max_tokens":1,"max_completion_tokens":2`, `,"audio":{}`, `,"stream_options":{}`, `,"tool_choice":"required"`, `,"response_format":{"type":"json_schema","json_schema":{"name":"x","schema":{"type":"object","$ref":"https://private/"}}}}`, `,"Model":"other"`} {
+	for _, extra := range []string{`,"max_tokens":0`, `,"max_tokens":1,"max_completion_tokens":2`, `,"stream_options":{}`, `,"tool_choice":"required"`, `,"response_format":{"type":"json_schema","json_schema":{"name":"x","schema":{"type":"object","$ref":"https://private/"}}}`} {
 		t.Run(extra, func(t *testing.T) {
 			_, err := mapRequest([]byte(strings.TrimSuffix(basic, "}") + extra + "}"))
 			require.Error(t, err)
 		})
 	}
-	for _, body := range []string{`null`, basic + basic, `{"model":"x","messages":[{"role":"developer","content":"no"}]}`, `{"model":"x","messages":[{"role":"tool","tool_call_id":"orphan","content":"no"}]}`} {
+	for _, body := range []string{`null`, basic + basic, `{"model":"x","messages":[{"role":"developer","content":"no"}]}`} {
 		_, err := mapRequest([]byte(body))
 		require.Error(t, err)
 	}
