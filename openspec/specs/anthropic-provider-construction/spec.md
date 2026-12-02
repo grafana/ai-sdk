@@ -94,6 +94,15 @@ Vertex constructors SHALL layer Google authorization onto a supplied HTTP client
 - **THEN** the token request and response body read SHALL observe cancellation
 - **AND** an individual inference call's context SHALL NOT govern token exchange shared by model calls
 
+#### Scenario: Canceling a call that is waiting for a token
+- **WHEN** calls to an explicit-key model or an ADC model with `WithHTTPClient` share an in-progress token exchange
+- **THEN** each call, including the one that started the exchange, SHALL be able to stop waiting on its own cancellation without sending inference or interrupting any live waiter
+- **AND** the model SHALL use at most one in-progress token source call and SHALL NOT share cached tokens with another constructed model
+- **AND** the exchange deadline or constructor cancellation SHALL stop waiters and cancel token HTTP requests through the configured token transport
+- **AND** a provider-owned lookup that ignores that cancellation SHALL continue to occupy the model's exchange slot until it returns
+
+ADC without `WithHTTPClient` retains the SDK's default Google transport and synchronous token lookup.
+
 #### Scenario: ADC with a deployment quota project
 - **WHEN** `NewVertex` is constructed with `GOOGLE_CLOUD_QUOTA_PROJECT` set
 - **THEN** inference SHALL use that quota project with the default or supplied client

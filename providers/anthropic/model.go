@@ -33,7 +33,10 @@ const (
 	vertexMinRSAKeyBits      = 1024
 )
 
-var vertexGoogleAuth = vertexsdk.WithGoogleAuth
+var (
+	vertexGoogleAuth             = vertexsdk.WithGoogleAuth
+	vertexFindDefaultCredentials = google.FindDefaultCredentials
+)
 
 var vertexLocationPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 
@@ -76,26 +79,35 @@ func New(apiKey, modelID string, opts ...Option) provider.LanguageModel {
 // empty, when Application Default Credentials cannot be loaded, or when the
 // authenticated HTTP client cannot be created. Those panics are recovered and
 // returned as ordinary errors so callers can handle authentication failures
-// without crashing the process. Key-based token requests use ctx for the
-// lifetime of the model, independently of the context of any model call.
+// without crashing the process. Use ctx for the model lifetime. With
+// WithHTTPClient, model calls can cancel their wait for a shared token
+// exchange without canceling that exchange. The default client retains the
+// underlying SDK's synchronous token lookup.
 func NewVertex(ctx context.Context, location, projectID, modelID string, opts ...Option) (provider.LanguageModel, error) {
 	if err := checkVertexLocation(location); err != nil {
 		return nil, err
 	}
 	m := newVertexModel(modelID, opts)
-	authOpt, err := vertexAuth(m.oauthContext(ctx), location, projectID)
+	if m.httpClient == nil {
+		authOpt, err := vertexAuth(m.oauthContext(ctx, nil), location, projectID)
+		if err != nil {
+			return nil, err
+		}
+		m.client = anthropic.NewClient(authOpt)
+		return m, nil
+	}
+	if location == "" {
+		return nil, errors.New("anthropic vertex auth: region must be provided")
+	}
+	wait := newVertexCredentialWait(ctx)
+	credCtx := m.oauthContext(ctx, wait)
+	creds, err := discoverVertexCredentials(credCtx)
 	if err != nil {
+		return nil, fmt.Errorf("anthropic vertex auth: failed to find default credentials: %v", err)
+	}
+	if err := m.configureVertexClient(credCtx, location, projectID, creds, wait, os.Getenv("GOOGLE_CLOUD_QUOTA_PROJECT")); err != nil {
 		return nil, err
 	}
-	clientOpts := m.clientOptions(authOpt)
-	if quotaProject := os.Getenv("GOOGLE_CLOUD_QUOTA_PROJECT"); m.httpClient != nil && quotaProject != "" {
-		clientOpts = append(clientOpts, option.WithMiddleware(func(r *http.Request, next option.MiddlewareNext) (*http.Response, error) {
-			r = r.Clone(r.Context())
-			r.Header.Set("X-Goog-User-Project", quotaProject)
-			return next(r)
-		}))
-	}
-	m.client = anthropic.NewClient(clientOpts...)
 	return m, nil
 }
 
@@ -111,8 +123,8 @@ func NewVertex(ctx context.Context, location, projectID, modelID string, opts ..
 // document themselves with a fixed Google token endpoint.
 //
 // Construction validates key material locally. Token requests are lazy and
-// honor ctx, which must remain valid for the lifetime of the model. A model
-// call's context does not control token exchange shared by multiple calls.
+// honor ctx, which must remain valid for the lifetime of the model. Canceling
+// a model call ends its wait without canceling a shared exchange.
 func NewVertexWithCredentials(ctx context.Context, location, projectID, modelID string, serviceAccountKey []byte, opts ...Option) (provider.LanguageModel, error) {
 	if location == "" || strings.TrimSpace(projectID) == "" {
 		return nil, errors.New("anthropic vertex: location and project ID are required")
@@ -134,21 +146,47 @@ func NewVertexWithCredentials(ctx context.Context, location, projectID, modelID 
 		return nil, fmt.Errorf("anthropic vertex credentials: private_key must be a PKCS #1 or PKCS #8 RSA key of at least %d bits", vertexMinRSAKeyBits)
 	}
 	m := newVertexModel(modelID, opts)
-	// Supply a client so Vertex uses the authorized client instead of the SDK's
-	// default Google transport, which honors GOOGLE_CLOUD_QUOTA_PROJECT.
 	if m.httpClient == nil {
 		m.httpClient = &http.Client{}
 	}
-	ctx = m.oauthContext(ctx)
-	creds := &google.Credentials{TokenSource: jwtConfig.TokenSource(ctx)}
+	wait := newVertexCredentialWait(ctx)
+	credCtx := m.oauthContext(ctx, wait)
+	creds := &google.Credentials{TokenSource: jwtConfig.TokenSource(credCtx)}
+	if err := m.configureVertexClient(credCtx, location, projectID, creds, wait, ""); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func discoverVertexCredentials(ctx context.Context) (creds *google.Credentials, err error) {
+	defer streamrecover.Recover(func() { err = errors.New("credential discovery panicked") })
+	return vertexFindDefaultCredentials(ctx, vertexCloudPlatformScope)
+}
+
+func (m *model) configureVertexClient(ctx context.Context, location, projectID string, creds *google.Credentials, wait *vertexCredentialWait, quotaProject string) error {
 	authOpt, err := recoverVertexAuth(func() option.RequestOption {
 		return vertexsdk.WithCredentials(ctx, location, projectID, creds)
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	m.client = anthropic.NewClient(m.clientOptions(authOpt)...)
-	return m, nil
+	wait.source = creds.TokenSource
+	client := *m.httpClient
+	base := client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	client.Transport = vertexModelTransport{base: base, wait: wait}
+	clientOpts := []option.RequestOption{authOpt, option.WithHTTPClient(&client)}
+	if quotaProject != "" {
+		clientOpts = append(clientOpts, option.WithMiddleware(func(r *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+			r = r.Clone(r.Context())
+			r.Header.Set("X-Goog-User-Project", quotaProject)
+			return next(r)
+		}))
+	}
+	m.client = anthropic.NewClient(clientOpts...)
+	return nil
 }
 
 func validateVertexTokenURI(key []byte) error {
@@ -211,15 +249,13 @@ func newVertexModel(modelID string, opts []Option) *model {
 	return m
 }
 
-// clientOptions puts the configured HTTP client ahead of opts, so Vertex
-// authorization wraps it rather than being replaced by it.
+// clientOptions prepends the configured HTTP client, if any.
 func (m *model) clientOptions(opts ...option.RequestOption) []option.RequestOption {
 	if m.httpClient == nil {
 		return opts
 	}
 	client := m.httpClient
 	if client == http.DefaultClient {
-		// Vertex treats the exact default client pointer as no override.
 		copy := *client
 		client = &copy
 	}
