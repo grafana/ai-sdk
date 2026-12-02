@@ -2,6 +2,7 @@ package byok
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,19 +60,20 @@ type requestAccount struct {
 // controls.Models. An invalid selector, requested or fallback, wraps
 // [ErrInvalidSelector]; invalid accounts, a destination without accounts, or
 // more requested-provider accounts than the attempt bound wrap
-// [ErrInvalidRequest]. An account's baseURL equal to its provider's native
-// endpoint is cleared, and any other must match one of endpoints, without a
-// DNS lookup, and is stored normalized; error messages never contain it.
-// Fallback
-// destinations are bounded by routing composition instead. A repeated selector
-// is decoded once, and destinations of the same provider share one read-only
-// account slice.
-func DecodeRequest(selector string, controls routing.Controls, endpoints outbound.CustomEndpoints) (Request, error) {
+// [ErrInvalidRequest]. The selected account count is checked before key
+// validation, which stops between accounts if ctx ends. A direct account's
+// baseURL is normalized against its provider's native endpoint or listed
+// endpoints without DNS. Fallback destinations are bounded by routing
+// composition. Destinations of the same provider share a read-only account slice.
+func DecodeRequest(ctx context.Context, selector string, controls routing.Controls, endpoints outbound.CustomEndpoints) (Request, error) {
+	if err := ctx.Err(); err != nil {
+		return Request{}, err
+	}
 	selected, model, ok := parseSelector(selector)
 	if !ok {
 		return Request{}, ErrInvalidSelector
 	}
-	configs, err := decodeAccounts(controls.BYOK, endpoints)
+	configs, err := decodeAccounts(ctx, selected, controls.BYOK, endpoints, nativemodel.ValidateVertexKey)
 	if err != nil {
 		return Request{}, err
 	}
@@ -79,12 +81,12 @@ func DecodeRequest(selector string, controls routing.Controls, endpoints outboun
 	if err != nil {
 		return Request{}, err
 	}
-	if len(requested.Accounts) > config.MaxProviderAttempts {
-		return Request{}, fmt.Errorf("%w: gateway.byok allows at most %d accounts for the selected provider", ErrInvalidRequest, config.MaxProviderAttempts)
-	}
 	request := Request{Destinations: []Destination{requested}}
 	seen := map[string]bool{selector: true}
 	for _, fallback := range controls.Models {
+		if err := ctx.Err(); err != nil {
+			return Request{}, err
+		}
 		name, model, ok := parseSelector(fallback)
 		if !ok {
 			return Request{}, ErrInvalidSelector
@@ -112,7 +114,10 @@ func supportedProvider(name Provider) bool {
 	return name == Anthropic || name == OpenAI || name == Vertex
 }
 
-func decodeAccounts(raw json.RawMessage, endpoints outbound.CustomEndpoints) (map[Provider][]account, error) {
+func decodeAccounts(ctx context.Context, selected Provider, raw json.RawMessage, endpoints outbound.CustomEndpoints, validateVertexKey func(project, location, document string) error) (map[Provider][]account, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	raw = bytes.Trim(raw, " \t\r\n")
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
 		return nil, fmt.Errorf("%w: gateway.byok requires accounts", ErrInvalidRequest)
@@ -129,6 +134,9 @@ func decodeAccounts(raw json.RawMessage, endpoints outbound.CustomEndpoints) (ma
 	var vertex []vertexRequestAccount
 	var hasVertex bool
 	for decoder.More() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		key, err := decoder.Token()
 		slug, ok := key.(string)
 		if err != nil || !ok {
@@ -152,9 +160,22 @@ func decodeAccounts(raw json.RawMessage, endpoints outbound.CustomEndpoints) (ma
 			return nil, fmt.Errorf("%w: unsupported gateway.byok provider", ErrInvalidRequest)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	count := len(direct[selected])
+	if selected == Vertex {
+		count = len(vertex)
+	}
+	if count == 0 {
+		return nil, fmt.Errorf("%w: gateway.byok requires accounts for each named provider", ErrInvalidRequest)
+	}
+	if count > config.MaxProviderAttempts {
+		return nil, fmt.Errorf("%w: gateway.byok allows at most %d accounts for the selected provider", ErrInvalidRequest, config.MaxProviderAttempts)
+	}
 	configs := make(map[Provider][]account, len(direct)+1)
 	for name, accounts := range direct {
-		if err := validateAccounts(name, accounts, endpoints); err != nil {
+		if err := validateAccounts(ctx, name, accounts, endpoints); err != nil {
 			return nil, err
 		}
 		configs[name] = make([]account, len(accounts))
@@ -163,20 +184,26 @@ func decodeAccounts(raw json.RawMessage, endpoints outbound.CustomEndpoints) (ma
 		}
 	}
 	if hasVertex {
-		accounts, err := resolveVertexAccounts(vertex)
+		accounts, err := resolveVertexAccounts(ctx, vertex, validateVertexKey)
 		if err != nil {
 			return nil, err
 		}
 		configs[Vertex] = accounts
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return configs, nil
 }
 
-func validateAccounts(name Provider, accounts []requestAccount, endpoints outbound.CustomEndpoints) error {
+func validateAccounts(ctx context.Context, name Provider, accounts []requestAccount, endpoints outbound.CustomEndpoints) error {
 	if len(accounts) == 0 {
 		return fmt.Errorf("%w: gateway.byok requires at least one account per provider", ErrInvalidRequest)
 	}
 	for i, account := range accounts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if len(account.ModelMappings) != 0 {
 			return fmt.Errorf("%w: modelMappings is not supported", ErrInvalidRequest)
 		}

@@ -100,7 +100,7 @@ The host SHALL validate the complete call-level gateway.byok map with ordinary t
 - **AND** For direct accounts, omitted/empty `baseURL` SHALL select the native default; omitted/empty OpenAI `organization`/`project` SHALL remain unset without ambient defaults.
 - **AND** Multiple supported provider entries SHALL be accepted and validated, but only the credentials of the header-selected provider and of providers named by `models` entries SHALL be eligible.
 - **AND** Empty/missing BYOK or missing credentials for that provider SHALL fail before provider I/O.
-- **AND** The entire supplied BYOK map SHALL be validated before execution, including unused entries.
+- **AND** Once typed account decoding is complete, the selected provider's account count SHALL be checked before local credential validation. An admissible request SHALL validate the entire supplied map, including unused accounts, before execution.
 - **AND** Supported provider-map keys SHALL be exactly `anthropic`, `openai` and `vertex`.
 - **AND** Each required API key SHALL be nonempty. The shared provider attempt bound of 8 under gateway-resource-policy SHALL apply to the selected provider's array, and to the composed routed chain under gateway-request-routing, as execution attempt policy rather than JSON grammar; an unused provider array SHALL NOT be rejected for its length.
 - **AND** Decoding SHALL use provider-to-account maps and ordinary typed Go decoding without blanket unknown-field rejection.
@@ -146,6 +146,10 @@ The host SHALL validate the complete call-level gateway.byok map with ordinary t
 - **THEN** otherwise valid input SHALL be accepted and those accounts SHALL NOT be eligible
 - **WHEN** any supplied array is empty, or the selected provider's array contains more than 8 accounts
 - **THEN** the request SHALL fail with the fixed BYOK credentials invalid-request document before I/O, with zero native calls and without echoing the rejected value
+
+#### Scenario: Cancellation during credential admission
+- **WHEN** the request is canceled or its deadline expires before or during account validation
+- **THEN** validation SHALL stop before starting another account and return the request context's outcome, not a credentials refusal, with no token exchange or inference
 
 #### Scenario: Shared request bound
 - **WHEN** a BYOK request is above 1 MiB and within the host route message size
@@ -335,7 +339,8 @@ Vertex token exchange SHALL be lazy and bounded separately from streaming infere
 #### Scenario: No exchange eligibility on an unrelated failure
 - **WHEN** the call is canceled, local policy refuses the request, the exchange fails for a reason not classified as an account rejection, or inference itself returns a refusal
 - **THEN** caller cancellation, local policy and provider failures SHALL keep their own existing classifications and fallback rules
-- **AND** an unrelated OAuth 400 or opaque exchange error SHALL NOT gain retry eligibility; a recognized retryable OAuth service response, such as 503, SHALL retain retry eligibility without appearing as an inference status
+- **AND** an unrelated OAuth 400 or opaque exchange error SHALL NOT gain retry eligibility; if deriving the OAuth code from the response body, only the exact `error` member and exact string code SHALL be considered, not case variants or a description
+- **AND** a recognized retryable OAuth service response, such as 503, SHALL retain retry eligibility without appearing as an inference status
 - **AND** in particular an actual nonretryable inference HTTP 401 or 403 SHALL stop the chain even if its body resembles an OAuth error
 
 #### Scenario: Cancellation and stream commitment
@@ -344,6 +349,7 @@ Vertex token exchange SHALL be lazy and bounded separately from streaming infere
 - **AND** token work and cleanup SHALL be tied to the request and bounded; returning a stream from setup SHALL NOT cancel the selected stream's account before SSE processing ends
 - **WHEN** unary success or the first provider stream part has been observed, including an error part
 - **THEN** failure, interruption or downstream rejection SHALL NOT start another account; the selected stream's committed errors SHALL retain the existing event-local native error behavior
+- **AND** if the downstream closes while the selected native response is still open, the native response and attempt context SHALL be released without another account's token exchange or inference
 
 #### Scenario: Concurrent accounts do not share tokens
 - **WHEN** concurrent requests use different service-account keys for the same selector while an operator account is configured, or a later request repeats a credential

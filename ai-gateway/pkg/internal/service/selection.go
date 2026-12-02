@@ -69,7 +69,7 @@ func NewSelector(models ConfiguredModels, byokOptions *BYOKOptions, stackOptions
 			if err != nil {
 				return execution.Selection{}, err
 			}
-			return selectBYOK(id, controls, *byokOptions)
+			return selectBYOK(ctx, id, controls, *byokOptions)
 		case caller.AccountAccess() == gatewayauth.CatalogAccounts && stackOptions != nil:
 			stack, ok := StackCatalogFromContext(ctx)
 			if !ok {
@@ -82,8 +82,8 @@ func NewSelector(models ConfiguredModels, byokOptions *BYOKOptions, stackOptions
 	}
 }
 
-func selectBYOK(id string, controls routing.Controls, options BYOKOptions) (execution.Selection, error) {
-	request, err := byok.DecodeRequest(id, controls, options.Endpoints)
+func selectBYOK(ctx context.Context, id string, controls routing.Controls, options BYOKOptions) (execution.Selection, error) {
+	request, err := byok.DecodeRequest(ctx, id, controls, options.Endpoints)
 	switch {
 	case errors.Is(err, byok.ErrInvalidSelector):
 		return execution.Selection{}, execution.ErrInvalidBYOKSelector

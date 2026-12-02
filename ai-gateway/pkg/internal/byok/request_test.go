@@ -1,9 +1,13 @@
 package byok
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
@@ -27,7 +31,7 @@ func decodeListed(selector string, raw json.RawMessage, endpoints outbound.Custo
 	if err != nil {
 		return Request{}, err
 	}
-	return DecodeRequest(selector, controls, endpoints)
+	return DecodeRequest(context.Background(), selector, controls, endpoints)
 }
 
 // atEndpoint returns request with every account's baseURL set to endpoint, as
@@ -50,6 +54,83 @@ func newAll(request Request, client *http.Client) (provider.LanguageModel, error
 		}
 	}
 	return New(request, placements, client)
+}
+
+func TestDecodeAccounts_AdmitsSelectedCountBeforeKeyValidation(t *testing.T) {
+	const vertex = `{"project":"fixture-project","location":"global","googleCredentials":{"clientEmail":"fixture@example.test","privateKey":"dummy"}}`
+	const direct = `{"apiKey":"dummy"}`
+	tooMany := func(entry string) string {
+		return "[" + strings.Repeat(entry+",", config.MaxProviderAttempts) + entry + "]"
+	}
+	for _, tc := range []struct {
+		name, fields string
+		selected     Provider
+		wantCalls    int
+		tooMany      bool
+	}{
+		{"last duplicate is over limit", `"vertex":[` + vertex + `],"vertex":` + tooMany(vertex), Vertex, 0, true},
+		{"selected direct over limit does not validate unused Vertex", `"openai":` + tooMany(direct) + `,"vertex":[` + vertex + `]`, OpenAI, 0, true},
+		{"over-limit earlier duplicate is replaced", `"vertex":` + tooMany(vertex) + `,"vertex":[` + vertex + `]`, Vertex, 1, false},
+		{"admitted direct selection validates unused Vertex", `"anthropic":[` + direct + `],"vertex":` + tooMany(vertex), Anthropic, config.MaxProviderAttempts + 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			got, err := decodeAccounts(t.Context(), tc.selected, json.RawMessage(`{`+tc.fields+`}`), outbound.CustomEndpoints{}, func(_, _, _ string) error {
+				calls++
+				return nil
+			})
+			if tc.tooMany {
+				assert.ErrorIs(t, err, ErrInvalidRequest)
+				assert.ErrorContains(t, err, "at most")
+				assert.Nil(t, got)
+			} else {
+				require.NoError(t, err)
+				assert.NotEmpty(t, got[tc.selected])
+			}
+			assert.Equal(t, tc.wantCalls, calls)
+		})
+	}
+}
+
+func TestDecodeAccounts_StopsKeyValidationOnContextEnd(t *testing.T) {
+	const vertex = `{"project":"fixture-project","location":"global","googleCredentials":{"clientEmail":"fixture@example.test","privateKey":"dummy"}}`
+	raw := json.RawMessage(`{"anthropic":[{"apiKey":"dummy"}],"vertex":[` + vertex + `,` + vertex + `,` + vertex + `]}`)
+	for _, tc := range []struct {
+		name            string
+		expired, badKey bool
+		want            error
+		wantCalls       int
+		category        execution.Category
+	}{
+		{name: "in-progress cancellation stops before next key", want: context.Canceled, wantCalls: 1, category: execution.CategoryCancellation},
+		{name: "in-progress cancellation beats invalid key", badKey: true, want: context.Canceled, wantCalls: 1, category: execution.CategoryCancellation},
+		{name: "expired before validation", expired: true, want: context.DeadlineExceeded, category: execution.CategoryTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.expired {
+				deadlineCtx, cancelDeadline := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+				defer cancelDeadline()
+				ctx = deadlineCtx
+			}
+			var calls int
+			got, err := decodeAccounts(ctx, Anthropic, raw, outbound.CustomEndpoints{}, func(_, _, _ string) error {
+				calls++
+				cancel()
+				if tc.badKey {
+					return errors.New("dummy invalid key")
+				}
+				return nil
+			})
+			require.ErrorIs(t, err, tc.want)
+			assert.NotErrorIs(t, err, ErrInvalidRequest)
+			assert.Nil(t, got)
+			assert.Equal(t, tc.wantCalls, calls)
+			category, _ := execution.ClassifySelection(err)
+			assert.Equal(t, tc.category, category)
+		})
+	}
 }
 
 func TestDecodeRequest_FallbackModels(t *testing.T) {

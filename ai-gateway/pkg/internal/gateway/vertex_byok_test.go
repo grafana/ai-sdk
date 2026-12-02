@@ -1,17 +1,20 @@
 package gateway
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	providerv4 "github.com/grafana/ai-sdk/ai-gateway/providerwire/v4"
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
 	"github.com/grafana/authlib/types"
@@ -31,11 +34,12 @@ func TestGateway_VertexBYOK(t *testing.T) {
 		tokenRejection         map[string]string
 		inferenceStatus        int
 		committedError         bool
-		malformed              bool
+		malformed, tooMany     bool
 		status                 int
 		wantTokens, wantModels []string
 	}{
 		{name: "malformed unused account", malformed: true, status: http.StatusBadRequest},
+		{name: "selected account count exceeds attempt limit", tooMany: true, status: http.StatusBadRequest},
 		{name: "token invalid grant", tokenRejection: map[string]string{first.email: "invalid_grant"}, status: http.StatusOK, wantTokens: []string{first.email, second.email}, wantModels: []string{second.email}},
 		{name: "token exhaustion", tokenRejection: map[string]string{first.email: "invalid_grant", second.email: "invalid_grant"}, status: http.StatusBadGateway, wantTokens: []string{first.email, second.email}},
 		{name: "unrelated token refusal", tokenRejection: map[string]string{first.email: "invalid_request"}, status: http.StatusBadGateway, wantTokens: []string{first.email}},
@@ -116,6 +120,12 @@ func TestGateway_VertexBYOK(t *testing.T) {
 				accounts := []map[string]any{vertexBYOKAccount(t, first, "request-project-one", "us-east5"), vertexBYOKAccount(t, second, "request-project-two", "global")}
 				byok := map[string]any{"vertex": accounts}
 				head := vertexBYOKModel
+				if tc.tooMany {
+					for len(accounts) <= config.MaxProviderAttempts {
+						accounts = append(accounts, accounts[0])
+					}
+					byok["vertex"] = accounts
+				}
 				if tc.malformed {
 					head = "anthropic/request-model"
 					byok["anthropic"] = []map[string]string{{"apiKey": "dummy-direct"}}
@@ -129,7 +139,7 @@ func TestGateway_VertexBYOK(t *testing.T) {
 				assert.Equal(t, tc.wantTokens, tokens)
 				assert.Equal(t, tc.wantModels, models)
 				mu.Unlock()
-				if tc.malformed {
+				if tc.malformed || tc.tooMany {
 					assert.Zero(t, h.anthropic.requests.Load())
 					assert.Contains(t, body, "requires supported provider arrays with valid accounts")
 					assert.NotContains(t, body, `"execution"`)
@@ -268,6 +278,88 @@ func TestGateway_VertexBYOKConcurrentLifetime(t *testing.T) {
 	defer mu.Unlock()
 	assert.Equal(t, []string{blocked.email, survivor.email, survivor.email}, tokens)
 	assert.Equal(t, []string{"Bearer " + survivor.email, "Bearer " + survivor.email}, inference)
+}
+
+func TestGateway_VertexBYOKCloseAfterFirstPart(t *testing.T) {
+	first := newGatewayVertexKey(t, "first-close@example.test")
+	backup := newGatewayVertexKey(t, "backup-close@example.test")
+	operator := newGatewayVertexKey(t, "operator-close@example.test")
+	nativeReleased, gatewayReturned := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	var tokens, inference []string
+	useNativeVertexHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "oauth2.googleapis.com" {
+			issuer := vertexBYOKIssuer(r)
+			mu.Lock()
+			tokens = append(tokens, issuer)
+			mu.Unlock()
+			if issuer != first.email || !first.assertRequest(t, r) {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"access_token":%q,"token_type":"Bearer","expires_in":3600}`, issuer)
+			return
+		}
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		inference = append(inference, auth)
+		mu.Unlock()
+		if !assert.Equal(t, "Bearer "+first.email, auth) || !assert.Contains(t, r.URL.Path, "/projects/first-close-project/") {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		initial, _, _ := strings.Cut(gatewayVertexStream, "\n\n")
+		_, _ = fmt.Fprint(w, initial+"\n\n")
+		assert.NoError(t, http.NewResponseController(w).Flush())
+		<-r.Context().Done()
+		close(nativeReleased)
+	}))
+	h := newVertexBYOKHarness(t, operator)
+	frontend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(gatewayReturned)
+		h.served.Handler().ServeHTTP(w, r)
+	}))
+	defer frontend.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 7*time.Second)
+	defer cancel()
+	accounts := map[string]any{"vertex": []map[string]any{
+		vertexBYOKAccount(t, first, "first-close-project", "global"),
+		vertexBYOKAccount(t, backup, "backup-close-project", "global"),
+	}}
+	req := vertexBYOKRequest(t, ctx, h, true, accounts)
+	req.URL.Host = strings.TrimPrefix(frontend.URL, "http://")
+	resp, err := frontend.Client().Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, resp.Header.Get("Content-Type"), "text/event-stream")
+	reader := bufio.NewReader(resp.Body)
+	line, err := reader.ReadString('\n')
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(line, "data: "), line)
+	var part struct {
+		Type string `json:"type"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &part))
+	require.Equal(t, "stream-start", part.Type)
+	line, err = reader.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "\n", line)
+	select {
+	case <-nativeReleased:
+		t.Fatal("native response was already released before the downstream close")
+	default:
+	}
+	require.NoError(t, resp.Body.Close())
+	awaitVertexBYOK(t, nativeReleased, "native stream release after downstream body close")
+	awaitVertexBYOK(t, gatewayReturned, "Gateway handler settled after downstream body close")
+	require.NoError(t, ctx.Err())
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{first.email}, tokens)
+	assert.Equal(t, []string{"Bearer " + first.email}, inference)
 }
 
 func awaitVertexBYOK(t *testing.T, signal <-chan struct{}, description string) {

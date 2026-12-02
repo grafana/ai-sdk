@@ -25,6 +25,7 @@ import (
 	"github.com/grafana/ai-sdk/providers/anthropic"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
 )
 
 var _ provider.LanguageModel = vertexCandidate{}
@@ -161,10 +162,13 @@ func TestVertexAccount_ExchangeErrorsBeforeFallbackObservation(t *testing.T) {
 	for _, tc := range []struct {
 		name                           string
 		oauthStatus, modelStatus       int
-		oauthCode                      string
+		oauthCode, oauthMember         string
 		retry, opaqueTransport, native bool
 	}{
 		{name: "invalid grant", oauthStatus: http.StatusBadRequest, oauthCode: "invalid_grant", retry: true},
+		{name: "case variant member is not the OAuth discriminator", oauthStatus: http.StatusBadRequest, oauthMember: "Error", oauthCode: "invalid_grant"},
+		{name: "case variant value is not invalid_grant", oauthStatus: http.StatusBadRequest, oauthCode: "INVALID_GRANT"},
+		{name: "case variant member does not defeat transient status", oauthStatus: http.StatusServiceUnavailable, oauthMember: "ERROR", oauthCode: "invalid_grant", retry: true},
 		{name: "OAuth service unavailable", oauthStatus: http.StatusServiceUnavailable, oauthCode: "temporarily_unavailable", retry: true},
 		{name: "OAuth 400 with invalid grant only in description", oauthStatus: http.StatusBadRequest, oauthCode: "invalid_request"},
 		{name: "Opaque token transport failure", opaqueTransport: true},
@@ -183,7 +187,11 @@ func TestVertexAccount_ExchangeErrorsBeforeFallbackObservation(t *testing.T) {
 							return nil, errors.New(secret)
 						}
 						status = tc.oauthStatus
-						body = fmt.Sprintf(`{"error":%q,"error_description":%q}`, tc.oauthCode, "invalid_grant "+secret)
+						member := tc.oauthMember
+						if member == "" {
+							member = "error"
+						}
+						body = fmt.Sprintf(`{%q:%q,"error_description":%q}`, member, tc.oauthCode, "invalid_grant "+secret)
 						if tc.native {
 							body = `{"access_token":"dummy-access-token","token_type":"Bearer","expires_in":3600}`
 						}
@@ -240,6 +248,24 @@ func TestVertexAccount_ExchangeErrorsBeforeFallbackObservation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestVertexAccountRejection_TypedCodeAndExactRawMember(t *testing.T) {
+	for _, tc := range []struct {
+		name, typedCode, body string
+		want                  bool
+	}{
+		{name: "typed code", typedCode: "invalid_grant", want: true},
+		{name: "typed disagreement", typedCode: "invalid_request", body: `{"error":"invalid_grant"}`},
+		{name: "exact key wins over unrelated case variant", body: `{"error":"invalid_request","Error":"invalid_grant"}`},
+		{name: "exact invalid grant remains eligible", body: `{"error":"invalid_grant","ERROR":"invalid_request"}`, want: true},
+		{name: "nonstring", body: `{"error":["invalid_grant"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := &oauth2.RetrieveError{ErrorCode: tc.typedCode, Body: []byte(tc.body)}
+			assert.Equal(t, tc.want, isVertexAccountRejection(err))
+		})
 	}
 }
 

@@ -39,12 +39,15 @@ type vertexRequestCredentials struct {
 	RawTokenURI string `json:"token_uri"`
 }
 
-func resolveVertexAccounts(accounts []vertexRequestAccount) ([]account, error) {
+func resolveVertexAccounts(ctx context.Context, accounts []vertexRequestAccount, validateKey func(project, location, document string) error) ([]account, error) {
 	if len(accounts) == 0 {
 		return nil, fmt.Errorf("%w: gateway.byok requires at least one account per provider", ErrInvalidRequest)
 	}
 	resolved := make([]account, len(accounts))
 	for i, a := range accounts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		credentials := a.GoogleCredentials
 		if a.APIKey != "" || a.BaseURL != "" || a.Auth != "" || credentials.TokenURI != "" || credentials.RawTokenURI != "" || len(a.ModelMappings) != 0 {
 			return nil, fmt.Errorf("%w: vertex does not support other account sources, endpoints or mappings", ErrInvalidRequest)
@@ -58,11 +61,22 @@ func resolveVertexAccounts(accounts []vertexRequestAccount) ([]account, error) {
 			PrivateKey  string `json:"private_key"`
 			TokenURI    string `json:"token_uri"`
 		}{Type: "service_account", ClientEmail: credentials.ClientEmail, PrivateKey: credentials.PrivateKey, TokenURI: vertexTokenEndpoint})
-		if err != nil || nativemodel.ValidateVertexKey(a.Project, a.Location, string(document)) != nil {
+		if err != nil {
+			return nil, fmt.Errorf("%w: vertex requires valid googleCredentials.clientEmail and privateKey", ErrInvalidRequest)
+		}
+		key := string(document)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		err = validateKey(a.Project, a.Location, key)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if err != nil {
 			return nil, fmt.Errorf("%w: vertex requires valid googleCredentials.clientEmail and privateKey", ErrInvalidRequest)
 		}
 		resolved[i] = account{vertex: config.ResolvedVertex{
-			Auth: config.VertexServiceAccount, Project: a.Project, Location: a.Location, ServiceAccountKey: string(document),
+			Auth: config.VertexServiceAccount, Project: a.Project, Location: a.Location, ServiceAccountKey: key,
 		}}
 	}
 	return resolved, nil
@@ -152,8 +166,10 @@ func isVertexAccountRejection(err error) bool {
 	if oauth.ErrorCode != "" {
 		return oauth.ErrorCode == invalidGrant
 	}
-	var response struct {
-		Code string `json:"error"`
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(oauth.Body, &fields) != nil {
+		return false
 	}
-	return json.Unmarshal(oauth.Body, &response) == nil && response.Code == invalidGrant
+	var code string
+	return json.Unmarshal(fields["error"], &code) == nil && code == invalidGrant
 }
