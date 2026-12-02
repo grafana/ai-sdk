@@ -122,7 +122,11 @@ Anthropic server-side fallbacks and skills policies cannot be enabled on the
 Vertex candidate. Native JSON output still depends on the model and Google
 Cloud organization policy. The SDK caches Google tokens per constructed
 model; an alias reuses its model, but different models under the same named
-instance need not share a token exchange.
+instance need not share a token exchange. A caller stops waiting for a token
+at cancellation or its deadline. If a deployment credential source takes
+longer to return, that model keeps its single refresh in flight and can
+remain unavailable until the source returns. The caller leaving does not
+cancel token retrieval for other callers.
 
 This is operator-catalog configuration, not a saved catalog provider or a
 request-scoped BYOK account. Neither of those account sources can borrow the

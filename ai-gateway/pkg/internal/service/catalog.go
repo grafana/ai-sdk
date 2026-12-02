@@ -146,7 +146,7 @@ func newVertexCandidate(account *config.ResolvedVertex, descriptor config.Primar
 	if candidate == nil {
 		return nil, catalog.ConfiguredCandidate{}, errNilCandidate
 	}
-	guarded := nativeoptions.Model{LanguageModel: candidate, Validate: nativeoptions.Vertex}
+	guarded := nativeoptions.Model{LanguageModel: vertexModel{LanguageModel: candidate}, Validate: nativeoptions.Vertex}
 	model := execution.Translate(guarded, execution.Target{Type: execution.TargetAnthropic, ModelID: descriptor.Model})
 	return model, catalog.ConfiguredCandidate{ProviderInstance: descriptor.Provider, Provider: "vertex", ModelID: descriptor.Model}, nil
 }

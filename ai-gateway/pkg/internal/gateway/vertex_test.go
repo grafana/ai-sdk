@@ -125,7 +125,8 @@ func TestGateway_OperatorVertex(t *testing.T) {
 				r.Header.Set(providerv4.HeaderModelID, "assistant")
 				status, body := do(t, r)
 				if tc.fail {
-					assert.GreaterOrEqual(t, status, 400)
+					assert.Equal(t, http.StatusBadGateway, status)
+					assert.Contains(t, body, "upstream token exchange failed")
 					assert.NotContains(t, body, "oauth-body-secret-marker")
 					assert.NotContains(t, h.logs.String(), "oauth-body-secret-marker")
 					continue

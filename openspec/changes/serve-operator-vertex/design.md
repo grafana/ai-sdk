@@ -63,33 +63,25 @@ multi-region). No `baseURL` or inline key.
 ## Construction and execution
 
 - Resolve startup configuration in `pkg/internal/gateway/gateway.go` and use
-  the native model factory in `pkg/internal/nativemodel/model.go`.
+  the native model factory in `pkg/internal/nativemodel`.
   Select the SDK's explicit-key or ADC constructor from the validated enum;
   use `WithHTTPClient` at construction and `WithMaxRetries(0)`. A request
   option that installs an HTTP client after Vertex auth would replace the
   authorized client.
-- Use the existing bounded outbound model transport; keep its redirect,
-  dial, TLS, response-header and body policies. Bound token exchange/refresh
-  as non-streaming work under the existing request/provider resource policy,
-  with a total bound, not just a header timeout. A client-wide timeout would
-  also cap inference streams. ADC backed by the Google metadata server uses
-  its own client; distinguish that path from key-based OAuth in evidence and
-  documentation. Startup may resolve ADC but does not need to mint a token or
-  make an inference call as a readiness test.
-- Keep durable token sources with their account and Gateway lifecycle, not a
-  startup deadline that expires after construction or a first caller's
-  context. Pass the actual attempt context to model I/O. The pinned
-  [OAuth transport](https://github.com/golang/oauth2/blob/v0.38.0/transport.go)
-  calls `Token()` without an attempt context. Verify the refreshed SDK under
-  a blocked cold/expired refresh: enforce the call's wait budget, bound any
-  outstanding refresh separately and prevent a canceled attempt from sending
-  inference after it returns. Do not promise that canceling one caller
-  interrupts a shared in-flight refresh. An alias reuses its constructed
-  candidate; the existing SDK caches tokens per constructed model, not
-  across all models of a named instance. Verify counts without relying on
-  sharing across model IDs. If the SDK cannot meet the budget, review the
-  dependency before proceeding; do not add a second OAuth implementation in
-  Gateway.
+- Use the existing bounded outbound model transport and zero SDK retries.
+  Explicit-key OAuth uses that client with the SDK's independent exchange
+  deadline and Gateway lifetime, including while reading a token response
+  body. Do not add a client-wide timeout to inference streams. Startup may
+  resolve ADC but does not mint a token or invoke a model as a readiness test.
+- All callers can stop waiting at cancellation or the applicable deadline.
+  Canceling a caller does not cancel a refresh shared with another caller.
+  Provider-owned ADC work (including metadata-backed credentials) may
+  outlast the wait deadline. The SDK holds that model's only refresh slot
+  until the source returns; it can remain unavailable until then. Do not
+  start a replacement, promise a process-wide cap or restrict deployment
+  credential types. Pass the attempt context to inference. An alias reuses
+  a constructed candidate; SDK caching does not imply sharing across model
+  IDs, even under one named operator instance.
 - Place the candidate in `pkg/internal/service/catalog.go`, with
   `execution.TargetAnthropic` for the existing per-attempt ingress
   translators. This target describes request translation, not direct
@@ -120,11 +112,12 @@ multi-region). No `baseURL` or inline key.
   unlike ordinary labels. Prove the headers cannot reach the selected
   Vertex transport, and pair with a harmless header and a non-Vertex
   regression. Do not claim live Google acceptance of any specific header.
-- Keep OAuth token exchange response bodies and credentials out of host-produced
-  failure diagnostics, private attempt capture, logs and metrics. Keep
-  existing error and retry classifications. This does not change the
-  projection of native inference responses, warnings or caller-owned
-  request metadata.
+- Before either unary or stream setup returns to routing, project only the
+  SDK-identified credential-stage failure to a fixed safe error or a context
+  outcome. Do not retain the original cause or pass it into either fallback
+  error field. Keep existing retry and attribution rules. Leave native
+  inference errors, responses, warnings and caller metadata on their
+  existing paths. No matching on error strings or payload values.
 
 ## Pinned behavior and limits
 

@@ -33,9 +33,9 @@ operator-managed ADC. Missing or invalid key material SHALL NOT select ADC.
 
 The Gateway SHALL use built-in Google HTTPS model endpoints over its
 bounded transport with zero SDK retries. Explicit-key token exchange SHALL
-use only `https://oauth2.googleapis.com/token`. Token exchange and refresh
-SHALL have bounded resources and lifetime under existing Gateway policies.
-Credential state SHALL belong to the instance, not the first attempt.
+use only `https://oauth2.googleapis.com/token` with bounded HTTP I/O
+independent of any one attempt. Every attempt SHALL have a bounded token
+wait. Credentials SHALL remain scoped to the configured account.
 
 #### Scenario: The configured target is validated
 
@@ -54,13 +54,19 @@ Credential state SHALL belong to the instance, not the first attempt.
 
 - **WHEN** an attempt is canceled while waiting on a cold or expired token
 - **THEN** its wait SHALL remain bounded and the canceled attempt SHALL NOT start model I/O
-- **AND** any outstanding refresh SHALL remain bounded independently; a canceled caller SHALL NOT poison the durable credential state
+- **AND** a canceled caller SHALL NOT poison the refresh for another caller
 
-#### Scenario: Token exchange fails
+#### Scenario: Provider-owned credential retrieval outlasts the wait deadline
 
-- **WHEN** a Google token exchange fails with a response containing sensitive data
-- **THEN** Gateway-produced errors and diagnostics SHALL NOT disclose the token exchange response body or credentials
-- **AND** ordinary native inference responses and caller-owned request metadata SHALL NOT be rewritten for that protection
+- **WHEN** the deployment credential source has not returned at the token-wait deadline
+- **THEN** the caller SHALL stop waiting without inference on that candidate
+- **AND** the SDK SHALL retain the single in-flight refresh slot for that constructed model until the source returns, without spawning a replacement
+
+#### Scenario: Credential retrieval fails before inference
+
+- **WHEN** a configured Vertex unary call or stream setup fails during credential retrieval
+- **THEN** the candidate SHALL pass only a safe auth failure or context outcome into routing and attempt observation, without retaining the underlying credential error, body or cause
+- **AND** existing retry and attribution rules SHALL still apply; native inference responses and caller-owned request metadata SHALL NOT be rewritten
 
 ### Requirement: Vertex candidates stay in configured discovery and execution
 
