@@ -42,6 +42,10 @@ Without an implemented Vertex listing adapter, the existing health and available
 - **WHEN** health is run on a valid saved catalog that includes Vertex
 - **THEN** the Vertex provider and its individual primary or fallback targets SHALL report `notChecked` and any other providers SHALL retain their existing behavior
 
+#### Scenario: Unsupported providers do not consume probe slots
+- **WHEN** unsupported providers sort before providers with a listing adapter
+- **THEN** health SHALL count only supported providers against the provider probe cap and retain all unsupported providers and targets as `notChecked`
+
 #### Scenario: Authorized writer lists one Vertex provider
 - **WHEN** an authorized available-models request selects a saved Vertex provider
 - **THEN** it SHALL return `notChecked` and an empty `modelIds` array with no Vertex provider requests

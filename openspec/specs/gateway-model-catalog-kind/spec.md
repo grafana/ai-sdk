@@ -265,6 +265,10 @@ A saved `vertex` provider SHALL require public `project` and `location` using th
 - **WHEN** a writer omits a required destination field, sets an invalid destination or supplies a Vertex endpoint even if allowlisted for another provider
 - **THEN** admission SHALL refuse the write with a field-path error that does not echo the value, without contacting the provider
 
+#### Scenario: Known forbidden destination and credential fields survive schema pruning
+- **WHEN** a writer supplies a nonempty `tokenURI`, `token_uri`, or `credentialFile` on a saved provider
+- **THEN** the generated schema SHALL preserve the field for admission to refuse it without echoing its value
+
 ### Requirement: Validate new inline Vertex credentials
 Vertex SHALL require a service-account credential as a JSON string with `clientEmail` and `privateKey` in `secure.<instance>.create` on creation. Admission SHALL apply existing write limits and validate new inline credentials offline. It SHALL NOT decrypt retained values, contact Google, or claim to verify remote key acceptance, IAM, model availability, quota, or billing.
 

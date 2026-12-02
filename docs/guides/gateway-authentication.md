@@ -399,8 +399,8 @@ secure:
 
 The example uses placeholders. Encode PEM newlines in the JSON string and
 send the actual credential only in `secure.team-vertex.create`. Do not send
-the full Google credential file or set a token URL, custom inference endpoint
-or auth mode. The Gateway uses the named provider's explicit key and Google's
+the full Google credential file or set `credentialFile`, `tokenURI`,
+`token_uri`, a custom inference endpoint, or an auth mode. The Gateway uses the named provider's explicit key and Google's
 fixed token endpoint; neither the operator account nor deployment identity
 can substitute for it. Saving checks the key locally, not Google IAM,
 entitlement, quota or billing.

@@ -8,6 +8,8 @@ export interface Provider {
 	apiKeyEnv?: string;
 	serviceAccountKeyEnv?: string;
 	tokenURI?: string;
+	token_uri?: string;
+	credentialFile?: string;
 	quotaProject?: string;
 	baseURL?: string;
 	providerName?: string;

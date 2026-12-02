@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/manifestdata"
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
 )
 
@@ -18,6 +19,42 @@ func savedVertexCredential(t *testing.T, key gatewayVertexKey) string {
 	wire, err := json.Marshal(map[string]string{"clientEmail": key.email, "privateKey": sdk["private_key"]})
 	require.NoError(t, err)
 	return string(wire)
+}
+
+func TestCatalogAdmission_VertexForbiddenProviderFields(t *testing.T) {
+	key := savedVertexCredential(t, newGatewayVertexKey(t, "forbidden-vertex-field@example.invalid"))
+	secure := map[string]any{"gcp": map[string]any{"create": key}}
+
+	var schemaProperties map[string]bool
+	for _, kind := range manifestdata.LocalManifest().ManifestData.Versions[0].Kinds {
+		if kind.Kind == "ModelCatalog" {
+			components, err := kind.Schema.AsOpenAPI3()
+			require.NoError(t, err)
+			schemaProperties = make(map[string]bool)
+			for name := range components.Schemas["Provider"].Value.Properties {
+				schemaProperties[name] = true
+			}
+			break
+		}
+	}
+	require.NotEmpty(t, schemaProperties)
+
+	for _, field := range []string{"tokenURI", "token_uri", "credentialFile"} {
+		t.Run(field, func(t *testing.T) {
+			h := newHarness(t, platformhost.TopologyCloud)
+			token := h.serviceToken(t, testInternalService)
+			assert.True(t, schemaProperties[field], "generated schema must preserve the forbidden field for admission")
+			providers := map[string]any{"gcp": map[string]any{
+				"type": "vertex", "project": "saved-project", "location": "global",
+				field: "forbidden-value-sentinel",
+			}}
+			status, body := sendObject(t, t.Context(), http.MethodPost, catalogURL(h.server.URL, ""), token, catalogDocument(t, providers, secure))
+			assert.Equal(t, http.StatusBadRequest, status)
+			assert.Contains(t, body, "providers.gcp."+field+" is not supported")
+			assert.NotContains(t, body, "forbidden-value-sentinel")
+		})
+	}
+	assert.False(t, schemaProperties["futureLabel"], "unrelated fields are not reserved")
 }
 
 func TestCatalogAdmission_VertexRotationAndTypeChange(t *testing.T) {

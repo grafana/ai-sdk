@@ -63,7 +63,7 @@ flowchart LR
     end
     subgraph outbound[Outbound provider adapters]
       anthropic[Anthropic Messages]
-      vertex[Claude on Vertex AI: operator catalog only]
+      vertex[Claude on Vertex AI: operator and saved catalogs]
       openai[OpenAI Responses]
       compatible[OpenAI-compatible Chat Completions]
     end

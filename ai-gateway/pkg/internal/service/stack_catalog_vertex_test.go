@@ -22,6 +22,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 	providerv4 "github.com/grafana/ai-sdk/ai-gateway/providerwire/v4"
 	"github.com/grafana/ai-sdk/fallback"
+	"github.com/grafana/ai-sdk/provider"
 )
 
 func savedVertexStack(t *testing.T, email string) StackCatalog {
@@ -95,6 +96,7 @@ func TestSelectStackCatalog_VertexFailuresAndFallback(t *testing.T) {
 		reject, filter         bool
 		fallback, stream       bool
 		postCommit             bool
+		echoKeyFields          bool
 		status                 int
 		exchanges, models, alt int32
 	}{
@@ -106,10 +108,15 @@ func TestSelectStackCatalog_VertexFailuresAndFallback(t *testing.T) {
 		{name: "remote rejection falls back", reject: true, fallback: true, status: 200, exchanges: 1, alt: 1},
 		{name: "remote rejection SSE falls back", reject: true, fallback: true, stream: true, status: 200, exchanges: 1, alt: 1},
 		{name: "unmarked native inference 400 remains distinct", fallback: true, status: 424, exchanges: 1, models: 1},
+		{name: "parsed saved fields in native error summary", echoKeyFields: true, status: 424, exchanges: 1, models: 1},
 		{name: "post-commit native stream error cannot fall back", fallback: true, stream: true, postCommit: true, status: 200, exchanges: 1, models: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stack := savedVertexStack(t, issuer)
+			var credential map[string]string
+			if tc.echoKeyFields {
+				require.NoError(t, json.Unmarshal([]byte(stack.Keys["claude"]), &credential))
+			}
 			if tc.local {
 				stack.Keys["claude"] = "malformed-vertex-credential-sentinel"
 			}
@@ -140,7 +147,15 @@ func TestSelectStackCatalog_VertexFailuresAndFallback(t *testing.T) {
 						open, _, _ := strings.Cut(seamAnthropicStream, "event: message_delta")
 						return response(r, 200, "text/event-stream", open+"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"native inference refused\"}}\n\n"), nil
 					}
-					return response(r, 400, "application/json", `{"type":"error","error":{"type":"invalid_request_error","message":"native inference refused"}}`), nil
+					message := "native inference refused"
+					if tc.echoKeyFields {
+						message += ": account " + credential["clientEmail"] + "; key " + credential["privateKey"] + "; retain other details"
+					}
+					encoded, err := json.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": "invalid_request_error", "message": message}})
+					if err != nil {
+						return nil, err
+					}
+					return response(r, 400, "application/json", string(encoded)), nil
 				case "api.anthropic.com":
 					alt.Add(1)
 					assert.Equal(t, "gpt-catalog-key", r.Header.Get("X-Api-Key"))
@@ -190,6 +205,26 @@ func TestSelectStackCatalog_VertexFailuresAndFallback(t *testing.T) {
 			if tc.models == 1 {
 				assert.Contains(t, public, "native inference refused")
 				assert.NotContains(t, public, "upstream token exchange failed")
+			}
+			if tc.echoKeyFields {
+				const expected = "native inference refused: account [REDACTED]; key [REDACTED]; retain other details"
+				assert.True(t, strings.Contains(public, expected), "public failure summary must redact parsed key fields only")
+				views := responseOverviews(t, public)
+				require.Len(t, views, 1)
+				require.Len(t, views[0].Attempts, 1)
+				require.NotNil(t, views[0].Attempts[0].Error)
+				assert.True(t, views[0].Attempts[0].Error.Message == expected, "attempt summary must redact parsed key fields only")
+				selected, err := SelectStackCatalog(ctx, stack, "default", nil, StackCatalogOptions{Client: client})
+				require.NoError(t, err)
+				_, err = selected.Model.DoGenerate(ctx, provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}, MaxOutputTokens: new(16)})
+				var native *provider.APICallError
+				require.ErrorAs(t, err, &native)
+				assert.Equal(t, http.StatusBadRequest, native.StatusCode)
+				var raw struct {
+					Error struct{ Message string }
+				}
+				require.NoError(t, json.Unmarshal([]byte(native.ResponseBody), &raw))
+				assert.True(t, raw.Error.Message == "native inference refused: account "+credential["clientEmail"]+"; key "+credential["privateKey"]+"; retain other details", "summary redaction must not rewrite the native error body")
 			}
 			var generation []byte
 			if exchanges.Load() > 0 {

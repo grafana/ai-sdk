@@ -74,6 +74,8 @@ func checkPolicy(spec v1alpha1.Spec) error {
 			{"apiKeyEnv", provider.ApiKeyEnv},
 			{"serviceAccountKeyEnv", provider.ServiceAccountKeyEnv},
 			{"tokenURI", provider.TokenURI},
+			{"token_uri", provider.TokenUri},
+			{"credentialFile", provider.CredentialFile},
 			{"quotaProject", provider.QuotaProject},
 		} {
 			if deref(field.value) != "" {

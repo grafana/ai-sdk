@@ -93,6 +93,9 @@
                                     "baseURL": {
                                         "type": "string"
                                     },
+                                    "credentialFile": {
+                                        "type": "string"
+                                    },
                                     "location": {
                                         "type": "string"
                                     },
@@ -121,6 +124,9 @@
                                         "type": "boolean"
                                     },
                                     "tokenURI": {
+                                        "type": "string"
+                                    },
+                                    "token_uri": {
                                         "type": "string"
                                     },
                                     "type": {

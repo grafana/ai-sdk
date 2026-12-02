@@ -11,6 +11,8 @@ type Provider struct {
 	ApiKeyEnv                 *string  `json:"apiKeyEnv,omitempty"`
 	ServiceAccountKeyEnv      *string  `json:"serviceAccountKeyEnv,omitempty"`
 	TokenURI                  *string  `json:"tokenURI,omitempty"`
+	TokenUri                  *string  `json:"token_uri,omitempty"`
+	CredentialFile            *string  `json:"credentialFile,omitempty"`
 	QuotaProject              *string  `json:"quotaProject,omitempty"`
 	BaseURL                   *string  `json:"baseURL,omitempty"`
 	ProviderName              *string  `json:"providerName,omitempty"`
