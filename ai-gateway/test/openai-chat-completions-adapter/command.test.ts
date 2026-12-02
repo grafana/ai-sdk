@@ -409,6 +409,24 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
             }
           }
           if (backend === 'openai-compatible') {
+            for (const [field, other, limit] of [
+              ['max_tokens', 'max_completion_tokens', 17],
+              ['max_completion_tokens', 'max_tokens', 29],
+            ] as const) {
+              const params = { model: 'chat', messages, [field]: limit };
+              const completion = await client.chat.completions.create(params);
+              assert.equal(completion.choices[0].message.content, 'hello');
+              const unaryBody = requests.at(-1)!;
+              const stream = await client.chat.completions.create({ ...params, stream: true });
+              let text = '';
+              for await (const chunk of stream) text += chunk.choices[0]?.delta.content ?? '';
+              assert.equal(text, 'hello');
+              for (const body of [unaryBody, requests.at(-1)!]) {
+                assert.equal(body[field], limit, JSON.stringify(body));
+                assert.ok(!(other in body));
+                assert.ok(!('maxTokensField' in body));
+              }
+            }
             partialNext = true;
             const partial = await client.chat.completions.create({ model: 'chat', messages, tools });
             assert.equal(partial.choices[0].finish_reason, 'length');

@@ -70,6 +70,10 @@ omitted function strictness separately to each native fallback candidate,
 without overwriting the resolved prompt or settings. These Chat defaults do
 not change ProviderWire requests.
 
+For OpenAI-compatible backends, send either `max_tokens` or
+`max_completion_tokens`. The gateway sends the effective limit under the
+field name you chose, for both unary and streaming calls.
+
 Structured response and function schemas support self-contained JSON Schema,
 including local references and unions produced by SDK helpers such as
 `zodResponseFormat`. Schema compilation never loads external files or URLs.

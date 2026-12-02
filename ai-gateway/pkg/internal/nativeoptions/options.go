@@ -143,7 +143,7 @@ func Compatible(options provider.CallOptions, providerName string) error {
 	name, _, _ := strings.Cut(providerName, ".")
 	name = strings.TrimSpace(name)
 	for _, namespace := range []string{name, compatibleCamelName(name)} {
-		if err := refuseNativeFields(options.ProviderOptions, namespace, "model", "response_format", "functions", "function_call"); err != nil {
+		if err := refuseNativeFields(options.ProviderOptions, namespace, "model", "response_format", "functions", "function_call", "max_tokens", "max_completion_tokens"); err != nil {
 			return err
 		}
 	}
