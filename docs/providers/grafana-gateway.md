@@ -348,9 +348,10 @@ Read `apiKey` from your server's secret store. Other provider settings still go
 under the provider's own options, such as `openai`.
 
 - Send the key on every call, including follow-up calls in a conversation.
-- List several accounts in priority order to fall back between them. An
-  authentication failure stops the fallback.
-- Leave out `baseURL` to use the provider's own endpoint. Another endpoint
+- List several accounts in priority order. The Gateway tries the next account
+  only on an eligible failure before output or effects; a nonretryable provider
+  authentication error stops the chain.
+- Leave out `baseURL` to use the provider's own endpoint. For Anthropic and OpenAI, another endpoint
   must be one the operator lists in
   [`custom_endpoints`](../../ai-gateway/README.md#custom-endpoints); any other
   gets the `400` BYOK credentials error, which doesn't name the endpoint.
@@ -359,6 +360,27 @@ under the provider's own options, such as `openai`.
 Calls with your own key do not use the Gateway's configured models or aliases.
 To see which of your accounts were tried, read the
 [execution overview](#inspect-execution-overviews-and-failures).
+
+### Bring a Bedrock account
+
+On the Cloud ProviderWire route, select `bedrock/<model-id>` or
+`bedrock/<inference-profile-id-or-ARN>` and send `accessKeyId` and
+`secretAccessKey` under `providerOptions.gateway.byok.bedrock`. With the Go
+client, use the corresponding fields of `grafana.BYOKAccount`. In TypeScript,
+put the account in the array as `{ accessKeyId, secretAccessKey, region }`.
+
+`region` is optional: Grafana defaults it to `us-east-1`. The region determines
+both the HTTPS Bedrock Runtime endpoint and the SigV4 signing region. An
+explicit `baseURL` equal to that native endpoint counts as unset; another
+region, path, port or proxy is refused even if the operator lists it. AWS may
+route a cross-region inference profile beyond the endpoint's region.
+
+This Grafana request contract rejects a submitted `sessionToken`, including an
+empty or null value. This is not a statement about AWS STS or Vercel's service.
+The Gateway never substitutes ambient credentials or an operator or saved
+account. The request options and local request metadata or errors returned by
+either client may still contain the submitted credentials. Don't log those
+objects directly; use credential-aware capture.
 
 ## Route a call to other models and providers
 
@@ -489,9 +511,10 @@ resources. See [AWS Converse permissions](https://docs.aws.amazon.com/bedrock/la
 
 Startup checks the catalog without contacting AWS or checking invocation
 permissions. Only callers authorized for the operator catalog can discover
-and invoke these IDs and aliases. Bedrock is not available through BYOK or
-saved stack catalogs. To roll back, restore the previous target for the alias
-and remove the Bedrock instance when no routes use it.
+and invoke these IDs and aliases. [Bedrock BYOK](#bring-a-bedrock-account) uses
+request credentials instead of the workload identity. Bedrock is not available
+in saved stack catalogs. To roll back a configured route, restore the previous
+target for the alias and remove the Bedrock instance when no routes use it.
 
 ## Structured output
 

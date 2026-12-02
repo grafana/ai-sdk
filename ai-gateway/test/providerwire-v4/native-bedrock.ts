@@ -56,6 +56,7 @@ export async function startBedrock() {
     scenario: "success",
     release: undefined as (() => void) | undefined,
     canceled: false,
+    byokFailures: new Map<string, { status: number; secret: string }>(),
   };
   const usage = { inputTokens: 8, outputTokens: 4, totalTokens: 12, cacheReadInputTokens: 2 };
   const server = createServer(async (request, response) => {
@@ -82,8 +83,18 @@ export async function startBedrock() {
     }
     const auth = String(headers.authorization);
     const signature = auth.split("Signature=")[1] ?? "";
-    const text = scenario === "echo"
-      ? "Capacity is busy: " + [
+    const accessKeyId = auth.match(/Credential=([^/]+)\//)?.[1] ?? "";
+    const byokFailure = state.byokFailures.get(accessKeyId);
+    if (byokFailure && scenario !== "byok-late") {
+      response.writeHead(byokFailure.status, options).end(JSON.stringify({
+        message: `Bedrock capacity is busy: ${accessKeyId} ${byokFailure.secret} ${signature}`,
+        code: "capacity",
+      }));
+      return;
+    }
+    const text = scenario === "byok-late" && byokFailure
+      ? `Capacity is busy: ${accessKeyId} ${byokFailure.secret} ${signature}`
+      : scenario === "echo" ? "Capacity is busy: " + [
           bedrockTestCredentials.AWS_ACCESS_KEY_ID,
           bedrockTestCredentials.AWS_SECRET_ACCESS_KEY,
           bedrockTestCredentials.AWS_SESSION_TOKEN,
@@ -165,7 +176,7 @@ export async function startBedrock() {
       }
     }
     end(index);
-    if (scenario === "late" || scenario === "tool-then-fail") {
+    if (scenario === "late" || scenario === "byok-late" || scenario === "tool-then-fail") {
       response.end(frame("modelStreamErrorException", failure, true));
       return;
     }

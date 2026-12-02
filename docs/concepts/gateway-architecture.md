@@ -6,8 +6,8 @@ The operator decides whether `assistant` calls Anthropic, Amazon Bedrock
 Converse, OpenAI Responses or an OpenAI-compatible service and whether it has
 backup models. On this configured-account path, the application does not need
 the operator's provider credentials. Bedrock uses the plugin deployment's AWS
-workload credentials. The separate Cloud path accepts caller-supplied Anthropic or OpenAI
-credentials for each request (BYOK).
+workload credentials. The separate Cloud path accepts caller-supplied Anthropic,
+OpenAI or Bedrock credentials for each request (BYOK).
 
 The protocol the client speaks and the provider the Gateway calls are separate
 choices. They still need compatible capabilities: translating a request does
@@ -55,7 +55,7 @@ flowchart LR
       select[Account-access selection]
       catalog[Public model catalog]
       stack[Stack catalog from the route's ModelCatalog]
-      byok[Cloud request accounts: Anthropic or OpenAI]
+      byok[Cloud request accounts: Anthropic, OpenAI or Bedrock]
       compose[Request routing: models, order, only]
       logical[Logical model observation]
       extensions[Extension pipeline]
@@ -470,12 +470,14 @@ and the verified token, not from a caller choosing a different model name:
   access; the selector decodes the provider/model destination and credentials
   from the call-level `gateway.byok` controls, plus one destination per
   `gateway.models` selector. The [BYOK engine](../../ai-gateway/pkg/internal/byok/model.go)
-  constructs one chain of request-local Anthropic or OpenAI accounts, ordered by
+  constructs one chain of request-local Anthropic, OpenAI or Bedrock accounts, ordered by
   the same routing composition, under the requested selector as its logical
   identity; the runtime observes it after selection like any other selection. The selection carries the destination expected
   at each attempt position, which the BYOK execution overview is checked
   against. It does not consult the
-  configured catalog or fall back to server-held keys. This host supplies no custom base-URL approval map.
+  configured catalog or fall back to server-held keys. Direct Anthropic and
+  OpenAI can use a listed custom endpoint. Bedrock signs with the selected
+  request account and its resolved region, to the native endpoint only.
 - **Catalog:** on a `ModelCatalog`'s routes, any verified user, service account
   or service acting alone whose token covers the namespace gets catalog access,
   whatever the `access_mode`; Grafana's declared checks decide who may invoke.

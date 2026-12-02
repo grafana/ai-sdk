@@ -150,6 +150,8 @@ var (
 	ErrReservedProviderOptions = errors.New("execution: reserved provider options")
 	// ErrInvalidBYOK reports invalid or unsupported BYOK credentials.
 	ErrInvalidBYOK = errors.New("execution: invalid BYOK credentials")
+	// ErrBedrockSessionToken reports a submitted session token on a Bedrock request account.
+	ErrBedrockSessionToken = errors.New("execution: bedrock BYOK session token is unsupported")
 	// ErrInvalidBYOKSelector reports a model ID that BYOK cannot select.
 	ErrInvalidBYOKSelector = errors.New("execution: invalid BYOK model selector")
 	// ErrUnsupportedGatewayControl reports a gateway control the caller's access

@@ -25,8 +25,11 @@ func (GatewayOptions) ProviderKey() string { return "gateway" }
 
 // BYOKAccount is one request-supplied provider account.
 type BYOKAccount struct {
-	APIKey       string `json:"apiKey"`
-	BaseURL      string `json:"baseURL,omitempty"`
-	Organization string `json:"organization,omitempty"`
-	Project      string `json:"project,omitempty"`
+	APIKey          string `json:"apiKey,omitempty"`
+	BaseURL         string `json:"baseURL,omitempty"`
+	Organization    string `json:"organization,omitempty"`
+	Project         string `json:"project,omitempty"`
+	AccessKeyID     string `json:"accessKeyId,omitempty"`
+	SecretAccessKey string `json:"secretAccessKey,omitempty"`
+	Region          string `json:"region,omitempty"`
 }

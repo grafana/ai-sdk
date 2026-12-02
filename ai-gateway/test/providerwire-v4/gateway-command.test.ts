@@ -557,18 +557,28 @@ describe("stack-catalog routes through the authenticated command", () => {
       const streamed = streamText({ model, prompt: "normal-stream", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) });
       assert.equal(await streamed.text, "hello from fake Anthropic stream");
       assert.equal(await streamed.finishReason, "stop");
-      const options = { prompt: [{ role: "user", content: [{ type: "text", text: "normal-stream" }] }], maxOutputTokens: 32 };
+      const options: LanguageModelV4CallOptions = { prompt: [{ role: "user", content: [{ type: "text", text: "normal-stream" }] }], maxOutputTokens: 32 };
       for (const mode of ["generate", "stream"] as const) {
         const go = await captureGoClient(goClientBinaryPath, { baseURL, serviceAccountToken: TEST_TOKEN, modelID: "team-model", mode, options });
         assert.equal(go.error, undefined, JSON.stringify(go.error));
         assert.ok(JSON.stringify(go).includes(mode === "stream" ? "hello from fake Anthropic stream" : "hello from fake Anthropic"));
       }
 
+      const refused = { ...options, providerOptions: { gateway: { byok: { bedrock: [{ accessKeyId: "dummy-request-id", secretAccessKey: "dummy-request-secret" }] } } } };
+      for (const mode of ["generate", "stream"] as const) {
+        await assert.rejects(async () => mode === "generate" ? await model.doGenerate(refused) : await model.doStream(refused), (error: any) => {
+          assert.equal(error.statusCode, 400);
+          assert.doesNotMatch(String(error.message), /dummy-request/);
+          return true;
+        });
+        const go = await captureGoClient(goClientBinaryPath, { baseURL, serviceAccountToken: TEST_TOKEN, modelID: "team-model", mode, options: refused });
+        assert.equal(go.error?.statusCode, 400);
+      }
       assert.equal(native.requests.length, 4);
       assert.ok(native.requests.every(request => request.apiKey === CATALOG_KEY));
       assert.deepEqual(native.violations, []);
       const metrics = await gateway.metrics();
-      assert.match(metrics, /grafana_ai_gateway_access_decisions_total\{decision="catalog"\} 7$/m);
+      assert.match(metrics, /grafana_ai_gateway_access_decisions_total\{decision="catalog"\} 11$/m);
       assert.match(metrics, /model="catalog"/);
       await gateway.stop();
       assert.equal((gateway.stderr + metrics).includes(CATALOG_KEY), false);

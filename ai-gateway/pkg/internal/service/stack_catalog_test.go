@@ -257,6 +257,7 @@ func TestSelectStackCatalog_Refusals(t *testing.T) {
 		err     error
 	}{
 		{name: "byok accounts", gateway: `{"byok":{"anthropic":[{"apiKey":"request-key"}]}}`, err: execution.ErrUnsupportedGatewayControl},
+		{name: "bedrock byok accounts", gateway: `{"byok":{"bedrock":[{"accessKeyId":"request-key","secretAccessKey":"request-secret"}]}}`, err: execution.ErrUnsupportedGatewayControl},
 		{name: "unknown control", gateway: `{"sort":"cost"}`, err: execution.ErrUnsupportedGatewayControl},
 		{name: "byok before an invalid catalog", catalog: withKeys(nil), gateway: `{"byok":{}}`, err: execution.ErrUnsupportedGatewayControl},
 		{name: "malformed controls", gateway: `{"models":"balanced"}`, err: execution.ErrRoutingControls},

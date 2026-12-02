@@ -277,8 +277,9 @@ describe("Go and exact-pinned Gateway differential", () => {
     } finally { await server.stop(); }
   });
 
-  for (const [name, gateway] of [
+  for (const [name, gateway, modelID = "grafana/assistant"] of [
     ["routing and request-account controls", routingGatewayOptions],
+    ["Bedrock request accounts", { byok: { bedrock: [{ accessKeyId: "dummy-first", secretAccessKey: "dummy-secret-1" }, { accessKeyId: "dummy-next", secretAccessKey: "dummy-secret-2", region: "us-west-2" }], openai: [{ apiKey: "unchanged-direct" }] } }, "bedrock/profile"],
     ["explicit empty only", { only: [] }],
   ] as const) {
     for (const streaming of [false, true]) it(`matches typed GatewayOptions with pinned GatewayProviderOptions for ${name} (streaming=${streaming})`, async () => {
@@ -286,10 +287,10 @@ describe("Go and exact-pinned Gateway differential", () => {
       const server = await endpoint(body, 200, streaming ? "text/event-stream" : "application/json");
       try {
         const options: LanguageModelV4CallOptions = { prompt: [{ role: "user", content: [{ type: "text", text: "route" }] }], providerOptions: { gateway: structuredClone(gateway), anthropic: { sendReasoning: false } } };
-        const model = createGateway({ apiKey: "test-key", baseURL: server.baseURL, headers: { "x-access-token": "access-token" } })("grafana/assistant");
+        const model = createGateway({ apiKey: "test-key", baseURL: server.baseURL, headers: { "x-access-token": "access-token" } })(modelID);
         if (streaming) { for await (const _part of (await model.doStream(options)).stream) { /* drain */ } } else await model.doGenerate(options);
         const go = await captureGoClient(binary, {
-          baseURL: server.baseURL, accessToken: "access-token", modelID: "grafana/assistant", mode: streaming ? "stream" : "generate",
+          baseURL: server.baseURL, accessToken: "access-token", modelID, mode: streaming ? "stream" : "generate",
           options: { prompt: options.prompt, providerOptions: { anthropic: { sendReasoning: false } } }, gatewayOptions: gateway,
         });
         assert.equal(go.error, undefined);

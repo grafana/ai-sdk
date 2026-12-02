@@ -87,6 +87,8 @@ func selectBYOK(id string, controls routing.Controls, options BYOKOptions) (exec
 	switch {
 	case errors.Is(err, byok.ErrInvalidSelector):
 		return execution.Selection{}, execution.ErrInvalidBYOKSelector
+	case errors.Is(err, byok.ErrBedrockSessionToken):
+		return execution.Selection{}, execution.ErrBedrockSessionToken
 	case errors.Is(err, byok.ErrInvalidRequest):
 		return execution.Selection{}, execution.ErrInvalidBYOK
 	case err != nil:

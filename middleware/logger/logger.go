@@ -11,6 +11,7 @@ import (
 	"os"
 	"reflect"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/grafana/ai-sdk/internal/streamrecover"
@@ -573,7 +574,44 @@ func jsonValueAttr(key string, value any, size int, capture CaptureOptions) slog
 	if size > capture.MaxJSONBytes {
 		return truncatedJSONAttr(key, value, size)
 	}
+	redactBedrockRequestAccount(key, value)
 	return slog.Any(key, value)
+}
+
+func redactBedrockRequestAccount(key string, value any) {
+	options, _ := value.(map[string]any)
+	switch key {
+	case "ai_sdk.request.body":
+		options, _ = options["providerOptions"].(map[string]any)
+	case "ai_sdk.request.provider_options":
+	default:
+		return
+	}
+	gateway, _ := options["gateway"].(map[string]any)
+	for field, raw := range gateway {
+		if !strings.EqualFold(field, "byok") {
+			continue
+		}
+		byok, _ := raw.(map[string]any)
+		switch accounts := byok["bedrock"].(type) {
+		case []any:
+			for _, entry := range accounts {
+				if account, ok := entry.(map[string]any); ok {
+					redactBedrockAccountFields(account)
+				}
+			}
+		case map[string]any:
+			redactBedrockAccountFields(accounts)
+		}
+	}
+}
+
+func redactBedrockAccountFields(account map[string]any) {
+	for name := range account {
+		if strings.EqualFold(name, "accessKeyId") || strings.EqualFold(name, "secretAccessKey") {
+			account[name] = redactedValue
+		}
+	}
 }
 
 func truncatedJSONAttr(key string, value any, size int) slog.Attr {
