@@ -84,9 +84,12 @@ multi-region). No `baseURL` or inline key.
   a blocked cold/expired refresh: enforce the call's wait budget, bound any
   outstanding refresh separately and prevent a canceled attempt from sending
   inference after it returns. Do not promise that canceling one caller
-  interrupts a shared in-flight refresh. If the refreshed SDK cannot meet the
-  budget, review the SDK dependency before proceeding; do not add a second
-  OAuth implementation in Gateway.
+  interrupts a shared in-flight refresh. An alias reuses its constructed
+  candidate; the existing SDK caches tokens per constructed model, not
+  across all models of a named instance. Verify counts without relying on
+  sharing across model IDs. If the SDK cannot meet the budget, review the
+  dependency before proceeding; do not add a second OAuth implementation in
+  Gateway.
 - Place the candidate in `pkg/internal/service/catalog.go`, with
   `execution.TargetAnthropic` for the existing per-attempt ingress
   translators. This target describes request translation, not direct

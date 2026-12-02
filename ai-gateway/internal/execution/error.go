@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/grafana/ai-sdk/provider"
+	"golang.org/x/oauth2"
 )
 
 // Summary projects an event-local failure without retaining its native data.
@@ -30,8 +31,13 @@ func summarize(err error) *Failure {
 			}
 			break
 		}
-		if value, ok := current.(*provider.APICallError); ok && api == nil {
-			api = value
+		if api == nil {
+			switch value := current.(type) {
+			case *provider.APICallError:
+				api = value
+			case *oauth2.RetrieveError:
+				return &Failure{Message: "upstream token exchange failed"}
+			}
 		}
 	}
 	if api == nil {

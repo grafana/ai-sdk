@@ -75,9 +75,10 @@ models:
         model: gpt-5
 ```
 
-Each provider needs a `type` (`anthropic`, `openai` or `openai-compatible`)
-and an `apiKeyEnv`. An `openai-compatible` provider also needs a `baseURL`;
-the other types use it to replace the provider's default endpoint. Set
+`anthropic`, `openai` and `openai-compatible` providers require `apiKeyEnv`.
+An `openai-compatible` provider also needs `baseURL`; the other API-key types
+use it to replace the provider's default endpoint. For a `vertex` provider, see
+[Use Claude on Vertex AI in the operator catalog](../docs/guides/gateway-authentication.md#use-claude-on-vertex-ai-in-the-operator-catalog). Set
 `supportsStructuredOutputs: true` on an `openai-compatible` provider to send
 schema requests as JSON-schema response formats instead of JSON mode. It
 defaults to `false`, and setting it to `true` on other types fails at startup.

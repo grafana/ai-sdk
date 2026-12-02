@@ -46,7 +46,11 @@ type Provider struct {
 	ProviderName string `yaml:"providerName,omitempty"`
 	// SupportsStructuredOutputs enables JSON-schema response formats for an
 	// openai-compatible provider.
-	SupportsStructuredOutputs bool `yaml:"supportsStructuredOutputs,omitempty"`
+	SupportsStructuredOutputs bool       `yaml:"supportsStructuredOutputs,omitempty"`
+	Project                   string     `yaml:"project,omitempty"`
+	Location                  string     `yaml:"location,omitempty"`
+	Auth                      VertexAuth `yaml:"auth,omitempty"`
+	ServiceAccountKeyEnv      *string    `yaml:"serviceAccountKeyEnv,omitempty"`
 }
 
 // Model configures one canonical public model and its aliases.
@@ -81,13 +85,14 @@ type ServerFallbacks struct {
 	AllowDefault bool     `yaml:"allowDefault,omitempty"`
 }
 
-// ResolvedProvider contains one startup-resolved provider secret.
+// ResolvedProvider contains startup-resolved provider settings and credentials.
 type ResolvedProvider struct {
 	Type                      string
 	APIKey                    string
 	BaseURL                   string
 	ProviderName              string
 	SupportsStructuredOutputs bool
+	Vertex                    *ResolvedVertex
 }
 
 // ParseModelCatalog validates exactly one bounded strict YAML model catalog
@@ -122,8 +127,7 @@ func ParseModelCatalog(document string) (File, error) {
 	return result, nil
 }
 
-// Validate validates an operator catalog: its shape and each provider's
-// apiKeyEnv reference.
+// Validate validates an operator catalog, including its credential references.
 func (file File) Validate() error { return file.validate(true) }
 
 // ValidateShape validates provider types and fields, provider references,
@@ -165,8 +169,23 @@ func (file File) validate(operator bool) error {
 			if strings.TrimSpace(namespace) == execution.ControlNamespace {
 				return fmt.Errorf("config: providers.%s.providerName %q is reserved by the runtime as the host provider-option namespace; rename the provider", name, execution.ControlNamespace)
 			}
+		case "vertex":
+			if !operator {
+				return fmt.Errorf("config: providers.%s.type vertex is only supported in the operator catalog", name)
+			}
+			if err := provider.validateVertex(name); err != nil {
+				return err
+			}
+			continue
 		default:
-			return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, openai or openai-compatible)", name, provider.Type)
+			supported := "anthropic, openai or openai-compatible"
+			if operator {
+				supported = "anthropic, openai, openai-compatible or vertex"
+			}
+			return fmt.Errorf("config: providers.%s.type %q is unsupported (want %s)", name, provider.Type, supported)
+		}
+		if provider.Project != "" || provider.Location != "" || provider.Auth != "" || provider.ServiceAccountKeyEnv != nil {
+			return fmt.Errorf("config: providers.%s sets Vertex fields on a non-Vertex provider", name)
 		}
 		if operator && strings.TrimSpace(provider.APIKeyEnv) == "" {
 			return fmt.Errorf("config: providers.%s.apiKeyEnv is required", name)
@@ -209,6 +228,9 @@ func (file File) validate(operator bool) error {
 		}
 		path := fmt.Sprintf("models.%s.primary", id)
 		providerType := file.Providers[model.Primary.Provider].Type
+		if err := validateVertexModel(path, providerType, model.Primary.Model); err != nil {
+			return err
+		}
 		if err := validateServerFallbacks(path, model.Primary.ServerFallbacks, providerType); err != nil {
 			return err
 		}
@@ -229,6 +251,9 @@ func (file File) validate(operator bool) error {
 			seenCandidates[keyOf(candidate)] = struct{}{}
 			path := fmt.Sprintf("models.%s.fallback[%d]", id, index)
 			providerType := file.Providers[candidate.Provider].Type
+			if err := validateVertexModel(path, providerType, candidate.Model); err != nil {
+				return err
+			}
 			if err := validateServerFallbacks(path, candidate.ServerFallbacks, providerType); err != nil {
 				return err
 			}
@@ -269,18 +294,37 @@ func (file File) ResolveProviderSecrets(lookupEnv LookupEnv) (map[string]Resolve
 		return nil, fmt.Errorf("config: environment lookup is nil")
 	}
 	values := make(map[string]string)
+	lookup := func(name string) string {
+		value, exists := values[name]
+		if !exists {
+			if found, ok := lookupEnv(name); ok {
+				value = found
+			}
+			values[name] = value
+		}
+		return value
+	}
 	resolved := make(map[string]ResolvedProvider, len(file.Providers))
 	for name, provider := range file.Providers {
-		value, exists := values[provider.APIKeyEnv]
-		if !exists {
-			var ok bool
-			value, ok = lookupEnv(provider.APIKeyEnv)
-			if !ok || value == "" {
+		switch provider.Type {
+		case "anthropic", "openai", "openai-compatible":
+			if strings.TrimSpace(provider.APIKeyEnv) == "" {
+				return nil, fmt.Errorf("config: providers.%s.apiKeyEnv is required", name)
+			}
+			value := lookup(provider.APIKeyEnv)
+			if value == "" {
 				return nil, fmt.Errorf("config: providers.%s.apiKeyEnv %q is unset or empty", name, provider.APIKeyEnv)
 			}
-			values[provider.APIKeyEnv] = value
+			resolved[name] = ResolvedProvider{Type: provider.Type, APIKey: value, BaseURL: provider.BaseURL, ProviderName: provider.ProviderName, SupportsStructuredOutputs: provider.SupportsStructuredOutputs}
+		case "vertex":
+			vertex, err := provider.resolveVertex(name, lookup)
+			if err != nil {
+				return nil, err
+			}
+			resolved[name] = ResolvedProvider{Type: provider.Type, Vertex: &vertex}
+		default:
+			return nil, fmt.Errorf("config: providers.%s.type is unsupported", name)
 		}
-		resolved[name] = ResolvedProvider{Type: provider.Type, APIKey: value, BaseURL: provider.BaseURL, ProviderName: provider.ProviderName, SupportsStructuredOutputs: provider.SupportsStructuredOutputs}
 	}
 	return resolved, nil
 }

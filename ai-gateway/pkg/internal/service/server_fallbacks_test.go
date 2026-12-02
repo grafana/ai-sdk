@@ -122,7 +122,7 @@ func serverFallbackCatalog(t *testing.T, client *http.Client, primary, backup *c
 	if withBackup {
 		route.Fallback = []config.Primary{{Provider: "backup", Model: "backend", ServerFallbacks: backup}}
 	}
-	created, err := BuildCatalog(config.File{Models: map[string]config.Model{"public": route}}, map[string]config.ResolvedProvider{
+	created, err := BuildCatalog(t.Context(), config.File{Models: map[string]config.Model{"public": route}}, map[string]config.ResolvedProvider{
 		"primary": {Type: "anthropic", APIKey: "primary-key", BaseURL: "https://primary.anthropic.test"},
 		"backup":  {Type: "anthropic", APIKey: "backup-key", BaseURL: "https://backup.anthropic.test"},
 	}, client, identityModelFactory)
