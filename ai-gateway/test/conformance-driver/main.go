@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/grafana/ai-sdk/ai-gateway/test/conformance-driver/messages"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 )
@@ -17,11 +18,19 @@ type input struct {
 	Model         string       `json:"model"`
 	Prompt        string       `json:"prompt"`
 	Scenario      chatScenario `json:"scenario"`
+	Driver        sdkDriver    `json:"driver"`
 	BackendKey    string       `json:"backendKey"`
 	HostOrigin    string       `json:"hostOrigin"`
 	DisconnectURL string       `json:"disconnectURL"`
 	CatalogKey    string       `json:"catalogKey"`
 }
+
+type sdkDriver string
+
+const (
+	driverOpenAIGo    sdkDriver = "openai-go"
+	driverAnthropicGo sdkDriver = "anthropic-go"
+)
 
 type capture struct {
 	Text      string   `json:"text"`
@@ -77,6 +86,19 @@ func run() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	switch in.Driver {
+	case driverAnthropicGo:
+		result, err := messages.Run(ctx, messages.Input{
+			BaseURL: in.BaseURL, Token: in.Token, Model: in.Model, Prompt: in.Prompt, Scenario: string(in.Scenario),
+		})
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
+	case "", driverOpenAIGo:
+	default:
+		return fmt.Errorf("unknown conformance SDK driver %q", in.Driver)
+	}
 	if in.Scenario == chatTextStreamScenario {
 		return json.NewEncoder(os.Stdout).Encode(streamChat(ctx, in))
 	}

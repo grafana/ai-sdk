@@ -101,7 +101,8 @@ export async function startPlatformHost({
         child.stdout.resume();
       };
     }).finally(() => dispose());
-    return { url: ready.url + ready.routePrefix + "/v1/", origin: ready.url, close, logs: () => logs };
+    const namespaceURL = ready.url + ready.routePrefix;
+    return { url: namespaceURL + "/v1/", namespaceURL, origin: ready.url, close, logs: () => logs };
   } catch (error) {
     const cleanup = await close().catch(String);
     throw new Error(`${error}\n${cleanup ?? logs}`);

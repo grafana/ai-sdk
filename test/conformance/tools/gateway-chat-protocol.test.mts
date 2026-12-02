@@ -33,7 +33,10 @@ test("Chat inventory retains each legacy protocol client/backend combination", (
     ...node.map(backend => `inbound/${scenario}/${backend}/openai-node`),
   ]);
   const protocolScenarios = new Set(expected.map(([scenario]) => scenario));
-  const rows = inboundInventory({ "openai-go": "test-go", "openai-node": "test-node" })
+  const rows = inboundInventory({
+    "openai-go": "test-go", "openai-node": "test-node",
+    "anthropic-go": "test-go", "anthropic-node": "test-node",
+  })
     .filter(row => row.inboundAPI === "openai-chat-completions" && protocolScenarios.has(row.scenario));
   assert.deepEqual(rows.map(row => row.id).sort(), ids.sort());
   for (const row of rows) {

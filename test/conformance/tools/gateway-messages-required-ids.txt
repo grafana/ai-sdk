@@ -1,0 +1,16 @@
+inbound/messages-api-key-only/anthropic-messages/anthropic-go
+inbound/messages-api-key-only/anthropic-messages/anthropic-node
+inbound/messages-refused-image/anthropic-messages/anthropic-go
+inbound/messages-refused-image/anthropic-messages/anthropic-node
+inbound/messages-responses-settings/openai-responses/anthropic-go
+inbound/messages-responses-settings/openai-responses/anthropic-node
+inbound/messages-settings/anthropic-messages/anthropic-go
+inbound/messages-settings/anthropic-messages/anthropic-node
+inbound/messages-stream-error/anthropic-messages/anthropic-go
+inbound/messages-stream-error/anthropic-messages/anthropic-node
+inbound/messages-stream-text/anthropic-messages/anthropic-go
+inbound/messages-stream-text/anthropic-messages/anthropic-node
+inbound/messages-tool-continuation/anthropic-messages/anthropic-go
+inbound/messages-tool-continuation/anthropic-messages/anthropic-node
+inbound/messages-unary-text/anthropic-messages/anthropic-go
+inbound/messages-unary-text/anthropic-messages/anthropic-node

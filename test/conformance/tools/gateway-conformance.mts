@@ -5,7 +5,7 @@ import { parse } from "yaml";
 import { runProviderWire } from "./gateway.mts";
 import { discoverMatrix, type Row } from "./gateway-matrix.mts";
 import { command } from "./gateway-runtime.mts";
-import { checkChatInventory, inboundInventory, runInbound, type InboundRow } from "./gateway-inbound.mts";
+import { checkChatInventory, checkMessagesInventory, inboundInventory, runInbound, type InboundRow } from "./gateway-inbound.mts";
 import { checkResults, scope, selectRows, selector, type Identity, type Result, type Selection } from "./gateway-conformance-report.mts";
 
 const tools = import.meta.dirname;
@@ -53,6 +53,8 @@ async function main() {
   const inbound = inboundInventory({
     "openai-go": pinnedModule(gateway, "github.com/openai/openai-go/v3"),
     "openai-node": deps.openai,
+    "anthropic-go": pinnedModule(gateway, "github.com/anthropics/anthropic-sdk-go/v2"),
+    "anthropic-node": deps["@anthropic-ai/sdk"],
   });
   const rows = selectRows<Identity>([...wireIdentities, ...inbound], filter);
   const controller = new AbortController();
@@ -84,6 +86,7 @@ async function main() {
     const selectedInbound: InboundRow[] = inbound.filter(row => inboundIDs.has(row.id));
     if (selectedInbound.length) {
       report.errors.push(...checkChatInventory(inbound).map(error => `required Chat inventory: ${error}`));
+      report.errors.push(...checkMessagesInventory(inbound).map(error => `required Messages inventory: ${error}`));
       const evidence = await runInbound(selectedInbound, gateway, tools, controller.signal, save, record, secret => secrets.add(secret));
       report.laneEvidence.inbound = evidence.metadata;
       report.errors.push(...evidence.errors.map(error => `inbound ${evidence.stage}: ${error}`));

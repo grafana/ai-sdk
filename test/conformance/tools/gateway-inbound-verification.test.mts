@@ -6,16 +6,19 @@ import test from "node:test";
 import { verifyInboundReport } from "./gateway-inbound-verification.mts";
 
 const checkout = "a".repeat(40);
-const ids = readFileSync(new URL("./gateway-chat-required-ids.txt", import.meta.url), "utf8").trim().split("\n");
+const chatIDs = readFileSync(new URL("./gateway-chat-required-ids.txt", import.meta.url), "utf8").trim().split("\n");
+const messagesIDs = readFileSync(new URL("./gateway-messages-required-ids.txt", import.meta.url), "utf8").trim().split("\n");
 
 function successfulReport() {
   const filter: Record<string, string> = { lane: "inbound" };
   const errors: string[] = [];
   return {
     scope: "full-lane", filter, candidate: { revision: checkout, checkoutStatus: "" },
-    expectedRows: [...ids],
-    rows: ids.map(id => ({ id, lane: "inbound", inboundAPI: "openai-chat-completions",
-      outcome: "passed", invoked: true, failedStage: null, errors: [] })),
+    expectedRows: [...chatIDs, ...messagesIDs],
+    rows: [
+      ...chatIDs.map(id => ({ id, inboundAPI: "openai-chat-completions" })),
+      ...messagesIDs.map(id => ({ id, inboundAPI: "anthropic-messages" })),
+    ].map(row => ({ ...row, lane: "inbound", outcome: "passed", invoked: true, failedStage: null, errors: [] })),
     errors,
   };
 }
@@ -31,22 +34,20 @@ test("the inbound gate only accepts one complete report from the current checkou
     writeFileSync(report, "not JSON");
     assert.throws(() => verifyInboundReport(output, checkout), SyntaxError);
     writeFileSync(report, JSON.stringify(successfulReport()));
-    assert.equal(verifyInboundReport(output, checkout), ids.length);
+    assert.equal(verifyInboundReport(output, checkout), chatIDs.length + messagesIDs.length);
     assert.throws(() => verifyInboundReport(output, "b".repeat(40)), /tested checkout SHA/);
 
-    const combined = successfulReport();
-    const messagesID = "inbound/messages-unary-text/anthropic-messages/anthropic-go";
-    combined.expectedRows.push(messagesID);
-    combined.rows.push({ ...combined.rows[0], id: messagesID, inboundAPI: "anthropic-messages" });
-    writeFileSync(report, JSON.stringify(combined));
-    assert.equal(verifyInboundReport(output, checkout), ids.length + 1);
-    combined.rows.pop();
-    writeFileSync(report, JSON.stringify(combined));
-    assert.throws(() => verifyInboundReport(output, checkout), new RegExp(`missing result: ${messagesID}`));
+    for (const id of [chatIDs[0], messagesIDs[0]]) {
+      const missing = successfulReport();
+      missing.expectedRows = missing.expectedRows.filter(expected => expected !== id);
+      missing.rows = missing.rows.filter(row => row.id !== id);
+      writeFileSync(report, JSON.stringify(missing));
+      assert.throws(() => verifyInboundReport(output, checkout), new RegExp(`missing result: ${id}`));
+    }
 
     for (const [change, failure] of [
       [(r) => { r.scope = "filtered"; }, /expected full-lane/],
-      [(r) => { r.filter.row = ids[0]; }, /expected unfiltered inbound/],
+      [(r) => { r.filter.row = chatIDs[0]; }, /expected unfiltered inbound/],
       [(r) => { r.candidate.checkoutStatus = " M fixture"; }, /clean checkout/],
       [(r) => { r.errors.push("inbound setup failed"); }, /harness errors/],
       [(r) => { r.rows.pop(); }, /missing result/],

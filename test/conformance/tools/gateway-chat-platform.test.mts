@@ -9,7 +9,10 @@ import { startNativeScript } from "./gateway-inbound-native.mts";
 import { checkChatInventory, inboundInventory } from "./gateway-inbound.mts";
 import { checkResults, type Result } from "./gateway-conformance-report.mts";
 
-const rows = inboundInventory({ "openai-go": "go-pin", "openai-node": "node-pin" });
+const rows = inboundInventory({
+  "openai-go": "go-pin", "openai-node": "node-pin",
+  "anthropic-go": "go-pin", "anthropic-node": "node-pin",
+});
 const compatible = chatPlatformScenarios.find(row => row.id === "chat-cancellation" && row.provider === "openai-compatible")!;
 const compatibleID = rows.find(row => row.contract === compatible)!.id;
 const postOutputID = rows.find(row => row.contract === postOutput)!.id;
@@ -77,11 +80,12 @@ test("mounted evidence: native count, missing result, held disconnect, catalog i
   compatible.checkOutcome(cancellation.capture);
   assert.throws(() => compatible.checkRequests(cancellation.requests, { held: true, prematureDisconnect: false }), /before teardown/);
   for (const topology of ["self-hosted", "cloud"]) {
-    const row = rows.find(row => row.scenario === `chat-catalog-${topology}`)!;
+    const contract = chatPlatformScenarios.find(scenario => scenario.id === `chat-catalog-${topology}`)!;
+    const row = rows.find(row => row.contract === contract)!;
     const catalog = witness(row.id);
     assert.equal(catalog.credentialMatched, true);
-    row.contract.checkRequests(catalog.requests, catalog.native);
-    row.contract.checkOutcome(catalog.capture);
+    contract.checkRequests(catalog.requests, catalog.native);
+    contract.checkOutcome(catalog.capture);
   }
   const truncated = witness(postOutputID);
   postOutput.checkOutcome(truncated.capture);

@@ -18,9 +18,10 @@ https://<grafana-host>/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/<names
 ```
 
 Send a Grafana service-account token as a **bearer token**. The Grafana platform
-authenticates the request before the plugin runs and rejects `x-api-key` with
-HTTP 403, so an Anthropic client's default API-key option does not work. Use the
-client's bearer or auth-token option instead. The token is never used as, or
+authenticates the request before the plugin runs and rejects credentials sent
+only in `x-api-key` (HTTP 403). Use the client's bearer or auth-token option.
+SDK option names do not guarantee which header is sent: some versions use a
+bearer header even for an API-key option. The token is never used as, or
 forwarded as, a provider credential; provider keys come from the Gateway's
 configuration. Catalog callers need `get` access to the catalog and its
 `messages` subresource. The `aigateway:modelinvoker` role, bound to Editor,

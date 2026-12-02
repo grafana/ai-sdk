@@ -738,7 +738,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/inbound-evidence"/{full,exact,cancellation}
 
       - name: Inbound inventory and oracle regression tests
-        run: pnpm --filter @ai-sdk/conformance-tools exec tsx --test gateway-conformance.test.mts gateway-inbound-native.test.mts gateway-inbound-verification.test.mts gateway-chat-protocol.test.mts gateway-chat-platform.test.mts
+        run: pnpm --filter @ai-sdk/conformance-tools exec tsx --test gateway-conformance.test.mts gateway-inbound-native.test.mts gateway-inbound-verification.test.mts gateway-chat-protocol.test.mts gateway-chat-platform.test.mts gateway-messages-scenarios.test.mts
 
       - name: Full inbound inventory (cold Go build cache)
         if: ${{ !cancelled() && steps.inbound-setup.outcome == 'success' }}
