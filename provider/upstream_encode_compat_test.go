@@ -120,6 +120,18 @@ func TestStreamPart_MarshalUpstreamShapes(t *testing.T) {
 		})
 	}
 
+	t.Run("tool-call emits empty string input", func(t *testing.T) {
+		got, err := json.Marshal(StreamPart{Type: PartToolCall, ToolCallID: "call_1", ToolName: "lookup"})
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"type":"tool-call","toolCallId":"call_1","toolName":"lookup","input":""}`, string(got))
+	})
+
+	t.Run("tool-input-end omits input", func(t *testing.T) {
+		got, err := json.Marshal(StreamPart{Type: PartToolInputEnd, ID: "call_1"})
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"type":"tool-input-end","id":"call_1"}`, string(got))
+	})
+
 	t.Run("tool-result emits flat result + isError", func(t *testing.T) {
 		p := StreamPart{
 			Type:             PartToolResult,
