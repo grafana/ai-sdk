@@ -1,0 +1,6 @@
+{"type":"start","messageId":"message-1"}
+{"type":"start-step"}
+{"type":"tool-input-available","toolCallId":"call-1","toolName":"transfer","input":{}}
+{"type":"tool-approval-request","approvalId":"approval-1","toolCallId":"call-1","reason":"over budget"}
+{"type":"finish-step"}
+{"type":"finish","finishReason":"tool-calls"}
