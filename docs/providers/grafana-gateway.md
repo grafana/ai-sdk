@@ -25,11 +25,13 @@ return no raw output.
 Raw events are for debugging. Their shape is whatever the provider sends and can
 change without notice, so do not build application logic on them. Events keep
 their JSON values but not their exact bytes: whitespace, key order and escaping
-can differ from the provider's. An event that is not valid JSON arrives as a raw
-part without a value. An event that repeats an object key or is not valid UTF-8
-is skipped. Provider error events pass through, so they can
-contain more detail than the Gateway's own errors. Treat raw events as
-sensitive. The Gateway does not log or export them.
+can differ from the provider's. The Gateway trims surrounding whitespace before
+validating a raw value. If the value is absent or empty after trimming, the
+Gateway forwards the raw part without a value. It drops the part if the trimmed
+value has invalid JSON syntax, invalid UTF-8, unpaired escaped Unicode
+surrogates, or duplicate object member names after unescaping. Provider error
+events pass through and can contain more detail than the Gateway's own errors.
+Treat raw events as sensitive. The Gateway does not log or export them.
 
 The Gateway removes MCP tool credentials that OpenAI echoes from your request
 before it sends an event: headers, the authorization value, and credential
@@ -597,6 +599,11 @@ Use returned sources and text citations to display references, and warnings to
 identify unsupported settings. See the [source guide](../../ai-gateway/docs/sources.md) for citation
 handling. Keep sensitive warning text and response details out of public logs.
 
+The Go client ignores additive fields that do not belong to the selected
+content, event or warning type. It still reports a protocol error if a required
+field is malformed or a type is unsupported. Provider metadata and raw usage
+remain available without enabling raw stream chunks.
+
 One stream can carry several `response-metadata` and `finish` events when the
 provider returns several messages or responses in one call. The stream ends
 when the provider closes it, not at the first `finish`.
@@ -692,8 +699,13 @@ does not list a requested skill. The error is invalid request only when every
 candidate refused. This applies to configured fallback, routed calls and your
 own keys alike; keep the skills policies of models you combine consistent.
 
-`APICallError.Data` and `ResponseBody` contain the error response, which can
-include provider details; keep it out of public logs.
+The Go client classifies registered Gateway errors by status, type and code.
+An error may omit `param` or supply an opaque value without changing that
+classification. Unrecognized combinations return a local protocol error.
+`APICallError.Data` retains the complete registered HTTP error document or the
+supplied `error.data` of a committed stream error. `ResponseBody` is set for
+registered HTTP errors only. These fields can contain provider details; keep
+them out of public logs.
 
 ## Reference
 

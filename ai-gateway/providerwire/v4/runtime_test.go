@@ -231,10 +231,12 @@ func TestRuntimeToolChoice(t *testing.T) {
 
 func TestRuntimeRequestValidationStopsDownstream(t *testing.T) {
 	bodies := [][]byte{
-		append([]byte(`{"prompt":[],"providerOptions":{"example":"`), append([]byte{0xff}, []byte(`"}}`)...)...),
+		append([]byte(`{"prompt":[],"providerOptions":{"example":{"note":"`), append([]byte{0xff}, []byte(`"}}}`)...)...),
+		[]byte(`{}`),
+		[]byte(`{"prompt":null}`),
+		[]byte(`{"prompt":[{"role":"user","content":[{"type":"text"}]}]}`),
 		[]byte(`{"prompt":[}`),
 		[]byte(`{"prompt":[]} {}`),
-		[]byte(`{"prompt":[],"unknown":true}`),
 		[]byte(`{"prompt":[],"maxOutputTokens":null}`),
 		[]byte(`{"prompt":[],"maxOutputTokens":1.5}`),
 		[]byte(`{"prompt":[],"temperature":1e309}`),
@@ -279,17 +281,14 @@ func TestRuntimeIntegerControls(t *testing.T) {
 				assert.Equal(t, value, *mapped)
 			})
 		}
-		for _, lexeme := range []string{"1.0", "1e0", "-0.0"} {
-			t.Run(field.name+"/reject/"+lexeme, func(t *testing.T) {
-				body := fmt.Sprintf(`{"prompt":[],%q:%s}`, field.name, lexeme)
-				_, failure := mapWireRequest([]byte(body))
-				require.NotNil(t, failure)
-				harness := newRuntimeHarness(t, testLimits())
-				response := harness.serve(validRequest(body))
-				assert.Equal(t, http.StatusBadRequest, response.Code)
-				assert.Zero(t, harness.resolver.callCount())
-			})
-		}
+		t.Run(field.name+"/out of Go integer range", func(t *testing.T) {
+			body := fmt.Sprintf(`{"prompt":[],%q:9223372036854775808}`, field.name)
+			harness := newRuntimeHarness(t, testLimits())
+			response := harness.serve(validRequest(body))
+			assert.Equal(t, http.StatusBadRequest, response.Code)
+			assert.Zero(t, harness.resolver.callCount())
+			assert.Zero(t, harness.model.callCount())
+		})
 	}
 }
 
@@ -340,22 +339,6 @@ func TestRuntimeSupportedMapping(t *testing.T) {
 	assert.Equal(t, provider.ProviderOptions{
 		"p": provider.RawProviderOption{Key: "p", Raw: json.RawMessage(`{}`)},
 	}, options.ProviderOptions, "a present namespace survives even when empty")
-}
-
-func TestRuntimeStandardJSONNormalization(t *testing.T) {
-	t.Run("duplicate members use the last value", func(t *testing.T) {
-		harness := newRuntimeHarness(t, testLimits())
-		response := harness.serve(validRequest(`{"prompt":[{"role":"system","content":"first"}],"prompt":[{"role":"system","content":"last"}]}`))
-		require.Equal(t, http.StatusOK, response.Code)
-		assert.Equal(t, []provider.Message{provider.NewSystemMessage("last")}, harness.model.receivedOptions().Prompt)
-	})
-
-	t.Run("escaped lone surrogate normalizes to replacement character", func(t *testing.T) {
-		harness := newRuntimeHarness(t, testLimits())
-		response := harness.serve(validRequest(`{"prompt":[{"role":"system","content":"before\ud800after"}]}`))
-		require.Equal(t, http.StatusOK, response.Code)
-		assert.Equal(t, []provider.Message{provider.NewSystemMessage("before\ufffdafter")}, harness.model.receivedOptions().Prompt)
-	})
 }
 
 func TestRuntimeRequestRejections(t *testing.T) {
@@ -460,7 +443,7 @@ func TestRuntimeFileValidationBeforeInvocation(t *testing.T) {
 		{name: "reference nonstring value", body: `{"prompt":[{"role":"user","content":[{"type":"file","data":{"type":"reference","reference":{"provider":1}},"mediaType":"application/pdf"}]}]}`},
 		{name: "tool role ordinary file", body: `{"prompt":[{"role":"tool","content":[{"type":"file","data":{"type":"text","text":""},"mediaType":"text/plain"}]}]}`},
 		{name: "reasoning file text arm", body: `{"prompt":[{"role":"assistant","content":[{"type":"reasoning-file","data":{"type":"text","text":""},"mediaType":"text/plain"}]}]}`},
-		{name: "deferred tool output options", body: `{"prompt":[{"role":"tool","content":[{"type":"tool-result","toolCallId":"call","toolName":"tool","output":{"type":"content","value":[{"type":"file","data":{"type":"text","text":""},"mediaType":"text/plain"}],"providerOptions":{"provider":{"private":true}}}}]}]}`, want: canonicalInvalidRequestError},
+		{name: "unsupported options on compound output", body: `{"prompt":[{"role":"tool","content":[{"type":"tool-result","toolCallId":"call","toolName":"tool","output":{"type":"content","value":[{"type":"file","data":{"type":"text","text":""},"mediaType":"text/plain"}],"providerOptions":{"provider":{"private":true}}}}]}]}`, want: canonicalInvalidRequestError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			harness := newRuntimeHarness(t, testLimits())

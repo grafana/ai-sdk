@@ -28,6 +28,7 @@ import {
 } from "ai";
 import { generateAnthropicStreamParts } from "./anthropic-stream-parts.mts";
 import { generateAnthropicUnary } from "./anthropic-unary.mts";
+import { generateOpenAICompatibleToolArguments } from "./openai-compatible-tool-arguments.mts";
 import { generateAnthropicPromptConversion } from "./anthropic-prompt-conversion.mts";
 import {
   PROVIDER_PARTS_FILE,
@@ -604,7 +605,8 @@ async function main() {
   const includeStreamParts = matchesFilter("anthropic-stream-parts");
   const includeUnary = matchesFilter("anthropic-unary");
   const includePromptConversion = matchesFilter("anthropic-prompt-conversion");
-  const includeSynthetic = includeStreamParts || includeUnary || includePromptConversion;
+  const includeCompatibleToolArguments = matchesFilter("openai-compatible-tool-arguments");
+  const includeSynthetic = includeStreamParts || includeUnary || includePromptConversion || includeCompatibleToolArguments;
 
   if (scenarioFilter) {
     cases = cases.filter((tc) => tc.name.includes(scenarioFilter));
@@ -636,6 +638,7 @@ async function main() {
     if (includeStreamParts) await generateAnthropicStreamParts();
     if (includeUnary) await generateAnthropicUnary();
     if (includePromptConversion) await generateAnthropicPromptConversion();
+    if (includeCompatibleToolArguments) await generateOpenAICompatibleToolArguments();
   } catch (err) {
     console.error(`  ERROR: ${err}`);
     errors++;
