@@ -137,7 +137,7 @@ The health action SHALL accept no body or query parameters. It SHALL use only th
 - **THEN** the request SHALL fail with a fixed `400` before any provider requests
 
 ### Requirement: Health checks use provider model listings
-The action SHALL use read-only provider model listings, not inference. A valid listing response SHALL confirm that the listing request was accepted, and only an exact match on the configured backend model ID SHALL count as listed. A match SHALL NOT attest to inference, quota, billing, or capability support.
+The action SHALL use read-only provider model listings, not inference. A valid listing response SHALL confirm that the listing request was accepted, and only an exact match on the configured backend model ID SHALL count as listed for providers whose listings report backend model IDs. A Vertex publisher listing SHALL NOT establish target statuses. A match SHALL NOT attest to inference, quota, billing, or capability support.
 
 #### Scenario: Catalog has primary and fallback models
 - **WHEN** a catalog has primary and fallback targets sharing a provider
@@ -155,7 +155,7 @@ On an accepted check the response SHALL be non-cacheable `200` JSON with `provid
 - **THEN** it SHALL check the first listing page with the same provider outcomes as other providers, SHALL NOT request another page, and SHALL NOT emit any target statuses for that provider
 
 #### Scenario: Accepted native listing
-- **WHEN** the official endpoint returns a valid model listing
+- **WHEN** the official endpoint other than the Vertex publisher listing returns a valid model listing
 - **THEN** its provider status SHALL be `ok` and listed targets SHALL be `ok`
 - **AND** unmatched targets SHALL be `unknownModel` only if the listing is complete, otherwise `notChecked`
 
@@ -237,7 +237,7 @@ Inventory and health SHALL share endpoint validation and the bounded listing ope
 - **AND** the key SHALL NOT appear in logs, metrics or traces
 
 ### Requirement: Do not cache provider inventory
-Each admitted, valid request SHALL query the provider using the current checked parent. The Gateway SHALL NOT cache inventory, and Gateway-produced action responses SHALL use `Cache-Control: no-store`.
+Each admitted, valid request for a provider with supported writer inventory SHALL query the provider using the current checked parent. The Gateway SHALL NOT cache inventory, and Gateway-produced action responses SHALL use `Cache-Control: no-store`.
 
 #### Scenario: A writer replaces a provider key
 - **WHEN** an authorized caller requests a listing after key replacement
@@ -325,17 +325,28 @@ Vertex token exchange SHALL be lazy, bounded and nonredirecting. A rejected exch
 - **WHEN** an authorized catalog call presents a token from its saved account and Vertex succeeds
 - **THEN** the response SHALL preserve the established inference output and attempt identity of the existing adapter and protocol
 
-### Requirement: No Vertex listing probe until inventory is supported
-Without an implemented Vertex listing adapter, the existing health and available-models actions SHALL NOT contact Google for Vertex, whether to exchange a token, list, or run inference. They SHALL preserve their existing authorization, preflight and response contracts for other providers.
+### Requirement: Explicit Vertex publisher listing health
+An explicit health check SHALL validate and use only the checked parent's saved credential for each Vertex probe. It SHALL use one call-scoped token exchange at `https://oauth2.googleapis.com/token` with the cloud-platform scope and a first-page GET of `https://aiplatform.googleapis.com/v1beta1/publishers/anthropic/models` under one provider deadline.
 
-#### Scenario: Authorized writer requests health
-- **WHEN** health is run on a valid saved catalog that includes Vertex
-- **THEN** the Vertex provider and its individual primary or fallback targets SHALL report `notChecked` and any other providers SHALL retain their existing behavior
+#### Scenario: Writer checks a saved Vertex instance
+- **WHEN** health probes a saved Vertex instance
+- **THEN** it SHALL NOT follow redirects or page tokens, retry, use ambient credentials or an independently supplied quota project, invoke any model, or call a token-counting endpoint
+- **AND** output and telemetry SHALL NOT expose credential fields, signed assertions, bearer tokens or upstream details
+
+#### Scenario: Publisher listing succeeds
+- **WHEN** Vertex returns a usable publisher listing page with the saved identity
+- **THEN** the provider SHALL report `ok`, meaning only that the named identity read the publisher listing
+- **AND** every corresponding primary and fallback SHALL report `notChecked`, whether the target appears, is missing, or more pages exist
+
+#### Scenario: Google rejects or cannot serve the listing
+- **WHEN** credential authentication is explicitly rejected, the publisher listing is refused or malformed, transport or an upstream server fails, or the check cannot complete within the listing bounds
+- **THEN** the provider SHALL report the applicable existing `invalidKey`, `refused`, `unreachable` or `notChecked` status and every Vertex target SHALL report `notChecked`
+- **AND** no outcome SHALL imply a decision about the project's ability to invoke a target
 
 #### Scenario: Unsupported providers do not consume probe slots
 - **WHEN** unsupported providers sort before providers with a listing adapter
 - **THEN** health SHALL count only supported providers against the provider probe cap and retain all unsupported providers and targets as `notChecked`
 
-#### Scenario: Authorized writer lists one Vertex provider
-- **WHEN** an authorized available-models request selects a saved Vertex provider
-- **THEN** it SHALL return `notChecked` and an empty `modelIds` array with no Vertex provider requests
+#### Scenario: Authorized writer requests Vertex inventory
+- **WHEN** `available-models` selects a saved Vertex provider
+- **THEN** it SHALL return `notChecked` and an empty `modelIds` array without Vertex requests, regardless of the latest health or discovery result

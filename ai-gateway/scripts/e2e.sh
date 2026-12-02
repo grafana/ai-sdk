@@ -51,7 +51,7 @@ trap stop EXIT
 
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
   -subj "/CN=AI Gateway end-to-end native provider" \
-  -addext "subjectAltName=DNS:api.anthropic.com,DNS:api.openai.com,DNS:fake-anthropic" \
+  -addext "subjectAltName=DNS:api.anthropic.com,DNS:api.openai.com,DNS:fake-anthropic,DNS:oauth2.googleapis.com,DNS:aiplatform.googleapis.com" \
   -addext "basicConstraints=critical,CA:TRUE" \
   -addext "keyUsage=critical,digitalSignature,keyCertSign" \
   -addext "extendedKeyUsage=serverAuth" \
@@ -79,6 +79,9 @@ echo "plugin API access: $api_access"
 grep -q 'available=true' <<<"$api_access" || fail "Grafana gave the plugin no API access: $api_access"
 if grep -F -- "$catalog_key_sentinel" >/dev/null <<<"$plugin_logs"; then
   fail "the plugin logged a catalog key"
+fi
+if grep -Eq 'e2e-saved-vertex-(first|rotated)@example\.invalid|synthetic-e2e-vertex-' <<<"$plugin_logs"; then
+  fail "the plugin logged a Vertex credential marker"
 fi
 if grep -F -- "$middleware_config_sentinel" >/dev/null <<<"$plugin_logs"; then
   fail "the plugin logged a Middleware config value"

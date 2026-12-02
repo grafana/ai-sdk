@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import type { APIRequestContext, Page, Request, Response } from '@playwright/test';
 import { test, expect, BROWSER_ROLES } from './fixtures';
 import { API_GROUP, API_VERSION, catalogPageURL, prefixRoute, ROUTES } from '../src/constants';
@@ -290,6 +291,59 @@ test.describe('model catalog page', () => {
     expect(Object.keys(stored.secure.anthropic)).toEqual(['name']);
     await expect(lastProvider).toBeDisabled();
     await watch.nowhere(key);
+  });
+
+  test('an Admin manages Vertex credentials and can enter an unlisted Claude ID manually', async ({
+    gotoPage,
+    page,
+  }) => {
+    const name = uniqueName();
+    const key = () =>
+      generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' });
+    const privateKey = key();
+    const replacement = key();
+    const account = 'e2e-saved-vertex-first@example.invalid';
+    const rotated = 'e2e-saved-vertex-rotated@example.invalid';
+    await gotoPage(`/${ROUTES.Catalogs}`);
+    await page.getByRole('link', { name: 'New catalog' }).click();
+    const watch = keyWatch(page);
+    const probes: string[] = [];
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname.match(/\/(health|available-models)$/)) {
+        probes.push(request.url());
+      }
+    });
+    await page.getByRole('radio', { name: 'Claude on Vertex AI' }).check();
+    await page.getByRole('textbox', { name: /^Catalog name/ }).fill(name);
+    await page.getByLabel('Google Cloud project').fill('e2e-saved-project');
+    await page.getByLabel('Vertex location').fill('global');
+    await page.getByLabel('Service-account email').fill(account);
+    await page.getByLabel('Service-account private key').fill(privateKey);
+    await page.getByRole('button', { name: 'Create catalog' }).click();
+    await expect(card(page, 'vertex')).toBeVisible();
+    const provider = card(page, 'vertex');
+    await provider.getByRole('button', { name: 'Edit connection' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Vertex location').fill('us-east5');
+    const edit = page.waitForResponse((response) => isCatalogWrite('PUT', name)(response.request()));
+    await dialog.getByRole('button', { name: 'Save connection' }).click();
+    expect((await edit).request().postDataJSON()).not.toHaveProperty('secure');
+    await expect(provider.getByText('e2e-saved-project · us-east5')).toBeVisible();
+    await provider.getByRole('button', { name: 'Replace credential' }).click();
+    await expect(dialog.getByLabel('Service-account private key')).toHaveValue('');
+    await dialog.getByLabel('Service-account email').fill(rotated);
+    await dialog.getByLabel('Service-account private key').fill(replacement);
+    await dialog.getByRole('button', { name: 'Save credential' }).click();
+    await expect(dialog).not.toBeVisible();
+    await provider.getByRole('switch', { name: 'Serve every model' }).press('Space');
+    const model = provider.getByRole('combobox', { name: 'Add a model to vertex' });
+    await model.click();
+    await expect(provider.getByText('Documented Claude IDs. Project access not checked.')).toBeVisible();
+    await addModel(page, 'vertex', 'claude-manual@20251201');
+    expect(probes).toEqual([]);
+    for (const credential of [account, rotated, privateKey, replacement, 'PRIVATE KEY']) {
+      await watch.nowhere(credential);
+    }
   });
 
   test('an Admin edits a catalog one change at a time and keeps or replaces its key', async ({

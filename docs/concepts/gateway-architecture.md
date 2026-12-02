@@ -82,7 +82,7 @@ flowchart LR
   discovery --> inventory
   inventory -->|cache miss| listing
   health --> listing
-  listing -->|model listings only| apis
+  listing -->|model listings and saved Vertex OAuth| apis
   host --> pw
   host --> chat --> runtime
   host --> messages --> runtime
@@ -136,13 +136,14 @@ version and the keys with the call. The Gateway checks that this parent is the
 catalog the path names before anything else, then decides catalog access. Its
 selector builds that catalog's models for the call with `SelectStackCatalog`,
 and discovery lists it without building models. Discovery can add qualified
-IDs from providers that serve unlisted models. This lookup, health, and the
-provider model ID field's suggestions share the same catalog checks, saved
-keys, and bounded listing transport, outside the execution pipeline. Discovery
-has its own admission slots and caches provider inventory for up to 30 seconds
-per catalog revision. Health and suggestions use their own shared admission and
-stay uncached. Health reports provider statuses even before models are configured
-and target statuses only for configured primaries and fallbacks.
+IDs from providers that serve unlisted models. Discovery, health and live
+writer inventory share catalog checks, saved keys and bounded provider
+transport, outside the execution pipeline. Discovery has its own admission
+slots and caches safe inventory for up to 30 seconds per catalog revision.
+Health and live writer inventory use separate shared admission and stay
+uncached. Vertex suggestions in the writer's picker come from documentation,
+not live inventory. Explicit Vertex health reads one publisher page using the
+saved identity and reports every Vertex target as not checked.
 Without the `model_catalog`
 setting the operator catalog is empty: the namespace routes list no configured
 models and every configured model ID is not found. The `Middleware` spec has
@@ -286,7 +287,9 @@ sequenceDiagram
    Saved Vertex models use a token source scoped to that call, built from the
    named provider's decrypted service-account credential. They do not use a
    custom endpoint, the operator account, or deployment identity. Discovery
-   returns configured Vertex rows but does not probe Vertex inventory.
+   preserves configured Vertex rows and may add opted-in hints from Anthropic
+   publisher rows that have documented Claude IDs at the saved location. The
+   publisher listing is not checked against project inference access.
    Providers that support custom endpoints still require the endpoint in the
    operator's `custom_endpoints` list, checked before model construction.
    Every selection names its

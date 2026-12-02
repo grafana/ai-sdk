@@ -23,25 +23,33 @@ call them as `instance/model` without listing a model first. In this mode, the
 picker adds blocked IDs. To add a listed model, turn off **Serve every model**,
 choose or type an exact provider model ID, and select **Add model**. Manual
 entry works even if suggestions are empty, incomplete, or unavailable.
-Suggestions use the saved key on demand, never on save. The switch and
-blocklist edits save immediately. Turning the switch off keeps the saved blocklist and lets you remove blocked
+Non-Vertex suggestions use the saved key on demand. The Vertex picker instead
+offers documented Claude IDs for the saved location, without checking project
+access or contacting Google. The switch and blocklist edits save immediately. Turning the switch off keeps the saved blocklist and lets you remove blocked
 IDs without adding new ones. Existing listed models stay visible and editable.
 
 Catalog discovery includes both configured models and qualified IDs from
 eligible provider listings. It omits blocked IDs and selectors already used
-by a listed ID or alias. Public IDs, aliases, and blocked IDs use up to 320
+by a listed ID or alias. A Vertex hint requires both an observed Anthropic
+publisher listing row and a documented exact Claude ID for the saved location.
+Hints do not attest to project access. Public IDs, aliases, and blocked IDs use up to 320
 ASCII bytes, start with a letter or digit, and can include `._:/@+-` after it.
 For example, `claude-sonnet-4@20250514` is valid. Results can be incomplete or
 up to 30 seconds stale:
 a qualified ID may still be callable when discovery omits it. A catalog save
-invalidates discovery's inventory cache; health and model suggestions stay live.
+invalidates discovery's inventory cache; health and live provider suggestions
+do not reuse it.
 
 After saving, select **Check health** on the catalog page to see which provider
 model listings accepted the saved keys and which primary and fallback model
 IDs appeared. The Model catalog writer role grants this action by default.
 A listing can succeed even if inference is blocked by permissions, quota, or
 billing. A model ID that is not listed may still work as a provider alias.
-The check sends no prompts, generates no tokens, and does not run during save.
+For Vertex, an explicit check exchanges the saved service-account credential
+for a Google OAuth token and reads one publisher page. It reports whether
+the identity can read that listing; it does not check any target's access.
+No check calls a model or counts model tokens, and saving a Vertex provider
+does not trigger a probe.
 
 ## Map public names to models
 

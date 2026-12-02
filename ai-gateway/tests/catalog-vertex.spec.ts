@@ -81,7 +81,7 @@ test('Grafana authorizes saved Vertex routes and retains only secure names on AP
     await safeBody(await accounts.Editor.post(`${url}/health`), 403);
     const health = await safeBody(await accounts.Admin.post(`${url}/health`), 200);
     expect(health).toEqual({
-      providers: { gcp: 'notChecked' },
+      providers: { gcp: 'ok' },
       models: { team: { primary: 'notChecked', fallback: [] } },
     });
     await safeBody(await accounts.Editor.post(`${url}/available-models?provider=gcp`), 403);
@@ -90,10 +90,22 @@ test('Grafana authorizes saved Vertex routes and retains only secure names on AP
       modelIds: [],
     });
 
-    const edit = { ...object, metadata: saved.metadata };
+    const edit = {
+      ...object,
+      metadata: saved.metadata,
+      spec: { ...object.spec, providers: { gcp: { ...object.spec.providers.gcp, serveAllModels: true } } },
+    };
     await safeBody(await accounts.Editor.put(url, { data: edit }), 403);
     const retained = await safeBody(await accounts.Admin.put(url, { data: edit }), 200);
     expect(retained.secure).toEqual(saved.secure);
+    const hinted = await safeBody(await accounts.Editor.get(`${url}/config`), 200);
+    expect(hinted.models).toEqual([
+      expect.objectContaining({
+        id: 'gcp/claude-sonnet-4-6',
+        description: 'Anthropic publisher listing; project access not checked',
+      }),
+      expect.objectContaining({ id: 'team' }),
+    ]);
     const current = { ...edit, metadata: retained.metadata };
     const refused = await safeBody(
       await accounts.Admin.put(url, { data: { ...current, secure: inline(invalidMarker) } }),
@@ -108,6 +120,11 @@ test('Grafana authorizes saved Vertex routes and retains only secure names on AP
     expect(Object.keys(rotated.secure.gcp)).toEqual(['name']);
     expect(rotated.secure.gcp.name).not.toBe(saved.secure.gcp.name);
     expect((await safeBody(await accounts.Viewer.get(url), 200)).secure).toEqual(rotated.secure);
+    const afterRotation = await safeBody(await accounts.Editor.get(`${url}/config`), 200);
+    expect(afterRotation.models.map((model: { id: string }) => model.id)).toEqual(['team']);
+    const refusedListing = await safeBody(await accounts.Admin.post(`${url}/health`), 200);
+    expect(refusedListing.providers.gcp).toBe('refused');
+    expect(refusedListing.models.team.primary).toBe('notChecked');
     await safeBody(await accounts.Viewer.delete(url), 403);
   } finally {
     const deleted = await accounts.Admin.delete(url);

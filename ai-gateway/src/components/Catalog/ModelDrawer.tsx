@@ -17,6 +17,7 @@ import {
   modelErrors,
   modelFieldValues,
   modelFromDraft,
+  ProviderType,
   targetField,
   targetLabel,
   withModel,
@@ -162,7 +163,10 @@ export function ModelDrawer({ spec, id, fallbackHealth, readOnly, onSave, onClos
                   onLeave={checks.leave}
                   actions={
                     <>
-                      <CatalogHealthBadge status={status} />
+                      <CatalogHealthBadge
+                        status={status}
+                        vertex={spec.providers[target.provider]?.type === ProviderType.Vertex ? 'target' : undefined}
+                      />
                       {!readOnly && (
                         <>
                           <IconButton

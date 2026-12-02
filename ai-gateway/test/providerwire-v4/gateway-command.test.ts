@@ -585,6 +585,7 @@ describe("stack-catalog routes through the authenticated command", () => {
     const endpoint = (model: string, stream: boolean) =>
       `/v1/projects/saved-project/locations/global/publishers/anthropic/models/${model}:${stream ? "streamRawPredict" : "rawPredict"}`;
     const exchanges: string[] = [];
+    const publisherReads: string[] = [];
     const inference: Array<{ label: string; target: string | undefined; stream: boolean }> = [];
     const violations: string[] = [];
     const rejectionSentinel = "vertex-saved-oauth-response-marker";
@@ -616,6 +617,18 @@ describe("stack-catalog routes through the authenticated command", () => {
           }
           response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
             access_token: account.bearer, token_type: "Bearer", expires_in: 3600,
+          }));
+          return;
+        }
+        if (request.method === "GET") {
+          assert.equal(request.headers.host, "aiplatform.googleapis.com");
+          assert.equal(request.url, "/v1beta1/publishers/anthropic/models?pageSize=100");
+          assert.equal(request.headers["x-goog-user-project"], undefined);
+          assert.equal(payload, "");
+          assert.equal(request.headers.authorization, `Bearer ${rotated.bearer}`);
+          publisherReads.push(rotated.label);
+          response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+            publisherModels: [{ name: "publishers/anthropic/models/claude-sonnet-4-6", versionId: "1" }],
           }));
           return;
         }
@@ -695,13 +708,13 @@ models:
       };
       const headers = { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" };
       const catalogURL = (name: string) => `${baseURL}/modelcatalogs/${name}`;
-      const save = async (name: string, account: typeof first, model: string, method: "POST" | "PUT" = "POST") => {
+      const save = async (name: string, account: typeof first, model: string, method: "POST" | "PUT" = "POST", serveAllModels = false) => {
         const response = await fetch(method === "POST" ? `${baseURL}/modelcatalogs` : catalogURL(name), {
           method, headers, signal: AbortSignal.timeout(5_000),
           body: JSON.stringify({
             apiVersion: "aigateway.ext.grafana.app/v1alpha1", kind: "ModelCatalog", metadata: { name },
             spec: {
-              providers: { gcp: { type: "vertex", project: "saved-project", location: "global", serveAllModels: true } },
+              providers: { gcp: { type: "vertex", project: "saved-project", location: "global", serveAllModels } },
               models: { balanced: { name: "Saved", aliases: ["assistant"], primary: { provider: "gcp", model } } },
             },
             secure: { gcp: { create: JSON.stringify({ clientEmail: account.email, privateKey: account.privateKey }) } },
@@ -732,10 +745,19 @@ models:
       assert.equal(a.text, "saved first");
       assert.equal(b.error, undefined, JSON.stringify(b.error));
       assert.match(JSON.stringify(b), /saved other/);
-      await save("team-a", rotated, rotatedID, "PUT");
+      await save("team-a", rotated, rotatedID, "PUT", true);
+      const ordinaryClient = createGateway({ baseURL: catalogURL("team-a"), apiKey: TEST_TOKEN, fetch: async (input, init) => {
+        const response = await fetch(input, init);
+        if (new URL(input instanceof Request ? input.url : String(input)).pathname.endsWith("/config")) safe(await response.clone().text());
+        return response;
+      } });
+      const qualified = `gcp/${rotatedID}`;
+      const discovered = await ordinaryClient.getAvailableModels();
+      assert.deepEqual(discovered.models.map(model => model.id), ["balanced", qualified]);
+      assert.match(discovered.models[1].description ?? "", /project access not checked/);
       const [newUnary, newSSE] = await Promise.all([
         goCall("team-a", "generate"),
-        streamText({ model: tsModel("team-a"), prompt: "after rotation", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) }).text,
+        streamText({ model: ordinaryClient(qualified), prompt: "after rotation", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) }).text,
       ]);
       assert.equal(newUnary.error, undefined, JSON.stringify(newUnary.error));
       assert.match(JSON.stringify(newUnary), /saved rotated/);
@@ -778,7 +800,8 @@ models:
         assert.equal(response.status, 200);
         safe(await response.text());
       }
-      assert.deepEqual(exchanges.sort(), ["first", "other", "rejected", "rotated", "rotated", "rotated"]);
+      assert.deepEqual(publisherReads, ["rotated"]);
+      assert.deepEqual(exchanges.sort(), ["first", "other", "rejected", "rotated", "rotated", "rotated", "rotated"]);
       assert.deepEqual(inference.sort((x, y) => x.label.localeCompare(y.label) || Number(x.stream) - Number(y.stream)), [
         { label: "first", target: endpoint(effectiveID, false), stream: false },
         { label: "other", target: endpoint(effectiveID, true), stream: true },

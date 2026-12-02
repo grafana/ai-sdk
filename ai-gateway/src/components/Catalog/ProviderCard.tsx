@@ -6,7 +6,7 @@ import { CatalogHealth, errorMessage, ProviderModelListing } from '../../api/mod
 import { CatalogHealthBadge } from './CatalogHealthBadge';
 import { ModelPicker } from './ModelPicker';
 import { ProviderServingSettings } from './ProviderServingSettings';
-import { fieldErrors, providerTypeLabel, targetLabel } from './catalogSpec';
+import { fieldErrors, providerTypeLabel, ProviderType, targetLabel } from './catalogSpec';
 import { useFieldErrors } from './useFieldErrors';
 import { Model, Provider } from '../../generated/modelcatalog/v1alpha1/types.spec.gen';
 
@@ -22,10 +22,12 @@ interface Props {
   onRemoveModel: (id: string) => void;
   listingRevision?: string;
   listModels?: () => Promise<ProviderModelListing>;
+  documentedIDs?: string[];
   onAddModel: (providerModel: string) => Promise<void>;
   addError: (providerModel: string) => string | undefined;
   onSaveServing: (provider: Provider) => Promise<void>;
   onReplaceKey: () => void;
+  onEditVertex: () => void;
   onRemove: () => void;
 }
 
@@ -38,6 +40,7 @@ export function ProviderCard(props: Props) {
   const s = useStyles2(getStyles);
   const label = providerTypeLabel(provider.type);
   const serveAllModels = provider.serveAllModels === true;
+  const isVertex = provider.type === ProviderType.Vertex;
 
   return (
     <section className={s.card} aria-label={name}>
@@ -48,12 +51,22 @@ export function ProviderCard(props: Props) {
           </Text>
           {name !== provider.type && <code className={s.name}>{name}</code>}
           {!hasKey && <Badge text="No key" icon="lock" color="orange" />}
-          <CatalogHealthBadge status={health?.providers[name]} />
+          {isVertex && (
+            <Text color="secondary" variant="bodySmall">
+              {provider.project} · {provider.location}
+            </Text>
+          )}
+          <CatalogHealthBadge status={health?.providers[name]} vertex={isVertex ? 'provider' : undefined} />
         </Stack>
         {!readOnly && (
           <Stack alignItems="center" gap={1}>
+            {isVertex && (
+              <Button variant="secondary" size="sm" onClick={props.onEditVertex}>
+                Edit connection
+              </Button>
+            )}
             <Button variant="secondary" size="sm" onClick={props.onReplaceKey}>
-              Replace key
+              {isVertex ? 'Replace credential' : 'Replace key'}
             </Button>
             <IconButton
               name="trash-alt"
@@ -70,6 +83,7 @@ export function ProviderCard(props: Props) {
           provider={provider}
           readOnly={readOnly}
           listModels={props.listModels}
+          documentedIDs={props.documentedIDs}
           listingRevision={props.listingRevision}
           onSave={props.onSaveServing}
         />
@@ -93,7 +107,7 @@ export function ProviderCard(props: Props) {
                     serves {model.primary.model}
                   </Text>
                 )}
-                <CatalogHealthBadge status={health?.models[id]?.primary} />
+                <CatalogHealthBadge status={health?.models[id]?.primary} vertex={isVertex ? 'target' : undefined} />
               </Stack>
               {(model.fallback ?? []).length > 0 && (
                 <Text color="secondary" variant="bodySmall">
@@ -117,6 +131,7 @@ export function ProviderCard(props: Props) {
           onAdd={props.onAddModel}
           addError={props.addError}
           listModels={props.listModels}
+          documentedIDs={props.documentedIDs}
           listingRevision={props.listingRevision}
         />
       )}
@@ -130,10 +145,11 @@ interface QuickAddProps {
   onAdd: (providerModel: string) => Promise<void>;
   listModels?: () => Promise<ProviderModelListing>;
   listingRevision?: string;
+  documentedIDs?: string[];
   addError: (providerModel: string) => string | undefined;
 }
 
-function QuickAdd({ name, label, onAdd, addError, listModels, listingRevision }: QuickAddProps) {
+function QuickAdd({ name, label, onAdd, addError, listModels, documentedIDs, listingRevision }: QuickAddProps) {
   const s = useStyles2(getStyles);
   const [value, setValue] = useState('');
   const [refusal, setRefusal] = useState<string>();
@@ -180,7 +196,7 @@ function QuickAdd({ name, label, onAdd, addError, listModels, listingRevision }:
         error={error}
         noMargin
       >
-        {listModels ? (
+        {listModels || documentedIDs ? (
           <ModelPicker
             key={listingRevision}
             label={fieldLabel}
@@ -188,6 +204,7 @@ function QuickAdd({ name, label, onAdd, addError, listModels, listingRevision }:
             onChange={setModel}
             onBlur={leaveModel}
             listModels={listModels}
+            documentedIDs={documentedIDs}
           />
         ) : (
           <Input

@@ -5,7 +5,10 @@ import { IconButton, Input, useStyles2 } from '@grafana/ui';
 import { providerListingErrorMessage, ProviderModelListing } from '../../api/modelCatalogs';
 
 type Listing =
-  { kind: 'loading' } | { kind: 'ready'; result: ProviderModelListing } | { kind: 'failed'; message: string };
+  | { kind: 'loading' }
+  | { kind: 'documented' }
+  | { kind: 'ready'; result: ProviderModelListing }
+  | { kind: 'failed'; message: string };
 
 const MESSAGES: Record<ProviderModelListing['status'], string> = {
   ok: 'The provider returned no models.',
@@ -22,11 +25,12 @@ interface Props {
   onChange: (id: string) => void;
   onBlur?: () => void;
   disabled?: boolean;
-  listModels: () => Promise<ProviderModelListing>;
+  listModels?: () => Promise<ProviderModelListing>;
+  documentedIDs?: string[];
 }
 
 /** ModelPicker accepts an exact provider model ID and suggests matches from the saved account. */
-export function ModelPicker({ label, value, onChange, onBlur, disabled, listModels }: Props) {
+export function ModelPicker({ label, value, onChange, onBlur, disabled, listModels, documentedIDs }: Props) {
   const s = useStyles2(getStyles);
   const listId = useId();
   const input = useRef<HTMLInputElement>(null);
@@ -37,7 +41,8 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
 
   const open = listing !== undefined;
   const result = listing?.kind === 'ready' ? listing.result : undefined;
-  const ids = result?.modelIds ?? [];
+  const documented = listing?.kind === 'documented';
+  const ids = (documented ? documentedIDs : result?.modelIds) ?? [];
   const query = value.toLowerCase();
   const matches = ids.filter((id) => id.toLowerCase().includes(query));
   const active = matches[highlight];
@@ -58,6 +63,13 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
 
   const show = async () => {
     if (open) {
+      return;
+    }
+    if (documentedIDs) {
+      setListing({ kind: 'documented' });
+      return;
+    }
+    if (!listModels) {
       return;
     }
     const current = ++generation.current;
@@ -163,6 +175,13 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
       />
       {open && (
         <div className={s.popup}>
+          {documented && (
+            <div className={s.message} role="status">
+              {ids.length === 0
+                ? 'No documented suggestions for this location. You can still enter a model ID.'
+                : 'Documented Claude IDs. Project access not checked.'}
+            </div>
+          )}
           {message && (
             <div className={s.message} role="status">
               {message}
@@ -177,7 +196,7 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
             className={s.list}
             id={listId}
             role="listbox"
-            aria-label="Available provider models"
+            aria-label={documented ? 'Documented Claude IDs' : 'Available provider models'}
             aria-busy={listing.kind === 'loading'}
           >
             {matches.map((id, index) => (

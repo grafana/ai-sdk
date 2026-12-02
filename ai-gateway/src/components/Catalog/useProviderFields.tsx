@@ -2,6 +2,13 @@ import React, { useState } from 'react';
 import { Field, Input, RadioButtonGroup, SecretInput, Stack, Text } from '@grafana/ui';
 import { useFieldErrors } from './useFieldErrors';
 import {
+  VertexCredentialFields,
+  VertexDestinationFields,
+  vertexCredentialErrors,
+  vertexCredentialKey,
+  vertexDestinationErrors,
+} from './VertexFields';
+import {
   defaultProviderName,
   fieldErrors,
   keyError,
@@ -22,22 +29,43 @@ export function useProviderFields(providers: Spec['providers']) {
   const [customName, setCustomName] = useState<string>();
   const [key, setKey] = useState('');
   const [endpoint, setEndpoint] = useState('');
+  const [vertexDestination, setVertexDestination] = useState({ project: '', location: '' });
+  const [vertexCredential, setVertexCredential] = useState({ clientEmail: '', privateKey: '' });
+  const isVertex = type === ProviderType.Vertex;
   const askName = taken.includes(type);
   const name = askName ? (customName ?? defaultProviderName(type, taken)) : type;
   const checks = useFieldErrors(
     fieldErrors({
       name: askName ? providerNameError(name, taken) : undefined,
-      key: keyError(key),
-      endpoint:
-        type === ProviderType.OpenAICompatible && endpoint.trim() === '' ? 'Enter the provider endpoint.' : undefined,
+      ...(isVertex
+        ? { ...vertexDestinationErrors(vertexDestination), ...vertexCredentialErrors(vertexCredential) }
+        : {
+            key: keyError(key),
+            endpoint:
+              type === ProviderType.OpenAICompatible && endpoint.trim() === ''
+                ? 'Enter the provider endpoint.'
+                : undefined,
+          }),
     }),
-    { name, key, endpoint }
+    { name, key, endpoint, ...vertexDestination, ...vertexCredential }
   );
   const { errors } = checks;
 
   const submit = () => {
     if (!checks.submit()) {
       return;
+    }
+    if (isVertex) {
+      return {
+        name,
+        provider: {
+          type,
+          project: vertexDestination.project.trim(),
+          location: vertexDestination.location.trim(),
+          serveAllModels: true,
+        },
+        key: vertexCredentialKey(vertexCredential),
+      };
     }
     const baseURL = endpoint.trim();
     const provider: Provider = { type, ...(baseURL ? { baseURL } : {}), serveAllModels: true };
@@ -57,6 +85,9 @@ export function useProviderFields(providers: Spec['providers']) {
               setCustomName(undefined);
               setEndpoint('');
               setKey('');
+              setVertexDestination({ project: '', location: '' });
+              setVertexCredential({ clientEmail: '', privateKey: '' });
+              checks.reset();
             }
           }}
         />
@@ -76,49 +107,68 @@ export function useProviderFields(providers: Spec['providers']) {
           />
         </Field>
       )}
-      <Field
-        label="Provider endpoint"
-        description={
-          type === ProviderType.OpenAICompatible
-            ? 'Use a custom endpoint allowed by your Gateway operator.'
-            : 'Optional. Leave blank for the native endpoint. Custom endpoints must be allowed by your Gateway operator.'
-        }
-        invalid={errors.endpoint !== undefined}
-        error={errors.endpoint}
-      >
-        <Input
-          id="provider-endpoint"
-          value={endpoint}
-          onChange={(event) => {
-            const next = event.currentTarget.value;
-            if (next.trim() !== endpoint.trim()) {
-              setKey('');
+      {isVertex ? (
+        <>
+          <VertexDestinationFields
+            value={vertexDestination}
+            errors={errors}
+            onChange={setVertexDestination}
+            onLeave={checks.leave}
+          />
+          <VertexCredentialFields
+            value={vertexCredential}
+            errors={errors}
+            onChange={setVertexCredential}
+            onLeave={checks.leave}
+          />
+        </>
+      ) : (
+        <>
+          <Field
+            label="Provider endpoint"
+            description={
+              type === ProviderType.OpenAICompatible
+                ? 'Use a custom endpoint allowed by your Gateway operator.'
+                : 'Optional. Leave blank for the native endpoint. Custom endpoints must be allowed by your Gateway operator.'
             }
-            setEndpoint(next);
-          }}
-          onBlur={() => checks.leave('endpoint')}
-        />
-      </Field>
-      <Field
-        label="API key"
-        description={
-          endpoint.trim() || type === ProviderType.OpenAICompatible
-            ? "Use a key for the custom endpoint above. Grafana stores it as a secret and doesn't show it after saving."
-            : `Use a key for ${providerTypeLabel(type)}'s native endpoint. Grafana stores it as a secret and doesn't show it after saving.`
-        }
-        invalid={errors.key !== undefined}
-        error={errors.key}
-      >
-        <SecretInput
-          id="provider-key"
-          autoComplete="off"
-          isConfigured={false}
-          value={key}
-          onReset={() => setKey('')}
-          onChange={(event) => setKey(event.currentTarget.value)}
-          onBlur={() => checks.leave('key')}
-        />
-      </Field>
+            invalid={errors.endpoint !== undefined}
+            error={errors.endpoint}
+          >
+            <Input
+              id="provider-endpoint"
+              value={endpoint}
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                if (next.trim() !== endpoint.trim()) {
+                  setKey('');
+                }
+                setEndpoint(next);
+              }}
+              onBlur={() => checks.leave('endpoint')}
+            />
+          </Field>
+          <Field
+            label="API key"
+            description={
+              endpoint.trim() || type === ProviderType.OpenAICompatible
+                ? "Use a key for the custom endpoint above. Grafana stores it as a secret and doesn't show it after saving."
+                : `Use a key for ${providerTypeLabel(type)}'s native endpoint. Grafana stores it as a secret and doesn't show it after saving.`
+            }
+            invalid={errors.key !== undefined}
+            error={errors.key}
+          >
+            <SecretInput
+              id="provider-key"
+              autoComplete="off"
+              isConfigured={false}
+              value={key}
+              onReset={() => setKey('')}
+              onChange={(event) => setKey(event.currentTarget.value)}
+              onBlur={() => checks.leave('key')}
+            />
+          </Field>
+        </>
+      )}
       <Text color="secondary">
         This provider will serve every model its account can use. You can change this on the saved provider card.
       </Text>

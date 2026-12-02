@@ -7,7 +7,11 @@ import { readFileSync } from 'node:fs';
 import { startNativeProviderProxy } from './native-provider-proxy.ts';
 
 await startNativeProviderProxy(
-  { 'api.anthropic.com:443': 'http://fake-anthropic:8080' },
+  {
+    'api.anthropic.com:443': 'http://fake-anthropic:8080',
+    'oauth2.googleapis.com:443': 'http://fake-vertex:8080',
+    'aiplatform.googleapis.com:443': 'http://fake-vertex:8080',
+  },
   {
     cert: readFileSync('/etc/native-proxy/cert.pem'),
     key: readFileSync('/etc/native-proxy/key.pem'),

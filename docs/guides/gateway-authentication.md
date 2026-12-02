@@ -379,8 +379,15 @@ for the platform requirements and Grafana Cloud access policy scope.
 
 #### Save a Claude on Vertex account
 
-A catalog writer can add a named `vertex` provider through the ModelCatalog
-API. Set the inference project and location on the provider. In its secure
+In the Gateway app, a catalog writer can connect **Claude on Vertex AI**, edit
+the project or location, or replace the service-account credential. The model
+picker suggests documented IDs for the saved location; you can always enter an
+exact Claude ID. To set up the project, see [Google's Claude guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/use-claude).
+The project must enable Vertex AI and Claude access, and the service account
+needs `aiplatform.endpoints.predict` for inference.
+
+Through the ModelCatalog API, add a named `vertex` provider with the inference
+project and location. In its secure
 value, send a JSON string containing the service-account email and private
 key. For example, these are the relevant fields of a catalog write:
 
@@ -413,9 +420,16 @@ with. A locally unusable selected credential returns the catalog's fixed
 `424`; a rejected token exchange on a single-candidate route returns a safe
 upstream `502`.
 
-Configured Vertex models appear in discovery. Catalog health and
-available-models report `notChecked` for Vertex without calling Google.
-Opted-in qualified selectors do not require a listing. A Vertex blocklist
+**Check health** explicitly uses that saved service account to read one page
+of the Anthropic Model Garden publisher listing. A successful read does not
+prove project entitlement, regional model access, quota, or billing. Vertex
+targets remain `notChecked`. Saving never exchanges a token; the Vertex
+`available-models` action remains `notChecked` with no Google I/O.
+
+Configured Vertex models always appear in discovery. For a provider that
+serves unlisted models, discovery can also show qualified hints when Google
+lists a publisher row that maps to a documented Claude ID at the saved
+location. Eligible qualified selectors do not require a listing. A Vertex blocklist
 blocks both the exact ID and spellings the Gateway resolves to that same
 backend ID, on that provider instance only.
 

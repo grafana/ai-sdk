@@ -64,7 +64,7 @@ func (c *catalogDiscoveryListings) remember(key discoveryInventoryKey, modelIDs 
 	c.entries[key] = discoveryInventoryEntry{modelIDs: modelIDs, expiresAt: now.Add(discoveryInventoryTTL)}
 }
 
-func (c *catalogDiscoveryListings) inventoryIDs(ctx context.Context, key discoveryInventoryKey, provider config.ResolvedProvider, containsKey func(string) bool) []string {
+func (c *catalogDiscoveryListings) inventoryIDs(ctx context.Context, key discoveryInventoryKey, stack StackCatalog, provider config.Provider, containsKey func(string) bool) []string {
 	if key.revision != "" {
 		if modelIDs, ok := c.cached(key); ok {
 			return modelIDs
@@ -73,11 +73,19 @@ func (c *catalogDiscoveryListings) inventoryIDs(ctx context.Context, key discove
 	if ctx.Err() != nil {
 		return nil
 	}
-	result, cacheable := c.checker.inventory(ctx, provider, containsKey)
-	if key.revision != "" && cacheable {
-		c.remember(key, result.ModelIDs)
+	var ids []string
+	var cacheable bool
+	if provider.Type == "vertex" {
+		ids, cacheable = c.checker.vertexInventory(ctx, provider, string(stack.Keys[key.provider]), containsKey)
+	} else {
+		var result CatalogProviderModels
+		result, cacheable = c.checker.inventory(ctx, resolveStackProvider(provider, stack, key.provider), containsKey)
+		ids = result.ModelIDs
 	}
-	return result.ModelIDs
+	if key.revision != "" && cacheable {
+		c.remember(key, ids)
+	}
+	return ids
 }
 
 func (c *catalogDiscoveryListings) appendUnlistedModels(ctx context.Context, stack StackCatalog, index stackIndex, keys []string, infos []catalog.ModelInfo) []catalog.ModelInfo {
@@ -89,6 +97,9 @@ func (c *catalogDiscoveryListings) appendUnlistedModels(ctx context.Context, sta
 	names := make([]string, 0, healthMaxProviders)
 	for _, name := range slices.Sorted(maps.Keys(index.file.Providers)) {
 		provider := index.file.Providers[name]
+		if provider.Type == "vertex" && len(vertexDiscoveryIDs(provider.Location)) == 0 {
+			continue
+		}
 		if supportsCatalogListing(provider.Type) && index.file.ServesUnlistedModels(name) && !containsKey(name) && !containsKey(providerSlug(provider.Type, provider.ProviderName)) {
 			names = append(names, name)
 			if len(names) == healthMaxProviders {
@@ -115,7 +126,7 @@ func (c *catalogDiscoveryListings) appendUnlistedModels(ctx context.Context, sta
 			for i := worker; i < len(names); i += healthProviderWorkers {
 				name := names[i]
 				key := discoveryInventoryKey{catalog: id, revision: stack.ResourceVersion, provider: name}
-				inventories[i] = c.inventoryIDs(ctx, key, resolveStackProvider(index.file.Providers[name], stack, name), containsKey)
+				inventories[i] = c.inventoryIDs(ctx, key, stack, index.file.Providers[name], containsKey)
 			}
 		})
 	}
@@ -131,7 +142,11 @@ func (c *catalogDiscoveryListings) appendUnlistedModels(ctx context.Context, sta
 			if err != nil {
 				continue
 			}
-			infos = append(infos, catalog.ModelInfo{ID: selector, Name: model, Candidates: group.candidates})
+			info := catalog.ModelInfo{ID: selector, Name: model, Candidates: group.candidates}
+			if index.file.Providers[names[i]].Type == "vertex" {
+				info.Description = vertexDiscoveryHint
+			}
+			infos = append(infos, info)
 			remaining--
 			if remaining == 0 {
 				return infos

@@ -296,9 +296,10 @@ and best-effort, and provider failures do not hide configured models. An ID
 can be callable even if discovery omits it, as long as both the full selector
 and its backend ID fit the model ID format. Discovery reuses provider inventory
 for up to 30 seconds per catalog revision. The next admitted discovery after
-saving the catalog fetches fresh inventory. Health and the model picker query
-providers live and use separate
-admission from discovery.
+saving the catalog fetches fresh inventory. Live writer listings and health
+use separate admission from discovery. The Vertex picker uses documented
+examples without a live request; its health and discovery listings do not
+check project access.
 
 ### Custom endpoints
 

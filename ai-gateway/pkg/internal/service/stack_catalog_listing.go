@@ -48,7 +48,7 @@ func listingKeyMatcher(keys []string) func(string) bool {
 
 func supportsCatalogListing(providerType string) bool {
 	switch providerType {
-	case "anthropic", "openai", "openai-compatible":
+	case "anthropic", "openai", "openai-compatible", "vertex":
 		return true
 	default:
 		return false

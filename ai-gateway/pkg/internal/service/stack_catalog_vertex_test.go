@@ -56,8 +56,11 @@ func TestSelectStackCatalog_VertexQualifiedSelectorAndExplicitFallback(t *testin
 	assert.Equal(t, []string{allowed}, builds.built)
 }
 
-func TestCatalogVertex_ListingIsNotCheckedWithoutProbe(t *testing.T) {
+func TestCatalogVertex_DisabledDiscoveryAndWriterInventoryDoNotProbe(t *testing.T) {
 	stack := savedVertexStack(t, "unprobed-vertex@example.invalid")
+	vertex := stack.Spec.Providers["claude"]
+	vertex.ServeAllModels = new(false)
+	stack.Spec.Providers["claude"] = vertex
 	delete(stack.Spec.Providers, "gpt")
 	delete(stack.Keys, "gpt")
 	delete(stack.Spec.Models, "fast")
@@ -76,10 +79,6 @@ func TestCatalogVertex_ListingIsNotCheckedWithoutProbe(t *testing.T) {
 	assert.Equal(t, "balanced", models[0].ID)
 	assert.Equal(t, "vertex", models[0].Candidates[0].Provider)
 	checker := NewCatalogHealthChecker(transport, outbound.CustomEndpoints{})
-	health, err := checker.Check(ctx, "stack", stack)
-	require.NoError(t, err)
-	assert.Equal(t, HealthNotChecked, health.Providers["claude"])
-	assert.Equal(t, HealthNotChecked, health.Models["balanced"].Primary)
 	inventory, err := checker.AvailableModels(ctx, "stack", stack, "claude")
 	require.NoError(t, err)
 	assert.Equal(t, ListingNotChecked, inventory.Status)
