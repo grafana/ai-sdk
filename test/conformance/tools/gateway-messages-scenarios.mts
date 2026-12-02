@@ -29,6 +29,9 @@ interface MessagesScenario {
   alias: string;
   prompt: string;
   drivers: readonly ["anthropic-go", "anthropic-node"];
+  topology?: never;
+  catalog?: never;
+  prepareBackend?: never;
   fixture: () => ReplayFixture;
   checkHeaders: (headers: IncomingHttpHeaders, key: string) => void;
   checkRequests: (requests: RequestSnapshot[]) => void;

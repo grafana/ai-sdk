@@ -235,7 +235,14 @@ optional `AI_GATEWAY_PLUGIN_DIR` settings as the required matrix, or pass
 `--grafana-image` and `--plugin-dir` explicitly. The direct suite and its
 ProviderWire companion gate do not depend on the inbound lane.
 
-The initial inbound inventory covers a namespaced Chat Completions stream via
+For source changes, the required `race` check runs the full inbound lane and
+verifies a fresh, complete report for its checkout. The
+[Chat migration ledger](CHAT-MIGRATION.md) maps the protocol and platform
+assertions to 42 reviewed Chat row IDs. The 16
+[Messages row IDs](tools/gateway-messages-required-ids.txt) are independently
+required. Both lists fail the check if discovery omits a row.
+
+The initial Chat smoke rows cover a namespaced Chat Completions stream via
 the built plugin under the **platform test host**, with a synthetic OpenAI
 Responses backend. Both pinned official clients must assemble the text,
 observe one terminal `stop` and the requested usage, then finish without an
@@ -250,9 +257,9 @@ upstream baseline (separate from the vendor pins), selected inventory, actual
 outcomes and links to evidence. The inbound build artifact identifies the
 plugin and host binaries and resolved Go dependencies, including replacements;
 this lane has no candidate image. Missing, duplicate, failed or never-invoked
-rows fail the selected run. The Linux PR evidence job records cold and reused
-Go **build-cache** timings for the full inbound inventory, separately from the
-exact row rerun. The module and package stores are not part of the cold-cache claim.
+rows fail the selected run. The Linux PR evidence job records a cold Go
+**build-cache** timing for the full inbound inventory and warm timings for the
+filtered reruns. The module and package stores are not part of the cold-cache claim.
 
 To extend the lane, add a registration in the corresponding adapter inventory:
 [Chat Completions](tools/gateway-inbound-scenarios.mts) or

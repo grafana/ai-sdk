@@ -2,12 +2,20 @@ import assert from "node:assert/strict";
 import type { IncomingHttpHeaders } from "node:http";
 import type { RequestSnapshot } from "./common.mts";
 import { fixtureResponse, type ReplayFixture } from "./replay.mts";
+import type { PreparedNativeBackend } from "./gateway-inbound-native.mts";
+import { chatPlatformScenarios } from "./gateway-chat-platform.mts";
+import { chatProtocolScenarios } from "./gateway-chat-protocol.mts";
 
 export interface DriverInput {
   baseURL: string;
   token: string;
   model: string;
   prompt: string;
+  scenario: string;
+  backendKey: string;
+  hostOrigin: string;
+  disconnectURL?: string;
+  catalogKey?: string;
 }
 
 export interface ChatCapture {
@@ -19,7 +27,7 @@ export interface ChatCapture {
   error?: string;
 }
 
-export interface InboundScenario {
+export type InboundScenario = {
   id: string;
   inboundAPI: string;
   nativeBackend: string;
@@ -30,11 +38,17 @@ export interface InboundScenario {
   alias: string;
   prompt: string;
   drivers: readonly ("openai-go" | "openai-node")[];
+  topology?: "self-hosted" | "cloud";
+  catalog?: boolean;
+  checkRequests: (requests: RequestSnapshot[], native?: unknown) => void;
+  checkOutcome: (capture: unknown) => void;
+} & ({
   fixture: () => ReplayFixture;
   checkHeaders: (headers: IncomingHttpHeaders, key: string) => void;
-  checkRequests: (requests: RequestSnapshot[]) => void;
-  checkOutcome: (capture: unknown) => void;
-}
+  prepareBackend?: never;
+} | {
+  prepareBackend: (key: string, catalogKey?: string) => Promise<PreparedNativeBackend>;
+});
 
 const model = "gpt-4.1";
 const prompt = "hello";
@@ -59,7 +73,7 @@ function responsesStream(): ReplayFixture {
   return { responses: [fixtureResponse(lines, "openai")], unary: false };
 }
 
-export const chatTextStream: InboundScenario = {
+export const chatTextStream = {
   id: "chat-text-stream",
   inboundAPI: "openai-chat-completions",
   nativeBackend: "openai-responses",
@@ -94,6 +108,6 @@ export const chatTextStream: InboundScenario = {
     assert.deepEqual(finishes, ["stop"], "SDK terminal reason and count");
     assert.deepEqual(usage, [5], "SDK usage-only chunk totals");
   },
-};
+} satisfies InboundScenario;
 
-export const inboundScenarios = [chatTextStream];
+export const inboundScenarios: readonly InboundScenario[] = [chatTextStream, ...chatProtocolScenarios, ...chatPlatformScenarios];

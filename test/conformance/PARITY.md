@@ -48,6 +48,6 @@ Other records have their own homes:
 | Gateway provider conformance matrix | Conformance harness | mixed | `mise run test-conformance-gateway`, [gateway matrix guide](README.md#gateway-compatibility-matrix-required-for-merging) |
 | Mounted inbound Chat Completions | Conformance harness | synthetic adapter evidence, not upstream parity | [Official SDK rows on the platform test host](README.md#mounted-inbound-api-conformance) |
 | Mounted inbound Anthropic Messages | Conformance harness | automated | [Pinned SDKs, native text replay and synthetic adapter contracts on the platform test host](README.md#mounted-messages-evidence) |
-| Gateway native Chat adapter | Go extension | mixed | `ai-gateway/openai/chatcompletions`, `ai-gateway/test/openai-chat-completions-adapter` (official clients; synthetic native backends, not UI conformance) |
+| Gateway native Chat adapter | Go extension | mixed | `ai-gateway/openai/chatcompletions`, [mounted inbound Chat rows](CHAT-MIGRATION.md) (official clients; synthetic native backends, not UI conformance) |
 | Baseline and fixture inventory | Conformance harness | automated | `mise run validate-parity-baseline`, `mise run parity-coverage` |
 | Published module dependencies | Conformance harness | automated | `mise run verify-module-requirements`, post-publication verification in `scripts/release_consumer.py` |

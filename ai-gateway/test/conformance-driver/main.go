@@ -13,13 +13,24 @@ import (
 )
 
 type input struct {
-	BaseURL  string `json:"baseURL"`
-	Token    string `json:"token"`
-	Model    string `json:"model"`
-	Prompt   string `json:"prompt"`
-	Scenario string `json:"scenario"`
-	Driver   string `json:"driver"`
+	BaseURL       string       `json:"baseURL"`
+	Token         string       `json:"token"`
+	Model         string       `json:"model"`
+	Prompt        string       `json:"prompt"`
+	Scenario      chatScenario `json:"scenario"`
+	Driver        sdkDriver    `json:"driver"`
+	BackendKey    string       `json:"backendKey"`
+	HostOrigin    string       `json:"hostOrigin"`
+	DisconnectURL string       `json:"disconnectURL"`
+	CatalogKey    string       `json:"catalogKey"`
 }
+
+type sdkDriver string
+
+const (
+	driverOpenAIGo    sdkDriver = "openai-go"
+	driverAnthropicGo sdkDriver = "anthropic-go"
+)
 
 type capture struct {
 	Text      string   `json:"text"`
@@ -66,6 +77,9 @@ func streamChat(ctx context.Context, in input) capture {
 }
 
 func run() error {
+	if len(os.Args) == 4 && os.Args[1] == "catalog-proxy" {
+		return runCatalogProxy(os.Args[2], os.Args[3])
+	}
 	var in input
 	if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
 		return fmt.Errorf("decode driver input: %w", err)
@@ -73,19 +87,34 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	switch in.Driver {
-	case "anthropic-go":
-		out, err := messages.Run(ctx, messages.Input{
-			BaseURL: in.BaseURL, Token: in.Token, Model: in.Model, Prompt: in.Prompt, Scenario: in.Scenario,
+	case driverAnthropicGo:
+		result, err := messages.Run(ctx, messages.Input{
+			BaseURL: in.BaseURL, Token: in.Token, Model: in.Model, Prompt: in.Prompt, Scenario: string(in.Scenario),
 		})
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(os.Stdout).Encode(out)
-	case "", "openai-go":
-		return json.NewEncoder(os.Stdout).Encode(streamChat(ctx, in))
+		return json.NewEncoder(os.Stdout).Encode(result)
+	case "", driverOpenAIGo:
 	default:
 		return fmt.Errorf("unknown conformance SDK driver %q", in.Driver)
 	}
+	if in.Scenario == chatTextStreamScenario {
+		return json.NewEncoder(os.Stdout).Encode(streamChat(ctx, in))
+	}
+	switch in.Scenario {
+	case chatCancellationScenario, chatCatalogSelfHosted, chatCatalogCloud, chatCloudAccess, chatHostDeadline, chatAuthRouteSafeFailure:
+		result, err := runChatPlatform(ctx, in)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
+	}
+	result, err := runChatProtocol(ctx, in)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(result)
 }
 
 func main() {

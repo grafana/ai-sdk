@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RequestSnapshot } from "./common.mts";
-import { inboundInventory } from "./gateway-inbound.mts";
+import { checkChatInventory, checkMessagesInventory, inboundInventory } from "./gateway-inbound.mts";
 import { checkMessagesErrorTrace, messagesContinuation } from "./gateway-messages-scenarios.mts";
 import { fixtureResponse } from "./replay.mts";
 
@@ -10,7 +10,8 @@ const pins = { "openai-go": "existing", "openai-node": "existing", "anthropic-go
 test("each Messages scenario registers both exact client versions, without replacing Chat", () => {
   const rows = inboundInventory(pins);
   assert.equal(new Set(rows.map(row => row.id)).size, rows.length);
-  assert.ok(rows.some(row => row.id === "inbound/chat-text-stream/openai-responses/openai-node"));
+  assert.deepEqual(checkChatInventory(rows), []);
+  assert.deepEqual(checkMessagesInventory(rows), []);
   const messages = rows.filter(row => row.inboundAPI === "anthropic-messages");
   assert.equal(messages.length, 16);
   for (const row of messages) assert.equal(row.clientVersion, pins[row.driver]);
