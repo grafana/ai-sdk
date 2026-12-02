@@ -55,14 +55,14 @@ The dependency boundary SHALL be one-way: Gateway code MAY import SDK modules, w
 
 ### Requirement: Complete production request schema
 
-The repository SHALL provide `ai-gateway/providerwire/v4/schema/request.json` as a hand-authored draft 2020-12 JSON Schema for the complete JSON serialization projection of `Omit<LanguageModelV4CallOptions, "abortSignal">` at the registered baseline. The schema SHALL describe all registered request capabilities whether or not the first Go runtime supports them, SHALL require the root object and `prompt`, and SHALL close finite protocol-owned objects and tagged unions.
+The repository SHALL provide `ai-gateway/providerwire/v4/schema/request.json` as a hand-authored draft 2020-12 JSON Schema for the canonical JSON serialization projection of `Omit<LanguageModelV4CallOptions, "abortSignal">` at the registered baseline. The schema SHALL describe all registered request capabilities whether or not the Go runtime supports them, require the root object and `prompt`, and validate the active shape of each tagged union.
 
 #### Scenario: Every registered request branch is schema-valid
 - **WHEN** a schema case supplies each registered role, content discriminator, file-data arm, tool kind, tool choice, tool-result output arm, approval arm, response format, scalar setting, header map, or provider-options shape with valid required members
 - **THEN** the complete request SHALL validate against `request.json`
 
-#### Scenario: Finite objects and unions are closed
-- **WHEN** a request contains an unknown root member, unknown finite-object member, unknown discriminator, inactive union member, mixed union arms, or role-incompatible content
+#### Scenario: Invalid tagged request shape
+- **WHEN** a request contains an unknown discriminator, inactive union member, mixed union arms, or role-incompatible content
 - **THEN** validation against `request.json` SHALL fail
 
 #### Scenario: Presence and zero values are preserved
@@ -100,13 +100,9 @@ The repository SHALL provide `ai-gateway/providerwire/v4/schema/request.json` as
 - **WHEN** a provider-tool `id` or custom-part `kind` contains no period
 - **THEN** validation SHALL fail
 
-#### Scenario: Abort signal is not serializable contract input
-- **WHEN** a raw request body contains an `abortSignal` member
-- **THEN** validation SHALL fail because the registered Gateway client removes that member before serialization
-
 ### Requirement: Request schema capability and numeric categories
 
-The schema SHALL model role-specific message content, file-data arms, function and provider tools, tool choice, tool-result output arms, approval responses, response format, provider options, body-carried headers, reasoning, raw-chunk selection, and scalar generation settings. `maxOutputTokens`, `topK`, and `seed` SHALL be integers; continuous sampling and penalty settings SHALL be numbers. Schema-valued payloads SHALL remain opaque JSON Schema objects.
+The schema SHALL model registered request discriminators, required members, and value shapes. `maxOutputTokens`, `topK`, and `seed` SHALL be integers; continuous sampling and penalty settings SHALL be numbers. Opaque payloads SHALL retain required presence and any declared outer object shape without recursive validation of already parsed JSON.
 
 #### Scenario: Request schema capability and numeric categories
 - **WHEN** a request supplies approvals, tool results, headers and generation controls
