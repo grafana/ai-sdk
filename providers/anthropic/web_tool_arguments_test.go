@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
@@ -66,9 +65,7 @@ func TestWebTool_ArgumentContract(t *testing.T) {
 			modelID := "claude-sonnet-4-20250514"
 			for _, stream := range []bool{false, true} {
 				_, _, warnings, _, err := buildParams(modelID, call, stream)
-				for _, warning := range warnings {
-					assert.True(t, strings.Contains(warning.Feature, "code_execution"), "unexpected warning: %+v", warning)
-				}
+				assert.Empty(t, warnings, "stream=%t", stream)
 				if tc.errorField == "" {
 					require.NoError(t, err)
 				}
