@@ -3527,6 +3527,38 @@ class RecordedAnthropicBackend {
 }
 
 describe("authenticated OpenAI Responses Gateway command", () => {
+  it("redacts a native MCP echo in requested raw output only after authentication", async () => {
+    const [fake, gateway] = await startOpenAIGateway();
+    const authorization = "synthetic-mcp-token";
+    const header = "synthetic-mcp-header";
+    const serverURL = "https://mcp.example.test/tools?api_key=synthetic-mcp-query&region=eu";
+    const options: LanguageModelV4CallOptions = {
+      prompt: [{ role: "user", content: [{ type: "text", text: "raw echo" }] }],
+      includeRawChunks: true,
+      tools: [{ type: "provider", id: "openai.mcp", name: "docs", args: { serverLabel: "docs", serverUrl: serverURL, authorization, headers: { "X-MCP-Key": header } } }],
+    };
+    try {
+      await assert.rejects(async () => gateway.client("invalid-test-token")("openai").doStream(options), { statusCode: 401 });
+      assert.equal(fake.requests.length, 0);
+
+      const { stream } = await gateway.client()("openai").doStream(options);
+      const parts = await collectGatewayStream(stream);
+      const raw = parts.flatMap(part => part.type === "raw" && "rawValue" in part ? [part.rawValue as { type: string; response?: { tools: unknown } }] : []);
+      const native = fake.requests[0]?.body.tools as Array<Record<string, unknown>>;
+      assert.equal(native[0]?.authorization, authorization);
+      assert.deepEqual(native[0]?.headers, { "X-MCP-Key": header });
+      assert.equal(native[0]?.server_url, serverURL);
+      assert.deepEqual(raw.find(event => event.type === "response.created")?.response?.tools, [
+        { type: "mcp", server_label: "docs", require_approval: "never", headers: null, server_url: "https://mcp.example.test/tools?region=eu" },
+      ]);
+      assert.doesNotMatch(JSON.stringify(parts), /synthetic-mcp-/);
+      assert.equal(parts.at(-1)?.type, "finish");
+      assert.deepEqual(fake.violations, []);
+    } finally {
+      await settleCleanup(() => gateway.stop(), () => fake.stop());
+    }
+  });
+
   it("preserves native source/display and response identity separately from canonical operator identity", async () => {
     const [fake,gateway]=await startOpenAIGateway();
     fake.sources=true;
@@ -4799,7 +4831,7 @@ class FakeOpenAI {
     }
     response.writeHead(200, { "Content-Type": "text/event-stream" });
     const events: Array<Record<string, unknown>> = [
-      { type: "response.created", response: { ...completed(0), status: "in_progress", output: [], usage: null } },
+      { type: "response.created", response: { ...completed(0), status: "in_progress", output: [], usage: null, tools: body.tools } },
       ...(compaction ? [{ type: "response.output_item.done", output_index: 0, item: compactionItem }] : []),
       { type: "response.output_item.added", output_index: compaction ? 1 : 0, item: { ...message, status: "in_progress", content: [] } },
       { type: "response.output_text.delta", output_index: compaction ? 1 : 0, content_index: 0, item_id: "msg_test", delta: text, logprobs: [] },
