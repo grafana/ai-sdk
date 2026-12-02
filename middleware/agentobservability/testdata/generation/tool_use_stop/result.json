@@ -4,9 +4,7 @@
       "type": "tool-call",
       "toolCallId": "tu_x",
       "toolName": "get_temperature",
-      "input": {
-        "city": "NYC"
-      }
+      "input": "{\"city\":\"NYC\"}"
     }
   ],
   "finishReason": {

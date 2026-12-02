@@ -33,16 +33,6 @@ type DataContent struct {
 	variant dataContentVariant
 }
 
-// MarshalJSON emits the upstream Vercel AI SDK LanguageModelV4 tagged file-data
-// union so a stock upstream client can consume file content:
-//
-//   - Bytes / Base64 -> `{"type":"data","data":<base64>}`
-//   - URL            -> `{"type":"url","url":<url>}`
-//   - Reference      -> `{"type":"reference","reference":<obj>}`
-//   - Text           -> `{"type":"text","text":<text>}`
-//
-// This supersedes the legacy Go `{"bytes"|"base64"|"url":...}` JSON form.
-// Decoding remains tolerant of both shapes (see [DataContent.UnmarshalJSON]).
 // BytesDataContent constructs inline file data from bytes, including an empty payload.
 func BytesDataContent(data []byte) DataContent {
 	if data == nil {
@@ -100,6 +90,13 @@ func (d DataContent) IsText() bool {
 	return d.variant == dataContentVariantText || d.Text != ""
 }
 
+// MarshalJSON emits the upstream Vercel AI SDK LanguageModelV4 tagged file-data
+// union so a stock upstream client can consume file content:
+//
+//   - Bytes / Base64 -> `{"type":"data","data":<base64>}`
+//   - URL            -> `{"type":"url","url":<url>}`
+//   - Reference      -> `{"type":"reference","reference":<obj>}`
+//   - Text           -> `{"type":"text","text":<text>}`
 func (d DataContent) MarshalJSON() ([]byte, error) {
 	if err := d.Validate(); err != nil {
 		return nil, err
@@ -135,109 +132,64 @@ func (d DataContent) MarshalJSON() ([]byte, error) {
 	}
 }
 
-// UnmarshalJSON decodes a [DataContent] from the upstream Vercel AI SDK
-// LanguageModelV4 tagged file-data union (`{"type":"data","data":<base64>}`,
-// `{"type":"url","url":<url>}`, `{"type":"reference","reference":<obj>}`,
-// `{"type":"text","text":<text>}`) and additionally tolerates the legacy Go
-// JSON form (`{"bytes":...}` / `{"base64":...}` / `{"url":...}`), mapping
-// either onto the canonical fields. Decoding fails closed: an unknown tagged
-// `type` (not one of data, url, reference, text) returns an error rather than
-// silently decoding to an empty DataContent.
+// UnmarshalJSON decodes the LanguageModelV4 tagged file-data union.
 func (d *DataContent) UnmarshalJSON(data []byte) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
+	var wire struct {
+		Type        dataContentVariant `json:"type"`
+		Data        json.RawMessage    `json:"data"`
+		URL         json.RawMessage    `json:"url"`
+		Reference   json.RawMessage    `json:"reference"`
+		Text        json.RawMessage    `json:"text"`
+		OriginalURL json.RawMessage    `json:"originalUrl"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	if rawType, ok := fields["type"]; ok {
-		var variant dataContentVariant
-		if err := json.Unmarshal(rawType, &variant); err != nil {
-			return fmt.Errorf("provider: decoding file-data variant: %w", err)
-		}
-		selectedField := map[dataContentVariant]string{
-			dataContentVariantData: "data", dataContentVariantURL: "url",
-			dataContentVariantRef: "reference", dataContentVariantText: "text",
-		}[variant]
-		if selectedField == "" {
-			return fmt.Errorf("provider: unsupported file-data variant %q (supported: data, url, reference, text)", variant)
-		}
-		for key := range fields {
-			if key != "type" && key != selectedField && (variant != dataContentVariantURL || key != "originalUrl") {
-				return fmt.Errorf("provider: inactive file-data member %q", key)
-			}
-		}
-		var decoded DataContent
-		switch variant {
-		case dataContentVariantData:
-			raw, ok := fields["data"]
-			if !ok || string(raw) == "null" {
-				return errors.New("provider: file-data variant data is required")
-			}
-			if err := json.Unmarshal(raw, &decoded.Base64); err != nil {
-				return fmt.Errorf("provider: decoding file-data data: %w", err)
-			}
-			if decoded.Base64 == "" {
-				decoded.Bytes = []byte{}
-			}
-		case dataContentVariantURL:
-			if raw, ok := fields["originalUrl"]; ok {
-				if string(raw) == "null" || json.Unmarshal(raw, &decoded.OriginalURL) != nil {
-					return errors.New("provider: invalid originalUrl")
-				}
-			}
-			raw, ok := fields["url"]
-			if !ok || string(raw) == "null" {
-				return errors.New("provider: file-data variant url is required")
-			}
-			if err := json.Unmarshal(raw, &decoded.URL); err != nil {
-				return fmt.Errorf("provider: decoding file-data url: %w", err)
-			}
-			if decoded.URL == "" {
-				decoded.variant = variant
-			}
-		case dataContentVariantRef:
-			raw, ok := fields["reference"]
-			if !ok || string(raw) == "null" {
-				return errors.New("provider: file-data variant reference is required")
-			}
-			decoded.Reference = append(json.RawMessage(nil), raw...)
-		case dataContentVariantText:
-			raw, ok := fields["text"]
-			if !ok || string(raw) == "null" {
-				return errors.New("provider: file-data variant text is required")
-			}
-			if err := json.Unmarshal(raw, &decoded.Text); err != nil {
-				return fmt.Errorf("provider: decoding file-data text: %w", err)
-			}
-			if decoded.Text == "" {
-				decoded.variant = variant
-			}
-		}
-		if err := decoded.Validate(); err != nil {
-			return err
-		}
-		*d = decoded
-		return nil
-	}
-	selectedFields := 0
-	for _, key := range []string{"bytes", "base64", "url", "reference", "text"} {
-		if _, ok := fields[key]; ok {
-			selectedFields++
+	var decoded DataContent
+	if len(wire.OriginalURL) != 0 {
+		if wire.Type != dataContentVariantURL ||
+			json.Unmarshal(wire.OriginalURL, &decoded.OriginalURL) != nil || decoded.OriginalURL == nil {
+			return errors.New("provider: invalid originalUrl")
 		}
 	}
-	if selectedFields > 1 {
-		return errors.New("provider: DataContent has multiple data sources set")
+	var value json.RawMessage
+	var target any
+	switch wire.Type {
+	case dataContentVariantData:
+		value, target = wire.Data, &decoded.Base64
+	case dataContentVariantURL:
+		value, target = wire.URL, &decoded.URL
+	case dataContentVariantRef:
+		value, target = wire.Reference, &decoded.Reference
+	case dataContentVariantText:
+		value, target = wire.Text, &decoded.Text
+	default:
+		return fmt.Errorf("provider: unsupported file-data variant %q (supported: data, url, reference, text)", wire.Type)
 	}
-	type alias DataContent
-	var a alias
-	if err := json.Unmarshal(data, &a); err != nil {
-		return err
+	for _, arm := range []struct {
+		variant dataContentVariant
+		value   json.RawMessage
+	}{
+		{dataContentVariantData, wire.Data}, {dataContentVariantURL, wire.URL},
+		{dataContentVariantRef, wire.Reference}, {dataContentVariantText, wire.Text},
+	} {
+		if len(arm.value) != 0 && arm.variant != wire.Type {
+			return fmt.Errorf("provider: inactive file-data member %q", arm.variant)
+		}
 	}
-	decoded := DataContent(a)
-	if _, ok := fields["url"]; ok && decoded.URL == "" {
-		decoded.variant = dataContentVariantURL
+	if len(value) == 0 || string(value) == "null" {
+		return fmt.Errorf("provider: file-data variant %s is required", wire.Type)
 	}
-	if _, ok := fields["text"]; ok && decoded.Text == "" {
-		decoded.variant = dataContentVariantText
+	if err := json.Unmarshal(value, target); err != nil {
+		return fmt.Errorf("provider: decoding file-data %s: %w", wire.Type, err)
+	}
+	switch {
+	case wire.Type == dataContentVariantData && decoded.Base64 == "":
+		decoded.Bytes = []byte{}
+	case wire.Type == dataContentVariantURL && decoded.URL == "":
+		decoded.variant = wire.Type
+	case wire.Type == dataContentVariantText && decoded.Text == "":
+		decoded.variant = wire.Type
 	}
 	if err := decoded.Validate(); err != nil {
 		return err

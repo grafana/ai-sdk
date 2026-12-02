@@ -1,18 +1,18 @@
 upstream:
   repository: https://github.com/vercel/ai
-  commit: 0411a13df36b20bf6c67c82c1056e99d0e48257b
+  commit: 71aa4dd03a840c9a98bc7426402a96fb9fe147c2
   packageSource: npm
-  verifiedAt: 2026-11-30
+  verifiedAt: 2026-12-02
 packages:
-  ai: 7.0.183
-  "@ai-sdk/anthropic": 4.0.110
-  "@ai-sdk/amazon-bedrock": 5.0.149
-  "@ai-sdk/gateway": 4.0.156
+  ai: 7.0.184
+  "@ai-sdk/anthropic": 4.0.111
+  "@ai-sdk/amazon-bedrock": 5.0.150
+  "@ai-sdk/gateway": 4.0.157
   "@ai-sdk/openai": 4.0.125
   "@ai-sdk/openai-compatible": 3.0.96
   "@ai-sdk/provider": 4.0.39
   "@ai-sdk/provider-utils": 5.0.85
-  "@ai-sdk/react": 4.0.188
+  "@ai-sdk/react": 4.0.189
 verification:
   status: enforced
   conformanceScope: full
@@ -112,6 +112,26 @@ knownGaps:
       tests cover supported models, streaming and non-streaming requests, and
       the absence of forced tool choice and synthetic tools. Organization policy
       must enable structured outputs; no live Vertex recording is claimed.
+  - id: anthropic-vertex-provider-baseline
+    surface: provider-anthropic
+    status: gap
+    description: Upstream ships Anthropic on Vertex in @ai-sdk/google-vertex,
+      which this baseline does not register. Go NewVertex and
+      NewVertexWithCredentials compose the shared Anthropic adapter with
+      Vertex capabilities and model ID resolution. Vertex URL construction,
+      location validation, body version and authentication were compared with
+      @ai-sdk/google-vertex 5.0.148 source and tests at the pinned upstream
+      commit. Go evidence here is synthetic transport tests only. No live
+      Vertex recording is claimed.
+  - id: anthropic-vertex-service-account-key
+    surface: provider-anthropic
+    status: intentional-deviation
+    description: The pinned Vertex Anthropic Node adapter delegates token
+      creation to google-auth-library with GoogleAuthOptions or a custom token
+      generator. Go separates ADC in NewVertex from NewVertexWithCredentials,
+      which validates a trusted service_account key at setup, never falls back
+      to ambient credentials or quota configuration, and uses the configured
+      HTTP client for lazy token exchange. Synthetic tests cover these boundaries.
   - id: array-element-stream-overflow
     surface: core-streamtext
     status: documented-deviation

@@ -110,7 +110,13 @@ configured fallback attempts.
   fallback attempts.
 
 The Gateway runs no tools. It returns `tool_use` blocks and the client executes
-them. [Operator Bedrock routes](../../ai-gateway/README.md#configure-an-operator-bedrock-model)
+them. On a completed unary tool call, a blank provider argument string becomes
+`input: {}`. The Go OpenAI-compatible provider also decodes omitted or `null`
+backend arguments as an empty string, so those calls can return `input: {}` too.
+Missing input at the provider-result boundary, malformed nonblank input, and
+blank input on a partial result are not repaired.
+
+[Operator Bedrock routes](../../ai-gateway/README.md#configure-an-operator-bedrock-model)
 support this same mapped subset in unary and streaming mode. Messages does not
 send or replay Bedrock reasoning signatures; use ProviderWire V4 for those.
 

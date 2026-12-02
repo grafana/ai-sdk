@@ -50,15 +50,11 @@ func parseGenerateResponse(body []byte, headers http.Header, providerName, metad
 		if id == "" {
 			id = generateID()
 		}
-		input := strings.TrimSpace(toolCall.Function.Arguments)
-		if input == "" {
-			input = "{}"
-		}
 		part := provider.GenerateContentPart{
 			Type:       provider.ContentToolCall,
 			ToolCallID: id,
 			ToolName:   toolCall.Function.Name,
-			Input:      json.RawMessage(input),
+			Input:      json.RawMessage(toolCall.Function.Arguments),
 		}
 		if meta := toolCallProviderMetadata(metadataKey, toolCall.ExtraContent); meta != nil {
 			part.ProviderMetadata = meta
