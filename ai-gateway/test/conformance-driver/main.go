@@ -7,15 +7,18 @@ import (
 	"os"
 	"time"
 
+	"github.com/grafana/ai-sdk/ai-gateway/test/conformance-driver/messages"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 )
 
 type input struct {
-	BaseURL string `json:"baseURL"`
-	Token   string `json:"token"`
-	Model   string `json:"model"`
-	Prompt  string `json:"prompt"`
+	BaseURL  string `json:"baseURL"`
+	Token    string `json:"token"`
+	Model    string `json:"model"`
+	Prompt   string `json:"prompt"`
+	Scenario string `json:"scenario"`
+	Driver   string `json:"driver"`
 }
 
 type capture struct {
@@ -69,7 +72,20 @@ func run() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	return json.NewEncoder(os.Stdout).Encode(streamChat(ctx, in))
+	switch in.Driver {
+	case "anthropic-go":
+		out, err := messages.Run(ctx, messages.Input{
+			BaseURL: in.BaseURL, Token: in.Token, Model: in.Model, Prompt: in.Prompt, Scenario: in.Scenario,
+		})
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(out)
+	case "", "openai-go":
+		return json.NewEncoder(os.Stdout).Encode(streamChat(ctx, in))
+	default:
+		return fmt.Errorf("unknown conformance SDK driver %q", in.Driver)
+	}
 }
 
 func main() {

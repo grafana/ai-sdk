@@ -5,12 +5,16 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { stringify } from "yaml";
 import { selector, type Identity, type Result } from "./gateway-conformance-report.mts";
-import { inboundScenarios, type InboundScenario, type DriverInput } from "./gateway-inbound-scenarios.mts";
+import { inboundScenarios as chatScenarios, type InboundScenario as ChatScenario, type DriverInput } from "./gateway-inbound-scenarios.mts";
+import { messagesScenarios } from "./gateway-messages-scenarios.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
 import { command } from "./gateway-runtime.mts";
 import { replayAdapter, startReplayServer, type ReplaySession } from "./replay.mts";
 
+const inboundScenarios = [...chatScenarios, ...messagesScenarios];
+type InboundScenario = ChatScenario | typeof messagesScenarios[number];
 type Driver = InboundScenario["drivers"][number];
+const isGo = (driver: Driver) => driver.endsWith("-go");
 export interface InboundRow extends Identity {
   lane: "inbound";
   driver: Driver;
@@ -47,7 +51,7 @@ export async function runInbound(
     const started = performance.now();
     await command("bash", ["scripts/build-command-contract.sh", binaries], { cwd: gateway, signal, timeout: 300_000 });
     metadata.pluginHostBuildMs = performance.now() - started;
-    if (rows.some(row => row.driver === "openai-go")) {
+    if (rows.some(row => isGo(row.driver))) {
       const driverStarted = performance.now();
       await command("go", ["build", "-mod=readonly", "-o", driverFile, "./test/conformance-driver"], { cwd: gateway, signal, timeout: 180_000 });
       metadata.goDriverBuildMs = performance.now() - driverStarted;
@@ -56,7 +60,7 @@ export async function runInbound(
       .split("\n").slice(1).filter(line => /^\s*(path|mod|dep|build\s+(vcs\.|GOOS=|GOARCH=|-race=))/.test(line));
     metadata.pluginBuildInfo = await buildInfo("gateway");
     metadata.hostBuildInfo = await buildInfo("plugin-host");
-    if (rows.some(row => row.driver === "openai-go")) metadata.goDriverBuildInfo = await buildInfo("sdk-driver");
+    if (rows.some(row => isGo(row.driver))) metadata.goDriverBuildInfo = await buildInfo("sdk-driver");
     save("inbound-build.json", metadata);
     stage = "execution";
     for (const [index, row] of rows.entries()) {
@@ -81,6 +85,7 @@ export async function runInbound(
     let session: ReplaySession | undefined;
     let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
     let capture: unknown;
+    let reference: { fixture: string; capture?: unknown; requests?: unknown } | undefined;
     const timings: Record<string, number> = {};
     let credentialMatched = false;
     let hostLogs: (() => string) | undefined;
@@ -111,14 +116,13 @@ export async function runInbound(
       hostLogs = host.logs;
       timings.hostStartupMs = performance.now() - hostStarted;
       result.failedStage = "client-invocation";
-      const input: DriverInput = { baseURL: host.url, token, model: contract.alias, prompt: contract.prompt };
+      const mountedMessages = contract.inboundAPI === "anthropic-messages";
       const clientStarted = performance.now();
-      const options = { input, signal, timeout: 20_000, cwd: tools };
-      const raw = driver === "openai-go" ? await command(driverFile, [], options)
-        : await command(process.execPath, ["--import", "tsx", join(tools, "gateway-chat-node.mts")], options);
+      capture = await invoke({
+        baseURL: mountedMessages ? host.namespaceURL : host.url, token, model: contract.alias, prompt: contract.prompt,
+      });
+      const routePrefix = new URL(host.namespaceURL).pathname;
       timings.clientMs = performance.now() - clientStarted;
-      capture = JSON.parse(raw);
-      if (!capture || typeof capture !== "object" || !("completed" in capture)) throw new Error("invalid SDK driver capture");
       result.invoked = true;
       result.outcome = "failed";
       const runningHost = host;
@@ -131,7 +135,25 @@ export async function runInbound(
         if (session.errors.length) throw new Error(session.errors.join("; "));
         contract.checkRequests(session.requests);
         result.failedStage = "sdk-outcome";
-        contract.checkOutcome(capture);
+        contract.checkOutcome(capture, routePrefix);
+        if ("reference" in contract && contract.reference) {
+          result.failedStage = "native-reference";
+          const started = performance.now();
+          reference = { fixture: contract.reference.path };
+          replay.deactivate();
+          const direct = replay.activate(identity.id + "/native-reference", fixture, headers => {
+            if (headers.authorization !== `Bearer ${key}` || headers["x-api-key"]) throw new Error("invalid direct SDK credential");
+          });
+          try {
+            reference.capture = await invoke({ baseURL: replay.url, token: key, model: contract.model, prompt: contract.prompt });
+            if (direct.errors.length) throw new Error(direct.errors.join("; "));
+            if (direct.requests.length !== 1) throw new Error("expected one direct native request");
+            contract.reference.check(capture, reference.capture);
+          } finally {
+            reference.requests = direct.requests;
+            timings.nativeReferenceMs = performance.now() - started;
+          }
+        }
         result.failedStage = null;
       } catch (error) {
         result.errors.push(String(error));
@@ -163,10 +185,20 @@ export async function runInbound(
     if (!result.errors.length) result.outcome = "passed";
     timings.totalMs = performance.now() - started;
     save(result.artifact!, {
-      result, timings, capture,
+      result, timings, capture, reference,
       requests: session?.requests ?? [], credentialMatched,
       ...(result.errors.length && hostLogs ? { hostLogs: hostLogs() } : {}),
     });
     return result;
+
+    async function invoke(input: DriverInput): Promise<unknown> {
+      const options = { input: { ...input, scenario: contract.id, driver }, signal, timeout: 20_000, cwd: tools };
+      const script = driver === "anthropic-node" ? "gateway-messages-node.mts" : "gateway-chat-node.mts";
+      const raw = isGo(driver) ? await command(driverFile, [], options)
+        : await command(process.execPath, ["--import", "tsx", join(tools, script)], options);
+      const capture: unknown = JSON.parse(raw);
+      if (!capture || typeof capture !== "object" || !("completed" in capture)) throw new Error("invalid SDK driver capture");
+      return capture;
+    }
   }
 }

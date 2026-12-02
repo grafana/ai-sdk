@@ -224,6 +224,7 @@ the test dependencies first (`mise deps install --only test`).
 ```bash
 mise run gateway-conformance -- --lane inbound
 mise run gateway-conformance -- --row inbound/chat-text-stream/openai-responses/openai-node
+mise run gateway-conformance -- --row inbound/messages-stream-text/anthropic-messages/anthropic-node
 ```
 
 Select by exact `--lane`, `--scenario`, `--client`, `--backend` or `--row`.
@@ -250,15 +251,32 @@ outcomes and links to evidence. The inbound build artifact identifies the
 plugin and host binaries and resolved Go dependencies, including replacements;
 this lane has no candidate image. Missing, duplicate, failed or never-invoked
 rows fail the selected run. The Linux PR evidence job records cold and reused
-Go **build-cache** timings for the same two rows, separately from the exact
-row rerun. The module and package stores are not part of the cold-cache claim.
+Go **build-cache** timings for the full inbound inventory, separately from the
+exact row rerun. The module and package stores are not part of the cold-cache claim.
 
-To extend the lane, add a registration in
-[`gateway-inbound-scenarios.mts`](tools/gateway-inbound-scenarios.mts) and name
-the client, native backend, host and evidence kind. Keep the vendor driver
+To extend the lane, add a registration in the corresponding adapter inventory:
+[Chat Completions](tools/gateway-inbound-scenarios.mts) or
+[Messages](tools/gateway-messages-scenarios.mts). Name the client, native backend,
+host and evidence kind. Keep the vendor driver
 responsible for requests and captures, and keep SDK and native expectations in
 the scenario. Do not change the ProviderWire oracle for an inbound case. See the
 [Chat assertion ledger](CHAT-MIGRATION.md) before migrating legacy coverage.
+
+### Mounted Messages evidence
+
+The Messages rows use Anthropic Go and Node SDK versions pinned in
+[`ai-gateway/go.mod`](../../ai-gateway/go.mod) and the
+[conformance tools manifest](tools/package.json). They add no claim about
+deployed Grafana, live Anthropic or Claude Code.
+
+| Contract | Native evidence |
+| --- | --- |
+| Bearer, model alias, unary/streamed text, stop and usage | Replay [imported unary text](anthropic/upstream/unary-text-generation/input.response.json) and [recorded streaming text](anthropic/recorded/simple-text/input.chunks.txt), both directly and behind the mounted Gateway. Compare SDK content, events and token counts; the Gateway reports the canonical catalog ID, not the model reported by the recording. |
+| Applied: parallel-tool setting, output effort | Synthetic Anthropic and OpenAI Responses; verify the flag on Anthropic and its inverse on Responses, Anthropic-only effort, and Responses storage disabled. |
+| Accepted but ignored: thinking and cache control | Both settings cases verify the SDK actually sent these fields and the Gateway did not send them upstream. |
+| Refused: `x-api-key` only; image content | No native requests. The platform **test host** returns a plain 401 for header-only auth; it does not assert deployed Grafana's 403. The adapter returns its fixed 400 document for the unsupported content. |
+| Interleaved tool calls and continuation | Synthetic Anthropic SSE; verify the tool block indexes, complete arguments, terminal events and both correlated tool results in the second native request. |
+| Failure after visible output | Synthetic Anthropic SSE; verify the SDK observes text and the error, and that the same public response through EOF has a single error and no `message_stop`. |
 
 ## Structure
 

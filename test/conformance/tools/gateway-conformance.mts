@@ -53,6 +53,8 @@ async function main() {
   const inbound = inboundInventory({
     "openai-go": pinnedModule(gateway, "github.com/openai/openai-go/v3"),
     "openai-node": deps.openai,
+    "anthropic-go": pinnedModule(gateway, "github.com/anthropics/anthropic-sdk-go/v2"),
+    "anthropic-node": deps["@anthropic-ai/sdk"],
   });
   const rows = selectRows<Identity>([...wireIdentities, ...inbound], filter);
   const controller = new AbortController();

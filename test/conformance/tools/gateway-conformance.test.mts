@@ -6,7 +6,10 @@ import { chatTextStream } from "./gateway-inbound-scenarios.mts";
 import { startReplayServer } from "./replay.mts";
 import type { RequestSnapshot } from "./common.mts";
 
-const [go, node] = inboundInventory({ "openai-go": "go-test-pin", "openai-node": "node-test-pin" });
+const [go, node] = inboundInventory({
+  "openai-go": "go-test-pin", "openai-node": "node-test-pin",
+  "anthropic-go": "go-test-pin", "anthropic-node": "node-test-pin",
+});
 function passed(row: Result | typeof go): Result {
   return { ...row, selector: selector(row), failedStage: null, outcome: "passed", invoked: true, errors: [] };
 }
