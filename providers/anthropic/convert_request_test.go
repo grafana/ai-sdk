@@ -2802,10 +2802,12 @@ func TestBuildParams_UserImageFromURL(t *testing.T) {
 
 func TestBuildParams_UserImageWildcardMediaType(t *testing.T) {
 	const pngPrefix = "iVBORw=="
+	const unrecognized = "abc123"
 	opts := provider.CallOptions{
 		Prompt: []provider.Message{
 			provider.NewUserMessage(
 				provider.FilePart("image/*", provider.DataContent{Base64: pngPrefix}),
+				provider.FilePart("image/*", provider.DataContent{Base64: unrecognized}),
 				provider.FilePart("image/png", provider.DataContent{Base64: pngPrefix}),
 				provider.FilePart("video", provider.DataContent{Base64: "GkXfow=="}),
 				provider.FilePart("audio", provider.DataContent{Base64: "//s="}),
@@ -2817,12 +2819,18 @@ func TestBuildParams_UserImageWildcardMediaType(t *testing.T) {
 	require.NoError(t, err)
 
 	content := requestMessageContent(t, p.Messages[0])
-	require.Len(t, content, 2)
-	for i, mediaType := range []string{"image/jpeg", "image/png"} {
+	want := []struct{ mediaType, data string }{
+		{"image/jpeg", pngPrefix},
+		{"image/jpeg", unrecognized},
+		{"image/png", pngPrefix},
+	}
+	require.Len(t, content, len(want))
+	for i, tc := range want {
 		require.NotNil(t, content[i].OfImage)
-		require.NotNil(t, content[i].OfImage.Source.OfBase64)
-		assert.EqualValues(t, mediaType, content[i].OfImage.Source.OfBase64.MediaType)
-		assert.Equal(t, pngPrefix, content[i].OfImage.Source.OfBase64.Data)
+		source := content[i].OfImage.Source.OfBase64
+		require.NotNil(t, source)
+		assert.EqualValues(t, tc.mediaType, source.MediaType)
+		assert.Equal(t, tc.data, source.Data)
 	}
 }
 
