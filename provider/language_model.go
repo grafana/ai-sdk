@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -202,38 +201,26 @@ func (p GenerateContentPart) MarshalJSON() ([]byte, error) {
 	}{alias(p), string(p.Input)})
 }
 
-// UnmarshalJSON decodes a [GenerateContentPart], tolerating a tool-call `input`
-// encoded either as the canonical raw JSON object or as the upstream
-// stringified JSON string.
+// UnmarshalJSON decodes generated tool-call input from the LanguageModelV4
+// string representation without interpreting the contents.
 func (p *GenerateContentPart) UnmarshalJSON(data []byte) error {
 	type alias GenerateContentPart
-	var raw struct {
-		alias
-		Input json.RawMessage `json:"input"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
+	var wire alias
+	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	*p = GenerateContentPart(raw.alias)
-	p.Input = decodeToolCallInput(raw.Input)
-	return nil
-}
-
-// decodeToolCallInput normalizes a tool-call `input` field into raw JSON. When
-// the value is a JSON string containing stringified JSON (the upstream shape),
-// the inner JSON is unwrapped; otherwise the raw value is returned unchanged.
-func decodeToolCallInput(input json.RawMessage) json.RawMessage {
-	trimmed := bytes.TrimSpace(input)
-	if len(trimmed) == 0 || string(trimmed) == "null" {
-		return nil
-	}
-	if trimmed[0] == '"' {
-		var s string
-		if err := json.Unmarshal(trimmed, &s); err == nil {
-			return json.RawMessage(s)
+	if wire.Type == ContentToolCall && len(wire.Input) != 0 {
+		var input *string
+		if err := json.Unmarshal(wire.Input, &input); err != nil {
+			return fmt.Errorf("provider: decoding generated tool-call input: %w", err)
+		}
+		wire.Input = nil
+		if input != nil {
+			wire.Input = json.RawMessage(*input)
 		}
 	}
-	return input
+	*p = GenerateContentPart(wire)
+	return nil
 }
 
 // ResponseMetadata carries metadata from the provider response.

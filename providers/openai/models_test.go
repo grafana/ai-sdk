@@ -28,6 +28,8 @@ func TestGetModelCapabilities(t *testing.T) {
 		{"gpt-6-sol", true, "developer", true, true, true},
 		{"gpt-6-luna", true, "developer", true, true, true},
 		{"gpt-6.1-sol", true, "developer", true, true, false},
+		{"gpt-6.2-astra", true, "developer", false, true, false},
+		{"gpt-6.2-sol", true, "developer", false, true, false},
 		{"gpt-6.1-terra", true, "developer", true, true, true},
 		{"gpt-6.1-terra-fast", true, "developer", true, true, false},
 		{"openai.gpt-6.1-terra", true, "developer", false, false, false},
@@ -78,6 +80,8 @@ func TestGetModelCapabilities_GPT6Controls(t *testing.T) {
 		{modelID: "gpt-6.1-terra-fast", supported: true, wantEfforts: positiveEfforts},
 		{modelID: "openai.gpt-6.1-terra"},
 		{modelID: "gpt-6.1-sol", supported: true, wantEfforts: positiveEfforts},
+		{modelID: "gpt-6.2-astra", supported: true, wantEfforts: positiveEfforts},
+		{modelID: "gpt-6.2-sol", supported: true, wantEfforts: positiveEfforts},
 		{modelID: "gpt-6-sol-fast", supported: true, wantEfforts: positiveEfforts},
 		{modelID: "gpt-7", supported: true, wantEfforts: positiveEfforts},
 		{modelID: "gpt-99-nano", supported: true, wantEfforts: positiveEfforts},
@@ -122,7 +126,7 @@ func TestGetModelCapabilities_GPT5Efforts(t *testing.T) {
 
 func TestModelIDs(t *testing.T) {
 	ids := ModelIDs()
-	assert.Len(t, ids, 72)
+	assert.Len(t, ids, 74)
 	assert.Contains(t, ids, "gpt-4o")
 	assert.Contains(t, ids, "gpt-4o-2024-11-20")
 	assert.Contains(t, ids, "gpt-4o-audio-preview")
@@ -134,6 +138,8 @@ func TestModelIDs(t *testing.T) {
 	assert.Contains(t, ids, "gpt-6-sol")
 	assert.Contains(t, ids, "gpt-6.1-sol")
 	assert.Contains(t, ids, "gpt-6.1-terra")
+	assert.Contains(t, ids, "gpt-6.2-astra")
+	assert.Contains(t, ids, "gpt-6.2-sol")
 	assert.Contains(t, ids, "gpt-5.1-codex-max")
 	assert.Contains(t, ids, "o4-mini-2025-04-16")
 	assert.True(t, sort.StringsAreSorted(ids))

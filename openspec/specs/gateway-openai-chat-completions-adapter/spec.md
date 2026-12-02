@@ -11,17 +11,17 @@ not silently truncated according to a different protocol's semantics.
 
 ### Requirement: Explicit unary request subset
 
-The adapter SHALL validate a closed schema before typed mapping. It SHALL
-represent text, client-owned functions and continuations, structured response
-formats, reasoning effort and supported sampling settings. Unsupported fields,
-multiple choices, storage true and invalid settings SHALL fail before model
-resolution. Duplicate keys SHALL use their last value; incorrectly cased keys
-SHALL fail.
+The adapter SHALL decode requests into typed Chat fields for the current clients.
+The subset supports text, client-owned functions, structured output, reasoning
+effort and sampling settings. Unknown protocol fields and unsupported values,
+including multiple choices and storage true, SHALL fail before model resolution.
+Mapping SHALL enforce collection, byte and numeric bounds and relationships
+across fields and messages using the same decoded values.
 
-#### Scenario: Duplicate and incorrectly cased fields
-- **WHEN** a request repeats the model key or includes `Model` instead
-- **THEN** the repeated exact key uses its last value and the incorrectly cased
-  key fails validation.
+#### Scenario: Unsupported request feature
+- **WHEN** an otherwise valid text request enables storage or includes a field
+  for an unsupported feature
+- **THEN** the adapter rejects the request before model resolution.
 
 #### Scenario: Function continuation
 - **WHEN** history contains an assistant function call followed by its matching

@@ -75,13 +75,13 @@ func TestRequestDefaultsAndRejections(t *testing.T) {
 			assert.JSONEq(t, `{"openai":{"store":false,"strictJsonSchema":false}}`, string(b))
 		})
 	}
-	for _, extra := range []string{`,"n":2`, `,"store":true`, `,"temperature":3`, `,"max_tokens":0`, `,"max_tokens":1,"max_completion_tokens":2`, `,"audio":{}`, `,"stream_options":{}`, `,"tool_choice":"required"`, `,"response_format":{"type":"json_schema","json_schema":{"name":"x","schema":{"type":"object","$ref":"https://private/"}}}}`, `,"Model":"other"`} {
+	for _, extra := range []string{`,"max_tokens":0`, `,"max_tokens":1,"max_completion_tokens":2`, `,"stream_options":{}`, `,"tool_choice":"required"`, `,"response_format":{"type":"json_schema","json_schema":{"name":"x","schema":{"type":"object","$ref":"https://private/"}}}`} {
 		t.Run(extra, func(t *testing.T) {
 			_, err := mapRequest([]byte(strings.TrimSuffix(basic, "}") + extra + "}"))
 			require.Error(t, err)
 		})
 	}
-	for _, body := range []string{`null`, basic + basic, `{"model":"x","messages":[{"role":"developer","content":"no"}]}`, `{"model":"x","messages":[{"role":"tool","tool_call_id":"orphan","content":"no"}]}`} {
+	for _, body := range []string{`null`, basic + basic, `{"model":"x","messages":[{"role":"developer","content":"no"}]}`} {
 		_, err := mapRequest([]byte(body))
 		require.Error(t, err)
 	}

@@ -296,25 +296,11 @@ func TestDataContentTaggedDecodingRejectsInactiveArms(t *testing.T) {
 	}{
 		{name: "empty text with empty URL", wire: `{"type":"text","text":"","url":""}`},
 		{name: "empty text with null URL", wire: `{"type":"text","text":"","url":null}`},
-		{name: "empty data with legacy bytes", wire: `{"type":"data","data":"","bytes":"AQI="}`},
-		{name: "URL with legacy base64", wire: `{"type":"url","url":"https://example.test/file","base64":"AQI="}`},
 		{name: "reference with text", wire: `{"type":"reference","reference":{},"text":""}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var value DataContent
 			require.Error(t, json.Unmarshal([]byte(tc.wire), &value))
-		})
-	}
-}
-
-func TestDataContentLegacyDecodingRejectsMultipleArms(t *testing.T) {
-	for _, wire := range []string{
-		`{"url":"","text":""}`,
-		`{"bytes":"","base64":""}`,
-	} {
-		t.Run(wire, func(t *testing.T) {
-			var value DataContent
-			require.Error(t, json.Unmarshal([]byte(wire), &value))
 		})
 	}
 }

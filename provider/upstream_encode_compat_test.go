@@ -8,10 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// These tests lock the provider-domain JSON representation: encoders emit the
-// upstream Vercel AI SDK LanguageModelV4 shapes, and decoders accept both the
-// upstream and legacy Go encodings.
-
 func TestDataContent_MarshalUpstreamUnion(t *testing.T) {
 	cases := []struct {
 		name string
@@ -44,26 +40,42 @@ func TestDataContent_DecodeReferenceAndText(t *testing.T) {
 	assert.Equal(t, "inline doc", text.Text)
 }
 
-func TestGenerateContentPart_ToolCallInputString(t *testing.T) {
-	part := GenerateContentPart{
-		Type:       ContentToolCall,
-		ToolCallID: "call_1",
-		ToolName:   "search",
-		Input:      json.RawMessage(`{"query":"grafana"}`),
-	}
-	got, err := json.Marshal(part)
+func TestToolCallInputWireShapes(t *testing.T) {
+	const input = ` { "query": "grafana" } `
+	const stringWire = `{"type":"tool-call","toolCallId":"call_1","toolName":"search","input":" { \"query\": \"grafana\" } "}`
+	const promptWire = `{"type":"tool-call","toolCallId":"call_1","toolName":"search","input":{"query":"grafana"}}`
+
+	prompt := ToolCallPart("call_1", "search", json.RawMessage(input))
+	got, err := json.Marshal(prompt)
 	require.NoError(t, err)
-	// input is emitted as a stringified JSON string.
-	assert.JSONEq(t, `{"type":"tool-call","toolCallId":"call_1","toolName":"search","input":"{\"query\":\"grafana\"}"}`, string(got))
+	assert.JSONEq(t, promptWire, string(got))
+	var decodedPrompt ContentPart
+	require.NoError(t, json.Unmarshal([]byte(promptWire), &decodedPrompt))
+	assert.JSONEq(t, input, string(decodedPrompt.Input))
 
-	// Decode tolerates both the string and the raw-object forms.
-	var fromString GenerateContentPart
-	require.NoError(t, json.Unmarshal(got, &fromString))
-	assert.JSONEq(t, `{"query":"grafana"}`, string(fromString.Input))
+	generated := GenerateContentPart{Type: ContentToolCall, ToolCallID: "call_1", ToolName: "search", Input: json.RawMessage(input)}
+	got, err = json.Marshal(generated)
+	require.NoError(t, err)
+	assert.JSONEq(t, stringWire, string(got))
+	var decodedGenerated GenerateContentPart
+	require.NoError(t, json.Unmarshal([]byte(stringWire), &decodedGenerated))
+	assert.Equal(t, input, string(decodedGenerated.Input))
 
-	var fromObject GenerateContentPart
-	require.NoError(t, json.Unmarshal([]byte(`{"type":"tool-call","toolCallId":"call_1","toolName":"search","input":{"query":"grafana"}}`), &fromObject))
-	assert.JSONEq(t, `{"query":"grafana"}`, string(fromObject.Input))
+	streamed := StreamPart{Type: PartToolCall, ToolCallID: "call_1", ToolName: "search", Input: input}
+	got, err = json.Marshal(streamed)
+	require.NoError(t, err)
+	assert.JSONEq(t, stringWire, string(got))
+	var decodedStreamed StreamPart
+	require.NoError(t, json.Unmarshal([]byte(stringWire), &decodedStreamed))
+	assert.Equal(t, input, decodedStreamed.Input)
+
+	const literal = `{"type":"tool-call","toolCallId":"call_1","toolName":"search","input":"not JSON"}`
+	require.NoError(t, json.Unmarshal([]byte(literal), &decodedPrompt))
+	require.NoError(t, json.Unmarshal([]byte(literal), &decodedGenerated))
+	require.NoError(t, json.Unmarshal([]byte(literal), &decodedStreamed))
+	assert.Equal(t, `"not JSON"`, string(decodedPrompt.Input))
+	assert.Equal(t, "not JSON", string(decodedGenerated.Input))
+	assert.Equal(t, "not JSON", decodedStreamed.Input)
 }
 
 func TestGenerateContentPart_SourceTitle(t *testing.T) {
@@ -250,76 +262,6 @@ func TestStreamPart_ToolResultProviderMetadataIsOpaque(t *testing.T) {
 	require.Len(t, decoded.ProviderMetadata, 2)
 	assert.JSONEq(t, string(original.ProviderMetadata["grafana-ai-sdk"]), string(decoded.ProviderMetadata["grafana-ai-sdk"]))
 	assert.JSONEq(t, string(original.ProviderMetadata["anthropic"]), string(decoded.ProviderMetadata["anthropic"]))
-}
-
-// TestStreamPart_DecodeLegacyShapes proves the decoders still accept the legacy
-// Go-to-Go encodings (fileData, output, nested source, apiCallError).
-func TestStreamPart_DecodeLegacyShapes(t *testing.T) {
-	t.Run("legacy fileData", func(t *testing.T) {
-		var p StreamPart
-		require.NoError(t, json.Unmarshal([]byte(`{"type":"file","fileData":"AQID","mediaType":"image/png"}`), &p))
-		require.NotNil(t, p.Data)
-		assert.Equal(t, StreamFileDataTypeData, p.Data.Type)
-		assert.Equal(t, []byte{0x01, 0x02, 0x03}, p.Data.Bytes)
-	})
-
-	t.Run("legacy empty fileData", func(t *testing.T) {
-		var p StreamPart
-		require.NoError(t, json.Unmarshal([]byte(`{"type":"reasoning-file","fileData":"","mediaType":"image/png"}`), &p))
-		require.NotNil(t, p.Data)
-		assert.Equal(t, StreamFileDataTypeData, p.Data.Type)
-
-		got, err := json.Marshal(p)
-		require.NoError(t, err)
-		assert.JSONEq(t, `{"type":"reasoning-file","mediaType":"image/png","data":{"type":"data","data":""}}`, string(got))
-	})
-
-	t.Run("legacy output", func(t *testing.T) {
-		cases := []struct {
-			name        string
-			output      string
-			wantResult  string
-			wantIsError bool
-		}{
-			{name: "text", output: `{"type":"text","text":"ok"}`, wantResult: `"ok"`},
-			{name: "error text", output: `{"type":"error-text","text":"boom"}`, wantResult: `"boom"`, wantIsError: true},
-			{name: "json", output: `{"type":"json","json":{"a":1}}`, wantResult: `{"a":1}`},
-			{name: "error json", output: `{"type":"error-json","json":{"code":1}}`, wantResult: `{"code":1}`, wantIsError: true},
-			{name: "content", output: `{"type":"content","content":[{"type":"text","text":"ok"}]}`, wantResult: `[{"type":"text","text":"ok"}]`},
-			{name: "execution denied", output: `{"type":"execution-denied","reason":"nope"}`, wantResult: `"nope"`, wantIsError: true},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				var p StreamPart
-				wire := `{"type":"tool-result","toolCallId":"c1","toolName":"t","output":` + tc.output + `}`
-				require.NoError(t, json.Unmarshal([]byte(wire), &p))
-				assert.JSONEq(t, tc.wantResult, string(p.Result))
-				assert.Equal(t, tc.wantIsError, p.IsError)
-			})
-		}
-	})
-
-	t.Run("canonical result takes precedence over legacy output", func(t *testing.T) {
-		var p StreamPart
-		require.NoError(t, json.Unmarshal([]byte(`{"type":"tool-result","toolCallId":"c1","toolName":"t","result":false,"output":{"type":"text","text":"legacy"}}`), &p))
-		assert.JSONEq(t, `false`, string(p.Result))
-	})
-
-	t.Run("legacy nested source", func(t *testing.T) {
-		var p StreamPart
-		require.NoError(t, json.Unmarshal([]byte(`{"type":"source","source":{"sourceType":"url","id":"s1","url":"https://x","title":"X"}}`), &p))
-		require.NotNil(t, p.Source)
-		assert.Equal(t, "s1", p.Source.ID)
-		assert.Equal(t, "X", p.Source.Title)
-	})
-
-	t.Run("legacy apiCallError", func(t *testing.T) {
-		var p StreamPart
-		require.NoError(t, json.Unmarshal([]byte(`{"type":"error","apiCallError":{"message":"boom","statusCode":500,"isRetryable":true}}`), &p))
-		require.NotNil(t, p.APICallError)
-		assert.Equal(t, "boom", p.APICallError.Message)
-		assert.True(t, p.APICallError.IsRetryable)
-	})
 }
 
 // TestStreamPart_DecodeErrorPreservesDetail locks the lenient stream-decode

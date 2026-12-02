@@ -7,38 +7,46 @@ import (
 	"github.com/grafana/ai-sdk/provider"
 )
 
-func decodeReasoningFile(raw json.RawMessage) (*provider.StreamFileData, error) {
-	var value struct {
-		Type        provider.StreamFileDataType `json:"type"`
-		Data        *string                     `json:"data"`
-		URL         *string                     `json:"url"`
-		OriginalURL *string                     `json:"originalUrl"`
+type wireFile struct {
+	*wirePartMetadata
+	MediaType *string         `json:"mediaType"`
+	Data      json.RawMessage `json:"data"`
+}
+
+func decodeFilePart(raw []byte, metadata *wirePartMetadata) (*provider.StreamFileData, string, error) {
+	value := wireFile{wirePartMetadata: metadata}
+	if json.Unmarshal(raw, &value) != nil || value.MediaType == nil {
+		return nil, "", errors.New("grafana: invalid file part")
 	}
-	if decodeFields(raw, &value, "type", "data", "url", "originalUrl") != nil {
+	file, err := decodeReasoningFile(value.Data)
+	return file, *value.MediaType, err
+}
+
+func decodeReasoningFile(raw json.RawMessage) (*provider.StreamFileData, error) {
+	kind, err := decodeType[provider.StreamFileDataType](raw)
+	if err != nil {
 		return nil, errors.New("grafana: invalid reasoning file")
 	}
-	fields, err := decodeObject(raw)
-	if err != nil {
-		return nil, err
-	}
-	for _, name := range []string{"data", "url", "originalUrl"} {
-		if field, exists := fields[name]; exists && string(field) == "null" {
-			return nil, errors.New("grafana: null file member")
-		}
-	}
-	file := &provider.StreamFileData{Type: value.Type}
-	switch value.Type {
+	file := &provider.StreamFileData{Type: kind}
+	switch kind {
 	case provider.StreamFileDataTypeData:
-		if value.Data == nil || value.URL != nil || value.OriginalURL != nil {
+		var value struct {
+			Data *string `json:"data"`
+		}
+		if json.Unmarshal(raw, &value) != nil || value.Data == nil {
 			return nil, errors.New("grafana: invalid reasoning inline data")
 		}
 		file.Base64 = *value.Data
 	case provider.StreamFileDataTypeURL:
-		if value.URL == nil || value.Data != nil {
+		var value struct {
+			URL         *string                 `json:"url"`
+			OriginalURL optionalNonNull[string] `json:"originalUrl"`
+		}
+		if json.Unmarshal(raw, &value) != nil || value.URL == nil || !value.OriginalURL.valid() {
 			return nil, errors.New("grafana: invalid reasoning URL")
 		}
 		file.URL = *value.URL
-		file.OriginalURL = value.OriginalURL
+		file.OriginalURL = value.OriginalURL.value
 	default:
 		return nil, errors.New("grafana: unsupported reasoning file arm")
 	}
