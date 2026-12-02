@@ -174,7 +174,7 @@ func TestVertexAccount_ExchangeErrorsBeforeFallbackObservation(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, stream), func(t *testing.T) {
 				var token, inference, backup atomic.Int32
 				client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-					defer r.Body.Close()
+					defer func() { assert.NoError(t, r.Body.Close()) }()
 					status, body := http.StatusBadRequest, ""
 					switch r.URL.Host {
 					case "oauth2.googleapis.com":
