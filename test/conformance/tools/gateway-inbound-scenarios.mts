@@ -3,6 +3,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import type { RequestSnapshot } from "./common.mts";
 import { fixtureResponse, type ReplayFixture } from "./replay.mts";
 import type { PreparedNativeBackend } from "./gateway-inbound-native.mts";
+import { chatProtocolScenarios } from "./gateway-chat-protocol.mts";
 
 export interface DriverInput {
   baseURL: string;
@@ -102,4 +103,4 @@ export const chatTextStream = {
   },
 } satisfies InboundScenario;
 
-export const inboundScenarios = [chatTextStream];
+export const inboundScenarios: readonly InboundScenario[] = [chatTextStream, ...chatProtocolScenarios];

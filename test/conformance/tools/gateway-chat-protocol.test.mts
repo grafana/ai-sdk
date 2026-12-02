@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { basename, join } from "node:path";
+import test from "node:test";
+import type { RequestSnapshot } from "./common.mts";
+import type { Result } from "./gateway-conformance-report.mts";
+import { continuationRow, nodeResponsesContinuation } from "./gateway-chat-protocol.mts";
+
+function verifySensitivity(capture: unknown, requests: RequestSnapshot[]) {
+  nodeResponsesContinuation.checkOutcome(capture);
+  nodeResponsesContinuation.checkRequests(requests);
+  const corrupted = structuredClone(requests);
+  const input = (corrupted[1].body as { input: Record<string, unknown>[] }).input;
+  const result = input.find(item => item.type === "function_call_output");
+  assert.ok(result);
+  result.call_id = "wrong_result_id";
+  nodeResponsesContinuation.checkOutcome(capture);
+  assert.throws(() => nodeResponsesContinuation.checkRequests(corrupted), /native tool-result call ID/);
+}
+
+test("corrupting only the outbound tool-result ID fails the native oracle, not the SDK oracle", () => {
+  const capture = { completed: true, continuation: {
+    finish: "tool_calls", id: "call_weather", name: "weather", arguments: '{"city":"Rio"}', text: "hello",
+  } };
+  const request = (input: unknown[]): RequestSnapshot => ({
+    method: "POST", path: "/v1/responses", headers: {}, body: { model: "gpt-4o-mini", store: false, input },
+  });
+  verifySensitivity(capture, [request([]), request([
+    { type: "function_call", call_id: "call_weather", name: "weather", arguments: '{"city":"Rio"}' },
+    { type: "function_call_output", call_id: "call_weather", output: "sunny" },
+  ])]);
+});
+
+const evidence = process.env.CHAT_CONTINUATION_EVIDENCE;
+if (evidence) {
+  test("the mounted SDK continuation evidence fails on a corrupt outbound ID", () => {
+    const entries = readdirSync(evidence);
+    assert.equal(entries.length, 1, "expected a single exact-row evidence directory");
+    const run = join(evidence, entries[0]);
+    const report = JSON.parse(readFileSync(join(run, "report.json"), "utf8")) as {
+      scope: string; candidate: { revision: string }; rows: Result[]; errors: string[];
+    };
+    assert.equal(report.scope, "filtered");
+    assert.deepEqual(report.errors, []);
+    assert.equal(report.rows.length, 1);
+    const [row] = report.rows;
+    assert.equal(row.id, continuationRow);
+    assert.equal(row.invoked, true);
+    assert.equal(row.outcome, "passed");
+    assert.equal(row.failedStage, null);
+    assert.ok(row.artifact);
+    assert.equal(basename(row.artifact), row.artifact);
+    const artifact = JSON.parse(readFileSync(join(run, row.artifact), "utf8")) as {
+      capture: unknown; requests: RequestSnapshot[]; credentialMatched: boolean;
+    };
+    assert.equal(artifact.credentialMatched, true);
+    verifySensitivity(artifact.capture, artifact.requests);
+    console.log(`Verified corrupt outbound ID rejection at native-request for ${row.id} from candidate ${report.candidate.revision}`);
+  });
+}

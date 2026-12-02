@@ -25,6 +25,16 @@ not a raw `[DONE]`, held-open incrementality, tool, fallback or catalog check.
 The Node legacy backend uses `gpt-4o-mini`; the shared scenario uses the Go
 case's `gpt-4.1`. Carry forward the Node identity assertions separately.
 
+## Protocol rows in shadow validation
+
+All protocol rows use the mounted Chat route on the self-hosted platform test
+host. The ordered responses are synthetic, not immutable provider recordings.
+A native translation check does not establish byte parity with a vendor API.
+
+| Legacy source | Client / backend | Replacement row and assertions | Verification |
+| --- | --- | --- | --- |
+| `command.test.ts` → `openai` → `called` / `continued` | Node / R | `inbound/chat-tool-continuation/openai-responses/openai-node`: real SDK returns `call_weather` and sends its tool result; exactly two native Responses calls use the backend credential and `store:false`; the native `function_call` and `function_call_output` agree on the ID and carry `sunny` | Local oracle rejects a corrupt result ID; mounted candidate verification pending |
+
 ## Go command assertions still owned by legacy
 
 | `command_test.go` source | Backend | SDK / inbound assertions to migrate | Native / lifecycle assertions to migrate |
