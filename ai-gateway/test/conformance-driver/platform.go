@@ -206,9 +206,8 @@ func platformHTTP(ctx context.Context, method, address, token string, body io.Re
 	if err != nil {
 		return 0, nil, err
 	}
-	defer res.Body.Close()
 	payload, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	return res.StatusCode, payload, err
+	return res.StatusCode, payload, errors.Join(err, res.Body.Close())
 }
 
 func observeDisconnect(ctx context.Context, address string) bool {
