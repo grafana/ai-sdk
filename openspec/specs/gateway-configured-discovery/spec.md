@@ -249,7 +249,7 @@ A catalog route's `config` SHALL preserve the parent catalog's explicitly listed
 - **THEN** the response SHALL be `200` with `{"models":[]}`, with no provider requests
 
 #### Scenario: Catalog has an enabled provider
-- **WHEN** a caller requests `config` for a catalog with a `serveAllModels` provider
+- **WHEN** a caller requests `config` for a catalog with a `serveAllModels` provider whose listing is supported
 - **THEN** discovery SHALL also list qualified selectors from that provider's saved account inventory, subject to eligibility and the discovery limits
 
 #### Scenario: Inventory contains a blocked or shadowed selector
@@ -261,7 +261,7 @@ A catalog route's `config` SHALL preserve the parent catalog's explicitly listed
 - **THEN** the row's ID and specification model ID SHALL be that selector, with one primary identifying the same provider instance, slug, and literal backend ID as invocation, and no aliases or fallbacks
 
 ### Requirement: Catalog provider discovery is bounded and best effort
-Discovery SHALL list only opted-in providers using the checked catalog's keys and the bounded provider listing transport. It SHALL admit at most one discovery per catalog and four per process, independently of health and provider inventory actions. It SHALL probe at most eight providers within two seconds and retain configured rows within the existing 1,024-ID budget including aliases. Inventory SHALL NOT be required for invocation.
+Discovery SHALL list only opted-in providers with a supported listing adapter using the checked catalog's keys and the bounded provider listing transport. It SHALL admit at most one discovery per catalog and four per process, independently of health and provider inventory actions. It SHALL probe at most eight providers within two seconds and retain configured rows within the existing 1,024-ID budget including aliases. Inventory SHALL NOT be required for invocation.
 
 #### Scenario: Listing is unavailable or incomplete
 - **WHEN** a provider fails, returns a partial listing, or a discovery budget is exhausted
@@ -275,6 +275,15 @@ Discovery SHALL list only opted-in providers using the checked catalog's keys an
 - **WHEN** another discovery for the catalog is active or the process-wide discovery slots are occupied
 - **THEN** discovery SHALL return configured rows only
 - **AND** discovery SHALL NOT occupy a health or provider inventory action slot
+
+#### Scenario: Catalog includes Vertex without inventory
+- **WHEN** a valid catalog includes a saved Vertex provider, with or without unlisted serving enabled
+- **THEN** discovery SHALL include its configured rows without contacting Google or returning any Vertex inventory rows
+- **AND** listing for other eligible providers in that catalog SHALL be unaffected
+
+#### Scenario: Future Vertex inventory contains an effectively blocked ID
+- **WHEN** a supported Vertex listing becomes available and returns an ID blocked by the instance's exact or resolved-ID comparison
+- **THEN** discovery SHALL omit the qualified row, using the same blocklist checks as unlisted invocation
 
 ### Requirement: Short catalog discovery inventory cache
 Discovery SHALL cache complete and partial provider inventories for 30 seconds in process, keyed by namespace, catalog name, resource version and provider instance. It SHALL NOT cache a listing if any requested page fails or if the request has no verified revision. The cache SHALL retain at most 128 entries and evict expired entries before evicting the oldest. Health and provider inventory actions SHALL remain live and uncached.

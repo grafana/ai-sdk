@@ -16,5 +16,5 @@
 ## 3. Plugin and platform evidence
 
 - [x] 3.1 Extend `ai-gateway/test/providerwire-v4/gateway-command.test.ts` with the launched plugin and pinned Go/TypeScript clients. Use only tagged fake token and model transports; verify actual account and model on unary, incremental SSE and next request after a saved edit.
-- [ ] 3.2 Extend `ai-gateway/tests/catalog*.spec.ts` against running Grafana: role-granted vs denied calls, exact parent/decryption path, names-only reads/list, retain/rotate/remove/delete and namespace isolation. Do not count the protocol host's simulated storage as Grafana permission proof.
+- [ ] 3.2 Run the saved Vertex role and CRUD scenario in `ai-gateway/tests/catalog-vertex.spec.ts` against running Grafana. The test is implemented but has not been run against Grafana here. It checks permitted and denied actions, catalog discovery and route entry, names-only reads/list, and credential retention, rotation and deletion. The protocol host does not prove Grafana permissions.
 - [x] 3.3 Document the saved Vertex API fields, write-only lifecycle and listing limitations. Validate the OpenSpec change and generated artifacts, run Gateway race and launched-plugin tests, and run registered parity checks. Keep synthetic tests out of recorded conformance fixtures.
