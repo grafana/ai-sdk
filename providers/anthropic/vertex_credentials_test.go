@@ -13,6 +13,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -49,10 +50,10 @@ type fakeVertex struct {
 }
 
 func (f *fakeVertex) RoundTrip(request *http.Request) (*http.Response, error) {
+	defer func() { _ = request.Body.Close() }()
 	if err := request.Context().Err(); err != nil {
 		return nil, err
 	}
-	defer func() { _ = request.Body.Close() }()
 	body, err := io.ReadAll(request.Body)
 	if err != nil {
 		return nil, err
@@ -140,8 +141,9 @@ func TestNewVertexWithCredentials(t *testing.T) {
 		t.Setenv("ANTHROPIC_BASE_URL", "https://hostile.example.test")
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/nonexistent/hostile.json")
 		fake := &fakeVertex{}
-		m, err := NewVertexWithCredentials(context.Background(), "us-east5", "configured-project", "claude-sonnet-4-5", serviceAccountKey(t, nil),
-			WithHTTPClient(&http.Client{Transport: fake}), WithRequestOptions(option.WithMaxRetries(0)))
+		client := &http.Client{Transport: fake}
+		m, err := NewVertexWithCredentials(t.Context(), "us-east5", "configured-project", "claude-sonnet-4-5", serviceAccountKey(t, nil),
+			WithHTTPClient(client), WithRequestOptions(option.WithMaxRetries(0)))
 		require.NoError(t, err)
 		assert.Empty(t, fake.tokens)
 		assert.Empty(t, fake.requests)
@@ -153,6 +155,7 @@ func TestNewVertexWithCredentials(t *testing.T) {
 		for range stream.Stream {
 		}
 
+		assert.Same(t, fake, client.Transport)
 		require.Len(t, fake.tokens, 1)
 		assertVertexTokenRequest(t, fake.tokens[0], fakeVertexEmail, fakeTokenURL)
 		require.Len(t, fake.requests, 2)
@@ -186,6 +189,7 @@ func TestNewVertexWithCredentials(t *testing.T) {
 			{"blank email", "client_email", map[string]string{"client_email": " \t"}},
 			{"bad key", "private_key", map[string]string{"private_key": "secret-marker"}},
 			{"relative token URL", "token_uri", map[string]string{"token_uri": "/secret-marker"}},
+			{"empty token URL", "token_uri", map[string]string{"token_uri": ""}},
 			{"malformed token URL", "token_uri", map[string]string{"token_uri": "https://%zz/secret-marker"}},
 			{"plain HTTP token URL", "token_uri", map[string]string{"token_uri": "http://oauth2.vertex.test/secret-marker"}},
 			{"token URL with user info", "token_uri", map[string]string{"token_uri": "https://secret-marker@oauth2.vertex.test/token"}},
@@ -203,6 +207,17 @@ func TestNewVertexWithCredentials(t *testing.T) {
 			_, err := NewVertexWithCredentials(t.Context(), "us-east5", "configured-project", "claude-sonnet-4-5", key,
 				WithHTTPClient(&http.Client{Transport: fake}))
 			require.ErrorContains(t, err, "service_account JSON key")
+			assert.NotContains(t, err.Error(), "secret-marker")
+		}
+		var fields map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(serviceAccountKey(t, nil), &fields))
+		for _, value := range []string{`null`, `42`, `{"secret-marker":true}`} {
+			fields["token_uri"] = json.RawMessage(value)
+			key, err := json.Marshal(fields)
+			require.NoError(t, err)
+			_, err = NewVertexWithCredentials(t.Context(), "us-east5", "configured-project", "claude-sonnet-4-5", key,
+				WithHTTPClient(&http.Client{Transport: fake}))
+			require.ErrorContains(t, err, "token_uri")
 			assert.NotContains(t, err.Error(), "secret-marker")
 		}
 		assert.Empty(t, fake.tokens)
@@ -239,6 +254,7 @@ func TestNewVertexWithCredentials(t *testing.T) {
 				generateHello(t, m)
 				require.Len(t, fake.tokens, 1)
 				assertVertexTokenRequest(t, fake.tokens[0], fakeVertexEmail, google.JWTTokenURL)
+				assert.Empty(t, fake.tokens[0].headers.Get("X-Goog-User-Project"))
 				require.Len(t, fake.requests, 1)
 				assert.Equal(t, "Bearer vertex-token", fake.requests[0].headers.Get("Authorization"))
 				assert.Empty(t, fake.requests[0].headers.Get("X-Goog-User-Project"))
@@ -247,14 +263,25 @@ func TestNewVertexWithCredentials(t *testing.T) {
 	})
 
 	t.Run("checks the private key encoding", func(t *testing.T) {
-		rsaKey := must(rsa.GenerateKey(rand.Reader, 2048))
+		rsaKey := must(rsa.GenerateKey(rand.Reader, 1024))
 		ecKey := must(ecdsa.GenerateKey(elliptic.P256(), rand.Reader))
+		var undersized *rsa.PrivateKey
+		t.Run("generate undersized test key", func(t *testing.T) {
+			t.Setenv("GODEBUG", "rsa1024min=0")
+			var err error
+			undersized, err = rsa.GenerateKey(rand.Reader, 768)
+			require.NoError(t, err)
+		})
+		require.NotNil(t, undersized)
 		for _, tc := range []struct {
 			name  string
 			block *pem.Block
 			valid bool
 		}{
 			{"PKCS #1 RSA", &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaKey)}, true},
+			{"PKCS #8 RSA", &pem.Block{Type: "PRIVATE KEY", Bytes: must(x509.MarshalPKCS8PrivateKey(rsaKey))}, true},
+			{"undersized PKCS #1 RSA", &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(undersized)}, false},
+			{"undersized PKCS #8 RSA", &pem.Block{Type: "PRIVATE KEY", Bytes: must(x509.MarshalPKCS8PrivateKey(undersized))}, false},
 			{"PKCS #8 EC", &pem.Block{Type: "PRIVATE KEY", Bytes: must(x509.MarshalPKCS8PrivateKey(ecKey))}, false},
 			{"PEM with a garbage body", &pem.Block{Type: "PRIVATE KEY", Bytes: []byte("garbage")}, false},
 		} {
@@ -307,11 +334,64 @@ func TestNewVertex_LocationMustBeOneDNSLabel(t *testing.T) {
 	}
 }
 
+func setVertexADCFile(t *testing.T, key []byte) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "key.json")
+	require.NoError(t, os.WriteFile(path, key, 0o600))
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
+}
+
+func TestNewVertex_QuotaProject(t *testing.T) {
+	const quota = "deployment-quota"
+	setVertexADCFile(t, serviceAccountKey(t, map[string]string{"quota_project_id": "file-quota"}))
+	for _, tc := range []struct {
+		name, env string
+	}{
+		{name: "ambient quota", env: quota},
+		{name: "no ambient quota"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOOGLE_CLOUD_QUOTA_PROJECT", tc.env)
+			t.Run("SDK default transport", func(t *testing.T) {
+				headers := make(chan http.Header, 1)
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					headers <- r.Header.Clone()
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, transportMessage)
+				}))
+				t.Cleanup(server.Close)
+				fake := &fakeVertex{}
+				ctx := context.WithValue(t.Context(), oauth2.HTTPClient, &http.Client{Transport: fake})
+				m, err := NewVertex(ctx, "us-east5", "configured-project", "claude-sonnet-4-5",
+					WithRequestOptions(option.WithBaseURL(server.URL), option.WithMaxRetries(0)))
+				require.NoError(t, err)
+				generateHello(t, m)
+				require.Len(t, headers, 1)
+				got := <-headers
+				assert.Equal(t, tc.env, got.Get("X-Goog-User-Project"))
+				assert.Equal(t, "Bearer vertex-token", got.Get("Authorization"))
+				require.Len(t, fake.tokens, 1)
+				assert.Empty(t, fake.tokens[0].headers.Get("X-Goog-User-Project"))
+			})
+			t.Run("configured transport", func(t *testing.T) {
+				fake := &fakeVertex{}
+				m, err := NewVertex(t.Context(), "us-east5", "configured-project", "claude-sonnet-4-5",
+					WithHTTPClient(&http.Client{Transport: fake}), WithRequestOptions(option.WithMaxRetries(0)))
+				require.NoError(t, err)
+				generateHello(t, m)
+				require.Len(t, fake.tokens, 1)
+				assert.Empty(t, fake.tokens[0].headers.Get("X-Goog-User-Project"))
+				require.Len(t, fake.requests, 1)
+				assert.Equal(t, tc.env, fake.requests[0].headers.Get("X-Goog-User-Project"))
+				assert.Equal(t, "Bearer vertex-token", fake.requests[0].headers.Get("Authorization"))
+			})
+		})
+	}
+}
+
 func TestNewVertex_WithHTTPClientCarriesTokenExchange(t *testing.T) {
 	const adcEmail = "deployment@key-project.iam.gserviceaccount.com"
-	path := filepath.Join(t.TempDir(), "key.json")
-	require.NoError(t, os.WriteFile(path, serviceAccountKey(t, map[string]string{"client_email": adcEmail}), 0o600))
-	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
+	setVertexADCFile(t, serviceAccountKey(t, map[string]string{"client_email": adcEmail}))
 	fake := &fakeVertex{}
 	m, err := NewVertex(context.Background(), "us-east5", "configured-project", "claude-sonnet-4-5", WithHTTPClient(&http.Client{Transport: fake}), WithRequestOptions(option.WithMaxRetries(0)))
 	require.NoError(t, err)

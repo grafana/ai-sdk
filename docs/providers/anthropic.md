@@ -67,13 +67,17 @@ Setup checks the key locally without contacting Google. Token exchange starts on
 the first model call, so setup success does not prove the key is active or has
 access to the model. The constructor never falls back to deployment identity.
 
-Use only trusted key documents. A custom `token_uri` must use HTTPS; if omitted,
-it defaults to Google's token endpoint. If credentials come from tenant input,
+Use only trusted key documents. A custom `token_uri` must be a nonempty HTTPS
+URL; omit the field to use Google's token endpoint. If credentials come from tenant input,
 construct the key document yourself with the fixed Google token endpoint rather
 than accepting a tenant-controlled URL. Pass a custom client with `WithHTTPClient`,
 not `WithRequestOptions`, so Vertex can layer authorization onto it. See the
 [package reference](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/anthropic#NewVertexWithCredentials)
-for the key requirements and context lifetime.
+for the key requirements and context lifetime. For key-based authentication,
+use a constructor context that stays valid while the model is in use. Cancel it
+to stop token exchange when retiring the model. ADC preserves the deployment
+quota project for inference even when you supply an HTTP client; explicit-key
+inference does not inherit it.
 
 Use the model IDs supported by the selected Anthropic or Vertex endpoint. The
 package exposes model-ID helpers for discovery; availability still depends on

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -20,7 +21,6 @@ import (
 	vertexsdk "github.com/anthropics/anthropic-sdk-go/v2/vertex"
 	"github.com/grafana/ai-sdk/internal/streamrecover"
 	"github.com/grafana/ai-sdk/provider"
-	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 )
 
@@ -30,6 +30,7 @@ const (
 	anthropicAPIVersion      = "2023-06-01"
 	vertexAPIVersion         = "vertex-2023-10-16"
 	vertexCloudPlatformScope = "https://www.googleapis.com/auth/cloud-platform"
+	vertexMinRSAKeyBits      = 1024
 )
 
 var vertexGoogleAuth = vertexsdk.WithGoogleAuth
@@ -75,7 +76,8 @@ func New(apiKey, modelID string, opts ...Option) provider.LanguageModel {
 // empty, when Application Default Credentials cannot be loaded, or when the
 // authenticated HTTP client cannot be created. Those panics are recovered and
 // returned as ordinary errors so callers can handle authentication failures
-// without crashing the process.
+// without crashing the process. Key-based token requests use ctx for the
+// lifetime of the model, independently of the context of any model call.
 func NewVertex(ctx context.Context, location, projectID, modelID string, opts ...Option) (provider.LanguageModel, error) {
 	if err := checkVertexLocation(location); err != nil {
 		return nil, err
@@ -85,7 +87,15 @@ func NewVertex(ctx context.Context, location, projectID, modelID string, opts ..
 	if err != nil {
 		return nil, err
 	}
-	m.client = anthropic.NewClient(m.clientOptions(authOpt)...)
+	clientOpts := m.clientOptions(authOpt)
+	if quotaProject := os.Getenv("GOOGLE_CLOUD_QUOTA_PROJECT"); m.httpClient != nil && quotaProject != "" {
+		clientOpts = append(clientOpts, option.WithMiddleware(func(r *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+			r = r.Clone(r.Context())
+			r.Header.Set("X-Goog-User-Project", quotaProject)
+			return next(r)
+		}))
+	}
+	m.client = anthropic.NewClient(clientOpts...)
 	return m, nil
 }
 
@@ -93,20 +103,24 @@ func NewVertex(ctx context.Context, location, projectID, modelID string, opts ..
 // Google Vertex AI using only the supplied service account key, not Application
 // Default Credentials or the ambient GOOGLE_CLOUD_QUOTA_PROJECT. It requires a
 // location (one DNS label), project ID, and a "service_account" JSON key with
-// client_email and a PKCS #1 or PKCS #8 RSA private_key.
+// client_email and a PKCS #1 or PKCS #8 RSA private_key of at least 1024 bits.
 //
-// An omitted token_uri uses Google's default endpoint. A supplied token_uri
-// must be an absolute HTTPS URL without user info or a fragment. Use only
+// An omitted token_uri uses Google's default endpoint. If supplied, token_uri
+// must be a string containing an absolute HTTPS URL without user info or a fragment. Use only
 // trusted key documents: callers handling tenant input must construct the key
 // document themselves with a fixed Google token endpoint.
 //
 // Construction validates key material locally. Token requests are lazy and
-// use ctx, which must remain valid for the lifetime of the model.
+// honor ctx, which must remain valid for the lifetime of the model. A model
+// call's context does not control token exchange shared by multiple calls.
 func NewVertexWithCredentials(ctx context.Context, location, projectID, modelID string, serviceAccountKey []byte, opts ...Option) (provider.LanguageModel, error) {
 	if location == "" || strings.TrimSpace(projectID) == "" {
 		return nil, errors.New("anthropic vertex: location and project ID are required")
 	}
 	if err := checkVertexLocation(location); err != nil {
+		return nil, err
+	}
+	if err := validateVertexTokenURI(serviceAccountKey); err != nil {
 		return nil, err
 	}
 	jwtConfig, err := google.JWTConfigFromJSON(serviceAccountKey, vertexCloudPlatformScope)
@@ -117,11 +131,7 @@ func NewVertexWithCredentials(ctx context.Context, location, projectID, modelID 
 		return nil, errors.New("anthropic vertex credentials: client_email is required")
 	}
 	if !validPrivateKey(jwtConfig.PrivateKey) {
-		return nil, errors.New("anthropic vertex credentials: private_key must be a PKCS #1 or PKCS #8 RSA key")
-	}
-	endpoint, err := url.Parse(jwtConfig.TokenURL)
-	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" {
-		return nil, errors.New("anthropic vertex credentials: token_uri must be an absolute HTTPS URL without user info or a fragment")
+		return nil, fmt.Errorf("anthropic vertex credentials: private_key must be a PKCS #1 or PKCS #8 RSA key of at least %d bits", vertexMinRSAKeyBits)
 	}
 	m := newVertexModel(modelID, opts)
 	// Supply a client so Vertex uses the authorized client instead of the SDK's
@@ -141,17 +151,37 @@ func NewVertexWithCredentials(ctx context.Context, location, projectID, modelID 
 	return m, nil
 }
 
+func validateVertexTokenURI(key []byte) error {
+	var fields struct {
+		TokenURI json.RawMessage `json:"token_uri"`
+	}
+	if err := json.Unmarshal(key, &fields); err != nil {
+		return errors.New("anthropic vertex credentials: expected a service_account JSON key")
+	}
+	if len(fields.TokenURI) == 0 {
+		return nil
+	}
+	var tokenURI string
+	if json.Unmarshal(fields.TokenURI, &tokenURI) == nil {
+		endpoint, err := url.Parse(tokenURI)
+		if err == nil && endpoint.Scheme == "https" && endpoint.Hostname() != "" && endpoint.User == nil && endpoint.Fragment == "" {
+			return nil
+		}
+	}
+	return errors.New("anthropic vertex credentials: token_uri must be an absolute HTTPS URL without user info or a fragment")
+}
+
 // validPrivateKey accepts the key encodings oauth2 signs with.
 func validPrivateKey(key []byte) bool {
 	if block, _ := pem.Decode(key); block != nil {
 		key = block.Bytes
 	}
 	if parsed, err := x509.ParsePKCS8PrivateKey(key); err == nil {
-		_, ok := parsed.(*rsa.PrivateKey)
-		return ok
+		rsaKey, ok := parsed.(*rsa.PrivateKey)
+		return ok && rsaKey.N.BitLen() >= vertexMinRSAKeyBits
 	}
-	_, err := x509.ParsePKCS1PrivateKey(key)
-	return err == nil
+	rsaKey, err := x509.ParsePKCS1PrivateKey(key)
+	return err == nil && rsaKey.N.BitLen() >= vertexMinRSAKeyBits
 }
 
 // checkVertexLocation rejects a location that is not a single DNS label, since
@@ -161,14 +191,6 @@ func checkVertexLocation(location string) error {
 		return errors.New("anthropic vertex: location must be a single DNS label of letters, digits and hyphens")
 	}
 	return nil
-}
-
-// oauthContext routes OAuth token requests through the configured client.
-func (m *model) oauthContext(ctx context.Context) context.Context {
-	if m.httpClient == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, oauth2.HTTPClient, m.httpClient)
 }
 
 func newVertexModel(modelID string, opts []Option) *model {

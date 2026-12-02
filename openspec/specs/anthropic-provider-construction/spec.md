@@ -71,9 +71,9 @@ Credential-free transport tests compare the complete request target without filt
 `NewVertex` SHALL use Google Application Default Credentials (ADC). `NewVertexWithCredentials` SHALL use only the supplied service account key and SHALL NOT fall back to ADC or apply the ambient Google quota project. Both constructors SHALL require a location consisting of one DNS label.
 
 #### Scenario: Valid explicit key at setup
-- **WHEN** an explicit model is constructed with a Vertex project and location and a `service_account` JSON document containing a nonblank `client_email` and a valid RSA private key
+- **WHEN** an explicit model is constructed with a Vertex project and location and a `service_account` JSON document containing a nonblank `client_email` and a valid PKCS #1 or PKCS #8 RSA private key of at least 1024 bits
 - **THEN** construction SHALL validate the configuration locally without exchanging a token or calling Vertex
-- **AND** the first call SHALL obtain a token for the supplied account using the trusted, absolute HTTPS `token_uri` without user info or a fragment, or the Google default when omitted
+- **AND** the first call SHALL obtain a token for the supplied account using the trusted `token_uri` (a nonempty absolute HTTPS URL string without user info or a fragment), or the Google default when that field is absent
 - **AND** the key document's `project_id` and `private_key_id` SHALL NOT be required, and routing SHALL use the constructor's Vertex project
 
 #### Scenario: Invalid explicit key at setup
@@ -87,4 +87,14 @@ Vertex constructors SHALL layer Google authorization onto a supplied HTTP client
 #### Scenario: Client supplied at construction
 - **WHEN** `WithHTTPClient` supplies an HTTP client to either Vertex constructor
 - **THEN** inference SHALL use that client's transport with Google bearer authorization layered onto it, without mutating the caller's client
-- **AND** key-based token exchange SHALL also use the supplied client; metadata-server authentication retains its separate transport
+- **AND** key-based token exchange SHALL also use the supplied client, retaining its timeout and redirect policy; metadata-server authentication retains its separate transport
+
+#### Scenario: Key-based token exchange is canceled
+- **WHEN** the constructor context is canceled or reaches its deadline while a key-based token exchange is in progress for either constructor
+- **THEN** the token request and response body read SHALL observe cancellation
+- **AND** an individual inference call's context SHALL NOT govern token exchange shared by model calls
+
+#### Scenario: ADC with a deployment quota project
+- **WHEN** `NewVertex` is constructed with `GOOGLE_CLOUD_QUOTA_PROJECT` set
+- **THEN** inference SHALL use that quota project with the default or supplied client
+- **AND** the provider SHALL NOT add the deployment quota project to token requests or explicit-key inference
