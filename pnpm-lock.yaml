@@ -439,6 +439,9 @@ importers:
       '@ai-sdk/anthropic':
         specifier: 4.0.110
         version: 4.0.110(zod@4.6.7)
+      '@ai-sdk/gateway':
+        specifier: 4.0.156
+        version: 4.0.156(zod@4.6.7)
       '@ai-sdk/openai':
         specifier: 4.0.125
         version: 4.0.125(zod@4.6.7)

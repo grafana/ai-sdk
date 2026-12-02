@@ -11,7 +11,7 @@ const document = parseDocument(readFileSync(resolve(root, ".github/workflows/ci.
 assert.deepEqual(document.errors, []);
 const workflow = document.toJS() as { concurrency: { group: string; "cancel-in-progress": string }; on: { push: { branches: string[]; tags?: string[] }; pull_request: unknown }; jobs: Record<string, { name?: string; if?: string; needs?: string | string[]; permissions?: Record<string, string>; concurrency?: unknown; secrets?: unknown; uses?: string; with?: Record<string, unknown>; "continue-on-error"?: boolean; steps?: Array<{ name?: string; if?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, unknown>; "continue-on-error"?: boolean; "timeout-minutes"?: number }> }> };
 const jobs = workflow.jobs;
-const source = ["ci", "race", "docs-lint", "module-resolution", "parity-baseline", "integration-test", "conformance-test"];
+const source = ["ci", "race", "docs-lint", "module-resolution", "parity-baseline", "integration-test", "direct-conformance-test"];
 const pushGuard = "${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/ai-gateway/v')) && github.repository == 'grafana/ai-sdk' }}";
 const publishFile = "publish-ai-gateway-dev.yml";
 const sharedCD = /^grafana\/plugin-ci-workflows\/\.github\/workflows\/cd\.yml@ci-cd-workflows\/v\d+\.\d+\.\d+$/;
@@ -99,7 +99,7 @@ describe("candidate-source workflow gates", () => {
       assert.match(commands("module-resolution"), new RegExp(`mise run ${task}`));
     }
     assert.match(commands("parity-baseline"), /test-providerwire-v4/);
-    assert.match(commands("conformance-test"), /test-conformance/);
+    assert.match(commands("direct-conformance-test"), /test-conformance/);
     assert.match(commands("integration-test"), /test-integration/);
     for (const task of ["fmt-check", "release-check", "vet", "build", "test-short"]) {
       assert.match(commands("build-test"), new RegExp(`mise run ${task}\\b`));
@@ -467,7 +467,7 @@ describe("candidate-source workflow gates", () => {
   });
 
   it("keeps the required source checks and workers without image automation", () => {
-    assert.deepEqual(Object.keys(jobs).sort(), [...source, "build-test", "lint", "plugin-validation", "plugin-build", "gateway-test", "changes"].sort());
+    assert.deepEqual(Object.keys(jobs).sort(), [...source, "build-test", "lint", "plugin-validation", "plugin-build", "gateway-test", "changes", "gateway-conformance-test", "conformance-test"].sort());
     assert.deepEqual(workflow.on.push, { branches: ["main"], tags: ["ai-gateway/v*"] });
     assert.ok(Object.hasOwn(workflow.on, "pull_request"));
     assert.deepEqual(Object.keys(workflow.on).sort(), ["pull_request", "push"]);
@@ -532,7 +532,7 @@ describe("candidate-source workflow gates", () => {
     assert.doesNotMatch(action, /github\.(job|sha)|lookup-only/);
 
     const expectedFlavors: Record<string, string> = { race: "race", "plugin-build": "plugin" };
-    for (const job of ["build-test", "lint", "race", "module-resolution", "parity-baseline", "integration-test", "conformance-test", "gateway-test", "plugin-build"]) {
+    for (const job of ["build-test", "lint", "race", "module-resolution", "parity-baseline", "integration-test", "direct-conformance-test", "gateway-conformance-test", "gateway-test", "plugin-build"]) {
       assert.deepEqual(needs(job), ["changes"], job);
       const jobSteps = steps(job);
       const cacheIndex = jobSteps.findIndex((step) => step.uses === "./.github/actions/cache-go");
@@ -597,6 +597,7 @@ describe("candidate-source workflow gates", () => {
       race: "mise run test-openai-chat-completions-adapter",
       "module-resolution": "mise run test-ci-workflow",
       "parity-baseline": "mise run validate-parity-baseline",
+      "gateway-conformance-test": "mise run test-conformance-gateway-harness",
     };
     const consumers = Object.keys(jobs).filter((job) => steps(job).some((step) => step.uses === actionPath));
     assert.deepEqual(consumers, Object.keys(installs));
@@ -606,7 +607,7 @@ describe("candidate-source workflow gates", () => {
       assert.ok(index > jobSteps.findIndex((step) => step.uses?.startsWith("jdx/mise-action@")), job);
       assert.ok(index < jobSteps.findIndex((step) => step.run === install), job);
     }
-    for (const job of ["integration-test", "plugin-build", "conformance-test"]) {
+    for (const job of ["integration-test", "plugin-build", "direct-conformance-test"]) {
       const producer = steps(job).find((step) => step.uses?.startsWith("actions/cache@") && step.with?.path === restore?.with?.path);
       assert.equal(producer?.with?.key, restore?.with?.key, job);
       assert.equal(producer?.with?.["restore-keys"], restore?.with?.["restore-keys"], job);
@@ -634,7 +635,7 @@ describe("candidate-source workflow gates", () => {
         }
       }
     }
-    assert.deepEqual(combined, ["integration-test", "plugin-build", "plugin-build", "conformance-test"]);
+    assert.deepEqual(combined, ["integration-test", "plugin-build", "plugin-build", "direct-conformance-test"]);
   });
 
   it("runs both official Chat Completions client suites exactly once in the required race job", () => {
@@ -673,7 +674,7 @@ describe("candidate-source workflow gates", () => {
 
 describe("documentation-only CI selection", () => {
   const guard = "github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true'";
-  const workers = ["build-test", "lint", "race", "module-resolution", "parity-baseline", "integration-test", "plugin-build", "gateway-test", "conformance-test"];
+  const workers = ["build-test", "lint", "race", "module-resolution", "parity-baseline", "integration-test", "plugin-build", "gateway-test", "direct-conformance-test", "gateway-conformance-test"];
 
   it("only bypasses heavy steps for an explicitly successful docs-only PR classification", () => {
     for (const worker of workers) {
