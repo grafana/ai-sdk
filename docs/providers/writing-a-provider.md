@@ -65,10 +65,10 @@ against upstream `main` silently. See the
 
 ## Local provider JSON
 
-The Go `provider` types read and write the current LanguageModelV4 JSON
-representation. For example, prompt messages use tagged file data and a single
-tool-result `value`. Prompt tool-call input is a JSON value; generated and
-streamed tool-call input is a string.
+The Go `provider` types decode current LanguageModelV4 JSON shapes. For example,
+they read tagged file data and a single tool-result `value` in prompt messages.
+They read prompt tool-call input as a JSON value and generated and streamed
+tool-call input as a string.
 
 **Breaking read change:** Older Go-only provider JSON is no longer supported.
 Stored payloads can fail to decode or lose fields that are no longer read. JSON
