@@ -346,15 +346,17 @@ func TestTypedElementStream(t *testing.T) {
 				}
 			}()
 
+			synctest.Wait()
+			elemErr := result.ElementStreamError()
+			assert.ErrorIs(t, elemErr, aisdk.ErrInvalidOutputText)
+			assert.NotErrorIs(t, elemErr, aisdk.ErrNoObjectGenerated)
+			assert.ErrorContains(t, elemErr, "elements array must contain at most 2 items")
+
 			var got []int
 			for value := range output.TypedElementStream[int](result) {
 				got = append(got, value)
 			}
 			assert.Equal(t, []int{1}, got)
-			elemErr := result.ElementStreamError()
-			assert.ErrorIs(t, elemErr, aisdk.ErrInvalidOutputText)
-			assert.NotErrorIs(t, elemErr, aisdk.ErrNoObjectGenerated)
-			assert.ErrorContains(t, elemErr, "elements array must contain at most 2 items")
 
 			input <- provider.StreamPart{Type: provider.PartTextEnd, ID: "t1"}
 			input <- provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}, Usage: &provider.Usage{}}
