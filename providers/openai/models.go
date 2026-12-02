@@ -73,6 +73,9 @@ func getOpenAIModelCapabilities(modelID string) modelCapabilities {
 
 	isReasoning := hasOSeriesVersion || (hasGPTVersion && gpt.major >= 5 && !isGPTChat)
 	supportsFlex := (hasOSeriesVersion && oVersion >= 3) || (hasGPTVersion && gpt.major >= 5 && !isGPTChat)
+	if modelID == "gpt-6.2-astra" || modelID == "gpt-6.2-sol" {
+		supportsFlex = false
+	}
 	supportsPriority := strings.HasPrefix(modelID, "gpt-4") ||
 		(hasGPTVersion && gpt.major >= 5 && !isGPTNano && !isGPTChat) ||
 		(hasOSeriesVersion && oVersion >= 3)
@@ -219,6 +222,8 @@ var knownResponsesModelIDs = []string{
 	"gpt-6-sol",
 	"gpt-6.1-sol",
 	gpt61TerraModelID,
+	"gpt-6.2-astra",
+	"gpt-6.2-sol",
 	"o1",
 	"o1-2024-12-17",
 	"o3",
