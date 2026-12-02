@@ -467,7 +467,7 @@ describe("candidate-source workflow gates", () => {
   });
 
   it("keeps the required source checks and workers without image automation", () => {
-    assert.deepEqual(Object.keys(jobs).sort(), [...source, "build-test", "lint", "plugin-validation", "plugin-build", "gateway-test", "changes", "gateway-conformance-test", "conformance-test"].sort());
+    assert.deepEqual(Object.keys(jobs).sort(), [...source, "build-test", "lint", "plugin-validation", "plugin-build", "gateway-test", "changes", "gateway-conformance-test", "gateway-inbound-validation", "conformance-test"].sort());
     assert.deepEqual(workflow.on.push, { branches: ["main"], tags: ["ai-gateway/v*"] });
     assert.ok(Object.hasOwn(workflow.on, "pull_request"));
     assert.deepEqual(Object.keys(workflow.on).sort(), ["pull_request", "push"]);
@@ -598,6 +598,7 @@ describe("candidate-source workflow gates", () => {
       "module-resolution": "mise run test-ci-workflow",
       "parity-baseline": "mise run validate-parity-baseline",
       "gateway-conformance-test": "mise run test-conformance-gateway-harness",
+      "gateway-inbound-validation": "pnpm install --frozen-lockfile --filter @ai-sdk/conformance-tools",
     };
     const consumers = Object.keys(jobs).filter((job) => steps(job).some((step) => step.uses === actionPath));
     assert.deepEqual(consumers, Object.keys(installs));
@@ -605,7 +606,7 @@ describe("candidate-source workflow gates", () => {
       const jobSteps = steps(job);
       const index = jobSteps.findIndex((step) => step.uses === actionPath);
       assert.ok(index > jobSteps.findIndex((step) => step.uses?.startsWith("jdx/mise-action@")), job);
-      assert.ok(index < jobSteps.findIndex((step) => step.run === install), job);
+      assert.ok(index < jobSteps.findIndex((step) => step.run?.split("\n", 1)[0] === install), job);
     }
     for (const job of ["integration-test", "plugin-build", "direct-conformance-test"]) {
       const producer = steps(job).find((step) => step.uses?.startsWith("actions/cache@") && step.with?.path === restore?.with?.path);
@@ -621,6 +622,7 @@ describe("candidate-source workflow gates", () => {
     const sourceWork = "github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true'";
     const combined: string[] = [];
     for (const job of Object.keys(jobs)) {
+      if (jobs[job]!.if === "${{ github.event_name == 'pull_request' }}") continue;
       for (const step of steps(job)) {
         if (step.uses?.startsWith("jdx/mise-action@")) {
           assert.equal(step.with?.cache, `\${{ !${tag} }}`, job);
@@ -636,6 +638,23 @@ describe("candidate-source workflow gates", () => {
       }
     }
     assert.deepEqual(combined, ["integration-test", "plugin-build", "plugin-build", "direct-conformance-test"]);
+  });
+
+  it("validates the full inbound lane and an exact row in independent candidate-source PR CI", () => {
+    const job = "gateway-inbound-validation";
+    assert.equal(jobs[job]!.if, "${{ github.event_name == 'pull_request' }}");
+    assert.deepEqual(jobs[job]!.permissions, { contents: "read" });
+    assert.equal(jobs[job]!.needs, undefined);
+    assert.notEqual(jobs[job]!["continue-on-error"], true);
+    assert.ok(steps(job).every(step => step["continue-on-error"] !== true));
+    assert.equal(steps(job)[0]?.with?.ref, "${{ github.event.pull_request.head.sha }}");
+    assert.doesNotMatch(commands(job), /secrets\.|docker|test-conformance-gateway\b/);
+    assert.equal(Array.from(commands(job).matchAll(/--lane inbound/g)).length, 2);
+    assert.match(commands(job), /--row inbound\/chat-text-stream\/openai-responses\/openai-node/);
+    const upload = steps(job).find(step => step.uses?.startsWith("actions/upload-artifact@"));
+    assert.equal(upload?.with?.path, "${{ runner.temp }}/inbound-evidence/");
+    assert.match(upload?.if ?? "", /!cancelled/);
+    assert.deepEqual(needs("conformance-test"), ["direct-conformance-test", "gateway-conformance-test"]);
   });
 
   it("runs both official Chat Completions client suites exactly once in the required race job", () => {

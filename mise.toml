@@ -435,6 +435,11 @@ mise run typecheck-conformance
 cd test && pnpm --filter @ai-sdk/conformance-tools test:gateway
 """
 
+[tasks.gateway-conformance]
+description = "Run and report selected Gateway conformance lanes (or all lanes with no selectors)"
+usage = 'arg "[args]" var=#true'
+run = 'pnpm --filter @ai-sdk/conformance-tools gateway:conformance ${usage_args:-}'
+
 [tasks.test-conformance-gateway]
 description = "Run the full conformance matrix through the AI Gateway plugin in one Grafana stack"
 run = """
