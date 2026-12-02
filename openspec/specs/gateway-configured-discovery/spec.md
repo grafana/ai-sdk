@@ -244,6 +244,11 @@ A catalog route's `config` SHALL preserve the parent catalog's explicitly listed
 - **WHEN** a catalog model's primary is an `openai-compatible` provider named `local` with `providerName: acme`
 - **THEN** its candidate SHALL list provider instance `local` and provider `acme`, as namespace route discovery does for an operator provider
 
+#### Scenario: Saved Bedrock provider with explicitly listed models
+- **WHEN** an authorized caller discovers a valid catalog with a listed Bedrock target
+- **THEN** its JSON SHALL include the configured alias and candidate with provider `bedrock`, the named instance and the exact backend ID or ARN, without any Bedrock requests or credential evidence
+- **AND** that row SHALL NOT imply successful AWS listing, inference access, or availability of unlisted selectors
+
 #### Scenario: No configured models
 - **WHEN** a caller with catalog access requests `config` for a valid catalog with no listed models and no provider serving unlisted models
 - **THEN** the response SHALL be `200` with `{"models":[]}`, with no provider requests
