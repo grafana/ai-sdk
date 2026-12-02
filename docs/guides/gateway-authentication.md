@@ -120,7 +120,9 @@ send supported Anthropic options under `providerOptions.anthropic`; the Go
 adapter does not consume the TypeScript Vertex overrides or `vertex.labels`.
 Anthropic server-side fallbacks and skills policies cannot be enabled on the
 Vertex candidate. Native JSON output still depends on the model and Google
-Cloud organization policy.
+Cloud organization policy. The SDK caches Google tokens per constructed
+model; an alias reuses its model, but different models under the same named
+instance need not share a token exchange.
 
 This is operator-catalog configuration, not a saved catalog provider or a
 request-scoped BYOK account. Neither of those account sources can borrow the

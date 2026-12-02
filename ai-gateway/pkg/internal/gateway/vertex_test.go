@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -10,10 +11,12 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -143,6 +146,133 @@ func TestGateway_OperatorVertex(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGateway_OperatorVertexCanceledWaiterDoesNotPoisonSurvivor(t *testing.T) {
+	identity := newGatewayVertexKey(t, "waiter@example.test")
+	adc := filepath.Join(t.TempDir(), "adc.json")
+	require.NoError(t, os.WriteFile(adc, []byte(identity.doc), 0o600))
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adc)
+	for _, tc := range []struct{ mode, keyRef string }{
+		{"service-account", "    serviceAccountKeyEnv: OPERATOR_VERTEX_KEY\n"},
+		{"deployment-identity", ""},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			tokenStarted := make(chan struct{})
+			tokenFinished := make(chan struct{})
+			tokenCanceled := make(chan struct{}, 1)
+			releaseToken := make(chan struct{})
+			release := sync.OnceFunc(func() { close(releaseToken) })
+			defer release()
+			var tokenCalls, modelCalls atomic.Int32
+			seen := make(chan string, 2)
+			useNativeVertexHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Host == "oauth2.googleapis.com" {
+					if tokenCalls.Add(1) != 1 || !identity.assertRequest(t, r) {
+						t.Error("unexpected second exchange or invalid token assertion")
+						http.Error(w, "invalid token exchange", http.StatusBadRequest)
+						return
+					}
+					defer close(tokenFinished)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = fmt.Fprint(w, `{"access_token":`)
+					if !assert.NoError(t, http.NewResponseController(w).Flush()) {
+						return
+					}
+					close(tokenStarted)
+					select {
+					case <-releaseToken:
+						_, _ = fmt.Fprintf(w, `%q,"token_type":"Bearer","expires_in":3600}`, identity.email)
+					case <-r.Context().Done():
+						tokenCanceled <- struct{}{}
+					}
+					return
+				}
+				modelCalls.Add(1)
+				select {
+				case seen <- r.Header.Get("X-Test-Attempt"):
+				default:
+					t.Error("unexpected additional model call")
+				}
+				assert.Equal(t, "Bearer "+identity.email, r.Header.Get("Authorization"))
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, gatewayVertexStream)
+			}))
+			h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{routeDeadline: 5 * time.Second, env: map[string]string{
+				"GF_PLUGIN_MODEL_CATALOG": fmt.Sprintf(gatewayVertexCatalog, "global", tc.mode, tc.keyRef),
+				"OPERATOR_VERTEX_KEY":     identity.doc,
+			}})
+			auth := accessToken(h.serviceToken(t, testInternalService))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			prepare := func(ctx context.Context, identifier string, stream bool) *http.Request {
+				body := strings.TrimSuffix(unaryBody, "}") + fmt.Sprintf(`,"headers":{"X-Test-Attempt":%q}}`, identifier)
+				req := languageRequest(t, ctx, h.url("language-model"), body, stream, auth)
+				req.Header.Set(providerv4.HeaderModelID, "assistant")
+				return req
+			}
+			first := startGatewayVertexRequest(prepare(ctx, "canceled", false))
+			select {
+			case <-tokenStarted:
+			case <-time.After(2 * time.Second):
+				t.Fatal("first caller did not reach token exchange")
+			}
+			second := startGatewayVertexRequest(prepare(t.Context(), "survivor", true))
+			cancel()
+			select {
+			case outcome := <-first:
+				require.ErrorIs(t, outcome.err, context.Canceled)
+			case <-time.After(2 * time.Second):
+				t.Fatal("canceled caller did not return")
+			}
+			require.Eventually(t, func() bool {
+				return strings.Contains(h.logs.String(), `"msg":"http request completed","route":"language_model"`)
+			}, 2*time.Second, 10*time.Millisecond, "plugin must complete the canceled handler before the token body is released")
+			assert.EqualValues(t, 1, tokenCalls.Load())
+			assert.Zero(t, modelCalls.Load())
+			select {
+			case <-tokenFinished:
+				t.Fatal("token exchange stopped when only one caller was canceled")
+			default:
+			}
+			release()
+			select {
+			case outcome := <-second:
+				require.NoError(t, outcome.err)
+				require.Equal(t, http.StatusOK, outcome.status, outcome.body)
+				assert.Contains(t, outcome.body, "vertex answer")
+				assert.Contains(t, outcome.body, `"type":"finish"`)
+			case <-time.After(2 * time.Second):
+				t.Fatal("survivor did not finish")
+			}
+			require.Len(t, seen, 1)
+			assert.Equal(t, "survivor", <-seen)
+			assert.EqualValues(t, 1, tokenCalls.Load())
+			assert.EqualValues(t, 1, modelCalls.Load())
+			assert.Empty(t, tokenCanceled)
+		})
+	}
+}
+
+type gatewayVertexOutcome struct {
+	status int
+	body   string
+	err    error
+}
+
+func startGatewayVertexRequest(r *http.Request) <-chan gatewayVertexOutcome {
+	done := make(chan gatewayVertexOutcome, 1)
+	go func() {
+		response, err := http.DefaultClient.Do(r)
+		if err != nil {
+			done <- gatewayVertexOutcome{err: err}
+			return
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		done <- gatewayVertexOutcome{status: response.StatusCode, body: string(body), err: err}
+	}()
+	return done
 }
 
 const gatewayVertexStream = `event: message_start

@@ -1,14 +1,14 @@
 ## Context
 
-Reviewed base: `24f02480`. The registered Vercel reference is
-`0411a13df36b20bf6c67c82c1056e99d0e48257b` (Gateway `4.0.156`, Anthropic
-`4.0.110`). The
-[Vertex adapter at that commit](https://github.com/vercel/ai/blob/0411a13df36b20bf6c67c82c1056e99d0e48257b/packages/google-vertex/src/anthropic/google-vertex-anthropic-provider.ts)
+The registered Vercel reference is
+`71aa4dd03a840c9a98bc7426402a96fb9fe147c2` (Gateway `4.0.157`, Anthropic
+`4.0.111`). The
+[Vertex adapter at that commit](https://github.com/vercel/ai/blob/71aa4dd03a840c9a98bc7426402a96fb9fe147c2/packages/google-vertex/src/anthropic/google-vertex-anthropic-provider.ts)
 is supporting source evidence, not a separately registered package. It uses
 Anthropic Messages semantics but rewrites the host, model path and version.
 The checked-in Go provider uses
 [anthropic-sdk-go v2.15.0](https://github.com/anthropics/anthropic-sdk-go/blob/v2.15.0/vertex/vertex.go)
-for the same transport shape. Read the refreshed SDK head before implementing.
+for the same transport shape.
 
 ## Operator contract
 

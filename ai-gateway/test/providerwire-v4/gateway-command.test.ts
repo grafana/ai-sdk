@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createNetServer } from "node:net";
@@ -17,7 +18,7 @@ import packageManifest from "./package.json" with { type: "json" };
 import { fetchConfiguredModels } from "../../examples/configured-discovery";
 import { nativeApprovalReply } from "./native-approvals";
 import { nativeMetadataReply } from "./native-metadata";
-import { nativeProxyEnvironment, startNativeProviderProxy } from "./native-provider-proxy";
+import { nativeProxyEnvironment, nativeVertexProxyCertificate, startNativeProviderProxy } from "./native-provider-proxy";
 import { loadConfig, mockId, normalizeRequestSnapshot, writeRequestSnapshots } from "../../../test/conformance/tools/common.mts";
 
 const BYOK_MODEL = "anthropic/request-only-native";
@@ -63,6 +64,100 @@ before(() => {
 
 after(() => {
   rmSync(buildDirectory, { recursive: true, force: true });
+});
+
+describe("Operator Vertex catalog", () => {
+  it("discovers a Vertex alias and invokes it with the registered TypeScript and Go clients", async () => {
+    const modelID = "claude-sonnet-4-6";
+    const reportedModelID = "vertex-reported-model";
+    const endpoint = `/v1/projects/fixture-project/locations/global/publishers/anthropic/models/${modelID}:`;
+    const serviceKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" });
+    const credentials = JSON.stringify({ type: "service_account", client_email: "fixture@example.test", private_key: serviceKey });
+    const nativeCalls: Array<{ target: string | undefined; auth: string | undefined; version: unknown; model: unknown; stream: boolean }> = [];
+    let tokenCalls = 0;
+    const fake = createServer(async (request, response) => {
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of request) chunks.push(chunk as Uint8Array);
+      const text = Buffer.concat(chunks).toString();
+      if (request.headers.host === "oauth2.googleapis.com" && request.url === "/token" && new URLSearchParams(text).has("assertion")) {
+        tokenCalls++;
+        response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ access_token: "fixture-bearer", token_type: "Bearer", expires_in: 3600 }));
+        return;
+      }
+      if (request.headers.host !== "aiplatform.googleapis.com" || !request.url?.startsWith(endpoint)) {
+        response.writeHead(404).end();
+        return;
+      }
+      const body = JSON.parse(text);
+      const stream = body.stream === true;
+      nativeCalls.push({ target: request.url, auth: request.headers.authorization, version: body.anthropic_version, model: body.model, stream });
+      const message = { id: "msg_vertex", type: "message", role: "assistant", model: reportedModelID, content: [], usage: { input_tokens: 2, output_tokens: 0 } };
+      if (!stream) {
+        response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ...message, content: [{ type: "text", text: "vertex answer" }], stop_reason: "end_turn", usage: { input_tokens: 2, output_tokens: 1 } }));
+        return;
+      }
+      const events = [
+        { type: "message_start", message },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "vertex answer" } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+        { type: "message_stop" },
+      ];
+      response.writeHead(200, { "Content-Type": "text/event-stream" }).end(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
+    });
+    await new Promise<void>(resolve => fake.listen(0, "127.0.0.1", resolve));
+    const address = fake.address();
+    assert.ok(address && typeof address !== "string");
+    const fakeURL = `http://127.0.0.1:${address.port}`;
+    const proxy = await startNativeProviderProxy({ "oauth2.googleapis.com:443": fakeURL, "aiplatform.googleapis.com:443": fakeURL }, { cert: readFileSync(nativeVertexProxyCertificate) });
+    let gateway: GatewayProcess | undefined;
+    try {
+      const catalog = `providers:
+  vertex-fixture:
+    type: vertex
+    auth: service-account
+    serviceAccountKeyEnv: VERTEX_FIXTURE_KEY
+    project: fixture-project
+    location: global
+models:
+  vertex-canonical:
+    name: Vertex fixture
+    aliases: [vertex-alias]
+    primary: {provider: vertex-fixture, model: ${modelID}}
+`;
+      gateway = await GatewayProcess.start(nativeProxyBinaryPath, fakeURL, [], { ...nativeProxyEnvironment(proxy.url, nativeVertexProxyCertificate), VERTEX_FIXTURE_KEY: credentials }, "access-token", catalog);
+      const baseURL = gateway.baseURL;
+      const ts = createGateway({ baseURL, apiKey: TEST_TOKEN });
+      const expected = [{ id: "vertex-canonical", name: "Vertex fixture", specification: { specificationVersion: "v4", provider: "grafana", modelId: "vertex-canonical" }, gateway: { aliases: ["vertex-alias"], primary: { providerInstance: "vertex-fixture", provider: "vertex", providerModelId: modelID }, fallbacks: [] } }];
+      assert.deepEqual((await ts.getAvailableModels()).models.map(row => row.id), ["vertex-canonical"]);
+      assert.deepEqual((await fetchConfiguredModels({ baseURL, headers: { Authorization: `Bearer ${TEST_TOKEN}` } })).models, expected);
+      const discovered = await captureGoClient(goClientBinaryPath, { baseURL, mode: "discovery", serviceAccountToken: TEST_TOKEN });
+      assert.equal(discovered.error, undefined);
+      assert.deepEqual(discovered.models, expected);
+      assert.equal(tokenCalls, 0);
+      assert.deepEqual(nativeCalls, []);
+      const model = ts("vertex-alias");
+      const unary = await generateText({ model, prompt: "fixture", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) });
+      assert.equal(unary.text, "vertex answer");
+      const stream = streamText({ model, prompt: "fixture", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) });
+      assert.equal(await stream.text, "vertex answer");
+      assert.equal((await stream.response).modelId, reportedModelID);
+      const options = { prompt: [{ role: "user", content: [{ type: "text", text: "fixture" }] }], maxOutputTokens: 32 };
+      for (const mode of ["generate", "stream"] as const) {
+        const go = await captureGoClient(goClientBinaryPath, { baseURL, mode, modelID: "vertex-alias", serviceAccountToken: TEST_TOKEN, options });
+        assert.equal(go.error, undefined, JSON.stringify(go.error));
+        assert.match(JSON.stringify(go), /vertex answer/);
+      }
+      assert.equal(tokenCalls, 1);
+      assert.deepEqual(nativeCalls, [false, true, false, true].map(stream => ({ target: endpoint + (stream ? "streamRawPredict" : "rawPredict"), auth: "Bearer fixture-bearer", version: "vertex-2023-10-16", model: undefined, stream })));
+    } finally {
+      await settleCleanup(() => gateway?.stop() ?? Promise.resolve(), () => proxy.stop(), () => {
+        fake.closeAllConnections();
+        return new Promise<void>(resolve => fake.close(() => resolve()));
+      });
+    }
+  });
 });
 
 describe("Anthropic Messages adapter", () => {
