@@ -198,12 +198,13 @@ requests. Rows blocked at startup are explicitly not client executions. If the
 stack stops during the run, the remaining rows are reported as not executed.
 
 The plugin currently routes Anthropic, OpenAI Responses, and OpenAI-compatible
-backends; Bedrock rows fail at provider setup. The plugin always adds a compact
-execution overview under `providerMetadata.gateway.execution` to finish parts,
-with its routing summary under `gateway.routing`. The gateway lane removes only
-those two keys before comparing provider parts, as
-registered in `upstream.yaml` (`gateway-execution-overview-metadata`); every
-other part and metadata key is compared exactly. The matrix is an executable compatibility backlog: a red row
+backends; Bedrock rows fail at provider setup. The plugin adds a compact
+execution overview under `providerMetadata.gateway.execution` to unary results
+and streamed finish parts, with its routing summary under `gateway.routing`.
+When the overview is present, the gateway lane removes only those two keys
+before comparing against the direct goldens, as registered in `upstream.yaml`
+(`gateway-execution-overview-metadata`). All other content and metadata remain
+subject to the existing comparisons. The matrix is an executable compatibility backlog: a red row
 blocks merging until the underlying compatibility work lands or a reviewed
 contract decision defines an equivalence. Intentional metadata or privacy
 differences are not normalized away by the harness.

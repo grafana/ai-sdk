@@ -1143,10 +1143,10 @@ Both gateway clients SHALL be checked against the existing direct upstream expec
 - **AND** assertions that could not execute are not reported as passing
 
 #### Scenario: Registered gateway execution overview
-- **WHEN** a gateway finish part carries the plugin's `providerMetadata.gateway.execution` overview
-- **THEN** the gateway lane removes that key and the `gateway.routing` summary the plugin publishes with it before comparing provider parts, under the equivalence registered in `upstream.yaml`
-- **AND** a `gateway.routing` value on a finish part without an execution overview remains compared
-- **AND** other gateway keys, native provider metadata and all other parts remain compared exactly, and the direct suite applies no such removal
+- **WHEN** a gateway unary result or streamed finish part carries the plugin's top-level `providerMetadata.gateway.execution` overview
+- **THEN** the gateway lane removes that key and the `gateway.routing` summary the plugin publishes with it before comparing the unary artifact or provider parts, under the equivalence registered in `upstream.yaml`
+- **AND** a `gateway.routing` value without an execution overview remains compared
+- **AND** other gateway keys, native provider metadata, content, and other parts remain compared exactly, and the direct suite applies no such removal
 
 #### Scenario: Existing normalization remains valid
 - **WHEN** outputs differ only in an already permitted direct conformance equivalence, such as adjacent locally executed tool output order

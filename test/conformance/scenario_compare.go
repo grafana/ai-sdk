@@ -3,6 +3,7 @@
 package conformance
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -38,7 +39,14 @@ func CompareScenario(dir string, result ScenarioResult, requests []RequestSnapsh
 		assert.Empty(log, result.Error, "unexpected execution error")
 	}
 	if cfg.Operation == OperationGenerate {
-		if err := compareJSONArtifact(log, filepath.Join(dir, "expected-generate.json"), result.Generate); err != nil {
+		actual := result.Generate
+		if gateway {
+			actual, err = withoutUnaryGatewayOverview(actual)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := compareJSONArtifact(log, filepath.Join(dir, "expected-generate.json"), actual); err != nil {
 			return nil, err
 		}
 	} else {
@@ -49,7 +57,7 @@ func CompareScenario(dir string, result ScenarioResult, requests []RequestSnapsh
 		CompareChunks(log, expected, result.Chunks)
 		actualParts := result.ProviderParts
 		if gateway {
-			actualParts = withoutGatewayOverview(actualParts)
+			actualParts = withoutGatewayFinishOverview(actualParts)
 		}
 		if err := compareProviderParts(log, filepath.Join(dir, providerPartsFile), actualParts); err != nil {
 			return nil, err
@@ -108,39 +116,59 @@ func CompareScenario(dir string, result ScenarioResult, requests []RequestSnapsh
 	return log.errors, nil
 }
 
-func withoutGatewayOverview(calls []providerPartsCall) []providerPartsCall {
+func withoutUnaryGatewayOverview(result any) (any, error) {
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		return nil, fmt.Errorf("encoding unary capture: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(encoded))
+	dec.UseNumber()
+	var decoded any
+	if err := dec.Decode(&decoded); err != nil {
+		return nil, fmt.Errorf("decoding unary capture: %w", err)
+	}
+	if object, ok := decoded.(map[string]any); ok {
+		return withoutGatewayOverview(object), nil
+	}
+	return decoded, nil
+}
+
+func withoutGatewayFinishOverview(calls []providerPartsCall) []providerPartsCall {
 	normalized := make([]providerPartsCall, len(calls))
 	for i, call := range calls {
 		normalized[i] = make(providerPartsCall, len(call))
 		for j, part := range call {
-			normalized[i][j] = part
-			metadata, _ := part["providerMetadata"].(map[string]any)
-			gateway, _ := metadata["gateway"].(map[string]any)
-			if part["type"] != string(provider.PartFinish) || gateway == nil {
-				continue
-			}
-			if _, ok := gateway["execution"]; !ok {
-				continue
-			}
-			rest := maps.Clone(gateway)
-			delete(rest, "execution")
-			delete(rest, "routing")
-			metadata = maps.Clone(metadata)
-			if len(rest) == 0 {
-				delete(metadata, "gateway")
-			} else {
-				metadata["gateway"] = rest
-			}
-			part = maps.Clone(part)
-			if len(metadata) == 0 {
-				delete(part, "providerMetadata")
-			} else {
-				part["providerMetadata"] = metadata
+			if part["type"] == string(provider.PartFinish) {
+				part = withoutGatewayOverview(part)
 			}
 			normalized[i][j] = part
 		}
 	}
 	return normalized
+}
+
+func withoutGatewayOverview(result map[string]any) map[string]any {
+	metadata, _ := result["providerMetadata"].(map[string]any)
+	gateway, _ := metadata["gateway"].(map[string]any)
+	if _, ok := gateway["execution"]; !ok {
+		return result
+	}
+	rest := maps.Clone(gateway)
+	delete(rest, "execution")
+	delete(rest, "routing")
+	metadata = maps.Clone(metadata)
+	if len(rest) == 0 {
+		delete(metadata, "gateway")
+	} else {
+		metadata["gateway"] = rest
+	}
+	result = maps.Clone(result)
+	if len(metadata) == 0 {
+		delete(result, "providerMetadata")
+	} else {
+		result["providerMetadata"] = metadata
+	}
+	return result
 }
 
 func compareProviderParts(log *comparisonLog, path string, actual []providerPartsCall) error {

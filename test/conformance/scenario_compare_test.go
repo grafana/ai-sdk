@@ -86,12 +86,12 @@ func TestCompareScenario_UnaryAndEarlyFailure(t *testing.T) {
 }
 
 func TestCompareScenario_GatewayExecutionMetadata(t *testing.T) {
-	finish := func(metadata map[string]any) map[string]any {
-		part := map[string]any{"type": "finish", "finishReason": map[string]any{"unified": "stop"}}
+	output := func(metadata map[string]any) map[string]any {
+		result := map[string]any{"finishReason": map[string]any{"unified": "stop"}}
 		if metadata != nil {
-			part["providerMetadata"] = metadata
+			result["providerMetadata"] = metadata
 		}
-		return part
+		return result
 	}
 	execution := map[string]any{"attempts": []any{map[string]any{"outcome": "selected"}}}
 	native := map[string]any{"anthropic": map[string]any{"stopSequence": nil}}
@@ -101,38 +101,56 @@ func TestCompareScenario_GatewayExecutionMetadata(t *testing.T) {
 		expected map[string]any
 		actual   map[string]any
 		gateway  bool
-		want     string
+		mismatch bool
 	}{
-		{"gateway lane ignores execution", nil, map[string]any{"gateway": map[string]any{"execution": execution}}, true, ""},
-		{"gateway lane ignores routing published with execution", nil, map[string]any{"gateway": map[string]any{"execution": execution, "routing": routing}}, true, ""},
-		{"routing without execution stays compared", nil, map[string]any{"gateway": map[string]any{"routing": routing}}, true, "provider parts differ"},
-		{"gateway lane keeps native metadata", native, map[string]any{"anthropic": native["anthropic"], "gateway": map[string]any{"execution": execution}}, true, ""},
-		{"direct lane stays strict", nil, map[string]any{"gateway": map[string]any{"execution": execution}}, false, "provider parts differ"},
-		{"other gateway keys stay compared", nil, map[string]any{"gateway": map[string]any{"execution": execution, "nativeMetadata": map[string]any{}}}, true, "provider parts differ"},
-		{"native difference stays compared", native, map[string]any{"anthropic": map[string]any{"stopSequence": "x"}, "gateway": map[string]any{"execution": execution}}, true, "provider parts differ"},
+		{"gateway lane ignores execution", nil, map[string]any{"gateway": map[string]any{"execution": execution}}, true, false},
+		{"gateway lane ignores routing published with execution", nil, map[string]any{"gateway": map[string]any{"execution": execution, "routing": routing}}, true, false},
+		{"routing without execution stays compared", nil, map[string]any{"gateway": map[string]any{"routing": routing}}, true, true},
+		{"gateway lane keeps native metadata", native, map[string]any{"anthropic": native["anthropic"], "gateway": map[string]any{"execution": execution}}, true, false},
+		{"direct lane stays strict", nil, map[string]any{"gateway": map[string]any{"execution": execution}}, false, true},
+		{"other gateway keys stay compared", nil, map[string]any{"gateway": map[string]any{"execution": execution, "nativeMetadata": map[string]any{}}}, true, true},
+		{"native difference stays compared", native, map[string]any{"anthropic": map[string]any{"stopSequence": "x"}, "gateway": map[string]any{"execution": execution}}, true, true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			expected, err := json.Marshal(map[string]any{"parts": []any{finish(tc.expected)}})
-			require.NoError(t, err)
-			for file, body := range map[string]string{
-				"config.yaml":             "model: test\n",
-				"expected.jsonl":          "{\"type\":\"start\"}\n",
-				"expected-requests.jsonl": "",
-				providerPartsFile:         string(expected) + "\n",
-			} {
-				require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600))
-			}
-			actual := []providerPartsCall{{finish(tc.actual)}}
-			result := ScenarioResult{Chunks: []map[string]any{{"type": "start"}}, ProviderParts: actual}
-			errors, err := CompareScenario(dir, result, nil, tc.gateway)
-			require.NoError(t, err)
-			if tc.want == "" {
-				assert.Empty(t, errors)
-			} else {
-				assert.Contains(t, strings.Join(errors, "\n"), tc.want)
-			}
-			assert.Contains(t, actual[0][0]["providerMetadata"].(map[string]any), "gateway", "comparison must not mutate the capture")
-		})
+		for _, operation := range []Operation{OperationStream, OperationGenerate} {
+			t.Run(string(operation)+"/"+tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				files := map[string]string{
+					"config.yaml":             "model: test\noperation: " + string(operation) + "\n",
+					"expected-requests.jsonl": "",
+				}
+				actual, expected := output(tc.actual), output(tc.expected)
+				var result ScenarioResult
+				var golden any = expected
+				artifact, diagnostic := "expected-generate.json", "expected-generate.json"
+				if operation == OperationStream {
+					actual["type"], expected["type"] = "finish", "finish"
+					result.Chunks = []map[string]any{{"type": "start"}}
+					result.ProviderParts = []providerPartsCall{{actual}}
+					files["expected.jsonl"] = "{\"type\":\"start\"}\n"
+					golden = map[string]any{"parts": []any{expected}}
+					artifact, diagnostic = providerPartsFile, "provider parts differ"
+				} else {
+					result.Generate = actual
+				}
+				data, err := json.Marshal(golden)
+				require.NoError(t, err)
+				files[artifact] = string(data) + "\n"
+				for file, body := range files {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600))
+				}
+				before, err := json.Marshal(result)
+				require.NoError(t, err)
+				errors, err := CompareScenario(dir, result, nil, tc.gateway)
+				require.NoError(t, err)
+				if tc.mismatch {
+					assert.Contains(t, strings.Join(errors, "\n"), diagnostic)
+				} else {
+					assert.Empty(t, errors)
+				}
+				after, err := json.Marshal(result)
+				require.NoError(t, err)
+				assert.JSONEq(t, string(before), string(after), "comparison must not mutate the capture")
+			})
+		}
 	}
 }
