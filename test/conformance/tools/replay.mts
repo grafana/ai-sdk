@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { createServer, type IncomingHttpHeaders } from "node:http";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { normalizeRequestSnapshot, type RequestSnapshot, type TestCase } from "./common.mts";
@@ -100,7 +100,7 @@ export function loadReplayFixture(tc: TestCase): ReplayFixture {
 
 export async function startReplayServer(provider: string, host = "127.0.0.1") {
   const adapter = replayAdapter(provider);
-  let active: { fixture: ReplayFixture; index: number; session: ReplaySession } | undefined;
+  let active: { fixture: ReplayFixture; index: number; session: ReplaySession; checkHeaders?: (headers: IncomingHttpHeaders) => void } | undefined;
   let previous = "no row";
   const stray: string[] = [];
   const server = createServer((req, res) => {
@@ -116,6 +116,7 @@ export async function startReplayServer(provider: string, host = "127.0.0.1") {
       }
       try {
         current.session.requests.push(normalizeRequestSnapshot(provider, req, Buffer.concat(chunks).toString("utf8")));
+        current.checkHeaders?.(req.headers);
       } catch (error) {
         current.session.errors.push(String(error));
         res.writeHead(400).end("Invalid request snapshot");
@@ -142,10 +143,10 @@ export async function startReplayServer(provider: string, host = "127.0.0.1") {
   if (!address || typeof address === "string") throw new Error("missing replay listener address");
   return {
     url: `http://${host}:${address.port}`, stray,
-    activate(row: string, fixture: ReplayFixture): ReplaySession {
+    activate(row: string, fixture: ReplayFixture, checkHeaders?: (headers: IncomingHttpHeaders) => void): ReplaySession {
       if (active) throw new Error(`${provider} replay is already serving ${previous}`);
       const session: ReplaySession = { requests: [], errors: [] };
-      active = { fixture, index: 0, session };
+      active = { fixture, index: 0, session, checkHeaders };
       previous = row;
       return session;
     },

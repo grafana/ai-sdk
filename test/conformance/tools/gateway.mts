@@ -21,9 +21,16 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => 
 
 const pluginArchitectures: Partial<Record<NodeJS.Architecture, string>> = { x64: "amd64", arm64: "arm64" };
 
+type GatewayOptions = { "plugin-dir"?: string; "grafana-image"?: string; scenario?: string; client?: string; output?: string };
+
 async function main() {
   const { values } = parseArgs({ options: { "plugin-dir": { type: "string" }, "grafana-image": { type: "string" }, scenario: { type: "string" }, client: { type: "string" }, output: { type: "string" } } });
   if (values.client && values.client !== "go" && values.client !== "typescript") throw new Error("client must be go or typescript");
+  const report = await runProviderWire(values);
+  if (report.errors.length || report.rows.some(row => row.outcome !== "passed")) process.exitCode = 1;
+}
+
+export async function runProviderWire(values: GatewayOptions, selected?: Row[]) {
   if (!values["plugin-dir"] || !values["grafana-image"]) throw new Error("--plugin-dir and --grafana-image are required");
   if (process.platform !== "linux") throw new Error("gateway conformance requires Linux with a local Docker daemon");
   const pluginDirectory = resolve(values["plugin-dir"]);
@@ -34,7 +41,7 @@ async function main() {
   const redact = (value: string) => secrets.reduce((text, secret) => text.replaceAll(secret, "<redacted>"), value);
   const save = (path: string, value: unknown) => writeFileSync(join(output, path), redact(JSON.stringify(value, null, 2)) + "\n");
   const report: { scope: string; filter: unknown; metadata: Record<string, unknown>; rows: RowResult[]; errors: string[] } = {
-    scope: values.scenario || values.client ? "filtered" : "full", filter: values, metadata: {}, rows: [], errors: [],
+    scope: selected || values.scenario || values.client ? "filtered" : "full", filter: values, metadata: {}, rows: [], errors: [],
   };
   let rows: Row[] = [];
   const replays = new Map<string, ReplayServer>();
@@ -42,8 +49,7 @@ async function main() {
   let stack: Stack | undefined;
   const buildDirectory = mkdtempSync(join(tmpdir(), "gateway-conformance-build-"));
   try {
-    const matrix = discoverMatrix(root, { scenario: values.scenario, client: values.client as Client | undefined });
-    rows = matrix.rows;
+    rows = selected ?? discoverMatrix(root, { scenario: values.scenario, client: values.client as Client | undefined }).rows;
     report.rows = rows.map(row => ({ ...row, outcome: "not-executed", stage: "harness", invoked: false, errors: ["infrastructure setup did not finish"] }));
     report.metadata = await runMetadata(pluginDirectory, image);
     save("report.json", report);
@@ -165,7 +171,7 @@ async function main() {
     writeFileSync(join(output, "summary.md"), redact(summarize(report.rows) + (report.errors.length ? `\n## Harness errors\n\n${report.errors.join("\n")}\n` : "")));
     console.log(`Report: ${join(output, "report.json")}`);
   }
-  if (report.errors.length || report.rows.some(row => row.outcome !== "passed")) process.exitCode = 1;
+  return report;
 }
 
 async function runMetadata(pluginDirectory: string, image: string): Promise<Record<string, unknown>> {
@@ -192,4 +198,4 @@ async function runMetadata(pluginDirectory: string, image: string): Promise<Reco
   };
 }
 
-main().catch(error => { console.error(error); process.exitCode = 1; });
+if (import.meta.main) main().catch(error => { console.error(error); process.exitCode = 1; });

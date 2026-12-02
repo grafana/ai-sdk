@@ -12,6 +12,7 @@
     "test:ci": "tsx --test ci-workflow.test.mts",
     "test:gateway": "tsx --test gateway-*.test.mts scenario.test.mts replay.test.mts",
     "gateway": "tsx gateway.mts",
+    "gateway:conformance": "tsx gateway-conformance.mts",
     "generate": "tsx generate.mts",
     "record": "tsx record.mts"
   },
@@ -19,6 +20,7 @@
     "@ai-sdk/amazon-bedrock": "5.0.149",
     "@ai-sdk/anthropic": "4.0.110",
     "@ai-sdk/gateway": "4.0.156",
+    "openai": "7.65.0",
     "@ai-sdk/openai": "4.0.125",
     "@ai-sdk/openai-compatible": "3.0.96",
     "@ai-sdk/provider": "4.0.39",

@@ -45,7 +45,7 @@ export function discoverMatrix(root: string, filter: { scenario?: string; client
   };
 }
 
-export function reconcile(rows: Row[], results: RowResult[]): string[] {
+export function reconcile(rows: readonly { id: string }[], results: readonly { id: string }[]): string[] {
   const expected = new Set(rows.map(row => row.id));
   const seen = new Set<string>();
   const errors: string[] = [];
