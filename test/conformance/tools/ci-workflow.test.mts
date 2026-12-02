@@ -9,7 +9,7 @@ import { parseAllDocuments, parseDocument } from "yaml";
 const root = resolve(import.meta.dirname, "../../..");
 const document = parseDocument(readFileSync(resolve(root, ".github/workflows/ci.yml"), "utf8"));
 assert.deepEqual(document.errors, []);
-const workflow = document.toJS() as { concurrency: { group: string; "cancel-in-progress": string }; on: { push: { branches: string[]; tags?: string[] }; pull_request: unknown }; jobs: Record<string, { name?: string; if?: string; needs?: string | string[]; permissions?: Record<string, string>; concurrency?: unknown; secrets?: unknown; uses?: string; with?: Record<string, unknown>; "continue-on-error"?: boolean; steps?: Array<{ name?: string; if?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, unknown>; "continue-on-error"?: boolean; "timeout-minutes"?: number }> }> };
+const workflow = document.toJS() as { concurrency: { group: string; "cancel-in-progress": string }; on: { push: { branches: string[]; tags?: string[] }; pull_request: unknown }; jobs: Record<string, { name?: string; if?: string; needs?: string | string[]; permissions?: Record<string, string>; concurrency?: unknown; secrets?: unknown; uses?: string; with?: Record<string, unknown>; "continue-on-error"?: boolean; steps?: Array<{ name?: string; if?: string; run?: string; uses?: string; shell?: string; env?: Record<string, string>; with?: Record<string, unknown>; "continue-on-error"?: boolean; "timeout-minutes"?: number }> }> };
 const jobs = workflow.jobs;
 const source = ["ci", "race", "docs-lint", "module-resolution", "parity-baseline", "integration-test", "direct-conformance-test"];
 const pushGuard = "${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/ai-gateway/v')) && github.repository == 'grafana/ai-sdk' }}";
@@ -562,7 +562,7 @@ describe("candidate-source workflow gates", () => {
       const kind = step.with?.path === "${{ steps.go-cache.outputs.module-path }}" ? "module" : "build";
       const checked = ({
         "build-test": "mise run test-short",
-        race: "mise run test-openai-chat-completions-adapter",
+        race: "pnpm install --frozen-lockfile --filter @ai-sdk/conformance-tools",
         "plugin-build": "mise run validate-ai-gateway-plugin",
       })[job];
       assert.match(step.uses!, /^actions\/cache\/save@[0-9a-f]{40}$/);
@@ -572,7 +572,7 @@ describe("candidate-source workflow gates", () => {
         path: `\${{ steps.go-cache.outputs.${kind}-path }}`,
       });
       const jobSteps = steps(job);
-      const producerIndex = jobSteps.findIndex((item) => item.run === checked);
+      const producerIndex = jobSteps.findIndex(item => item.run?.split("\n", 1)[0] === checked);
       assert.ok(producerIndex >= 0 && jobSteps.indexOf(step) > producerIndex, job);
     }
   });
@@ -594,7 +594,7 @@ describe("candidate-source workflow gates", () => {
       "restore-keys": "${{ runner.os }}-pnpm-\n",
     });
     const installs = {
-      race: "mise run test-openai-chat-completions-adapter",
+      race: "pnpm install --frozen-lockfile --filter @ai-sdk/conformance-tools",
       "module-resolution": "mise run test-ci-workflow",
       "parity-baseline": "mise run validate-parity-baseline",
       "gateway-conformance-test": "mise run test-conformance-gateway-harness",
@@ -652,44 +652,83 @@ describe("candidate-source workflow gates", () => {
     assert.equal(Array.from(commands(job).matchAll(/--lane inbound/g)).length, 1);
     assert.match(commands(job), /--row inbound\/chat-tool-continuation\/openai-responses\/openai-node/);
     assert.match(commands(job), /CHAT_CONTINUATION_EVIDENCE/);
-    assert.equal(Array.from(commands(job).matchAll(/mise run test-openai-chat-completions-adapter/g)).length, 1);
-    assert.match(commands(job), /candidate_revision=%s[^\n]+git rev-parse HEAD/);
+    assert.match(commands(job), /--row inbound\/chat-cancellation\/openai-chat-completions\/openai-node/);
+    assert.match(commands(job), /CHAT_PLATFORM_EVIDENCE/);
+    assert.match(commands(job), /gateway-chat-platform\.test\.mts/);
+    assert.match(commands(job), /gateway-inbound-verification\.test\.mts/);
     const upload = steps(job).find(step => step.uses?.startsWith("actions/upload-artifact@"));
     assert.equal(upload?.with?.path, "${{ runner.temp }}/inbound-evidence/");
     assert.match(upload?.if ?? "", /!cancelled/);
     assert.deepEqual(needs("conformance-test"), ["direct-conformance-test", "gateway-conformance-test"]);
   });
 
-  it("runs both official Chat Completions client suites exactly once in the required race job", () => {
-    const command = "mise run test-openai-chat-completions-adapter";
-    const callers = Object.keys(jobs).flatMap((job) => steps(job).filter((step) => step.run === command).map((step) => ({ job, step })));
-    assert.deepEqual(callers.map(({ job }) => job), ["race"]);
-    const contract = callers[0]!.step;
-    assert.equal(contract.if, "${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}");
+  it("runs and verifies the full inbound lane on the required race checkout", () => {
+    const race = steps("race");
+    const general = race.findIndex(step => step.run === "mise run test-race");
+    const restore = race.findIndex(step => step.uses === "./.github/actions/restore-pnpm-store");
+    const inbound = race[restore + 1];
+    assert.ok(general >= 0 && restore > general && inbound?.name === "Require full Gateway inbound conformance");
+    assert.equal(inbound.if, race[general].if);
     assert.notEqual(jobs.race?.["continue-on-error"], true);
-    assert.notEqual(contract["continue-on-error"], true);
-    assert.equal(contract.env?.GOFLAGS, undefined);
-    for (const [job, task] of [["build-test", "test-short"], ["race", "test-race"], ["gateway-test", "test-ai-gateway"]]) {
-      const other = steps(job!).find((step) => step.run === `mise run ${task}`);
-      assert.equal(other?.env?.GOFLAGS, "-tags=ci_separate_chat_completions_contract", job);
-      assert.notEqual(other?.["continue-on-error"], true);
-    }
+    assert.equal(inbound["continue-on-error"], undefined);
+    assert.equal(inbound.shell, "bash");
+    assert.equal(race.find(step => step.uses?.startsWith("actions/checkout@"))?.with?.ref, undefined);
+    assert.equal(race.filter(step => step.uses?.startsWith("actions/checkout@")).length, 1);
+    assert.equal(race.filter(step => step.run?.includes("--lane inbound")).length, 1);
+    assert.match(inbound.run!, /^pnpm install --frozen-lockfile --filter @ai-sdk\/conformance-tools\b/);
+    assert.match(inbound.run!, /checkout="\$\(git rev-parse HEAD\)"/);
+    assert.match(inbound.run!, /mktemp -d "\$RUNNER_TEMP\/gateway-inbound-race-XXXXXX"/);
+    assert.match(inbound.run!, /mise run gateway-conformance -- --lane inbound --output "\$evidence"/);
+    assert.match(inbound.run!, /gateway-inbound-verification\.mts "\$evidence" "\$checkout"\s*$/);
 
-    const mise = readFileSync(resolve(root, "mise.toml"), "utf8");
-    const task = mise.split("[tasks.test-openai-chat-completions-adapter]")[1]!.split(/\n\[/)[0]!;
-    assert.match(task, /AI_SDK_CHAT_CONTRACT_BIN_DIR=\$\(mktemp -d\)/);
-    assert.match(task, /build-command-contract.sh[\s\S]*go test -v -race -count=1 \.\/test\/openai-chat-completions-adapter/);
-    assert.match(task, /pnpm --filter @ai-sdk\/openai-chat-completions-adapter-contract test\b/);
+    const stub = mkdtempSync(join(tmpdir(), "dual-race-"));
+    try {
+      const commands = `git() { printf '%s\\n' test-checkout; }
+pnpm() {
+  if [[ "$1" == install ]]; then return "$INSTALL_EXIT"; fi
+  echo verified
+  return "$VERIFY_EXIT"
+}
+mise() { return "$RUN_EXIT"; }
+`;
+      for (const [install, run, verify, expected, verified] of [
+        [0, 0, 0, 0, true], [2, 0, 0, 2, false], [0, 3, 0, 3, false], [0, 0, 4, 4, true],
+      ] as const) {
+        const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", commands + inbound.run], {
+          env: { ...process.env, RUNNER_TEMP: stub, INSTALL_EXIT: String(install), RUN_EXIT: String(run), VERIFY_EXIT: String(verify) },
+          encoding: "utf8",
+        });
+        assert.ifError(result.error);
+        assert.equal(result.status, expected, result.stderr);
+        assert.equal(result.stdout.includes("verified"), verified);
+        assert.deepEqual(readdirSync(stub), [], "step cleans its isolated report directory");
+      }
+    } finally {
+      rmSync(stub, { recursive: true, force: true });
+    }
+  });
+
+  it("retires only standalone Chat wiring and keeps the shared race builder and source tests", () => {
+    for (const [job, task] of [["build-test", "test-short"], ["race", "test-race"], ["gateway-test", "test-ai-gateway"]]) {
+      const other = steps(job).find(step => step.run === `mise run ${task}`);
+      assert.ok(other, job);
+      assert.equal(other.env?.GOFLAGS, undefined, job);
+      assert.notEqual(other["continue-on-error"], true);
+    }
+    const retired = /test-openai-chat-completions-adapter|ai-gateway\/test\/openai-chat-completions-adapter|openai-chat-completions-adapter-contract|ci_separate_chat_completions_contract/;
+    for (const file of [".github/workflows/ci.yml", "mise.toml", "pnpm-workspace.yaml", "pnpm-lock.yaml", "CONTRIBUTING.md",
+      "docs/guides/openai-chat-completions.md", "test/README.md", "test/conformance/PARITY.md"]) {
+      assert.doesNotMatch(readFileSync(resolve(root, file), "utf8"), retired, file);
+    }
+    assert.equal(existsSync(resolve(root, "ai-gateway/test/openai-chat-completions-adapter/package.json")), false);
+
     const build = readFileSync(resolve(root, "ai-gateway/scripts/build-command-contract.sh"), "utf8");
     assert.match(build, /export GOWORK=off/);
     assert.deepEqual(build.match(/^go build .*$/gm), [
       'go build -race -mod=readonly -o "$output/gateway" ./pkg',
       'go build -race -mod=readonly -o "$output/plugin-host" ./test/platformhost/cmd/plugin-host',
     ]);
-    for (const file of ["command_test.go", "catalog_test.go"]) {
-      const goContract = readFileSync(resolve(root, "ai-gateway/test/openai-chat-completions-adapter", file), "utf8");
-      assert.match(goContract, /^\/\/go:build !ci_separate_chat_completions_contract/);
-    }
+    assert.match(readFileSync(resolve(root, "test/conformance/tools/gateway-inbound.mts"), "utf8"), /"scripts\/build-command-contract\.sh"/);
   });
 });
 

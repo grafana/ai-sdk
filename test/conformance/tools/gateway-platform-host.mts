@@ -7,7 +7,7 @@ interface Ready {
 }
 
 export async function startPlatformHost({
-  binaries, gateway, catalog, token, key, signal,
+  binaries, gateway, catalog, token, key, signal, topology = "self-hosted", plugin = "gateway", proxy,
 }: {
   binaries: string;
   gateway: string;
@@ -15,27 +15,40 @@ export async function startPlatformHost({
   token: string;
   key: string;
   signal: AbortSignal;
+  topology?: "self-hosted" | "cloud";
+  plugin?: "gateway" | "gateway-catalog";
+  proxy?: { url: string; ca: string; secret: string };
 }) {
   signal.throwIfAborted();
   const processEnv = {
     PATH: process.env.PATH,
     HOME: binaries,
     TMPDIR: process.env.TMPDIR,
-    GF_PLUGIN_ACCESS_MODE: "self-hosted",
+    GF_PLUGIN_ACCESS_MODE: topology,
     GF_PLUGIN_MODEL_CATALOG: catalog,
     GATEWAY_CONFORMANCE_BACKEND_KEY: key,
     GORACE: "halt_on_error=1",
+    ...(topology === "cloud" ? { GF_PLUGIN_ACCESS_INTERNAL_SERVICES: "integration" } : {}),
+    ...(proxy ? { HTTPS_PROXY: proxy.url, NO_PROXY: "localhost,127.0.0.1", GATEWAY_TEST_CA_FILE: proxy.ca,
+      GODEBUG: "x509usefallbackroots=1" } : {}),
   };
   const child = spawn(join(binaries, "plugin-host"), [
-    "--plugin", join(binaries, "gateway"),
-    "--topology", "self-hosted",
+    "--plugin", join(binaries, plugin),
+    "--topology", topology,
     "--service-account-token", token,
     "--route-deadline", "10s",
     "--manifest", join(gateway, "src/app-sdk-manifest.json"),
   ], { detached: true, cwd: gateway, env: processEnv, stdio: ["ignore", "pipe", "pipe"] });
   let logs = "";
   let spawnError: Error | undefined;
-  child.stderr.setEncoding("utf8").on("data", (data: string) => { logs = (logs + data).slice(-64 * 1024); });
+  let credentialLeaked = false;
+  let raceDetected = false;
+  child.stderr.setEncoding("utf8").on("data", (data: string) => {
+    const current = logs + data;
+    credentialLeaked ||= [key, proxy?.secret].some(secret => !!secret && current.includes(secret));
+    raceDetected ||= current.includes("WARNING: DATA RACE");
+    logs = current.slice(-64 * 1024);
+  });
   child.on("error", error => { spawnError = error; });
   const exited = new Promise<number | null>(resolve => child.once("close", resolve));
 
@@ -51,7 +64,8 @@ export async function startPlatformHost({
     clearTimeout(timer);
     if (spawnError) throw spawnError;
     if (code !== 0) throw new Error(`platform host exited ${code ?? child.signalCode}\n${logs}`);
-    if (logs.includes("WARNING: DATA RACE")) throw new Error(logs);
+    if (raceDetected) throw new Error("platform host or plugin emitted a race report");
+    if (credentialLeaked) throw new Error("native credential present in raw platform host stderr");
   }
 
   try {
@@ -87,7 +101,7 @@ export async function startPlatformHost({
         child.stdout.resume();
       };
     }).finally(() => dispose());
-    return { url: ready.url + ready.routePrefix + "/v1/", close, logs: () => logs };
+    return { url: ready.url + ready.routePrefix + "/v1/", origin: ready.url, close, logs: () => logs };
   } catch (error) {
     const cleanup = await close().catch(String);
     throw new Error(`${error}\n${cleanup ?? logs}`);

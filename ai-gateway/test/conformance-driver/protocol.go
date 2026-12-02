@@ -60,6 +60,7 @@ type chatTurn struct {
 	Done           bool           `json:"done,omitempty"`
 	Error          string         `json:"error,omitempty"`
 	IterationError bool           `json:"iterationError,omitempty"`
+	Private        *bool          `json:"private,omitempty"`
 }
 
 type protocolCapture struct {

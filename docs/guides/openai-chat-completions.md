@@ -112,12 +112,20 @@ Chat error instead of `[DONE]`.
 
 ## Verify the client contract
 
-Run `mise run test-openai-chat-completions-adapter` from the repository root.
-The harness builds the candidate plugin and runs it through
-`test/platformhost/cmd/plugin-host`, using signed host delegation and a test
-service account. It exercises official `openai-go/v3` (the module's pinned
-version) and npm `openai@6.27.0` against deterministic local native-provider
-fixtures. These fixtures are synthetic tests, not provider recordings.
+From the repository root, install the test dependencies and run the mounted
+inbound lane:
+
+```bash
+mise deps install --only test
+mise run gateway-conformance -- --lane inbound
+```
+
+The harness builds the candidate plugin and runs it through the platform test
+host with signed delegation and a test service account. The report identifies
+the pinned official Go and Node OpenAI SDK versions. Native backends are
+deterministic local fixtures, not provider recordings. See the
+[Chat assertion ledger](../../test/conformance/CHAT-MIGRATION.md) for exact row
+selectors and evidence.
 
 The suite covers unary and streaming text, tools and continuations, native
 identity, usage, strictness/defaults, fallback, SDK errors, cancellation and

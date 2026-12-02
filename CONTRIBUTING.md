@@ -347,7 +347,7 @@ mise run test-short        # skip integration/E2E
 mise run test-race         # short tests with the race detector, Gateway and stream-path modules
 mise run test-integration  # cross-language integration tests (Go server, Vitest client)
 mise run test-conformance  # replay upstream-recorded fixtures
-mise run test-openai-chat-completions-adapter # official OpenAI clients against the Gateway plugin
+mise run gateway-conformance -- --lane inbound # mounted SDK contracts; install test deps first
 ```
 
 Wire-format work needs a cross-language test. If you add or change a
@@ -591,11 +591,12 @@ SDK's Go module dependency graph.
   `mise run validate-ai-gateway-plugin` and the plugin test host suites. Eligible
   pushes keep the validated package, built from a clean checkout of the push
   revision, as a workflow artifact. Full Gateway Go source tests run in parallel
-  with the plugin build and checks. The required `race` job runs the official
-  OpenAI Go and TypeScript Chat Completions contracts once. They share a
-  race-enabled candidate Gateway and host; the Go stack-catalog cases use a
-  separate test-only Gateway build with the same host. Run them locally with
-  `mise run test-openai-chat-completions-adapter`. The `Validate AI Gateway plugin` check waits
+  with the plugin build and checks. The required `race` job runs the full
+  mounted inbound lane on the candidate checkout. The official OpenAI Go and
+  Node clients share a race-enabled candidate Gateway and host; stored-catalog
+  rows use a separate test-only Gateway build. Run the lane locally with
+  `mise run gateway-conformance -- --lane inbound` after installing test
+  dependencies. The `Validate AI Gateway plugin` check waits
   for both jobs to succeed before retaining the validated package; the build
   job hands off a separate, short-lived candidate artifact. Gateway is not published
   as a standalone Go module. The plugin follows the create-plugin scaffold: `ai-gateway/.config/`

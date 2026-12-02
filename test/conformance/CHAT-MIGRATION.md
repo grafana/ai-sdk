@@ -1,8 +1,8 @@
 # Chat command-contract migration ledger
 
-The existing required Chat task still owns every assertion below until cutover.
-The unified rows run in shadow and do not establish deployed Grafana or live
-provider support. All use the mounted Chat API on the platform test host.
+The mounted inbound lane owns the Chat assertions below through the required
+`race` check. All Chat rows use the platform test host; they do not establish
+deployed Grafana or live-provider support.
 Protocol rows use the self-hosted topology and synthetic offline backends.
 Their integration and backend translation assertions do not establish native
 byte parity; no recorded or upstream input was changed or substituted.
@@ -77,23 +77,68 @@ SDK outcome and native requests through the row's own assertions, then changed
 only the observed outbound result ID: the native assertion rejected it while
 the SDK outcome still passed.
 
+The retired source files referenced above are available in the
+[pre-cutover tree](https://github.com/grafana/ai-sdk/tree/1cf4e830e225ea884e2de4c58b15928d0cc37edc/ai-gateway/test/openai-chat-completions-adapter).
+
 The [full shadow job](https://github.com/grafana/ai-sdk/actions/runs/46952639818/job/143718209010)
 at `21fcdb4e` verified every protocol row in this ledger: 32/32 passed and
 invoked, with no aggregate errors. The exact Node/R continuation passed and
 the corrupt-ID witness independently rejected the changed native ID. The
 standalone suite returned exit 0 on the same candidate SHA. See the
 [sanitized evidence](https://github.com/grafana/ai-sdk/actions/runs/46952639818/artifacts/15643953106).
-The platform cases below remain legacy-owned; this is not a cutover.
 
-## Platform assertions kept in the legacy suite
+## Platform assertions
 
-| Legacy source | Client / backend | Assertions kept for platform cutover |
+The rows below are synthetic and use the mounted platform test host; Cloud
+means simulated access mode. The
+[reviewed Chat inventory](tools/gateway-chat-required-ids.txt) is independent of
+scenario registration.
+
+At `ba3ceda8`, the [Linux shadow job](https://github.com/grafana/ai-sdk/actions/runs/46956731066/job/143733003863)
+recorded [sanitized evidence](https://github.com/grafana/ai-sdk/actions/runs/46956731066/artifacts/15648011495):
+42/42 inbound rows passed from a cold Go build cache (302.07 s), the exact
+continuation and compatible cancellation reruns passed (9.57 s and 9.53 s),
+and the unchanged Go/Node standalone task exited 0 on the same clean SHA
+(57.63 s). The witnesses rejected a normal compatible terminal response as
+disconnect evidence, a missing registered or observed row, and an extra
+fallback attempt appended to the actual post-output capture.
+
+| Legacy source | Row / client / backend | SDK and native assertions |
 | --- | --- | --- |
-| Go `TestOfficialSDKRealCommand/stream remains incremental and cancellation reaches backend`; Node `holdNext` / cancellation / recovery | Go/R; Node/R,C | First `hello` while upstream stays open; client abort, native disconnect and one attempt; Node successfully recovers on the next request |
-| Go `auth resolution route and safe failure` | Go / R | Typed 401 and zero attempts, typed 404, undeclared/wrong-method routes, 503 and safe upstream error redaction |
-| Go `TestOfficialSDK_CloudAccess` | Go / R | Namespace service account rejected before invocation; platform-minted internal service credential succeeds with `hello` and exactly one native hit |
-| Go `TestOfficialSDK_HostDeadline` | Go / R | Host deadline wins before SDK deadline; bounded error, one attempt and native disconnect |
-| Node `unary` key-redaction assertion; Node `failNext` / `toolFallback` | Node / R,C,A for redaction; A → A for fallback | No leaked native credential; pre-output 503 selects the alternate Anthropic model and consumes exactly two attempts; follow-on tool call finishes (without a second forced failure) |
-| Node `truncateNext` on `public/fallback` | Node / A → A | SDK rejects after visible `hello`; no replay, exactly one attempt |
-| Go `startCommandWithOptions` / `TestMain`, Node shared host lifecycle | Per case | Bounded startup and clean process exit, Go stderr credential absence, no race reports, closed connections and cleaned resources |
-| `catalog_test.go` → `TestOfficialSDK_StackCatalog/{self-hosted,cloud}` / `saveSDKCatalog` | Go / R | Catalog save returns 201; distinct secure credential and isolated test endpoint/CA; alias resolves to `gpt-4o`, unary and streamed completions redact key, visible text/terminal/usage, exactly two catalog calls and zero operator calls; cloud namespace rejects with 400 and self-hosted resolves `gpt-4.1` with only one operator call; bounded cleanup and no race reports |
+| Go `TestOfficialSDKRealCommand/stream remains incremental and cancellation reaches backend`; Node `holdNext` / cancellation / recovery | `chat-cancellation` / Go/R; Node/R,C | First `hello` while the native response is held open, explicit client abort, incomplete-response disconnect before teardown within 1s Go/2s Node, one native stream attempt. Node waits for disconnect, then proves one successful unary recovery. Legacy compatible `holdNext` ended normally; normal completion now fails the disconnect witness. |
+| Go `auth resolution route and safe failure` | `chat-auth-route-safe-failure` / Go/R | Typed 401 and 404, two unauthenticated GET probes with 4xx/no private body, two authenticated probes to distinguish missing `/v1/models` from wrong GET on `/v1/chat/completions`. No native attempt on any rejection. One native 503 with a private marker, typed SDK 503 and marker absent from its error. |
+| Go `TestOfficialSDK_CloudAccess` | `chat-cloud-access` / Go/R | Namespace service account typed 400 before invocation. Host credential mint returns 200; SDK uses `X-Access-Token` without Authorization, receives `hello`; one native hit. |
+| Go `TestOfficialSDK_HostDeadline` | `chat-host-deadline` / Go/R | Held unary, 10s host deadline with 15s client context still live, SDK error before 12s, one native attempt and disconnect observed within 1s before teardown. |
+| Node `unary` key-redaction assertion | `chat-unary-identity` / Node/R,C,A | Backend key absent from SDK JSON before artifact redaction. |
+| Node `failNext`, `recovered` and `toolFallback` | `chat-pre-output-fallback` / Node/A → A | Sonnet 503, Haiku `hello`, two ordered native attempts; next tool request on primary returns `tool_calls` without a second forced failure. |
+| Node `truncateNext` on `public/fallback` | `chat-post-output-no-replay` / Node/A → A | SDK iteration rejects after exactly `hello`; no successful terminal and exactly one native attempt (primary only). |
+| Go `startCommandWithOptions` / `TestMain`, Node shared host lifecycle | All mounted rows | Bounded readiness/cleanup, graceful zero exit, no native key in raw host stderr or race report, close fixture listeners and remove invocation build/CA files. |
+| `catalog_test.go` → `TestOfficialSDK_StackCatalog/{self-hosted,cloud}` / `saveSDKCatalog` | `chat-catalog-self-hosted`, `chat-catalog-cloud` / Go/R | Mounted save 201, isolated native authority via local CA, distinct saved key and operator key. `chat` alias resolves to `gpt-4o` on unary and all stream chunks, `hello`, single `stop` and one usage-only 5; no key in raw capture. Exactly two catalog native hits and zero operator hits on catalog calls. Separate namespace call reaches `gpt-4.1` only in self-hosted (one operator hit), or typed 400 in Cloud (zero operator hits). |
+
+## Cutover and rollback
+
+- [Phase A final shadow](https://github.com/grafana/ai-sdk/actions/runs/46959341986/job/143742579738):
+  42/42 inbound rows and both exact reruns passed; legacy exit 0 on the same
+  clean checkout (`e34f0f24`).
+- [Dual enforcement](https://github.com/grafana/ai-sdk/actions/runs/46961377449/job/143750172935):
+  legacy and all 42 inbound rows passed under one required `race` check on
+  merge checkout `807be083` (PR head `a0af8438`).
+- [Missing-row witness](https://github.com/grafana/ai-sdk/actions/runs/46963569127/job/143758178599):
+  legacy passed and the inbound step failed on merge checkout `98c3ae43`.
+  The [same-tree report](https://github.com/grafana/ai-sdk/actions/runs/46963569127/artifacts/15652610067)
+  recorded the sole error: missing `inbound/chat-catalog-cloud/openai-responses/openai-go`.
+- [Restored dual enforcement](https://github.com/grafana/ai-sdk/actions/runs/46965395523/job/143764888864):
+  legacy and 42/42 inbound rows passed again on merge checkout `f19f8938`.
+- [Post-retirement race](https://github.com/grafana/ai-sdk/actions/runs/46971153766/job/143786030245):
+  general race tests, frozen install, and all 42 inbound rows passed with no
+  standalone step. The verifier identified actual checkout `3f6dde88` (PR
+  head `78813013`). The [PR-head artifact](https://github.com/grafana/ai-sdk/actions/runs/46971153766/artifacts/15655043100)
+  separately retains the mounted row evidence and exact reruns.
+
+The pre-retirement rollback point is `1cf4e830e225ea884e2de4c58b15928d0cc37edc`,
+which has the same tree as the verified dual-enforcement commit `a0af8438`.
+If the replacement fails after cutover, halt promotion and restore the legacy
+invocation, suite and workspace entries from that tree with a reviewed revert.
+Keep the same required `race` context and confirm a fresh legacy pass on the
+restored candidate before resuming. Recheck required status applicability and
+rerun `race` on the new checkout after any retarget before marking the PR ready.

@@ -5,7 +5,7 @@ import { parse } from "yaml";
 import { runProviderWire } from "./gateway.mts";
 import { discoverMatrix, type Row } from "./gateway-matrix.mts";
 import { command } from "./gateway-runtime.mts";
-import { inboundInventory, runInbound, type InboundRow } from "./gateway-inbound.mts";
+import { checkChatInventory, inboundInventory, runInbound, type InboundRow } from "./gateway-inbound.mts";
 import { checkResults, scope, selectRows, selector, type Identity, type Result, type Selection } from "./gateway-conformance-report.mts";
 
 const tools = import.meta.dirname;
@@ -83,6 +83,7 @@ async function main() {
     const inboundIDs = new Set(rows.filter(row => row.lane === "inbound").map(row => row.id));
     const selectedInbound: InboundRow[] = inbound.filter(row => inboundIDs.has(row.id));
     if (selectedInbound.length) {
+      report.errors.push(...checkChatInventory(inbound).map(error => `required Chat inventory: ${error}`));
       const evidence = await runInbound(selectedInbound, gateway, tools, controller.signal, save, record, secret => secrets.add(secret));
       report.laneEvidence.inbound = evidence.metadata;
       report.errors.push(...evidence.errors.map(error => `inbound ${evidence.stage}: ${error}`));

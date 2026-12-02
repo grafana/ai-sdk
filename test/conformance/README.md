@@ -234,7 +234,13 @@ optional `AI_GATEWAY_PLUGIN_DIR` settings as the required matrix, or pass
 `--grafana-image` and `--plugin-dir` explicitly. The direct suite and its
 ProviderWire companion gate do not depend on the inbound lane.
 
-The initial inbound inventory covers a namespaced Chat Completions stream via
+For source changes, the required `race` check runs the full inbound lane and
+verifies a fresh, complete report for its checkout. The
+[Chat migration ledger](CHAT-MIGRATION.md) maps the protocol and platform
+assertions to reviewed Chat row IDs. These IDs are required even if discovery
+omits one; they do not cap the lane's inventory.
+
+The initial Chat smoke rows cover a namespaced Chat Completions stream via
 the built plugin under the **platform test host**, with a synthetic OpenAI
 Responses backend. Both pinned official clients must assemble the text,
 observe one terminal `stop` and the requested usage, then finish without an
