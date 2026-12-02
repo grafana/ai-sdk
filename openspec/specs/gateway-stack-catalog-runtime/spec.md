@@ -343,6 +343,19 @@ An explicit health check SHALL validate and use only the checked parent's saved 
 - **THEN** the provider SHALL report the applicable existing `invalidKey`, `refused`, `unreachable` or `notChecked` status and every Vertex target SHALL report `notChecked`
 - **AND** no outcome SHALL imply a decision about the project's ability to invoke a target
 
+#### Scenario: OAuth HTTP 400 is not an explicit credential refusal
+- **WHEN** Google's OAuth HTTP 400 body lacks the exact `error` member holding `invalid_grant` or `invalid_client`
+- **THEN** the provider SHALL report `refused`, not `invalidKey`, without using `error_description`
+
+#### Scenario: Budget interrupt or dependency failure
+- **WHEN** the local context expires or is canceled during a probe, or a listing exceeds the response bound
+- **THEN** the provider SHALL report `notChecked`
+- **AND** unexpected transport or response-read failures with a live context and upstream 5xx responses SHALL report `unreachable`
+
+#### Scenario: ProtoJSON omits an empty repeated field
+- **WHEN** the first publisher page is a valid ProtoJSON object with no publisher rows
+- **THEN** the provider SHALL report `ok` for the listing and SHALL NOT follow a cursor
+
 #### Scenario: Unsupported providers do not consume probe slots
 - **WHEN** unsupported providers sort before providers with a listing adapter
 - **THEN** health SHALL count only supported providers against the provider probe cap and retain all unsupported providers and targets as `notChecked`

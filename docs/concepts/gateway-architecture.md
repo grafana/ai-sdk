@@ -288,8 +288,9 @@ sequenceDiagram
    named provider's decrypted service-account credential. They do not use a
    custom endpoint, the operator account, or deployment identity. Discovery
    preserves configured Vertex rows and may add opted-in hints from Anthropic
-   publisher rows that have documented Claude IDs at the saved location. The
-   publisher listing is not checked against project inference access.
+   publisher rows that have documented Claude IDs at the saved location. It
+   skips the probe if every mapped selector is blocked or already configured.
+   The publisher listing is not checked against project inference access.
    Providers that support custom endpoints still require the endpoint in the
    operator's `custom_endpoints` list, checked before model construction.
    Every selection names its

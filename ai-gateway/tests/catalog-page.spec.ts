@@ -309,7 +309,8 @@ test.describe('model catalog page', () => {
     const watch = keyWatch(page);
     const probes: string[] = [];
     page.on('request', (request) => {
-      if (new URL(request.url()).pathname.match(/\/(health|available-models)$/)) {
+      const { pathname } = new URL(request.url());
+      if (pathname.includes(`${CATALOGS}/`) && /\/(health|available-models|config)$/.test(pathname)) {
         probes.push(request.url());
       }
     });

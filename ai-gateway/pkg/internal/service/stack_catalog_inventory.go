@@ -51,7 +51,10 @@ func (c *CatalogHealthChecker) AvailableModels(ctx context.Context, namespace st
 	}
 	defer c.release(id)
 
-	result, _ := c.inventory(ctx, resolveStackProvider(configured, stack, provider), listingKeyMatcher(keys))
+	if configured.Type == "vertex" {
+		return CatalogProviderModels{Status: ListingNotChecked, ModelIDs: []string{}}, nil
+	}
+	result, _ := c.inventory(ctx, resolveStackProvider(configured, stack, provider), catalogListingKeyMatcher(stack, file, keys))
 	return result, nil
 }
 

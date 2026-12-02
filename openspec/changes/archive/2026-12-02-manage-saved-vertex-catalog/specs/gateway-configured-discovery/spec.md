@@ -15,7 +15,12 @@ Within existing discovery limits, discovery SHALL use the saved identity and fix
 #### Scenario: Opt-out, shadow or blocklist
 - **WHEN** unlisted serving is off, a configured ID or alias shadows the selector, or the instance blocks the literal or resolved model ID
 - **THEN** discovery SHALL omit the unlisted row
-- **AND** when serving is off it SHALL NOT contact Google for that instance
+- **AND** it SHALL check these conditions for mapped IDs before allocating probe slots
+- **AND** when no eligible ID remains it SHALL NOT exchange a token or contact the publisher endpoint for that instance
+
+#### Scenario: Vertex publisher page contains a cursor but no rows
+- **WHEN** the publisher listing returns a usable ProtoJSON object with a safe continuation cursor and no publisher rows
+- **THEN** discovery SHALL follow the cursor within the existing bounds only if an eligible ID is still missing
 
 #### Scenario: Vertex inventory contains an effectively blocked ID
 - **WHEN** a mapped ID is blocked by the named Vertex instance's exact or resolved-ID comparison
@@ -35,8 +40,9 @@ Discovery SHALL list only opted-in providers with a supported listing adapter us
 - **THEN** discovery SHALL still return all configured rows and any eligible IDs already collected within the budget, without upstream error details
 
 #### Scenario: Inventory echoes a key
-- **WHEN** a provider lists an ID that contains a saved key or its header form
-- **THEN** discovery SHALL NOT publish the ID or follow a continuation cursor containing that key
+- **WHEN** an untrusted listing ID or continuation cursor contains a saved key, its header form, or a decoded credential field from any known Vertex account in the checked parent
+- **THEN** discovery SHALL NOT publish the ID or follow that cursor
+- **AND** protection SHALL be local to listing in that catalog, not a reason to contact any additional provider or cache credential material
 
 #### Scenario: Discovery is busy
 - **WHEN** another discovery for the catalog is active or the process-wide discovery slots are occupied

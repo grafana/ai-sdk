@@ -13,6 +13,7 @@ import (
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativemodel"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/stackcatalog"
 )
 
 const (
@@ -44,6 +45,18 @@ func listingKeyMatcher(keys []string) func(string) bool {
 	return func(value string) bool {
 		return slices.ContainsFunc(forms, func(key string) bool { return strings.Contains(value, key) })
 	}
+}
+
+func catalogListingKeyMatcher(stack StackCatalog, file stackcatalog.Catalog, keys []string) func(string) bool {
+	for name, provider := range file.Providers {
+		if provider.Type == "vertex" {
+			_, fields, err := stackcatalog.ResolveVertex(provider, string(stack.Keys[name]))
+			if err == nil {
+				keys = append(keys, fields...)
+			}
+		}
+	}
+	return listingKeyMatcher(keys)
 }
 
 func supportsCatalogListing(providerType string) bool {

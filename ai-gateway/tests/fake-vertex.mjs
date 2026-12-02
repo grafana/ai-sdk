@@ -25,7 +25,7 @@ createServer(async (req, res) => {
         return json(res, 200, { access_token: bearer + account[1], token_type: 'Bearer', expires_in: 3600 });
       }
     } catch {
-      /* Return only the fixed fixture error below. */
+      return json(res, 401, { error: 'invalid_grant' });
     }
     return json(res, 401, { error: 'invalid_grant' });
   }
@@ -41,6 +41,35 @@ createServer(async (req, res) => {
       });
     }
     return json(res, 403, { error: { message: 'synthetic listing refusal' } });
+  }
+  if (
+    req.headers.host === vertex &&
+    req.method === 'POST' &&
+    req.url ===
+      '/v1/projects/e2e-saved-project/locations/global/publishers/anthropic/models/claude-sonnet-4-6:rawPredict' &&
+    req.headers.authorization === 'Bearer ' + bearer + 'first'
+  ) {
+    try {
+      const chunks = [];
+      for await (const chunk of req) {
+        chunks.push(chunk);
+      }
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      if (body.anthropic_version === 'vertex-2023-10-16' && body.model === undefined && body.messages?.length > 0) {
+        return json(res, 200, {
+          id: 'msg_e2e_vertex',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-sonnet-4-6',
+          content: [{ type: 'text', text: 'Invoked discovered Claude Sonnet 4.6' }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        });
+      }
+    } catch {
+      return json(res, 400, { error: 'invalid inference body' });
+    }
   }
   return json(res, 404, { error: 'unexpected fixture route' });
 }).listen(8080, '0.0.0.0');

@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -19,6 +21,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 	providerv4 "github.com/grafana/ai-sdk/ai-gateway/providerwire/v4"
 )
@@ -81,14 +84,26 @@ func TestCatalogVertexPublisherHealth(t *testing.T) {
 	}{
 		{name: "membership and pending page are not target evidence", listing: 200, body: `{"publisherModels":[` + testVertexSonnetRow + `],"nextPageToken":"do-not-follow"}`, want: HealthOK},
 		{name: "valid empty page", listing: 200, body: `{"publisherModels":[]}`, want: HealthOK},
+		{name: "omitted repeated field", listing: 200, body: `{}`, want: HealthOK},
+		{name: "null repeated field", listing: 200, body: `{"publisherModels":null}`, want: HealthOK},
+		{name: "cursor only page no follow", listing: 200, body: `{"nextPageToken":"do-not-follow"}`, want: HealthOK},
+		{name: "null response not a page", listing: 200, body: `null`, want: HealthRefused},
+		{name: "array response not a page", listing: 200, body: `[]`, want: HealthRefused},
+		{name: "null repeated element", listing: 200, body: `{"publisherModels":[null]}`, want: HealthRefused},
 		{name: "listing permission", listing: 403, body: issuer + bearer, want: HealthRefused},
 		{name: "rejected token", listing: 401, want: HealthInvalidKey},
 		{name: "throttled listing", listing: 429, want: HealthRefused},
 		{name: "listing server failure", listing: 503, want: HealthUnreachable},
 		{name: "listing redirect", listing: 307, want: HealthRefused},
-		{name: "malformed listing", listing: 200, body: `{"publisherModels":null}`, want: HealthRefused},
+		{name: "malformed listing", listing: 200, body: `{"publisherModels":"wrong-shape"}`, want: HealthRefused},
 		{name: "oversize listing", listing: 200, body: strings.Repeat(" ", listingResponseBytes+1), want: HealthNotChecked},
 		{name: "invalid grant", oauth: 400, body: `{"error":"invalid_grant","error_description":"` + issuer + `"}`, want: HealthInvalidKey},
+		{name: "invalid client", oauth: 400, body: `{"error":"invalid_client","error_description":{"vendor":"opaque"}}`, want: HealthInvalidKey},
+		{name: "nonstandard error member", oauth: 400, body: `{"Error":"invalid_grant"}`, want: HealthRefused},
+		{name: "code is case sensitive", oauth: 400, body: `{"error":"INVALID_GRANT"}`, want: HealthRefused},
+		{name: "description is not a code", oauth: 400, body: `{"error":"invalid_request","error_description":"invalid_grant"}`, want: HealthRefused},
+		{name: "opaque response", oauth: 400, body: bearer, want: HealthRefused},
+		{name: "OAuth server failure", oauth: 503, body: `{"error":"invalid_grant"}`, want: HealthUnreachable},
 		{name: "OAuth redirect", oauth: 307, want: HealthRefused},
 		{name: "OAuth transport failure", transport: true, want: HealthUnreachable},
 	} {
@@ -221,8 +236,9 @@ func TestCatalogVertexDiscoveryPartialAndEligibility(t *testing.T) {
 		listings, exchanges  int32
 	}{
 		{name: "unmapped location", location: "us-central1"},
-		{name: "literal block", location: "us-east5", block: true, exchanges: 1, listings: 1},
-		{name: "configured alias shadow", location: "us-east5", shadow: true, exchanges: 1, listings: 1},
+		{name: "literal block", location: "us-east5", block: true},
+		{name: "configured alias shadow", location: "us-east5", shadow: true},
+		{name: "ineligible mapping does not keep paging", location: "global", block: true, next: "never-fetch", exchanges: 1, listings: 1},
 		{name: "partial failed page not cached", location: "global", next: "continue", failNext: true, wantHint: true, exchanges: 2, listings: 4},
 		{name: "echoed bearer cursor not followed", location: "global", next: "prefix-cursor-test-bearer", wantHint: true, exchanges: 1, listings: 1},
 		{name: "repeated cursor", location: "global", next: "repeated", wantHint: true, exchanges: 1, listings: 2},
@@ -252,7 +268,11 @@ func TestCatalogVertexDiscoveryPartialAndEligibility(t *testing.T) {
 				if tc.failNext && req.URL.Query().Get("pageToken") != "" {
 					return listingResponse(503, "not surfaced"), nil
 				}
-				return listingResponse(200, fmt.Sprintf(`{"publisherModels":[%s],"nextPageToken":%q}`, testVertexSonnetRow, tc.next)), nil
+				row := testVertexSonnetRow
+				if tc.block && tc.location == "global" {
+					row = testVertexOpusRow
+				}
+				return listingResponse(200, fmt.Sprintf(`{"publisherModels":[%s],"nextPageToken":%q}`, row, tc.next)), nil
 			}), outbound.CustomEndpoints{})
 			for range 2 {
 				rows, err := lister.ListModels(WithStackCatalog(ctx, stack))
@@ -287,7 +307,159 @@ func TestCatalogVertexHealthCancelsDuringOAuth(t *testing.T) {
 	}), outbound.CustomEndpoints{})
 	health, err := checker.Check(ctx, "stack", stack)
 	require.NoError(t, err)
-	assert.Equal(t, HealthUnreachable, health.Providers["claude"])
+	assert.Equal(t, HealthNotChecked, health.Providers["claude"])
 	assert.EqualValues(t, 1, oauth.Load())
 	assert.Zero(t, publisher.Load())
+}
+
+func TestCatalogVertexHealthDeadlineExpiresBeforePublisherGET(t *testing.T) {
+	stack := savedVertexStack(t, "over-budget@example.invalid")
+	delete(stack.Spec.Providers, "gpt")
+	delete(stack.Keys, "gpt")
+	delete(stack.Spec.Models, "fast")
+	balanced := stack.Spec.Models["balanced"]
+	balanced.Fallback = nil
+	stack.Spec.Models["balanced"] = balanced
+	synctest.Test(t, func(t *testing.T) {
+		var exchanges atomic.Int32
+		checker := NewCatalogHealthChecker(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host != "oauth2.googleapis.com" {
+				t.Error("publisher GET after provider deadline")
+				return nil, errors.New("unexpected probe")
+			}
+			exchanges.Add(1)
+			<-req.Context().Done()
+			assert.ErrorIs(t, req.Context().Err(), context.DeadlineExceeded)
+			return listingResponse(200, `{"access_token":"late-bearer","token_type":"Bearer"}`), nil
+		}), outbound.CustomEndpoints{})
+		health, err := checker.Check(t.Context(), "stack", stack)
+		require.NoError(t, err)
+		assert.Equal(t, HealthNotChecked, health.Providers["claude"])
+		assert.EqualValues(t, 1, exchanges.Load())
+	})
+}
+
+type failingVertexRead func() error
+
+func (f failingVertexRead) Read([]byte) (int, error) { return 0, f() }
+func (f failingVertexRead) Close() error             { return nil }
+
+func TestCatalogVertexHealthInterruptedRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		health HealthStatus
+		host   string
+		cancel bool
+	}{
+		{name: "interrupted OAuth response", host: "oauth2.googleapis.com", cancel: true, health: HealthNotChecked},
+		{name: "live OAuth body failure", host: "oauth2.googleapis.com", health: HealthUnreachable},
+		{name: "interrupted publisher response", host: "aiplatform.googleapis.com", cancel: true, health: HealthNotChecked},
+		{name: "live publisher body failure", host: "aiplatform.googleapis.com", health: HealthUnreachable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stack := savedVertexStack(t, "canceled@example.invalid")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var reads atomic.Int32
+			checker := NewCatalogHealthChecker(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == tc.host {
+					reads.Add(1)
+					return &http.Response{StatusCode: 200, Body: failingVertexRead(func() error {
+						if tc.cancel {
+							cancel()
+							return req.Context().Err()
+						}
+						return io.ErrUnexpectedEOF
+					})}, nil
+				}
+				if req.URL.Host == "oauth2.googleapis.com" {
+					return listingResponse(200, `{"access_token":"read-test-bearer","token_type":"Bearer"}`), nil
+				}
+				assert.NotEqual(t, "aiplatform.googleapis.com", req.URL.Host, "no listing after failed OAuth")
+				return listingResponse(200, `{"data":[],"has_more":false}`), nil
+			}), outbound.CustomEndpoints{})
+			health, err := checker.Check(ctx, "stack", stack)
+			require.NoError(t, err)
+			assert.Equal(t, tc.health, health.Providers["claude"])
+			assert.EqualValues(t, 1, reads.Load())
+		})
+	}
+}
+
+func TestCatalogVertexDiscovery_CursorOnlyAndSiblingCredentials(t *testing.T) {
+	ctx := callerContext(t, gatewayauth.CatalogAccounts)
+	const sibling = "sibling-marker@example.invalid"
+	for _, tc := range []struct {
+		name, cursor string
+		listings     int32
+	}{
+		{name: "legitimate opaque cursor", cursor: "opaque+/%=", listings: 2},
+		{name: "sibling credential inside cursor", cursor: "prefix-" + sibling, listings: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stack := savedVertexStack(t, "selected@example.invalid")
+			unused := savedVertexStack(t, sibling)
+			siblingProvider := unused.Spec.Providers["claude"]
+			siblingProvider.ServeAllModels = new(false)
+			stack.Spec.Providers["sibling"] = siblingProvider
+			stack.Keys["sibling"] = unused.Keys["claude"]
+			var exchanges, listings atomic.Int32
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodPost {
+					exchanges.Add(1)
+					assert.Equal(t, "selected@example.invalid", vertexTestOAuthIssuer(t, req))
+					return listingResponse(200, `{"access_token":"cursor-test-bearer","token_type":"Bearer"}`), nil
+				}
+				listings.Add(1)
+				cursor := req.URL.Query().Get("pageToken")
+				assert.NotContains(t, cursor, sibling)
+				if cursor == "" {
+					if tc.listings == 1 {
+						return listingResponse(200, fmt.Sprintf(`{"publisherModels":[],"nextPageToken":%q}`, tc.cursor)), nil
+					}
+					return listingResponse(200, fmt.Sprintf(`{"nextPageToken":%q}`, tc.cursor)), nil
+				}
+				assert.Equal(t, tc.cursor, cursor)
+				return listingResponse(200, `{"publisherModels":[`+testVertexSonnetRow+`]}`), nil
+			})
+			rows, err := NewStackCatalogLister(transport, outbound.CustomEndpoints{}).ListModels(WithStackCatalog(ctx, stack))
+			require.NoError(t, err)
+			assert.Equal(t, tc.listings == 2, slices.ContainsFunc(rows, func(row catalog.ModelInfo) bool {
+				return row.ID == "claude/claude-sonnet-4-6"
+			}))
+			assert.EqualValues(t, 1, exchanges.Load())
+			assert.Equal(t, tc.listings, listings.Load())
+		})
+	}
+}
+
+func TestCatalogVertexDiscovery_IneligibleInstancesDoNotConsumeProbeSlots(t *testing.T) {
+	stack := savedVertexStack(t, "unprobed@example.invalid")
+	for i := range healthMaxProviders {
+		name := fmt.Sprintf("aa-vertex-%02d", i)
+		stack.Spec.Providers[name] = v1alpha1.Provider{
+			Type: "vertex", Project: new("saved-project"), Location: new("us-east5"),
+			ServeAllModels: new(true), ModelBlocklist: []string{"claude-sonnet-4-6"},
+		}
+		stack.Keys[name] = stack.Keys["claude"]
+	}
+	disabled := stack.Spec.Providers["claude"]
+	disabled.ServeAllModels = new(false)
+	stack.Spec.Providers["claude"] = disabled
+	stack.Spec.Providers["new-openai"] = v1alpha1.Provider{Type: "openai", ServeAllModels: new(true)}
+	stack.Keys["new-openai"] = "new-openai-key"
+	var calls atomic.Int32
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		if req.URL.Host != "api.openai.com" {
+			t.Error("ineligible Vertex provider was probed")
+			return nil, errors.New("unexpected probe")
+		}
+		return listingResponse(200, `{"data":[{"id":"open-model"}]}`), nil
+	})
+	ctx := WithStackCatalog(callerContext(t, gatewayauth.CatalogAccounts), stack)
+	rows, err := NewStackCatalogLister(transport, outbound.CustomEndpoints{}).ListModels(ctx)
+	require.NoError(t, err)
+	assert.True(t, slices.ContainsFunc(rows, func(row catalog.ModelInfo) bool { return row.ID == "new-openai/open-model" }))
+	assert.EqualValues(t, 1, calls.Load())
 }

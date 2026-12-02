@@ -32,7 +32,8 @@ Catalog discovery includes both configured models and qualified IDs from
 eligible provider listings. It omits blocked IDs and selectors already used
 by a listed ID or alias. A Vertex hint requires both an observed Anthropic
 publisher listing row and a documented exact Claude ID for the saved location.
-Hints do not attest to project access. Public IDs, aliases, and blocked IDs use up to 320
+If no mapped, unblocked selector can be added, discovery does not probe that
+Vertex instance. Hints do not attest to project access. Public IDs, aliases, and blocked IDs use up to 320
 ASCII bytes, start with a letter or digit, and can include `._:/@+-` after it.
 For example, `claude-sonnet-4@20250514` is valid. Results can be incomplete or
 up to 30 seconds stale:

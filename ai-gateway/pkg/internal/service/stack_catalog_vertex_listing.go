@@ -43,47 +43,72 @@ type probeRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f probeRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-func (c *CatalogHealthChecker) vertexListingToken(ctx context.Context, provider config.Provider, key string) (string, []string, HealthStatus) {
-	account, fields, err := stackcatalog.ResolveVertex(provider, key)
+type vertexOAuthBody struct {
+	io.ReadCloser
+	failed *bool
+}
+
+func (body vertexOAuthBody) Read(p []byte) (int, error) {
+	n, err := body.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		*body.failed = true
+	}
+	return n, err
+}
+
+func (c *CatalogHealthChecker) vertexListingToken(ctx context.Context, provider config.Provider, key string) (string, HealthStatus) {
+	if ctx.Err() != nil {
+		return "", HealthNotChecked
+	}
+	account, _, err := stackcatalog.ResolveVertex(provider, key)
 	if err != nil {
-		return "", nil, HealthNotChecked
+		return "", HealthNotChecked
 	}
 	jwt, err := google.JWTConfigFromJSON([]byte(account.ServiceAccountKey), vertexCloudScope)
 	if err != nil {
-		return "", nil, HealthNotChecked
+		return "", HealthNotChecked
 	}
 	status := HealthNotChecked
+	var readFailed bool
 	client := &http.Client{
 		Transport: probeRoundTrip(func(req *http.Request) (*http.Response, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			resp, err := c.transport.RoundTrip(req.WithContext(ctx))
 			status = vertexListingHTTPStatus(resp, err)
+			if status == HealthOK && resp.Body != nil {
+				resp.Body = vertexOAuthBody{ReadCloser: resp.Body, failed: &readFailed}
+			}
 			return resp, err
 		}),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	token, err := jwt.TokenSource(context.WithValue(ctx, oauth2.HTTPClient, client)).Token()
+	if ctx.Err() != nil {
+		return "", HealthNotChecked
+	}
 	if err != nil {
-		if ctx.Err() != nil {
-			return "", nil, HealthUnreachable
+		if readFailed {
+			return "", HealthUnreachable
 		}
-		var rejected *oauth2.RetrieveError
-		if errors.As(err, &rejected) && rejected.Response.StatusCode == http.StatusBadRequest {
-			var payload struct {
-				Code string `json:"error"`
-			}
-			if json.Unmarshal(rejected.Body, &payload) == nil && (payload.Code == "invalid_grant" || payload.Code == "invalid_client") {
-				return "", nil, HealthInvalidKey
+		if rejected, ok := errors.AsType[*oauth2.RetrieveError](err); ok && rejected.Response.StatusCode == http.StatusBadRequest {
+			var fields map[string]json.RawMessage
+			var code string
+			if json.Unmarshal(rejected.Body, &fields) == nil && json.Unmarshal(fields["error"], &code) == nil &&
+				(code == "invalid_grant" || code == "invalid_client") {
+				return "", HealthInvalidKey
 			}
 		}
 		if status == HealthOK {
 			status = HealthRefused
 		}
-		return "", nil, status
+		return "", status
 	}
 	if token.AccessToken == "" || strings.ContainsFunc(token.AccessToken, unsafeListingRune) {
-		return "", nil, HealthRefused
+		return "", HealthRefused
 	}
-	return token.AccessToken, fields, HealthOK
+	return token.AccessToken, HealthOK
 }
 
 type vertexPublisherPage struct {
@@ -111,7 +136,7 @@ func unsafeListingRune(r rune) bool { return unicode.IsControl(r) || unicode.IsS
 func (c *CatalogHealthChecker) vertexPublisherPage(ctx context.Context, token, cursor string) (vertexPublisherPage, HealthStatus) {
 	var page vertexPublisherPage
 	if ctx.Err() != nil {
-		return page, HealthUnreachable
+		return page, HealthNotChecked
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, vertexPublisherEndpoint, nil)
 	if err != nil {
@@ -126,23 +151,27 @@ func (c *CatalogHealthChecker) vertexPublisherPage(ctx context.Context, token, c
 	req.Header.Set("Authorization", "Bearer "+token)
 
 	resp, err := c.transport.RoundTrip(req)
-	if err != nil {
-		return page, HealthUnreachable
+	if resp != nil {
+		defer func() { _ = resp.Body.Close() }()
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if status := vertexListingHTTPStatus(resp, nil); status != HealthOK {
+	if ctx.Err() != nil {
+		return page, HealthNotChecked
+	}
+	if status := vertexListingHTTPStatus(resp, err); status != HealthOK {
 		return page, status
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, listingResponseBytes+1))
+	if ctx.Err() != nil || len(body) > listingResponseBytes {
+		return page, HealthNotChecked
+	}
 	if err != nil {
 		return page, HealthUnreachable
 	}
-	if len(body) > listingResponseBytes {
-		return page, HealthNotChecked
-	}
-	if json.Unmarshal(body, &page) != nil || page.Models == nil {
+	var decoded *vertexPublisherPage
+	if json.Unmarshal(body, &decoded) != nil || decoded == nil {
 		return page, HealthRefused
 	}
+	page = *decoded
 	for _, row := range page.Models {
 		if row.Name == "" {
 			return page, HealthRefused
@@ -154,25 +183,21 @@ func (c *CatalogHealthChecker) vertexPublisherPage(ctx context.Context, token, c
 func (c *CatalogHealthChecker) vertexHealth(ctx context.Context, provider config.Provider, key string) providerHealth {
 	ctx, cancel := context.WithTimeout(ctx, listingProviderTimeout)
 	defer cancel()
-	token, _, status := c.vertexListingToken(ctx, provider, key)
+	token, status := c.vertexListingToken(ctx, provider, key)
 	if status == HealthOK {
 		_, status = c.vertexPublisherPage(ctx, token, "")
 	}
 	return providerHealth{status: status}
 }
 
-func (c *CatalogHealthChecker) vertexInventory(ctx context.Context, provider config.Provider, key string, containsKey func(string) bool) ([]string, bool) {
+func (c *CatalogHealthChecker) vertexInventory(ctx context.Context, provider config.Provider, key string, wanted []string, containsKey func(string) bool) ([]string, bool) {
 	ctx, cancel := context.WithTimeout(ctx, listingProviderTimeout)
 	defer cancel()
-	wanted := vertexDiscoveryIDs(provider.Location)
-	if len(wanted) == 0 {
-		return nil, false
-	}
-	token, fields, status := c.vertexListingToken(ctx, provider, key)
+	token, status := c.vertexListingToken(ctx, provider, key)
 	if status != HealthOK {
 		return nil, false
 	}
-	containsCredential := listingKeyMatcher(append(fields, token))
+	containsCredential := func(value string) bool { return containsKey(value) || strings.Contains(value, token) }
 	seen := make(map[string]struct{}, vertexListingPages)
 	ids := make([]string, 0, len(wanted))
 	var cursor string
@@ -185,13 +210,13 @@ func (c *CatalogHealthChecker) vertexInventory(ctx context.Context, provider con
 		for _, row := range page.Models {
 			id, anthropic := strings.CutPrefix(row.Name, vertexPublisherPrefix)
 			if anthropic && slices.Contains(wanted, id) && !slices.Contains(ids, id) &&
-				!containsKey(row.Name) && !containsCredential(row.Name) {
+				!containsCredential(row.Name) {
 				ids = append(ids, id)
 			}
 		}
 		cursor = page.Next
 		if len(ids) == len(wanted) || cursor == "" || len(cursor) > listingCursorBytes ||
-			strings.ContainsFunc(cursor, unsafeListingRune) || containsKey(cursor) || containsCredential(cursor) ||
+			strings.ContainsFunc(cursor, unsafeListingRune) || containsCredential(cursor) ||
 			(strings.HasPrefix(cursor, "eyJ") && strings.Count(cursor, ".") == 2) {
 			break
 		}

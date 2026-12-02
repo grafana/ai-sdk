@@ -106,6 +106,14 @@ test('Grafana authorizes saved Vertex routes and retains only secure names on AP
       }),
       expect.objectContaining({ id: 'team' }),
     ]);
+    const invoked = await safeBody(
+      await accounts.Editor.post(`${url}/language-model`, {
+        ...unknownCall,
+        headers: { ...unknownCall.headers, 'ai-language-model-id': hinted.models[0].id },
+      }),
+      200
+    );
+    expect(invoked.content).toContainEqual({ type: 'text', text: 'Invoked discovered Claude Sonnet 4.6' });
     const current = { ...edit, metadata: retained.metadata };
     const refused = await safeBody(
       await accounts.Admin.put(url, { data: { ...current, secure: inline(invalidMarker) } }),
