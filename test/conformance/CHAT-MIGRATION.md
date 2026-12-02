@@ -83,14 +83,23 @@ invoked, with no aggregate errors. The exact Node/R continuation passed and
 the corrupt-ID witness independently rejected the changed native ID. The
 standalone suite returned exit 0 on the same candidate SHA. See the
 [sanitized evidence](https://github.com/grafana/ai-sdk/actions/runs/46952639818/artifacts/15643953106).
-The platform cases below remain legacy-owned; this is not a cutover.
+The standalone suite still gates `race`; this is not a cutover.
 
 ## Platform assertions in shadow
 
 The standalone suite remains required in `race`. The rows below are synthetic
 and use the mounted platform test host; Cloud means simulated access mode. The
 [reviewed Chat inventory](tools/gateway-chat-required-ids.txt) is independent of
-scenario registration. Linux verification is pending.
+scenario registration.
+
+At `ba3ceda8`, the [Linux shadow job](https://github.com/grafana/ai-sdk/actions/runs/46956731066/job/143733003863)
+recorded [sanitized evidence](https://github.com/grafana/ai-sdk/actions/runs/46956731066/artifacts/15648011495):
+42/42 inbound rows passed from a cold Go build cache (302.07 s), the exact
+continuation and compatible cancellation reruns passed (9.57 s and 9.53 s),
+and the unchanged Go/Node standalone task exited 0 on the same clean SHA
+(57.63 s). The witnesses rejected a normal compatible terminal response as
+disconnect evidence, a missing registered or observed row, and an extra
+fallback attempt appended to the actual post-output capture.
 
 | Legacy source | Row / client / backend | SDK and native assertions |
 | --- | --- | --- |
