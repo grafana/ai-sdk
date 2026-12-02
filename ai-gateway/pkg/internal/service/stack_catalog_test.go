@@ -18,6 +18,7 @@ import (
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 	"github.com/grafana/ai-sdk/fallback"
 	"github.com/grafana/ai-sdk/provider"
 )
@@ -71,6 +72,14 @@ func (builds *stackBuilds) build(providerConfig config.ResolvedProvider, descrip
 	}}, nil
 }
 
+// withEndpoint returns the test catalog with provider name of type
+// providerType at endpoint.
+func withEndpoint(name, providerType, endpoint string) StackCatalog {
+	stack := testStackCatalog()
+	stack.Spec.Providers[name] = v1alpha1.Provider{Type: providerType, BaseURL: &endpoint}
+	return stack
+}
+
 func stackGateway(controls string) json.RawMessage {
 	if controls == "" {
 		return nil
@@ -105,7 +114,7 @@ func TestSelectStackCatalog_BuildsOnlyTheChain(t *testing.T) {
 				stack = testStackCatalog()
 			}
 			builds := &stackBuilds{}
-			selected, err := selectStackCatalog(stack, tc.modelID, stackGateway(tc.gateway), builds.build)
+			selected, err := selectStackCatalog(stack, tc.modelID, stackGateway(tc.gateway), outbound.CustomEndpoints{}, builds.build)
 			require.NoError(t, err)
 			assert.Equal(t, tc.built, builds.built)
 			assert.Equal(t, tc.canonical, selected.ID)
@@ -116,6 +125,103 @@ func TestSelectStackCatalog_BuildsOnlyTheChain(t *testing.T) {
 			for destination, key := range builds.keys {
 				assert.Equal(t, strings.SplitN(destination, "/", 2)[0]+"-catalog-key", key)
 			}
+		})
+	}
+}
+
+func TestSelectStackCatalog_UnlistedModels(t *testing.T) {
+	stack := testStackCatalog()
+	stack.Spec.Providers["claude"] = v1alpha1.Provider{Type: "anthropic", ServeAllModels: new(true), ModelBlocklist: []string{"org/blocked", "alias-only"}}
+	stack.Spec.Providers["second"] = v1alpha1.Provider{Type: "anthropic", ServeAllModels: new(true)}
+	stack.Spec.Providers["gpt"] = v1alpha1.Provider{Type: "openai", ServeAllModels: new(false)}
+	stack.Keys["second"] = "second-catalog-key"
+	balanced := stack.Spec.Models["balanced"]
+	balanced.Aliases = append(balanced.Aliases, "claude/org/special", "claude/alias-only")
+	stack.Spec.Models["balanced"] = balanced
+	stack.Spec.Models["claude/listed"] = stack.Spec.Models["fast"]
+	for _, tc := range []struct {
+		name, id, gateway, canonical string
+		built                        []string
+		wantErr                      error
+	}{
+		{name: "first slash only", id: "claude/org/special-next", canonical: "claude/org/special-next", built: []string{"claude/org/special-next"}},
+		{name: "same type and ID blocked only on first account", id: "second/org/blocked", canonical: "second/org/blocked", built: []string{"second/org/blocked"}},
+		{name: "no listed fallback inherited", id: "claude/claude-sonnet", canonical: "claude/claude-sonnet", built: []string{"claude/claude-sonnet"}},
+		{name: "slash alias wins", id: "claude/org/special", canonical: "balanced", built: []string{"claude/claude-sonnet", "gpt/gpt-large"}},
+		{name: "slash alias shadows blocked spelling but selects safe targets", id: "claude/alias-only", canonical: "balanced", built: []string{"claude/claude-sonnet", "gpt/gpt-large"}},
+		{name: "slash alias as explicit fallback shadows blocked spelling", id: "second/new", gateway: `{"models":["claude/alias-only"]}`, canonical: "second/new", built: []string{"second/new", "claude/claude-sonnet", "gpt/gpt-large"}},
+		{name: "slash canonical ID wins", id: "claude/listed", canonical: "claude/listed", built: []string{"gpt/gpt-small"}},
+		{name: "explicit fallback with order and deduplication", id: "claude/claude-sonnet", gateway: `{"models":["balanced","second/org/new"],"order":["openai"]}`, canonical: "claude/claude-sonnet", built: []string{"claude/claude-sonnet", "gpt/gpt-large", "second/org/new"}},
+		{name: "explicit fallback filtered by provider type", id: "fast", gateway: `{"models":["second/org/new"],"only":["anthropic"]}`, canonical: "fast", built: []string{"second/org/new"}},
+		{name: "blocked", id: "claude/org/blocked", wantErr: catalog.ErrUnknownModel},
+		{name: "blocked fallback before only filter", id: "fast", gateway: `{"models":["claude/org/blocked"],"only":["openai"]}`, wantErr: execution.ErrUnknownFallbackModel},
+		{name: "disabled fallback", id: "fast", gateway: `{"models":["gpt/unlisted"]}`, wantErr: execution.ErrUnknownFallbackModel},
+		{name: "disabled", id: "gpt/unlisted", wantErr: catalog.ErrUnknownModel},
+		{name: "provider type is not the instance", id: "anthropic/unlisted", wantErr: catalog.ErrUnknownModel},
+		{name: "bare model", id: "unlisted", wantErr: catalog.ErrUnknownModel},
+		{name: "empty suffix", id: "claude/", wantErr: catalog.ErrUnknownModel},
+		{name: "invalid suffix", id: "claude/org/blocked ", wantErr: catalog.ErrUnknownModel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			builds := &stackBuilds{}
+			selected, err := selectStackCatalog(stack, tc.id, stackGateway(tc.gateway), outbound.CustomEndpoints{}, builds.build)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Empty(t, builds.built)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.canonical, selected.ID)
+			assert.Equal(t, tc.canonical, selected.Model.ModelID())
+			assert.Equal(t, tc.built, builds.built)
+			for destination, key := range builds.keys {
+				instance, _, _ := strings.Cut(destination, "/")
+				assert.Equal(t, string(stack.Keys[instance]), key)
+			}
+		})
+	}
+}
+
+func TestSelectStackCatalog_UnlistedCustomEndpoint(t *testing.T) {
+	stack := customEndpointCatalog()
+	configured := stack.Spec.Providers["local"]
+	configured.ServeAllModels = new(true)
+	configured.ModelBlocklist = []string{"org/blocked"}
+	stack.Spec.Providers["local"] = configured
+
+	builds := &recordedConfigs{}
+	selected, err := selectStackCatalog(stack, "local/org/new", stackGateway(`{"only":["acme"]}`), listedEndpoints(t), builds.build)
+	require.NoError(t, err)
+	assert.Equal(t, "local/org/new", selected.ID)
+	assert.Equal(t, []config.ResolvedProvider{{Type: "openai-compatible", APIKey: "local-catalog-key", BaseURL: "https://llm.example.com/v1", ProviderName: "acme", SupportsStructuredOutputs: true}}, builds.configs)
+
+	builds = &recordedConfigs{}
+	_, err = selectStackCatalog(stack, "local/org/blocked", nil, listedEndpoints(t), builds.build)
+	require.ErrorIs(t, err, catalog.ErrUnknownModel)
+	_, err = selectStackCatalog(stack, "local/org/new", nil, outbound.CustomEndpoints{}, builds.build)
+	require.ErrorIs(t, err, execution.ErrCatalogConfiguration)
+	assert.Empty(t, builds.configs)
+}
+
+func TestSelectStackCatalog_UnlistedAnthropicRejectsNativeGrants(t *testing.T) {
+	stack := testStackCatalog()
+	stack.Spec.Providers["claude"] = v1alpha1.Provider{Type: "anthropic", ServeAllModels: new(true), ModelBlocklist: []string{"blocked"}}
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		assert.Fail(t, "native policy rejection must not send any request")
+		return nil, fmt.Errorf("request not sent")
+	})}
+	selected, err := SelectStackCatalog(stack, "claude/new-model", nil, StackCatalogOptions{Client: client})
+	require.NoError(t, err)
+	for _, raw := range []string{`{"fallbacks":[{"model":"blocked"}]}`, `{"fallbacks":"default"}`, `{"container":{"skills":[{"type":"custom","skillId":"skill_01"}]}}`} {
+		t.Run(raw, func(t *testing.T) {
+			options := provider.CallOptions{
+				Prompt:          []provider.Message{provider.UserText("hello")},
+				ProviderOptions: provider.BuildProviderOptions(provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(raw)}),
+			}
+			_, err := selected.Model.DoGenerate(t.Context(), options)
+			assert.ErrorIs(t, err, catalog.ErrUnsupportedRequest)
+			_, err = selected.Model.DoStream(t.Context(), options)
+			assert.ErrorIs(t, err, catalog.ErrUnsupportedRequest)
 		})
 	}
 }
@@ -155,10 +261,14 @@ func TestSelectStackCatalog_Refusals(t *testing.T) {
 		{name: "byok before an invalid catalog", catalog: withKeys(nil), gateway: `{"byok":{}}`, err: execution.ErrUnsupportedGatewayControl},
 		{name: "malformed controls", gateway: `{"models":"balanced"}`, err: execution.ErrRoutingControls},
 		{name: "unknown model", modelID: "missing", err: catalog.ErrUnknownModel},
+		{name: "empty catalog", catalog: StackCatalog{Name: "empty", Spec: *v1alpha1.NewSpec()}, err: execution.ErrCatalogConfiguration},
+		{name: "providers without models", catalog: withSpec(func(spec *v1alpha1.Spec) { clear(spec.Models) }), err: catalog.ErrUnknownModel},
 		{name: "unknown models entry", gateway: `{"models":["missing"]}`, err: execution.ErrUnknownFallbackModel},
 		{name: "only excludes every candidate", gateway: `{"only":["other"]}`, err: execution.ErrNoRoutingCandidates},
 		{name: "composed chain above the bound", catalog: nineCandidates, modelID: "single-0", gateway: `{"models":["single-1","single-2","single-3","single-4","single-5","single-6","single-7","single-8"]}`, err: execution.ErrRoutingAttemptBound},
-		{name: "unsupported provider type", catalog: withSpec(func(spec *v1alpha1.Spec) { spec.Providers["gpt"] = v1alpha1.Provider{Type: "openai-compatible"} }), err: execution.ErrCatalogConfiguration},
+		{name: "unknown provider type", catalog: withSpec(func(spec *v1alpha1.Spec) { spec.Providers["gpt"] = v1alpha1.Provider{Type: "bedrock"} }), err: execution.ErrCatalogConfiguration},
+		{name: "compatible provider without an endpoint", catalog: withSpec(func(spec *v1alpha1.Spec) { spec.Providers["gpt"] = v1alpha1.Provider{Type: "openai-compatible"} }), err: execution.ErrCatalogConfiguration},
+		{name: "unlisted endpoint", catalog: withEndpoint("gpt", "openai", "https://llm.example.com"), err: execution.ErrCatalogConfiguration},
 		{name: "alias collision", catalog: withSpec(func(spec *v1alpha1.Spec) {
 			model := spec.Models["fast"]
 			model.Aliases = []string{"default"}
@@ -179,7 +289,7 @@ func TestSelectStackCatalog_Refusals(t *testing.T) {
 				modelID = "balanced"
 			}
 			builds := &stackBuilds{}
-			_, err := selectStackCatalog(stack, modelID, stackGateway(tc.gateway), builds.build)
+			_, err := selectStackCatalog(stack, modelID, stackGateway(tc.gateway), outbound.CustomEndpoints{}, builds.build)
 			require.ErrorIs(t, err, tc.err)
 			assert.Empty(t, builds.built)
 			if tc.err == execution.ErrCatalogConfiguration {
@@ -192,7 +302,7 @@ func TestSelectStackCatalog_Refusals(t *testing.T) {
 func TestSelectStackCatalog_FallbackAndOverview(t *testing.T) {
 	builds := &stackBuilds{fail: map[string]bool{"claude/claude-sonnet": true}}
 	runtime, err := execution.New(execution.Config{Limits: serviceTestLimits(), Selector: func(_ context.Context, id string, _ provider.CallOptions, gateway json.RawMessage) (execution.Selection, error) {
-		return selectStackCatalog(testStackCatalog(), id, gateway, builds.build)
+		return selectStackCatalog(testStackCatalog(), id, gateway, outbound.CustomEndpoints{}, builds.build)
 	}})
 	require.NoError(t, err)
 	call, err := runtime.Call(t.Context(), "default", provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}})
@@ -343,18 +453,22 @@ func TestSelectStackCatalog_RefusesOperatorPolicedAnthropicOptions(t *testing.T)
 		"server-side fallback chain":   `{"fallbacks":[{"model":"claude-backup"}]}`,
 		"default server-side fallback": `{"fallbacks":"default"}`,
 	} {
-		t.Run(name, func(t *testing.T) {
-			var sent int
-			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-				sent++
-				return nil, fmt.Errorf("request not sent")
-			})}
-			selected, err := SelectStackCatalog(testStackCatalog(), "same", nil, StackCatalogOptions{Client: client})
-			require.NoError(t, err)
-			options := provider.ProviderOptions{"anthropic": provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(raw)}}
-			_, err = selected.Model.DoGenerate(context.Background(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}, MaxOutputTokens: new(16), ProviderOptions: options})
-			require.ErrorIs(t, err, catalog.ErrUnsupportedRequest)
-			assert.Zero(t, sent)
-		})
+		endpoints, err := outbound.ParseCustomEndpoints("https://anthropic-proxy.example.com")
+		require.NoError(t, err)
+		for endpoint, stack := range map[string]StackCatalog{"native endpoint": testStackCatalog(), "explicit native endpoint": withEndpoint("claude", "anthropic", "https://api.anthropic.com"), "listed custom endpoint": withEndpoint("claude", "anthropic", "https://anthropic-proxy.example.com")} {
+			t.Run(name+"/"+endpoint, func(t *testing.T) {
+				var sent int
+				client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					sent++
+					return nil, fmt.Errorf("request not sent")
+				})}
+				selected, err := SelectStackCatalog(stack, "same", nil, StackCatalogOptions{Client: client, Endpoints: endpoints})
+				require.NoError(t, err)
+				options := provider.ProviderOptions{"anthropic": provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(raw)}}
+				_, err = selected.Model.DoGenerate(context.Background(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}, MaxOutputTokens: new(16), ProviderOptions: options})
+				require.ErrorIs(t, err, catalog.ErrUnsupportedRequest)
+				assert.Zero(t, sent)
+			})
+		}
 	}
 }

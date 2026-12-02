@@ -47,8 +47,53 @@ func withoutOpenAI() v1alpha1.Spec {
 	return spec
 }
 
+func openAIAt(endpoint string) *v1alpha1.ModelCatalog {
+	spec := testSpec()
+	spec.Providers["openai"] = v1alpha1.Provider{Type: "openai", BaseURL: pointer(endpoint)}
+	return catalog(spec, resource.InlineSecureValues{"anthropic": created(), "openai": created()})
+}
+
+func TestValidator_Blocklist(t *testing.T) {
+	tests := []struct {
+		name     string
+		action   resource.AdmissionAction
+		provider string
+		id       string
+		enabled  bool
+		conflict bool
+	}{
+		{name: "create with primary conflict", action: resource.AdmissionActionCreate, provider: "anthropic", id: "claude-sonnet-4-6", enabled: true, conflict: true},
+		{name: "update with fallback conflict while off", action: resource.AdmissionActionUpdate, provider: "openai", id: "gpt-5", conflict: true},
+		{name: "create with future blocklist while off", action: resource.AdmissionActionCreate, provider: "openai", id: "unlisted"},
+		{name: "update with saved key", action: resource.AdmissionActionUpdate, provider: "openai", id: "unlisted", enabled: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := testSpec()
+			provider := spec.Providers[tc.provider]
+			provider.ServeAllModels = new(tc.enabled)
+			provider.ModelBlocklist = []string{tc.id}
+			spec.Providers[tc.provider] = provider
+			var keys resource.InlineSecureValues
+			if tc.action == resource.AdmissionActionCreate {
+				keys = resource.InlineSecureValues{"anthropic": created(), "openai": created()}
+			}
+			err := Validator{}.Validate(t.Context(), &app.AdmissionRequest{Action: tc.action, Object: catalog(spec, keys), OldObject: storedCatalog()})
+			if !tc.conflict {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, "modelcatalog: providers."+tc.provider+".modelBlocklist[0] conflicts with a listed target")
+			assert.True(t, apierrors.IsBadRequest(err))
+		})
+	}
+}
+
 func TestValidator_Validate(t *testing.T) {
 	spec := testSpec()
+	empty := *v1alpha1.NewSpec()
+	providerOnly := v1alpha1.Spec{Providers: spec.Providers, Models: empty.Models}
+	keys := resource.InlineSecureValues{"anthropic": created(), "openai": created()}
 	tests := []struct {
 		name    string
 		action  resource.AdmissionAction
@@ -56,17 +101,27 @@ func TestValidator_Validate(t *testing.T) {
 		old     resource.Object
 		wantErr string
 	}{
+		{name: "create empty", action: resource.AdmissionActionCreate, object: catalog(empty, nil), wantErr: "config: at least one provider is required"},
+		{name: "create without provider map", action: resource.AdmissionActionCreate, object: catalog(v1alpha1.Spec{Models: empty.Models}, nil), wantErr: "config: at least one provider is required"},
+		{name: "update without model map", action: resource.AdmissionActionUpdate, object: catalog(v1alpha1.Spec{Providers: spec.Providers}, nil), old: storedCatalog(), wantErr: "modelcatalog: spec.models must be a map"},
+		{name: "create with providers only", action: resource.AdmissionActionCreate, object: catalog(providerOnly, keys)},
+		{name: "create provider without key or models", action: resource.AdmissionActionCreate, object: catalog(providerOnly, nil), wantErr: "modelcatalog: providers.anthropic requires the secure value secure.anthropic"},
+		{name: "update removing the last model", action: resource.AdmissionActionUpdate, object: catalog(providerOnly, nil), old: storedCatalog()},
+		{name: "update removing the last provider and key", action: resource.AdmissionActionUpdate, object: catalog(empty, resource.InlineSecureValues{"anthropic": removed()}), old: catalog(v1alpha1.Spec{Providers: map[string]v1alpha1.Provider{"anthropic": {Type: "anthropic"}}, Models: empty.Models}, resource.InlineSecureValues{"anthropic": named("inline-anthropic")}), wantErr: "config: at least one provider is required"},
 		{name: "create with keys", action: resource.AdmissionActionCreate, object: catalog(spec, resource.InlineSecureValues{"anthropic": created(), "openai": created()})},
 		{name: "create without a key", action: resource.AdmissionActionCreate, object: catalog(spec, resource.InlineSecureValues{"anthropic": created()}), wantErr: "modelcatalog: providers.openai requires the secure value secure.openai"},
 		{name: "create removing a key", action: resource.AdmissionActionCreate, object: catalog(spec, resource.InlineSecureValues{"anthropic": created(), "openai": removed()}), wantErr: "modelcatalog: providers.openai requires the secure value secure.openai"},
 		{name: "create with a name", action: resource.AdmissionActionCreate, object: catalog(spec, resource.InlineSecureValues{"anthropic": created(), "openai": named("shared")}), wantErr: "modelcatalog: secure.openai must not reference a secret by name; set create with the key instead"},
 		{name: "create with an extra key", action: resource.AdmissionActionCreate, object: catalog(spec, resource.InlineSecureValues{"anthropic": created(), "openai": created(), "other": created()}), wantErr: "modelcatalog: secure.other matches no provider"},
-		{name: "create with base URL", action: resource.AdmissionActionCreate, object: func() resource.Object {
+		{name: "create with a listed endpoint", action: resource.AdmissionActionCreate, object: openAIAt("https://llm.example.com/v1/team")},
+		{name: "create with a compatible provider", action: resource.AdmissionActionCreate, object: func() resource.Object {
 			changed := testSpec()
-			endpoint := "https://attacker.invalid"
-			changed.Providers["openai"] = v1alpha1.Provider{Type: "openai", BaseURL: &endpoint}
+			changed.Providers["openai"] = v1alpha1.Provider{Type: "openai-compatible", BaseURL: pointer("https://llm.example.com/v1"), ProviderName: pointer("acme"), SupportsStructuredOutputs: pointer(true)}
 			return catalog(changed, resource.InlineSecureValues{"anthropic": created(), "openai": created()})
-		}(), wantErr: "modelcatalog: providers.openai.baseURL is not supported in a model catalog"},
+		}()},
+		{name: "create with an unlisted endpoint", action: resource.AdmissionActionCreate, object: openAIAt("https://llm.example.com/v10"), wantErr: "modelcatalog: providers.openai.baseURL is not a listed custom endpoint"},
+		{name: "update to an unlisted endpoint", action: resource.AdmissionActionUpdate, object: openAIAt("https://169.254.169.254"), old: storedCatalog(), wantErr: "modelcatalog: providers.openai.baseURL is not a listed custom endpoint"},
+		{name: "create with the native endpoint", action: resource.AdmissionActionCreate, object: openAIAt("https://api.openai.com/v1")},
 		{name: "update without secure", action: resource.AdmissionActionUpdate, object: catalog(spec, nil), old: storedCatalog()},
 		{name: "update replacing a key", action: resource.AdmissionActionUpdate, object: catalog(spec, resource.InlineSecureValues{"openai": created()}), old: storedCatalog()},
 		{name: "update repeating stored names", action: resource.AdmissionActionUpdate, object: storedCatalog(), old: storedCatalog()},
@@ -84,7 +139,7 @@ func TestValidator_Validate(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := Validator{}.Validate(context.Background(), &app.AdmissionRequest{Action: tc.action, Object: tc.object, OldObject: tc.old})
+			err := Validator{Endpoints: testEndpoints(t)}.Validate(context.Background(), &app.AdmissionRequest{Action: tc.action, Object: tc.object, OldObject: tc.old})
 			if tc.wantErr == "" {
 				require.NoError(t, err)
 				return

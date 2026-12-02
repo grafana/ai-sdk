@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	sdk "github.com/anthropics/anthropic-sdk-go"
+	sdk "github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -76,14 +76,14 @@ func TestBuildParams_AdvisorRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, warnings)
 	require.Len(t, params.Messages, 1)
-	require.Len(t, params.Messages[0].Content, 2)
+	require.Len(t, requestMessageContent(t, params.Messages[0]), 2)
 
-	call := params.Messages[0].Content[0].OfServerToolUse
+	call := requestMessageContent(t, params.Messages[0])[0].OfServerToolUse
 	require.NotNil(t, call)
 	assert.Equal(t, sdk.BetaServerToolUseBlockParamNameAdvisor, call.Name)
 	assert.Equal(t, map[string]any{}, call.Input)
 
-	result := params.Messages[0].Content[1].OfAdvisorToolResult
+	result := requestMessageContent(t, params.Messages[0])[1].OfAdvisorToolResult
 	require.NotNil(t, result)
 	assert.Equal(t, "advisor-1", result.ToolUseID)
 	require.NotNil(t, result.Content.OfRequestAdvisorRedactedResultBlock)
@@ -193,8 +193,8 @@ func TestBuildParams_ReferencedAnthropicFiles(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, warnings)
 			assert.Contains(t, params.Betas, filesAPIBeta)
-			require.Len(t, params.Messages[0].Content, 1)
-			wire, err := json.Marshal(params.Messages[0].Content[0])
+			require.Len(t, requestMessageContent(t, params.Messages[0]), 1)
+			wire, err := json.Marshal(requestMessageContent(t, params.Messages[0])[0])
 			require.NoError(t, err)
 			assert.JSONEq(t, tc.expected, string(wire))
 		})
@@ -292,7 +292,7 @@ func TestBuildParams_ToolResultReferencedAnthropicFiles(t *testing.T) {
 			}
 			assert.Equal(t, 1, count, "betas: %v", params.Betas)
 			require.Len(t, params.Messages, 3)
-			wire, err := json.Marshal(params.Messages[2].Content)
+			wire, err := json.Marshal(requestMessageContent(t, params.Messages[2]))
 			require.NoError(t, err)
 			assert.JSONEq(t, `[
 				{"type":"tool_result","tool_use_id":"call_1","content":[{"type":"image","source":{"type":"file","file_id":"file_img"}}]},

@@ -6,9 +6,27 @@ Define `StreamText` step completion, premature provider-stream closure, partial-
 
 ## Requirements
 
+### Requirement: Model step numbers are zero-based
+
+Each model step SHALL use the number of previously recorded steps in the current invocation as its `StepNumber`. Preparation, step start, step finish, and tool execution callbacks for that model step SHALL use the same number. Result and stop/abort step lists SHALL retain these numbers; `OnFinish` SHALL report the final recorded step's number. `StepCountIs` SHALL compare the number of recorded steps, not their index.
+
+#### Scenario: A tool loop advances to another model call
+
+- **WHEN** the first model response requests a local tool and its result leads to another model call
+- **THEN** the first model step and its tool callbacks report step `0`, and the next model step reports step `1`
+- **AND** the first model step remains `StepTypeInitial` and the next remains `StepTypeToolResult`
+- **AND** the stop condition sees one and then two recorded steps
+
+#### Scenario: Approval from input history is resumed before the first model call
+
+- **WHEN** an approved local tool call in the input history executes before the model
+- **THEN** its Go tool start and finish callbacks SHALL report step `-1` with a zero `StepModel`, representing no model step
+- **AND** the execution SHALL NOT add a recorded step, run step lifecycle callbacks, or count toward the step limit
+- **AND** the result of that execution SHALL still reach the first model call, which is step `0`
+
 ### Requirement: Provider stream terminal recognition
 
-StreamText SHALL distinguish terminal parts from model/admin output. Finish SHALL complete the model call: semantically valid responses SHALL complete normally; effective required/named tool-choice violations SHALL use completed semantic-failure finalization. Provider error SHALL be terminal for premature-closure detection with existing handling. Closure without finish/error SHALL be incomplete.
+StreamText SHALL distinguish terminal parts from model/admin output. Finish SHALL complete the model call: semantically valid responses SHALL complete normally; effective tool-choice violations SHALL use completed semantic-failure finalization. Provider error SHALL be terminal for premature-closure detection with existing handling. Closure without finish/error SHALL be incomplete.
 
 #### Scenario: Provider finish completes a step
 
@@ -23,7 +41,7 @@ StreamText SHALL distinguish terminal parts from model/admin output. Finish SHAL
 
 #### Scenario: Provider finish permits semantic failure with retained completion
 
-- **WHEN** a provider finish completes a response violating effective required or named choice
+- **WHEN** a provider finish completes a response violating its effective tool choice
 - **THEN** the completed model call SHALL be retained and finalized as a semantic failure, not discarded as an unfinished or ordinary processing-error step
 
 ### Requirement: Empty incomplete stream fails
@@ -72,6 +90,21 @@ Closure without terminal after model output SHALL retain a partial step, not Err
 - **THEN** the partial step is recorded with finish reason `other`
 - **AND** `StreamText` does not execute the tools or start a continuation step
 
+### Requirement: Step start follows the provider stream
+
+`StreamText` SHALL emit `StreamStartStep` once per step on the first provider part processed after any `stream-start` parts. It SHALL include the warnings from `stream-start` and the step request metadata. Tool parts withheld by the effective tool choice SHALL NOT trigger `StreamStartStep`. This boundary SHALL be independent of the first-chunk timeout, which waits for semantic model output. Receiving an eligible semantic part SHALL stop the first-chunk timer before emitting downstream events for that part.
+
+#### Scenario: The first part follows stream start
+
+- **WHEN** the provider sends `stream-start` followed by a part that is not withheld
+- **THEN** `StreamStartStep` SHALL carry the provider warnings, if any, and precede that part's downstream events
+- **AND** the UI stream SHALL emit `start-step` without exposing the warnings as UI chunk fields
+
+#### Scenario: Stream start alone is followed by EOF
+
+- **WHEN** the provider stream ends after only `stream-start`
+- **THEN** the full stream and the UI stream SHALL emit `start`, then `error`, without a step lifecycle event
+
 ### Requirement: Incomplete output classification follows the baseline
 
 Model output classification SHALL follow the registered upstream baseline, distinguishing output-bearing parts from administrative, raw, finish and error parts.
@@ -95,6 +128,13 @@ Context cancellation while reading a provider stream SHALL use abort behavior ra
 ### Requirement: Cancellation skips the finish callback
 
 Matching upstream, which skips `onEnd` when aborted, cancellation SHALL call OnAbort with the completed steps and SHALL NOT call OnFinish, even when earlier steps completed. The StreamTextResult SHALL still retain those steps, their all-step projection and their total usage.
+
+#### Scenario: Cancellation during step startup
+
+- **WHEN** `PrepareStep` or provider `DoStream` returns an error and the operation context is canceled
+- **THEN** `StreamText` SHALL emit `StreamAbort` with the context cancellation cause and call `OnAbort` once
+- **AND** it SHALL NOT emit `StreamError` or `StreamFinish`, or call `OnError` or `OnFinish`
+- **AND** `GenerateText` SHALL return a nil result and the first recorded stream error, if any; otherwise it SHALL return the error from `PrepareStep` or from the existing `DoStream` retry path, even if the abort chunk contains a different context cause
 
 #### Scenario: Cancellation after a completed step
 
@@ -121,7 +161,7 @@ StreamText SHALL build StepResult.Content and response content from recorded pro
 
 - **WHEN** a provider emits a text start and end without a text delta
 - **THEN** `StepResult.Content` SHALL retain the empty text part in its recorded position
-- **AND** response-message content SHALL omit the empty text part
+- **AND** response-message content SHALL retain it in that position if provider metadata was supplied for the part, and omit it otherwise
 
 #### Scenario: Local tool content follows recorded content
 
@@ -167,15 +207,15 @@ OnFinishState SHALL mirror the upstream end event. Its embedded StepResult SHALL
 
 ### Requirement: Tool execution requires an allowed finish
 
-Local executable tools SHALL dispatch only after stop/tool-calls without effective required/named choice violation. Other finish reasons SHALL retain call visibility and approval processing, except completed choice violations SHALL bypass all new local approval/execution. Continuation SHALL require matching result/denial for every client call, not merely a callback, and SHALL never follow a choice violation.
+Local executable tools SHALL dispatch only after stop/tool-calls without an effective tool-choice violation. Except for events withheld under none, other finish reasons SHALL retain call visibility and approval processing. Completed choice violations SHALL bypass all new local approval/execution. Continuation SHALL require matching result/denial for every client call, not merely a callback, and SHALL never follow a choice violation.
 
 #### Scenario: Recovered calls follow a malformed provider event
-- **WHEN** malformed provider data and otherwise valid tool calls result in an error finish without a completed tool-choice violation
+- **WHEN** malformed provider data and otherwise valid, non-withheld tool calls result in an error finish without a completed tool-choice violation
 - **THEN** the calls remain visible without invoking executable callbacks
 - **AND** unresolved calls prevent a subsequent model request
 
 #### Scenario: Approval observations precede dispatch eligibility
-- **WHEN** a disallowed finish contains calls requiring approval or automatic decisions without a completed tool-choice violation
+- **WHEN** a disallowed finish contains non-withheld calls requiring approval or automatic decisions without a completed tool-choice violation
 - **THEN** approval requests and decisions remain observable
 - **AND** approved calls are not executed under that finish
 - **AND** matching denials may satisfy continuation without executing a tool
@@ -190,9 +230,19 @@ Local executable tools SHALL dispatch only after stop/tool-calls without effecti
 - **AND** the received tool calls SHALL remain visible
 - **AND** no subsequent model request SHALL start
 
+### Requirement: None withholds tool events from the current model call
+
+Under effective none, StreamText SHALL withhold normalized tool input, calls, results (including provider failures and preliminary results) and provider approval requests from the full and UI streams, OnChunk and recorded step/response content. Withheld events SHALL NOT run tool input callbacks, trigger input errors or partial-step retention, satisfy the first-chunk deadline, or reset the chunk timeout. Opt-in raw chunks are not normalized tool events and retain their existing handling.
+
+#### Scenario: Local and provider tool events with none
+- **WHEN** a model call under none emits text and structured tool calls with input events, provider results or approval requests
+- **AND** the provider stream finishes without cancellation or a provider error
+- **THEN** full and schema-parsed UI streams SHALL retain the text and carry one terminal semantic error without any of those tool events
+- **AND** assembled UI messages and recorded response content SHALL have no tool parts from the call
+
 ### Requirement: Completed tool-choice failures retain model-call data
 
-Completed choice violations SHALL retain usage, raw finish, response/provider metadata, warnings and original content, set unified step finish to error, build normal content/response projections, emit finish-step and record the failed completed step before terminal finalization. Last-step/response/provider-metadata accessors SHALL reflect it. Prior steps SHALL remain recorded; total usage SHALL include all completed calls.
+Completed choice violations SHALL retain usage, raw finish, response/provider metadata, warnings and content other than tool events withheld under none, set unified step finish to error, build normal content/response projections, emit finish-step and record the failed completed step before terminal finalization. Last-step/response/provider-metadata accessors SHALL reflect it. Prior steps SHALL remain recorded; total usage SHALL include all completed calls.
 
 #### Scenario: Required no-call failure retains completed data
 - **WHEN** a required-choice call finishes with text/reasoning, usage, raw finish and response/provider metadata but no parsed tool call
@@ -218,9 +268,9 @@ Completed choice violations SHALL retain usage, raw finish, response/provider me
 - **AND** direct calls to both streaming entry points SHALL expose equivalent failure and retained data through existing results
 
 #### Scenario: Incomplete and canceled calls are not choice violations
-- **WHEN** required or named choice is active but the stream ends without a provider finish, reports a provider error, or is canceled before completing
-- **THEN** existing empty/partial/error/abort behavior SHALL remain unchanged
-- **AND** no missing-required-call semantic error SHALL replace that outcome
+- **WHEN** an enforced choice is active but the stream ends without a provider finish, reports a provider error, or is canceled before completing
+- **THEN** empty/partial/error/abort handling SHALL apply to the visible output
+- **AND** no tool-choice semantic error SHALL replace that outcome
 
 ### Requirement: Completed choice failure notifications and termination
 
@@ -297,7 +347,7 @@ Within one model call, each provider error part SHALL set the step's unified fin
 
 ### Requirement: Interrupted steps end the invocation
 
-A step whose provider finish is `interrupted` SHALL keep its partial output, usage, provider metadata and finish reason, emit no error solely for the interruption, and end the invocation. Required and named tool choice SHALL NOT be enforced for it. Local tools SHALL NOT execute, and no subsequent model request SHALL start, even when approval denials would otherwise satisfy continuation.
+A step whose provider finish is `interrupted` SHALL keep its visible partial output, usage, provider metadata and raw finish, emit no error solely for the interruption, and end the invocation. Required and named tool choice SHALL NOT be enforced. A none-choice violation SHALL use unified finish error; otherwise the unified finish SHALL remain interrupted. Local tools SHALL NOT execute, and no subsequent model request SHALL start, even when approval denials would otherwise satisfy continuation.
 
 #### Scenario: Interrupted output without a required call
 - **WHEN** a step with required or named tool choice finishes `interrupted` with text and no matching call
@@ -307,6 +357,32 @@ A step whose provider finish is `interrupted` SHALL keep its partial output, usa
 - **WHEN** a step finishes `interrupted` with local tool calls, whether approved, denied or without approval
 - **THEN** no tool SHALL execute and no further model request SHALL start
 
+#### Scenario: Interrupted none response containing a call
+- **WHEN** a step under none returns a structured tool call and finishes `interrupted`
+- **THEN** the call SHALL be withheld and the step SHALL complete with a tool-choice error, retaining usage and raw finish
+
 #### Scenario: Frontend does not continue automatically
 - **WHEN** `useChat` receives a Go UI stream ending in an `interrupted` finish with a client tool call and the caller later adds its tool output
 - **THEN** `sendAutomaticallyWhen` SHALL NOT trigger another request
+
+### Requirement: Results expose the final recorded step
+
+StreamTextResult and GenerateTextResult SHALL expose `FinalStep() (StepResult, bool)`. It SHALL return the last recorded step with true, or the zero step with false if no step was recorded. Agent results SHALL expose the same accessor. The accessor SHALL NOT change aggregate fields, step recording, or generation errors.
+
+#### Scenario: Multi-step generation
+
+- **WHEN** StreamText, GenerateText, or an Agent records multiple steps
+- **THEN** the accessor SHALL return the final entry of the step history by value rather than an all-step projection
+- **AND** the stream accessor SHALL wait for result completion without consuming events on behalf of the caller
+
+#### Scenario: Error or cancellation interrupts a stream
+
+- **WHEN** a stream fails or is canceled
+- **THEN** the accessor SHALL return the last retained recorded step, or false if none was recorded
+- **AND** an interrupted step not present in the recorded history SHALL NOT become the final step
+
+#### Scenario: Assigning fields on the returned step
+
+- **WHEN** a caller reassigns fields on the returned value
+- **THEN** the recorded step SHALL be unaffected
+- **AND** nested data SHALL remain shared as with the existing step history; callers SHALL copy nested data before modifying it

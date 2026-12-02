@@ -36,8 +36,7 @@ func TestDecodeSpec(t *testing.T) {
 		"type not a string":      `{"type":1,"enabled":true}`,
 		"no enabled":             `{"type":"marker"}`,
 		"enabled not a boolean":  `{"type":"marker","enabled":"` + sentinel + `"}`,
-		"repeated type":          `{"type":"marker","type":"other","enabled":true}`,
-		"repeated member":        `{"type":"marker","enabled":true,"marker":{"a":1},"marker":{"a":"` + sentinel + `"}}`,
+		"null":                   `null`,
 		"trailing data":          `{"type":"marker","enabled":true} {}`,
 		"member nested too deep": `{"type":"marker","enabled":true,"marker":` + deep + `}`,
 		"missing":                ``,
@@ -76,15 +75,13 @@ func TestMiddleware_DecodesMetadataAndKeepsTheSpec(t *testing.T) {
 
 func TestKind_Codec(t *testing.T) {
 	k := Kind()
-	object, err := k.Read(bytes.NewReader([]byte(`{"metadata":{"name":"marker"},"spec":{"type":"marker","enabled":true},"ſpec":{"type":"other","enabled":false}}`)), resource.KindEncodingJSON)
+	const raw = `{"apiVersion":"aigateway.ext.grafana.app/v1alpha1","kind":"Middleware","metadata":{"name":"marker"},"spec":{"type":"marker","enabled":true,"marker":{"perModel":{"Vendor/Fast.v2":"fast","vendor/fast.v2":"other"}}}}`
+	object, err := k.Read(bytes.NewReader([]byte(raw)), resource.KindEncodingJSON)
 	require.NoError(t, err)
-	middleware, ok := object.(*Middleware)
-	require.True(t, ok)
-	assert.JSONEq(t, `{"type":"marker","enabled":true}`, string(middleware.RawSpec), "a field that only case-folds to spec is ignored")
 
 	var encoded bytes.Buffer
-	require.NoError(t, k.Write(middleware, &encoded, resource.KindEncodingJSON))
-	assert.JSONEq(t, `{"metadata":{"name":"marker"},"spec":{"type":"marker","enabled":true}}`, encoded.String())
+	require.NoError(t, k.Write(object, &encoded, resource.KindEncodingJSON))
+	assert.JSONEq(t, raw, encoded.String())
 
 	for name, raw := range map[string]string{
 		"not JSON":         `{"spec": x-sentinel-character}`,

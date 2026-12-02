@@ -1,18 +1,18 @@
 upstream:
   repository: https://github.com/vercel/ai
-  commit: 0e8e0543aeda7d4dd4ce6eade0d5b7d5a43644c1
+  commit: 0411a13df36b20bf6c67c82c1056e99d0e48257b
   packageSource: npm
-  verifiedAt: 2026-11-17
+  verifiedAt: 2026-11-30
 packages:
-  ai: 7.0.173
-  "@ai-sdk/anthropic": 4.0.105
-  "@ai-sdk/amazon-bedrock": 5.0.142
-  "@ai-sdk/gateway": 4.0.146
-  "@ai-sdk/openai": 4.0.118
-  "@ai-sdk/openai-compatible": 3.0.92
-  "@ai-sdk/provider": 4.0.38
-  "@ai-sdk/provider-utils": 5.0.81
-  "@ai-sdk/react": 4.0.177
+  ai: 7.0.183
+  "@ai-sdk/anthropic": 4.0.110
+  "@ai-sdk/amazon-bedrock": 5.0.149
+  "@ai-sdk/gateway": 4.0.156
+  "@ai-sdk/openai": 4.0.125
+  "@ai-sdk/openai-compatible": 3.0.96
+  "@ai-sdk/provider": 4.0.39
+  "@ai-sdk/provider-utils": 5.0.85
+  "@ai-sdk/react": 4.0.188
 verification:
   status: enforced
   conformanceScope: full
@@ -119,20 +119,19 @@ knownGaps:
       which this baseline does not register. Go NewVertex and
       NewVertexWithCredentials compose the shared Anthropic adapter with
       Vertex capabilities and model ID resolution. Vertex URL construction,
-      location validation and authentication were compared by hand with
-      @ai-sdk/google-vertex 5.0.115, the release that pins the registered
-      @ai-sdk/anthropic, and have synthetic tests only. No live Vertex
-      recording is claimed.
+      location validation, body version and authentication were compared with
+      @ai-sdk/google-vertex 5.0.148 source and tests at the pinned upstream
+      commit. Go evidence here is synthetic transport tests only. No live
+      Vertex recording is claimed.
   - id: anthropic-vertex-service-account-key
     surface: provider-anthropic
     status: intentional-deviation
-    description: Upstream google-vertex passes credentials to
-      google-auth-library, accepts any credential type and falls back to
-      Application Default Credentials or GOOGLE_CLIENT_EMAIL and
-      GOOGLE_PRIVATE_KEY. Go NewVertexWithCredentials accepts only a
-      service_account key, never falls back to ambient credentials or
-      GOOGLE_CLOUD_QUOTA_PROJECT, and sends the token exchange through the
-      configured HTTP client. Synthetic tests cover each boundary.
+    description: The pinned Vertex Anthropic Node adapter delegates token
+      creation to google-auth-library with GoogleAuthOptions or a custom token
+      generator. Go separates ADC in NewVertex from NewVertexWithCredentials,
+      which validates a trusted service_account key at setup, never falls back
+      to ambient credentials or quota configuration, and uses the configured
+      HTTP client for lazy token exchange. Synthetic tests cover these boundaries.
   - id: array-element-stream-overflow
     surface: core-streamtext
     status: documented-deviation
@@ -197,14 +196,11 @@ knownGaps:
   - id: bedrock-sonnet-5-5-reasoning-none
     surface: provider-bedrock
     status: documented-deviation
-    description: Go sends thinking type between_tools for reasoning none on
-      claude-sonnet-5-5, the model's lowest setting, matching the Anthropic
-      provider. Historical @ai-sdk/amazon-bedrock 5.0.99 omitted the thinking
-      field instead; the registered reference now also substitutes
-      between_tools, so the remaining deviation is that Go also accepts
-      reasoningConfig.type between_tools, which the registered option schema
-      rejects, and lowers xhigh or max effort to high for it, as the Anthropic
-      provider does.
+    description: Like the registered reference, Go substitutes between_tools
+      for portable none on claude-sonnet-5-5 and warns compatibility. Go also
+      accepts explicit reasoningConfig.type between_tools, which the registered
+      option schema rejects, and lowers explicit xhigh or max effort to high
+      for that extension.
   - id: bedrock-tool-result-file-urls
     surface: provider-bedrock
     status: intentional-deviation
@@ -238,6 +234,18 @@ knownGaps:
       because Go ToolSet maps have no insertion order; upstream ties preserve
       object insertion order. Context-dependent descriptions use the shared Go
       runtime context, not upstream's per-tool context or sandbox-session surface.
+  - id: default-settings-go-representation
+    surface: core-middleware
+    status: intentional-deviation
+    description: Go DefaultSettings also accepts a Reasoning default, which the
+      upstream settings type omits although mergeObjects would merge it; an
+      explicit provider-default caller value equals the Go zero value and
+      receives the default. Response format merges only members of the caller's
+      active type, so text formats take no default schema, name or description,
+      and a caller JSON schema replaces the default schema whole instead of
+      deep-merging. A caller tool choice replaces the default whole, so a
+      non-named choice carries no default tool name. Go adapters ignore those
+      inactive members and the Grafana client rejects them.
   - id: embedding-and-decision-model-surfaces
     surface: provider-contract
     status: gap
@@ -361,6 +369,24 @@ knownGaps:
       finish, preserving Go's incomplete-stream distinction, where the registered
       upstream reference emits finish with interrupted; complete upstream EOF
       parity is not claimed.
+  - id: pre-model-approval-tool-step-attribution
+    surface: core-streamtext
+    status: documented-deviation
+    description: Pinned upstream tool execution callbacks have no step number
+      or model. Go reports the originating model step for in-loop tool execution
+      and -1 with an empty model when executing approved tools from input history
+      before the first model call. The resume execution is not a recorded step
+      in either implementation.
+  - id: provider-stream-ping
+    surface: provider-contract
+    status: gap
+    description: Go does not yet expose upstream's opt-in provider stream keep-alive
+      part. Tracked by grafana/ai-sdk#810.
+    providerShapeException:
+      version: 4.0.39
+      check: stream part
+      direction: upstream-only
+      value: ping
   - id: realtime-model-surface
     surface: provider-contract
     status: gap

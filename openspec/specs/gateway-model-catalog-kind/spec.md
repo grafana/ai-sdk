@@ -17,25 +17,18 @@ The Gateway's API group SHALL serve a namespaced `ModelCatalog` kind in version 
 - **THEN** the platform SHALL refuse it
 
 #### Scenario: Operator catalog document as a spec
-- **WHEN** a valid operator catalog document without `apiKeyEnv`, with only `anthropic` and `openai` providers, is used as a `spec` together with one secure value per provider
+- **WHEN** a valid operator catalog document without `apiKeyEnv`, whose custom endpoints are listed, is used as a `spec` together with one secure value per provider
 - **THEN** the catalog SHALL be accepted
 
-### Requirement: Unsupported fields are refused, not pruned
-The kind schema SHALL keep the operator provider fields `baseURL`, `providerName` and `supportsStructuredOutputs`, so schema pruning cannot remove them before admission. Admission SHALL refuse any catalog that sets one of them, with any value.
-
-#### Scenario: Endpoint override
-- **WHEN** a catalog provider sets `baseURL`
-- **THEN** the write SHALL be refused, and no key SHALL be sent anywhere
-
-#### Scenario: Compatibility field set to its default
-- **WHEN** a catalog provider sets `supportsStructuredOutputs: false` or an empty `providerName`
-- **THEN** the write SHALL be refused
-
 ### Requirement: Stack catalog provider policy
-Admission SHALL accept only provider types `anthropic` and `openai`, and provider names that are DNS labels: 1 to 63 lowercase ASCII letters, digits or `-`, starting and ending with a letter or digit.
+Admission SHALL accept only provider types `anthropic`, `openai` and `openai-compatible`, and provider names that are DNS labels: 1 to 63 lowercase ASCII letters, digits or `-`, starting and ending with a letter or digit.
 
 #### Scenario: Compatible provider type
-- **WHEN** a catalog provider has type `openai-compatible` or an unknown type
+- **WHEN** a catalog provider has type `openai-compatible` with a listed `baseURL`
+- **THEN** the write SHALL be accepted
+
+#### Scenario: Unknown provider type
+- **WHEN** a catalog provider has an unknown type
 - **THEN** the write SHALL be refused
 
 #### Scenario: Provider name outside the pattern
@@ -43,7 +36,19 @@ Admission SHALL accept only provider types `anthropic` and `openai`, and provide
 - **THEN** the write SHALL be refused
 
 ### Requirement: Shared catalog shape validation
-Admission SHALL apply the operator catalog's shape checks to the spec: at least one provider and one model, required model fields, provider references, unique candidates, public ID and alias syntax and collisions, discovery cardinality and attempt bounds, and discovery text bounds.
+A stack catalog SHALL require `spec.providers` and `spec.models` maps with at least one provider. The model map MAY be empty. Admission SHALL apply the shared checks to entries that are present: provider shape, required model fields, provider references, unique candidates, public ID and alias syntax and collisions, discovery cardinality and attempt bounds, and discovery text bounds. The operator catalog SHALL still require at least one provider and one model and SHALL retain its credential checks.
+
+#### Scenario: No providers or models
+- **WHEN** a writer creates or updates a stack catalog without providers, even if it has no resulting secure keys
+- **THEN** admission SHALL refuse the write
+
+#### Scenario: Missing or null map
+- **WHEN** a write omits a required map or sends it as null
+- **THEN** the write SHALL be refused
+
+#### Scenario: Provider connected before adding a model
+- **WHEN** a writer creates or updates a stack catalog with an empty model map and one secure value for each valid provider with no extra secure values
+- **THEN** admission SHALL accept the write
 
 #### Scenario: Unknown provider reference
 - **WHEN** a model's primary or fallback names a provider the catalog does not declare
@@ -125,7 +130,12 @@ Admission SHALL review `CREATE` and `UPDATE` only. Deletes SHALL NOT be reviewed
 - **THEN** the plugin SHALL receive no admission request
 
 ### Requirement: Catalog roles
-The manifest SHALL declare `aigateway:catalogreader` (viewer permission set on `ModelCatalog`, bound to Viewer), `aigateway:catalogwriter` (editor set, bound to Admin) and `aigateway:modelinvoker` (`get` on `ModelCatalog`, `ModelCatalog/language-model` and `ModelCatalog/config`, bound to Editor). Gateway role names SHALL use lowercase letters and digits only.
+The manifest SHALL bind these roles:
+- Viewer: `aigateway:catalogreader`, the viewer set on `ModelCatalog`.
+- Admin: `aigateway:catalogwriter`, the editor set on `ModelCatalog` and `get` on its `health` and `available-models` subresources.
+- Editor: `aigateway:modelinvoker`, `get` on `ModelCatalog` and its `language-model`, `config`, `messages` and `chat-completions` subresources.
+
+Gateway role names SHALL use lowercase letters and digits only.
 
 #### Scenario: Viewer
 - **WHEN** a Viewer or Editor gets or lists catalogs in their namespace
@@ -136,8 +146,24 @@ The manifest SHALL declare `aigateway:catalogreader` (viewer permission set on `
 - **THEN** authorization SHALL allow the request, subject to admission
 
 #### Scenario: Invoker
-- **WHEN** an Editor or Admin calls either catalog route of a catalog in their namespace
+- **WHEN** an Editor or Admin calls `language-model`, `config`, `v1/messages` or `v1/chat/completions` on a catalog in their namespace
 - **THEN** Grafana's declared check SHALL allow it, and a Viewer's call SHALL be refused with `403` before the plugin is called
+
+#### Scenario: Authorized health check
+- **WHEN** a caller has access to the parent and `get` on `modelcatalogs/health`
+- **THEN** Grafana's declared check SHALL allow the health action regardless of the caller's org role, subject to the plugin's catalog caller and parent checks
+
+#### Scenario: Reader or invoker without health access
+- **WHEN** a caller can read the parent catalog but does not have `get` on `modelcatalogs/health`
+- **THEN** Grafana SHALL return `403` before decrypting the parent's keys or calling the plugin
+
+#### Scenario: Authorized provider listing
+- **WHEN** a caller has access to the parent and `get` on `modelcatalogs/available-models`
+- **THEN** Grafana's declared check SHALL allow the listing action regardless of the caller's org role, subject to the plugin's catalog caller and parent checks
+
+#### Scenario: Reader or invoker without listing access
+- **WHEN** a caller can read the parent catalog but does not have `get` on `modelcatalogs/available-models`
+- **THEN** Grafana SHALL return `403` before decrypting the parent's keys or calling the plugin
 
 ### Requirement: Catalog platform requirements
 Operator documentation SHALL state the minimum self-hosted Grafana version and feature toggles that store plugin kinds with secure values and register manifest roles, and that Grafana Cloud does not yet store secure values for plugin kinds.
@@ -159,3 +185,71 @@ A stored `ModelCatalog` SHALL be discoverable and invocable only through its own
 #### Scenario: Catalog stored next to the operator catalog
 - **WHEN** a namespace holds a valid catalog
 - **THEN** its namespace routes SHALL list and invoke the operator catalog exactly as without it, and the catalog's routes SHALL list and invoke only the catalog
+
+### Requirement: Catalog management documentation
+Operator documentation SHALL explain managing catalogs from the app, which roles read, write and call catalogs, and when changes take effect: catalog edits apply on the next call, while removed roles and revoked tokens can take longer because of platform caches. The catalog package guide SHALL distinguish stack catalogs from the Go catalog package.
+
+#### Scenario: Operator reads how changes take effect
+- **WHEN** an operator reads the stored catalog documentation
+- **THEN** they SHALL find the catalog page, the three roles, and that catalog edits apply on the next call while role and token removals can take longer
+
+#### Scenario: Developer reads the catalog package guide
+- **WHEN** a developer reads the catalog package guide
+- **THEN** it SHALL say that stack catalogs are stored `ModelCatalog` resources the Gateway serves, and link to their documentation
+
+### Requirement: Endpoint and compatibility fields
+The kind schema SHALL keep `baseURL`, `providerName` and `supportsStructuredOutputs`, so pruning cannot drop them before admission. Admission SHALL apply the operator catalog's rules to them: `openai-compatible` requires `baseURL`, and only it may set the other two. A `baseURL` SHALL pass the operator endpoint form checks, and a custom one, other than its type's native default, SHALL be listed in `custom_endpoints`.
+
+#### Scenario: Listed Anthropic endpoint
+- **WHEN** an `anthropic` provider sets a `baseURL` the list holds
+- **THEN** the write SHALL be accepted
+
+#### Scenario: Compatible provider with its fields
+- **WHEN** an `openai-compatible` provider sets a listed `baseURL`, `providerName: acme` and `supportsStructuredOutputs: true`
+- **THEN** the write SHALL be accepted
+
+#### Scenario: Compatible provider without an endpoint
+- **WHEN** an `openai-compatible` provider has no `baseURL`
+- **THEN** the write SHALL be refused
+
+#### Scenario: Compatibility field on a native type
+- **WHEN** an `openai` provider sets `providerName` or `supportsStructuredOutputs`
+- **THEN** the write SHALL be refused
+
+#### Scenario: Endpoint with credentials or a query
+- **WHEN** a `baseURL` carries userinfo, a query or a fragment
+- **THEN** the write SHALL be refused, and the reason SHALL NOT echo the URL
+
+#### Scenario: Native default endpoint
+- **WHEN** an `openai` provider sets `baseURL: https://api.openai.com/v1` and the list is empty
+- **THEN** the write SHALL be accepted, and the provider SHALL count as having no `baseURL`
+
+### Requirement: Optional provider serving settings
+A `ModelCatalog` provider SHALL accept optional `serveAllModels` (boolean) and `modelBlocklist` (array of backend model ID strings). An omitted or false switch SHALL mean listed models only, and an omitted or empty blocklist SHALL block no IDs. A blocklist SHALL be accepted and retained while the switch is off. The operator catalog schema SHALL remain unchanged.
+
+#### Scenario: Existing catalog
+- **WHEN** an existing catalog omits both fields
+- **THEN** it SHALL remain valid and its providers SHALL serve listed models only
+
+#### Scenario: Prepare a blocklist before enabling
+- **WHEN** a writer saves valid blocked IDs with `serveAllModels` off
+- **THEN** the write SHALL be accepted and a read SHALL return those IDs without enabling unlisted models
+
+### Requirement: Validate provider blocklists
+Each provider's `modelBlocklist` SHALL contain at most 128 distinct, exact, case-sensitive backend IDs. Each ID SHALL meet the shared public model-ID grammar and 320-byte bound. Admission SHALL reject invalid fields and a blocklist entry that equals a listed primary or fallback target's backend ID for that provider instance, regardless of the switch. Refusals SHALL identify the field without echoing the blocked ID or keys.
+
+#### Scenario: Wrong field type
+- **WHEN** a write supplies either setting with the wrong type
+- **THEN** the catalog API SHALL refuse the write
+
+#### Scenario: Invalid blocklist entries
+- **WHEN** a blocklist has too many entries, a duplicate ID, an empty or whitespace-padded ID, a control character, or an ID exceeding the byte bound
+- **THEN** admission SHALL refuse the write with `400`
+
+#### Scenario: Conflicting primary or fallback
+- **WHEN** a write would leave a blocked ID as a listed model's primary or fallback for the same provider instance
+- **THEN** the write SHALL be refused with `400`, even if `serveAllModels` is off
+
+#### Scenario: Same backend ID on another instance
+- **WHEN** a listed target uses an ID blocked only by a different instance, even of the same provider type
+- **THEN** the blocklist conflict check SHALL accept the write

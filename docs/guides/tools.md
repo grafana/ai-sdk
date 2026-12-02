@@ -63,7 +63,10 @@ Some providers also supply provider-executed tools such as web search or code
 execution. Those are configured through the provider package and run by the
 provider, not by your `Execute` function. A provider-defined tool may also
 return a call for your application to execute. Check `ProviderExecuted` on each
-call to determine who owns execution.
+call to determine who owns execution. Some provider tools, such as OpenAI image
+generation, stream previews before the final result. Those results have
+`Preliminary` set, in the stream and in the UI chunk, and only the final result
+enters the next model prompt.
 
 ## Route tools through callers
 
@@ -112,7 +115,8 @@ result := aisdk.StreamText(ctx, model,
 )
 ```
 
-Search returns up to five matching names and descriptions, not schemas. A match
+Search returns up to five matching names and descriptions by default, not schemas.
+Set a different positive limit with `ToolSearch(WithToolSearchMaxResults(n))`. A match
 becomes available only on the **next** model step. The default one-step limit is
 unchanged, so configure a multi-step stop condition. Undiscovered tools are absent
 from both model definitions and new-call execution bindings; a premature call
@@ -122,7 +126,12 @@ availability; an explicitly empty selection disables all step tools.
 
 Names score above descriptions, repeated query terms count once, and equal scores
 use sorted tool names because Go maps have no insertion order. This is keyword
-search, not semantic retrieval or an authorization policy.
+search, not semantic retrieval or an authorization policy. Use
+`WithToolSearchFunc` on the search tool to rank eligible candidates using your own
+logic. The callback sees the query and a detached catalog of names and resolved
+descriptions. Return names in rank order: the SDK skips duplicates and ineligible
+names before applying the cap. Return an empty list for no matches. A failed or
+canceled search does not activate results.
 
 By default, search discovers directly callable entries. To discover through a
 local caller, route search and deferred callees to the same active caller using

@@ -63,26 +63,40 @@ model, err := anthropic.NewVertexWithCredentials(
 )
 ```
 
-The private key is parsed during setup, but Google checks the key only on the
-first model call, so a disabled or revoked key fails there. The key's
-`token_uri` is used as given, so load keys only from a trusted source. Pass a
-custom client with `WithHTTPClient`, not `WithRequestOptions`. See the
+Setup checks the key locally without contacting Google. Token exchange starts on
+the first model call, so setup success does not prove the key is active or has
+access to the model. The constructor never falls back to deployment identity.
+
+Use only trusted key documents. A custom `token_uri` must use HTTPS; if omitted,
+it defaults to Google's token endpoint. If credentials come from tenant input,
+construct the key document yourself with the fixed Google token endpoint rather
+than accepting a tenant-controlled URL. Pass a custom client with `WithHTTPClient`,
+not `WithRequestOptions`, so Vertex can layer authorization onto it. See the
 [package reference](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/anthropic#NewVertexWithCredentials)
-for accepted key types and what the client carries.
+for the key requirements and context lifetime.
 
 Use the model IDs supported by the selected Anthropic or Vertex endpoint. The
 package exposes model-ID helpers for discovery; availability still depends on
 your account and region.
 
-Vertex uses native `output_config.format` for JSON-schema responses on models
-that support structured output, rather than forcing a synthetic tool call.
-Your Google Cloud organization must allow the `structured_outputs` feature in
-`constraints/vertexai.allowedPartnerModelFeatures`; see
+To use native output on Vertex, your Google Cloud organization must allow the
+`structured_outputs` feature in `constraints/vertexai.allowedPartnerModelFeatures`; see
 [Google Cloud's structured-output guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/structured-outputs).
-The explicit `StructuredOutputJSONTool` mode remains available for models that
-support forced tool choice.
 
 For Claude on Microsoft Azure, use the [Azure provider](azure.md).
+
+## Use structured output
+
+In automatic mode, direct Anthropic and Vertex use native `output_config.format`
+only when the model supports it and native output can represent the requested
+schema. Otherwise the provider sends the original schema on a synthetic JSON tool.
+
+With explicit `StructuredOutputJSONTool` mode on either transport,
+models that reject forced tool use, such as `claude-sonnet-5-5`, switch to
+native output with a warning only when native output is supported and can
+represent the original schema. For recursive schemas, open objects, or schemas
+with more than ten optional properties, the provider keeps the JSON response
+tool and uses `auto` tool choice instead.
 
 ## Enable reasoning deliberately
 

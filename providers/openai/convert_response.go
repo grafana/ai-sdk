@@ -135,11 +135,13 @@ func convertResponse(resp *responses.Response, br buildResult, generateID func()
 		case responses.ResponseFunctionWebSearch:
 			toolName := br.webSearchCustomToolName()
 			content = append(content, providerExecutedCall(v.ID, toolName, "{}")...)
+			result, isError := webSearchResult(v)
 			content = append(content, provider.GenerateContentPart{
 				Type:       provider.ContentToolResult,
 				ToolCallID: v.ID,
 				ToolName:   toolName,
-				Result:     webSearchOutput(v.Action),
+				Result:     result,
+				IsError:    isError,
 			})
 			content = append(content, webSearchSources(v.Action, generateID)...)
 
@@ -724,8 +726,41 @@ func responseMeta(providerName string, resp *responses.Response, logprobs [][]re
 	if context := reasoningContext(resp); context != "" {
 		m["reasoningContext"] = context
 	}
+	if transformations := responseInputTransformations(resp); transformations != nil {
+		m["inputTransformations"] = transformations
+	}
 	b, _ := json.Marshal(m)
 	return provider.ProviderMetadata{providerName: b}
+}
+
+type responseInputTransformation struct {
+	ID     json.RawMessage `json:"id,omitempty"`
+	Type   *string         `json:"type"`
+	Action *string         `json:"action"`
+	Reason *string         `json:"reason"`
+}
+
+func responseInputTransformations(resp *responses.Response) []responseInputTransformation {
+	raw := resp.JSON.InputTransformations.Raw()
+	if raw == "" {
+		return nil
+	}
+	var entries []responseInputTransformation
+	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
+		return nil
+	}
+	for _, entry := range entries {
+		if entry.Type == nil || entry.Action == nil || entry.Reason == nil {
+			return nil
+		}
+		if len(entry.ID) > 0 {
+			var id string
+			if err := json.Unmarshal(entry.ID, &id); err != nil {
+				return nil
+			}
+		}
+	}
+	return entries
 }
 
 func reasoningContext(resp *responses.Response) string {
@@ -793,6 +828,14 @@ func fileSearchOutput(queries []string, results []responses.ResponseFileSearchTo
 	}
 	b, _ := json.Marshal(map[string]any{"queries": queries, "results": normalizedResults})
 	return b
+}
+
+func webSearchResult(call responses.ResponseFunctionWebSearch) (result json.RawMessage, isError bool) {
+	if call.Status != responses.ResponseFunctionWebSearchStatusCompleted {
+		result, _ = json.Marshal(map[string]responses.ResponseFunctionWebSearchStatus{"status": call.Status})
+		return result, true
+	}
+	return webSearchOutput(call.Action), false
 }
 
 func webSearchOutput(action responses.ResponseFunctionWebSearchActionUnion) json.RawMessage {

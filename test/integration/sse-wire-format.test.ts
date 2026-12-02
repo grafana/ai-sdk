@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { parseJsonEventStream } from "@ai-sdk/provider-utils";
-import { uiMessageChunkSchema, type UIMessageChunk } from "ai";
+import { convertToModelMessages, readUIMessageStream, uiMessageChunkSchema, type UIMessage, type UIMessageChunk } from "ai";
 import { fetchScenario } from "./helpers.js";
 
 describe("SSE wire format", () => {
@@ -44,6 +44,45 @@ describe("SSE wire format", () => {
     );
     const fullText = textDeltas.map((c) => c.delta).join("");
     expect(fullText).toBe("Hello, world!");
+  });
+
+  it("applies step metadata before forwarding finish-step", async () => {
+    const res = await fetchScenario("finish-step-metadata");
+    expect(res.status).toBe(200);
+
+    const stream = parseJsonEventStream({
+      stream: res.body!,
+      schema: uiMessageChunkSchema,
+    });
+    const chunks: UIMessageChunk[] = [];
+    for await (const value of stream) {
+      expect(value.success).toBe(true);
+      if (value.success) chunks.push(value.value);
+    }
+
+    expect(chunks.slice(-4)).toEqual([
+      expect.objectContaining({ type: "text-end" }),
+      { type: "message-metadata", messageMetadata: { step: 1 } },
+      { type: "finish-step" },
+      { type: "finish", finishReason: "stop" },
+    ]);
+
+    let snapshot: UIMessage | undefined;
+    for await (const message of readUIMessageStream({
+      stream: new ReadableStream<UIMessageChunk>({
+        start(controller) {
+          for (const chunk of chunks.slice(0, -1)) controller.enqueue(chunk);
+          controller.close();
+        },
+      }),
+      terminateOnError: true,
+    })) {
+      snapshot = message;
+    }
+    expect(snapshot?.metadata).toEqual({ step: 1 });
+    expect(snapshot?.parts).toContainEqual(
+      expect.objectContaining({ type: "text", text: "Hello, world!", state: "done" }),
+    );
   });
 
   it("preserves a length finish reason", async () => {
@@ -143,7 +182,7 @@ describe("SSE wire format", () => {
     });
   });
 
-  it("provider tool output omits absent dynamic and preliminary metadata", async () => {
+  it("provider tool output marks only the preview as preliminary and omits absent dynamic", async () => {
     const res = await fetchScenario("provider-tool-metadata");
     const stream = parseJsonEventStream({
       stream: res.body!,
@@ -167,8 +206,27 @@ describe("SSE wire format", () => {
     expect(toolOutputs).toHaveLength(2);
     for (const chunk of toolOutputs) {
       expect(chunk).not.toHaveProperty("dynamic");
-      expect(chunk).not.toHaveProperty("preliminary");
     }
+    expect(toolOutputs[0]).toMatchObject({ output: { stage: "preview" }, providerExecuted: true, preliminary: true });
+    expect(toolOutputs[1]).toMatchObject({ output: { stage: "final" }, providerExecuted: true });
+    expect(toolOutputs[1]).not.toHaveProperty("preliminary");
+
+    let message: UIMessage | undefined;
+    for await (const next of readUIMessageStream({
+      stream: new ReadableStream<UIMessageChunk>({ start(controller) { chunks.forEach(chunk => controller.enqueue(chunk)); controller.close(); } }),
+      terminateOnError: true,
+    })) message = next;
+    if (!message) {
+      throw new Error("Expected an assembled UI message");
+    }
+    const toolPart = message.parts.find(part => "toolCallId" in part && part.toolCallId === "image-1");
+    expect(toolPart).toMatchObject({ state: "output-available", output: { stage: "final" } });
+    expect(toolPart).not.toHaveProperty("preliminary", true);
+    const history = await convertToModelMessages([message]);
+    const results = history.flatMap(({ content }) =>
+      Array.isArray(content) ? content.filter(part => part.type === "tool-result") : [],
+    );
+    expect(results).toMatchObject([{ toolCallId: "image-1", output: { type: "json", value: { stage: "final" } } }]);
 
     expect(chunks).toContainEqual({
       type: "custom",

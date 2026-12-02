@@ -10,12 +10,12 @@ GOWORK = "off"
 go = "1.27.4"
 jq = "1.8.2"
 node = "26"
-pnpm = "12.21.0"
+pnpm = "12.23.0"
 python = "3.15.2"
 golangci-lint = "2.15.0"
 mage = "1.17.2"
-"npm:@fission-ai/openspec" = "2.0.0"
-"npm:markdownlint-cli2" = "0.24.1"
+"npm:@fission-ai/openspec" = "2.2.0"
+"npm:markdownlint-cli2" = "0.24.2"
 
 [deps.test]
 auto = false
@@ -280,6 +280,7 @@ description = "Lint documentation structure and markdown style"
 run = """
 python3 scripts/lint-docs.py
 markdownlint-cli2
+node --test ai-gateway/scripts/doc-links.test.mjs
 """
 
 [tasks.update-openspec]
@@ -413,7 +414,7 @@ cd test && pnpm --filter @ai-sdk/conformance-tools coverage-inventory
 """
 
 [tasks.parity-provider-shape]
-description = "Report provider V4 discriminator drift against local upstream source"
+description = "Check provider V4 discriminator parity against the registered package source"
 run = """
 mise deps install --only test
 cd test && pnpm --filter @ai-sdk/conformance-tools provider-shape
@@ -497,7 +498,11 @@ mise run verify-ai-gateway-boundary
 description = "Verify Chat Completions with official OpenAI Go and TypeScript clients"
 run = """
 mise deps install --only test
-(cd ai-gateway && GOWORK=off GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" go test -race ./test/openai-chat-completions-adapter)
+AI_SDK_CHAT_CONTRACT_BIN_DIR=$(mktemp -d)
+export AI_SDK_CHAT_CONTRACT_BIN_DIR
+trap 'rm -rf "$AI_SDK_CHAT_CONTRACT_BIN_DIR"' EXIT
+bash ai-gateway/scripts/build-command-contract.sh "$AI_SDK_CHAT_CONTRACT_BIN_DIR"
+(cd ai-gateway && GOWORK=off GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" go test -v -race -count=1 ./test/openai-chat-completions-adapter)
 pnpm --filter @ai-sdk/openai-chat-completions-adapter-contract typecheck
 pnpm --filter @ai-sdk/openai-chat-completions-adapter-contract test
 """
