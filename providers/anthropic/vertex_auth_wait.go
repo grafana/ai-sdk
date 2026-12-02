@@ -3,6 +3,7 @@ package anthropic
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -12,6 +13,12 @@ import (
 )
 
 const vertexTokenExchangeTimeout = 30 * time.Second
+
+// ErrVertexTokenSource marks a failure obtaining a token for an explicit-key
+// model or an ADC model with WithHTTPClient, while the call and model are live.
+// Use errors.Is to match it. The original error is retained for trusted
+// diagnostics and may contain credential-provider details.
+var ErrVertexTokenSource = errors.New("anthropic vertex auth: token source failed")
 
 var errVertexTokenPanic = errors.New("anthropic vertex auth: token source panicked")
 
@@ -106,12 +113,14 @@ type vertexModelTransport struct {
 }
 
 func (t vertexModelTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	tok, err := t.wait.token(r.Context())
-	if err == nil {
-		err = r.Context().Err()
-	}
+	ctx := r.Context()
+	tok, tokenErr := t.wait.token(ctx)
+	err := ctx.Err()
 	if err == nil {
 		err = t.wait.lifetime.Err()
+	}
+	if err == nil && tokenErr != nil {
+		err = fmt.Errorf("%w: %w", ErrVertexTokenSource, tokenErr)
 	}
 	if err != nil {
 		if r.Body != nil {

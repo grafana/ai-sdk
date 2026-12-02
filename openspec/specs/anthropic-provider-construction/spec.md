@@ -103,6 +103,11 @@ Vertex constructors SHALL layer Google authorization onto a supplied HTTP client
 
 ADC without `WithHTTPClient` retains the SDK's default Google transport and synchronous token lookup.
 
+#### Scenario: Managed token-source failure before inference
+- **WHEN** the token source fails or the exchange deadline expires while the call and model contexts are live
+- **THEN** the startup error SHALL match `ErrVertexTokenSource` and retain the original cause for a trusted caller
+- **AND** constructor errors, canceled call or model contexts, and errors from inference SHALL NOT carry the marker
+
 #### Scenario: ADC with a deployment quota project
 - **WHEN** `NewVertex` is constructed with `GOOGLE_CLOUD_QUOTA_PROJECT` set
 - **THEN** inference SHALL use that quota project with the default or supplied client

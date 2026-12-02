@@ -253,9 +253,11 @@ func TestVertexCredentialWait_ExpiryAndError(t *testing.T) {
 	})}
 	m := newVertexForTokenTest(t, t.Context(), false, serviceAccountKey(t, nil), client)
 	_, err := m.DoGenerate(t.Context(), helloCall())
+	assert.ErrorIs(t, err, ErrVertexTokenSource)
 	var tokenErr *oauth2.RetrieveError
 	require.ErrorAs(t, err, &tokenErr)
 	assert.Equal(t, http.StatusUnauthorized, tokenErr.Response.StatusCode)
+	assert.JSONEq(t, `{"error":"invalid_grant"}`, string(tokenErr.Body))
 	assert.Empty(t, fake.requests)
 	for range 3 {
 		generateHello(t, m)
@@ -385,6 +387,7 @@ func TestVertexCredentialWait_SourcePanic(t *testing.T) {
 		for range 2 {
 			err := <-done
 			require.ErrorIs(t, err, errVertexTokenPanic)
+			assert.ErrorIs(t, err, ErrVertexTokenSource)
 			assert.NotContains(t, err.Error(), panicPayload)
 		}
 		assert.Equal(t, int32(1), exchanges.Load())
@@ -405,6 +408,7 @@ func TestNewVertex_WithHTTPClientContainsDiscoveryPanic(t *testing.T) {
 	}
 	m, err := NewVertex(t.Context(), "us-east5", "configured-project", "claude-sonnet-4-5", WithHTTPClient(&http.Client{}))
 	require.ErrorContains(t, err, "credential discovery panicked")
+	assert.NotErrorIs(t, err, ErrVertexTokenSource)
 	assert.NotContains(t, err.Error(), panicPayload)
 	assert.Nil(t, m)
 }

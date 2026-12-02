@@ -87,6 +87,13 @@ credentials use a Google-owned client: a timed-out metadata lookup can still
 occupy the model's exchange slot until it returns. ADC without `WithHTTPClient`
 keeps the SDK's default transport and synchronous token lookup.
 
+For the managed token path, use `errors.Is(err, anthropic.ErrVertexTokenSource)`
+to distinguish token-source failures and the exchange deadline from constructor
+errors, call or model cancellation, and inference errors. The SDK preserves
+the native cause for trusted diagnostics. Gateway code must replace marked
+errors before recording attempts or exposing errors to callers; the cause may
+contain credential-provider details.
+
 Use the model IDs supported by the selected Anthropic or Vertex endpoint. The
 package exposes model-ID helpers for discovery; availability still depends on
 your account and region.
