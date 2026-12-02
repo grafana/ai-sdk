@@ -9,7 +9,7 @@ import { parseAllDocuments, parseDocument } from "yaml";
 const root = resolve(import.meta.dirname, "../../..");
 const document = parseDocument(readFileSync(resolve(root, ".github/workflows/ci.yml"), "utf8"));
 assert.deepEqual(document.errors, []);
-const workflow = document.toJS() as { concurrency: { group: string; "cancel-in-progress": string }; on: { push: { branches: string[]; tags?: string[] }; pull_request: unknown }; jobs: Record<string, { name?: string; if?: string; needs?: string | string[]; permissions?: Record<string, string>; concurrency?: unknown; secrets?: unknown; uses?: string; with?: Record<string, unknown>; "continue-on-error"?: boolean; steps?: Array<{ name?: string; if?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, unknown>; "continue-on-error"?: boolean; "timeout-minutes"?: number }> }> };
+const workflow = document.toJS() as { concurrency: { group: string; "cancel-in-progress": string }; on: { push: { branches: string[]; tags?: string[] }; pull_request: unknown }; jobs: Record<string, { name?: string; if?: string; needs?: string | string[]; permissions?: Record<string, string>; concurrency?: unknown; secrets?: unknown; uses?: string; with?: Record<string, unknown>; "continue-on-error"?: boolean; steps?: Array<{ name?: string; if?: string; run?: string; uses?: string; shell?: string; env?: Record<string, string>; with?: Record<string, unknown>; "continue-on-error"?: boolean; "timeout-minutes"?: number }> }> };
 const jobs = workflow.jobs;
 const source = ["ci", "race", "docs-lint", "module-resolution", "parity-baseline", "integration-test", "direct-conformance-test"];
 const pushGuard = "${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/ai-gateway/v')) && github.repository == 'grafana/ai-sdk' }}";
@@ -574,6 +574,10 @@ describe("candidate-source workflow gates", () => {
       const jobSteps = steps(job);
       const producerIndex = jobSteps.findIndex((item) => item.run === checked);
       assert.ok(producerIndex >= 0 && jobSteps.indexOf(step) > producerIndex, job);
+      if (job === "race") {
+        const inboundIndex = jobSteps.findIndex(item => item.name === "Require full Gateway inbound conformance");
+        assert.ok(inboundIndex > producerIndex && jobSteps.indexOf(step) > inboundIndex, job);
+      }
     }
   });
 
@@ -661,6 +665,50 @@ describe("candidate-source workflow gates", () => {
     assert.equal(upload?.with?.path, "${{ runner.temp }}/inbound-evidence/");
     assert.match(upload?.if ?? "", /!cancelled/);
     assert.deepEqual(needs("conformance-test"), ["direct-conformance-test", "gateway-conformance-test"]);
+  });
+
+  it("runs and verifies the full inbound lane after the legacy step on the required race checkout", () => {
+    const race = steps("race");
+    const legacyIndex = race.findIndex(step => step.run === "mise run test-openai-chat-completions-adapter");
+    const inbound = race[legacyIndex + 1];
+    assert.ok(legacyIndex >= 0 && inbound?.name === "Require full Gateway inbound conformance");
+    assert.equal(inbound.if, race[legacyIndex].if);
+    assert.equal(inbound["continue-on-error"], undefined);
+    assert.equal(inbound.shell, "bash");
+    assert.equal(race.find(step => step.uses?.startsWith("actions/checkout@"))?.with?.ref, undefined);
+    assert.equal(race.filter(step => step.uses?.startsWith("actions/checkout@")).length, 1);
+    assert.equal(race.filter(step => step.run?.includes("--lane inbound")).length, 1);
+    assert.match(inbound.run!, /^pnpm install --frozen-lockfile --filter @ai-sdk\/conformance-tools\b/);
+    assert.match(inbound.run!, /checkout="\$\(git rev-parse HEAD\)"/);
+    assert.match(inbound.run!, /mktemp -d "\$RUNNER_TEMP\/gateway-inbound-race-XXXXXX"/);
+    assert.match(inbound.run!, /mise run gateway-conformance -- --lane inbound --output "\$evidence"/);
+    assert.match(inbound.run!, /gateway-inbound-verification\.mts "\$evidence" "\$checkout"\s*$/);
+
+    const stub = mkdtempSync(join(tmpdir(), "dual-race-"));
+    try {
+      const commands = `git() { printf '%s\\n' test-checkout; }
+pnpm() {
+  if [[ "$1" == install ]]; then return "$INSTALL_EXIT"; fi
+  echo verified
+  return "$VERIFY_EXIT"
+}
+mise() { return "$RUN_EXIT"; }
+`;
+      for (const [install, run, verify, expected, verified] of [
+        [0, 0, 0, 0, true], [2, 0, 0, 2, false], [0, 3, 0, 3, false], [0, 0, 4, 4, true],
+      ] as const) {
+        const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", commands + inbound.run], {
+          env: { ...process.env, RUNNER_TEMP: stub, INSTALL_EXIT: String(install), RUN_EXIT: String(run), VERIFY_EXIT: String(verify) },
+          encoding: "utf8",
+        });
+        assert.ifError(result.error);
+        assert.equal(result.status, expected, result.stderr);
+        assert.equal(result.stdout.includes("verified"), verified);
+        assert.deepEqual(readdirSync(stub), [], "step cleans its isolated report directory");
+      }
+    } finally {
+      rmSync(stub, { recursive: true, force: true });
+    }
   });
 
   it("runs both official Chat Completions client suites exactly once in the required race job", () => {

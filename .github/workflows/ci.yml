@@ -199,6 +199,18 @@ jobs:
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         run: mise run test-openai-chat-completions-adapter
 
+      - name: Require full Gateway inbound conformance
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile --filter @ai-sdk/conformance-tools
+          checkout="$(git rev-parse HEAD)"
+          evidence="$(mktemp -d "$RUNNER_TEMP/gateway-inbound-race-XXXXXX")"
+          trap 'rm -rf -- "$evidence"' EXIT
+          time mise run gateway-conformance -- --lane inbound --output "$evidence"
+          test "$(git rev-parse HEAD)" = "$checkout"
+          pnpm --filter @ai-sdk/conformance-tools exec tsx gateway-inbound-verification.mts "$evidence" "$checkout"
+
       - name: Save Go build seed
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' && steps.go-cache.outputs.build-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6

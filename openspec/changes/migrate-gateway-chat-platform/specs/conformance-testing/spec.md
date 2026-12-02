@@ -20,3 +20,9 @@ The inbound lane SHALL preserve a separately reviewed inventory of Chat row IDs.
 
 - **WHEN** a reviewed Chat row is missing from registration or results, or a row makes an unexpected native attempt
 - **THEN** the inbound run fails closed and reports the missing ID or attempt
+
+#### Scenario: Dual enforcement during migration
+
+- **WHEN** the required source race check runs during migration
+- **THEN** it requires the standalone contracts and the full inbound lane on the same checkout
+- **AND** an absent, incomplete, failed or wrong-revision inbound report cannot satisfy the check
