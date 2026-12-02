@@ -63,7 +63,8 @@ test('Bedrock Admin creates, adds a manual model, rotates and blocks equivalent 
     expect((await created).status()).toBe(201);
     const card = page.getByRole('region', { name: 'bedrock', exact: true });
     await expect(card.getByText(`Source region: ${REGION}`)).toBeVisible();
-    await expect(card.getByLabel('Serve every model')).not.toBeChecked();
+    const serveEveryModel = card.getByRole('switch', { name: 'Serve every model' });
+    await expect(serveEveryModel).not.toBeChecked();
     expect(checks).toHaveLength(0);
 
     const modelPicker = card.getByRole('combobox', { name: 'Add a model to bedrock' });
@@ -100,8 +101,8 @@ test('Bedrock Admin creates, adds a manual model, rotates and blocks equivalent 
     await expect(card.getByText('Not checked', { exact: true })).toBeVisible();
     await expect(page.getByText('No problems found')).toHaveCount(0);
 
-    await card.getByLabel('Serve every model').click();
-    await expect(card.getByLabel('Serve every model')).toBeChecked();
+    await serveEveryModel.press('Space');
+    await expect(serveEveryModel).toBeChecked();
     expect((await call(accounts.Editor, name, `bedrock/${PROFILE_ARN}`)).status()).toBe(200);
     await card.getByLabel('Add a blocked model ID').fill(PROFILE);
     await card.getByRole('button', { name: 'Add blocked ID' }).click();
