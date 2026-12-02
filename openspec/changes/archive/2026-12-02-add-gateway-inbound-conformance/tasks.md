@@ -6,4 +6,4 @@
 ## 2. Evidence and cutover boundaries
 
 - [x] Document the invocation and add the assertion-level migration ledger while retaining the required Chat task.
-- [ ] Verify full inbound and one-row runs, incomplete inventory detection and unaffected baseline checks; record setup cost and scope limitations.
+- [x] Verify full inbound and one-row runs, incomplete inventory detection and unaffected baseline checks; record setup cost and scope limitations.

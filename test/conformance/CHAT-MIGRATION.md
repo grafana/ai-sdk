@@ -11,9 +11,14 @@ fallback chain, not a second inbound API.
 
 | Legacy file / assertion group | Client and backend | New row / assertions | Verification |
 | --- | --- | --- | --- |
-| `command_test.go` → `TestOfficialSDKRealCommand/stream` (no tools) | Go / R | `inbound/chat-text-stream/openai-responses/openai-go`: clean SDK iteration, one choice with `hello`, requested usage total 5 | Mounted replay pending Linux validation |
-| `command.test.ts` → `openai` / `withTools=false` stream | Node / R | `inbound/chat-text-stream/openai-responses/openai-node`: `hello`, one terminal reason, usage 5 | Mounted replay pending Linux validation |
-| Both command files → synthetic Responses handler native path and backend auth | Go and Node / R | Both rows assert the translated `POST /v1/responses` and backend bearer credential, with alias-resolved model, user input, `stream:true`, `store:false` and exactly one request | Native oracle and credential-role negative tests verified; mounted replay pending |
+| `command_test.go` → `TestOfficialSDKRealCommand/stream` (no tools) | Go / R | `inbound/chat-text-stream/openai-responses/openai-go`: clean SDK iteration, one choice with `hello`, requested usage total 5 | Verified on Linux in both full inbound runs (see below) |
+| `command.test.ts` → `openai` / `withTools=false` stream | Node / R | `inbound/chat-text-stream/openai-responses/openai-node`: `hello`, one terminal reason, usage 5 | Verified on Linux in both full runs and the exact Node rerun |
+| Both command files → synthetic Responses handler native path and backend auth | Go and Node / R | Both rows assert the translated `POST /v1/responses` and backend bearer credential, with alias-resolved model, user input, `stream:true`, `store:false` and exactly one request | Native request and credential role verified on Linux; wrong native request and inbound-token substitution rejected in focused tests |
+
+The [Linux job](https://github.com/grafana/ai-sdk/actions/runs/46944311297/job/143687933708)
+verified both full inbound runs (2/2 each) and the filtered Node rerun (1/1)
+at `eb2e4621` under the platform test host. See the
+[reports](https://github.com/grafana/ai-sdk/actions/runs/46944311297/artifacts/15642010450).
 
 The new SDK assertions also require `stop` and one usage-only chunk. This is
 not a raw `[DONE]`, held-open incrementality, tool, fallback or catalog check.
