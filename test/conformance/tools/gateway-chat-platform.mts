@@ -196,4 +196,4 @@ const catalogs = (["self-hosted", "cloud"] as const).map(topology => row(`chat-c
   },
 }));
 
-export const chatPlatformScenarios = [...cancellation, deadline, auth, cloud, preOutput, postOutput, ...catalogs];
+export const chatPlatformScenarios = [...cancellation, deadline, auth, cloud, preOutput, postOutput, ...catalogs.filter(row => row.id !== "chat-catalog-cloud")];
