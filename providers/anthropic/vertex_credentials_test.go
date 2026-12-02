@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"io"
@@ -26,7 +27,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
-	"golang.org/x/oauth2/jws"
 )
 
 const (
@@ -52,7 +52,7 @@ func (f *fakeVertex) RoundTrip(request *http.Request) (*http.Response, error) {
 	if err := request.Context().Err(); err != nil {
 		return nil, err
 	}
-	defer request.Body.Close()
+	defer func() { _ = request.Body.Close() }()
 	body, err := io.ReadAll(request.Body)
 	if err != nil {
 		return nil, err
@@ -72,11 +72,6 @@ func (f *fakeVertex) RoundTrip(request *http.Request) (*http.Response, error) {
 
 func jsonResponse(request *http.Request, body string) *http.Response {
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: request}
-}
-
-func serviceAccountJSON(t *testing.T, credentialType string) []byte {
-	t.Helper()
-	return serviceAccountKey(t, map[string]string{"type": credentialType})
 }
 
 // serviceAccountKey returns a service account key with a fresh PKCS #8 RSA key,
@@ -124,10 +119,18 @@ func assertVertexTokenRequest(t *testing.T, req fakeVertexRequest, email, endpoi
 	values, err := url.ParseQuery(req.body)
 	require.NoError(t, err)
 	assert.Equal(t, "urn:ietf:params:oauth:grant-type:jwt-bearer", values.Get("grant_type"))
-	claims, err := jws.Decode(values.Get("assertion"))
+	segments := strings.Split(values.Get("assertion"), ".")
+	require.Len(t, segments, 3)
+	payload, err := base64.RawURLEncoding.DecodeString(segments[1])
 	require.NoError(t, err)
-	assert.Equal(t, email, claims.Iss)
-	assert.Equal(t, endpoint, claims.Aud)
+	var claims struct {
+		Issuer   string `json:"iss"`
+		Audience string `json:"aud"`
+		Scope    string `json:"scope"`
+	}
+	require.NoError(t, json.Unmarshal(payload, &claims))
+	assert.Equal(t, email, claims.Issuer)
+	assert.Equal(t, endpoint, claims.Audience)
 	assert.Equal(t, vertexCloudPlatformScope, claims.Scope)
 }
 
@@ -137,7 +140,7 @@ func TestNewVertexWithCredentials(t *testing.T) {
 		t.Setenv("ANTHROPIC_BASE_URL", "https://hostile.example.test")
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/nonexistent/hostile.json")
 		fake := &fakeVertex{}
-		m, err := NewVertexWithCredentials(context.Background(), "us-east5", "configured-project", "claude-sonnet-4-5", serviceAccountJSON(t, "service_account"),
+		m, err := NewVertexWithCredentials(context.Background(), "us-east5", "configured-project", "claude-sonnet-4-5", serviceAccountKey(t, nil),
 			WithHTTPClient(&http.Client{Transport: fake}), WithRequestOptions(option.WithMaxRetries(0)))
 		require.NoError(t, err)
 		assert.Empty(t, fake.tokens)
@@ -209,7 +212,7 @@ func TestNewVertexWithCredentials(t *testing.T) {
 	t.Run("minimal key ignores the ambient quota project", func(t *testing.T) {
 		t.Setenv("GOOGLE_CLOUD_QUOTA_PROJECT", "ambient-quota-project")
 		var fields map[string]string
-		require.NoError(t, json.Unmarshal(serviceAccountJSON(t, "service_account"), &fields))
+		require.NoError(t, json.Unmarshal(serviceAccountKey(t, nil), &fields))
 		delete(fields, "token_uri")
 		delete(fields, "project_id")
 		delete(fields, "private_key_id")
@@ -269,7 +272,7 @@ func TestNewVertexWithCredentials(t *testing.T) {
 
 	t.Run("requires location and project", func(t *testing.T) {
 		for _, tc := range []struct{ location, project string }{{"", "configured-project"}, {"us-east5", ""}} {
-			_, err := NewVertexWithCredentials(context.Background(), tc.location, tc.project, "claude-sonnet-4-5", serviceAccountJSON(t, "service_account"))
+			_, err := NewVertexWithCredentials(context.Background(), tc.location, tc.project, "claude-sonnet-4-5", serviceAccountKey(t, nil))
 			require.ErrorContains(t, err, "location and project ID are required")
 		}
 	})
@@ -293,7 +296,7 @@ func TestNewVertex_WithHTTPClientKeepsAuthorization(t *testing.T) {
 func TestNewVertex_LocationMustBeOneDNSLabel(t *testing.T) {
 	for _, location := range []string{"evil.test/x?", "attacker.example#", "us-east5 ", "us-east5\n", "-us", "us_east5"} {
 		t.Run(location, func(t *testing.T) {
-			_, err := NewVertexWithCredentials(context.Background(), location, "configured-project", "claude-sonnet-4-5", serviceAccountJSON(t, "service_account"))
+			_, err := NewVertexWithCredentials(context.Background(), location, "configured-project", "claude-sonnet-4-5", serviceAccountKey(t, nil))
 			require.ErrorContains(t, err, "single DNS label")
 			_, err = NewVertex(context.Background(), location, "configured-project", "claude-sonnet-4-5")
 			require.ErrorContains(t, err, "single DNS label")

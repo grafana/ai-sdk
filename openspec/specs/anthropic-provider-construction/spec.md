@@ -82,6 +82,8 @@ Credential-free transport tests compare the complete request target without filt
 
 ### Requirement: Custom Vertex clients retain authorization
 
+Vertex constructors SHALL layer Google authorization onto a supplied HTTP client without replacing its underlying transport.
+
 #### Scenario: Client supplied at construction
 - **WHEN** `WithHTTPClient` supplies an HTTP client to either Vertex constructor
 - **THEN** inference SHALL use that client's transport with Google bearer authorization layered onto it, without mutating the caller's client
