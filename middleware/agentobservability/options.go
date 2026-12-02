@@ -43,6 +43,15 @@ type GenerationFilterInput struct {
 // mutate values retained by the provider result.
 type GenerationFilter = func(GenerationFilterInput) agento11y.Generation
 
+// CancelStopReason maps the cause of a request context that ended before the
+// model call finished, as returned by context.Cause, to a generation stop
+// reason. A non-empty result records the generation with that stop reason and
+// no call error, so a cancellation the consumer initiated, such as a user
+// stopping a turn, does not count as a failed call. A provider error observed
+// before the cancellation stays the call error. An empty result keeps the
+// cancellation as the call error. It must be safe for concurrent use.
+type CancelStopReason = func(cause error) string
+
 // ContextSource selects whether recording may inherit Agent Observability
 // values from the request context.
 type ContextSource string
@@ -135,6 +144,9 @@ type RecordingOptions struct {
 	// GenerationFilter applies a final consumer-owned observation policy to
 	// mapped unary and stream generations. Nil preserves existing behavior.
 	GenerationFilter GenerationFilter
+	// CancelStopReason classifies a context that ended before the call
+	// finished. Nil records every such cancellation as the call error.
+	CancelStopReason CancelStopReason
 	// ContextSource defaults to ContextAmbientFallback.
 	ContextSource ContextSource
 }

@@ -23,9 +23,10 @@
 // makes both middleware paths no-ops. [ContextProvider] supplies approved user,
 // metadata, tag, and agent fields.
 //
-// [RecordingOptions] can preserve requested model identity and opt into finite
-// cancellation cleanup. Requested identity does not filter caller metadata or
-// tags. Metadata-only client capture still retains non-content fields such as
+// [RecordingOptions] can preserve requested model identity, opt into finite
+// cancellation cleanup, and record an expected cancellation, such as a user
+// stop, as a stop reason instead of a call error. Requested identity does not
+// filter caller metadata or tags. Metadata-only client capture still retains non-content fields such as
 // raw stop reasons and ambient Agent Observability identity/context; consumers
 // that require an allowlist must establish their own observation boundary.
 //

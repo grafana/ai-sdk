@@ -120,6 +120,30 @@ stream to the end, or wait for `OnRecordComplete`, before you close a shared
 client. A consumer that stops at `finish` and cancels still records the finished
 messages without a cancellation error.
 
+A context that ends before any `finish` records the cancellation as the call
+error. Set `RecordingOptions.CancelStopReason` when some cancellations are
+expected outcomes rather than failures, for example a user stopping a turn. It
+receives `context.Cause` and returns a stop reason. A non-empty result records
+the generation with that stop reason, and the cancellation isn't the call error,
+so the span status and error metrics don't count it. A provider error the stream
+reported before the cancellation still is; one that arrives after it, such as a
+read on a closed response body, isn't. Return an empty string for timeouts, shutdowns and
+anything else that should stay an error.
+
+```go
+model := agentobservability.Wrap(base, agentobservability.WrapOptions{
+    ClientResolver: resolveClient,
+    Recording: agentobservability.RecordingOptions{
+        CancelStopReason: func(cause error) string {
+            if errors.Is(cause, ErrUserStopped) {
+                return "cancelled"
+            }
+            return ""
+        },
+    },
+})
+```
+
 For gateway providers, response metadata can identify the backend model while
 transport metadata retains the gateway identity. This supports provider and cost
 attribution for routed calls.
