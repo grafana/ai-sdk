@@ -21,7 +21,7 @@ func chatTranslator(r mappedRequest) execution.Translator {
 			if r.Parallel != nil {
 				values["parallelToolCalls"] = *r.Parallel
 			}
-		case execution.TargetAnthropic:
+		case execution.TargetAnthropic, execution.TargetBedrock:
 			namespace = "anthropic"
 			if r.Parallel != nil {
 				values["disableParallelToolUse"] = !*r.Parallel

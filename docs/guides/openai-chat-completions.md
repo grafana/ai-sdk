@@ -70,7 +70,11 @@ An explicit valid stop sequence wins; an empty stop list is not accepted on
 Chat. The adapter applies Chat-specific defaults such as `store: false` and
 omitted function strictness separately to each native fallback candidate,
 without overwriting the resolved prompt or settings. These Chat defaults do
-not change ProviderWire requests.
+not change ProviderWire requests. [Operator Bedrock routes](../../ai-gateway/README.md#configure-an-operator-bedrock-model)
+use the Converse model's supported tool and output behavior. Chat sends no
+OpenAI storage or strict-output provider switches to Bedrock. Explicit
+parallel-tool settings use the supported Claude mapping where applicable.
+Use ProviderWire V4 for Bedrock-specific options and reasoning continuation.
 
 Structured response and function schemas support self-contained JSON Schema,
 including local references and unions produced by SDK helpers such as

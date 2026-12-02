@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sort"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
@@ -60,6 +61,7 @@ func buildCatalog(file config.File, providers map[string]config.ResolvedProvider
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	bedrockCredentials := make(map[string]aws.CredentialsProvider)
 	entries := make([]catalog.StaticEntry, 0, len(ids))
 	for _, id := range ids {
 		configured := file.Models[id]
@@ -74,7 +76,23 @@ func buildCatalog(file config.File, providers map[string]config.ResolvedProvider
 			if descriptor.ServerFallbacks != nil && providerConfig.Type != "anthropic" {
 				return nil, fmt.Errorf("gateway service: model %q sets server fallbacks on a provider that is not anthropic", id)
 			}
-			candidate, identity, err := newCandidate(providerConfig, descriptor, anthropicPolicy(descriptor), client, construct)
+			var candidate provider.LanguageModel
+			var identity catalog.ConfiguredCandidate
+			var err error
+			if providerConfig.Type == "bedrock" {
+				if !config.ValidBedrockRegion(providerConfig.Region) {
+					return nil, fmt.Errorf("gateway service: provider %q is invalid", descriptor.Provider)
+				}
+				chain := bedrockCredentials[descriptor.Provider]
+				if chain == nil {
+					chain = nativemodel.NewBedrockWorkload(providerConfig.Region)
+					bedrockCredentials[descriptor.Provider] = chain
+				}
+				model := nativemodel.NewBedrock(providerConfig.Region, descriptor.Model, client, chain)
+				candidate, identity = configuredCandidate(model, execution.Target{Type: execution.TargetBedrock, ModelID: descriptor.Model}, "bedrock", descriptor.Provider)
+			} else {
+				candidate, identity, err = newCandidate(providerConfig, descriptor, anthropicPolicy(descriptor), client, construct)
+			}
 			if errors.Is(err, errNilCandidate) {
 				return nil, fmt.Errorf("gateway service: constructing model %q returned nil", id)
 			}
@@ -161,8 +179,13 @@ func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Prim
 	if validateOptions != nil {
 		candidate = nativeoptions.Model{LanguageModel: candidate, Validate: validateOptions}
 	}
-	identity := catalog.ConfiguredCandidate{ProviderInstance: descriptor.Provider, Provider: providerSlug(providerConfig.Type, providerConfig.ProviderName), ModelID: descriptor.Model}
-	return execution.Translate(candidate, target), identity, nil
+	candidate, identity := configuredCandidate(candidate, target, providerSlug(providerConfig.Type, providerConfig.ProviderName), descriptor.Provider)
+	return candidate, identity, nil
+}
+
+func configuredCandidate(model provider.LanguageModel, target execution.Target, slug, instance string) (provider.LanguageModel, catalog.ConfiguredCandidate) {
+	identity := catalog.ConfiguredCandidate{ProviderInstance: instance, Provider: slug, ModelID: target.ModelID}
+	return execution.Translate(model, target), identity
 }
 
 // providerSlug returns a configured provider's slug in discovery and routing:

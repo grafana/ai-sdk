@@ -279,6 +279,34 @@ func TestRunStream_ThrottlingExceptionEvent(t *testing.T) {
 	assert.Nil(t, last.Usage.OutputTokens.Total)
 }
 
+func TestBedrockException_StatusAndRetryability(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		retry  bool
+	}{
+		{"modelStreamErrorException", 424, true},
+		{"ModelStreamErrorException", 424, true},
+		{"serviceUnavailableException", 503, true},
+		{"ServiceUnavailableException", 503, true},
+		{"internalServerException", 500, true},
+		{"InternalServerException", 500, true},
+		{"throttlingException", 429, true},
+		{"ThrottlingException", 429, true},
+		{"validationException", 400, false},
+		{"ValidationException", 400, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parts := drainStream(t, encodeFrame(frameHeader{MessageType: "exception", ExceptionType: tc.name}, []byte(`{"message":"test"}`)), requestMeta{})
+			failures := findParts(parts, provider.PartError)
+			require.Len(t, failures, 1)
+			err := parts[failures[0]].APICallError
+			assert.Equal(t, tc.status, err.StatusCode)
+			assert.Equal(t, tc.retry, err.IsRetryable)
+		})
+	}
+}
+
 func TestRunStream_ValidationExceptionNotRetryable(t *testing.T) {
 	excFrame := encodeFrame(frameHeader{
 		MessageType:   "exception",
@@ -445,6 +473,16 @@ func TestRunStream_IncludeRawChunksEmitsRawPerFrame(t *testing.T) {
 	require.NotEmpty(t, findParts(withRaw, provider.PartTextDelta))
 	last := withRaw[len(withRaw)-1]
 	require.Equal(t, provider.PartFinish, last.Type)
+}
+
+func TestRunStream_IgnoresSmithyProtocolErrorFrames(t *testing.T) {
+	protocolError := encodeFrame(frameHeader{MessageType: "error"}, []byte(`{"message":"dummy transport diagnostic"}`))
+	body := append(protocolError, encodeFixture(t, `{"messageStop":{"stopReason":"end_turn"}}`)...)
+	parts := drainStreamRaw(t, body, requestMeta{}, true)
+	raw := findParts(parts, provider.PartRaw)
+	require.Len(t, raw, 1)
+	assert.JSONEq(t, `{"messageStop":{"stopReason":"end_turn"}}`, string(parts[raw[0]].RawValue))
+	assert.Empty(t, findParts(parts, provider.PartError))
 }
 
 func TestRunStream_IncludeRawChunksOnException(t *testing.T) {

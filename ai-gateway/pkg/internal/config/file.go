@@ -42,6 +42,7 @@ type Provider struct {
 	Type      string `yaml:"type"`
 	APIKeyEnv string `yaml:"apiKeyEnv"`
 	BaseURL   string `yaml:"baseURL,omitempty"`
+	Region    string `yaml:"region,omitempty"`
 	// ProviderName overrides the openai-compatible provider identifier.
 	ProviderName string `yaml:"providerName,omitempty"`
 	// SupportsStructuredOutputs enables JSON-schema response formats for an
@@ -81,11 +82,12 @@ type ServerFallbacks struct {
 	AllowDefault bool     `yaml:"allowDefault,omitempty"`
 }
 
-// ResolvedProvider contains one startup-resolved provider secret.
+// ResolvedProvider contains one validated provider configuration with any startup-resolved key.
 type ResolvedProvider struct {
 	Type                      string
 	APIKey                    string
 	BaseURL                   string
+	Region                    string
 	ProviderName              string
 	SupportsStructuredOutputs bool
 }
@@ -101,6 +103,9 @@ func ParseModelCatalog(document string) (File, error) {
 		return File{}, fmt.Errorf("config: invalid YAML document")
 	}
 	if err := validateDocumentShape(&node); err != nil {
+		return File{}, err
+	}
+	if err := validateBedrockProviderFields(node.Content[0]); err != nil {
 		return File{}, err
 	}
 	decoder := yaml.NewDecoder(strings.NewReader(document))
@@ -122,8 +127,7 @@ func ParseModelCatalog(document string) (File, error) {
 	return result, nil
 }
 
-// Validate validates an operator catalog: its shape and each provider's
-// apiKeyEnv reference.
+// Validate validates an operator catalog, including provider-specific settings.
 func (file File) Validate() error { return file.validate(true) }
 
 // ValidateShape validates provider types and fields, provider references,
@@ -140,7 +144,18 @@ func (file File) validate(operator bool) error {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("config: provider name must not be empty")
 		}
+		if provider.Region != "" && provider.Type != "bedrock" {
+			return fmt.Errorf("config: providers.%s.region is only supported for bedrock providers", name)
+		}
 		switch provider.Type {
+		case "bedrock":
+			if !operator {
+				return fmt.Errorf("config: providers.%s.type bedrock is only supported in the operator catalog", name)
+			}
+			if err := validateBedrockProvider(name, provider); err != nil {
+				return err
+			}
+			continue
 		case "anthropic", "openai":
 			if provider.ProviderName != "" {
 				return fmt.Errorf("config: providers.%s.providerName is only supported for openai-compatible providers", name)
@@ -166,6 +181,9 @@ func (file File) validate(operator bool) error {
 				return fmt.Errorf("config: providers.%s.providerName %q is reserved by the runtime as the host provider-option namespace; rename the provider", name, execution.ControlNamespace)
 			}
 		default:
+			if operator {
+				return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, bedrock, openai or openai-compatible)", name, provider.Type)
+			}
 			return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, openai or openai-compatible)", name, provider.Type)
 		}
 		if operator && strings.TrimSpace(provider.APIKeyEnv) == "" {
@@ -209,6 +227,9 @@ func (file File) validate(operator bool) error {
 		}
 		path := fmt.Sprintf("models.%s.primary", id)
 		providerType := file.Providers[model.Primary.Provider].Type
+		if err := validateBedrockTarget(path, providerType, model.Primary.Model); err != nil {
+			return err
+		}
 		if err := validateServerFallbacks(path, model.Primary.ServerFallbacks, providerType); err != nil {
 			return err
 		}
@@ -229,6 +250,9 @@ func (file File) validate(operator bool) error {
 			seenCandidates[keyOf(candidate)] = struct{}{}
 			path := fmt.Sprintf("models.%s.fallback[%d]", id, index)
 			providerType := file.Providers[candidate.Provider].Type
+			if err := validateBedrockTarget(path, providerType, candidate.Model); err != nil {
+				return err
+			}
 			if err := validateServerFallbacks(path, candidate.ServerFallbacks, providerType); err != nil {
 				return err
 			}
@@ -271,6 +295,13 @@ func (file File) ResolveProviderSecrets(lookupEnv LookupEnv) (map[string]Resolve
 	values := make(map[string]string)
 	resolved := make(map[string]ResolvedProvider, len(file.Providers))
 	for name, provider := range file.Providers {
+		if provider.Type == "bedrock" {
+			resolved[name] = ResolvedProvider{Type: provider.Type, Region: provider.Region}
+			continue
+		}
+		if strings.TrimSpace(provider.APIKeyEnv) == "" {
+			return nil, fmt.Errorf("config: providers.%s.apiKeyEnv is required", name)
+		}
 		value, exists := values[provider.APIKeyEnv]
 		if !exists {
 			var ok bool

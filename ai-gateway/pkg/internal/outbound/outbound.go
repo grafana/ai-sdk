@@ -1,6 +1,7 @@
 package outbound
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -21,7 +22,8 @@ const (
 	outboundMaxIdleConnsPerHost   = 8
 	outboundMaxConnsPerHost       = 32
 
-	eventStreamMediaType = "text/event-stream"
+	eventStreamMediaType    = "text/event-stream"
+	awsEventStreamMediaType = "application/vnd.amazon.eventstream"
 )
 
 var (
@@ -29,10 +31,9 @@ var (
 	ErrResponseTooLarge = errors.New("gateway outbound: response exceeds byte limit")
 )
 
-// NewModelClient returns the streaming client shared by every provider type.
-// It rejects redirects and bounds the wait for response headers. It bounds the
-// decompressed body of each response independently, except a text/event-stream
-// body, which the provider decodes incrementally and time bounds.
+// NewModelClient returns the shared model client. It rejects redirects and
+// limits response headers and decoded bodies, with a provider-specific
+// exception for incrementally decoded event streams.
 func NewModelClient(headerTimeout time.Duration, responseBytes int64) (*http.Client, error) {
 	if headerTimeout <= 0 {
 		return nil, fmt.Errorf("gateway outbound: timeout must be positive")
@@ -41,7 +42,7 @@ func NewModelClient(headerTimeout time.Duration, responseBytes int64) (*http.Cli
 		return nil, fmt.Errorf("gateway outbound: response byte limit must be positive")
 	}
 	return &http.Client{
-		Transport:     &boundedTransport{base: newTransport(headerTimeout), limit: responseBytes},
+		Transport:     &boundedTransport{base: newTransport(headerTimeout), bedrock: newHTTP1Transport(headerTimeout), limit: responseBytes},
 		CheckRedirect: rejectRedirect,
 	}, nil
 }
@@ -50,8 +51,13 @@ func NewModelClient(headerTimeout time.Duration, responseBytes int64) (*http.Cli
 // disables connection reuse and HTTP/2 so a failed request is not replayed.
 // The caller owns the probe's deadline and decoded response byte limit.
 func NewProbeTransport(headerTimeout time.Duration) *http.Transport {
-	transport := newTransport(headerTimeout)
+	transport := newHTTP1Transport(headerTimeout)
 	transport.DisableKeepAlives = true
+	return transport
+}
+
+func newHTTP1Transport(headerTimeout time.Duration) *http.Transport {
+	transport := newTransport(headerTimeout)
 	transport.ForceAttemptHTTP2 = false
 	transport.Protocols = new(http.Protocols)
 	transport.Protocols.SetHTTP1(true)
@@ -97,24 +103,80 @@ func rejectRedirect(*http.Request, []*http.Request) error {
 }
 
 type boundedTransport struct {
-	base  http.RoundTripper
-	limit int64
+	base    http.RoundTripper
+	bedrock *http.Transport
+	limit   int64
+}
+
+type bedrockRequestKey struct{}
+
+type bedrockRequest struct {
+	authority string
+	stream    bool
+	onSigned  func(http.Header)
+}
+
+// WithBedrockRequest marks one expected regional Converse operation.
+func WithBedrockRequest(ctx context.Context, authority string, stream bool, onSigned func(http.Header)) context.Context {
+	return context.WithValue(ctx, bedrockRequestKey{}, bedrockRequest{authority: authority, stream: stream, onSigned: onSigned})
 }
 
 func (transport *boundedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	response, err := transport.base.RoundTrip(request)
+	marker, bedrock := request.Context().Value(bedrockRequestKey{}).(bedrockRequest)
+	base := transport.base
+	if bedrock {
+		if !marker.matches(request) {
+			if request.Body != nil {
+				_ = request.Body.Close()
+			}
+			return nil, errors.New("gateway outbound: unexpected Bedrock request")
+		}
+		if marker.onSigned != nil {
+			marker.onSigned(request.Header)
+		}
+		request = request.Clone(request.Context())
+		request.GetBody = nil
+		base = transport.bedrock
+	}
+	response, err := base.RoundTrip(request)
 	if err != nil {
 		return response, err
 	}
-	if response.Body != nil && !isEventStream(response.Header.Get("Content-Type")) {
+	mediaType, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	stream := mediaErr == nil && mediaType == eventStreamMediaType
+	if bedrock {
+		stream = marker.stream && response.StatusCode >= 200 && response.StatusCode < 300
+		if stream && (mediaErr != nil || mediaType != awsEventStreamMediaType) {
+			if response.Body != nil {
+				_ = response.Body.Close()
+			}
+			return nil, errors.New("gateway outbound: unexpected Bedrock stream media type")
+		}
+	}
+	if response.Body != nil && !stream {
 		response.Body = &boundedBody{body: response.Body, remaining: transport.limit}
 	}
 	return response, nil
 }
 
-func isEventStream(contentType string) bool {
-	mediaType, _, err := mime.ParseMediaType(contentType)
-	return err == nil && mediaType == eventStreamMediaType
+func (marker bedrockRequest) matches(request *http.Request) bool {
+	u := request.URL
+	if u.Scheme != "https" || u.Host != marker.authority || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		request.Method != http.MethodPost || request.ContentLength <= 0 || request.Body == nil || request.Body == http.NoBody {
+		return false
+	}
+	escaped, ok := strings.CutPrefix(u.EscapedPath(), "/model/")
+	if !ok {
+		return false
+	}
+	model, operation, ok := strings.Cut(escaped, "/")
+	if !ok || model == "" {
+		return false
+	}
+	if marker.stream {
+		return operation == "converse-stream"
+	}
+	return operation == "converse"
 }
 
 type boundedBody struct {

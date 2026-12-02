@@ -1,0 +1,203 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { once } from "node:events";
+import { crc32 } from "node:zlib";
+
+export const bedrockAuthority = "bedrock-runtime.us-east-2.amazonaws.com:443";
+export const bedrockProfile = "arn:aws:bedrock:us-east-2:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6";
+export const bedrockSignature = "synthetic-reasoning-signature";
+export const bedrockThought = "  synthetic reasoning  ";
+export const bedrockTestCredentials = {
+  AWS_ACCESS_KEY_ID: "DUMMYBEDROCKACCESS",
+  AWS_SECRET_ACCESS_KEY: "dummy-bedrock-secret",
+  AWS_SESSION_TOKEN: "dummy-bedrock-session",
+  AWS_BEARER_TOKEN_BEDROCK: "dummy-ambient-bearer",
+  AWS_REGION: "us-west-2",
+  AWS_EC2_METADATA_DISABLED: "true",
+  AWS_PROFILE: "",
+  AWS_DEFAULT_PROFILE: "",
+  AWS_ENDPOINT_URL: "https://bedrock-endpoint-ignored.invalid",
+  AWS_ENDPOINT_URL_BEDROCK_RUNTIME: "https://bedrock-runtime-endpoint-ignored.invalid",
+};
+
+type FakeBedrockRequest = {
+  path: string;
+  body: Record<string, any>;
+  headers: IncomingMessage["headers"];
+};
+
+function frame(type: string, value: object | string, exception = false) {
+  const header = (key: string, text: string) => {
+    const name = Buffer.from(key);
+    const data = Buffer.from(text);
+    const length = Buffer.alloc(3);
+    length.writeUInt8(7);
+    length.writeUInt16BE(data.length, 1);
+    return Buffer.concat([Buffer.from([name.length]), name, length, data]);
+  };
+  const headers = Buffer.concat([
+    header(":message-type", exception ? "exception" : "event"),
+    header(exception ? ":exception-type" : ":event-type", type),
+    header(":content-type", "application/json"),
+  ]);
+  const payload = Buffer.from(typeof value === "string" ? value : JSON.stringify(value));
+  const prelude = Buffer.alloc(12);
+  prelude.writeUInt32BE(prelude.length + headers.length + payload.length + 4);
+  prelude.writeUInt32BE(headers.length, 4);
+  prelude.writeUInt32BE(crc32(prelude.subarray(0, 8)), 8);
+  const body = Buffer.concat([prelude, headers, payload]);
+  const checksum = Buffer.alloc(4);
+  checksum.writeUInt32BE(crc32(body));
+  return Buffer.concat([body, checksum]);
+}
+
+export async function startBedrock() {
+  const requests: FakeBedrockRequest[] = [];
+  const state = {
+    scenario: "success",
+    release: undefined as (() => void) | undefined,
+    canceled: false,
+  };
+  const usage = { inputTokens: 8, outputTokens: 4, totalTokens: 12, cacheReadInputTokens: 2 };
+  const server = createServer(async (request, response) => {
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      const path = request.url ?? "";
+      requests.push({ path, body, headers: request.headers });
+      await reply(response, path.endsWith("/converse-stream"), body, request.headers);
+    } catch (error) {
+      response.destroy(error as Error);
+    }
+  });
+  async function reply(response: ServerResponse, stream: boolean, body: FakeBedrockRequest["body"], headers: IncomingMessage["headers"]) {
+    const scenario = state.scenario;
+    const options = {
+      "x-amzn-requestid": "bedrock-native-id",
+      "content-type": stream ? "application/vnd.amazon.eventstream" : "application/json",
+    };
+    if (scenario === "cancel-setup") {
+      await hold(response);
+      return;
+    }
+    const auth = String(headers.authorization);
+    const signature = auth.split("Signature=")[1] ?? "";
+    const text = scenario === "echo"
+      ? "Capacity is busy: " + [
+          bedrockTestCredentials.AWS_ACCESS_KEY_ID,
+          bedrockTestCredentials.AWS_SECRET_ACCESS_KEY,
+          bedrockTestCredentials.AWS_SESSION_TOKEN,
+          signature,
+        ].join(" ")
+      : "Capacity is busy";
+    const failure = { message: text, type: "ServiceUnavailableException", code: "capacity" };
+    if (scenario === "early") {
+      response.writeHead(503, options).end(JSON.stringify(failure));
+      return;
+    }
+    if (scenario === "incomplete-error") {
+      response.writeHead(400, options).end(JSON.stringify({
+        message: "incomplete-native-prose", type: "ThrottlingException", code: "incomplete-native-code",
+      }) + " ".repeat(16 << 20));
+      return;
+    }
+    if (scenario === "auth-error") {
+      const detail = { message: "private-auth-source" };
+      if (stream) response.writeHead(200, options).end(frame("InvalidSignatureException", detail, true));
+      else response.writeHead(403, options).end(JSON.stringify({ ...detail, __type: "aws.bedrock#InvalidSignatureException" }));
+      return;
+    }
+    if (scenario === "helpful" || scenario === "echo" || scenario === "ordinary-exception") {
+      if (!stream) {
+        response.writeHead(503, { ...options, "x-amz-security-token": bedrockTestCredentials.AWS_SESSION_TOKEN }).end(JSON.stringify(failure));
+      } else {
+        const diagnostic = scenario === "echo"
+          ? JSON.stringify({ ...failure, nested: { "X-Amz-Security-Token": "other-private-header", value: bedrockTestCredentials.AWS_SESSION_TOKEN } })
+            .replaceAll("dummy-bedrock-session", String.raw`\u0064ummy-bedrock-session`)
+          : scenario === "ordinary-exception" ? { ...failure, type: "InvalidSignatureException" } : failure;
+        response.writeHead(200, options).end(frame("serviceUnavailableException", diagnostic, true));
+      }
+      return;
+    }
+    const reasoning = scenario === "reasoning";
+    const tool = scenario === "tool" || scenario === "tool-then-fail";
+    const toolName = body.toolConfig?.tools?.[0]?.toolSpec?.name ?? "weather";
+    if (!stream) {
+      const content = tool ? [{ toolUse: { toolUseId: "bedrock-tool-1", name: toolName, input: { city: "Oslo" } } }] : [{ text: "bedrock ok" }];
+      if (reasoning) content.unshift({ reasoningContent: { reasoningText: { text: bedrockThought, signature: bedrockSignature } } } as any);
+      response.writeHead(200, options).end(JSON.stringify({ output: { message: { role: "assistant", content } }, stopReason: tool ? "tool_use" : "end_turn", usage, additionalModelResponseFields: { delta: { stop_sequence: "synthetic-stop" } } }));
+      return;
+    }
+    response.writeHead(200, options);
+    const event = (name: string, data: object) => response.write(frame(name, data));
+    const delta = (contentBlockIndex: number, data: object) => event("contentBlockDelta", { contentBlockIndex, delta: data });
+    const end = (contentBlockIndex: number) => event("contentBlockStop", { contentBlockIndex });
+    event("messageStart", { role: "assistant" });
+    let index = 0;
+    if (reasoning) {
+      delta(index, { reasoningContent: { text: bedrockThought } });
+      delta(index, { reasoningContent: { signature: bedrockSignature } });
+      end(index++);
+    }
+    if (tool) {
+      event("contentBlockStart", { contentBlockIndex: index, start: { toolUse: { toolUseId: "bedrock-tool-1", name: toolName } } });
+      delta(index, { toolUse: { input: '{"city":"Oslo"}' } });
+    } else {
+      delta(index, { text: scenario === "ordinary-raw" ? String(headers["x-amz-date"]) : "bedrock ok" });
+    }
+    if (scenario === "hold" || scenario === "cancel") {
+      await hold(response);
+      if (response.destroyed) return;
+    }
+    if (scenario === "oversized-frame") {
+      const prelude = Buffer.alloc(12);
+      prelude.writeUInt32BE((16 << 20) + 1);
+      prelude.writeUInt32BE(crc32(prelude.subarray(0, 8)), 8);
+      response.end(prelude);
+      return;
+    }
+    if (scenario === "long") {
+      const payload = "z".repeat(1 << 20);
+      for (let i = 0; i < 17; i++) {
+        if (!delta(index, { text: payload })) {
+          await once(response, "drain");
+        }
+      }
+    }
+    end(index);
+    if (scenario === "late" || scenario === "tool-then-fail") {
+      response.end(frame("modelStreamErrorException", failure, true));
+      return;
+    }
+    event("messageStop", { stopReason: tool ? "tool_use" : "end_turn" });
+    event("metadata", {
+      usage, metrics: { latencyMs: 12 },
+      ...(scenario === "ordinary-raw" ? { application: { type: "InvalidSignatureException", date: headers["x-amz-date"] } } : {}),
+    });
+    response.end();
+  }
+  async function hold(response: ServerResponse) {
+    await new Promise<void>(resolve => {
+      state.release = resolve;
+      response.once("close", () => {
+        if (!response.writableEnded) state.canceled = true;
+        resolve();
+      });
+    });
+    state.release = undefined;
+  }
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (address == null || typeof address === "string") throw new Error("Bedrock fake did not bind TCP");
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    requests,
+    state,
+    async stop() {
+      state.release?.();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    },
+  };
+}

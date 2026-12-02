@@ -101,6 +101,14 @@ func TestDecodeRequest_RoutingRefusals(t *testing.T) {
 	}
 }
 
+func TestDecodeRequest_DoesNotEnableBedrockWorkload(t *testing.T) {
+	const accounts = `{"byok":{"bedrock":[{"accessKeyId":"dummy-key","secretAccessKey":"dummy-secret","region":"us-east-2"}]}}`
+	result, err := decodeGateway("bedrock/amazon.nova-lite-v1:0", json.RawMessage(accounts))
+	require.ErrorIs(t, err, ErrInvalidSelector)
+	assert.Zero(t, result)
+	assert.NotContains(t, err.Error(), "dummy-secret")
+}
+
 func TestDecodeRequest_LargeFallbackAccounts(t *testing.T) {
 	const fallbackAccounts = 1000
 	openai := make([]map[string]string, fallbackAccounts)

@@ -452,6 +452,47 @@ and [OpenAI](openai.md#configure-a-call) examples. Choose a model that supports
 the files, tools and settings your application needs. With fallback, include
 settings for each provider that may receive the call.
 
+For an [operator Bedrock route](#configure-an-operator-bedrock-model),
+ProviderWire V4 accepts the Bedrock `amazonBedrock` option namespace and the
+legacy `bedrock` alias. A non-null modern entry takes precedence. Supported
+settings include request metadata, guardrails, service tier and model-specific
+inference fields. Native fields cannot replace the mapped messages, tool
+ownership or selected AWS project. Reasoning signatures are opaque: replay
+them with the returned reasoning in the same conversation on a compatible
+Bedrock model. Chat Completions and Anthropic Messages do not carry that
+continuation metadata.
+
+## Configure an operator Bedrock model
+
+An operator can change the backend for an existing public alias without
+changing caller credentials or its Gateway protocol. Add these entries to the
+operator's model catalog:
+
+```yaml
+providers:
+  aws-east: { type: bedrock, region: us-east-2 }
+models:
+  balanced:
+    name: Balanced
+    aliases: [assistant]
+    primary: { provider: aws-east, model: 'us.anthropic.claude-sonnet-4-6' }
+```
+
+Set `region` explicitly on each instance. Use a Converse model ID or an
+inference profile ID or ARN. The plugin signs requests to the regional Bedrock
+Runtime endpoint using its AWS workload credential chain. Neither `apiKeyEnv`
+nor `baseURL` is supported for Bedrock; ambient bearer, region and inference
+endpoint settings do not override the instance. Give the workload
+`bedrock:InvokeModel` for unary calls and `bedrock:InvokeModelWithResponseStream`
+for streaming, scoped to the authorized models or profiles and their required
+resources. See [AWS Converse permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html).
+
+Startup checks the catalog without contacting AWS or checking invocation
+permissions. Only callers authorized for the operator catalog can discover
+and invoke these IDs and aliases. Bedrock is not available through BYOK or
+saved stack catalogs. To roll back, restore the previous target for the alias
+and remove the Bedrock instance when no routes use it.
+
 ## Structured output
 
 The SDK's [structured output helpers](../guides/structured-output.md) work with
