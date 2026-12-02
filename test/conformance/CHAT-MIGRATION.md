@@ -1,78 +1,99 @@
 # Chat command-contract migration ledger
 
-The existing required Chat task owns all assertions below until cutover. This is
-an assertion inventory, not a support matrix or permission to delete tests.
-All rows below use the platform test host and the mounted Chat API unless noted.
-`R`, `C` and `A` mean native OpenAI Responses, OpenAI-compatible Chat and
-Anthropic Messages, respectively. An arrow between native backends is an ordered
-fallback chain, not a second inbound API.
+The existing required Chat task still owns every assertion below until cutover.
+The unified rows run in shadow and do not establish deployed Grafana or live
+provider support. All use the mounted Chat API on the platform test host.
+Protocol rows use the self-hosted topology and synthetic offline backends.
+Their integration and backend translation assertions do not establish native
+byte parity; no recorded or upstream input was changed or substituted.
+
+## Row keys
+
+Use `--row inbound/<scenario>/<backend>/<client>`, replacing the abbreviations
+below with these exact keys. For example, Go / R with `chat-unary-identity`
+expands to `inbound/chat-unary-identity/openai-responses/openai-go`.
+
+| Key | Row segment |
+| --- | --- |
+| Go | `openai-go` (v3.108.0) |
+| Node | `openai-node` (7.65.0) |
+| R | `openai-responses` |
+| C | `openai-chat-completions` |
+| A | `anthropic-messages` |
+| R → R/C/A | `openai-responses-to-` followed by the target segment; ordered primary then fallback |
+
+Every scripted request checks the exact native path, backend credential role,
+resolved model, and attempt count. Storage is disabled on R/C native requests.
+Negative requests that are refused before routing expect zero attempts. Native
+counts, paths, and credential roles are checked independently of the SDK.
 
 ## Initial overlap
 
-| Legacy file / assertion group | Client and backend | New row / assertions | Verification |
-| --- | --- | --- | --- |
-| `command_test.go` → `TestOfficialSDKRealCommand/stream` (no tools) | Go / R | `inbound/chat-text-stream/openai-responses/openai-go`: clean SDK iteration, one choice with `hello`, requested usage total 5 | Verified on Linux in both full inbound runs (see below) |
-| `command.test.ts` → `openai` / `withTools=false` stream | Node / R | `inbound/chat-text-stream/openai-responses/openai-node`: `hello`, one terminal reason, usage 5 | Verified on Linux in both full runs and the exact Node rerun |
-| Both command files → synthetic Responses handler native path and backend auth | Go and Node / R | Both rows assert the translated `POST /v1/responses` and backend bearer credential, with alias-resolved model, user input, `stream:true`, `store:false` and exactly one request | Native request and credential role verified on Linux; wrong native request and inbound-token substitution rejected in focused tests |
-
-The [Linux job](https://github.com/grafana/ai-sdk/actions/runs/46944311297/job/143687933708)
-verified both full inbound runs (2/2 each) and the filtered Node rerun (1/1)
-at `eb2e4621` under the platform test host. See the
-[reports](https://github.com/grafana/ai-sdk/actions/runs/46944311297/artifacts/15642010450).
-
-The new SDK assertions also require `stop` and one usage-only chunk. This is
-not a raw `[DONE]`, held-open incrementality, tool, fallback or catalog check.
-The Node legacy backend uses `gpt-4o-mini`; the shared scenario uses the Go
-case's `gpt-4.1`. Carry forward the Node identity assertions separately.
-
-## Go command assertions still owned by legacy
-
-| `command_test.go` source | Backend | SDK / inbound assertions to migrate | Native / lifecycle assertions to migrate |
-| --- | --- | --- | --- |
-| `TestOfficialSDKRealCommand/unary and native identity` | R | Native model, ID, creation time, `hello`, usage 5 | Model, `store:false` |
-| `warning extension through official SDK` | R | Unary `grafana` extra field parses and contains the `seed` warning; streamed extra field survives and stream closes cleanly | Keep SDK raw-field observation rather than relying on accumulation |
-| `raw semantic defaults across modes` (raw HTTP and SDK rejection) | R | Unary/streamed success, streamed raw `[DONE]`, explicit storage refusal with typed 400 | Omitted/null/false storage and strict variants map to the tested defaults; `store:true` adds no attempt |
-| `tools strict default and continuation` | R | One tool, `tool_calls`, tool-result continuation returns `hello` | Native strict defaults false; retain the existing continuation scenario and add explicit outbound call-ID observation at migration |
-| `stream` (tools variant) | R | Accumulated choice, one tool, joined `{"city":"Rio"}`, usage 5, clean end | Preserve fragmented native response input and provider credential/path checking |
-| `structured and reasoning` | R | Structured JSON and successful reasoning request | Native `text.format.strict` and `reasoning.effort:"high"` |
-| `structured strictness and invalid output` | R | Valid JSON for strict variants; invalid data yields typed 502 unary and SDK stream error | Preserve `answer` format name and omitted/false/true strictness |
-| `stream remains incremental and cancellation reaches backend` | R | First `hello` while upstream stays open, then client abort | Native disconnect signal and exactly one attempt |
-| `auth resolution route and safe failure` | R | Typed 401, typed 404, undeclared/wrong-method route errors, safe 503 | Invalid token adds zero attempts; private upstream text absent from route/SDK errors |
-| `TestOfficialSDK_HeterogeneousFallback` | R → C | Unary native ID/model/tool; streamed ID, creation time and accumulated tool | Four ordered requests across unary and stream; `store:false`, `parallel_tool_calls:false`, no camel-case duplicate |
-| `TestOfficialSDK_CloudAccess` | R | Cloud namespace service account rejected; platform-minted internal service token succeeds with `hello` | Zero rejected requests, one successful request, distinct inbound credential role |
-| `TestOfficialSDK_AnthropicFallback` | R → A | Unary native ID/model/usage, text or tool; tool continuation; streamed native ID, assembled text/args and usage, clean close | Ten requests in order; Responses storage disabled, Anthropic disable-parallel mapping, native path and key |
-| `TestOfficialSDK_HostDeadline` | R | Host deadline errors before the longer SDK deadline and within the tested bound | One attempt, native cancellation observed |
-| `startCommandWithOptions` / `TestMain` | Per case | Bounded readiness/clean exit | No fake backend key in stderr, no race reports, owned build/process/temp cleanup |
-
-## Node command assertions still owned by legacy
-
-| `command.test.ts` assertion group | Backend | SDK / inbound assertions to migrate | Native / lifecycle assertions to migrate |
-| --- | --- | --- | --- |
-| Plain unary `unary` | R, C, A | Per-backend ID/model, text, total usage, absence of native key in result | Native route/key; `store:false` for R/C |
-| `warned` and `warningStream` | A | Unsupported `seed` warning, stream raw extension, model/ID on chunks | Same native route/key assertions |
-| `mixed` loop (both modes) | R → R/C/A | `tool_calls` terminal in both modes, fallback identity in stream | Two attempts per mode; primary storage/parallel flags false, correct fallback mapping and no camel-case alias |
-| `partial`, `partialStream` and unary `empty` | C | Partial tool arguments remain partial on `length`; empty text is successful `stop` | Distinct synthetic partial and empty responses |
-| `called` / `continued` | R, C, A | `tool_calls`, `call_weather`, continuation produces `hello` | Preserve role-specific continuation payloads; assert matching native tool ID when migrated |
-| `withTools` stream loop | R, C, A | One finish, usage 5, parsed assembled arguments or plain text (R/plain overlaps above) | Native route/key and R/C store assertions |
-| `n:2` rejection | R, C, A | Typed 400 | No incremental request count |
-| `emptyArgumentsNext` | A | Exactly one `{}` argument fragment; one `tool_calls` finish | Empty native tool input |
-| `failNext` / fallback | A → A | Fallback native alias/model and text; tool fallback completes | Two attempts on pre-output 503 |
-| `completion` / `parsed` | R, C | JSON schema output and Zod SDK helper projection | Same route/key/storage assertions |
-| `holdNext` / cancellation / recovery | R, C | First text visible while held, abort; subsequent completion works | Native cancellation and exactly one attempt before recovery |
-| `truncateNext` | A → A | SDK rejects after visible `hello` | One attempt; no replay/fallback after output |
-| Shared host lifecycle | R, C, A | Ready host, clean bounded process exit | No race reports, closed replay connections and temporary artifacts removed |
-
-## Stored catalog assertions still owned by legacy
-
-| `catalog_test.go` assertion group (Go / R) | SDK / inbound assertions to migrate | Native / lifecycle assertions to migrate |
+| Legacy file / assertions | Client / backend | Row and replacement assertions |
 | --- | --- | --- |
-| `TestOfficialSDK_StackCatalog/{self-hosted,cloud}` → `saveSDKCatalog` | Catalog creation returns 201 and stored route invokes by alias | Distinct secure key; test-only native endpoint proxy/CA |
-| Catalog unary | One choice, `hello`, `gpt-4o`, no catalog key in raw JSON | Exactly one catalog hit, model `gpt-4o`, store disabled |
-| Catalog streaming | Native model and key redaction on chunks, full text, exactly one `stop`, one usage-only chunk with total 5, clean end | Two accumulated catalog hits, native model and stream flag; zero operator hits |
-| Namespace route after catalog request | Cloud rejects with typed 400; self-hosted resolves `gpt-4.1` | Catalog count unchanged in both modes; operator zero in cloud, one in self-hosted |
-| Catalog host lifecycle | Bounded/clean process with race-instrumented test build | Cleanup of proxy, CA and plugin resources; retain independent operator and catalog capture |
+| `command_test.go` → `TestOfficialSDKRealCommand/stream` (no tools) | Go / R | `chat-text-stream`: clean iteration, one choice with `hello`, one `stop`, requested usage-only total 5 |
+| `command.test.ts` → `openai` / `withTools=false` stream | Node / R | `chat-text-stream`: `hello`, one `stop`, requested usage-only total 5; Node's original model separately covered by `chat-tool-stream` |
+| Both command files → synthetic Responses handler native path and backend auth | Go and Node / R | `chat-text-stream`: one translated `POST /v1/responses`, native bearer role, resolved model, input, `stream:true`, `store:false` |
 
-For each migrated group, add the exact replacement row and assertion, client,
-backend, host and same-candidate verification result. Keep the legacy task
-required until every entry is reconciled, including the raw checks and assertions
-inside the synthetic backend handlers.
+Both rows passed the [initial Linux job](https://github.com/grafana/ai-sdk/actions/runs/46944311297/job/143687933708)
+at `eb2e4621`: 2/2 cold, 2/2 warm, and the filtered Node rerun 1/1. They
+are not raw `[DONE]`, held-open incrementality, tool, fallback or catalog tests.
+
+## Go protocol assertions
+
+| `command_test.go` source | Row / client / backend | SDK and native replacement assertions |
+| --- | --- | --- |
+| `TestOfficialSDKRealCommand/unary and native identity` | `chat-unary-identity` / Go / R | Native ID, `gpt-4.1`, creation time, `hello`, usage 5; native model and storage |
+| `warning extension through official SDK` | `chat-warnings` / Go / R | Parse the raw `grafana` extra field; first unary warning is `seed`; individual stream chunk exposes parsed extension, clean SDK iteration and close |
+| `raw semantic defaults across modes` | `chat-semantic-defaults` / Go/raw / R | Raw 12-case unary/stream matrix (null/false storage × null/false/true strictness); streamed `[DONE]`; backend storage remains false and tool strictness tracks the override; SDK `store:true` gives typed 400 with no additional attempt |
+| `tools strict default and continuation` | `chat-tool-continuation` / Go / R | One SDK tool and `tool_calls` terminal; use the actual returned ID; second response `hello`; first native tool strictness defaults false, two ordered requests, and the native call and output IDs match with result `sunny` |
+| `stream` (tools variant) | `chat-tool-stream` / Go / R | SDK accumulator, one tool and semantic `{"city":"Rio"}` after split native deltas, requested usage 5 and clean close |
+| `structured and reasoning` | `chat-structured`, `chat-reasoning` / Go / R | Valid structured result and strict format; successful call on `o3-mini` with native `reasoning.effort:"high"` |
+| `structured strictness and invalid output` | `chat-structured`, `chat-structured-invalid` / Go / R | Valid result and native format name `answer` with omitted/false/true strictness; invalid schema result gives typed unary 502 and an SDK stream-iteration error |
+| `TestOfficialSDK_HeterogeneousFallback` | `chat-parallel-fallback` / Go / R → C | Unary native ID/model and one tool, streamed fallback ID/creation time and accumulated tool; four ordered attempts; canonical `parallel_tool_calls:false`, no camel-case alias, storage disabled on both dialects |
+| `TestOfficialSDK_AnthropicFallback` | `chat-parallel-fallback-anthropic` / Go / R → A | Unary native ID/model/text or one tool and usage 5, tool continuation returns `hello`; clean streamed ID, text or assembled arguments and usage 5; ten ordered attempts, native Responses storage and Anthropic `disable_parallel_tool_use`, path and key; native continuation matches tool ID and result |
+
+## Node protocol assertions
+
+| `command.test.ts` source | Row / client / backend | SDK and native replacement assertions |
+| --- | --- | --- |
+| `unary` | `chat-unary-identity` / Node / R, C, A | Per-backend native ID/model, text and usage; original `gpt-4o-mini` R and C models, native route/credential and R/C storage |
+| `warned` / `warningStream` | `chat-warnings` / Node / A | Unsupported `seed` warning in unary, individual chunk warning, native model and ID on chunks |
+| `mixed` (unary and stream) | `chat-parallel-fallback` / Node / R → R, C, A | Tool finish in both modes and streamed fallback ID; exactly two attempts per mode; primary R and fallback R/C storage and canonical `parallel_tool_calls:false` with no camel alias; A uses `disable_parallel_tool_use` |
+| `partial`, `partialStream`, unary `empty` | `chat-partial-and-empty` / Node / C | Exact incomplete `{"city":` arguments with `length` in unary and stream; separate empty text with successful `stop` |
+| `called` / `continued` | `chat-tool-continuation` / Node / R, C, A | Real SDK tool call `call_weather`, actual returned ID used for `sunny`, second-turn text `hello`; matching native `function_call_output.call_id`, Chat `tool_call_id`, or Anthropic `tool_result.tool_use_id`, with two requests |
+| `withTools` loop | `chat-tool-stream` / Node / R, C, A | Original models, one finish and usage 5 in each mode; plain text or parsed assembled tool arguments |
+| `n:2` rejection | `chat-multiple-choices-refused` / Node / R, C, A | Typed SDK 400 with no native attempts |
+| `emptyArgumentsNext` | `chat-empty-tool-args` / Node / A | Native empty input emits exactly one `{}` SDK argument fragment and a single `tool_calls` finish |
+| `completion` / `parsed` | `chat-structured` / Node / R, C | Valid JSON and real Zod SDK helper projection; R native schema name and strictness; C keeps the original non-opted-in topology, native `json_object` and SDK unsupported-schema diagnostic; original paths, keys and storage |
+
+## Shadow verification
+
+The [first shadow job](https://github.com/grafana/ai-sdk/actions/runs/46947943237/job/143701265120)
+at `a623fd0c` checked the two initial text rows and the new Node/R continuation
+(3/3 cold), reran the exact continuation (1/1 warm), and ran the legacy task
+at the same candidate SHA (exit 0). The sensitivity test passed the captured
+SDK outcome and native requests through the row's own assertions, then changed
+only the observed outbound result ID: the native assertion rejected it while
+the SDK outcome still passed.
+
+The [full shadow job](https://github.com/grafana/ai-sdk/actions/runs/46952639818/job/143718209010)
+at `21fcdb4e` verified every protocol row in this ledger: 32/32 passed and
+invoked, with no aggregate errors. The exact Node/R continuation passed and
+the corrupt-ID witness independently rejected the changed native ID. The
+standalone suite returned exit 0 on the same candidate SHA. See the
+[sanitized evidence](https://github.com/grafana/ai-sdk/actions/runs/46952639818/artifacts/15643953106).
+The platform cases below remain legacy-owned; this is not a cutover.
+
+## Platform assertions kept in the legacy suite
+
+| Legacy source | Client / backend | Assertions kept for platform cutover |
+| --- | --- | --- |
+| Go `TestOfficialSDKRealCommand/stream remains incremental and cancellation reaches backend`; Node `holdNext` / cancellation / recovery | Go/R; Node/R,C | First `hello` while upstream stays open; client abort, native disconnect and one attempt; Node successfully recovers on the next request |
+| Go `auth resolution route and safe failure` | Go / R | Typed 401 and zero attempts, typed 404, undeclared/wrong-method routes, 503 and safe upstream error redaction |
+| Go `TestOfficialSDK_CloudAccess` | Go / R | Namespace service account rejected before invocation; platform-minted internal service credential succeeds with `hello` and exactly one native hit |
+| Go `TestOfficialSDK_HostDeadline` | Go / R | Host deadline wins before SDK deadline; bounded error, one attempt and native disconnect |
+| Node `unary` key-redaction assertion; Node `failNext` / `toolFallback` | Node / R,C,A for redaction; A → A for fallback | No leaked native credential; pre-output 503 selects the alternate Anthropic model and consumes exactly two attempts; follow-on tool call finishes (without a second forced failure) |
+| Node `truncateNext` on `public/fallback` | Node / A → A | SDK rejects after visible `hello`; no replay, exactly one attempt |
+| Go `startCommandWithOptions` / `TestMain`, Node shared host lifecycle | Per case | Bounded startup and clean process exit, Go stderr credential absence, no race reports, closed connections and cleaned resources |
+| `catalog_test.go` → `TestOfficialSDK_StackCatalog/{self-hosted,cloud}` / `saveSDKCatalog` | Go / R | Catalog save returns 201; distinct secure credential and isolated test endpoint/CA; alias resolves to `gpt-4o`, unary and streamed completions redact key, visible text/terminal/usage, exactly two catalog calls and zero operator calls; cloud namespace rejects with 400 and self-hosted resolves `gpt-4.1` with only one operator call; bounded cleanup and no race reports |
