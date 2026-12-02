@@ -279,7 +279,6 @@ func observeSettings(req *http.Request) ([]bool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("copy messages settings request: %w", err)
 	}
-	defer reader.Close()
 	type cache struct {
 		Control struct{ Type string } `json:"cache_control"`
 	}
@@ -293,8 +292,9 @@ func observeSettings(req *http.Request) ([]bool, error) {
 		} `json:"tool_choice"`
 		Output struct{ Effort string } `json:"output_config"`
 	}
-	if err := json.NewDecoder(reader).Decode(&sent); err != nil {
-		return nil, fmt.Errorf("decode outgoing messages settings request: %w", err)
+	decodeErr := json.NewDecoder(reader).Decode(&sent)
+	if err := errors.Join(decodeErr, reader.Close()); err != nil {
+		return nil, fmt.Errorf("read outgoing messages settings request: %w", err)
 	}
 	return []bool{sent.Thinking.Type == "adaptive", sent.Control.Type == "ephemeral",
 		len(sent.System) == 1 && sent.System[0].Control.Type == "ephemeral",
