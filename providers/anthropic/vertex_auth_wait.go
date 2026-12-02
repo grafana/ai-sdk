@@ -91,7 +91,7 @@ func (w *vertexCredentialWait) refresh(flight *vertexTokenFlight, cancel context
 	tok, err := vertexSourceToken(w.source)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if ctxErr := flight.ctx.Err(); ctxErr != nil {
+	if ctxErr := vertexContextErr(flight.ctx); ctxErr != nil {
 		tok, err = nil, ctxErr
 	}
 	if err == nil {
@@ -107,6 +107,16 @@ func vertexSourceToken(source oauth2.TokenSource) (tok *oauth2.Token, err error)
 	return source.Token()
 }
 
+func vertexContextErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
 type vertexModelTransport struct {
 	base http.RoundTripper
 	wait *vertexCredentialWait
@@ -115,9 +125,9 @@ type vertexModelTransport struct {
 func (t vertexModelTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	ctx := r.Context()
 	tok, tokenErr := t.wait.token(ctx)
-	err := ctx.Err()
+	err := vertexContextErr(ctx)
 	if err == nil {
-		err = t.wait.lifetime.Err()
+		err = vertexContextErr(t.wait.lifetime)
 	}
 	if err == nil && tokenErr != nil {
 		err = fmt.Errorf("%w: %w", ErrVertexTokenSource, tokenErr)

@@ -98,32 +98,70 @@ func TestVertexCredentialError_Classification(t *testing.T) {
 	}
 }
 
-func TestVertexCredentialError_IndependentFlightDeadline(t *testing.T) {
+func TestVertexCredentialError_ElapsedDeadline(t *testing.T) {
 	for _, streaming := range []bool{false, true} {
-		t.Run(fmt.Sprintf("stream=%t", streaming), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				lifetime := t.Context()
-				wait := newVertexCredentialWait(lifetime)
-				wait.timeout = time.Second
-				creds := &google.Credentials{TokenSource: vertexTokenSourceFunc(func() (*oauth2.Token, error) {
-					<-wait.exchangeContext().Done()
-					return nil, errors.New("source unwinding after flight deadline")
-				})}
-				client := &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
-					t.Error("timed-out token flight must not send inference")
-					return nil, errors.New("unexpected inference")
-				})}
-				m := newVertexModel("claude-sonnet-4-5", []Option{WithHTTPClient(client), WithRequestOptions(option.WithMaxRetries(0))})
-				err := m.configureVertexClient(lifetime, "us-east5", "configured-project", creds, wait, "")
-				require.NoError(t, err)
-				err = callVertexForError(t.Context(), m, streaming)
-				assert.ErrorIs(t, err, ErrVertexTokenSource)
-				assert.ErrorIs(t, err, context.DeadlineExceeded)
-				assert.NoError(t, lifetime.Err())
+		for _, duringModelLifetime := range []bool{false, true} {
+			t.Run(fmt.Sprintf("stream=%t/model_deadline=%t", streaming, duringModelLifetime), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					const waitTime = time.Second
+					lifetime := t.Context()
+					if duringModelLifetime {
+						lifetime = vertexDeadlineBeforeNotification{lifetime, time.Now().Add(waitTime)}
+					}
+					wait := newVertexCredentialWait(lifetime)
+					wait.timeout = 2 * waitTime
+					if !duringModelLifetime {
+						wait.timeout = waitTime
+					}
+					creds := &google.Credentials{TokenSource: vertexTokenSourceFunc(func() (*oauth2.Token, error) {
+						time.Sleep(waitTime)
+						return nil, errors.New("source returned before deadline notification")
+					})}
+					client := &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+						t.Error("timed-out token flight must not send inference")
+						return nil, errors.New("unexpected inference")
+					})}
+					m := newVertexModel("claude-sonnet-4-5", []Option{WithHTTPClient(client), WithRequestOptions(option.WithMaxRetries(0))})
+					err := m.configureVertexClient(lifetime, "us-east5", "configured-project", creds, wait, "")
+					require.NoError(t, err)
+					err = callVertexForError(t.Context(), m, streaming)
+					assert.Equal(t, !duringModelLifetime, errors.Is(err, ErrVertexTokenSource))
+					assert.ErrorIs(t, err, context.DeadlineExceeded)
+					assert.NoError(t, lifetime.Err())
+				})
 			})
-		})
+		}
 	}
 }
+
+func TestVertexCredentialError_ShorterTokenHTTPTimeout(t *testing.T) {
+	key := serviceAccountKey(t, nil)
+	synctest.Test(t, func(t *testing.T) {
+		lifetime, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+			defer func() { _ = r.Body.Close() }()
+			assert.Equal(t, fakeTokenURL, r.URL.String(), "a token timeout must not send inference")
+			ctx, stop := context.WithTimeout(r.Context(), time.Second)
+			defer stop()
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})}
+		m := newVertexForTokenTest(t, lifetime, false, key, client)
+		err := callVertexForError(t.Context(), m, false)
+		assert.ErrorIs(t, err, ErrVertexTokenSource)
+		assert.ErrorContains(t, err, context.DeadlineExceeded.Error())
+		assert.NotErrorIs(t, err, context.Canceled)
+		assert.NoError(t, lifetime.Err())
+	})
+}
+
+type vertexDeadlineBeforeNotification struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c vertexDeadlineBeforeNotification) Deadline() (time.Time, bool) { return c.deadline, true }
 
 func callVertexForError(ctx context.Context, m provider.LanguageModel, streaming bool) error {
 	if streaming {
