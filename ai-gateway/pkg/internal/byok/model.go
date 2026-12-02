@@ -72,15 +72,18 @@ func New(request Request, placements []routing.Placement, client *http.Client) (
 	return chain, nil
 }
 
-func newCandidate(destination Destination, account nativemodel.Config, client *http.Client) (provider.LanguageModel, error) {
+func newCandidate(destination Destination, account account, client *http.Client) (provider.LanguageModel, error) {
 	var candidate provider.LanguageModel
 	var target execution.TargetType
 	switch destination.Provider {
 	case Anthropic:
-		candidate = nativeoptions.Model{LanguageModel: nativemodel.NewAnthropic(account, destination.Model, client), Validate: anthropicOptions}
+		candidate = nativeoptions.Model{LanguageModel: nativemodel.NewAnthropic(account.Config, destination.Model, client), Validate: anthropicOptions}
 		target = execution.TargetAnthropic
 	case OpenAI:
-		candidate, target = nativemodel.NewOpenAI(account, destination.Model, client), execution.TargetOpenAI
+		candidate, target = nativemodel.NewOpenAI(account.Config, destination.Model, client), execution.TargetOpenAI
+	case Vertex:
+		candidate = nativeoptions.Model{LanguageModel: vertexCandidate{account: account.vertex, modelID: destination.Model, client: client}, Validate: nativeoptions.Vertex}
+		target = execution.TargetAnthropic
 	default:
 		return nil, ErrInvalidSelector
 	}

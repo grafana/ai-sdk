@@ -415,12 +415,12 @@ func TestNew_PlainAccounts(t *testing.T) {
 		name     string
 		provider Provider
 		model    string
-		accounts []nativemodel.Config
+		accounts []account
 	}{
-		{name: "unsupported provider", provider: "bedrock", model: "model", accounts: []nativemodel.Config{{APIKey: "key"}}},
-		{name: "missing model", provider: OpenAI, accounts: []nativemodel.Config{{APIKey: "key"}}},
+		{name: "unsupported provider", provider: "bedrock", model: "model", accounts: []account{{Config: nativemodel.Config{APIKey: "key"}}}},
+		{name: "missing model", provider: OpenAI, accounts: []account{{Config: nativemodel.Config{APIKey: "key"}}}},
 		{name: "missing accounts", provider: OpenAI, model: "model"},
-		{name: "too many accounts", provider: OpenAI, model: "model", accounts: make([]nativemodel.Config, config.MaxProviderAttempts+1)},
+		{name: "too many accounts", provider: OpenAI, model: "model", accounts: make([]account, config.MaxProviderAttempts+1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model, err := newAll(Request{Destinations: []Destination{{Provider: tc.provider, Model: tc.model, Accounts: tc.accounts}}}, http.DefaultClient)
@@ -492,7 +492,8 @@ func TestDecodeRequest_NoSeparateByteLimits(t *testing.T) {
 	request, err := decodeListed("openai/"+modelID, raw, endpoints)
 	require.NoError(t, err)
 	assert.Equal(t, modelID, request.Destinations[0].Model)
-	assert.Equal(t, []nativemodel.Config{account}, request.Destinations[0].Accounts)
+	require.Len(t, request.Destinations[0].Accounts, 1)
+	assert.Equal(t, account, request.Destinations[0].Accounts[0].Config)
 }
 
 func TestNew_HTTPTransportRejectsInvalidHeaders(t *testing.T) {

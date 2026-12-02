@@ -297,8 +297,8 @@ It combines with [Gateway fallback](#configure-fallback) and
 - Routes that share a provider and model are tried once, under the one policy
   the administrator must give that provider and model in every route.
 
-Calls with [your own key](#use-your-own-provider-credentials) send
-`fallbacks` to Anthropic unchanged, without any Gateway policy; your account
+Calls with [your own key](#use-your-own-provider-credentials) to direct
+Anthropic send `fallbacks` unchanged, without any Gateway policy; your account
 pays for the fallback model, including the one Anthropic chooses for
 `"default"`. Either way, when Anthropic switches models, the execution
 overview reports the model that answered as `servedModelId`.
@@ -348,17 +348,53 @@ Read `apiKey` from your server's secret store. Other provider settings still go
 under the provider's own options, such as `openai`.
 
 - Send the key on every call, including follow-up calls in a conversation.
-- List several accounts in priority order to fall back between them. An
-  authentication failure stops the fallback.
-- Leave out `baseURL` to use the provider's own endpoint. Another endpoint
+- List several accounts in priority order. An eligible failure can advance the
+  chain before commitment; a non-retryable inference authentication failure
+  stops it.
+- For direct Anthropic and OpenAI, leave out `baseURL` to use the provider's own endpoint. Another endpoint
   must be one the operator lists in
   [`custom_endpoints`](../../ai-gateway/README.md#custom-endpoints); any other
   gets the `400` BYOK credentials error, which doesn't name the endpoint.
 - OpenAI accounts can also set `organization` and `project`.
 
 Calls with your own key do not use the Gateway's configured models or aliases.
-To see which of your accounts were tried, read the
-[execution overview](#inspect-execution-overviews-and-failures).
+To see the observed provider/model attempts in order, read the
+[execution overview](#inspect-execution-overviews-and-failures). It does not name your accounts.
+
+### Use Claude on Vertex with request credentials
+
+Select `vertex/claude-sonnet-4-6` (or another Claude model available to your
+Google project). Supply `project`, `location`, and `googleCredentials` under
+`providerOptions.gateway.byok.vertex`:
+
+```ts
+providerOptions: {
+  gateway: {
+    byok: {
+      vertex: [{ project, location, googleCredentials: { clientEmail, privateKey } }],
+    },
+  },
+}
+```
+
+In Go, set `BYOK["vertex"]` to ordered `grafana.BYOKAccount` values with
+`Project`, `Location`, and `GoogleCredentials: &grafana.BYOKGoogleCredentials{ClientEmail: clientEmail, PrivateKey: privateKey}`.
+Use only the email and private key from your server's service-account secret,
+not the full key document. The Gateway exchanges the key at Google's fixed
+OAuth endpoint and sends only the resulting bearer token to the built-in Vertex
+endpoint. Vertex BYOK does not accept `baseURL`, deployment identity, operator
+credentials, or saved accounts. It does not provide model discovery.
+
+Malformed accounts, including unused accounts in the request, fail before any
+exchange. An OAuth account rejection such as `invalid_grant` can advance to the
+next candidate before inference. An ordinary non-retryable Vertex inference
+401 or 403 stops the chain. No subsequent account starts after stream
+commitment, including after an error in the selected stream.
+
+Both clients retain submitted credentials in their local `request.body` for
+unary and streaming calls. Do not log that object directly. Omit credentials
+from any copy you capture, or use credential-aware Go logger redaction.
+This local metadata is not a reflection from the Gateway.
 
 ## Route a call to other models and providers
 

@@ -1,6 +1,7 @@
 package byok
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ type Provider string
 const (
 	Anthropic Provider = "anthropic"
 	OpenAI    Provider = "openai"
+	Vertex    Provider = "vertex"
 )
 
 // Destination is one native provider/model of a request and its ordered
@@ -30,7 +32,7 @@ const (
 type Destination struct {
 	Provider Provider
 	Model    string
-	Accounts []nativemodel.Config
+	Accounts []account
 }
 
 // Selector returns the destination's provider/model selector.
@@ -40,6 +42,11 @@ func (d Destination) Selector() string { return string(d.Provider) + "/" + d.Mod
 // destination per fallback model, in order.
 type Request struct {
 	Destinations []Destination
+}
+
+type account struct {
+	nativemodel.Config
+	vertex config.ResolvedVertex
 }
 
 type requestAccount struct {
@@ -64,22 +71,9 @@ func DecodeRequest(selector string, controls routing.Controls, endpoints outboun
 	if !ok {
 		return Request{}, ErrInvalidSelector
 	}
-	var accountsByProvider map[Provider][]requestAccount
-	if controls.BYOK != nil && json.Unmarshal(controls.BYOK, &accountsByProvider) != nil {
-		return Request{}, fmt.Errorf("%w: gateway.byok has unsupported or invalid fields", ErrInvalidRequest)
-	}
-	if accountsByProvider == nil {
-		return Request{}, fmt.Errorf("%w: gateway.byok requires accounts", ErrInvalidRequest)
-	}
-	configs := make(map[Provider][]nativemodel.Config, len(accountsByProvider))
-	for name, accounts := range accountsByProvider {
-		if err := validateAccounts(name, accounts, endpoints); err != nil {
-			return Request{}, err
-		}
-		configs[name] = make([]nativemodel.Config, len(accounts))
-		for i, account := range accounts {
-			configs[name][i] = account.Config
-		}
+	configs, err := decodeAccounts(controls.BYOK, endpoints)
+	if err != nil {
+		return Request{}, err
 	}
 	requested, err := destination(selected, model, configs)
 	if err != nil {
@@ -115,13 +109,70 @@ func parseSelector(selector string) (Provider, string, bool) {
 }
 
 func supportedProvider(name Provider) bool {
-	return name == Anthropic || name == OpenAI
+	return name == Anthropic || name == OpenAI || name == Vertex
+}
+
+func decodeAccounts(raw json.RawMessage, endpoints outbound.CustomEndpoints) (map[Provider][]account, error) {
+	raw = bytes.Trim(raw, " \t\r\n")
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil, fmt.Errorf("%w: gateway.byok requires accounts", ErrInvalidRequest)
+	}
+	invalidFields := fmt.Errorf("%w: gateway.byok has unsupported or invalid fields", ErrInvalidRequest)
+	if raw[0] != '{' || !json.Valid(raw) {
+		return nil, invalidFields
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := decoder.Token(); err != nil {
+		return nil, invalidFields
+	}
+	direct := make(map[Provider][]requestAccount)
+	var vertex []vertexRequestAccount
+	var hasVertex bool
+	for decoder.More() {
+		key, err := decoder.Token()
+		slug, ok := key.(string)
+		if err != nil || !ok {
+			return nil, invalidFields
+		}
+		name := Provider(slug)
+		switch name {
+		case Anthropic, OpenAI:
+			var values []requestAccount
+			if err := decoder.Decode(&values); err != nil {
+				return nil, invalidFields
+			}
+			direct[name] = values
+		case Vertex:
+			var values []vertexRequestAccount
+			if err := decoder.Decode(&values); err != nil {
+				return nil, invalidFields
+			}
+			vertex, hasVertex = values, true
+		default:
+			return nil, fmt.Errorf("%w: unsupported gateway.byok provider", ErrInvalidRequest)
+		}
+	}
+	configs := make(map[Provider][]account, len(direct)+1)
+	for name, accounts := range direct {
+		if err := validateAccounts(name, accounts, endpoints); err != nil {
+			return nil, err
+		}
+		configs[name] = make([]account, len(accounts))
+		for i, value := range accounts {
+			configs[name][i] = account{Config: value.Config}
+		}
+	}
+	if hasVertex {
+		accounts, err := resolveVertexAccounts(vertex)
+		if err != nil {
+			return nil, err
+		}
+		configs[Vertex] = accounts
+	}
+	return configs, nil
 }
 
 func validateAccounts(name Provider, accounts []requestAccount, endpoints outbound.CustomEndpoints) error {
-	if !supportedProvider(name) {
-		return fmt.Errorf("%w: unsupported gateway.byok provider", ErrInvalidRequest)
-	}
 	if len(accounts) == 0 {
 		return fmt.Errorf("%w: gateway.byok requires at least one account per provider", ErrInvalidRequest)
 	}
@@ -147,7 +198,7 @@ func validateAccounts(name Provider, accounts []requestAccount, endpoints outbou
 	return nil
 }
 
-func destination(name Provider, model string, configs map[Provider][]nativemodel.Config) (Destination, error) {
+func destination(name Provider, model string, configs map[Provider][]account) (Destination, error) {
 	accounts := configs[name]
 	if len(accounts) == 0 {
 		return Destination{}, fmt.Errorf("%w: gateway.byok requires accounts for each named provider", ErrInvalidRequest)
