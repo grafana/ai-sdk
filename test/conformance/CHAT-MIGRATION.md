@@ -129,6 +129,11 @@ fallback attempt appended to the actual post-output capture.
   recorded the sole error: missing `inbound/chat-catalog-cloud/openai-responses/openai-go`.
 - [Restored dual enforcement](https://github.com/grafana/ai-sdk/actions/runs/46965395523/job/143764888864):
   legacy and 42/42 inbound rows passed again on merge checkout `f19f8938`.
+- [Post-retirement race](https://github.com/grafana/ai-sdk/actions/runs/46971153766/job/143786030245):
+  general race tests, frozen install, and all 42 inbound rows passed with no
+  standalone step. The verifier identified actual checkout `3f6dde88` (PR
+  head `78813013`). The [PR-head artifact](https://github.com/grafana/ai-sdk/actions/runs/46971153766/artifacts/15655043100)
+  separately retains the mounted row evidence and exact reruns.
 
 The pre-retirement rollback point is `1cf4e830e225ea884e2de4c58b15928d0cc37edc`,
 which has the same tree as the verified dual-enforcement commit `a0af8438`.

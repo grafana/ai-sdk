@@ -12,4 +12,4 @@
 ## 3. Phase C — Retirement
 
 - [x] Remove the standalone suite only after dual enforcement is verified and retirement approved.
-- [ ] Verify the final required check and document rollback before archiving.
+- [x] Verify the post-retirement required check and document rollback before archiving.
