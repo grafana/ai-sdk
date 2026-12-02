@@ -547,7 +547,8 @@ The internal exporter pool owns typed clients through immutable bindings and
 recording leases. A configuration owner must publish authoritative snapshots in
 order for each stack; requests acquire from a published binding rather than
 reconciling arbitrary old snapshots. Matching transport settings reuse clients
-across policy revisions. Changed endpoints, ingestion identities, or credential
+across policy revisions. Returning the current binding from an ordered update
+starts a new idle retention interval for acquisition. Changed endpoints, ingestion identities, or credential
 versions install new bindings; existing recordings can finish on the old target
 while its authority remains valid. Stale bindings cannot acquire again.
 

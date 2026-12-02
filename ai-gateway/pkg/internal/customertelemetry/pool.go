@@ -171,6 +171,7 @@ func (p *Pool[T]) Update(stack Stack, signal Signal, destinations Destinations, 
 	}
 	if old := p.current[key]; old != nil {
 		if old.target.Destination == destination && old.gate.valid() {
+			old.lastUsed = now
 			old.gate.refresh(until)
 			return old, nil
 		}

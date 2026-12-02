@@ -185,3 +185,33 @@ func TestPool_ColdWaitersCancelAndRetire(t *testing.T) {
 		})
 	}
 }
+
+func TestPool_RepublishedBindingSurvivesIdleSweep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := poolTestOptions()
+		o.IdleRetention = 10 * time.Second
+		o.MaintenanceInterval = 4 * time.Second
+		p := newTestPool(t, func(_ context.Context, target ExportTarget, gate *ExportGate) (Resource[*poolTestClient], error) {
+			return poolTestResource(target, gate), nil
+		}, o)
+		stack := testStack(t, "A")
+		initial := poolTestBinding(t, p, stack, "v1")
+		lease := acquireTestLease(t, initial)
+		client := lease.Value()
+		lease.Release()
+		synctest.Wait()
+
+		time.Sleep(11 * time.Second)
+		current := poolTestBinding(t, p, stack, "v1")
+		require.Same(t, initial, current)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		next := acquireTestLease(t, current)
+		assert.Same(t, client, next.Value())
+		next.Release()
+
+		time.Sleep(o.IdleRetention + o.MaintenanceInterval)
+		synctest.Wait()
+		assert.EqualValues(t, 1, client.closed.Load())
+	})
+}
