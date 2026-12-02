@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"maps"
-	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,8 +42,8 @@ type Spec struct {
 // generated Go types, so it sees members of any type. Errors never contain
 // spec content.
 func DecodeSpec(raw json.RawMessage) (Spec, error) {
-	fields, err := decodeObject(raw)
-	if err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
 		return Spec{}, errInvalidSpec
 	}
 	var spec Spec
@@ -55,50 +53,17 @@ func DecodeSpec(raw json.RawMessage) (Spec, error) {
 	if json.Unmarshal(fields[specEnabled], &spec.Enabled) != nil {
 		return Spec{}, errInvalidSpec
 	}
-	spec.Members = map[string]json.RawMessage{}
-	for _, name := range slices.Sorted(maps.Keys(fields)) {
-		if name == specType || name == specEnabled {
-			continue
-		}
-		member, err := canonical(fields[name])
+	delete(fields, specType)
+	delete(fields, specEnabled)
+	for name, raw := range fields {
+		member, err := canonical(raw)
 		if err != nil {
 			return Spec{}, errInvalidSpec
 		}
-		spec.Members[name] = member
+		fields[name] = member
 	}
+	spec.Members = fields
 	return spec, nil
-}
-
-// decodeObject decodes a JSON object's fields and refuses repeated names,
-// which JSON decoding would otherwise resolve silently.
-func decodeObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return nil, errInvalidSpec
-	}
-	fields := map[string]json.RawMessage{}
-	for decoder.More() {
-		token, err := decoder.Token()
-		if err != nil {
-			return nil, err
-		}
-		name, _ := token.(string)
-		if _, repeated := fields[name]; repeated {
-			return nil, errInvalidSpec
-		}
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return nil, err
-		}
-		fields[name] = value
-	}
-	if _, err := decoder.Token(); err != nil {
-		return nil, err
-	}
-	if _, err := decoder.Token(); err == nil {
-		return nil, errInvalidSpec
-	}
-	return fields, nil
 }
 
 func canonical(raw json.RawMessage) (json.RawMessage, error) {
@@ -124,32 +89,26 @@ type Middleware struct {
 	RawSpec json.RawMessage
 }
 
+type middlewareEnvelope struct {
+	metav1.TypeMeta
+	Metadata metav1.ObjectMeta `json:"metadata"`
+	Spec     json.RawMessage   `json:"spec,omitempty"`
+}
+
 // UnmarshalJSON decodes the object's type and metadata and keeps its spec.
-// It reads exactly the fields apiVersion, kind, metadata and spec, so a
-// field whose name only case-folds to one of them is ignored.
 func (m *Middleware) UnmarshalJSON(data []byte) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
+	var envelope middlewareEnvelope
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		return errInvalidObject
 	}
-	m.Middleware = middlewarev1alpha1.Middleware{}
-	for name, target := range map[string]any{"apiVersion": &m.APIVersion, "kind": &m.Kind, "metadata": &m.ObjectMeta} {
-		if raw, ok := fields[name]; ok && json.Unmarshal(raw, target) != nil {
-			return errInvalidObject
-		}
-	}
-	m.RawSpec = fields["spec"]
+	m.Middleware = middlewarev1alpha1.Middleware{TypeMeta: envelope.TypeMeta, ObjectMeta: envelope.Metadata}
+	m.RawSpec = envelope.Spec
 	return nil
 }
 
 // MarshalJSON encodes the object with its raw spec.
 func (m *Middleware) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
-		APIVersion string            `json:"apiVersion,omitempty"`
-		Kind       string            `json:"kind,omitempty"`
-		Metadata   metav1.ObjectMeta `json:"metadata"`
-		Spec       json.RawMessage   `json:"spec,omitempty"`
-	}{m.APIVersion, m.Kind, m.ObjectMeta, m.RawSpec})
+	return json.Marshal(middlewareEnvelope{TypeMeta: m.TypeMeta, Metadata: m.ObjectMeta, Spec: m.RawSpec})
 }
 
 // codec reads Middleware objects without decoding their specs. Its errors are

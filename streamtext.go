@@ -1,6 +1,7 @@
 package aisdk
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -336,7 +337,7 @@ func translateToChunksWithMetadata(part TextStreamPart, cfg uiMessageStreamConfi
 		}
 		return []UIMessageChunk{{Type: ChunkToolInputAvailable, ToolCallID: p.ToolCallID, ToolName: p.ToolName, Input: p.Input, ProviderExecuted: p.ProviderExecuted, Dynamic: dynamic, Title: p.Title, ProviderMetadata: p.ProviderMetadata, ToolMetadata: toolMetadataFromProviderMetadata(p.ProviderMetadata)}}
 	case StreamToolApprovalRequest:
-		return []UIMessageChunk{{Type: ChunkToolApprovalRequest, ApprovalID: p.ApprovalID, ToolCallID: p.ToolCallID, IsAutomatic: p.IsAutomatic, Signature: p.Signature}}
+		return []UIMessageChunk{{Type: ChunkToolApprovalRequest, ApprovalID: p.ApprovalID, ToolCallID: p.ToolCallID, IsAutomatic: p.IsAutomatic, Signature: p.Signature, Reason: p.Reason}}
 	case StreamToolApprovalResponse:
 		approved := p.Approved
 		return []UIMessageChunk{{Type: ChunkToolApprovalResponse, ApprovalID: p.ApprovalID, Approved: approved, Reason: p.Reason, ProviderExecuted: p.ProviderExecuted, ProviderMetadata: p.ProviderMetadata}}
@@ -521,11 +522,10 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 	}
 
 	retryCfg := buildRetryConfig(&cfg.baseConfig)
-	stepNum := 0
 	currentRuntimeContext := cfg.runtimeContext
 
 	for {
-		stepNum++
+		stepNum := len(r.steps)
 		currentModel := model
 		currentMsgs := msgs
 		toolChoice := cfg.toolChoice
@@ -550,7 +550,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		if cfg.prepareStep != nil {
 			result, err := cfg.prepareStep(PrepareStepState{
 				Steps:            r.steps,
-				StepNumber:       len(r.steps),
+				StepNumber:       stepNum,
 				Model:            currentModel,
 				Messages:         currentMsgs,
 				InitialMessages:  initialMessages,
@@ -885,7 +885,7 @@ func (r *StreamTextResult) processStep(
 		StepType:   StepTypeInitial,
 		Model:      stepModel,
 	}
-	if stepNum > 1 {
+	if stepNum > 0 {
 		step.StepType = StepTypeToolResult
 	}
 
@@ -1799,6 +1799,7 @@ func (r *StreamTextResult) executeTools(
 		case ToolApprovalUserApproval:
 			approvalID := generateConfigID(cfg)
 			req := newToolApprovalRequest(approvalID, tc, false)
+			req.Reason = decision.Reason
 			if err := maybeSignToolApproval(cfg.toolApprovalSecret, &req); err != nil {
 				return err
 			}
@@ -1860,7 +1861,7 @@ func (r *StreamTextResult) executeTools(
 	outcomes := make([]toolExecOutcome, len(executable))
 	r.runToolsEmitOnCompletion(ctx, cfg, outcomes, func(i int, emit func(TextStreamPart) error) {
 		et := executable[i]
-		r.executeSingleTool(ctx, step, cfg, et.tc, et.tool, stepContext, currentMsgs, outcomes, et.index, emit)
+		r.executeSingleTool(ctx, step.StepNumber, step.Model, cfg, et.tc, et.tool, stepContext, currentMsgs, outcomes, et.index, emit)
 	})
 
 	// Events went out as each tool completed; results stay in call order.
@@ -1950,7 +1951,8 @@ func (r *StreamTextResult) emitToolApprovalResponse(cfg *streamConfig, resp Tool
 
 func (r *StreamTextResult) executeSingleTool(
 	ctx context.Context,
-	step *StepResult,
+	stepNumber int,
+	model StepModel,
 	cfg *streamConfig,
 	tc ToolCall,
 	tool Tool,
@@ -1962,8 +1964,8 @@ func (r *StreamTextResult) executeSingleTool(
 ) {
 	if cfg.onToolCallStart != nil {
 		cfg.onToolCallStart(OnToolCallStartState{
-			StepNumber: step.StepNumber,
-			Model:      step.Model,
+			StepNumber: stepNumber,
+			Model:      model,
 			ToolCall:   tc,
 		})
 	}
@@ -2018,8 +2020,8 @@ func (r *StreamTextResult) executeSingleTool(
 
 		if cfg.onToolCallFinish != nil {
 			cfg.onToolCallFinish(OnToolCallFinishState{
-				StepNumber: step.StepNumber,
-				Model:      step.Model,
+				StepNumber: stepNumber,
+				Model:      model,
 				ToolCall:   tc,
 				DurationMs: durationMs,
 				Success:    false,
@@ -2061,8 +2063,8 @@ func (r *StreamTextResult) executeSingleTool(
 
 			if cfg.onToolCallFinish != nil {
 				cfg.onToolCallFinish(OnToolCallFinishState{
-					StepNumber: step.StepNumber,
-					Model:      step.Model,
+					StepNumber: stepNumber,
+					Model:      model,
 					ToolCall:   tc,
 					DurationMs: durationMs,
 					Success:    false,
@@ -2094,8 +2096,8 @@ func (r *StreamTextResult) executeSingleTool(
 
 	if cfg.onToolCallFinish != nil {
 		cfg.onToolCallFinish(OnToolCallFinishState{
-			StepNumber: step.StepNumber,
-			Model:      step.Model,
+			StepNumber: stepNumber,
+			Model:      model,
 			ToolCall:   tc,
 			DurationMs: durationMs,
 			Success:    true,
@@ -2197,15 +2199,17 @@ func (r *StreamTextResult) emitPartialOutput(out Output, text string) bool {
 }
 
 func canonicalPartialJSON(data json.RawMessage) (string, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
 	var value any
-	if err := json.Unmarshal(data, &value); err != nil {
+	if err := decoder.Decode(&value); err != nil {
 		return "", err
+	}
+	if len(bytes.Trim(data[decoder.InputOffset():], " \t\r\n")) != 0 {
+		return "", errors.New("aisdk: trailing data after partial JSON value")
 	}
 	canonical, err := json.Marshal(value)
-	if err != nil {
-		return "", err
-	}
-	return string(canonical), nil
+	return string(canonical), err
 }
 
 func (r *StreamTextResult) emitError(err error, onError func(error)) {
@@ -2231,6 +2235,8 @@ type collectedToolApproval struct {
 	toolCall              provider.ContentPart
 	hasExistingToolResult bool
 }
+
+const approvalResumeStepNumber = -1
 
 func (r *StreamTextResult) resolveToolApprovals(ctx context.Context, cfg *streamConfig, msgs []provider.Message) ([]provider.Message, error) {
 	approved, denied, err := collectToolApprovals(msgs)
@@ -2286,17 +2292,10 @@ func (r *StreamTextResult) resolveToolApprovals(ctx context.Context, cfg *stream
 		})
 	}
 
-	// Resume tool execution mirrors upstream's Promise.all fan-out:
-	// approved tools run concurrently and each event is emitted as its tool
-	// completes. The synthetic StepResult uses
-	// StepNumber 0 to signal "pre-step resume execution"; consumers that bucket
-	// telemetry by step should treat it as a resume bucket, not as the first
-	// model step (which uses StepNumber 1).
 	outcomes := make([]toolExecOutcome, len(executable))
-	resumeStep := &StepResult{StepNumber: 0, Model: StepModel{}}
 	r.runToolsEmitOnCompletion(ctx, cfg, outcomes, func(i int, emit func(TextStreamPart) error) {
 		et := executable[i]
-		r.executeSingleTool(ctx, resumeStep, cfg, et.tc, et.tool, cfg.runtimeContext, msgs, outcomes, et.index, emit)
+		r.executeSingleTool(ctx, approvalResumeStepNumber, StepModel{}, cfg, et.tc, et.tool, cfg.runtimeContext, msgs, outcomes, et.index, emit)
 	})
 
 	approvedToolParts := make([]provider.ContentPart, 0, len(executable))
@@ -3029,6 +3028,7 @@ func buildResponseContent(step StepResult) []provider.ContentPart {
 				ToolCallID:      ar.ToolCallID,
 				ToolName:        ar.ToolName,
 				Signature:       ar.Signature,
+				Reason:          ar.Reason,
 				IsAutomatic:     ar.IsAutomatic,
 				ProviderOptions: providerMetadataToOptions(ar.ProviderMetadata),
 			})
@@ -3146,6 +3146,7 @@ func buildResponseContent(step StepResult) []provider.ContentPart {
 				ToolCallID:      ar.ToolCallID,
 				ToolName:        ar.ToolName,
 				Signature:       ar.Signature,
+				Reason:          ar.Reason,
 				IsAutomatic:     ar.IsAutomatic,
 				ProviderOptions: providerMetadataToOptions(ar.ProviderMetadata),
 			})
