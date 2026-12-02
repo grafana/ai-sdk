@@ -55,7 +55,7 @@ func TestPrepareRequest_ReasoningEffort(t *testing.T) {
 		{name: "typed override", reasoning: provider.ReasoningNone, option: OpenAIOptions{ReasoningEffort: "high"}, want: "high"},
 		{name: "provider default", reasoning: provider.ReasoningProviderDefault},
 		{name: "raw field cannot override none", reasoning: provider.ReasoningNone, option: raw, want: "none", warnRaw: true},
-		{name: "raw field cannot set default", reasoning: provider.ReasoningProviderDefault, option: raw, warnRaw: true},
+		{name: "raw field sets default", reasoning: provider.ReasoningProviderDefault, option: raw, want: "low"},
 	}
 	for _, mode := range []struct {
 		name      string

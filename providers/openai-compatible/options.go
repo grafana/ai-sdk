@@ -1,6 +1,8 @@
 package openaicompatible
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -119,8 +121,12 @@ type OpenAIOptions struct {
 	// User is forwarded as the OpenAI-compatible `user` request field.
 	User string `json:"user,omitempty"`
 	// ReasoningEffort overrides CallOptions.Reasoning and is sent as
-	// `reasoning_effort`.
+	// `reasoning_effort`. An empty Go string leaves the effort unset; an explicit
+	// empty string decoded from JSON is preserved.
 	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+	// ReasoningEffortNull sends an explicit null reasoning_effort, overriding
+	// ReasoningEffort and CallOptions.Reasoning. JSON reasoningEffort: null sets it.
+	ReasoningEffortNull bool `json:"-"`
 	// TextVerbosity is forwarded as the OpenAI-compatible `verbosity` request
 	// field.
 	TextVerbosity string `json:"textVerbosity,omitempty"`
@@ -128,7 +134,8 @@ type OpenAIOptions struct {
 	// true when structured outputs are enabled and a schema is provided.
 	StrictJSONSchema *bool `json:"strictJsonSchema,omitempty"`
 
-	extraFields map[string]any
+	extraFields        map[string]any
+	reasoningEffortSet bool
 }
 
 // ProviderKey returns the provider option namespace.
@@ -138,4 +145,56 @@ func (OpenAIOptions) ProviderKey() string { return "openaiCompatible" }
 // metadata namespace, accumulated at stream finish. It does not alter request options.
 func WithChatCompletionMetadata() Option {
 	return func(m *model) { m.preserveChatCompletionMetadata = true }
+}
+
+// MarshalJSON preserves explicitly supplied null and empty reasoning effort values.
+func (o OpenAIOptions) MarshalJSON() ([]byte, error) {
+	type plain OpenAIOptions
+	var effort json.RawMessage
+	if o.ReasoningEffortNull {
+		effort = json.RawMessage("null")
+	} else if o.reasoningEffortSet || o.ReasoningEffort != "" {
+		effort, _ = json.Marshal(o.ReasoningEffort)
+	}
+	return json.Marshal(struct {
+		plain
+		ReasoningEffort json.RawMessage `json:"reasoningEffort,omitempty"`
+	}{plain: plain(o), ReasoningEffort: effort})
+}
+
+// UnmarshalJSON retains the distinction between absent, null and string effort.
+func (o *OpenAIOptions) UnmarshalJSON(data []byte) error {
+	type plain OpenAIOptions
+	decoded := struct {
+		plain
+		ReasoningEffort reasoningEffortJSON `json:"reasoningEffort"`
+	}{plain: plain(*o)}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if decoded.ReasoningEffort.set {
+		decoded.ReasoningEffortNull = decoded.ReasoningEffort.null
+		decoded.plain.ReasoningEffort = decoded.ReasoningEffort.value
+		decoded.reasoningEffortSet = true
+	}
+	*o = OpenAIOptions(decoded.plain)
+	return nil
+}
+
+type reasoningEffortJSON struct {
+	value string
+	null  bool
+	set   bool
+}
+
+func (e *reasoningEffortJSON) UnmarshalJSON(data []byte) error {
+	var value string
+	isNull := bytes.Equal(bytes.TrimSpace(data), []byte("null"))
+	if !isNull {
+		if err := json.Unmarshal(data, &value); err != nil {
+			return err
+		}
+	}
+	*e = reasoningEffortJSON{value: value, null: isNull, set: true}
+	return nil
 }
