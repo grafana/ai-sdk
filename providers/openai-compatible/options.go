@@ -1,7 +1,6 @@
 package openaicompatible
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 
@@ -120,13 +119,8 @@ func WithGenerateID(gen func() string) Option {
 type OpenAIOptions struct {
 	// User is forwarded as the OpenAI-compatible `user` request field.
 	User string `json:"user,omitempty"`
-	// ReasoningEffort overrides CallOptions.Reasoning and is sent as
-	// `reasoning_effort`. An empty Go string leaves the effort unset; an explicit
-	// empty string decoded from JSON is preserved.
-	ReasoningEffort string `json:"reasoningEffort,omitempty"`
-	// ReasoningEffortNull sends an explicit null reasoning_effort, overriding
-	// ReasoningEffort and CallOptions.Reasoning. JSON reasoningEffort: null sets it.
-	ReasoningEffortNull bool `json:"-"`
+	// ReasoningEffort overrides CallOptions.Reasoning when set.
+	ReasoningEffort Effort `json:"reasoningEffort,omitzero"`
 	// TextVerbosity is forwarded as the OpenAI-compatible `verbosity` request
 	// field.
 	TextVerbosity string `json:"textVerbosity,omitempty"`
@@ -134,8 +128,7 @@ type OpenAIOptions struct {
 	// true when structured outputs are enabled and a schema is provided.
 	StrictJSONSchema *bool `json:"strictJsonSchema,omitempty"`
 
-	extraFields        map[string]any
-	reasoningEffortSet bool
+	extraFields map[string]any
 }
 
 // ProviderKey returns the provider option namespace.
@@ -147,54 +140,49 @@ func WithChatCompletionMetadata() Option {
 	return func(m *model) { m.preserveChatCompletionMetadata = true }
 }
 
-// MarshalJSON preserves explicitly supplied null and empty reasoning effort values.
-func (o OpenAIOptions) MarshalJSON() ([]byte, error) {
-	type plain OpenAIOptions
-	var effort json.RawMessage
-	if o.ReasoningEffortNull {
-		effort = json.RawMessage("null")
-	} else if o.reasoningEffortSet || o.ReasoningEffort != "" {
-		effort, _ = json.Marshal(o.ReasoningEffort)
-	}
-	return json.Marshal(struct {
-		plain
-		ReasoningEffort json.RawMessage `json:"reasoningEffort,omitempty"`
-	}{plain: plain(o), ReasoningEffort: effort})
+// Effort is an optional, nullable reasoning effort. Its zero value leaves the
+// provider option unset. Use EffortNull or EffortValue to set it explicitly.
+type Effort struct {
+	kind effortKind
+	text string
 }
 
-// UnmarshalJSON retains the distinction between absent, null and string effort.
-func (o *OpenAIOptions) UnmarshalJSON(data []byte) error {
-	type plain OpenAIOptions
-	decoded := struct {
-		plain
-		ReasoningEffort reasoningEffortJSON `json:"reasoningEffort"`
-	}{plain: plain(*o)}
-	if err := json.Unmarshal(data, &decoded); err != nil {
+type effortKind uint8
+
+const (
+	effortUnset effortKind = iota
+	effortNull
+	effortString
+)
+
+// EffortNull sets reasoning_effort to JSON null.
+func EffortNull() Effort { return Effort{kind: effortNull} }
+
+// EffortValue sets reasoning_effort to value, including an empty string.
+func EffortValue(value string) Effort { return Effort{kind: effortString, text: value} }
+
+// Value returns the supplied string and whether the effort is a string.
+// Compare with EffortNull() to distinguish explicit null from an unset effort.
+func (e Effort) Value() (string, bool) { return e.text, e.kind == effortString }
+
+// MarshalJSON encodes a string effort or null.
+func (e Effort) MarshalJSON() ([]byte, error) {
+	if value, ok := e.Value(); ok {
+		return json.Marshal(value)
+	}
+	return []byte("null"), nil
+}
+
+// UnmarshalJSON accepts a string or an explicit null.
+func (e *Effort) UnmarshalJSON(data []byte) error {
+	var value *string
+	if err := json.Unmarshal(data, &value); err != nil {
 		return err
 	}
-	if decoded.ReasoningEffort.set {
-		decoded.ReasoningEffortNull = decoded.ReasoningEffort.null
-		decoded.plain.ReasoningEffort = decoded.ReasoningEffort.value
-		decoded.reasoningEffortSet = true
+	if value == nil {
+		*e = EffortNull()
+	} else {
+		*e = EffortValue(*value)
 	}
-	*o = OpenAIOptions(decoded.plain)
-	return nil
-}
-
-type reasoningEffortJSON struct {
-	value string
-	null  bool
-	set   bool
-}
-
-func (e *reasoningEffortJSON) UnmarshalJSON(data []byte) error {
-	var value string
-	isNull := bytes.Equal(bytes.TrimSpace(data), []byte("null"))
-	if !isNull {
-		if err := json.Unmarshal(data, &value); err != nil {
-			return err
-		}
-	}
-	*e = reasoningEffortJSON{value: value, null: isNull, set: true}
 	return nil
 }

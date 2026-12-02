@@ -10,7 +10,7 @@ Preserve provider effort presence through JSON decoding, namespace merges and re
 
 ## Decisions
 
-Retain `ReasoningEffort string` for source compatibility; add `ReasoningEffortNull bool` (excluded from JSON) to explicitly select null. The null flag wins if both fields are populated. Track JSON presence privately to preserve explicit empty strings without changing the zero-valued Go struct. Custom JSON methods retain ordinary struct decoding for other fields and emit canonical reasoningEffort JSON. A pointer-only replacement would break existing string literals; an `any` field would discard type safety.
+Use a field-level `Effort` type. Its zero value omits the JSON member, `EffortNull()` sends null and `EffortValue(s)` sends the supplied string, including `""`. JSON methods on this field let embedding structs use ordinary Go encoding and decoding.
 
 Merge explicit effort state atomically so a later namespace's null or string replaces earlier values. Allow raw effort only when resolution produces no typed/root value; retain the existing unsupported warning for a raw value shadowed by typed/root reasoning. Other protected fields keep their behavior.
 
@@ -18,8 +18,8 @@ Use focused request snapshots and HTTP tests with synthetic responses, explicitl
 
 ## Risks / Trade-offs
 
-[Two public fields can conflict] → Document deterministic null precedence and test JSON round trips. [Empty string presence] → Track decoded presence and test namespace merges and duplicate keys. [Unrelated raw verbosity drift] → Keep protection unchanged, explicitly outside #743.
+Changing the alpha Go field type requires callers with string literals to migrate. Explicit empty strings preserve upstream's distinction between a supplied value and an absent one.
 
 ## Migration Plan
 
-No caller migration is required. Existing non-empty string effort values retain their behavior; callers opt into null via the flag or JSON null. Revert the change to roll back.
+Replace `ReasoningEffort: "high"` with `ReasoningEffort: openaicompatible.EffortValue("high")`. Leave the field unset to inherit top-level reasoning.

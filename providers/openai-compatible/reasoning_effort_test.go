@@ -74,13 +74,32 @@ func TestOpenAIOptions_ReasoningEffortJSON(t *testing.T) {
 		assert.Error(t, json.Unmarshal([]byte(`{"reasoningEffort":`+raw+`}`), &opts))
 		assert.Error(t, json.Unmarshal([]byte(`{"reasoningEffort":`+raw+`,"reasoningEffort":"low"}`), &opts))
 	}
-	for _, opts := range []OpenAIOptions{{ReasoningEffortNull: true}, {ReasoningEffort: "high", ReasoningEffortNull: true}} {
-		encoded, err := json.Marshal(opts)
-		require.NoError(t, err)
-		assert.JSONEq(t, `{"reasoningEffort":null}`, string(encoded))
-		effort, present := resolvedReasoningEffort(provider.ReasoningHigh, opts)
-		assert.True(t, present)
-		assert.Nil(t, effort)
+}
+
+func TestOpenAIOptions_EmbeddedEffort(t *testing.T) {
+	type extended struct {
+		OpenAIOptions
+		Extra string `json:"extra"`
+	}
+	for _, tc := range []struct {
+		name   string
+		effort Effort
+		want   string
+	}{
+		{"unset", Effort{}, `{"extra":"kept"}`},
+		{"null", EffortNull(), `{"extra":"kept","reasoningEffort":null}`},
+		{"empty", EffortValue(""), `{"extra":"kept","reasoningEffort":""}`},
+		{"value", EffortValue("high"), `{"extra":"kept","reasoningEffort":"high"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := extended{OpenAIOptions: OpenAIOptions{ReasoningEffort: tc.effort}, Extra: "kept"}
+			encoded, err := json.Marshal(opts)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.want, string(encoded))
+			var decoded extended
+			require.NoError(t, json.Unmarshal(encoded, &decoded))
+			assert.Equal(t, opts, decoded)
+		})
 	}
 }
 
@@ -95,13 +114,13 @@ func TestReadOpenAIOptions_ReasoningEffortNamespaces(t *testing.T) {
 		want          any
 		present       bool
 	}{
-		{name: "custom null overrides portable", portable: OpenAIOptions{ReasoningEffort: "high"}, custom: `{"reasoningEffort":null}`, present: true},
-		{name: "custom string overrides portable null", portable: OpenAIOptions{ReasoningEffortNull: true}, custom: `{"reasoningEffort":"low"}`, want: "low", present: true},
-		{name: "custom absent preserves portable null", portable: OpenAIOptions{ReasoningEffortNull: true}, custom: `{}`, present: true},
-		{name: "custom empty overrides portable", portable: OpenAIOptions{ReasoningEffort: "high"}, custom: `{"reasoningEffort":""}`, want: "", present: true},
+		{name: "custom null overrides portable", portable: OpenAIOptions{ReasoningEffort: EffortValue("high")}, custom: `{"reasoningEffort":null}`, present: true},
+		{name: "custom string overrides portable null", portable: OpenAIOptions{ReasoningEffort: EffortNull()}, custom: `{"reasoningEffort":"low"}`, want: "low", present: true},
+		{name: "custom absent preserves portable null", portable: OpenAIOptions{ReasoningEffort: EffortNull()}, custom: `{}`, present: true},
+		{name: "custom empty overrides portable", portable: OpenAIOptions{ReasoningEffort: EffortValue("high")}, custom: `{"reasoningEffort":""}`, want: "", present: true},
 		{name: "camel null overrides legacy", custom: `{"reasoningEffort":"high"}`, camel: `{"reasoningEffort":null}`, present: true},
 		{name: "camel string overrides legacy null", custom: `{"reasoningEffort":null}`, camel: `{"reasoningEffort":"low"}`, want: "low", present: true},
-		{name: "raw fallback does not erase portable", portable: OpenAIOptions{ReasoningEffortNull: true}, custom: `{"reasoning_effort":"low"}`, present: true},
+		{name: "raw fallback does not erase portable", portable: OpenAIOptions{ReasoningEffort: EffortNull()}, custom: `{"reasoning_effort":"low"}`, present: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			options := provider.ProviderOptions{"openaiCompatible": tc.portable, "test-provider": raw("test-provider", tc.custom)}

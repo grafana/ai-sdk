@@ -310,10 +310,8 @@ func mergeOpenAIOptions(dst *OpenAIOptions, src OpenAIOptions) {
 	if src.User != "" {
 		dst.User = src.User
 	}
-	if src.ReasoningEffortNull || src.reasoningEffortSet || src.ReasoningEffort != "" {
+	if src.ReasoningEffort.kind != effortUnset {
 		dst.ReasoningEffort = src.ReasoningEffort
-		dst.ReasoningEffortNull = src.ReasoningEffortNull
-		dst.reasoningEffortSet = src.reasoningEffortSet
 	}
 	if src.TextVerbosity != "" {
 		dst.TextVerbosity = src.TextVerbosity
@@ -911,20 +909,13 @@ func (m *model) convertResponseFormat(format *provider.ResponseFormat, opts Open
 	}, nil
 }
 
-func reasoningEffort(reasoning provider.ReasoningEffort, opts OpenAIOptions) string {
-	if opts.ReasoningEffort != "" {
-		return opts.ReasoningEffort
-	}
-	return string(reasoning)
-}
-
 func resolvedReasoningEffort(reasoning provider.ReasoningEffort, opts OpenAIOptions) (any, bool) {
-	if opts.ReasoningEffortNull {
+	switch opts.ReasoningEffort.kind {
+	case effortNull:
 		return nil, true
+	case effortString:
+		return opts.ReasoningEffort.text, true
+	default:
+		return string(reasoning), reasoning != provider.ReasoningProviderDefault
 	}
-	if opts.reasoningEffortSet || opts.ReasoningEffort != "" {
-		return opts.ReasoningEffort, true
-	}
-	effort := reasoningEffort(reasoning, opts)
-	return effort, effort != ""
 }

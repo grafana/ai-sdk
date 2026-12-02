@@ -7,7 +7,7 @@ OpenAI-compatible endpoints distinguish an explicit null effort from an omitted 
 ## What Changes
 
 - Preserve explicit JSON null and empty-string effort values.
-- Add an explicit-null flag while retaining the existing Go string field.
+- Represent absent, null and string effort with one typed Go field.
 - Forward raw `reasoning_effort` only when neither provider effort nor top-level reasoning is set.
 - Preserve protection and warnings for other protected request fields.
 

@@ -7,7 +7,7 @@ Define request reasoning conversion, backward-compatible request transformation,
 
 ### Requirement: Reasoning effort in the converted request
 
-For generation and streaming, an explicitly supplied provider effort (including null or an empty string) SHALL override top-level reasoning. Otherwise, non-default top-level reasoning SHALL override a raw `reasoning_effort` option. With neither override, raw `reasoning_effort` SHALL survive without a warning; with no raw value the field SHALL be omitted. These rules apply before request transforms. Existing Go string options SHALL remain source compatible.
+For generation and streaming, an explicitly supplied provider effort (including null or an empty string) SHALL override top-level reasoning. Otherwise, non-default top-level reasoning SHALL override a raw `reasoning_effort` option. With neither override, raw `reasoning_effort` SHALL survive without a warning; with no raw value the field SHALL be omitted. These rules apply before request transforms.
 
 #### Scenario: Explicitly disabled reasoning
 
@@ -36,7 +36,7 @@ For generation and streaming, an explicitly supplied provider effort (including 
 
 #### Scenario: Explicit empty string
 
-- **WHEN** JSON provider options contain `"reasoningEffort": ""` and top-level reasoning is high
+- **WHEN** provider options supply an explicit empty effort string and top-level reasoning is high
 - **THEN** the converted request SHALL contain `"reasoning_effort": ""`
 
 #### Scenario: Protected fields
