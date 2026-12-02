@@ -3,6 +3,7 @@
 package messages
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -144,10 +145,14 @@ func mapGenerate(result *provider.GenerateResult, model string) (messageResponse
 		case provider.ContentText:
 			content = append(content, map[string]any{"type": contentBlockText, "text": part.Text})
 		case provider.ContentToolCall:
-			if part.ToolCallID == "" || part.ToolName == "" || !isObject(json.RawMessage(part.Input)) {
+			input := part.Input
+			if input != nil && result.FinishReason.Unified == provider.FinishReasonToolCalls && len(bytes.TrimSpace(input)) == 0 {
+				input = json.RawMessage(`{}`)
+			}
+			if part.ToolCallID == "" || part.ToolName == "" || !isObject(input) {
 				return messageResponse{}, false
 			}
-			content = append(content, map[string]any{"type": contentBlockToolUse, "id": part.ToolCallID, "name": part.ToolName, "input": json.RawMessage(part.Input)})
+			content = append(content, map[string]any{"type": contentBlockToolUse, "id": part.ToolCallID, "name": part.ToolName, "input": input})
 		case provider.ContentReasoning:
 		default:
 			return messageResponse{}, false

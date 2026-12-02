@@ -290,7 +290,7 @@ Every published partial snapshot SHALL arrive exactly once in production order, 
 
 ### Requirement: Array element streaming
 
-`StreamTextResult` SHALL provide `ElementStream()`, a channel of `json.RawMessage` values that are complete validated array elements. This SHALL only emit elements for array output mode. Every completed element SHALL be delivered exactly once and in array order. The stream SHALL remain lossless when consumption starts after generation, and SHALL close only after generation finishes and all queued elements are delivered, unless an element maximum closes it earlier.
+`StreamTextResult` SHALL provide `ElementStream()`, a channel of `json.RawMessage` values that are complete validated array elements. This SHALL only emit elements for array output mode. Every completed element SHALL be delivered exactly once and in array order. The stream SHALL remain lossless when consumption starts after generation. Its channel SHALL close after generation ends and queued elements have been sent, except that overflow does not wait for generation to end.
 
 #### Scenario: Receive validated elements during array streaming
 
@@ -324,14 +324,14 @@ The delivered element count SHALL carry over between steps, as upstream's single
 
 ### Requirement: Array element stream maximum
 
-For a `BoundedArrayOutput` with a maximum, `ElementStream()` SHALL deliver at most that many elements and SHALL close as soon as an element past the maximum is parsed in any step, and `ElementStreamError()` SHALL then return an error wrapping `ErrInvalidOutputText`. A negative maximum reported by a custom `BoundedArrayOutput` SHALL be treated as zero.
+For a `BoundedArrayOutput`, exceeding the maximum number of schema-valid elements in any step SHALL stop new element publication. `ElementStreamError()` SHALL then return an error wrapping `ErrInvalidOutputText`, without waiting for queued elements to be sent. The channel SHALL close after those elements have been sent. A negative maximum reported by a custom `BoundedArrayOutput` SHALL be treated as zero.
 
 #### Scenario: Model streams more elements than the maximum
 
-- **WHEN** the array output sets `WithMaxItems(2)` and the LLM streams four elements
+- **WHEN** the array output sets `WithMaxItems(2)` and the LLM streams four schema-valid elements
 - **THEN** `ElementStream()` SHALL deliver only the first two elements
-- **AND** the channel SHALL close once the third element is parsed, before generation finishes
-- **AND** `ElementStreamError()` SHALL report the overflow once the channel is closed
+- **AND** `ElementStreamError()` SHALL report the overflow when the third schema-valid element is parsed
+- **AND** the channel SHALL close after sending the first two elements, without waiting for generation to finish
 - **AND** `PartialOutputStream()` SHALL still include all four elements
 - **AND** `OutputError()` SHALL wrap `ErrNoObjectGenerated` and report the maximum when this is the final step
 
@@ -362,10 +362,28 @@ The system SHALL provide generic free functions in the `output` package for type
 - **WHEN** `output.Value[User](result)` is called but the stored output is a `Recipe`
 - **THEN** it SHALL return an error indicating type mismatch
 
-#### Scenario: TypedElementStream
+### Requirement: Best-effort typed element streaming
 
-- **WHEN** `output.TypedElementStream[City](result)` is called with array output mode
-- **THEN** it SHALL return a channel that emits each element unmarshaled into `City`
+`TypedElementStream[T]` SHALL consume the same channel returned by `ElementStream()`, not a separate copy. It SHALL unmarshal elements into `T` and emit successes in order, omitting failed conversions without recording a result error. Unlike upstream's schema-typed element stream, this Go helper applies a second, consumer-selected type conversion.
+
+#### Scenario: Schema-valid element fails the consumer's type conversion
+
+- **WHEN** the array schema accepts both integers and strings and the model generates the array `[1, "bad", 3]`
+- **THEN** a raw consumer SHALL receive all three elements
+- **AND** a typed consumer using `TypedElementStream[int]` on an identical run SHALL receive only `1` and `3`, in order
+- **AND** the conversion failure SHALL NOT set `ElementStreamError()` or change final output validation
+
+#### Scenario: A conversion failure does not free an element slot
+
+- **WHEN** the second schema-valid element fails conversion to `T` and a third schema-valid element exceeds a maximum of two
+- **THEN** the typed consumer SHALL receive only the successful conversion of the first element
+- **AND** `ElementStreamError()` SHALL report overflow, not the conversion failure
+
+#### Scenario: Typed channel closes after its source is drained
+
+- **WHEN** the raw element stream ends, including after overflow or cancellation of generation
+- **THEN** the typed channel SHALL close after it has processed the remaining raw elements and sent all successful conversions
+- **AND** cancellation alone SHALL NOT set `ElementStreamError()` or bypass a blocked send to an undrained typed channel
 
 ### Requirement: Convenience wrappers GenerateObject and StreamObject
 
