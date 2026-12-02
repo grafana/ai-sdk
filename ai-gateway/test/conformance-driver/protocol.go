@@ -13,6 +13,22 @@ import (
 	"github.com/openai/openai-go/v3/option"
 )
 
+type chatScenario string
+
+const (
+	chatTextStreamScenario                chatScenario = "chat-text-stream"
+	chatUnaryIdentityScenario             chatScenario = "chat-unary-identity"
+	chatWarningsScenario                  chatScenario = "chat-warnings"
+	chatToolContinuationScenario          chatScenario = "chat-tool-continuation"
+	chatToolStreamScenario                chatScenario = "chat-tool-stream"
+	chatSemanticDefaultsScenario          chatScenario = "chat-semantic-defaults"
+	chatStructuredScenario                chatScenario = "chat-structured"
+	chatStructuredInvalidScenario         chatScenario = "chat-structured-invalid"
+	chatReasoningScenario                 chatScenario = "chat-reasoning"
+	chatParallelFallbackScenario          chatScenario = "chat-parallel-fallback"
+	chatParallelFallbackAnthropicScenario chatScenario = "chat-parallel-fallback-anthropic"
+)
+
 type chatWarning struct {
 	Type    string `json:"type"`
 	Feature string `json:"feature"`
@@ -156,9 +172,9 @@ func runChatProtocol(ctx context.Context, in input) (protocolCapture, error) {
 		return `,"response_format":{"type":"json_schema","json_schema":{"name":"answer",` + responseSchema + strict + `}}`
 	}
 	switch in.Scenario {
-	case "chat-unary-identity", "chat-reasoning":
+	case chatUnaryIdentityScenario, chatReasoningScenario:
 		var extra string
-		if in.Scenario == "chat-reasoning" {
+		if in.Scenario == chatReasoningScenario {
 			extra = `,"reasoning_effort":"high"`
 		}
 		params, err := makeParams(extra)
@@ -166,9 +182,9 @@ func runChatProtocol(ctx context.Context, in input) (protocolCapture, error) {
 			return result, err
 		}
 		unary(params)
-	case "chat-warnings", "chat-structured-invalid":
+	case chatWarningsScenario, chatStructuredInvalidScenario:
 		extra := `,"seed":7`
-		if in.Scenario == "chat-structured-invalid" {
+		if in.Scenario == chatStructuredInvalidScenario {
 			extra = structured(`,"strict":true`)
 		}
 		params, err := makeParams(extra)
@@ -177,12 +193,12 @@ func runChatProtocol(ctx context.Context, in input) (protocolCapture, error) {
 		}
 		unary(params)
 		stream(params)
-	case "chat-tool-continuation", "chat-tool-stream":
+	case chatToolContinuationScenario, chatToolStreamScenario:
 		params, err := makeParams(weatherTool)
 		if err != nil {
 			return result, err
 		}
-		if in.Scenario == "chat-tool-continuation" {
+		if in.Scenario == chatToolContinuationScenario {
 			if err := continueTool(params, unary(params)); err != nil {
 				return result, err
 			}
@@ -190,7 +206,7 @@ func runChatProtocol(ctx context.Context, in input) (protocolCapture, error) {
 			params.StreamOptions.IncludeUsage = openai.Bool(true)
 			stream(params)
 		}
-	case "chat-semantic-defaults":
+	case chatSemanticDefaultsScenario:
 		for _, streaming := range []bool{false, true} {
 			for _, strict := range []string{"null", "false", "true"} {
 				for _, store := range []string{"null", "false"} {
@@ -212,7 +228,7 @@ func runChatProtocol(ctx context.Context, in input) (protocolCapture, error) {
 			return result, err
 		}
 		unary(params)
-	case "chat-structured":
+	case chatStructuredScenario:
 		for _, strict := range []string{"", `,"strict":false`, `,"strict":true`} {
 			params, err := makeParams(structured(strict))
 			if err != nil {
@@ -220,8 +236,8 @@ func runChatProtocol(ctx context.Context, in input) (protocolCapture, error) {
 			}
 			unary(params)
 		}
-	case "chat-parallel-fallback", "chat-parallel-fallback-anthropic":
-		anthropic := in.Scenario == "chat-parallel-fallback-anthropic"
+	case chatParallelFallbackScenario, chatParallelFallbackAnthropicScenario:
+		anthropic := in.Scenario == chatParallelFallbackAnthropicScenario
 		if anthropic {
 			plain, err := makeParams("")
 			if err != nil {
