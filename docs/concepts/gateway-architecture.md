@@ -352,8 +352,15 @@ Configured Gateway fallback uses the default
 [fallback implementation](../../fallback/fallback.go): it may advance after an
 eligible setup failure or a stream that closes before its first part. The first
 received part selects the candidate, even if it is only `stream-start` or an
-error event. Later errors do not restart the chain. The SDK also offers opt-in
-complete-stream buffering, but the plugin backend's catalog does not enable it.
+error event. Later errors do not restart the chain. Request-account (BYOK)
+fallback uses the same boundary without native SDK retries. OpenAI Responses
+can return a setup error during its [startup grace](../guides/fallback-and-registry.md#know-the-streaming-commitment-point),
+including after `response.in_progress`. Exact streamed quota exhaustion stops
+account selection without changing the public error mapping. When the Gateway
+maps the native status to a retryable rate-limit error, a caller retrying the
+whole request may invoke the first account again. The SDK's opt-in complete-stream buffering is not enabled for either
+Gateway path.
+
 When every candidate fails before selection, the
 [execution classifier](../../ai-gateway/internal/execution/classify.go) reports
 one category for the chain: the call's own cancellation or deadline first,

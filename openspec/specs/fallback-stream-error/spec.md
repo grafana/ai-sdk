@@ -81,8 +81,13 @@ The configured decider SHALL run exactly once for each synchronous setup error, 
 - **THEN** fallback SHALL select that candidate, relay the error part, and SHALL NOT invoke the decider or a later candidate
 
 #### Scenario: Retryable setup API error
-- **WHEN** a candidate's `DoStream` returns a retryable `APICallError` before exposing a stream
+- **WHEN** a candidate's `DoStream` returns a retryable `APICallError` before exposing a stream, and it does not match the HTTP 400 context-window veto
 - **THEN** the default decider SHALL allow the next configured candidate
+
+#### Scenario: HTTP 400 context-window phrase veto
+- **WHEN** a candidate returns a retryable HTTP 400 setup error with a matching context-window phrase in its message or raw error data
+- **THEN** the default decider SHALL stop rather than run another candidate, even when the phrase is unrelated to actual overflow
+- **AND** a match SHALL NOT imply another candidate has the same context limit
 
 #### Scenario: Non-retryable setup API error
 - **WHEN** a candidate's `DoStream` returns a non-retryable `APICallError`

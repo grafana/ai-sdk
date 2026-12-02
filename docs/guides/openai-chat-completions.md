@@ -59,8 +59,10 @@ header. See [Gateway authentication](gateway-authentication.md) for credentials.
 
 The adapter supports text, client-executed function tools, tool-result
 continuations, JSON output, and streaming for one choice. It does not execute
-functions, persist conversations, or provide files or hosted tools. Unsupported
-request fields fail before model invocation. The adapter supplies a call-scoped translator to the shared execution runtime.
+functions, persist conversations, or provide files or hosted tools. Use the
+canonical field names emitted by the current clients. Unsupported request fields
+fail before model invocation. The adapter supplies a call-scoped translator to
+the shared execution runtime.
 Caller values, including explicit zero, take precedence. Enabled
 [tenant defaults](gateway-stack-defaults.md) fill omitted or null settings and
 prepend default instructions only if the caller supplied no system message.

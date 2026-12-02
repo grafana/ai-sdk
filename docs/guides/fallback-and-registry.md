@@ -58,6 +58,11 @@ The chain stops for:
 - status-400 API errors with a recognized context-window signal;
 - cancellation or expiry of the request context.
 
+The HTTP 400 context-window veto also applies if the provider marks the error
+retryable. It looks for phrases in the message or raw error data. It can match
+unrelated text, and it does not compare the candidates' context limits. Keep
+it as a conservative default; a later model might in fact have room.
+
 A candidate-returned `context.DeadlineExceeded` can advance to the next candidate
 when the request context remains active because the default policy treats it as
 a non-API error.
@@ -93,7 +98,17 @@ Errors that arrive after commitment are returned through that stream. The
 fallback does not start another candidate for that call.
 
 This boundary prevents one response from combining output produced by different
-models.
+models. It does not establish that a provider did no work before the first part.
+
+OpenAI Responses peeks for startup failures before handing back a stream.
+After `response.in_progress`, it waits up to 50 ms for each additional startup
+event. A bundled error can be returned from setup and evaluated by fallback;
+the same error after handoff stays in the selected stream, even if no token
+has appeared. The short grace preserves early error reporting without waiting
+for the first token. It is not proof that a provider stopped, did not bill, or
+ran no provider-side tools. In a classified SSE error with a nonempty message,
+exact `insufficient_quota` is non-retryable (code, or error type on a regular
+error frame); an ordinary rate limit can still advance during setup.
 
 Each stream candidate receives a cancelable child context. Cancel the request
 when abandoning a stream: the bridge stops even if the consumer is blocked.
