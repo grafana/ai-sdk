@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { compileDefinition, formatValidationErrors } from "./schema.ts";
 
@@ -47,6 +48,18 @@ const specimens: Record<string, Record<string, unknown>> = {
 };
 
 describe("finite request object definitions", () => {
+  it("has a specimen for every object definition with required members", () => {
+    const schema = JSON.parse(
+      readFileSync(new URL("../../providerwire/v4/schema/request.json", import.meta.url), "utf8"),
+    ) as { $defs: Record<string, { type?: string; required?: string[] }> };
+    const requiredObjects = Object.entries(schema.$defs)
+      .filter(([, definition]) => definition.type === "object" && definition.required?.length)
+      .map(([name]) => name)
+      .sort();
+
+    assert.deepEqual(Object.keys(specimens).sort(), requiredObjects);
+  });
+
   for (const [name, specimen] of Object.entries(specimens)) {
     it(`enforces ${name} required members`, () => {
       const validate = compileDefinition(name);

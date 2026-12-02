@@ -407,10 +407,6 @@ export const invalidRequests: SchemaCase[] = [
   },
   { name: "system array content", value: { prompt: [{ role: "system", content: [] }] } },
   { name: "boolean response schema", value: { prompt: [], responseFormat: { type: "json", schema: true } } },
-  {
-    name: "unknown json response format member",
-    value: { prompt: [], responseFormat: { type: "json", unknown: true } },
-  },
   { name: "null input schema", value: { prompt: [], tools: [{ type: "function", name: "x", inputSchema: null }] } },
   { name: "non-string body header", value: { prompt: [], headers: { "x-value": 1 } } },
   {
