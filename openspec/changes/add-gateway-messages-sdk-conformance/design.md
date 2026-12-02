@@ -10,6 +10,9 @@ The Vercel reference is the registered `@ai-sdk/anthropic` package; its provider
 output is not the inbound Messages oracle. Reuse the registered unary text input
 and the recorded text SSE input without changing either transcript. The parallel
 flag translation, interleaving, interruption, and refusals use synthetic evidence.
+For streamed continuation the two SDKs send the same explicit function schema,
+and the native request includes Anthropic's eager-input streaming default
+from the registered provider baseline.
 
 Both selected SDKs can put an API key in a bearer header. For the header-only
 negative, explicitly omit Authorization and verify the emitted headers without

@@ -120,7 +120,9 @@ async function run(input: Input) {
       await stream();
       break;
     case "messages-tool-continuation": {
-      params.tools = [tool];
+      params.tools = [{
+        ...tool, input_schema: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
+      }];
       const first = await stream();
       const calls = first?.content.filter(block => block.type === "tool_use") ?? [];
       if (first?.stop_reason === "tool_use" && calls.length === 2) {

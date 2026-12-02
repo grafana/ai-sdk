@@ -245,7 +245,10 @@ export const messagesContinuation = row({
     assert.equal(requests.length, 2, "tool continuation native request count");
     const first = nativeRequest(requests[0], nativeModel, true);
     const second = nativeRequest(requests[1], nativeModel, true);
-    const tools = [{ name: lookup, input_schema: { type: "object" } }];
+    const tools = [{
+      name: lookup, eager_input_streaming: true,
+      input_schema: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
+    }];
     assert.deepEqual(first.tools, tools, "native tool declaration");
     assert.deepEqual(second.tools, tools, "continuation native tool declaration");
     assert.deepEqual(first.messages, [userTurn(textPrompt)], "first native tool request");

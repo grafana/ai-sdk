@@ -25,7 +25,10 @@ const results = { role: "user", content: ids.map(id => ({ type: "tool_result", t
 
 function nativeRequest(messages: object[]): RequestSnapshot {
   return { method: "POST", path: "/v1/messages", headers: {}, body: { model: "claude-sonnet-4-5-20250929", stream: true, max_tokens: 128,
-    tools: [{ name: "lookup", input_schema: { type: "object" } }], messages } };
+    tools: [{
+      name: "lookup", eager_input_streaming: true,
+      input_schema: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
+    }], messages } };
 }
 
 test("successful tool continuation cannot hide a mismatched native result ID", () => {

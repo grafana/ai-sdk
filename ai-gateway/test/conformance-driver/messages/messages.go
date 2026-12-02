@@ -224,7 +224,10 @@ func Run(ctx context.Context, in Input) (any, error) {
 	case streamText, streamError, streamTools:
 		if in.Scenario == streamTools {
 			params.Tools = []anthropic.ToolUnionParam{
-				{OfTool: &anthropic.ToolParam{Name: "lookup", InputSchema: anthropic.ToolInputSchemaParam{}}},
+				{OfTool: &anthropic.ToolParam{Name: "lookup", InputSchema: anthropic.ToolInputSchemaParam{
+					Properties: map[string]any{"city": map[string]string{"type": "string"}},
+					Required:   []string{"city"},
+				}}},
 			}
 		}
 		msg, err := stream()
