@@ -1,8 +1,8 @@
 # Chat command-contract migration ledger
 
-The existing required Chat task still owns every assertion below until cutover.
-The unified rows run in shadow and do not establish deployed Grafana or live
-provider support. All use the mounted Chat API on the platform test host.
+The mounted inbound lane owns the Chat assertions below through the required
+`race` check. All Chat rows use the platform test host; they do not establish
+deployed Grafana or live-provider support.
 Protocol rows use the self-hosted topology and synthetic offline backends.
 Their integration and backend translation assertions do not establish native
 byte parity; no recorded or upstream input was changed or substituted.
@@ -77,18 +77,20 @@ SDK outcome and native requests through the row's own assertions, then changed
 only the observed outbound result ID: the native assertion rejected it while
 the SDK outcome still passed.
 
+The retired source files referenced above are available in the
+[pre-cutover tree](https://github.com/grafana/ai-sdk/tree/1cf4e830e225ea884e2de4c58b15928d0cc37edc/ai-gateway/test/openai-chat-completions-adapter).
+
 The [full shadow job](https://github.com/grafana/ai-sdk/actions/runs/46952639818/job/143718209010)
 at `21fcdb4e` verified every protocol row in this ledger: 32/32 passed and
 invoked, with no aggregate errors. The exact Node/R continuation passed and
 the corrupt-ID witness independently rejected the changed native ID. The
 standalone suite returned exit 0 on the same candidate SHA. See the
 [sanitized evidence](https://github.com/grafana/ai-sdk/actions/runs/46952639818/artifacts/15643953106).
-The standalone suite still gates `race`; this is not a cutover.
 
-## Platform assertions in shadow
+## Platform assertions
 
-The standalone suite remains required in `race`. The rows below are synthetic
-and use the mounted platform test host; Cloud means simulated access mode. The
+The rows below are synthetic and use the mounted platform test host; Cloud
+means simulated access mode. The
 [reviewed Chat inventory](tools/gateway-chat-required-ids.txt) is independent of
 scenario registration.
 
@@ -112,3 +114,26 @@ fallback attempt appended to the actual post-output capture.
 | Node `truncateNext` on `public/fallback` | `chat-post-output-no-replay` / Node/A → A | SDK iteration rejects after exactly `hello`; no successful terminal and exactly one native attempt (primary only). |
 | Go `startCommandWithOptions` / `TestMain`, Node shared host lifecycle | All mounted rows | Bounded readiness/cleanup, graceful zero exit, no native key in raw host stderr or race report, close fixture listeners and remove invocation build/CA files. |
 | `catalog_test.go` → `TestOfficialSDK_StackCatalog/{self-hosted,cloud}` / `saveSDKCatalog` | `chat-catalog-self-hosted`, `chat-catalog-cloud` / Go/R | Mounted save 201, isolated native authority via local CA, distinct saved key and operator key. `chat` alias resolves to `gpt-4o` on unary and all stream chunks, `hello`, single `stop` and one usage-only 5; no key in raw capture. Exactly two catalog native hits and zero operator hits on catalog calls. Separate namespace call reaches `gpt-4.1` only in self-hosted (one operator hit), or typed 400 in Cloud (zero operator hits). |
+
+## Cutover and rollback
+
+- [Phase A final shadow](https://github.com/grafana/ai-sdk/actions/runs/46959341986/job/143742579738):
+  42/42 inbound rows and both exact reruns passed; legacy exit 0 on the same
+  clean checkout (`e34f0f24`).
+- [Dual enforcement](https://github.com/grafana/ai-sdk/actions/runs/46961377449/job/143750172935):
+  legacy and all 42 inbound rows passed under one required `race` check on
+  merge checkout `807be083` (PR head `a0af8438`).
+- [Missing-row witness](https://github.com/grafana/ai-sdk/actions/runs/46963569127/job/143758178599):
+  legacy passed and the inbound step failed on merge checkout `98c3ae43`.
+  The [same-tree report](https://github.com/grafana/ai-sdk/actions/runs/46963569127/artifacts/15652610067)
+  recorded the sole error: missing `inbound/chat-catalog-cloud/openai-responses/openai-go`.
+- [Restored dual enforcement](https://github.com/grafana/ai-sdk/actions/runs/46965395523/job/143764888864):
+  legacy and 42/42 inbound rows passed again on merge checkout `f19f8938`.
+
+The pre-retirement rollback point is `1cf4e830e225ea884e2de4c58b15928d0cc37edc`,
+which has the same tree as the verified dual-enforcement commit `a0af8438`.
+If the replacement fails after cutover, halt promotion and restore the legacy
+invocation, suite and workspace entries from that tree with a reviewed revert.
+Keep the same required `race` context and confirm a fresh legacy pass on the
+restored candidate before resuming. Recheck required status applicability and
+rerun `race` on the new checkout after any retarget before marking the PR ready.

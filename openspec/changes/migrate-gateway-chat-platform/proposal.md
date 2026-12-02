@@ -6,7 +6,7 @@ The mounted inbound conformance suite covers Chat Completions protocol translati
 
 - Add race-enabled mounted Chat scenarios for caller and route boundaries, catalog isolation, cancellation, deadlines, reply redaction, and fallback timing.
 - Reconcile the observed Chat inventory against reviewed row IDs and run the legacy contracts in shadow on the same candidate checkout.
-- Keep the existing required check and standalone invocation unchanged during verification.
+- Require the full inbound lane in the existing source `race` check, and retire the standalone invocation only after verifying both invocations and a missing-row witness.
 
 ## Capabilities
 

@@ -562,7 +562,7 @@ describe("candidate-source workflow gates", () => {
       const kind = step.with?.path === "${{ steps.go-cache.outputs.module-path }}" ? "module" : "build";
       const checked = ({
         "build-test": "mise run test-short",
-        race: "mise run test-openai-chat-completions-adapter",
+        race: "pnpm install --frozen-lockfile --filter @ai-sdk/conformance-tools",
         "plugin-build": "mise run validate-ai-gateway-plugin",
       })[job];
       assert.match(step.uses!, /^actions\/cache\/save@[0-9a-f]{40}$/);
@@ -572,12 +572,8 @@ describe("candidate-source workflow gates", () => {
         path: `\${{ steps.go-cache.outputs.${kind}-path }}`,
       });
       const jobSteps = steps(job);
-      const producerIndex = jobSteps.findIndex((item) => item.run === checked);
+      const producerIndex = jobSteps.findIndex(item => item.run?.split("\n", 1)[0] === checked);
       assert.ok(producerIndex >= 0 && jobSteps.indexOf(step) > producerIndex, job);
-      if (job === "race") {
-        const inboundIndex = jobSteps.findIndex(item => item.name === "Require full Gateway inbound conformance");
-        assert.ok(inboundIndex > producerIndex && jobSteps.indexOf(step) > inboundIndex, job);
-      }
     }
   });
 
@@ -598,7 +594,7 @@ describe("candidate-source workflow gates", () => {
       "restore-keys": "${{ runner.os }}-pnpm-\n",
     });
     const installs = {
-      race: "mise run test-openai-chat-completions-adapter",
+      race: "pnpm install --frozen-lockfile --filter @ai-sdk/conformance-tools",
       "module-resolution": "mise run test-ci-workflow",
       "parity-baseline": "mise run validate-parity-baseline",
       "gateway-conformance-test": "mise run test-conformance-gateway-harness",
@@ -659,20 +655,21 @@ describe("candidate-source workflow gates", () => {
     assert.match(commands(job), /--row inbound\/chat-cancellation\/openai-chat-completions\/openai-node/);
     assert.match(commands(job), /CHAT_PLATFORM_EVIDENCE/);
     assert.match(commands(job), /gateway-chat-platform\.test\.mts/);
-    assert.equal(Array.from(commands(job).matchAll(/mise run test-openai-chat-completions-adapter/g)).length, 1);
-    assert.match(commands(job), /candidate_revision=%s[^\n]+git rev-parse HEAD/);
+    assert.match(commands(job), /gateway-inbound-verification\.test\.mts/);
     const upload = steps(job).find(step => step.uses?.startsWith("actions/upload-artifact@"));
     assert.equal(upload?.with?.path, "${{ runner.temp }}/inbound-evidence/");
     assert.match(upload?.if ?? "", /!cancelled/);
     assert.deepEqual(needs("conformance-test"), ["direct-conformance-test", "gateway-conformance-test"]);
   });
 
-  it("runs and verifies the full inbound lane after the legacy step on the required race checkout", () => {
+  it("runs and verifies the full inbound lane on the required race checkout", () => {
     const race = steps("race");
-    const legacyIndex = race.findIndex(step => step.run === "mise run test-openai-chat-completions-adapter");
-    const inbound = race[legacyIndex + 1];
-    assert.ok(legacyIndex >= 0 && inbound?.name === "Require full Gateway inbound conformance");
-    assert.equal(inbound.if, race[legacyIndex].if);
+    const general = race.findIndex(step => step.run === "mise run test-race");
+    const restore = race.findIndex(step => step.uses === "./.github/actions/restore-pnpm-store");
+    const inbound = race[restore + 1];
+    assert.ok(general >= 0 && restore > general && inbound?.name === "Require full Gateway inbound conformance");
+    assert.equal(inbound.if, race[general].if);
+    assert.notEqual(jobs.race?.["continue-on-error"], true);
     assert.equal(inbound["continue-on-error"], undefined);
     assert.equal(inbound.shell, "bash");
     assert.equal(race.find(step => step.uses?.startsWith("actions/checkout@"))?.with?.ref, undefined);
@@ -711,36 +708,27 @@ mise() { return "$RUN_EXIT"; }
     }
   });
 
-  it("runs both official Chat Completions client suites exactly once in the required race job", () => {
-    const command = "mise run test-openai-chat-completions-adapter";
-    const callers = Object.keys(jobs).flatMap((job) => steps(job).filter((step) => step.run === command).map((step) => ({ job, step })));
-    assert.deepEqual(callers.map(({ job }) => job), ["race"]);
-    const contract = callers[0]!.step;
-    assert.equal(contract.if, "${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}");
-    assert.notEqual(jobs.race?.["continue-on-error"], true);
-    assert.notEqual(contract["continue-on-error"], true);
-    assert.equal(contract.env?.GOFLAGS, undefined);
+  it("retires only standalone Chat wiring and keeps the shared race builder and source tests", () => {
     for (const [job, task] of [["build-test", "test-short"], ["race", "test-race"], ["gateway-test", "test-ai-gateway"]]) {
-      const other = steps(job!).find((step) => step.run === `mise run ${task}`);
-      assert.equal(other?.env?.GOFLAGS, "-tags=ci_separate_chat_completions_contract", job);
-      assert.notEqual(other?.["continue-on-error"], true);
+      const other = steps(job).find(step => step.run === `mise run ${task}`);
+      assert.ok(other, job);
+      assert.equal(other.env?.GOFLAGS, undefined, job);
+      assert.notEqual(other["continue-on-error"], true);
     }
+    const retired = /test-openai-chat-completions-adapter|ai-gateway\/test\/openai-chat-completions-adapter|openai-chat-completions-adapter-contract|ci_separate_chat_completions_contract/;
+    for (const file of [".github/workflows/ci.yml", "mise.toml", "pnpm-workspace.yaml", "pnpm-lock.yaml", "CONTRIBUTING.md",
+      "docs/guides/openai-chat-completions.md", "test/README.md", "test/conformance/PARITY.md"]) {
+      assert.doesNotMatch(readFileSync(resolve(root, file), "utf8"), retired, file);
+    }
+    assert.equal(existsSync(resolve(root, "ai-gateway/test/openai-chat-completions-adapter/package.json")), false);
 
-    const mise = readFileSync(resolve(root, "mise.toml"), "utf8");
-    const task = mise.split("[tasks.test-openai-chat-completions-adapter]")[1]!.split(/\n\[/)[0]!;
-    assert.match(task, /AI_SDK_CHAT_CONTRACT_BIN_DIR=\$\(mktemp -d\)/);
-    assert.match(task, /build-command-contract.sh[\s\S]*go test -v -race -count=1 \.\/test\/openai-chat-completions-adapter/);
-    assert.match(task, /pnpm --filter @ai-sdk\/openai-chat-completions-adapter-contract test\b/);
     const build = readFileSync(resolve(root, "ai-gateway/scripts/build-command-contract.sh"), "utf8");
     assert.match(build, /export GOWORK=off/);
     assert.deepEqual(build.match(/^go build .*$/gm), [
       'go build -race -mod=readonly -o "$output/gateway" ./pkg',
       'go build -race -mod=readonly -o "$output/plugin-host" ./test/platformhost/cmd/plugin-host',
     ]);
-    for (const file of ["command_test.go", "catalog_test.go"]) {
-      const goContract = readFileSync(resolve(root, "ai-gateway/test/openai-chat-completions-adapter", file), "utf8");
-      assert.match(goContract, /^\/\/go:build !ci_separate_chat_completions_contract/);
-    }
+    assert.match(readFileSync(resolve(root, "test/conformance/tools/gateway-inbound.mts"), "utf8"), /"scripts\/build-command-contract\.sh"/);
   });
 });
 

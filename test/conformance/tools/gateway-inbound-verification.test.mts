@@ -34,6 +34,16 @@ test("the inbound gate only accepts one complete report from the current checkou
     assert.equal(verifyInboundReport(output, checkout), ids.length);
     assert.throws(() => verifyInboundReport(output, "b".repeat(40)), /tested checkout SHA/);
 
+    const combined = successfulReport();
+    const messagesID = "inbound/messages-unary-text/anthropic-messages/anthropic-go";
+    combined.expectedRows.push(messagesID);
+    combined.rows.push({ ...combined.rows[0], id: messagesID, inboundAPI: "anthropic-messages" });
+    writeFileSync(report, JSON.stringify(combined));
+    assert.equal(verifyInboundReport(output, checkout), ids.length + 1);
+    combined.rows.pop();
+    writeFileSync(report, JSON.stringify(combined));
+    assert.throws(() => verifyInboundReport(output, checkout), new RegExp(`missing result: ${messagesID}`));
+
     for (const [change, failure] of [
       [(r) => { r.scope = "filtered"; }, /expected full-lane/],
       [(r) => { r.filter.row = ids[0]; }, /expected unfiltered inbound/],

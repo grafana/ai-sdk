@@ -5,11 +5,11 @@
 - [x] Extend same-revision shadow CI and preserve the standalone required invocation.
 - [x] Verify Linux artifacts, legacy parity, and negative witnesses on the candidate.
 
-## 2. Phase B — Dual enforcement (pending approval)
+## 2. Phase B — Dual enforcement
 
-- [ ] Verify that the required `race` check enforces both old and new invocations without changing main protection.
+- [x] Verify that the required `race` check enforces both old and new invocations without changing main protection.
 
-## 3. Phase C — Retirement (pending approval)
+## 3. Phase C — Retirement
 
-- [ ] Remove the standalone suite only after dual enforcement is verified and retirement approved.
+- [x] Remove the standalone suite only after dual enforcement is verified and retirement approved.
 - [ ] Verify the final required check and document rollback before archiving.

@@ -28,7 +28,6 @@ sources = [
   "test/integration/package.json",
   "ai-gateway/package.json",
   "ai-gateway/test/providerwire-v4/package.json",
-  "ai-gateway/test/openai-chat-completions-adapter/package.json",
 ]
 outputs = ["node_modules/.modules.yaml"]
 run = "pnpm install --frozen-lockfile"
@@ -521,17 +520,4 @@ mise run lint
 mise run lint-docs
 mise run test
 mise run verify-ai-gateway-boundary
-"""
-
-[tasks.test-openai-chat-completions-adapter]
-description = "Verify Chat Completions with official OpenAI Go and TypeScript clients"
-run = """
-mise deps install --only test
-AI_SDK_CHAT_CONTRACT_BIN_DIR=$(mktemp -d)
-export AI_SDK_CHAT_CONTRACT_BIN_DIR
-trap 'rm -rf "$AI_SDK_CHAT_CONTRACT_BIN_DIR"' EXIT
-bash ai-gateway/scripts/build-command-contract.sh "$AI_SDK_CHAT_CONTRACT_BIN_DIR"
-(cd ai-gateway && GOWORK=off GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" go test -v -race -count=1 ./test/openai-chat-completions-adapter)
-pnpm --filter @ai-sdk/openai-chat-completions-adapter-contract typecheck
-pnpm --filter @ai-sdk/openai-chat-completions-adapter-contract test
 """
