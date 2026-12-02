@@ -9,9 +9,71 @@ const (
 	id3ScanBytes      = maxID3TagBytes + maxSignatureBytes
 )
 
+// Signature identifies one exact prefix pattern, not a MIME type.
+type Signature uint8
+
+// Shared prefix patterns. Providers select the signatures they already recognize.
+const (
+	GIF Signature = iota
+	PNG
+	JPEG
+	WebP
+	BMP
+	TIFFLittleEndian
+	TIFFBigEndian
+	AVIF
+	HEIC
+	PDF
+	VideoMP4
+	VideoWebM
+	QuickTime
+	avi
+	mp3FB
+	mp3FA
+	mp3F3
+	mp3F2
+	mp3E3
+	mp3E2
+	wav
+	ogg
+	flac
+	aac
+	audioWebM
+	audioMP4
+)
+
 type signature struct {
 	mediaType string
 	prefix    []int
+}
+
+var signatureCatalog = [...]signature{
+	GIF:              {"image/gif", []int{0x47, 0x49, 0x46}},
+	PNG:              {"image/png", []int{0x89, 0x50, 0x4e, 0x47}},
+	JPEG:             {"image/jpeg", []int{0xff, 0xd8}},
+	WebP:             {"image/webp", []int{0x52, 0x49, 0x46, 0x46, -1, -1, -1, -1, 0x57, 0x45, 0x42, 0x50}},
+	BMP:              {"image/bmp", []int{0x42, 0x4d}},
+	TIFFLittleEndian: {"image/tiff", []int{0x49, 0x49, 0x2a, 0x00}},
+	TIFFBigEndian:    {"image/tiff", []int{0x4d, 0x4d, 0x00, 0x2a}},
+	AVIF:             {"image/avif", []int{0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66}},
+	HEIC:             {"image/heic", []int{0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63}},
+	PDF:              {"application/pdf", []int{0x25, 0x50, 0x44, 0x46}},
+	VideoMP4:         {"video/mp4", []int{0x00, 0x00, 0x00, -1, 0x66, 0x74, 0x79, 0x70}},
+	VideoWebM:        {"video/webm", []int{0x1a, 0x45, 0xdf, 0xa3}},
+	QuickTime:        {"video/quicktime", []int{0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74}},
+	avi:              {"video/x-msvideo", []int{0x52, 0x49, 0x46, 0x46}},
+	mp3FB:            {"audio/mpeg", []int{0xff, 0xfb}},
+	mp3FA:            {"audio/mpeg", []int{0xff, 0xfa}},
+	mp3F3:            {"audio/mpeg", []int{0xff, 0xf3}},
+	mp3F2:            {"audio/mpeg", []int{0xff, 0xf2}},
+	mp3E3:            {"audio/mpeg", []int{0xff, 0xe3}},
+	mp3E2:            {"audio/mpeg", []int{0xff, 0xe2}},
+	wav:              {"audio/wav", []int{0x52, 0x49, 0x46, 0x46, -1, -1, -1, -1, 0x57, 0x41, 0x56, 0x45}},
+	ogg:              {"audio/ogg", []int{0x4f, 0x67, 0x67, 0x53}},
+	flac:             {"audio/flac", []int{0x66, 0x4c, 0x61, 0x43}},
+	aac:              {"audio/aac", []int{0x40, 0x15, 0x00, 0x00}},
+	audioWebM:        {"audio/webm", []int{0x1a, 0x45, 0xdf, 0xa3}},
+	audioMP4:         {"audio/mp4", []int{0x00, 0x00, 0x00, -1, 0x66, 0x74, 0x79, 0x70}},
 }
 
 // Detect identifies the media type from a bounded prefix of raw or base64 data.
@@ -20,8 +82,17 @@ func Detect(data []byte, encoded, topLevel string) string {
 	if hasID3(bytes) {
 		bytes = stripID3(decodePrefix(data, encoded, id3ScanBytes))
 	}
-	for _, candidate := range signatures(topLevel) {
-		if hasSignature(bytes, candidate.prefix) {
+	return MatchPrefix(bytes, signatures(topLevel)...)
+}
+
+// MatchPrefix returns the media type of the first matching signature at byte zero.
+func MatchPrefix(data []byte, candidates ...Signature) string {
+	for _, id := range candidates {
+		if int(id) >= len(signatureCatalog) {
+			continue
+		}
+		candidate := signatureCatalog[id]
+		if hasSignature(data, candidate.prefix) {
 			return candidate.mediaType
 		}
 	}
@@ -71,44 +142,16 @@ func stripID3(data []byte) []byte {
 	return data[offset:]
 }
 
-func signatures(topLevel string) []signature {
+func signatures(topLevel string) []Signature {
 	switch topLevel {
 	case "image":
-		return []signature{
-			{mediaType: "image/gif", prefix: []int{0x47, 0x49, 0x46}},
-			{mediaType: "image/png", prefix: []int{0x89, 0x50, 0x4e, 0x47}},
-			{mediaType: "image/jpeg", prefix: []int{0xff, 0xd8}},
-			{mediaType: "image/webp", prefix: []int{0x52, 0x49, 0x46, 0x46, -1, -1, -1, -1, 0x57, 0x45, 0x42, 0x50}},
-			{mediaType: "image/bmp", prefix: []int{0x42, 0x4d}},
-			{mediaType: "image/tiff", prefix: []int{0x49, 0x49, 0x2a, 0x00}},
-			{mediaType: "image/tiff", prefix: []int{0x4d, 0x4d, 0x00, 0x2a}},
-			{mediaType: "image/avif", prefix: []int{0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66}},
-			{mediaType: "image/heic", prefix: []int{0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63}},
-		}
+		return []Signature{GIF, PNG, JPEG, WebP, BMP, TIFFLittleEndian, TIFFBigEndian, AVIF, HEIC}
 	case "application":
-		return []signature{{mediaType: "application/pdf", prefix: []int{0x25, 0x50, 0x44, 0x46}}}
+		return []Signature{PDF}
 	case "audio":
-		return []signature{
-			{mediaType: "audio/mpeg", prefix: []int{0xff, 0xfb}},
-			{mediaType: "audio/mpeg", prefix: []int{0xff, 0xfa}},
-			{mediaType: "audio/mpeg", prefix: []int{0xff, 0xf3}},
-			{mediaType: "audio/mpeg", prefix: []int{0xff, 0xf2}},
-			{mediaType: "audio/mpeg", prefix: []int{0xff, 0xe3}},
-			{mediaType: "audio/mpeg", prefix: []int{0xff, 0xe2}},
-			{mediaType: "audio/wav", prefix: []int{0x52, 0x49, 0x46, 0x46, -1, -1, -1, -1, 0x57, 0x41, 0x56, 0x45}},
-			{mediaType: "audio/ogg", prefix: []int{0x4f, 0x67, 0x67, 0x53}},
-			{mediaType: "audio/flac", prefix: []int{0x66, 0x4c, 0x61, 0x43}},
-			{mediaType: "audio/aac", prefix: []int{0x40, 0x15, 0x00, 0x00}},
-			{mediaType: "audio/webm", prefix: []int{0x1a, 0x45, 0xdf, 0xa3}},
-			{mediaType: "audio/mp4", prefix: []int{0x00, 0x00, 0x00, -1, 0x66, 0x74, 0x79, 0x70}},
-		}
+		return []Signature{mp3FB, mp3FA, mp3F3, mp3F2, mp3E3, mp3E2, wav, ogg, flac, aac, audioWebM, audioMP4}
 	case "video":
-		return []signature{
-			{mediaType: "video/mp4", prefix: []int{0x00, 0x00, 0x00, -1, 0x66, 0x74, 0x79, 0x70}},
-			{mediaType: "video/webm", prefix: []int{0x1a, 0x45, 0xdf, 0xa3}},
-			{mediaType: "video/quicktime", prefix: []int{0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74}},
-			{mediaType: "video/x-msvideo", prefix: []int{0x52, 0x49, 0x46, 0x46}},
-		}
+		return []Signature{VideoMP4, VideoWebM, QuickTime, avi}
 	default:
 		return nil
 	}

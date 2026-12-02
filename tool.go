@@ -248,6 +248,8 @@ type ToolResult struct {
 
 // ToolApprovalRequest represents a request for user approval before executing a tool.
 type ToolApprovalRequest struct {
+	// Reason explains why user approval is requested; an empty reason is omitted.
+	Reason           string                    `json:"reason,omitempty"`
 	ApprovalID       string                    `json:"approvalId"`
 	ToolCallID       string                    `json:"toolCallId"`
 	ToolName         string                    `json:"toolName"`

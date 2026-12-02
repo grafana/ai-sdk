@@ -493,7 +493,7 @@ func createToolModelOutput(tp toolPartFields, tools ToolSet) (*provider.ToolResu
 // toolSetToProviderTools converts a ToolSet map to a sorted slice of provider.Tool.
 // Tools are sorted by name for deterministic provider calls.
 func toolSetToProviderTools(tools ToolSet) ([]provider.Tool, []provider.Warning) {
-	if tools == nil {
+	if len(tools) == 0 {
 		return nil, nil
 	}
 	names := slices.Sorted(maps.Keys(tools))

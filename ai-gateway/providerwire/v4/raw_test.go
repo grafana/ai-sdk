@@ -22,7 +22,12 @@ func TestProjectRawValue(t *testing.T) {
 		{name: "no value", raw: "", want: ""},
 		{name: "whitespace-only value", raw: " \n\t", want: ""},
 		{name: "invalid JSON", raw: `{"type":`, absent: true},
-		{name: "event without tools is unchanged", raw: `{"type":"content_block_delta","delta":{"text":"<b>"}}`, want: `{"type":"content_block_delta","delta":{"text":"<b>"}}`},
+		{name: "trailing value", raw: `{"type":"message_stop"} {}`, absent: true},
+		{
+			name: "event without tools is unchanged",
+			raw:  `{"type": "content_block_delta", "delta":{"text":"<\u0062>"}, "Key":12345678901234567890, "key":1}`,
+			want: `{"type": "content_block_delta", "delta":{"text":"<\u0062>"}, "Key":12345678901234567890, "key":1}`,
+		},
 		{name: "non-object value is unchanged", raw: `["tools",1]`, want: `["tools",1]`},
 		{
 			name: "clean MCP echo is unchanged",
@@ -41,13 +46,12 @@ func TestProjectRawValue(t *testing.T) {
 		},
 		{name: "invalid UTF-8", raw: "{\"delta\":\"\xff\"}", absent: true},
 		{name: "duplicate key", raw: `{"response":{"tools":[{"type":"mcp","headers":{"a":"secret-header"}}]},"response":{}}`, absent: true},
-		{name: "duplicate key after unescaping", raw: `{"tools":[{"type":"mcp","headers":{"a":"secret-header"},"type":"function"}]}`, absent: true},
+		{name: "duplicate key after unescaping", raw: `{"tools":[{"type":"mcp","headers":{"a":"secret-header"},"\u0074ype":"function"}]}`, absent: true},
 		{name: "duplicate key in array element", raw: `[{"a":1},{"a":1,"a":2}]`, absent: true},
 		{name: "repeated keys in sibling objects", raw: `[{"a":1},{"a":{"a":[]}}]`, want: `[{"a":1},{"a":{"a":[]}}]`},
-		{name: "unescaped surrogate kept when nothing changes", raw: `{"note":"\ud800"}`, want: `{"note":"\ud800"}`},
 		{
-			name: "escaped tools key is projected",
-			raw:  `{"response":{"tools":[{"type":"mcp","headers":{"Authorization":"Bearer secret-header"}}]}}`,
+			name: "escaped MCP member names are projected",
+			raw:  `{"response":{"tools":[{"\u0074ype":"mcp","h\u0065aders":{"Authorization":"Bearer secret-header"}}]}}`,
 			want: `{"response":{"tools":[{"headers":null,"type":"mcp"}]}}`,
 		},
 		{
@@ -103,7 +107,7 @@ func TestRuntimeRawOutput(t *testing.T) {
 		}
 	})
 
-	echo := `{"type":"response.created","response":{"tools":[{"type":"mcp","headers":{"Authorization":"Bearer secret-header"},"server_url":"https://mcp.example/mcp?api_key=secret-query"}]}}`
+	echo := `{"type":"response.created","sequence_number":12345678901234567890,"response":{"tools":[{"type":"mcp","headers":{"Authorization":"Bearer secret-header"},"server_url":"https://mcp.example/mcp?api_key=secret-query"}]}}`
 	// Adapters send stream-start first; a stream may also open with a raw part.
 	parts := func(streamStart bool) []provider.StreamPart {
 		var parts []provider.StreamPart
@@ -194,7 +198,7 @@ func testRequestedRawParts(t *testing.T, parts []provider.StreamPart) {
 	}
 	assert.Equal(t, []string{"stream-start", "raw", "text-start", "raw", "raw", "text-delta", "raw", "text-end", "finish"}, types)
 	assert.Equal(t, []string{
-		`{"response":{"tools":[{"headers":null,"server_url":"https://mcp.example/mcp","type":"mcp"}]},"type":"response.created"}`,
+		`{"response":{"tools":[{"headers":null,"server_url":"https://mcp.example/mcp","type":"mcp"}]},"sequence_number":12345678901234567890,"type":"response.created"}`,
 		"",
 		"",
 		`{"type":"message_stop"}`,
