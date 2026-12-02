@@ -75,7 +75,7 @@ flowchart LR
   ts --> host
   chatclient --> host
   msgclient --> host
-  admin -->|Check health after create or on request; open model suggestions| host
+  admin -->|Request health or open model suggestions| host
   host --> health
   health -->|shared catalog checks| stack
   host --> discovery
@@ -283,9 +283,10 @@ sequenceDiagram
    `gateway.byok`, and constructs only the candidates its chain attempts, with
    that catalog's credentials. A saved Bedrock candidate signs Converse with
    the SigV4 bundle held in its own secure slot and uses the configured source
-   region. It cannot use the operator's AWS workload identity. Bedrock uses
-   explicitly listed targets only; listing and health report it not checked.
-   For other supported providers an unmatched ID can name an enabled instance and an
+   region. It cannot use the operator's AWS workload identity. Bedrock inventory
+   and explicit health sign control-plane model and profile listings with that
+   same account; they do not call Converse or attest to inference. No listing
+   runs on a Bedrock save. An unmatched ID can name an enabled instance and an
    unblocked backend model as `instance/model` when both the full selector and
    backend ID fit the public-ID rule. Catalog discovery can add those
    qualified IDs from bounded provider listings without constructing models.

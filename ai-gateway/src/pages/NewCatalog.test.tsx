@@ -76,6 +76,34 @@ describe('pages/NewCatalog', () => {
     );
   });
 
+  test('creates Bedrock with one masked bundle, listed-only and no automatic health', async () => {
+    signInAs(OrgRole.Admin, ALL);
+    renderPage();
+    type(screen.getByRole('textbox', { name: /^Catalog name/ }), 'bedrock-team');
+    fireEvent.click(screen.getByRole('radio', { name: 'Amazon Bedrock' }));
+    expect(screen.queryByLabelText(/^Provider endpoint/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/^API key/)).not.toBeInTheDocument();
+    type(screen.getByLabelText('AWS source region'), 'us-east-2');
+    const key = { accessKeyId: 'dummy-access', secretAccessKey: 'dummy-secret', sessionToken: 'dummy-token' };
+    for (const [label, value] of [
+      ['AWS access key ID', key.accessKeyId],
+      ['AWS secret access key', key.secretAccessKey],
+      ['AWS session token (optional)', key.sessionToken],
+    ]) {
+      const field = screen.getByLabelText(label);
+      expect(field).toHaveAttribute('type', 'password');
+      type(field, value);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Create catalog' }));
+    expect(await screen.findByText('catalog page', { exact: true })).toBeInTheDocument();
+    expect(createModelCatalog).toHaveBeenCalledWith(
+      'bedrock-team',
+      { providers: { bedrock: { type: 'bedrock', region: 'us-east-2', serveAllModels: false } }, models: {} },
+      { bedrock: { create: JSON.stringify(key) } }
+    );
+    expect(screen.queryByLabelText('AWS session token (optional)')).not.toBeInTheDocument();
+  });
+
   test('checks the name as it is typed and shows the URL only for a valid one', () => {
     signInAs(OrgRole.Admin, ALL);
     renderPage();

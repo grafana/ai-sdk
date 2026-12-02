@@ -212,7 +212,7 @@ func (lister StackCatalogLister) ListModels(ctx context.Context) ([]catalog.Mode
 		infos = append(infos, catalog.ModelInfo{ID: id, Name: model.Name, Description: model.Description, Aliases: slices.Clone(model.Aliases), Candidates: group.candidates})
 	}
 	if lister.listings != nil {
-		infos = lister.listings.appendUnlistedModels(ctx, stack, index, keys, infos)
+		infos = lister.listings.appendUnlistedModels(ctx, stack, file, index, keys, infos)
 	}
 	return infos, nil
 }

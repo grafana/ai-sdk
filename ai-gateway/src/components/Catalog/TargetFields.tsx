@@ -2,7 +2,7 @@ import React, { ReactNode } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { Combobox, ComboboxOption, Field, Input, useStyles2 } from '@grafana/ui';
-import { FieldErrors, providerTypeLabel } from './catalogSpec';
+import { FieldErrors, providerTypeLabel, ProviderType } from './catalogSpec';
 import { Provider, Target } from '../../generated/modelcatalog/v1alpha1/types.spec.gen';
 
 interface Props {
@@ -60,7 +60,9 @@ export function TargetFields({ title, field, target, providers, errors, onChange
         <Input
           aria-label={`${title} model`}
           value={target.model}
-          placeholder="The provider's model ID"
+          placeholder={
+            providers[target.provider]?.type === ProviderType.Bedrock ? 'Bedrock ID or ARN' : "The provider's model ID"
+          }
           invalid={modelError !== undefined}
           disabled={disabled}
           onChange={(event) => onChange({ ...target, model: event.currentTarget.value })}

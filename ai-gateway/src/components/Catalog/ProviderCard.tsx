@@ -6,7 +6,7 @@ import { CatalogHealth, errorMessage, ProviderModelListing } from '../../api/mod
 import { CatalogHealthBadge } from './CatalogHealthBadge';
 import { ModelPicker } from './ModelPicker';
 import { ProviderServingSettings } from './ProviderServingSettings';
-import { fieldErrors, providerTypeLabel, targetLabel } from './catalogSpec';
+import { fieldErrors, providerTypeLabel, ProviderType, targetLabel } from './catalogSpec';
 import { useFieldErrors } from './useFieldErrors';
 import { Model, Provider } from '../../generated/modelcatalog/v1alpha1/types.spec.gen';
 
@@ -37,6 +37,7 @@ export function ProviderCard(props: Props) {
   const { name, provider, models, hasKey, health, readOnly, removeBlocked } = props;
   const s = useStyles2(getStyles);
   const label = providerTypeLabel(provider.type);
+  const bedrock = provider.type === ProviderType.Bedrock;
   const serveAllModels = provider.serveAllModels === true;
 
   return (
@@ -47,13 +48,14 @@ export function ProviderCard(props: Props) {
             {label}
           </Text>
           {name !== provider.type && <code className={s.name}>{name}</code>}
+          {bedrock && <Text color="secondary">Source region: {provider.region}</Text>}
           {!hasKey && <Badge text="No key" icon="lock" color="orange" />}
-          <CatalogHealthBadge status={health?.providers[name]} />
+          <CatalogHealthBadge status={health?.providers[name]} bedrock={bedrock ? 'provider' : undefined} />
         </Stack>
         {!readOnly && (
           <Stack alignItems="center" gap={1}>
             <Button variant="secondary" size="sm" onClick={props.onReplaceKey}>
-              Replace key
+              {bedrock ? 'Rotate credential' : 'Replace key'}
             </Button>
             <IconButton
               name="trash-alt"
@@ -93,7 +95,7 @@ export function ProviderCard(props: Props) {
                     serves {model.primary.model}
                   </Text>
                 )}
-                <CatalogHealthBadge status={health?.models[id]?.primary} />
+                <CatalogHealthBadge status={health?.models[id]?.primary} bedrock={bedrock ? 'target' : undefined} />
               </Stack>
               {(model.fallback ?? []).length > 0 && (
                 <Text color="secondary" variant="bodySmall">
@@ -113,6 +115,7 @@ export function ProviderCard(props: Props) {
       {!readOnly && !serveAllModels && (
         <QuickAdd
           name={name}
+          bedrock={bedrock}
           label={label}
           onAdd={props.onAddModel}
           addError={props.addError}
@@ -126,6 +129,7 @@ export function ProviderCard(props: Props) {
 
 interface QuickAddProps {
   name: string;
+  bedrock: boolean;
   label: string;
   onAdd: (providerModel: string) => Promise<void>;
   listModels?: () => Promise<ProviderModelListing>;
@@ -133,7 +137,7 @@ interface QuickAddProps {
   addError: (providerModel: string) => string | undefined;
 }
 
-function QuickAdd({ name, label, onAdd, addError, listModels, listingRevision }: QuickAddProps) {
+function QuickAdd({ name, bedrock, label, onAdd, addError, listModels, listingRevision }: QuickAddProps) {
   const s = useStyles2(getStyles);
   const [value, setValue] = useState('');
   const [refusal, setRefusal] = useState<string>();
@@ -175,7 +179,11 @@ function QuickAdd({ name, label, onAdd, addError, listModels, listingRevision }:
     >
       <Field
         className={s.addField}
-        description={`The model ID in ${label}'s API. Applications request it by the same ID.`}
+        description={
+          bedrock
+            ? 'Enter an exact model or inference profile ID or ARN. Prefer the ARN for an application profile.'
+            : `The model ID in ${label}'s API. Applications request it by the same ID.`
+        }
         invalid={error !== undefined}
         error={error}
         noMargin
@@ -184,6 +192,7 @@ function QuickAdd({ name, label, onAdd, addError, listModels, listingRevision }:
           <ModelPicker
             key={listingRevision}
             label={fieldLabel}
+            bedrock={bedrock}
             value={value}
             onChange={setModel}
             onBlur={leaveModel}
@@ -193,7 +202,7 @@ function QuickAdd({ name, label, onAdd, addError, listModels, listingRevision }:
           <Input
             aria-label={fieldLabel}
             value={value}
-            placeholder="Provider model ID"
+            placeholder={bedrock ? 'Bedrock ID or ARN' : 'Provider model ID'}
             onChange={(event) => setModel(event.currentTarget.value)}
             onBlur={leaveModel}
           />

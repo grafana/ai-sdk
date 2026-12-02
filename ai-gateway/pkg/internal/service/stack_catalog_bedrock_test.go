@@ -106,35 +106,61 @@ func TestSelectStackCatalog_SavedBedrockSignsOnlyItsSelectedAccount(t *testing.T
 	assert.Len(t, seen, 3)
 }
 
-func TestCatalogHealthChecker_SavedBedrockHasNoListingProbe(t *testing.T) {
-	stack := savedBedrockCatalog("us-east-2", "saved-a", "")
-	fallback := stack.Spec.Models["balanced"]
-	fallback.Fallback = []v1alpha1.Target{{Provider: "aws", Model: "amazon.nova-lite-v1:0"}}
-	stack.Spec.Models["balanced"] = fallback
+func TestSelectStackCatalog_BedrockQualifiedPolicyAndLiteralTarget(t *testing.T) {
+	const blockedID = "us.vendor.blocked-v1:0"
+	const blockedARN = "arn:aws:bedrock:us-east-2:123456789012:inference-profile/" + blockedID
+	const sameLeaf = "arn:aws:bedrock:eu-west-1:012345678901:application-inference-profile/" + blockedID
+	const candidate = "arn:aws:bedrock:us-east-2:123456789012:application-inference-profile/opaque001"
+	stack := savedBedrockCatalog("us-east-2", "dummy-qualified", "")
+	p := stack.Spec.Providers["aws"]
+	p.ServeAllModels = new(true)
+	p.ModelBlocklist = []string{blockedARN}
+	stack.Spec.Providers["aws"] = p
+	m := stack.Spec.Models["balanced"]
+	m.Aliases = append(m.Aliases, "aws/"+blockedID)
+	stack.Spec.Models["balanced"] = m
+
 	var calls []string
-	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		calls = append(calls, r.URL.Host)
-		if r.URL.Host != "api.openai.com" {
-			return nil, fmt.Errorf("unexpected probe")
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Body != nil {
+			_ = r.Body.Close()
 		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"gpt-5"}]}`))}, nil
+		calls = append(calls, r.URL.EscapedPath())
+		assert.Equal(t, "bedrock-runtime.us-east-2.amazonaws.com", r.URL.Host)
+		assert.True(t, strings.Contains(r.Header.Get("Authorization"), "Credential=dummy-qualified/"), "wrong account")
+		return bedrockReply(200, `{"output":{"message":{"role":"assistant","content":[{"text":"ok"}]}},"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":1,"totalTokens":2}}`), nil
+	})}
+	call := func(selector string) {
+		t.Helper()
+		sel, err := SelectStackCatalog(stack, selector, nil, StackCatalogOptions{Client: client})
+		require.NoError(t, err)
+		_, err = sel.Model.DoGenerate(t.Context(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}})
+		require.NoError(t, err)
+	}
+	call("aws/" + blockedID) // The exact alias resolves to the configured, unblocked target.
+	call("aws/" + candidate)
+	assert.Equal(t, []string{
+		"/model/arn%3Aaws%3Abedrock%3Aus-east-2%3A123456789012%3Ainference-profile%2Fus.anthropic.claude-sonnet-4-6/converse",
+		"/model/arn%3Aaws%3Abedrock%3Aus-east-2%3A123456789012%3Aapplication-inference-profile%2Fopaque001/converse",
+	}, calls)
+	for _, target := range []string{blockedARN, sameLeaf, "org/model", "arn:aws:bedrock:us-east-2:123456789012:provisioned-model/no"} {
+		_, err := SelectStackCatalog(stack, "aws/"+target, nil, StackCatalogOptions{Client: client})
+		require.ErrorIs(t, err, catalog.ErrUnknownModel)
+	}
+	_, err := SelectStackCatalog(stack, "assistant", stackGateway(fmt.Sprintf(`{"models":[%q]}`, "aws/"+blockedARN)), StackCatalogOptions{Client: client})
+	require.ErrorIs(t, err, execution.ErrUnknownFallbackModel)
+	assert.Len(t, calls, 2)
+}
+
+func TestStackCatalogLister_SavedBedrockListedOnly(t *testing.T) {
+	stack := savedBedrockCatalog("us-east-2", "saved-a", "")
+	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("listed-only discovery contacted AWS")
+		return nil, fmt.Errorf("unexpected probe")
 	})
-	checker := NewCatalogHealthChecker(transport, outbound.CustomEndpoints{})
-	listing, err := checker.AvailableModels(t.Context(), "tenant", stack, "aws")
-	require.NoError(t, err)
-	assert.Equal(t, CatalogProviderModels{Status: ListingNotChecked, ModelIDs: []string{}}, listing)
-	assert.Empty(t, calls)
-	stack.Spec.Providers["gpt"] = v1alpha1.Provider{Type: "openai"}
-	stack.Keys["gpt"] = "saved-gpt-key"
-	health, err := checker.Check(t.Context(), "tenant", stack)
-	require.NoError(t, err)
-	assert.Equal(t, map[string]HealthStatus{"aws": HealthNotChecked, "gpt": HealthOK}, health.Providers)
-	assert.Equal(t, ModelHealth{Primary: HealthNotChecked, Fallback: []HealthStatus{HealthNotChecked}}, health.Models["balanced"])
-	assert.Equal(t, []string{"api.openai.com"}, calls)
-	models, err := (NewStackCatalogLister(transport, outbound.CustomEndpoints{})).ListModels(WithStackCatalog(t.Context(), stack))
+	models, err := NewStackCatalogLister(transport, outbound.CustomEndpoints{}).ListModels(WithStackCatalog(t.Context(), stack))
 	require.NoError(t, err)
 	require.Len(t, models, 1)
 	assert.Equal(t, []string{"assistant"}, models[0].Aliases)
 	assert.Equal(t, catalog.ConfiguredCandidate{ProviderInstance: "aws", Provider: "bedrock", ModelID: savedProfile}, models[0].Candidates[0])
-	assert.Equal(t, []string{"api.openai.com"}, calls)
 }

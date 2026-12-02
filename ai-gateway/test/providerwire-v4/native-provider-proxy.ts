@@ -33,16 +33,16 @@ AZQyZzpO1m2j7ssH8rnVewhnqwAJ34q2IakKRIgtfelx+zsYbGLe1R2s8aJJXm0m
 Ls6diS9KzfBJWfXD/xMY6j+zruhyaKYlUK/ffIFVbVYMUA4+Xck=
 -----END RSA PRIVATE KEY-----`; // trufflehog:ignore
 
-export function nativeProxyEnvironment(proxyURL: string): Record<string, string> {
+export function nativeProxyEnvironment(proxyURL: string, caFile = nativeProxyCertificate): Record<string, string> {
   return {
     HTTPS_PROXY: proxyURL,
     NO_PROXY: "127.0.0.1,localhost",
-    GATEWAY_TEST_CA_FILE: nativeProxyCertificate,
+    GATEWAY_TEST_CA_FILE: caFile,
     GODEBUG: [process.env.GODEBUG, "x509usefallbackroots=1"].filter(Boolean).join(","),
   };
 }
 
-export type NativeAuthority = "api.anthropic.com:443" | "api.openai.com:443" | "bedrock-runtime.us-east-2.amazonaws.com:443";
+export type NativeAuthority = "api.anthropic.com:443" | "api.openai.com:443" | "bedrock-runtime.us-east-2.amazonaws.com:443" | "bedrock.us-east-2.amazonaws.com:443";
 
 // NativeProxyOptions sets the certificate the proxy presents for the native
 // authorities and the address it listens on. The defaults are the committed

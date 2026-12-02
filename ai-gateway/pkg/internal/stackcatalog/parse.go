@@ -84,10 +84,6 @@ func checkBedrockFields(name string, provider v1alpha1.Provider) error {
 		return fmt.Errorf("modelcatalog: providers.%s.providerName is not supported for bedrock providers", name)
 	case provider.SupportsStructuredOutputs != nil:
 		return fmt.Errorf("modelcatalog: providers.%s.supportsStructuredOutputs is not supported for bedrock providers", name)
-	case deref(provider.ServeAllModels):
-		return fmt.Errorf("modelcatalog: providers.%s.serveAllModels is not supported for bedrock providers", name)
-	case len(provider.ModelBlocklist) != 0:
-		return fmt.Errorf("modelcatalog: providers.%s.modelBlocklist is not supported for bedrock providers", name)
 	}
 	return nil
 }

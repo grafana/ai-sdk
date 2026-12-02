@@ -19,7 +19,7 @@ import { nativeApprovalReply } from "./native-approvals";
 import { nativeMetadataReply } from "./native-metadata";
 import { nativeProxyEnvironment, startNativeProviderProxy } from "./native-provider-proxy";
 import { registerBedrockCommandTests } from "./bedrock-command";
-import { bedrockAuthority, bedrockProfile, bedrockTestCredentials, startBedrock } from "./native-bedrock";
+import { bedrockAuthority, bedrockControlAuthority, bedrockProfile, bedrockTestCredentials, startBedrock } from "./native-bedrock";
 import { loadConfig, mockId, normalizeRequestSnapshot, writeRequestSnapshots } from "../../../test/conformance/tools/common.mts";
 
 const BYOK_MODEL = "anthropic/request-only-native";
@@ -81,7 +81,14 @@ registerBedrockCommandTests({
     let host: GatewayProcess | undefined;
     const close = () => settleCleanup(...(host ? [() => host!.stop()] : proxy ? [() => proxy!.stop()] : []), () => fake.stop(), () => fallback.stop());
     try {
-      proxy = await startNativeProviderProxy({ [bedrockAuthority]: fake.url });
+      const cert = join(buildDirectory, "bedrock-proxy.pem");
+      const key = join(buildDirectory, "bedrock-proxy.key");
+      if (!existsSync(cert)) {
+        execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=Bedrock test proxy", "-addext", "subjectAltName=DNS:bedrock.us-east-2.amazonaws.com,DNS:bedrock-runtime.us-east-2.amazonaws.com", "-keyout", key, "-out", cert], { stdio: "pipe" });
+      }
+      proxy = await startNativeProviderProxy({ [bedrockAuthority]: fake.url, [bedrockControlAuthority]: fake.url }, {
+        cert: readFileSync(cert), key: readFileSync(key), host: "127.0.0.1", port: 0,
+      });
       const providers = {
         "aws-east": { type: "bedrock", region: "us-east-2" },
         "direct": { type: "anthropic", apiKeyEnv: "GATEWAY_TEST_ANTHROPIC_KEY", baseURL: fallback.url },
@@ -94,7 +101,7 @@ registerBedrockCommandTests({
         "bedrock-second": { name: "Bedrock second", primary: anthropic, fallback: [bedrock] },
       };
       host = await GatewayProcess.start(nativeProxyBinaryPath, "", extraArgs, {
-        ...nativeProxyEnvironment(proxy.url), ...bedrockTestCredentials, ...extraEnv,
+        ...nativeProxyEnvironment(proxy.url, cert), ...bedrockTestCredentials, ...extraEnv,
       }, mode, JSON.stringify({ providers, models }), undefined, undefined, undefined, true);
       host.nativeProxy = proxy;
       return { host, fake, fallback, close };

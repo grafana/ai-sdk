@@ -162,6 +162,59 @@ describe('pages/CatalogPage', () => {
     jest.mocked(deleteModelCatalog).mockReset().mockResolvedValue();
   });
 
+  test('shows Bedrock partial evidence and rotates the complete write-only bundle', async () => {
+    signInAs(OrgRole.Admin, ALL);
+    const bedrock = {
+      ...stored,
+      spec: {
+        providers: { aws: { type: 'bedrock', region: 'us-east-2' } },
+        models: { balanced: { name: 'Balanced', primary: { provider: 'aws', model: 'existing-profile' } } },
+      },
+      secure: { aws: { name: 'opaque-stored-reference' } },
+    };
+    jest.mocked(getModelCatalog).mockResolvedValue(bedrock);
+    jest.mocked(checkModelCatalogHealth).mockResolvedValue({
+      providers: { aws: 'partial' },
+      models: { balanced: { primary: 'ok', fallback: [] } },
+    });
+    jest.mocked(listProviderModels).mockResolvedValue({
+      status: 'partial',
+      modelIds: ['amazon.nova-lite-v1:0'],
+    });
+    await openPage();
+    const provider = card('aws');
+    expect(checkModelCatalogHealth).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Check health' }));
+    expect(await provider.findByText('Listing incomplete')).toBeInTheDocument();
+    expect(provider.getByText('Listed', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('No problems found')).not.toBeInTheDocument();
+    const picker = provider.getByRole('combobox', { name: 'Add a model to aws' });
+    fireEvent.click(picker);
+    expect(await provider.findByText(/Bedrock listing is incomplete/)).toBeInTheDocument();
+    expect(provider.getByRole('option', { name: 'amazon.nova-lite-v1:0' })).toBeInTheDocument();
+    type(picker, 'manual-profile');
+    fireEvent.click(provider.getByRole('button', { name: 'Add model' }));
+    expect(await provider.findByRole('listitem', { name: 'manual-profile' })).toBeInTheDocument();
+    expect(lastUpdate()[2]).toEqual({});
+
+    fireEvent.click(provider.getByRole('button', { name: 'Rotate credential' }));
+    expect(dialog().getByLabelText('AWS access key ID')).toHaveValue('');
+    expect(dialog().getByLabelText('AWS session token (optional)')).toHaveValue('');
+    type(dialog().getByLabelText('AWS access key ID'), 'new-fake-access');
+    type(dialog().getByLabelText('AWS secret access key'), 'new-fake-secret');
+    jest.mocked(updateModelCatalog).mockRejectedValueOnce(new Error('private-response-sentinel'));
+    fireEvent.click(dialog().getByRole('button', { name: 'Rotate credential' }));
+    expect(await dialog().findByText(/Could not save the Bedrock credential/)).toBeInTheDocument();
+    expect(screen.queryByText('private-response-sentinel')).not.toBeInTheDocument();
+    fireEvent.click(dialog().getByRole('button', { name: 'Rotate credential' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(lastUpdate()[2]).toEqual({
+      aws: { create: '{"accessKeyId":"new-fake-access","secretAccessKey":"new-fake-secret"}' },
+    });
+    expect(checkModelCatalogHealth).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/opaque-stored-reference|new-fake-access|new-fake-secret/)).not.toBeInTheDocument();
+  });
+
   test('adds blocked IDs only in serve-every mode and keeps them removable while disabled', async () => {
     signInAs(OrgRole.Viewer, ALL);
     await openPage();

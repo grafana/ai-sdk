@@ -33,6 +33,7 @@ const (
 	HealthUnreachable  HealthStatus = "unreachable"
 	HealthRefused      HealthStatus = "refused"
 	HealthNotChecked   HealthStatus = "notChecked"
+	HealthPartial      HealthStatus = "partial"
 )
 
 // ModelHealth reports listing outcomes in catalog target order.
@@ -53,6 +54,7 @@ type healthCatalogID struct{ namespace, name string }
 type CatalogHealthChecker struct {
 	transport http.RoundTripper
 	endpoints outbound.CustomEndpoints
+	now       func() time.Time
 	mu        sync.Mutex
 	active    map[healthCatalogID]struct{}
 }
@@ -61,7 +63,7 @@ type CatalogHealthChecker struct {
 // requests. A catalog whose custom endpoints aren't all in endpoints is
 // refused before any listing request.
 func NewCatalogHealthChecker(transport http.RoundTripper, endpoints outbound.CustomEndpoints) *CatalogHealthChecker {
-	return &CatalogHealthChecker{transport: transport, endpoints: endpoints, active: make(map[healthCatalogID]struct{})}
+	return &CatalogHealthChecker{transport: transport, endpoints: endpoints, now: time.Now, active: make(map[healthCatalogID]struct{})}
 }
 
 // Check uses only the checked stored catalog and its decrypted keys.
@@ -79,7 +81,6 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 	}
 
 	names := slices.Sorted(maps.Keys(file.Providers))
-	probeNames := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return file.Providers[name].Type == "bedrock" })
 	targets := make(map[string]map[string]struct{}, len(names))
 	for _, name := range names {
 		targets[name] = make(map[string]struct{})
@@ -92,13 +93,25 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 	}
 
 	containsKey := listingKeyMatcher(keys)
-	results := make([]providerHealth, min(len(probeNames), healthMaxProviders))
+	results := make([]providerHealth, min(len(names), healthMaxProviders))
 	var workers sync.WaitGroup
 	for worker := range min(healthProviderWorkers, len(results)) {
 		workers.Go(func() {
 			for i := worker; i < len(results) && ctx.Err() == nil; i += healthProviderWorkers {
-				name := probeNames[i]
-				results[i] = c.list(ctx, resolveStackProvider(file.Providers[name], stack, name), targets[name], containsKey)
+				name := names[i]
+				provider := resolveStackProvider(file.Providers[name], stack, name)
+				if provider.Type == "bedrock" {
+					inventory := c.bedrockInventory(ctx, provider.Region, file.bedrock[name], keys, len(targets[name]) == 0)
+					found := make(map[string]struct{})
+					for _, id := range inventory.ModelIDs {
+						if _, wanted := targets[name][id]; wanted {
+							found[id] = struct{}{}
+						}
+					}
+					results[i] = providerHealth{status: HealthStatus(inventory.Status), found: found, complete: inventory.Status == ListingOK}
+				} else {
+					results[i] = c.list(ctx, provider, targets[name], containsKey)
+				}
 			}
 		})
 	}
@@ -111,7 +124,7 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 	}
 	for i, result := range results {
 		if result.status != "" {
-			name := probeNames[i]
+			name := names[i]
 			byName[name] = result
 			providers[name] = result.status
 		}

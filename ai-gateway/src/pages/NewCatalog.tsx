@@ -4,9 +4,9 @@ import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { config, PluginPage } from '@grafana/runtime';
 import { Alert, Button, Field, Input, LinkButton, Stack, Text, useStyles2 } from '@grafana/ui';
-import { createModelCatalog } from '../api/modelCatalogs';
+import { bedrockCredentialWriteError, createModelCatalog } from '../api/modelCatalogs';
 import { useWrite, WriteError } from '../components/Catalog/FormModal';
-import { catalogNameError, keyChange } from '../components/Catalog/catalogSpec';
+import { catalogNameError, keyChange, ProviderType } from '../components/Catalog/catalogSpec';
 import { useProviderFields } from '../components/Catalog/useProviderFields';
 import { NoCatalogAccess } from '../components/NoCatalogAccess/NoCatalogAccess';
 import { catalogBaseURL, catalogPageURL, gatewayEndpoint, prefixRoute, ROUTES } from '../constants';
@@ -28,12 +28,20 @@ function NewCatalog() {
     setSubmitted(true);
     const account = provider.submit();
     if (!invalidName && account) {
-      await createModelCatalog(
-        name,
-        { providers: { [account.name]: account.provider }, models: {} },
-        keyChange(account.name, account.key)
-      );
-      navigate(catalogPageURL(name), { state: { checkHealthAfterCreate: true } });
+      const bedrock = account.provider.type === ProviderType.Bedrock;
+      try {
+        await createModelCatalog(
+          name,
+          { providers: { [account.name]: account.provider }, models: {} },
+          keyChange(account.name, account.key)
+        );
+      } catch (error) {
+        if (bedrock) {
+          throw new Error(bedrockCredentialWriteError(error));
+        }
+        throw error;
+      }
+      navigate(catalogPageURL(name), bedrock ? undefined : { state: { checkHealthAfterCreate: true } });
     }
   });
 

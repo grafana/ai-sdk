@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
@@ -64,7 +66,7 @@ func (c *catalogDiscoveryListings) remember(key discoveryInventoryKey, modelIDs 
 	c.entries[key] = discoveryInventoryEntry{modelIDs: modelIDs, expiresAt: now.Add(discoveryInventoryTTL)}
 }
 
-func (c *catalogDiscoveryListings) inventoryIDs(ctx context.Context, key discoveryInventoryKey, provider config.ResolvedProvider, containsKey func(string) bool) []string {
+func (c *catalogDiscoveryListings) inventoryIDs(ctx context.Context, key discoveryInventoryKey, provider config.ResolvedProvider, cred aws.Credentials, keys []string, containsKey func(string) bool) []string {
 	if key.revision != "" {
 		if modelIDs, ok := c.cached(key); ok {
 			return modelIDs
@@ -73,14 +75,14 @@ func (c *catalogDiscoveryListings) inventoryIDs(ctx context.Context, key discove
 	if ctx.Err() != nil {
 		return nil
 	}
-	result, cacheable := c.checker.inventory(ctx, provider, containsKey)
+	result, cacheable := c.checker.inventoryFor(ctx, provider, cred, keys, containsKey)
 	if key.revision != "" && cacheable {
 		c.remember(key, result.ModelIDs)
 	}
 	return result.ModelIDs
 }
 
-func (c *catalogDiscoveryListings) appendUnlistedModels(ctx context.Context, stack StackCatalog, index stackIndex, keys []string, infos []catalog.ModelInfo) []catalog.ModelInfo {
+func (c *catalogDiscoveryListings) appendUnlistedModels(ctx context.Context, stack StackCatalog, checked checkedStackCatalog, index stackIndex, keys []string, infos []catalog.ModelInfo) []catalog.ModelInfo {
 	remaining := config.MaxDiscoveryModelIDs - len(index.canonical)
 	if remaining <= 0 {
 		return infos
@@ -115,7 +117,7 @@ func (c *catalogDiscoveryListings) appendUnlistedModels(ctx context.Context, sta
 			for i := worker; i < len(names); i += healthProviderWorkers {
 				name := names[i]
 				key := discoveryInventoryKey{catalog: id, revision: stack.ResourceVersion, provider: name}
-				inventories[i] = c.inventoryIDs(ctx, key, resolveStackProvider(index.file.Providers[name], stack, name), containsKey)
+				inventories[i] = c.inventoryIDs(ctx, key, resolveStackProvider(index.file.Providers[name], stack, name), checked.bedrock[name], keys, containsKey)
 			}
 		})
 	}

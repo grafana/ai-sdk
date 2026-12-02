@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 )
 
@@ -20,7 +22,7 @@ type ListingStatus string
 
 const (
 	ListingOK          ListingStatus = ListingStatus(HealthOK)
-	ListingPartial     ListingStatus = "partial"
+	ListingPartial     ListingStatus = ListingStatus(HealthPartial)
 	ListingInvalidKey  ListingStatus = ListingStatus(HealthInvalidKey)
 	ListingUnreachable ListingStatus = ListingStatus(HealthUnreachable)
 	ListingRefused     ListingStatus = ListingStatus(HealthRefused)
@@ -51,8 +53,16 @@ func (c *CatalogHealthChecker) AvailableModels(ctx context.Context, namespace st
 	}
 	defer c.release(id)
 
-	result, _ := c.inventory(ctx, resolveStackProvider(configured, stack, provider), listingKeyMatcher(keys))
+	result, _ := c.inventoryFor(ctx, resolveStackProvider(configured, stack, provider), file.bedrock[provider], keys, listingKeyMatcher(keys))
 	return result, nil
+}
+
+func (c *CatalogHealthChecker) inventoryFor(ctx context.Context, provider config.ResolvedProvider, cred aws.Credentials, keys []string, containsKey func(string) bool) (CatalogProviderModels, bool) {
+	if provider.Type == "bedrock" {
+		result := c.bedrockInventory(ctx, provider.Region, cred, keys, false)
+		return result, result.Status == ListingOK && ctx.Err() == nil
+	}
+	return c.inventory(ctx, provider, containsKey)
 }
 
 func (c *CatalogHealthChecker) inventory(ctx context.Context, provider config.ResolvedProvider, containsKey func(string) bool) (result CatalogProviderModels, cacheable bool) {
