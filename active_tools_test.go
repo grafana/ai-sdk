@@ -164,7 +164,7 @@ func TestActiveToolsRejectInactiveCall(t *testing.T) {
 						if calls == 1 {
 							assert.Equal(t, tc.wantFirst, toolNames(opts.Tools))
 							if len(tc.wantFirst) == 0 {
-								assert.Equal(t, setup.routes == nil, opts.Tools == nil)
+								assert.Nil(t, opts.Tools)
 							}
 							return &provider.StreamResult{Stream: toolCallStreamParts("b", tc.input)}, nil
 						}
