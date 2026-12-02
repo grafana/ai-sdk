@@ -410,6 +410,7 @@ describe("Go and exact-pinned Gateway differential", () => {
           assert.equal(go.parts[0].error.isRetryable, false);
         } else {
           const ts = await model.doGenerate({ prompt: [] });
+          assert.deepEqual(ts.content, document.content, "pinned TS exposes the unknown arm in the generated content");
           assert.deepEqual(ts.response?.body, document);
           assert.equal(go.result, undefined);
           assert.equal(go.error?.apiError?.isRetryable, false);
