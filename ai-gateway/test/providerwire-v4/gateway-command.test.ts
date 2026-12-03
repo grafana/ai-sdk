@@ -725,6 +725,13 @@ models:
       const goCall = (name: string, mode: "generate" | "stream", selector = "assistant") =>
         captureGoClient(goClientBinaryPath, { baseURL: catalogURL(name), serviceAccountToken: TEST_TOKEN, modelID: selector, mode, options });
       const tsModel = (name: string, selector = "assistant") => createGateway({ baseURL: catalogURL(name), apiKey: TEST_TOKEN })(selector);
+      const assertAttempt = (metadata: unknown, requestedModelId: string, canonicalModelId: string, nativeModelId: string) => {
+        const execution = (metadata as { gateway?: { execution?: Record<string, unknown> } } | undefined)?.gateway?.execution;
+        assert.ok(execution, "missing saved Vertex execution overview");
+        assert.equal(execution.requestedModelId, requestedModelId);
+        assert.equal(execution.canonicalModelId, canonicalModelId);
+        assert.deepEqual(execution.attempts, [{ providerInstance: "gcp", provider: "vertex", publisher: "anthropic", modelId: nativeModelId, outcome: "selected" }]);
+      };
       for (const id of [`gcp/${modelID}`, `gcp/google/${modelID}`, "gcp/google/gemini-3", "gcp/anthropic/", "gcp/anthropic/claude-sonnet-4"]) {
         const refused = await goCall("team-a", "generate", id);
         assert.equal(refused.error?.statusCode, 404, id);
@@ -737,16 +744,19 @@ models:
         goCall("team-b", "stream"),
       ]);
       assert.equal(a.text, "saved first");
+      assertAttempt(a.providerMetadata, "gcp/google/literal-alias", "balanced", modelID);
       assert.equal(b.error, undefined, JSON.stringify(b.error));
       assert.match(JSON.stringify(b), /saved other/);
+      assertAttempt(b.partMetadata.at(-1), "assistant", "balanced", modelID);
       await save("team-a", rotated, rotatedID, "PUT");
-      const [newUnary, newSSE] = await Promise.all([
-        goCall("team-a", "generate"),
-        streamText({ model: tsModel("team-a", `gcp/anthropic/${rotatedID}`), prompt: "after rotation", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) }).text,
-      ]);
+      const qualifiedID = `gcp/anthropic/${rotatedID}`;
+      const streamed = streamText({ model: tsModel("team-a", qualifiedID), prompt: "after rotation", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) });
+      const [newUnary, newSSE] = await Promise.all([goCall("team-a", "generate"), streamed.text]);
       assert.equal(newUnary.error, undefined, JSON.stringify(newUnary.error));
       assert.match(JSON.stringify(newUnary), /saved rotated/);
+      assertAttempt(newUnary.result.providerMetadata, "assistant", "balanced", rotatedID);
       assert.equal(newSSE, "saved rotated");
+      assertAttempt(await streamed.providerMetadata, qualifiedID, qualifiedID, rotatedID);
 
       const abort = new AbortController();
       const deadline = AbortSignal.timeout(10_000);

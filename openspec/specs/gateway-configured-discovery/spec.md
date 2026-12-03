@@ -265,6 +265,11 @@ A catalog route's `config` SHALL preserve the parent catalog's explicitly listed
 - **WHEN** discovery adds a qualified selector
 - **THEN** the row's ID and specification model ID SHALL be that selector, with one primary identifying the same provider instance, slug, and literal backend ID as invocation, and no aliases or fallbacks
 
+#### Scenario: Configured Vertex primary or fallback
+- **WHEN** a configured discovery row contains a Vertex primary or fallback
+- **THEN** the candidate SHALL expose `provider: vertex`, `publisher: anthropic`, and the unchanged bare `providerModelId` as separate facts
+- **AND** candidates for other provider types SHALL omit the publisher
+
 ### Requirement: Catalog provider discovery is bounded and best effort
 Discovery SHALL list only opted-in providers with a supported listing adapter using the checked catalog's keys and the bounded provider listing transport. It SHALL admit at most one discovery per catalog and four per process, independently of health and provider inventory actions. It SHALL probe at most eight providers within two seconds and retain configured rows within the existing 1,024-ID budget including aliases. Inventory SHALL NOT be required for invocation.
 
