@@ -30,6 +30,8 @@ const (
 
 func metricAttributes(instrument string) []string {
 	switch instrument {
+	case catalogCalls, catalogAttempts, catalogFallbacks:
+		return []string{catalogName, candidatePosition, candidateOutcome}
 	case operationDuration:
 		return []string{operationName, errorType}
 	case tokenUsage:
@@ -58,6 +60,9 @@ func allowedDimension(kv attribute.KeyValue) bool {
 }
 
 func customerMetricView(instrument sdkmetric.Instrument) (sdkmetric.Stream, bool) {
+	if stream, ok := catalogCounterView(instrument); ok {
+		return stream, true
+	}
 	keys := metricAttributes(instrument.Name)
 	if len(keys) == 0 || instrument.Kind != sdkmetric.InstrumentKindHistogram ||
 		(instrument.Scope.Name != otelgenai.ScopeName && instrument.Scope.Name != CustomerTraceScope) {
@@ -150,7 +155,7 @@ func (p generationSpanProcessor) OnEnd(span sdktrace.ReadOnlySpan) {
 		case "agento11y.generation.id":
 			identified = kv.Value.AsString() != ""
 		case "agento11y.generation.metadata":
-			kv = kv.Key.String(`{"agento11y.sdk.content_capture_mode":"metadata_only"}`)
+			kv = catalogGenerationMetadata(span.Attributes())
 		case "agento11y.sdk.name", "gen_ai.operation.name", "gen_ai.provider.name", "gen_ai.request.model",
 			"gen_ai.conversation.id", "gen_ai.request.stream", "gen_ai.response.finish_reasons",
 			"gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.cache_read.input_tokens",

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/grafana/agento11y/go/agento11y"
 	"github.com/grafana/agento11y/go/agento11y/testkit"
+	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry"
 	"github.com/grafana/ai-sdk/middleware"
@@ -38,9 +38,9 @@ func TestCustomerObserver_LeaseLifetime(t *testing.T) {
 			defer cancel()
 			var releases atomic.Int32
 			done := make(chan struct{}, 2)
-			acquire := func(_ context.Context, stack customertelemetry.Stack) (*agento11y.Client, func()) {
+			acquire := func(_ context.Context, stack customertelemetry.Stack) *customertelemetry.Recording {
 				assert.Equal(t, testNamespace, stack.Namespace())
-				return env.Client, func() { releases.Add(1); done <- struct{}{} }
+				return &customertelemetry.Recording{Client: env.Client, Complete: func() { releases.Add(1); done <- struct{}{} }}
 			}
 			failure := errors.New("provider-error-canary")
 			parts := make(chan provider.StreamPart)
@@ -63,7 +63,7 @@ func TestCustomerObserver_LeaseLifetime(t *testing.T) {
 					return &provider.StreamResult{Stream: parts}, nil
 				},
 			}
-			wrapped := middleware.Wrap(middleware.WrapOptions{Model: model, Middleware: []middleware.Middleware{customerObserver(acquire, model, "byok", time.Second)}})
+			wrapped := middleware.Wrap(middleware.WrapOptions{Model: model, Middleware: []middleware.Middleware{customerObserver(acquire, execution.Selection{Model: model}, "byok", time.Second)}})
 			opts := provider.CallOptions{Headers: map[string]string{"original": "value-canary"}}
 			if tc.stream {
 				stream, err := wrapped.DoStream(ctx, opts)
