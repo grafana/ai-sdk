@@ -581,7 +581,8 @@ describe("stack-catalog routes through the authenticated command", () => {
     writeFileSync(adcFile, serviceAccountDocument(ambient), { mode: 0o600 });
     const modelID = "claude-sonnet-4-5";
     const effectiveID = "claude-sonnet-4-5@20250929";
-    const rotatedID = "claude-sonnet-4-6";
+    const rotatedID = "claude-fixture-future";
+    const rotatedLatestID = `${rotatedID}@latest`;
     const endpoint = (model: string, stream: boolean) =>
       `/v1/projects/saved-project/locations/global/publishers/anthropic/models/${model}:${stream ? "streamRawPredict" : "rawPredict"}`;
     const exchanges: string[] = [];
@@ -630,7 +631,10 @@ describe("stack-catalog routes through the authenticated command", () => {
         assert.ok(account && account !== ambient && account !== operator && account !== rejected);
         const stream = body.stream === true;
         inference.push({ label: account.label, target: request.url, stream });
-        assert.equal(request.url, endpoint(account === rotated ? rotatedID : effectiveID, stream));
+        const expectedID = account === rotated
+          ? stream && !payload.includes(heldPrompt) ? rotatedLatestID : rotatedID
+          : effectiveID;
+        assert.equal(request.url, endpoint(expectedID, stream));
         const message = { id: "msg_saved_vertex", type: "message", role: "assistant", model: "actual-saved-vertex", content: [], usage: { input_tokens: 2, output_tokens: 0 } };
         const answer = `saved ${account.label}`;
         if (!stream) {
@@ -749,14 +753,14 @@ models:
       assert.match(JSON.stringify(b), /saved other/);
       assertAttempt(b.partMetadata.at(-1), "assistant", "balanced", modelID);
       await save("team-a", rotated, rotatedID, "PUT");
-      const qualifiedID = `gcp/anthropic/${rotatedID}`;
+      const qualifiedID = `gcp/anthropic/${rotatedLatestID}`;
       const streamed = streamText({ model: tsModel("team-a", qualifiedID), prompt: "after rotation", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) });
       const [newUnary, newSSE] = await Promise.all([goCall("team-a", "generate"), streamed.text]);
       assert.equal(newUnary.error, undefined, JSON.stringify(newUnary.error));
       assert.match(JSON.stringify(newUnary), /saved rotated/);
       assertAttempt(newUnary.result.providerMetadata, "assistant", "balanced", rotatedID);
       assert.equal(newSSE, "saved rotated");
-      assertAttempt(await streamed.providerMetadata, qualifiedID, qualifiedID, rotatedID);
+      assertAttempt(await streamed.providerMetadata, qualifiedID, qualifiedID, rotatedLatestID);
 
       const abort = new AbortController();
       const deadline = AbortSignal.timeout(10_000);
@@ -800,7 +804,7 @@ models:
         { label: "first", target: endpoint(effectiveID, false), stream: false },
         { label: "other", target: endpoint(effectiveID, true), stream: true },
         { label: "rotated", target: endpoint(rotatedID, false), stream: false },
-        { label: "rotated", target: endpoint(rotatedID, true), stream: true },
+        { label: "rotated", target: endpoint(rotatedLatestID, true), stream: true },
         { label: "rotated", target: endpoint(rotatedID, true), stream: true },
       ]);
       assert.deepEqual(violations, []);
