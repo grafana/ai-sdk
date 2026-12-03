@@ -42,6 +42,7 @@ flowchart LR
     host[HTTP routing and authentication]
     health[Health and model picker admission]
     discovery[Catalog discovery admission]
+    catalogMessages[Named-catalog Messages ingress: private client hint]
     inventory[Discovery inventory cache]
     listing[Bounded provider listing transport]
     subgraph ingress[Inbound protocol]
@@ -84,7 +85,8 @@ flowchart LR
   listing -->|model listings only| apis
   host --> pw
   host --> chat --> runtime
-  host --> messages --> runtime
+  host -->|namespace Messages| messages --> runtime
+  host -->|named-catalog Messages after parent and access checks| catalogMessages --> messages
   pw --> runtime -->|first selects| select
   select -->|private| catalog
   catalog -->|no routing controls| routing
@@ -251,6 +253,16 @@ sequenceDiagram
    credentials authorize the later native API call. See
    [authentication](../guides/gateway-authentication.md) and the
    [access decision](../../ai-gateway/pkg/internal/auth/access.go).
+
+   On the named-catalog Messages route only, the Gateway checks for a bounded
+   `x-claude-code-session-id` after validating the route parent and granting
+   catalog access, before decoding the body. This optional, client-reported
+   hint stays in private request context. It does not identify the caller,
+   replace server correlation, change inference, or enter provider requests,
+   extension data, or telemetry. The Gateway can only see headers that the
+   host forwards. The local app-SDK mount does not enforce Grafana's catalog
+   RBAC or prove forwarding on a deployed instance or emission by a particular
+   client version.
 2. **ProviderWire translates the request.** The handler validates protocol
    headers and reads the whole UTF-8 JSON body within the host's route bound.
    The request schema checks required members, nullability and tagged shapes;

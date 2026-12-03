@@ -62,7 +62,7 @@ func productionRoutes(discovery, language, chat, messages, health, availableMode
 		{method: http.MethodPost, path: "/language-model", label: routeLanguageModel, handler: languageModelPath(language), errors: errorWriter},
 		{method: http.MethodPost, path: chatcompletions.Path, label: routeChatCompletions, handler: chatCompletionsPath(chat), errors: chatcompletions.NewHostErrorWriter()},
 		{method: http.MethodPost, path: anthropicmessages.Path, label: routeAnthropicMessages, handler: messagesPath(messages), errors: anthropicmessages.NewHostErrorWriter()},
-		{method: http.MethodPost, path: catalogRoutePrefix + anthropicmessages.Path, label: routeCatalogAnthropicMessages, handler: messagesPath(messages), errors: anthropicmessages.NewHostErrorWriter(), catalog: true},
+		{method: http.MethodPost, path: catalogRoutePrefix + anthropicmessages.Path, label: routeCatalogAnthropicMessages, handler: withClaudeCodeHint(messagesPath(messages)), errors: anthropicmessages.NewHostErrorWriter(), catalog: true},
 		{method: http.MethodGet, path: catalogRoutePrefix + "/config", label: routeCatalogConfig, handler: discovery, errors: errorWriter, catalog: true},
 		{method: http.MethodPost, path: catalogRoutePrefix + "/language-model", label: routeCatalogLanguageModel, handler: languageModelPath(language), errors: errorWriter, catalog: true},
 		{method: http.MethodPost, path: catalogRoutePrefix + "/health", label: routeCatalogHealth, handler: health, errors: catalogHealthErrors{}, catalog: true},
