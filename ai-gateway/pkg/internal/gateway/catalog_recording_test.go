@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 )
 
 type catalogPoint struct {
@@ -55,13 +56,16 @@ func catalogPointAttrs(attrs []*commonpb.KeyValue) map[string]*commonpb.AnyValue
 
 func TestGateway_CatalogCustomerRecording(t *testing.T) {
 	h, r := newRecordingHarness(t, true)
-	var allFail, lateError atomic.Bool
+	var allFail, earlyError, lateError atomic.Bool
 	useNativeAnthropicHandler(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch {
 		case allFail.Load():
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"overloaded_error","message":"provider-error-canary"}}`)
+		case earlyError.Load() && req.Header.Get("X-Api-Key") == endpointCatalogKey:
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "event: error\ndata: "+`{"type":"error","error":{"type":"overloaded_error","message":"provider-error-canary"}}`+"\n\n")
 		case lateError.Load():
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = io.WriteString(w, "event: message_start\ndata: "+`{"type":"message_start","message":{"id":"mid","type":"message","role":"assistant","model":"backend-private","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}`+"\n\nevent: error\ndata: "+`{"type":"error","error":{"type":"overloaded_error","message":"provider-error-canary"}}`+"\n\n")
@@ -107,6 +111,10 @@ func TestGateway_CatalogCustomerRecording(t *testing.T) {
 		call("1", "catalog-a", stream, false)
 	}
 	allFail.Store(false)
+	h.anthropic.failModel.Store("")
+	earlyError.Store(true)
+	call("1", "catalog-a", true, true)
+	earlyError.Store(false)
 	lateError.Store(true)
 	call("1", "catalog-a", true, false)
 	lateError.Store(false)
@@ -126,13 +134,13 @@ func TestGateway_CatalogCustomerRecording(t *testing.T) {
 	const fallbacks = "grafana.gateway.catalog.fallback.count"
 	assert.Equal(t, map[catalogPoint]int64{
 		{calls, "catalog-a", 1, "selected"}:     2,
-		{calls, "catalog-a", 2, "selected"}:     2,
+		{calls, "catalog-a", 2, "selected"}:     3,
 		{calls, "catalog-a", 2, "failed"}:       2,
 		{attempts, "catalog-a", 1, "selected"}:  2,
-		{attempts, "catalog-a", 1, "failed"}:    4,
-		{attempts, "catalog-a", 2, "selected"}:  2,
+		{attempts, "catalog-a", 1, "failed"}:    5,
+		{attempts, "catalog-a", 2, "selected"}:  3,
 		{attempts, "catalog-a", 2, "failed"}:    2,
-		{fallbacks, "catalog-a", 2, "selected"}: 2,
+		{fallbacks, "catalog-a", 2, "selected"}: 3,
 		{fallbacks, "catalog-a", 2, "failed"}:   2,
 	}, collectCatalogPoints(t, r.catalogMetrics["1"]))
 	assert.Equal(t, map[catalogPoint]int64{{calls, "catalog-b", 1, "selected"}: 1,
@@ -146,6 +154,7 @@ func TestGateway_CatalogCustomerRecording(t *testing.T) {
 		Model    string `json:"gateway.candidate.model"`
 	}
 	seen := map[serving]int{}
+	var failedAfterSelection int
 	for _, id := range []string{"1", "2"} {
 		for _, span := range r.spans[id] {
 			attrs := catalogPointAttrs(span.Attributes)
@@ -165,12 +174,17 @@ func TestGateway_CatalogCustomerRecording(t *testing.T) {
 			} else {
 				assert.JSONEq(t, `{"agento11y.sdk.content_capture_mode":"metadata_only"}`, raw)
 			}
+			if winner.Position != 0 && span.GetStatus().GetCode() == tracepb.Status_STATUS_CODE_ERROR {
+				assert.Equal(t, serving{"catalog-a", 1, "primary", "native-primary"}, winner)
+				failedAfterSelection++
+			}
 			seen[winner]++
 		}
 	}
+	assert.Equal(t, 1, failedAfterSelection)
 	assert.Equal(t, map[serving]int{
 		{"catalog-a", 1, "primary", "native-primary"}: 2,
-		{"catalog-a", 2, "backup", "native-backup"}:   2,
+		{"catalog-a", 2, "backup", "native-backup"}:   3,
 		{"catalog-b", 1, "primary", "native-primary"}: 1,
 		{}: 3,
 	}, seen)

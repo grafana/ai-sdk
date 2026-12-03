@@ -505,8 +505,8 @@ For a stack catalog, the denominator is the number of invocations with an
 observed routing decision. To measure fallback rate, divide the increase in
 fallback calls by the increase in all catalog calls over the same interval.
 Each invocation that reaches a second candidate adds one fallback call, even
-when all candidates fail. Filter fallback calls to `selected` to count
-successful fallback. The two call counters use the unit `{call}`. The attempt
+when all candidates fail. Filter fallback calls to `selected` to count invocations that selected
+a backup. The two call counters use the unit `{call}`. The attempt
 counter uses `{attempt}` and counts one routing decision per candidate.
 A transport retry inside a candidate stays in that decision. A new client
 request starts a new invocation.
@@ -514,9 +514,13 @@ request starts a new invocation.
 The dimensions are `gateway.catalog` (verified catalog name, up to 63 bytes),
 `gateway.candidate.position` (1–8 in the routed, deduplicated order) and
 `gateway.candidate.outcome` (`selected`, `failed` or `canceled`). Primary
-failure is visible at position one. Selection marks commitment to the result
-or stream. A later stream failure retains that attribution. Pre-selection
-rejections and ordinary model calls produce no catalog measurements.
+failure is visible at position one. A stream commits when the adapter exposes its first part, which can
+be a stream start. A retryable setup error before handoff can advance the
+chain. For example, Anthropic can reject an initial native SSE error during
+preflight. An error after the adapter exposes stream start retains the selected
+candidate. Canceling before
+any candidate decision produces no catalog measurements. Ordinary model calls
+also omit these measurements.
 Each stack meter aggregates at most 32 series per instrument, including its
 overflow series. Overflow retains totals and loses the original dimensions.
 

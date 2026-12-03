@@ -433,6 +433,16 @@ Customer recording SHALL count one logical invocation per observed stack catalog
 - **WHEN** the primary fails and a second candidate is tried
 - **THEN** each candidate contributes one attempt, the call and fallback counters count the invocation once at the terminal position, and only a selected decision has serving attribution
 
+#### Scenario: Stream setup fails before selection
+
+- **WHEN** the primary adapter returns a retryable setup error before exposing its first stream part and the second candidate supplies a stream
+- **THEN** the receiver observes failed at position one, selected at position two, one call, one fallback and serving attribution for position two
+
+#### Scenario: Call canceled before any candidate decision
+
+- **WHEN** cancellation prevents the first candidate from being entered
+- **THEN** customer catalog measurements omit the call, attempts and fallback
+
 #### Scenario: Stream fails after selection
 
 - **WHEN** a stream fails after the fallback chain has committed to a candidate

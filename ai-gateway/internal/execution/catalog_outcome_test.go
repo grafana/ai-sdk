@@ -43,6 +43,7 @@ func TestSelection_CatalogOutcome(t *testing.T) {
 			s.Source = tc.source
 			s.capture = newAttemptCapture("alias", s, NewSummaryRedactor(s.keys))
 			assert.Empty(t, s.CatalogOutcome(nil).Decisions)
+			assert.Empty(t, s.CatalogOutcome(context.Canceled).Decisions)
 			s.capture.enter()
 			for i, decision := range tc.decisions {
 				s.capture.observe(context.Background(), fallback.Attempt{Index: i + 1, Outcome: decision, WillFallback: i+1 < len(tc.decisions), SourceErr: errors.New("provider error text " + secret)})
