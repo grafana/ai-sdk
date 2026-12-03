@@ -14,6 +14,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry"
 	"github.com/grafana/ai-sdk/middleware"
 	agentmiddleware "github.com/grafana/ai-sdk/middleware/agentobservability"
 	logmiddleware "github.com/grafana/ai-sdk/middleware/logger"
@@ -238,13 +239,15 @@ var sourceMetricModels = map[execution.Source]string{
 // Its middleware and collectors are constructed once; each call only wraps its
 // selected model in the chain of the selection's source.
 type ModelObservers struct {
-	chains map[execution.Source]modelObservationChain
+	customer *customertelemetry.OTLPDelivery
+	drain    time.Duration
+	chains   map[execution.Source]modelObservationChain
 }
 
 // NewModelObservers constructs the shared observer middleware once, registers
 // the model metrics with telemetry's registerer, and returns one chain for each
 // selection source.
-func NewModelObservers(telemetry *Telemetry, logger *slog.Logger, runtime *AgentObservabilityRuntime, drainTimeout time.Duration) (*ModelObservers, error) {
+func NewModelObservers(telemetry *Telemetry, logger *slog.Logger, runtime *AgentObservabilityRuntime, customer *customertelemetry.OTLPDelivery, drainTimeout time.Duration) (*ModelObservers, error) {
 	if telemetry == nil || logger == nil || drainTimeout <= 0 {
 		return nil, fmt.Errorf("gateway service: invalid model observability dependency")
 	}
@@ -291,7 +294,7 @@ func NewModelObservers(telemetry *Telemetry, logger *slog.Logger, runtime *Agent
 		chain.metricModel = metricModel
 		chains[source] = chain
 	}
-	return &ModelObservers{chains: chains}, nil
+	return &ModelObservers{chains: chains, customer: customer, drain: drainTimeout}, nil
 }
 
 // Compose is the runtime's [execution.ModelComposer]: it wraps the selected
@@ -304,6 +307,9 @@ func (o *ModelObservers) Compose(selected execution.Selection) (provider.Languag
 		return nil, errUnobservedSource
 	}
 	observed := chain.observe(selected.Model)
+	if o.customer != nil {
+		observed = middleware.Wrap(middleware.WrapOptions{Model: observed, Middleware: []middleware.Middleware{customerObserver(o.customer.RecordingClient, selected.Model, chain.metricModel, o.drain)}})
+	}
 	if selected.Catalog == "" {
 		return observed, nil
 	}

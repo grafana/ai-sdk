@@ -2,7 +2,7 @@
 // bounded discovery cache, ordered delivery controller and exporter lifecycle.
 // AgentO11ySettings resolves settings with service credentials. Cloud startup
 // can compose the resolver, controller and OTLP pipelines with a file-backed
-// credential. Inference routes do not yet record through those pipelines.
+// credential. The logical model observer acquires them for eligible calls.
 //
 // Stack attribution comes from an authorized auth.Caller. Destination discovery,
 // product eligibility and recording preferences, and ingestion credentials have

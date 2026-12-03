@@ -398,3 +398,21 @@ On Cloud hosts with customer telemetry configured, the Gateway SHALL read the de
 - **WHEN** customer observations reach an owned OTLP pipeline
 - **THEN** traces SHALL be projected to reviewed metadata and metrics SHALL use only reviewed instruments and closed dimensions
 - **AND** operator and caller credentials SHALL NOT supply ingestion authority
+
+### Requirement: Customer recording on shared inference routes
+
+The Gateway SHALL acquire authorized customer signal bindings using the verified caller on the shared logical model path. The first call after successful cold resolution SHALL be observed. The configured producer SHALL use the generation middleware with an isolated metadata-only client, an independently sampled customer trace and independently authorized model metrics.
+
+#### Scenario: Unary or completed stream
+- **WHEN** an eligible customer makes a supported model request
+- **THEN** one canonical generation span carries request-scoped correlation, normalized usage and completion state
+- **AND** streaming uses the final reported response usage and releases each lease exactly once after observation, including EOF, cancellation and failure
+
+#### Scenario: Isolated execution and delivery
+- **WHEN** a customer signal is disabled, unavailable or its exporter fails
+- **THEN** inference and operator recording retain their own context, credentials and result
+- **AND** no fallback destination receives the signal
+
+#### Scenario: Metadata-only capture
+- **WHEN** a native request, response or error includes content, credentials or arbitrary metadata
+- **THEN** customer signals contain only the reviewed generation fields and metric dimensions

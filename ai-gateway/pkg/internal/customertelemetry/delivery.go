@@ -182,10 +182,16 @@ func (d *Delivery[T]) selectCurrent(stack Stack) (*Binding[T], Policy, error) {
 		return nil, Policy{}, ErrBinding
 	}
 	result := c.result(entry, c.now())
+	binding, err := d.bindingFor(stack, result)
+	return binding, result.Policy, err
+}
+
+// bindingFor selects under the caller-held cache lock so a refresh cannot
+// interleave with selecting the signals for one recording.
+func (d *Delivery[T]) bindingFor(stack Stack, result CacheResult) (*Binding[T], error) {
 	d.pool.mu.Lock()
 	defer d.pool.mu.Unlock()
-	binding, err := d.pool.selectBinding(stack, d.signal, result.Destinations, result.Policy)
-	return binding, result.Policy, err
+	return d.pool.selectBinding(stack, d.signal, result.Destinations, result.Policy)
 }
 
 func (d *Delivery[T]) close(ctx context.Context) error { return d.pool.Close(ctx) }

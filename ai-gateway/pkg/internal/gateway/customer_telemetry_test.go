@@ -45,7 +45,7 @@ func TestGateway_CustomerTelemetryStartupPreservesInference(t *testing.T) {
 		{name: "no settings read authority", path: token, envOverride: plugin.EnvVarAPIAccessCAPToken, log: true},
 		{name: "no explicitly approved egress", path: token, envOverride: originsEnv, log: true},
 		{name: "disabled outside Cloud", path: token, mode: "self-hosted"},
-		{name: "ready but no route recorder", path: token, active: true},
+		{name: "ready with unavailable settings", path: token, active: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := map[string]string{

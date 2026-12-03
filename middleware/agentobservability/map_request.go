@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/grafana/agento11y/go/agento11y"
+	"github.com/grafana/ai-sdk/internal/streamrecover"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -564,7 +565,7 @@ func toolChoiceToAgento11y(choice *provider.ToolChoice) string {
 // the typed (anthropic.AnthropicOptions) and RawProviderOption forms.
 // Returning the raw bytes lets the middleware decode just the subset it
 // needs without importing the anthropic provider module.
-func readAnthropicRaw(opts provider.ProviderOptions) (json.RawMessage, bool) {
+func readAnthropicRaw(opts provider.ProviderOptions) (data json.RawMessage, readable bool) {
 	if opts == nil {
 		return nil, false
 	}
@@ -575,6 +576,7 @@ func readAnthropicRaw(opts provider.ProviderOptions) (json.RawMessage, bool) {
 	if raw, ok := v.(provider.RawProviderOption); ok {
 		return raw.Raw, len(raw.Raw) > 0
 	}
+	defer streamrecover.Recover(func() { data, readable = nil, false })
 	encoded, err := json.Marshal(v)
 	if err != nil || len(encoded) == 0 {
 		return nil, false

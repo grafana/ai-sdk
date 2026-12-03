@@ -461,8 +461,9 @@ catalog keys, but is not a general filter for generated content or secrets.
 The internal [customer telemetry package](../../ai-gateway/pkg/internal/customertelemetry/doc.go)
 defines validation, policy, service-authenticated settings discovery and ordered
 delivery for a customer's stack. Cloud Gateway startup can initialize the
-customer OTLP delivery controller. Inference routes still need recorders that
-acquire its signal leases. Operator telemetry follows the paths described above.
+customer OTLP delivery controller. The shared logical model observer acquires its
+signal leases for unary and streamed inference. Operator telemetry follows the
+paths described above.
 
 Stack attribution accepts authorized operator-catalog, request-BYOK and
 stack-catalog callers. It retains only their verified namespace; catalog access
@@ -521,7 +522,7 @@ the Cloud stack ID in the authorized namespace. Each field accepts a JSON
 number or string containing the same canonical positive decimal integer in
 the uint64 range. The direct generations API
 uses `agento11yApiURL` and `tenantId`. For the supported Cloud OTLP gateway,
-traces and metrics use `otlpGatewayUrl` with the exact `/otlp/v1/traces` or
+marked generation spans, ordinary traces and metrics use `otlpGatewayUrl` with the exact `/otlp/v1/traces` or
 `/otlp/v1/metrics` path and the Grafana instance ID as the Basic username. A host
 opts each signal in through its allowed HTTPS origins and must supply that
 stack and signal's managed write credential reference and version. An absent
@@ -654,8 +655,8 @@ HTTPS OTLP gateway origins in `GF_PLUGIN_CUSTOMER_TELEMETRY_OTLP_ORIGINS`.
 The settings reader uses the App Platform router and API-access token
 exchange settings. That service authority is used only to read settings.
 
-The process assigns separate names to its trace and metric credential references
-and a random version shared by both references for this startup. The file is
+The process assigns separate names to its generation, trace and metric credential references
+and a random version shared by these references for this startup. The file is
 read once. Restart or roll the workload to load a replacement and keep the
 previous credential valid for the intended rollback window. Running processes
 keep their original token. A mount enforced by the platform can prevent a new
@@ -673,39 +674,50 @@ export after the applicable retry budget. The shared service credential can
 have authority for multiple stacks. Verified namespace attribution and the
 separate pipeline bindings enforce the application's routing isolation.
 
-The trace provider explicitly samples supported spans, including children of
-unsampled parents. Before queuing, it projects the approved span to correlation
-IDs, timing, status code, and closed operation and error classifications. Metric
-views admit only the listed model histograms, filter dimensions before
-aggregation, and disable exemplars. A periodic metric reader collects every
-30 seconds. Caller deadlines bound how long a flush waits, while the metric
-reader's export remains subject to its own deadline and the live gate. Local
-receiver tests establish OTLP delivery behavior. Inference recording, managed
-Cloud ingest and query acceptance, and generation delivery require separate
-validation.
+### Customer recording on model calls
 
-Controller shutdown first stops cache admission and publication, then closes all
-pools concurrently with waiting for resolver completion. A blocked resolver cannot
-delay the start of pool draining. Waiting uses the largest configured pool shutdown
-budget or an earlier caller deadline; repeated close does not extend pool deadlines.
+The shared model observer uses the verified caller namespace for operator catalog,
+request BYOK and stack catalog selections. Cold settings resolution includes the
+first eligible call. The observer selects generation and metric bindings from
+one policy snapshot. Each signal has a separate queue and write gate, including
+when a marked generation uses the same OTLP URL as ordinary traces.
 
-Local TLS receivers verify actual protobuf requests through the pinned OTLP HTTP
-exporter's supported client injection, including credential-version isolation,
-bounded SDK queues, retries, and blocked queued sends after revocation. The pinned
-AgentO11y generation HTTP client does not expose that injection seam and drains its
-queue on shutdown. Direct generation delivery needs a supported SDK hook or another
-verified transport path before integration. These tests do not choose a different
-generation protocol or establish Cloud authentication.
+The generation middleware emits a single always-sampled root span. This marked span also supplies the customer trace for the call. Its trace ID,
+span ID and SDK generation ID identify the same observation. The conversation ID
+is the Gateway-generated request correlation ID. The provider is labelled
+`gateway`. Operator catalog calls report their logical model ID. Customer-defined
+selections use the fixed labels `byok` and `catalog`. The provider call and
+operator observers receive their original context, including its sampling state.
 
-The settings adapter resolves metadata. Workload network reachability, disablement
-propagation, managed write credentials, exporter factories, export filtering and
-production recorder wiring require separate verification.
-Recorder integration must enforce trusted capture fields before recording starts,
-the fixed metric profile, and independent signal eligibility even when signals
-share a transport. Passing a policy through this controller does not filter an SDK
-payload or establish generation ingestion.
-No customer settings API, log exporter, full agent-workflow trace, or billing
-accounting is supplied by this package.
+The SDK receives the explicit conversation seed and logical identity at start.
+At completion it receives normalized usage, finish reason and completion time.
+The OTLP projection admits the generation marker and IDs, logical model, stream
+flag, usage, finish reason and classified error. Content, provider credentials,
+raw errors, arbitrary context attributes, events and links are excluded. The
+one span represents the whole model stream. The final reported response supplies
+usage. EOF, errors and cancellation follow the middleware's completion rules,
+and its completion callback releases the leases.
+
+Model latency and first-content latency use seconds. The first payload observed
+by the stream recorder supplies the first-token measurement. Token histograms
+report input and output counts as tokens. The metric view filters dimensions
+before aggregation and disables exemplars. A periodic reader exports every
+30 seconds. Client completion releases the recording without flushing either
+shared exporter on the inference path.
+
+The operator counter `grafana_ai_gateway_customer_recording_omissions_total`
+counts an omission at discovery or eligibility once per call with `signal="all"`. An eligible signal
+whose binding or lease cannot be acquired counts once under `generations` or
+`metrics`; the other signal can still record. Reasons distinguish cache
+capacity, insufficient lookup budget, pool capacity, construction failures and
+timeouts. The counter describes admission to recording. Export happens later.
+
+Controller shutdown stops publication and drains pools within their shutdown
+budget. Local tests decode OTLP and exercise namespace isolation and fail-open
+inference. Managed write authorization, disable propagation, restart rotation
+and queries for stored generations, traces and metrics require development
+acceptance. Catalog-attempt metrics and serving-candidate attribution have
+their own implementation scope.
 
 ## Existing code versus deployed capabilities
 

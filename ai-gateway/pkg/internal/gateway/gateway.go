@@ -228,7 +228,7 @@ func newSinks(settings config.Settings, options Options, agentSecret string, pla
 	}
 	return sinks{
 		telemetry: telemetry, agent: agent, attempts: service.NewPhysicalAttemptSink(options.Logger, telemetry),
-		extensions: extensions, customer: newCustomerTelemetry(settings.Access.Mode, options.LookupEnv, options.Logger),
+		extensions: extensions, customer: newCustomerTelemetry(settings.Access.Mode, options.LookupEnv, options.Logger, telemetry.ObserveCustomerOmission),
 	}, nil
 }
 
@@ -252,7 +252,7 @@ func newRouteHandler(settings config.Settings, file config.File, providers map[s
 	if err != nil {
 		return nil, err
 	}
-	observers, err := service.NewModelObservers(sinks.telemetry, logger, sinks.agent, execution.DefaultLimits.StreamDrainDuration)
+	observers, err := service.NewModelObservers(sinks.telemetry, logger, sinks.agent, sinks.customer, execution.DefaultLimits.StreamDrainDuration)
 	if err != nil {
 		return nil, err
 	}
