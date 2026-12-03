@@ -1,6 +1,10 @@
 package gateway
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry"
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
 )
 
@@ -75,6 +80,32 @@ func TestGateway_CustomerTelemetryStartupPreservesInference(t *testing.T) {
 			for _, value := range []string{tokenCanary, readCanary, dir} {
 				assert.NotContains(t, logs, value)
 			}
+		})
+	}
+}
+
+func TestCustomerTelemetry_CloseDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		class string
+	}{
+		{"complete", nil, ""},
+		{"cleanup", errors.New("private-error-canary"), "cleanup"},
+		{"context deadline", errors.Join(context.DeadlineExceeded, errors.New("private-error-canary")), "timeout"},
+		{"pool deadline", customertelemetry.ErrPoolTimeout, "timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&out, nil))
+			reportCustomerClose(logger, tc.err)
+			if tc.class == "" {
+				assert.Empty(t, out.String())
+				return
+			}
+			assert.Contains(t, out.String(), "level=WARN")
+			assert.Contains(t, out.String(), "reason="+tc.class)
+			assert.NotContains(t, out.String(), "canary")
 		})
 	}
 }
