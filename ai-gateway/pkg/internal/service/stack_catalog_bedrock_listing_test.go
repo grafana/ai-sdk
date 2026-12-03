@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/grafana/grafana-app-sdk/resource"
@@ -358,46 +359,172 @@ func TestBedrockHealth_MixedAtProviderCap(t *testing.T) {
 	assert.NotContains(t, calls, "other-7")
 }
 
+func TestBedrockPicker_TraversalDeadline(t *testing.T) {
+	const continuation = `{"inferenceProfileSummaries":[],"nextToken":"more"}`
+	for _, tc := range []struct {
+		name           string
+		pageDelays     [3]time.Duration
+		callerBudget   time.Duration
+		wantElapsed    time.Duration
+		wantStatus     ListingStatus
+		wantProfiles   bool
+		wantCalls      int
+		profileStatus  int
+		terminalCursor string
+		stallFinalBody bool
+	}{
+		{name: "finishes after former deadline", pageDelays: [3]time.Duration{2 * time.Second, 2 * time.Second, time.Second}, wantElapsed: 5 * time.Second, wantStatus: ListingOK, wantProfiles: true, wantCalls: 3},
+		{name: "one 30-second deadline across all pages and response bodies", pageDelays: [3]time.Duration{9 * time.Second, 9 * time.Second, time.Second}, wantElapsed: 30 * time.Second, wantStatus: ListingPartial, wantCalls: 3, stallFinalBody: true},
+		{name: "earlier caller deadline", pageDelays: [3]time.Duration{2 * time.Second, 2 * time.Second, 2 * time.Second}, callerBudget: 5 * time.Second, wantElapsed: 5 * time.Second, wantStatus: ListingPartial, wantCalls: 3},
+		{name: "upstream refusal before deadline", pageDelays: [3]time.Duration{time.Second, time.Second}, wantElapsed: 2 * time.Second, wantStatus: ListingPartial, wantCalls: 2, profileStatus: 403},
+		{name: "page cap before deadline", pageDelays: [3]time.Duration{time.Second, time.Second, time.Second}, wantElapsed: 3 * time.Second, wantStatus: ListingPartial, wantCalls: 3, terminalCursor: "also-more"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				if tc.callerBudget > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tc.callerBudget)
+					defer cancel()
+				}
+				start := time.Now()
+				var calls int
+				checker := NewCatalogHealthChecker(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					page := calls
+					calls++
+					if !assert.Less(t, page, len(tc.pageDelays)) {
+						return nil, fmt.Errorf("unexpected listing page")
+					}
+					timer := time.NewTimer(tc.pageDelays[page])
+					defer timer.Stop()
+					select {
+					case <-req.Context().Done():
+						return nil, req.Context().Err()
+					case <-timer.C:
+					}
+					switch {
+					case page == 0:
+						return bedrockReply(200, fixtureFoundation), nil
+					case tc.profileStatus != 0:
+						return bedrockReply(tc.profileStatus, ""), nil
+					case page == 1:
+						return bedrockReply(200, continuation), nil
+					case tc.terminalCursor != "":
+						return bedrockReply(200, fmt.Sprintf(`{"inferenceProfileSummaries":[],"nextToken":%q}`, tc.terminalCursor)), nil
+					case tc.stallFinalBody:
+						return &http.Response{StatusCode: 200, Body: &cancelledBedrockBody{ctx: req.Context(), closed: make(chan struct{})}}, nil
+					default:
+						return bedrockReply(200, fixtureProfile), nil
+					}
+				}), outbound.CustomEndpoints{})
+				stack := savedBedrockCatalog("us-east-2", "fixture-deadline", "")
+				result, err := checker.AvailableModels(ctx, "one", stack, "aws")
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantElapsed, time.Since(start))
+				assert.Equal(t, tc.wantCalls, calls)
+				assert.Equal(t, tc.wantStatus, result.Status)
+				if tc.wantProfiles {
+					assert.Len(t, result.ModelIDs, 4)
+					assert.Contains(t, result.ModelIDs, savedProfile)
+				} else {
+					assert.Equal(t, []string{fixtureFoundationID, fixtureFoundationARN}, result.ModelIDs)
+				}
+			})
+		})
+	}
+}
+
+func TestBedrockPicker_OtherListingDeadlinesUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want time.Duration
+	}{
+		{name: "Bedrock health", want: 3 * time.Second},
+		{name: "Bedrock discovery", want: 2 * time.Second},
+		{name: "OpenAI picker", want: 3 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := callerContext(t, gatewayauth.CatalogAccounts)
+				stack := savedBedrockCatalog("us-east-2", "fixture-deadline", "")
+				calls := 0
+				transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					calls++
+					<-req.Context().Done()
+					return nil, req.Context().Err()
+				})
+				checker := NewCatalogHealthChecker(transport, outbound.CustomEndpoints{})
+				start := time.Now()
+				switch tc.name {
+				case "Bedrock health":
+					_, err := checker.Check(ctx, "one", stack)
+					require.NoError(t, err)
+				case "Bedrock discovery":
+					p := stack.Spec.Providers["aws"]
+					p.ServeAllModels = new(true)
+					stack.Spec.Providers["aws"] = p
+					models, err := NewStackCatalogLister(transport, outbound.CustomEndpoints{}).ListModels(WithStackCatalog(ctx, stack))
+					require.NoError(t, err)
+					require.Len(t, models, 1)
+					assert.Equal(t, []string{"assistant"}, models[0].Aliases)
+				case "OpenAI picker":
+					stack.Spec.Providers["gpt"] = v1alpha1.Provider{Type: "openai"}
+					stack.Keys["gpt"] = "fixture-gpt-key"
+					_, err := checker.AvailableModels(ctx, "one", stack, "gpt")
+					require.NoError(t, err)
+				}
+				assert.Equal(t, tc.want, time.Since(start))
+				assert.Equal(t, 1, calls)
+			})
+		})
+	}
+}
+
 func TestBedrockListing_CancelBodyReleasesActionSlot(t *testing.T) {
-	stack := savedBedrockCatalog("us-east-2", "fixture-cancel", "")
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	started, closed, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	checker := NewCatalogHealthChecker(roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.Context().Value(bedrockCancelTestKey{}) != nil {
-			close(started)
-			return &http.Response{StatusCode: 200, Body: &cancelledBedrockBody{ctx: r.Context(), closed: closed}}, nil
+	synctest.Test(t, func(t *testing.T) {
+		stack := savedBedrockCatalog("us-east-2", "fixture-cancel", "")
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		started, closed, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		checker := NewCatalogHealthChecker(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Context().Value(bedrockCancelTestKey{}) != nil {
+				close(started)
+				return &http.Response{StatusCode: 200, Body: &cancelledBedrockBody{ctx: r.Context(), closed: closed}}, nil
+			}
+			if r.URL.Path == bedrockFoundationPath {
+				return bedrockReply(200, fixtureEmptyModel), nil
+			}
+			return bedrockReply(200, fixtureEmptyProfile), nil
+		}), outbound.CustomEndpoints{})
+		go func() {
+			defer close(done)
+			_, _ = checker.AvailableModels(context.WithValue(ctx, bedrockCancelTestKey{}, true), "one", stack, "aws")
+		}()
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("listing did not reach the mock body")
 		}
-		if r.URL.Path == bedrockFoundationPath {
-			return bedrockReply(200, fixtureEmptyModel), nil
+		time.Sleep(4 * time.Second)
+		_, err := checker.Check(t.Context(), "one", stack)
+		require.ErrorIs(t, err, ErrCatalogHealthBusy)
+		cancelAt := time.Now()
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("AWS body did not stop after cancellation")
 		}
-		return bedrockReply(200, fixtureEmptyProfile), nil
-	}), outbound.CustomEndpoints{})
-	go func() {
-		defer close(done)
-		_, _ = checker.AvailableModels(context.WithValue(ctx, bedrockCancelTestKey{}, true), "one", stack, "aws")
-	}()
-	select {
-	case <-started:
-	case <-ctx.Done():
-		t.Fatal("listing did not reach the mock body")
-	}
-	_, err := checker.Check(t.Context(), "one", stack)
-	require.ErrorIs(t, err, ErrCatalogHealthBusy)
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("AWS body did not stop after cancellation")
-	}
-	select {
-	case <-closed:
-	default:
-		t.Fatal("AWS body was not closed")
-	}
-	result, err := checker.AvailableModels(t.Context(), "one", stack, "aws")
-	require.NoError(t, err)
-	assert.Equal(t, ListingOK, result.Status)
+		select {
+		case <-closed:
+		default:
+			t.Fatal("AWS body was not closed")
+		}
+		assert.Zero(t, time.Since(cancelAt))
+		result, err := checker.AvailableModels(t.Context(), "one", stack, "aws")
+		require.NoError(t, err)
+		assert.Equal(t, ListingOK, result.Status)
+	})
 }
 
 func TestBedrockDiscovery_IsolatesAccountsAndCachesOnlyComplete(t *testing.T) {

@@ -5,12 +5,16 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 )
 
-const maxListedModelIDs = 512
+const (
+	maxListedModelIDs   = 512
+	bedrockPickerBudget = 30 * time.Second
+)
 
 // ErrCatalogProviderNotFound reports that the checked catalog has no provider by that name.
 var ErrCatalogProviderNotFound = errors.New("gateway service: catalog provider not found")
@@ -41,7 +45,7 @@ func (c *CatalogHealthChecker) AvailableModels(ctx context.Context, namespace st
 	if err != nil {
 		return CatalogProviderModels{}, err
 	}
-	_, ok := file.Providers[provider]
+	configured, ok := file.Providers[provider]
 	if !ok {
 		return CatalogProviderModels{}, ErrCatalogProviderNotFound
 	}
@@ -51,7 +55,11 @@ func (c *CatalogHealthChecker) AvailableModels(ctx context.Context, namespace st
 	}
 	defer c.release(id)
 
-	result, _ := c.inventoryFor(ctx, stack, file, provider, nil, catalogListingKeyMatcher(stack, file.Catalog, keys))
+	containsKey := catalogListingKeyMatcher(stack, file.Catalog, keys)
+	if configured.Type == "bedrock" {
+		return c.bedrockInventory(ctx, configured.Region, file.bedrock[provider], containsKey, bedrockPickerBudget, false), nil
+	}
+	result, _ := c.inventoryFor(ctx, stack, file, provider, nil, containsKey)
 	return result, nil
 }
 
@@ -59,7 +67,7 @@ func (c *CatalogHealthChecker) inventoryFor(ctx context.Context, stack StackCata
 	configured := checked.Providers[name]
 	switch configured.Type {
 	case "bedrock":
-		result := c.bedrockInventory(ctx, configured.Region, checked.bedrock[name], containsKey, false)
+		result := c.bedrockInventory(ctx, configured.Region, checked.bedrock[name], containsKey, listingProviderTimeout, false)
 		return result, result.Status == ListingOK && ctx.Err() == nil
 	case "vertex":
 		return c.vertexInventory(ctx, configured, string(stack.Keys[name]), vertexIDs, containsKey)

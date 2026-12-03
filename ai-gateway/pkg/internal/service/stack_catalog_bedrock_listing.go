@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -40,8 +41,8 @@ type bedrockListingRow struct {
 	ProfileARN json.RawMessage `json:"inferenceProfileArn"`
 }
 
-func (c *CatalogHealthChecker) bedrockInventory(ctx context.Context, region string, cred aws.Credentials, matchesKey func(string) bool, targetless bool) CatalogProviderModels {
-	ctx, cancel := context.WithTimeout(ctx, listingProviderTimeout)
+func (c *CatalogHealthChecker) bedrockInventory(ctx context.Context, region string, cred aws.Credentials, matchesKey func(string) bool, budget time.Duration, targetless bool) CatalogProviderModels {
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	result := CatalogProviderModels{Status: ListingNotChecked, ModelIDs: []string{}}
 	if !config.ValidBedrockRegion(region) || !cred.HasKeys() {
@@ -138,7 +139,7 @@ func (c *CatalogHealthChecker) bedrockInventory(ctx context.Context, region stri
 }
 
 func (c *CatalogHealthChecker) bedrockHealth(ctx context.Context, region string, cred aws.Credentials, targets map[string]struct{}, containsKey func(string) bool) providerHealth {
-	inventory := c.bedrockInventory(ctx, region, cred, containsKey, len(targets) == 0)
+	inventory := c.bedrockInventory(ctx, region, cred, containsKey, listingProviderTimeout, len(targets) == 0)
 	found := make(map[string]struct{})
 	for _, id := range inventory.ModelIDs {
 		if _, wanted := targets[id]; wanted {

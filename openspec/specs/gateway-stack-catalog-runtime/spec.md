@@ -469,6 +469,12 @@ Bedrock inventory, explicit health and opted-in catalog discovery SHALL list the
 ### Requirement: Bound Bedrock inventory and return safe exact spellings
 One Bedrock traversal SHALL share the existing provider and action budgets, limit foundation to one request and profiles to two pages, and retain only safe exact IDs or ARNs from the selected summary fields. Duplicate strings SHALL be returned once. Nested profile destinations, cursors, signing data and raw upstream diagnostics SHALL NOT appear in responses or telemetry.
 
+#### Scenario: Authorized writer opens the Bedrock picker
+- **WHEN** the named saved Bedrock provider is requested on `available-models`
+- **THEN** one 30-second total traversal deadline SHALL cover both listing sources and all pages, subject to any earlier caller deadline or cancellation
+- **AND** the existing 10-second response-header limit per upstream request, page and byte bounds, and shared admission limits SHALL still apply
+- **AND** the Bedrock health and discovery budgets and other providers' inventory budgets SHALL remain unchanged
+
 #### Scenario: Both sources finish or return empty arrays
 - **WHEN** both sources exhaust their results with no omissions
 - **THEN** inventory SHALL return `ok` and a sorted array of at most 512 distinct exact safely observed spellings, including `[]` for an empty result
