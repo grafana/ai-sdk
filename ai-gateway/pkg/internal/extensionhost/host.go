@@ -369,6 +369,7 @@ func candidates(expected []execution.ExpectedAttempt) []extension.Candidate {
 			Provider:         attempt.Destination.Provider,
 			ProviderInstance: attempt.Destination.ProviderInstance,
 			ProviderModel:    attempt.Destination.ModelID,
+			Publisher:        string(attempt.Destination.Publisher),
 		}
 	}
 	return planned

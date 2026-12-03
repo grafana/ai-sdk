@@ -20,7 +20,7 @@ import (
 )
 
 type modelConstructor func(config nativemodel.Config, modelID string, client *http.Client) provider.LanguageModel
-type vertexConstructor func(instance string, config config.ResolvedVertex, modelID string) (provider.LanguageModel, error)
+type vertexConstructor func(instance string, account config.ResolvedVertex, publisher catalog.VertexPublisher, modelID string) (provider.LanguageModel, error)
 
 // ModelFactory gives one lower model its logical identity, without changing it.
 // The lower model may be a fallback chain. Logical observers are not applied
@@ -45,8 +45,8 @@ type physicalRoute struct {
 
 // BuildCatalog constructs every configured model exactly once.
 func BuildCatalog(ctx context.Context, file config.File, providers map[string]config.ResolvedProvider, client *http.Client, factory ModelFactory, physical ...*PhysicalAttemptSink) (*Catalog, error) {
-	vertex := func(_ string, account config.ResolvedVertex, modelID string) (provider.LanguageModel, error) {
-		return nativemodel.NewVertex(ctx, account, modelID, client)
+	vertex := func(_ string, account config.ResolvedVertex, publisher catalog.VertexPublisher, modelID string) (provider.LanguageModel, error) {
+		return nativemodel.NewVertex(ctx, account, publisher, modelID, client)
 	}
 	return buildOperatorCatalog(file, providers, client, nativemodel.NewAnthropic, vertex, factory, physical...)
 }
@@ -139,7 +139,11 @@ func newVertexCandidate(account *config.ResolvedVertex, descriptor config.Primar
 	if !authConfigured || construct == nil || descriptor.Skills != nil || descriptor.ServerFallbacks != nil {
 		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: Vertex provider %q is invalid", descriptor.Provider)
 	}
-	candidate, err := construct(descriptor.Provider, *account, descriptor.Model)
+	publisher := descriptor.VertexPublisher()
+	if err := config.ValidateVertexTarget(publisher, descriptor.Model); err != nil {
+		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: Vertex provider %q: %w", descriptor.Provider, err)
+	}
+	candidate, err := construct(descriptor.Provider, *account, publisher, descriptor.Model)
 	if err != nil {
 		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: constructing Vertex provider %q failed", descriptor.Provider)
 	}
@@ -148,14 +152,14 @@ func newVertexCandidate(account *config.ResolvedVertex, descriptor config.Primar
 	}
 	guarded := nativeoptions.Model{LanguageModel: vertexModel{LanguageModel: candidate}, Validate: nativeoptions.Vertex}
 	model := execution.Translate(guarded, execution.Target{Type: execution.TargetAnthropic, ModelID: descriptor.Model})
-	return model, catalog.ConfiguredCandidate{ProviderInstance: descriptor.Provider, Provider: "vertex", ModelID: descriptor.Model}, nil
+	return model, catalog.ConfiguredCandidate{ProviderInstance: descriptor.Provider, Provider: "vertex", ModelID: descriptor.Model, Publisher: publisher}, nil
 }
 
 // newCandidate constructs the physical model of one configured candidate and
 // returns it with its configured identity. An anthropic candidate validates
 // its call options under policy.
 func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Primary, policy nativeoptions.AnthropicPolicy, client *http.Client, construct modelConstructor) (provider.LanguageModel, catalog.ConfiguredCandidate, error) {
-	if providerConfig.APIKey == "" {
+	if providerConfig.APIKey == "" || descriptor.Publisher != nil {
 		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: provider %q is invalid", descriptor.Provider)
 	}
 	var candidate provider.LanguageModel

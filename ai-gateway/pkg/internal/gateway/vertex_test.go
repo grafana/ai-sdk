@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	providerv4 "github.com/grafana/ai-sdk/ai-gateway/providerwire/v4"
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
 	"github.com/stretchr/testify/assert"
@@ -36,7 +38,7 @@ const gatewayVertexCatalog = `providers:
 %smodels:
   canonical:
     name: Configured Claude
-    primary: {provider: gcp, model: claude-sonnet-4-6}
+    primary: {provider: gcp, publisher: anthropic, model: claude-sonnet-4-6}
     aliases: [assistant]
 `
 
@@ -147,6 +149,150 @@ func TestGateway_OperatorVertex(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGateway_OperatorVertexKeySummaryProtection(t *testing.T) {
+	active := newGatewayVertexKey(t, "active@example.test")
+	unused := newGatewayVertexKey(t, "unused@example.test")
+	privateKey := func(key gatewayVertexKey) string {
+		var doc struct {
+			Key string `json:"private_key"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(key.doc), &doc))
+		require.NotEmpty(t, doc.Key)
+		return doc.Key
+	}
+	const unrelated = "keep gateway-test-project active@example.test unchanged"
+	activePEM, unusedPEM := privateKey(active), privateKey(unused)
+	message := fmt.Sprintf("active=%s private=%s unused=%s private=%s; %s", active.doc, activePEM, unused.doc, unusedPEM, unrelated)
+	const protected = "active=[REDACTED] private=[REDACTED] unused=[REDACTED] private=[REDACTED]; " + unrelated
+	var tokenCalls, modelCalls atomic.Int32
+	useNativeVertexHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "oauth2.googleapis.com" {
+			tokenCalls.Add(1)
+			if !active.assertRequest(t, r) {
+				http.Error(w, "fixture assertion invalid", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"access_token":"dummy-model-token","token_type":"Bearer","expires_in":3600}`)
+			return
+		}
+		modelCalls.Add(1)
+		assert.Equal(t, "Bearer dummy-model-token", r.Header.Get("Authorization"))
+		switch r.Header.Get("X-Test-Case") {
+		case "overload":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = fmt.Fprintf(w, `{"type":"error","error":{"type":"overloaded_error","message":%q}}`, message)
+		case "committed":
+			w.Header().Set("Content-Type", "text/event-stream")
+			start, finish, _ := strings.Cut(gatewayVertexStream, "event: message_delta\n")
+			_, _ = fmt.Fprintf(w, "%sevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":%q}}\n\nevent: message_delta\n%s", start, message, finish)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = fmt.Fprintf(w, `{"type":"error","error":{"type":"authentication_error","message":%q}}`, message)
+		}
+	}))
+	var backupCalls atomic.Int32
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		backupCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, unaryMessage)
+	}))
+	t.Cleanup(backup.Close)
+	catalog := fmt.Sprintf(gatewayVertexCatalog, "global", "service-account", "    serviceAccountKeyEnv: ACTIVE_VERTEX_KEY\n")
+	catalog = strings.Replace(catalog, "models:\n", fmt.Sprintf(`  unused:
+    type: vertex
+    project: unused-project
+    location: global
+    auth: service-account
+    serviceAccountKeyEnv: UNUSED_VERTEX_KEY
+  backup:
+    type: anthropic
+    apiKeyEnv: ANTHROPIC_SECRET
+    baseURL: %s
+models:
+`, backup.URL), 1)
+	catalog += "    fallback: [{provider: backup, model: fallback-model}]\n"
+	h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{routeDeadline: 5 * time.Second, env: map[string]string{
+		"GF_PLUGIN_MODEL_CATALOG": catalog, "ACTIVE_VERTEX_KEY": active.doc, "UNUSED_VERTEX_KEY": unused.doc,
+	}})
+	auth := accessToken(h.serviceToken(t, testInternalService))
+	request := func(mode string, streaming bool) *http.Request {
+		body := strings.TrimSuffix(unaryBody, "}") + fmt.Sprintf(`,"headers":{"X-Test-Case":%q},"includeRawChunks":%t}`, mode, streaming)
+		r := languageRequest(t, t.Context(), h.url("language-model"), body, streaming, auth)
+		r.Header.Set(providerv4.HeaderModelID, "assistant")
+		return r
+	}
+	for _, tc := range []struct {
+		mode                 string
+		status, nativeStatus int
+		attempts             int
+	}{
+		{"unauthorized", http.StatusFailedDependency, http.StatusUnauthorized, 1},
+		{"overload", http.StatusOK, http.StatusServiceUnavailable, 2},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			status, body := do(t, request(tc.mode, false))
+			require.Equal(t, tc.status, status)
+			var envelope struct {
+				Metadata struct {
+					Gateway struct {
+						Execution execution.Overview `json:"execution"`
+					} `json:"gateway"`
+				} `json:"providerMetadata"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(body), &envelope))
+			attempts := envelope.Metadata.Gateway.Execution.Attempts
+			require.Len(t, attempts, tc.attempts)
+			assert.Equal(t, "gcp", attempts[0].ProviderInstance)
+			require.NotNil(t, attempts[0].Error)
+			assert.True(t, attempts[0].Error.Message == protected, "summary must replace only the four credential literals")
+			assert.Equal(t, tc.nativeStatus, attempts[0].Error.StatusCode)
+			if tc.attempts == 2 {
+				assert.Equal(t, "backup", attempts[1].ProviderInstance)
+			}
+		})
+	}
+
+	status, body := do(t, request("committed", true))
+	require.Equal(t, http.StatusOK, status)
+	var rawSeen, summarySeen bool
+	for line := range strings.SplitSeq(body, "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok {
+			continue
+		}
+		var frame struct {
+			Type string `json:"type"`
+			Raw  struct {
+				Error struct{ Message string } `json:"error"`
+			} `json:"rawValue"`
+			Error struct {
+				Data struct {
+					NativeError *execution.Failure `json:"nativeError"`
+				} `json:"data"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(data), &frame))
+		if frame.Type == "raw" && frame.Raw.Error.Message != "" {
+			rawSeen = true
+			assert.True(t, frame.Raw.Error.Message == message, "opted-in native source must remain unchanged")
+		}
+		if current := frame.Error.Data.NativeError; current != nil {
+			summarySeen = true
+			assert.True(t, current.Message == protected, "event-local summary must replace only the four credential literals")
+			assert.Equal(t, "overloaded_error", current.Type)
+			assert.Equal(t, 529, current.StatusCode)
+		}
+	}
+	assert.True(t, rawSeen, "fixture must deliver the raw native error")
+	assert.True(t, summarySeen, "fixture must deliver the event-local summary")
+	assert.EqualValues(t, 1, tokenCalls.Load())
+	assert.EqualValues(t, 3, modelCalls.Load())
+	assert.EqualValues(t, 1, backupCalls.Load())
 }
 
 func TestGateway_OperatorVertexCanceledWaiterDoesNotPoisonSurvivor(t *testing.T) {
@@ -340,6 +486,19 @@ func (k gatewayVertexKey) assertRequest(t *testing.T, r *http.Request) bool {
 	return assert.Equal(t, k.email, claims.Issuer) &&
 		assert.Equal(t, "https://oauth2.googleapis.com/token", claims.Audience) &&
 		assert.Equal(t, "https://www.googleapis.com/auth/cloud-platform", claims.Scope)
+}
+
+func TestNew_RejectsVertexPublisherBeforeCredentials(t *testing.T) {
+	for _, publisher := range []string{"", "publisher: null, ", "publisher: google, "} {
+		t.Run(publisher, func(t *testing.T) {
+			using := newStartupEnvironment(t, "https://provider.example")
+			document := fmt.Sprintf(gatewayVertexCatalog, "global", "service-account", "    serviceAccountKeyEnv: VERTEX_KEY\n")
+			using.values["GF_PLUGIN_MODEL_CATALOG"] = strings.Replace(document, "publisher: anthropic, ", publisher, 1)
+			gw, _, err := using.start(t)
+			require.ErrorContains(t, err, ".primary.publisher")
+			assert.Nil(t, gw)
+		})
+	}
 }
 
 func TestNew_ValidatesUnreferencedVertexKey(t *testing.T) {

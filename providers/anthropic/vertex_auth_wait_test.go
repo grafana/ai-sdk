@@ -398,6 +398,28 @@ func TestVertexCredentialWait_SourcePanic(t *testing.T) {
 	})
 }
 
+func TestNewVertex_WithHTTPClientWrapsDiscoveryError(t *testing.T) {
+	cause := &oauth2.RetrieveError{ErrorCode: "synthetic_discovery_error"}
+	original := vertexFindDefaultCredentials
+	t.Cleanup(func() { vertexFindDefaultCredentials = original })
+	vertexFindDefaultCredentials = func(context.Context, ...string) (*google.Credentials, error) {
+		return nil, cause
+	}
+	client := &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("failed credential discovery must not send HTTP requests")
+		return nil, cause
+	})}
+	m, err := NewVertex(t.Context(), "us-east5", "configured-project", "claude-sonnet-4-5", WithHTTPClient(client))
+	assert.Nil(t, m)
+	require.EqualError(t, err, "anthropic vertex auth: failed to find default credentials: "+cause.Error())
+	assert.ErrorIs(t, err, cause)
+	var got *oauth2.RetrieveError
+	if assert.ErrorAs(t, err, &got) {
+		assert.Same(t, cause, got)
+	}
+	assert.NotErrorIs(t, err, ErrVertexTokenSource)
+}
+
 func TestNewVertex_WithHTTPClientContainsDiscoveryPanic(t *testing.T) {
 	const panicPayload = "sensitive credential discovery panic"
 	original := vertexFindDefaultCredentials

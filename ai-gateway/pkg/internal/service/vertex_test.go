@@ -84,16 +84,16 @@ func TestVertexCatalog_NativeIngress(t *testing.T) {
 		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(reply)), Request: r}, nil
 	})}
 	file := config.File{Models: map[string]config.Model{
-		"assistant-main": {Name: "Assistant", Aliases: []string{"assistant"}, Primary: config.Primary{Provider: "direct", Model: "claude-sonnet-4-6"}, Fallback: []config.Primary{{Provider: "gcp", Model: vertexModel}}},
-		"vertex-first":   {Name: "Vertex first", Primary: config.Primary{Provider: "gcp", Model: vertexModel}, Fallback: []config.Primary{{Provider: "direct", Model: "claude-sonnet-4-6"}}},
-		"vertex-main":    {Name: "Vertex", Aliases: []string{"vertex-alias"}, Primary: config.Primary{Provider: "gcp", Model: vertexModel}},
+		"assistant-main": {Name: "Assistant", Aliases: []string{"assistant"}, Primary: config.Primary{Provider: "direct", Model: "claude-sonnet-4-6"}, Fallback: []config.Primary{{Provider: "gcp", Publisher: new(config.VertexPublisherAnthropic), Model: vertexModel}}},
+		"vertex-first":   {Name: "Vertex first", Primary: config.Primary{Provider: "gcp", Publisher: new(config.VertexPublisherAnthropic), Model: vertexModel}, Fallback: []config.Primary{{Provider: "direct", Model: "claude-sonnet-4-6"}}},
+		"vertex-main":    {Name: "Vertex", Aliases: []string{"vertex-alias"}, Primary: config.Primary{Provider: "gcp", Publisher: new(config.VertexPublisherAnthropic), Model: vertexModel}},
 	}}
 	account := config.ResolvedVertex{Project: "example-project", Location: "us-east5", Auth: config.VertexServiceAccount, ServiceAccountKey: vertexFixtureKey(t, "fixture@example.test")}
 	resolved := map[string]config.ResolvedProvider{
 		"direct": {Type: "anthropic", APIKey: "dummy-direct-key", BaseURL: "https://" + translationAnthropicHost},
 		"gcp":    {Type: "vertex", Vertex: &account},
 	}
-	models, err := buildOperatorCatalog(file, resolved, client, nativemodel.NewAnthropic, func(instance string, account config.ResolvedVertex, id string) (provider.LanguageModel, error) {
+	models, err := buildOperatorCatalog(file, resolved, client, nativemodel.NewAnthropic, func(instance string, account config.ResolvedVertex, publisher catalog.VertexPublisher, id string) (provider.LanguageModel, error) {
 		assert.Equal(t, "gcp", instance)
 		return anthropic.NewVertexWithCredentials(t.Context(), account.Location, account.Project, id, []byte(account.ServiceAccountKey), anthropic.WithHTTPClient(client), anthropic.WithRequestOptions(option.WithMaxRetries(0)))
 	}, ConfiguredIdentity)
@@ -102,7 +102,7 @@ func TestVertexCatalog_NativeIngress(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, listed, 3)
 	assert.Equal(t, []string{"assistant"}, listed[0].Aliases)
-	assert.Equal(t, catalog.ConfiguredCandidate{ProviderInstance: "gcp", Provider: "vertex", ModelID: vertexModel}, listed[0].Candidates[1])
+	assert.Equal(t, catalog.ConfiguredCandidate{ProviderInstance: "gcp", Provider: "vertex", Publisher: catalog.VertexPublisherAnthropic, ModelID: vertexModel}, listed[0].Candidates[1])
 	assert.Empty(t, seen)
 
 	runtime, err := execution.New(execution.Config{Selector: NewSelector(models, &BYOKOptions{Client: client, Factory: BYOKIdentity}, nil), Limits: execution.DefaultLimits})
@@ -121,7 +121,8 @@ func TestVertexCatalog_NativeIngress(t *testing.T) {
 		get.ServeHTTP(resp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/config", nil))
 		require.Equal(t, http.StatusOK, resp.Code)
 		assert.Contains(t, resp.Body.String(), `"aliases":["assistant"]`)
-		assert.Contains(t, resp.Body.String(), `"provider":"vertex"`)
+		assert.Contains(t, resp.Body.String(), `"provider":"vertex","providerModelId":"claude-sonnet-4-6","publisher":"anthropic"`)
+		assert.Contains(t, resp.Body.String(), `"provider":"anthropic","providerModelId":"claude-sonnet-4-6"}`)
 		assert.NotContains(t, resp.Body.String(), "example-project")
 		assert.NotContains(t, resp.Body.String(), "us-east5")
 		assert.NotContains(t, resp.Body.String(), "service-account")
@@ -150,6 +151,9 @@ func TestVertexCatalog_NativeIngress(t *testing.T) {
 				assert.Empty(t, vertexHeaders[0].Get("X-Vertex-AI-Labels"))
 			}
 			assert.Contains(t, resp.Body.String(), "answer")
+			if tc.name == "ProviderWire" {
+				assert.Contains(t, resp.Body.String(), `"providerInstance":"gcp","publisher":"anthropic","outcome":"selected"`)
+			}
 			require.Len(t, vertexBodies, 1)
 			body := vertexBodies[0]
 			assert.NotContains(t, body, "fallbacks")
@@ -252,13 +256,13 @@ func TestVertexCatalog_AccountIsolationAndModelConstruction(t *testing.T) {
 		}}
 	}
 	file := config.File{Models: map[string]config.Model{
-		"primary-model": {Name: "Primary", Aliases: []string{"primary-alias"}, Primary: config.Primary{Provider: "primary", Model: sharedModel}},
-		"second-model":  {Name: "Second", Primary: config.Primary{Provider: "primary", Model: secondModel}},
-		"other-model":   {Name: "Other", Primary: config.Primary{Provider: "other", Model: sharedModel}},
+		"primary-model": {Name: "Primary", Aliases: []string{"primary-alias"}, Primary: config.Primary{Provider: "primary", Publisher: new(config.VertexPublisherAnthropic), Model: sharedModel}},
+		"second-model":  {Name: "Second", Primary: config.Primary{Provider: "primary", Publisher: new(config.VertexPublisherAnthropic), Model: secondModel}},
+		"other-model":   {Name: "Other", Primary: config.Primary{Provider: "other", Publisher: new(config.VertexPublisherAnthropic), Model: sharedModel}},
 	}}
 	constructed := map[string][]string{}
 	models, err := buildOperatorCatalog(file, map[string]config.ResolvedProvider{"primary": account(primaryIssuer), "other": account(otherIssuer)}, client, nativemodel.NewAnthropic,
-		func(instance string, account config.ResolvedVertex, id string) (provider.LanguageModel, error) {
+		func(instance string, account config.ResolvedVertex, publisher catalog.VertexPublisher, id string) (provider.LanguageModel, error) {
 			constructed[instance] = append(constructed[instance], id)
 			return anthropic.NewVertexWithCredentials(t.Context(), account.Location, account.Project, id, []byte(account.ServiceAccountKey), anthropic.WithHTTPClient(client), anthropic.WithRequestOptions(option.WithMaxRetries(0)))
 		}, ConfiguredIdentity)
@@ -289,7 +293,7 @@ func TestVertexCatalog_AccountIsolationAndModelConstruction(t *testing.T) {
 }
 
 func TestVertexCandidate_FailsClosed(t *testing.T) {
-	descriptor := config.Primary{Provider: "gcp", Model: "claude-sonnet-4-6"}
+	descriptor := config.Primary{Provider: "gcp", Publisher: new(config.VertexPublisherAnthropic), Model: "claude-sonnet-4-6"}
 	for _, tc := range []struct {
 		name    string
 		account *config.ResolvedVertex
@@ -301,7 +305,7 @@ func TestVertexCandidate_FailsClosed(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
-			_, _, err := newVertexCandidate(tc.account, descriptor, func(string, config.ResolvedVertex, string) (provider.LanguageModel, error) {
+			_, _, err := newVertexCandidate(tc.account, descriptor, func(string, config.ResolvedVertex, catalog.VertexPublisher, string) (provider.LanguageModel, error) {
 				called = true
 				return nil, nil
 			})
@@ -310,7 +314,7 @@ func TestVertexCandidate_FailsClosed(t *testing.T) {
 		})
 	}
 
-	_, _, err := newVertexCandidate(&config.ResolvedVertex{Auth: config.VertexDeploymentIdentity}, descriptor, func(string, config.ResolvedVertex, string) (provider.LanguageModel, error) {
+	_, _, err := newVertexCandidate(&config.ResolvedVertex{Auth: config.VertexDeploymentIdentity}, descriptor, func(string, config.ResolvedVertex, catalog.VertexPublisher, string) (provider.LanguageModel, error) {
 		return nil, fmt.Errorf("constructor included secret-marker")
 	})
 	require.ErrorContains(t, err, `constructing Vertex provider "gcp" failed`)
