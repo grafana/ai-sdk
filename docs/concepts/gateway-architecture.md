@@ -593,7 +593,9 @@ retiring clients; already-delivered bytes cannot be retracted.
 Current, constructing, retiring, and closing resources all count toward capacity.
 Shutdown errors quarantine capacity while the pool is open because complete
 teardown is unproven. Pending acquisitions count as activity, including while a
-client is being constructed. Failed construction retains its retry cooldown
+client is being constructed. A build remains active after its last waiter leaves.
+Releasing the last recording lease starts a fresh idle retention interval.
+Failed construction retains its retry cooldown
 across unchanged configuration updates and idle cleanup; a timed-out attempt's
 export gate stays revoked even when a later attempt receives a fresh gate.
 Idle clients retire; old clients close after their final lease
