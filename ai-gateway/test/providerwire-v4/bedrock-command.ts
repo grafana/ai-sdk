@@ -225,21 +225,31 @@ export function registerBedrockCommandTests(harness: Harness) {
           model, messages: [{ role: "user", content: "remember" }, ...response.messages],
           providerOptions: byokCall("continue", [byokSecond]).providerOptions,
         });
-        await second.consumeStream();
+        assert.equal(await second.text, "bedrock ok");
+        assert.equal(await second.finishReason, "stop");
         assertBYOKCalls(fake.requests, [byokFirst.accessKeyId, byokSecond.accessKeyId], true);
-        assert.match(JSON.stringify(fake.requests[1]!.body.messages), /synthetic-reasoning-signature/);
-        const custom = {
-          ...byokCall("unsupported", [byokSecond]), tools: [tool], prompt: [
+        const assistant = fake.requests[1]!.body.messages.find((message: { role: string }) => message.role === "assistant");
+        assert.deepEqual(assistant?.content.find((part: Record<string, unknown>) => part.reasoningContent), {
+          reasoningContent: { reasoningText: { text: bedrockThought, signature: bedrockSignature } },
+        });
+        const withToolResult = (part: object) => ({
+          ...byokCall("tool history", [byokSecond]), tools: [tool], prompt: [
             ...prompt,
             { role: "assistant", content: [{ type: "tool-call", toolCallId: "tool-1", toolName: "weather", input: {} }] },
-            { role: "tool", content: [{ type: "tool-result", toolCallId: "tool-1", toolName: "weather", output: { type: "content", value: [{ type: "custom", providerOptions: { example: { secret: "custom-private-value" } } }] } }] },
+            { role: "tool", content: [{ type: "tool-result", toolCallId: "tool-1", toolName: "weather", output: { type: "content", value: [part] } }] },
           ],
-        };
+        });
         for (const streaming of [false, true]) {
-          const res = await request(host, byokModel, streaming, custom);
+          const before = fake.requests.length;
+          const res = await request(host, byokModel, streaming, withToolResult({ type: "custom", providerOptions: { example: { secret: "custom-private-value" } } }));
           assert.equal(res.status, 400);
           assert.doesNotMatch(await res.text(), /custom-private-value/);
-          assert.equal(fake.requests.length, 2);
+          assert.equal(fake.requests.length, before);
+          const supported = await request(host, byokModel, streaming, withToolResult({ type: "text", text: "supported-tool-value" }));
+          assert.equal(supported.status, 200);
+          assert.match(await supported.text(), /bedrock ok/);
+          assertBYOKCalls(fake.requests.slice(before), [byokSecond.accessKeyId], streaming);
+          assert.match(JSON.stringify(fake.requests.at(-1)!.body.messages), /supported-tool-value/);
         }
       } finally { await close(); }
     });

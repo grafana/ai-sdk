@@ -344,12 +344,17 @@ describe("Go and exact-pinned Gateway differential", () => {
           }
           assert.equal(server.requests.length, 1);
           const [raw] = retained;
-          assert.deepEqual(raw, server.requests[0]!.body);
-          const rendered = JSON.stringify(redactTelemetryValue(raw));
-          assert.doesNotMatch(rendered, /dummy-capture-id|dummy-capture-secret/);
-          assert.match(rendered, /\[redacted\]/);
-          assert.match(rendered, /ordinary-metadata/);
-          assert.match(JSON.stringify(raw), /dummy-capture-secret/);
+          const captured = server.requests[0]!.body as LanguageModelV4CallOptions;
+          assert.deepEqual(raw, captured);
+          assert.deepEqual(captured.providerOptions?.gateway, options.providerOptions?.gateway);
+          assert.deepEqual(redactTelemetryValue(raw), {
+            ...captured,
+            providerOptions: {
+              ...captured.providerOptions,
+              gateway: { byok: { bedrock: [{ accessKeyId: "[redacted]", secretAccessKey: "[redacted]", region: "[redacted]" }] } },
+            },
+          });
+          assert.deepEqual(raw, captured);
         } finally { await server.stop(); }
       }
     }
