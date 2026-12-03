@@ -38,7 +38,7 @@ const gatewayVertexCatalog = `providers:
 %smodels:
   canonical:
     name: Configured Claude
-    primary: {provider: gcp, model: claude-sonnet-4-6}
+    primary: {provider: gcp, publisher: anthropic, model: claude-sonnet-4-6}
     aliases: [assistant]
 `
 
@@ -486,6 +486,19 @@ func (k gatewayVertexKey) assertRequest(t *testing.T, r *http.Request) bool {
 	return assert.Equal(t, k.email, claims.Issuer) &&
 		assert.Equal(t, "https://oauth2.googleapis.com/token", claims.Audience) &&
 		assert.Equal(t, "https://www.googleapis.com/auth/cloud-platform", claims.Scope)
+}
+
+func TestNew_RejectsVertexPublisherBeforeCredentials(t *testing.T) {
+	for _, publisher := range []string{"", "publisher: null, ", "publisher: google, "} {
+		t.Run(publisher, func(t *testing.T) {
+			using := newStartupEnvironment(t, "https://provider.example")
+			document := fmt.Sprintf(gatewayVertexCatalog, "global", "service-account", "    serviceAccountKeyEnv: VERTEX_KEY\n")
+			using.values["GF_PLUGIN_MODEL_CATALOG"] = strings.Replace(document, "publisher: anthropic, ", publisher, 1)
+			gw, _, err := using.start(t)
+			require.ErrorContains(t, err, ".primary.publisher")
+			assert.Nil(t, gw)
+		})
+	}
 }
 
 func TestNew_ValidatesUnreferencedVertexKey(t *testing.T) {

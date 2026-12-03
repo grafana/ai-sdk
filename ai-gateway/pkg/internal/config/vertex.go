@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/grafana/ai-sdk/ai-gateway/catalog"
+	"go.yaml.in/yaml/v4"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -18,6 +20,12 @@ const (
 	// VertexDeploymentIdentity uses Google Application Default Credentials.
 	VertexDeploymentIdentity VertexAuth = "deployment-identity"
 )
+
+// VertexPublisher identifies a publisher on a Vertex target.
+type VertexPublisher = catalog.VertexPublisher
+
+// VertexPublisherAnthropic is the supported Vertex publisher.
+const VertexPublisherAnthropic = catalog.VertexPublisherAnthropic
 
 const vertexTokenEndpoint = "https://oauth2.googleapis.com/token"
 
@@ -62,9 +70,72 @@ func (p Provider) validateVertex(name string) error {
 	return nil
 }
 
-func validateVertexModel(path, providerType, modelID string) error {
-	if providerType == "vertex" && (len(modelID) > MaxListedModelIDBytes || !vertexModelPattern.MatchString(modelID)) {
-		return fmt.Errorf("config: %s.model must be a Vertex model path segment", path)
+// ValidateVertexPublisher admits the supported exact publisher discriminator.
+func ValidateVertexPublisher(publisher VertexPublisher) error {
+	if publisher != VertexPublisherAnthropic {
+		return fmt.Errorf("publisher must be anthropic for Vertex")
+	}
+	return nil
+}
+
+// ValidateVertexTarget validates the publisher and bare model ID of a configured Vertex target.
+func ValidateVertexTarget(publisher VertexPublisher, modelID string) error {
+	if err := ValidateVertexPublisher(publisher); err != nil {
+		return err
+	}
+	if len(modelID) > MaxListedModelIDBytes || !vertexModelPattern.MatchString(modelID) {
+		return fmt.Errorf("model must be a Vertex model path segment")
+	}
+	return nil
+}
+
+func validateTarget(path, providerType string, target Primary) error {
+	if providerType == "vertex" {
+		if err := ValidateVertexTarget(target.VertexPublisher(), target.Model); err != nil {
+			return fmt.Errorf("config: %s.%w", path, err)
+		}
+	} else if target.Publisher != nil {
+		return fmt.Errorf("config: %s.publisher is only supported for Vertex", path)
+	}
+	return nil
+}
+
+// VertexPublisher returns the target's publisher, or an empty discriminator if omitted.
+func (p Primary) VertexPublisher() VertexPublisher {
+	if p.Publisher != nil {
+		return *p.Publisher
+	}
+	return ""
+}
+
+func validatePublisherYAML(root *yaml.Node) error {
+	models := yamlField(root, "models")
+	if models == nil || models.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i < len(models.Content); i += 2 {
+		name, model := models.Content[i].Value, models.Content[i+1]
+		if publisher := yamlField(yamlField(model, "primary"), "publisher"); publisher != nil && publisher.Tag != "!!str" {
+			return fmt.Errorf("config: models.%s.primary.publisher must be a string", name)
+		}
+		if fallback := yamlField(model, "fallback"); fallback != nil && fallback.Kind == yaml.SequenceNode {
+			for j, candidate := range fallback.Content {
+				if publisher := yamlField(candidate, "publisher"); publisher != nil && publisher.Tag != "!!str" {
+					return fmt.Errorf("config: models.%s.fallback[%d].publisher must be a string", name, j)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func yamlField(node *yaml.Node, key string) *yaml.Node {
+	if node != nil && node.Kind == yaml.MappingNode {
+		for i := 0; i < len(node.Content); i += 2 {
+			if node.Content[i].Value == key {
+				return node.Content[i+1]
+			}
+		}
 	}
 	return nil
 }
