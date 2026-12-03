@@ -12,4 +12,4 @@ Feed one observation into the current cache's lookup, freshness and retry owners
 
 ## Upstream alignment
 
-The registered Vercel baseline is `ai` 7.0.183 and `@ai-sdk/gateway` 4.0.156 at commit `0411a13df36b20bf6c67c82c1056e99d0e48257b`. App Platform settings and customer delivery authority belong to the Grafana host. The change keeps provider, orchestration, and frontend protocol behavior outside this integration.
+The registered Vercel baseline is `ai` 7.0.184 and `@ai-sdk/gateway` 4.0.157 at commit `71aa4dd03a840c9a98bc7426402a96fb9fe147c2`. App Platform settings and customer delivery authority belong to the Grafana host. The change keeps provider, orchestration, and frontend protocol behavior outside this integration.

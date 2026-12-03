@@ -356,7 +356,7 @@ Discovery eviction SHALL revoke and forget its delivery authority. Background pu
 
 ### Requirement: Service-authenticated AgentO11y settings discovery
 
-The AgentO11y adapter SHALL read only the settings singleton for an authorized Cloud stack. It SHALL exchange a service credential for the requested namespace and the AgentO11y audience. It SHALL use the host-configured signer and verified TLS router and SHALL refuse redirects. An enabled response SHALL match the authorized namespace's stack ID in both identity fields. Each configured destination SHALL use a trusted HTTPS origin and the corresponding signal's ingestion identity and host-provided credential reference and version. Missing references SHALL omit the affected signal. These decisions SHALL apply only to the signals configured for this source.
+The adapter SHALL read the authorized stack's AgentO11y settings singleton with a service token scoped to its namespace and the AgentO11y audience. It SHALL use a host-configured signer and verified TLS router and refuse redirects. Enabled settings SHALL match both stack IDs. Each configured signal SHALL require a trusted HTTPS origin, its own ingestion identity, and a versioned write reference from the host. Missing references SHALL omit that signal.
 
 #### Scenario: Enabled settings with host-provided references
 
