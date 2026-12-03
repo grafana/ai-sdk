@@ -94,9 +94,15 @@ the native cause for trusted diagnostics. Gateway code must replace marked
 errors before recording attempts or exposing errors to callers; the cause may
 contain credential-provider details.
 
-Use the model IDs supported by the selected Anthropic or Vertex endpoint. The
-package exposes model-ID helpers for discovery; availability still depends on
-your account and region.
+Both Vertex constructors resolve known aliases to their curated Vertex IDs.
+For example, `claude-sonnet-4-5` resolves to `claude-sonnet-4-5@20250929`.
+They send all other model IDs unchanged, including bare IDs and IDs with an
+explicit version.
+
+If you relied on an implicit `@latest` suffix for an unfamiliar Vertex ID, add
+`@latest` explicitly to keep targeting the same version alias. Direct Anthropic
+requests are unchanged. The SDK's model lists are advisory; model availability
+still depends on your account and region.
 
 To use native output on Vertex, your Google Cloud organization must allow the
 `structured_outputs` feature in `constraints/vertexai.allowedPartnerModelFeatures`; see
