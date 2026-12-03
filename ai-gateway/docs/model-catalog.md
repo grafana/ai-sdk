@@ -43,6 +43,13 @@ A listing can succeed even if inference is blocked by permissions, quota, or
 billing. A model ID that is not listed may still work as a provider alias.
 The check sends no prompts, generates no tokens, and does not run during save.
 
+Listed Anthropic primaries and fallbacks can opt in to container skills and
+Anthropic server-side fallback using the ModelCatalog API. The catalog page
+keeps the policies on save but does not edit them or retarget entries that
+carry them. Unlisted selectors do not inherit grants. See
+[stack catalog policies](../README.md#allow-anthropic-skills-and-server-side-fallback-in-a-stack-catalog)
+for account scoping and blocklist rules.
+
 ## Map public names to models
 
 A catalog keeps three names separate:

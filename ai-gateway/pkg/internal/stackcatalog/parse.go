@@ -121,7 +121,18 @@ func deref[T any](pointer *T) T {
 }
 
 func target(value v1alpha1.Target) config.Primary {
-	return config.Primary{Provider: value.Provider, Model: value.Model}
+	target := config.Primary{Provider: value.Provider, Model: value.Model}
+	if skills := value.Skills; skills != nil {
+		allow := make([]config.AllowedSkill, len(skills.Allow))
+		for i, entry := range skills.Allow {
+			allow[i] = config.AllowedSkill{Type: config.SkillType(entry.Type), SkillID: entry.SkillId, Versions: slices.Clone(entry.Versions)}
+		}
+		target.Skills = &config.SkillsPolicy{Allow: allow}
+	}
+	if fallbacks := value.ServerFallbacks; fallbacks != nil {
+		target.ServerFallbacks = &config.ServerFallbacks{Models: slices.Clone(fallbacks.Models), AllowDefault: deref(fallbacks.AllowDefault)}
+	}
+	return target
 }
 
 func checkKeys(file config.File, keys []string) error {
