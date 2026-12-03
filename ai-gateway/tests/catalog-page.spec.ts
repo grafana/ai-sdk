@@ -334,6 +334,21 @@ test.describe('model catalog page', () => {
     await dialog.getByRole('button', { name: 'Save connection' }).click();
     expect((await edit).request().postDataJSON()).not.toHaveProperty('secure');
     await expect(provider.getByText('e2e-saved-project · us-east5')).toBeVisible();
+    const blockInput = provider.getByRole('combobox', { name: 'Add a blocked model ID' });
+    const blockHint = provider.getByText('Suggestions don’t verify project access.');
+    const blockButton = provider.getByRole('button', { name: 'Add blocked ID' });
+    await expect(blockInput).toHaveAccessibleDescription('Suggestions don’t verify project access.');
+    for (const element of [blockInput, blockHint, blockButton]) {
+      await expect(element).toBeVisible();
+    }
+    const inputBox = (await blockInput.boundingBox())!;
+    const hintBox = (await blockHint.boundingBox())!;
+    const buttonBox = (await blockButton.boundingBox())!;
+    expect(hintBox.y).toBeGreaterThanOrEqual(inputBox.y + inputBox.height);
+    expect(hintBox.x).toBeLessThan(inputBox.x + inputBox.width);
+    expect(buttonBox.x).toBeGreaterThanOrEqual(inputBox.x + inputBox.width);
+    expect(Math.abs(buttonBox.y - inputBox.y)).toBeLessThan(inputBox.height / 2);
+
     await provider.getByRole('switch', { name: 'Serve every model' }).press('Space');
     const model = provider.getByRole('combobox', { name: 'Add a model to vertex' });
     await expect(model).toBeVisible();

@@ -217,18 +217,19 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
   );
 
   return vertex ? (
-    <>
+    <div className={s.pickerField}>
       {picker}
       <Text id={hintId} color="secondary" variant="bodySmall">
         Suggestions don’t verify project access.
       </Text>
-    </>
+    </div>
   ) : (
     picker
   );
 }
 
 const getStyles = (theme: GrafanaTheme2) => ({
+  pickerField: css({ display: 'flex', flexDirection: 'column', minWidth: 0 }),
   anchor: css({ position: 'relative' }),
   popup: css({
     position: 'absolute',

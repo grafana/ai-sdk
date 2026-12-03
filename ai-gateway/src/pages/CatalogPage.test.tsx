@@ -339,7 +339,10 @@ describe('pages/CatalogPage', () => {
     await openPage();
     expect(card('studio').getByText(/studio\/anthropic\//)).toBeInTheDocument();
     const input = card('studio').getByRole('combobox', { name: 'Add a blocked model ID' });
-    expect(card('studio').getAllByText('Suggestions don’t verify project access.')).toHaveLength(1);
+    const hints = card('studio').getAllByText('Suggestions don’t verify project access.');
+    expect(hints).toHaveLength(1);
+    expect(hints[0].parentElement).toContainElement(input);
+    expect(hints[0].parentElement).not.toContainElement(card('studio').getByRole('button', { name: 'Add blocked ID' }));
     expect(input).toHaveAccessibleDescription('Suggestions don’t verify project access.');
     type(input, 'anthropic/claude-opus-4-7');
     expect(card('studio').getByText('Enter the model ID without a publisher or path.')).toBeInTheDocument();
@@ -414,6 +417,10 @@ describe('pages/CatalogPage', () => {
     expect(updateModelCatalog).toHaveBeenCalledTimes(1);
     fireEvent.click(provider.getByRole('button', { name: 'Add blocked ID' }));
     expect(await provider.findByRole('list', { name: 'Blocked model IDs' })).toHaveTextContent('claude-listed');
+    const blockedField = provider.getByRole('combobox', { name: 'Add a blocked model ID' });
+    type(blockedField, 'claude-listed');
+    expect(blockedField).toHaveAccessibleDescription('This ID is already blocked.');
+    expect(provider.queryByText('Suggestions don’t verify project access.')).not.toBeInTheDocument();
     const blocked = specWith(true, ['claude-listed']);
     expect(lastUpdate()).toEqual([updated(stored, enabled, {}), blocked, {}]);
 
@@ -431,7 +438,7 @@ describe('pages/CatalogPage', () => {
     expectListedOnly();
     expect(updateModelCatalog).toHaveBeenCalledTimes(4);
     expect(checkModelCatalogHealth).not.toHaveBeenCalled();
-    expect(listProviderModels).toHaveBeenCalledTimes(1);
+    expect(listProviderModels).toHaveBeenCalledTimes(2);
   });
 
   test('enables an empty blocklist in one click and reflects only the saved mode', async () => {
