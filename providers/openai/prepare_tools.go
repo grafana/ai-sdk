@@ -198,19 +198,16 @@ func namespaceFunctionTool(t provider.Tool, options OpenAIToolOptions, caps mode
 
 func providerTool(t provider.Tool, caps modelCapabilities, br *buildResult) (responses.ToolUnionParam, []provider.Warning, bool, error) {
 	switch t.ID {
-	case toolIDWebSearch:
+	case toolIDWebSearch, toolIDWebSearchPreview:
+		tool, err := prepareWebSearchTool(t)
+		if err != nil {
+			return responses.ToolUnionParam{}, nil, false, err
+		}
 		if br.webSearchToolName == "" {
 			br.webSearchToolName = t.Name
 		}
 		br.hasWebSearchTool = true
-		return webSearchTool(t), nil, true, nil
-
-	case toolIDWebSearchPreview:
-		if br.webSearchToolName == "" {
-			br.webSearchToolName = t.Name
-		}
-		br.hasWebSearchTool = true
-		return responses.ToolUnionParam{OfWebSearchPreview: webSearchPreviewTool(t)}, nil, true, nil
+		return tool, nil, true, nil
 
 	case toolIDCodeInterpreter:
 		br.hasCodeInterpreterTool = true
@@ -268,53 +265,6 @@ func toolOptions(t provider.Tool) (OpenAIToolOptions, error) {
 		return OpenAIToolOptions{}, err
 	}
 	return options, nil
-}
-
-func webSearchTool(t provider.Tool) responses.ToolUnionParam {
-	ws := responses.WebSearchToolParam{Type: "web_search"}
-	var explicitFilters map[string]any
-	if size := stringArg(t.Args, "searchContextSize"); size != "" {
-		ws.SearchContextSize = responses.WebSearchToolSearchContextSize(size)
-	}
-	if rawFilters, ok := rawArg(t.Args, "filters"); ok {
-		var values map[string]json.RawMessage
-		if json.Unmarshal(rawFilters, &values) == nil {
-			allowedDomains, allowedSet := stringSliceArgPresent(values, "allowedDomains")
-			blockedDomains, blockedSet := stringSliceArgPresent(values, "blockedDomains")
-			explicitFilters = map[string]any{}
-			if allowedSet {
-				explicitFilters["allowed_domains"] = allowedDomains
-			}
-			if blockedSet {
-				explicitFilters["blocked_domains"] = blockedDomains
-			}
-		}
-	}
-	if loc, ok := userLocationArg[responses.WebSearchToolUserLocationParam](t.Args); ok {
-		ws.UserLocation = loc
-	}
-	if externalWebAccess, ok := boolArg(t.Args, "externalWebAccess"); ok {
-		ws.SetExtraFields(map[string]any{"external_web_access": externalWebAccess})
-	}
-	if explicitFilters != nil {
-		data, _ := json.Marshal(ws)
-		var fields map[string]any
-		_ = json.Unmarshal(data, &fields)
-		fields["filters"] = explicitFilters
-		return param.Override[responses.ToolUnionParam](fields)
-	}
-	return responses.ToolUnionParam{OfWebSearch: &ws}
-}
-
-func webSearchPreviewTool(t provider.Tool) *responses.WebSearchPreviewToolParam {
-	ws := responses.WebSearchPreviewToolParam{Type: "web_search_preview"}
-	if size := stringArg(t.Args, "searchContextSize"); size != "" {
-		ws.SearchContextSize = responses.WebSearchPreviewToolSearchContextSize(size)
-	}
-	if loc, ok := userLocationArg[responses.WebSearchPreviewToolUserLocationParam](t.Args); ok {
-		ws.UserLocation = loc
-	}
-	return &ws
 }
 
 func fileSearchTool(t provider.Tool) responses.ToolUnionParam {
@@ -590,21 +540,6 @@ func int64Arg(args map[string]json.RawMessage, key string) (int64, bool) {
 	return 0, false
 }
 
-func boolArg(args map[string]json.RawMessage, key string) (bool, bool) {
-	if args == nil {
-		return false, false
-	}
-	raw, ok := args[key]
-	if !ok {
-		return false, false
-	}
-	var b bool
-	if err := json.Unmarshal(raw, &b); err != nil {
-		return false, false
-	}
-	return b, true
-}
-
 func float64Arg(args map[string]json.RawMessage, key string) (float64, bool) {
 	if args == nil {
 		return 0, false
@@ -647,19 +582,6 @@ func fileSearchRankingArg(args map[string]json.RawMessage) (responses.FileSearch
 		ranking.ScoreThreshold = param.NewOpt(score)
 	}
 	return ranking, true
-}
-
-func userLocationArg[T any](args map[string]json.RawMessage) (T, bool) {
-	var zero T
-	raw, ok := rawArg(args, "userLocation")
-	if !ok {
-		return zero, false
-	}
-	var loc T
-	if err := json.Unmarshal(raw, &loc); err != nil {
-		return zero, false
-	}
-	return loc, true
 }
 
 func imageGenerationMaskArg(args map[string]json.RawMessage) (responses.ToolImageGenerationInputImageMaskParam, bool) {

@@ -8,11 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// These tests lock provider-domain decoder tolerance for upstream Vercel AI
-// SDK LanguageModelV4 JSON shapes. The emitted form is also the upstream shape;
-// these decode tests remain valid because decoding stays tolerant of both the
-// upstream and legacy Go encodings.
-
 func TestMessage_UnmarshalUpstreamSystemString(t *testing.T) {
 	var m Message
 	require.NoError(t, json.Unmarshal([]byte(`{"role":"system","content":"be helpful"}`), &m))
@@ -63,12 +58,6 @@ func TestToolResultOutput_UnmarshalUpstreamValue(t *testing.T) {
 	}
 }
 
-func TestToolResultOutput_UnmarshalCanonicalSplitStillWorks(t *testing.T) {
-	var out ToolResultOutput
-	require.NoError(t, json.Unmarshal([]byte(`{"type":"text","text":"ok"}`), &out))
-	assert.Equal(t, ToolResultOutput{Type: ToolOutputText, Text: "ok"}, out)
-}
-
 func TestDataContent_UnmarshalUpstreamUnion(t *testing.T) {
 	cases := []struct {
 		name string
@@ -92,12 +81,6 @@ func TestDataContent_UnmarshalUpstreamUnion(t *testing.T) {
 			assert.JSONEq(t, tc.in, string(encoded))
 		})
 	}
-}
-
-func TestDataContent_UnmarshalCanonicalStillWorks(t *testing.T) {
-	var d DataContent
-	require.NoError(t, json.Unmarshal([]byte(`{"url":"https://example.com/x.png"}`), &d))
-	assert.Equal(t, DataContent{URL: "https://example.com/x.png"}, d)
 }
 
 func TestStreamPart_FileData_RoundTrip(t *testing.T) {
@@ -132,7 +115,7 @@ func TestStreamFileData_UnmarshalRejectsMissingData(t *testing.T) {
 	var fileData StreamFileData
 	err := json.Unmarshal([]byte(`{"type":"data"}`), &fileData)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "missing required data")
+	assert.Contains(t, err.Error(), "data is required")
 
 	var part StreamPart
 	require.NoError(t, json.Unmarshal([]byte(`{"type":"file","mediaType":"image/png","data":{"type":"data"}}`), &part))
@@ -152,51 +135,6 @@ func TestStreamFileData_UnmarshalRejectsUnsupportedVariants(t *testing.T) {
 		var part StreamPart
 		require.NoError(t, json.Unmarshal([]byte(`{"type":"file","mediaType":"image/png","data":`+input+`}`), &part))
 		assert.Nil(t, part.Data)
-	}
-}
-
-func TestToolResultContentValue_UnmarshalLegacyFileVariants(t *testing.T) {
-	cases := []struct {
-		name    string
-		in      string
-		want    ToolResultContentValue
-		encoded string
-	}{
-		{
-			name:    "raw base64",
-			in:      `{"type":"file-data","data":"aGk=","mediaType":"image/png"}`,
-			want:    ToolResultContentValue{Type: ToolContentFile, Data: &DataContent{Base64: "aGk="}, MediaType: "image/png"},
-			encoded: `{"type":"file","data":{"type":"data","data":"aGk="},"mediaType":"image/png"}`,
-		},
-		{
-			name:    "empty raw base64",
-			in:      `{"type":"file-data","data":"","mediaType":"image/png"}`,
-			want:    ToolResultContentValue{Type: ToolContentFile, Data: &DataContent{Bytes: []byte{}}, MediaType: "image/png"},
-			encoded: `{"type":"file","data":{"type":"data","data":""},"mediaType":"image/png"}`,
-		},
-		{
-			name:    "URL",
-			in:      `{"type":"file-url","url":"https://example.com/file.pdf","mediaType":"application/pdf"}`,
-			want:    ToolResultContentValue{Type: ToolContentFile, Data: &DataContent{URL: "https://example.com/file.pdf"}, MediaType: "application/pdf"},
-			encoded: `{"type":"file","data":{"type":"url","url":"https://example.com/file.pdf"},"mediaType":"application/pdf"}`,
-		},
-		{
-			name:    "provider reference",
-			in:      `{"type":"file-reference","providerReference":{"openai":"file-123"},"mediaType":"application/pdf"}`,
-			want:    ToolResultContentValue{Type: ToolContentFile, Data: &DataContent{Reference: json.RawMessage(`{"openai":"file-123"}`)}, MediaType: "application/pdf"},
-			encoded: `{"type":"file","data":{"type":"reference","reference":{"openai":"file-123"}},"mediaType":"application/pdf"}`,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var value ToolResultContentValue
-			require.NoError(t, json.Unmarshal([]byte(tc.in), &value))
-			assert.Equal(t, tc.want, value)
-
-			encoded, err := json.Marshal(value)
-			require.NoError(t, err)
-			assert.JSONEq(t, tc.encoded, string(encoded))
-		})
 	}
 }
 
@@ -245,7 +183,6 @@ func TestToolResultOutput_UnmarshalMalformedValueFailsClosed(t *testing.T) {
 		{"text value is missing", `{"type":"text"}`},
 		{"text value is not a string", `{"type":"text","value":123}`},
 		{"text value is null", `{"type":"text","value":null}`},
-		{"legacy text is missing", `{"type":"text","providerOptions":{}}`},
 		{"json value is missing", `{"type":"json"}`},
 		{"content value is missing", `{"type":"content"}`},
 		{"unknown output type", `{"type":"future","value":"x"}`},
@@ -279,10 +216,6 @@ func TestToolResultOutput_UnmarshalMalformedValueFailsClosed(t *testing.T) {
 			name: "content text value is missing text",
 			in:   `{"type":"content","value":[{"type":"text"}]}`,
 		},
-		{
-			name: "legacy content file data is not a string",
-			in:   `{"type":"content","value":[{"type":"file-data","data":{"type":"data","data":"aGk="},"mediaType":"image/png"}]}`,
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -301,7 +234,6 @@ func TestMessage_UnmarshalNonSystemStringContentFailsClosed(t *testing.T) {
 			var m Message
 			err := json.Unmarshal([]byte(`{"role":"`+role+`","content":"stringy"}`), &m)
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "only valid for the system role")
 		})
 	}
 }

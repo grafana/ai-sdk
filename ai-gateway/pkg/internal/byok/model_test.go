@@ -18,6 +18,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativemodel"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
+	"github.com/grafana/ai-sdk/fallback"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -536,47 +537,119 @@ func TestNew_OpenAIStreamInitialEventsAndCommitment(t *testing.T) {
 	const added = "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[]}}\n\n"
 	const completed = "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n"
 	const rejection = "event: error\ndata: {\"type\":\"error\",\"code\":\"invalid_api_key\",\"message\":\"dummy-rejection\"}\n\n"
-	const rateLimit = "event: error\ndata: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"dummy-rejection\"}\n\n"
+	const rateLimitJSON = `{"type":"error","code":"rate_limit_exceeded","message":"dummy-rejection"}`
+	const rateLimit = "event: error\ndata: " + rateLimitJSON + "\n\n"
+	const quotaJSON = `{"type":"response.failed","response":{"error":{"code":"insufficient_quota","message":"dummy-quota"}}}`
+	const quota = "data: " + quotaJSON + "\n\n"
+	const accepted = "data: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\n"
+	const delta = "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"msg_1\",\"delta\":\"primary\"}\n\n"
 	for _, tc := range []struct {
-		name                  string
-		first                 string
-		attempts              int
-		setupError, partError bool
+		name, first, delayed string
+		attempts, status     int
+		releaseOn            provider.StreamPartType
+		wantText             string
 	}{
-		{name: "classified credential rejection stops", first: rejection, attempts: 1, setupError: true},
-		{name: "classified rate limit advances", first: rateLimit, attempts: 2},
-		{name: "first native part commits before error", first: created + added + rejection, attempts: 1, partError: true},
+		{name: "classified credential rejection stops", first: rejection, attempts: 1, status: 400},
+		{name: "bundled rate limit after acceptance advances", first: created + accepted + rateLimit, attempts: 2, status: 429},
+		{name: "delayed rate limit after acceptance commits", first: created + accepted, delayed: rateLimit, releaseOn: provider.PartStreamStart, attempts: 1, status: 429},
+		{name: "healthy pause after acceptance", first: created + accepted, delayed: added + delta + completed, releaseOn: provider.PartStreamStart, attempts: 1, wantText: "primary"},
+		{name: "after text output no replay", first: created + added + delta, delayed: rateLimit, releaseOn: provider.PartTextDelta, attempts: 1, status: 429, wantText: "primary"},
+		{name: "unknown envelope code retains setup eligibility", first: "data: {\"type\":\"error\",\"code\":\"future_code\",\"message\":\"unknown\"}\n\n", attempts: 2, status: 500},
+		{name: "exact quota code after acceptance stops", first: created + accepted + quota, attempts: 1, status: 429},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var keys []string
+			release := make(chan struct{})
 			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				keys = append(keys, r.Header.Get("Authorization"))
-				body := created + completed
+				body := io.NopCloser(strings.NewReader(created + completed))
 				if len(keys) == 1 {
-					body = tc.first
+					body = io.NopCloser(strings.NewReader(tc.first))
+					if tc.delayed != "" {
+						reader, writer := io.Pipe()
+						body = reader
+						go func() {
+							defer func() { _ = writer.Close() }()
+							_, _ = io.WriteString(writer, tc.first)
+							select {
+							case <-release:
+								_, _ = io.WriteString(writer, tc.delayed)
+							case <-r.Context().Done():
+							}
+						}()
+					}
 				}
-				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: body, Request: r}, nil
 			})}
 			model := newTestModel(t, "openai/native-model", json.RawMessage(`{"byok":{"openai":[{"apiKey":"dummy-first"},{"apiKey":"dummy-second"}]}}`), client)
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
+			var attempts []fallback.Attempt
+			ctx = fallback.WithAttemptObserver(ctx, func(_ context.Context, attempt fallback.Attempt) {
+				attempts = append(attempts, attempt)
+			})
 			result, err := model.DoStream(ctx, provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}})
-			if tc.setupError {
-				require.Error(t, err)
-				assert.Nil(t, result)
+			require.Len(t, attempts, tc.attempts)
+			setupFailure := tc.status != 0 && tc.delayed == ""
+			if setupFailure {
+				var apiErr *provider.APICallError
+				require.ErrorAs(t, attempts[0].SourceErr, &apiErr)
+				assert.Equal(t, tc.status, apiErr.StatusCode)
+				assert.Equal(t, tc.attempts > 1, apiErr.IsRetryable)
+				assert.NotEmpty(t, apiErr.Data)
+				assert.Contains(t, tc.first, string(apiErr.Data))
+				switch {
+				case strings.HasSuffix(tc.first, rateLimit):
+					assert.Equal(t, rateLimitJSON, string(apiErr.Data))
+					assert.Equal(t, "dummy-rejection", apiErr.Message)
+				case strings.HasSuffix(tc.first, quota):
+					assert.Equal(t, quotaJSON, string(apiErr.Data))
+					assert.Equal(t, "dummy-quota", apiErr.Message)
+				}
+				assert.Equal(t, fallback.AttemptFailed, attempts[0].Outcome)
+			} else {
+				assert.Equal(t, fallback.AttemptSelected, attempts[0].Outcome)
+			}
+			if setupFailure && tc.attempts == 1 {
+				require.Same(t, attempts[0].SourceErr, err)
+				require.Nil(t, result)
 			} else {
 				require.NoError(t, err)
 				require.NotNil(t, result)
 				var kinds []provider.StreamPartType
+				var text string
+				var streamErrors []*provider.APICallError
+				var finish *provider.FinishReason
 				for part := range result.Stream {
 					kinds = append(kinds, part.Type)
+					if part.Type == tc.releaseOn {
+						close(release)
+					}
+					switch part.Type {
+					case provider.PartTextDelta:
+						text += part.Delta
+					case provider.PartError:
+						streamErrors = append(streamErrors, part.APICallError)
+					case provider.PartFinish:
+						finish = part.FinishReason
+					}
 				}
 				require.NotEmpty(t, kinds)
 				assert.Equal(t, provider.PartStreamStart, kinds[0])
-				if tc.partError {
-					assert.Contains(t, kinds, provider.PartError)
+				assert.Equal(t, provider.PartFinish, kinds[len(kinds)-1])
+				assert.Equal(t, tc.wantText, text)
+				require.NotNil(t, finish)
+				if tc.status != 0 && !setupFailure {
+					require.Len(t, streamErrors, 1)
+					require.NotNil(t, streamErrors[0])
+					assert.Equal(t, tc.status, streamErrors[0].StatusCode)
+					assert.Equal(t, "dummy-rejection", streamErrors[0].Message)
+					assert.Equal(t, rateLimitJSON, string(streamErrors[0].Data))
+					assert.True(t, streamErrors[0].IsRetryable)
+					assert.Equal(t, provider.FinishReasonError, finish.Unified)
 				} else {
-					assert.Contains(t, kinds, provider.PartFinish)
+					assert.Empty(t, streamErrors)
+					assert.Equal(t, provider.FinishReasonStop, finish.Unified)
 				}
 			}
 			require.Len(t, keys, tc.attempts)

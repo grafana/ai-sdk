@@ -770,7 +770,7 @@ describe("native option forwarding through the authenticated command", () => {
         ] }],
       } : {
         maxOutputTokens: 64,
-        providerOptions: { "compatible-backend": { user: "raw", extension: { ignored: true } }, openaiCompatible: { user: "fixed" }, compatibleBackend: { user: "camel", extension: nested, headers: { Authorization: "ordinary-body-value" }, messages: [], tools: [], stream: false }, anthropic: { model: "ignored" } },
+        providerOptions: { "compatible-backend": { user: "raw", extension: { ignored: true } }, openaiCompatible: { user: "fixed" }, compatibleBackend: { user: "camel", max_completion_tokens: 29, extension: nested, headers: { Authorization: "ordinary-body-value" }, messages: [], tools: [], stream: false }, anthropic: { model: "ignored" } },
         prompt: [{ role: "user", providerOptions: { openaiCompatible: { priority: "high" } }, content: [
           { type: "text", text: "normal-stream", providerOptions: { openaiCompatible: { sentiment: "positive", nested } } },
           { type: "text", text: "two" },
@@ -800,6 +800,7 @@ describe("native option forwarding through the authenticated command", () => {
             assert.equal(input[1]!.encrypted_content, "supplied-encrypted");
           } else {
             assert.equal(tsBody.user, "camel");
+            assert.equal(tsBody.max_completion_tokens, 29);
             assert.deepEqual(tsBody.extension, nested);
             const messages = tsBody.messages as Array<{ priority: string; content: Array<Record<string, unknown>> }>;
             assert.equal(messages[0]!.priority, "high");
@@ -2452,7 +2453,7 @@ describe("Cloud BYOK attempt overviews (test-signed identities, dummy keys, fake
     try {
       const native = resources.native as FakeOpenAI;
       native.accountKeys = [FIRST, SECOND];
-      native.keyPreflightErrors.add(FIRST);
+      native.keyPreflightErrors.set(FIRST, "overloaded");
       const expected = {
         requestedModelId: resources.modelID,
         attempts: [
@@ -2465,6 +2466,45 @@ describe("Cloud BYOK attempt overviews (test-signed identities, dummy keys, fake
         const metadata = await byokMetadata(resources.gateway, language, "stream", resources.modelID, byokOptions("openai", [FIRST, SECOND]));
         assert.deepEqual(metadata?.gateway?.execution, expected, language);
         assert.deepEqual(resources.keys().slice(before), [FIRST, SECOND], language);
+      }
+      assert.deepEqual(native.violations, []);
+    } finally {
+      await resources.stop();
+    }
+  });
+
+  it("returns an OpenAI quota setup error without trying the next account through either client", async () => {
+    const resources = await startBYOKAttemptGateway("openai");
+    try {
+      const native = resources.native as FakeOpenAI;
+      native.accountKeys = [FIRST, SECOND];
+      native.keyPreflightErrors.set(FIRST, "insufficient_quota");
+      const expected = {
+        requestedModelId: resources.modelID,
+        attempts: [{
+          provider: "openai", modelId: native.backendModel, outcome: "failed",
+          error: { message: `preflight failure ${FIRST}`, type: "error", code: "insufficient_quota", statusCode: 429 },
+        }],
+      };
+      for (const language of ["go", "typescript"] as const) {
+        const before = resources.keys().length;
+        const { gateway, modelID } = resources;
+        const options = byokOptions("openai", [FIRST, SECOND]);
+        const rateLimit = { status: 429, category: "rate_limit_exceeded", retryable: true };
+        if (language === "go") {
+          const result = await captureGoClient(goClientBinaryPath, { mode: "stream", modelID, options, baseURL: gateway.baseURL, serviceAccountToken: TEST_TOKEN });
+          const error = result.error;
+          assert.deepEqual({ status: error?.statusCode, category: error?.category, retryable: error?.isRetryable }, rateLimit);
+          assert.equal(error.code, "rate_limit_exceeded");
+          assert.deepEqual(error.apiError.data.providerMetadata.gateway.execution, expected);
+        } else {
+          await assert.rejects(async () => await gateway.client()(modelID).doStream(options), (error: any) => {
+            assert.deepEqual({ status: error.statusCode, category: error.type, retryable: error.isRetryable }, rateLimit);
+            assert.deepEqual(error.cause.data.providerMetadata.gateway.execution, expected);
+            return true;
+          });
+        }
+        assert.deepEqual(resources.keys().slice(before), [FIRST], language);
       }
       assert.deepEqual(native.violations, []);
     } finally {
@@ -3729,6 +3769,38 @@ class RecordedAnthropicBackend {
 }
 
 describe("authenticated OpenAI Responses Gateway command", () => {
+  it("redacts a native MCP echo in requested raw output only after authentication", async () => {
+    const [fake, gateway] = await startOpenAIGateway();
+    const authorization = "synthetic-mcp-token";
+    const header = "synthetic-mcp-header";
+    const serverURL = "https://mcp.example.test/tools?api_key=synthetic-mcp-query&region=eu";
+    const options: LanguageModelV4CallOptions = {
+      prompt: [{ role: "user", content: [{ type: "text", text: "raw echo" }] }],
+      includeRawChunks: true,
+      tools: [{ type: "provider", id: "openai.mcp", name: "docs", args: { serverLabel: "docs", serverUrl: serverURL, authorization, headers: { "X-MCP-Key": header } } }],
+    };
+    try {
+      await assert.rejects(async () => gateway.client("invalid-test-token")("openai").doStream(options), { statusCode: 401 });
+      assert.equal(fake.requests.length, 0);
+
+      const { stream } = await gateway.client()("openai").doStream(options);
+      const parts = await collectGatewayStream(stream);
+      const raw = parts.flatMap(part => part.type === "raw" && "rawValue" in part ? [part.rawValue as { type: string; response?: { tools: unknown } }] : []);
+      const native = fake.requests[0]?.body.tools as Array<Record<string, unknown>>;
+      assert.equal(native[0]?.authorization, authorization);
+      assert.deepEqual(native[0]?.headers, { "X-MCP-Key": header });
+      assert.equal(native[0]?.server_url, serverURL);
+      assert.deepEqual(raw.find(event => event.type === "response.created")?.response?.tools, [
+        { type: "mcp", server_label: "docs", require_approval: "never", headers: null, server_url: "https://mcp.example.test/tools?region=eu" },
+      ]);
+      assert.doesNotMatch(JSON.stringify(parts), /synthetic-mcp-/);
+      assert.equal(parts.at(-1)?.type, "finish");
+      assert.deepEqual(fake.violations, []);
+    } finally {
+      await settleCleanup(() => gateway.stop(), () => fake.stop());
+    }
+  });
+
   it("preserves native source/display and response identity separately from canonical operator identity", async () => {
     const [fake,gateway]=await startOpenAIGateway();
     fake.sources=true;
@@ -4900,7 +4972,7 @@ class FakeOpenAI {
   sources = false;
   accountKeys: string[] = [];
   keyFailures = new Map<string, number>();
-  keyPreflightErrors = new Set<string>();
+  keyPreflightErrors = new Map<string, string>();
   apiKey = "integration-openai-key";
   backendModel = "backend-private";
   private readonly server: ReturnType<typeof createServer>;
@@ -4950,13 +5022,14 @@ class FakeOpenAI {
       response.end();return;
     }
 
-    if (body.stream === true && this.keyPreflightErrors.has(apiKey)) {
+    const preflightError = this.keyPreflightErrors.get(apiKey);
+    if (body.stream === true && preflightError != null) {
       const started = { id: "resp_preflight", object: "response", created_at: 1, status: "in_progress", model: this.backendModel, output: [], usage: null };
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       for (const [index, event] of [
         { type: "response.created", response: started },
         { type: "response.in_progress", response: started },
-        { type: "error", code: "overloaded", message: `preflight failure ${apiKey}`, param: null },
+        { type: "error", code: preflightError, message: `preflight failure ${apiKey}`, param: null },
       ].entries()) response.write(`event: ${event.type}\ndata: ${JSON.stringify({ ...event, sequence_number: index })}\n\n`);
       response.end();
       return;
@@ -5000,7 +5073,7 @@ class FakeOpenAI {
     }
     response.writeHead(200, { "Content-Type": "text/event-stream" });
     const events: Array<Record<string, unknown>> = [
-      { type: "response.created", response: { ...completed(0), status: "in_progress", output: [], usage: null } },
+      { type: "response.created", response: { ...completed(0), status: "in_progress", output: [], usage: null, tools: body.tools } },
       ...(compaction ? [{ type: "response.output_item.done", output_index: 0, item: compactionItem }] : []),
       { type: "response.output_item.added", output_index: compaction ? 1 : 0, item: { ...message, status: "in_progress", content: [] } },
       { type: "response.output_text.delta", output_index: compaction ? 1 : 0, content_index: 0, item_id: "msg_test", delta: text, logprobs: [] },

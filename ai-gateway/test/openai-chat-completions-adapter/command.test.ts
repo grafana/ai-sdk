@@ -274,9 +274,28 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
           backend === 'anthropic'
             ? '  public/fallback:\n    name: Fallback\n    primary:\n      provider: local\n      model: claude-sonnet-4-20250514\n    fallback:\n      - provider: local\n        model: claude-3-5-haiku-20241022\n'
             : '';
+        const completionProvider =
+          backend === 'openai-compatible'
+            ? `
+  completion:
+    type: openai-compatible
+    apiKeyEnv: CHAT_COMPLETIONS_ADAPTER_JS_KEY
+    baseURL: ${baseURL}
+    useMaxCompletionTokens: true
+`
+            : '';
+        const tokenFallback =
+          backend === 'openai-compatible'
+            ? `
+  public/token-fallback:
+    name: Token fallback
+    primary: { provider: completion, model: reasoning }
+    fallback: [{ provider: local, model: legacy }]
+`
+            : '';
         writeFileSync(
           config,
-          `providers:\n  failing:\n    type: openai\n    apiKeyEnv: CHAT_COMPLETIONS_ADAPTER_JS_KEY\n    baseURL: http://127.0.0.1:${addr.port}/fail/v1\n  local:\n    type: ${backend}\n${backend === 'openai-compatible' ? '    providerName: custom-vendor\n' : ''}    apiKeyEnv: CHAT_COMPLETIONS_ADAPTER_JS_KEY\n    baseURL: ${baseURL}\nmodels:\n  public/chat:\n    name: Chat\n    primary:\n      provider: local\n      model: ${backend === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini'}\n    aliases: [chat]\n  public/mixed:\n    name: Mixed\n    primary:\n      provider: failing\n      model: gpt-4.1\n    fallback:\n      - provider: local\n        model: ${backend === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini'}\n${fallbackConfig}`
+          `providers:\n  failing:\n    type: openai\n    apiKeyEnv: CHAT_COMPLETIONS_ADAPTER_JS_KEY\n    baseURL: http://127.0.0.1:${addr.port}/fail/v1\n  local:\n    type: ${backend}\n${backend === 'openai-compatible' ? '    providerName: custom-vendor\n' : ''}    apiKeyEnv: CHAT_COMPLETIONS_ADAPTER_JS_KEY\n    baseURL: ${baseURL}\n${completionProvider}models:\n  public/chat:\n    name: Chat\n    primary:\n      provider: local\n      model: ${backend === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini'}\n    aliases: [chat]\n  public/mixed:\n    name: Mixed\n    primary:\n      provider: failing\n      model: gpt-4.1\n    fallback:\n      - provider: local\n        model: ${backend === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini'}\n${fallbackConfig}${tokenFallback}`
         );
         const env = Object.fromEntries(
           Object.entries(process.env).filter(
@@ -409,6 +428,30 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
             }
           }
           if (backend === 'openai-compatible') {
+            for (const [field, limit] of [
+              ['max_tokens', 17],
+              ['max_completion_tokens', 29],
+            ] as const) {
+              const params = { model: 'public/token-fallback', messages, [field]: limit };
+              const before = requests.length;
+              failNext = true;
+              const completion = await client.chat.completions.create(params);
+              assert.equal(completion.choices[0].message.content, 'hello');
+              failNext = true;
+              const stream = await client.chat.completions.create({ ...params, stream: true });
+              let text = '';
+              for await (const chunk of stream) text += chunk.choices[0]?.delta.content ?? '';
+              assert.equal(text, 'hello');
+              const attempts = requests
+                .slice(before)
+                .map((body) => [body.model, body.max_completion_tokens, body.max_tokens]);
+              assert.deepEqual(attempts, [
+                ['reasoning', limit, undefined],
+                ['legacy', undefined, limit],
+                ['reasoning', limit, undefined],
+                ['legacy', undefined, limit],
+              ]);
+            }
             partialNext = true;
             const partial = await client.chat.completions.create({ model: 'chat', messages, tools });
             assert.equal(partial.choices[0].finish_reason, 'length');

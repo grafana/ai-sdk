@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Library release tag to verify, for example providers/openai/v0.1.0-alpha.2
+        description: Go module release tag to verify, for example providers/openai/v0.1.0-alpha.2
         required: true
         type: string
 
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   verify-published-library:
-    if: ${{ github.repository == 'grafana/ai-sdk' && !startsWith(github.event.release.tag_name || inputs.tag, 'ai-gateway/') }}
+    if: ${{ github.repository == 'grafana/ai-sdk' }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     permissions:
@@ -35,7 +35,7 @@ jobs:
           install_args: node go python pnpm
           experimental: true
 
-      - name: Verify the published library through the public Go proxy
+      - name: Verify the published module through the public Go proxy
         env:
           PYTHONDONTWRITEBYTECODE: "1"
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
