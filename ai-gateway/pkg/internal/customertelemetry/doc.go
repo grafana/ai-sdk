@@ -1,8 +1,8 @@
 // Package customertelemetry defines the Gateway's customer telemetry contracts,
 // bounded discovery cache, ordered delivery controller and exporter lifecycle.
-// It has no live discovery or secret-service adapter, production exporter wiring,
-// or recording activation.
-// Production request handling does not yet consume this package.
+// AgentO11ySettings resolves settings with service credentials. The host
+// supplies versioned ingestion references. Production requests do not yet
+// instantiate the resolver, delivery controller, or customer recorders.
 //
 // Stack attribution comes from an authorized auth.Caller. Destination discovery,
 // product eligibility and recording preferences, and ingestion credentials have
@@ -14,10 +14,10 @@
 // Snapshots are immutable after construction. Callers must not mutate input maps
 // during construction. Resolve results must be checked for the requesting stack
 // and current validity before use. Cache performs these checks on resolver output
-// and refreshes destination and policy snapshots independently. Callers must still
+// and supports independent reads or one paired observation. Callers must still
 // use RecordingDestination at selection time. Lookup outcomes are diagnostics,
-// not recording authority. Cloud-specific identity mapping, egress restrictions,
-// and secret rotation are separate integrations.
+// not recording authority. Only host-approved origins and ingestion references
+// can become AgentO11y destinations.
 //
 // Cache owns shared lookup cancellation; canceling one request only ends that
 // request's wait. Cold requests reserve LookupTimeout plus InferenceHeadroom from
@@ -25,7 +25,7 @@
 // metadata wait. Operational bounds must be supplied explicitly by the owner.
 //
 // A transient refresh failure preserves a snapshot only until its original
-// expiry. Observed denial or invalid data clears it; valid replacements apply
+// expiry. Observed denial, absence, or invalid data clears it; valid replacements apply
 // disablement and removal immediately. Previously returned snapshots cannot be
 // revoked in place. Controller publishes changes directly to delivery gates,
 // including background refresh, expiry and eviction without another request.
