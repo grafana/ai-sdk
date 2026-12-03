@@ -109,3 +109,31 @@ func TestRuntimeFunctionTools_NativeAnthropicRequests(t *testing.T) {
 		})
 	}
 }
+
+func TestRuntime_CustomAnthropicBeta(t *testing.T) {
+	for _, streaming := range []string{"false", "true"} {
+		t.Run(streaming, func(t *testing.T) {
+			headers := make(chan http.Header, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				headers <- r.Header.Clone()
+				if streaming == "true" {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":0}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"id":"msg","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+				}
+			}))
+			t.Cleanup(server.Close)
+			harness := newRuntimeHarness(t, testLimits())
+			model := anthropicprovider.New("test-key", "claude-sonnet-4-6", anthropicprovider.WithRequestOptions(option.WithBaseURL(server.URL), option.WithHTTPClient(server.Client()), option.WithMaxRetries(0)))
+			harness.model.generate = model.DoGenerate
+			harness.model.stream = model.DoStream
+			request := validRequest(`{"prompt":[{"role":"user","content":[{"type":"text","text":"hello"}]}],"maxOutputTokens":64,"providerOptions":{"anthropic":{"anthropicBeta":["beta-a","beta-b","beta-a"],"betas":["ignored-beta"]}}}`)
+			request.Header.Set(HeaderStreaming, streaming)
+			response := harness.serve(request)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			assert.ElementsMatch(t, []string{"beta-a", "beta-b"}, strings.Split((<-headers).Get("anthropic-beta"), ","))
+		})
+	}
+}
