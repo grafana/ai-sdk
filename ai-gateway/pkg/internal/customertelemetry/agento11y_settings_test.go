@@ -165,9 +165,10 @@ func TestAgentO11ySettings_ResponseClassification(t *testing.T) {
 		{name: "wrong namespace", status: 200, body: strings.Replace(valid, `"stacks-101"`, `"stacks-202"`, 1), err: ErrStack},
 		{name: "wrong tenant", status: 200, body: strings.Replace(valid, `"101"`, `"202"`, 1), err: ErrStack},
 		{name: "wrong instance", status: 200, body: strings.Replace(valid, `:101,`, `:202,`, 1), err: ErrStack},
+		{name: "absent instance", status: 200, body: strings.Replace(valid, `"grafana_instance_id":101,`, "", 1), err: ErrSnapshot},
+		{name: "absent tenant", status: 200, body: strings.Replace(valid, `"tenantId":"101",`, "", 1), err: ErrSnapshot},
+		{name: "disabled with unused IDs", status: 200, body: `{"kind":"Settings","spec":{"enabled":false,"jsonData":{"tenantId":true}}}`},
 		{name: "missing instance", status: 200, body: strings.Replace(valid, `:101,`, `:null,`, 1), err: ErrSnapshot},
-		{name: "string instance", status: 200, body: strings.Replace(valid, `:101,`, `:"101",`, 1), err: ErrSnapshot},
-		{name: "numeric tenant", status: 200, body: strings.Replace(valid, `"101"`, `101`, 1), err: ErrSnapshot},
 		{name: "null enabled", status: 200, body: strings.Replace(valid, `true`, `null`, 1), err: ErrSnapshot},
 		{name: "missing enabled", status: 200, body: `{"kind":"Settings","spec":{}}`, err: ErrSnapshot},
 		{name: "string enabled", status: 200, body: strings.Replace(valid, `true`, `"true"`, 1), err: ErrSnapshot},
@@ -358,4 +359,58 @@ func TestAgentO11ySettings_RequiresTrustedRouterCertificate(t *testing.T) {
 	_, _, err = resolver.ResolveSnapshots(t.Context(), testStack(t, testSettingsNamespace), time.Now())
 	require.ErrorIs(t, err, ErrSettingsUnavailable)
 	assert.NotContains(t, err.Error(), options.Router.Host)
+}
+
+func TestAgentO11ySettings_EquivalentIDs(t *testing.T) {
+	const first = "9007199254740992"
+	const next = "9007199254740993"
+	const maximum = "18446744073709551615"
+	now := time.Now()
+	resolve := func(t *testing.T, namespaceID, tenant, instance string) (Destinations, Policy, error) {
+		t.Helper()
+		namespace := "stacks-" + namespaceID
+		options := testSettingsOptions(t, func(w http.ResponseWriter, r *http.Request) {
+			body := testSettingsBody(testSettingsHeaders(t, r), testGenerationsOrigin, testOTLPOrigin)
+			ids := fmt.Sprintf(`"tenantId":%s,"grafana_instance_id":%s`, tenant, instance)
+			body = strings.Replace(body, fmt.Sprintf(`"tenantId":%q,"grafana_instance_id":%s`, namespaceID, namespaceID), ids, 1)
+			_, _ = io.WriteString(w, body)
+		}, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"data":{"token":%q}}`, "signed-"+namespace)
+		})
+		resolver, err := NewAgentO11ySettings(options)
+		require.NoError(t, err)
+		stack := testStack(t, namespace)
+		return resolver.ResolveSnapshots(t.Context(), stack, now)
+	}
+	invalid := func(t *testing.T, namespaceID, tenant, instance string, want error) {
+		t.Helper()
+		_, _, err := resolve(t, namespaceID, tenant, instance)
+		require.ErrorIs(t, err, want)
+	}
+	for _, id := range []string{first, next, maximum} {
+		canonicalDest, canonicalPolicy, err := resolve(t, id, fmt.Sprintf("%q", id), id)
+		require.NoError(t, err)
+		stack := testStack(t, "stacks-"+id)
+		for _, signal := range []Signal{SignalGenerations, SignalMetrics, SignalTraces} {
+			d, ok := RecordingDestination(stack, canonicalDest, canonicalPolicy, signal, now)
+			require.True(t, ok)
+			assert.Equal(t, id, d.IngestionIdentity)
+		}
+		for _, tenant := range []string{id, fmt.Sprintf("%q", id)} {
+			for _, instance := range []string{id, fmt.Sprintf("%q", id)} {
+				t.Run(tenant+"/"+instance, func(t *testing.T) {
+					d, p, err := resolve(t, id, tenant, instance)
+					require.NoError(t, err)
+					assert.Equal(t, canonicalDest, d)
+					assert.Equal(t, canonicalPolicy, p)
+				})
+			}
+		}
+	}
+	t.Run("wrong tenant", func(t *testing.T) { invalid(t, first, next, first, ErrStack) })
+	t.Run("wrong instance", func(t *testing.T) { invalid(t, next, next, first, ErrStack) })
+	for _, bad := range []string{"0", "-1", `"+1"`, `" 1"`, `"1 "`, `"01"`, "1.0", "1e2", "null", "true", "18446744073709551616", `"18446744073709551616"`} {
+		t.Run("invalid tenant/"+bad, func(t *testing.T) { invalid(t, first, bad, first, ErrSnapshot) })
+		t.Run("invalid instance/"+bad, func(t *testing.T) { invalid(t, first, first, bad, ErrSnapshot) })
+	}
 }

@@ -183,10 +183,10 @@ type agentO11ySettingsResponse struct {
 	Spec struct {
 		Enabled  *bool `json:"enabled"`
 		JSONData struct {
-			TenantID     string `json:"tenantId"`
-			InstanceID   uint64 `json:"grafana_instance_id"`
-			AgentO11yURL string `json:"agento11yApiURL"`
-			OTLPURL      string `json:"otlpGatewayUrl"`
+			TenantID     json.RawMessage `json:"tenantId"`
+			InstanceID   json.RawMessage `json:"grafana_instance_id"`
+			AgentO11yURL string          `json:"agento11yApiURL"`
+			OTLPURL      string          `json:"otlpGatewayUrl"`
 		} `json:"jsonData"`
 	} `json:"spec"`
 }
@@ -292,7 +292,7 @@ func (r *AgentO11ySettings) ResolveSnapshots(ctx context.Context, stack Stack, n
 		for signal := range r.allowed {
 			p.Eligibility[signal] = EligibilityIneligible
 		}
-	} else if err := r.mapEnabled(ctx, stack, instance, id, settings, &d, &p); err != nil {
+	} else if err := r.mapEnabled(ctx, stack, instance, settings, &d, &p); err != nil {
 		return Destinations{}, Policy{}, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -309,12 +309,14 @@ func (r *AgentO11ySettings) ResolveSnapshots(ctx context.Context, stack Stack, n
 	return destinations, policy, err
 }
 
-func (r *AgentO11ySettings) mapEnabled(ctx context.Context, stack Stack, instance string, id uint64, settings agentO11ySettingsResponse, d *DestinationInput, p *PolicyInput) error {
+func (r *AgentO11ySettings) mapEnabled(ctx context.Context, stack Stack, instance string, settings agentO11ySettingsResponse, d *DestinationInput, p *PolicyInput) error {
 	data := settings.Spec.JSONData
-	if data.InstanceID == 0 || data.TenantID == "" {
+	instanceID, okInstance := canonicalSettingsID(data.InstanceID)
+	tenantID, okTenant := canonicalSettingsID(data.TenantID)
+	if !okInstance || !okTenant {
 		return ErrSnapshot
 	}
-	if data.InstanceID != id || data.TenantID != instance {
+	if instanceID != instance || tenantID != instance {
 		return ErrStack
 	}
 	for _, signal := range []Signal{SignalGenerations, SignalTraces, SignalMetrics} {
@@ -322,9 +324,9 @@ func (r *AgentO11ySettings) mapEnabled(ctx context.Context, stack Stack, instanc
 		if !supported {
 			continue
 		}
-		endpoint, identity := data.OTLPURL, strconv.FormatUint(data.InstanceID, 10)
+		endpoint := data.OTLPURL
 		if signal == SignalGenerations {
-			endpoint, identity = data.AgentO11yURL, data.TenantID
+			endpoint = data.AgentO11yURL
 		}
 		origin, valid := httpsOrigin(endpoint)
 		if !valid || !origins[origin] {
@@ -342,10 +344,21 @@ func (r *AgentO11ySettings) mapEnabled(ctx context.Context, stack Stack, instanc
 			return ErrSettingsUnavailable
 		case allowed:
 			p.ServiceAllowed[signal] = true
-			d.Signals[signal] = Destination{Endpoint: origin, IngestionIdentity: identity, Credential: ref}
+			d.Signals[signal] = Destination{Endpoint: origin, IngestionIdentity: instance, Credential: ref}
 		}
 	}
 	return nil
+}
+
+func canonicalSettingsID(raw json.RawMessage) (string, bool) {
+	value := string(raw)
+	if len(raw) > 0 && raw[0] == '"' {
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return "", false
+		}
+	}
+	id, err := strconv.ParseUint(value, 10, 64)
+	return value, err == nil && id != 0 && strconv.FormatUint(id, 10) == value
 }
 
 func agentO11ySignal(signal Signal) bool {

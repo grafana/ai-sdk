@@ -515,8 +515,10 @@ It uses the Gateway service identity and the `grafana-agento11y-app` audience
 in the authorized Cloud namespace. The signer and router use fixed,
 host-configured endpoints and refuse redirects. The router requires verified TLS.
 
-For an enabled app, `tenantId` (string) and `grafana_instance_id` (integer) must
-match the Cloud stack ID expected for the namespace. The direct generations API
+For an enabled app, `tenantId` and `grafana_instance_id` must each match
+the Cloud stack ID in the authorized namespace. Each field accepts a JSON
+number or string containing the same canonical positive decimal integer in
+the uint64 range. The direct generations API
 uses `agento11yApiURL` and `tenantId`. For the supported Cloud OTLP gateway,
 traces and metrics use `otlpGatewayUrl` and the Grafana instance ID. A host
 opts each signal in through its allowed HTTPS origins and must supply that
