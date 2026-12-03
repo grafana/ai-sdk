@@ -233,7 +233,7 @@ func TestCatalogHealthChecker_UnsupportedProvidersDoNotConsumeProbeSlots(t *test
 		stack.Keys[name] = "extra-key"
 	}
 	route := stack.Spec.Models["balanced"]
-	route.Fallback = append(route.Fallback, v1alpha1.Target{Provider: "a-vertex-00", Model: "claude-sonnet-4-6"})
+	route.Fallback = append(route.Fallback, v1alpha1.Target{Provider: "a-vertex-00", Publisher: new("anthropic"), Model: "claude-sonnet-4-6"})
 	stack.Spec.Models["balanced"] = route
 	var direct, openAI atomic.Int32
 	checker := NewCatalogHealthChecker(selectionTransport(func(r *http.Request) (*http.Response, error) {

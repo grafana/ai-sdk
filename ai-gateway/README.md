@@ -274,7 +274,8 @@ enable serving in one API update, set `serveAllModels: true` and optionally `mod
 on that provider in `spec.providers`.
 The blocklist applies to language-model routing and matches exact,
 case-sensitive backend IDs on that provider instance, not prefixes or other
-accounts. Vertex also matches IDs that resolve to the same backend ID.
+accounts. On Vertex, entries use `anthropic/<model-id>` and also match IDs
+that resolve to the same backend within that publisher.
 The blocklist does not cover provider-hosted tool options that name their own
 model. The blocklist stays saved when you turn unlisted serving off. A listed
 model's primary or fallback cannot use a blocked target. Removing a listed
@@ -282,7 +283,8 @@ model does not block its backend ID; add the ID to the blocklist to stop
 serving it through that instance.
 
 Call an unlisted model as `<provider-instance>/<model-id>`, for example
-`team-openai/gpt-5` for the instance named `team-openai`. Catalog Chat
+`team-openai/gpt-5` for the instance named `team-openai`. Vertex requires
+`<provider-instance>/anthropic/<model-id>`. Catalog Chat
 Completions accepts the same selector in its `model` field. A listed ID or
 alias wins if it matches the full selector. If no listed ID or alias matches,
 a blocked selector returns `404 model_not_found`. Unlisted models have no

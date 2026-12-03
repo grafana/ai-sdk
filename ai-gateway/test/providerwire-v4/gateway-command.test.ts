@@ -678,7 +678,7 @@ models:
   balanced:
     name: Operator collision
     aliases: [assistant]
-    primary: {provider: gcp, model: ${modelID}}
+    primary: {provider: gcp, publisher: anthropic, model: ${modelID}}
 `;
       gateway = await GatewayProcess.start(nativeProxyBinaryPath, fakeURL, [], {
         ...nativeProxyEnvironment(proxy.url, nativeVertexProxyCertificate),
@@ -701,8 +701,8 @@ models:
           body: JSON.stringify({
             apiVersion: "aigateway.ext.grafana.app/v1alpha1", kind: "ModelCatalog", metadata: { name },
             spec: {
-              providers: { gcp: { type: "vertex", project: "saved-project", location: "global", serveAllModels: true } },
-              models: { balanced: { name: "Saved", aliases: ["assistant"], primary: { provider: "gcp", model } } },
+              providers: { gcp: { type: "vertex", project: "saved-project", location: "global", serveAllModels: true, modelBlocklist: ["anthropic/claude-sonnet-4@20250514"] } },
+              models: { balanced: { name: "Saved", aliases: ["assistant", "gcp/google/literal-alias"], primary: { provider: "gcp", publisher: "anthropic", model } } },
             },
             secure: { gcp: { create: JSON.stringify({ clientEmail: account.email, privateKey: account.privateKey }) } },
           }),
@@ -717,16 +717,23 @@ models:
       await save("team-b", other, modelID);
       await save("team-rejected", rejected, modelID);
       const rows = await fetchConfiguredModels({ baseURL: catalogURL("team-a"), headers });
-      assert.deepEqual(rows.models.map(row => row.gateway?.primary), [{ providerInstance: "gcp", provider: "vertex", providerModelId: modelID }]);
+      assert.deepEqual(rows.models.map(row => row.gateway?.primary), [{ providerInstance: "gcp", provider: "vertex", providerModelId: modelID, publisher: "anthropic" }]);
       assert.equal(exchanges.length, 0);
       assert.equal(inference.length, 0);
 
       const options = { prompt: [{ role: "user" as const, content: [{ type: "text" as const, text: "fixture" }] }], maxOutputTokens: 32 };
-      const goCall = (name: string, mode: "generate" | "stream") =>
-        captureGoClient(goClientBinaryPath, { baseURL: catalogURL(name), serviceAccountToken: TEST_TOKEN, modelID: "assistant", mode, options });
-      const tsModel = (name: string) => createGateway({ baseURL: catalogURL(name), apiKey: TEST_TOKEN })("assistant");
+      const goCall = (name: string, mode: "generate" | "stream", selector = "assistant") =>
+        captureGoClient(goClientBinaryPath, { baseURL: catalogURL(name), serviceAccountToken: TEST_TOKEN, modelID: selector, mode, options });
+      const tsModel = (name: string, selector = "assistant") => createGateway({ baseURL: catalogURL(name), apiKey: TEST_TOKEN })(selector);
+      for (const id of [`gcp/${modelID}`, `gcp/google/${modelID}`, "gcp/google/gemini-3", "gcp/anthropic/", "gcp/anthropic/claude-sonnet-4"]) {
+        const refused = await goCall("team-a", "generate", id);
+        assert.equal(refused.error?.statusCode, 404, id);
+        assert.match(JSON.stringify(refused.error), /model_not_found/);
+      }
+      assert.equal(exchanges.length, 0);
+      assert.equal(inference.length, 0);
       const [a, b] = await Promise.all([
-        generateText({ model: tsModel("team-a"), prompt: "first", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) }),
+        generateText({ model: tsModel("team-a", "gcp/google/literal-alias"), prompt: "first", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) }),
         goCall("team-b", "stream"),
       ]);
       assert.equal(a.text, "saved first");
@@ -735,7 +742,7 @@ models:
       await save("team-a", rotated, rotatedID, "PUT");
       const [newUnary, newSSE] = await Promise.all([
         goCall("team-a", "generate"),
-        streamText({ model: tsModel("team-a"), prompt: "after rotation", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) }).text,
+        streamText({ model: tsModel("team-a", `gcp/anthropic/${rotatedID}`), prompt: "after rotation", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) }).text,
       ]);
       assert.equal(newUnary.error, undefined, JSON.stringify(newUnary.error));
       assert.match(JSON.stringify(newUnary), /saved rotated/);

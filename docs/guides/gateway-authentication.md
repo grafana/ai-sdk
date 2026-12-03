@@ -391,7 +391,7 @@ spec:
   models:
     assistant:
       name: Assistant
-      primary: { provider: team-vertex, model: claude-sonnet-4-6 }
+      primary: { provider: team-vertex, publisher: anthropic, model: claude-sonnet-4-6 }
 secure:
   team-vertex:
     create: '{"clientEmail":"<service-account email>","privateKey":"<PEM key>"}'
@@ -413,11 +413,18 @@ with. A locally unusable selected credential returns the catalog's fixed
 `424`; a rejected token exchange on a single-candidate route returns a safe
 upstream `502`.
 
-Configured Vertex models appear in discovery. Catalog health and
-available-models report `notChecked` for Vertex without calling Google.
-Opted-in qualified selectors do not require a listing. A Vertex blocklist
-blocks both the exact ID and spellings the Gateway resolves to that same
-backend ID, on that provider instance only.
+Put `publisher: anthropic` on every primary or fallback that uses Vertex,
+not on the provider connection. Other publishers aren't supported. Discovery
+lists the publisher next to the bare model ID. Public IDs and aliases such as
+`assistant` still work. With `serveAllModels: true`, invoke an unlisted model
+as `team-vertex/anthropic/claude-sonnet-4-6`; the form without a publisher
+isn't accepted.
+
+Catalog health and available-models report `notChecked` for Vertex without
+calling Google. Unlisted invocation doesn't require a listing. Use
+`anthropic/claude-sonnet-4-6` as a blocklist entry on the provider instance.
+It blocks that spelling and any model ID that resolves to the same Claude
+backend in that publisher on the same instance.
 
 ## Get your service allowed in Grafana Cloud
 

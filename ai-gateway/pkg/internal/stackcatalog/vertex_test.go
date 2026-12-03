@@ -6,6 +6,8 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/grafana/grafana-app-sdk/app"
@@ -21,6 +23,9 @@ import (
 func vertexSpec() v1alpha1.Spec {
 	spec := testSpec()
 	spec.Providers["anthropic"] = v1alpha1.Provider{Type: "vertex", Project: new("tenant-project"), Location: new("global")}
+	model := spec.Models["balanced"]
+	model.Primary.Publisher = new("anthropic")
+	spec.Models["balanced"] = model
 	return spec
 }
 
@@ -133,6 +138,7 @@ func TestParse_VertexShape(t *testing.T) {
 		{name: "unsafe project", mutate: func(p *v1alpha1.Provider) { p.Project = new("test%2fpath") }, want: ".project"},
 		{name: "invalid location", mutate: func(p *v1alpha1.Provider) { p.Location = new("region.invalid") }, want: ".location"},
 		{name: "allowlisted endpoint still rejected", mutate: func(p *v1alpha1.Provider) { p.BaseURL = new("https://llm.example.com/v1/team") }, want: ".baseURL"},
+		{name: "connection publisher", mutate: func(p *v1alpha1.Provider) { p.Publisher = new("anthropic") }, want: ".publisher belongs on the model target"},
 		{name: "auth override", mutate: func(p *v1alpha1.Provider) { p.Auth = new("deployment-identity") }, want: ".auth"},
 		{name: "credential reference", mutate: func(p *v1alpha1.Provider) { p.ServiceAccountKeyEnv = new("KEY") }, want: ".serviceAccountKeyEnv"},
 		{name: "token endpoint override", mutate: func(p *v1alpha1.Provider) { p.TokenURI = new("https://other.invalid") }, want: ".tokenURI"},
@@ -155,6 +161,38 @@ func TestParse_VertexShape(t *testing.T) {
 	}
 }
 
+func TestParse_VertexPublisherDoesNotAliasTheResource(t *testing.T) {
+	spec := vertexSpec()
+	parsed, err := Parse(spec, testKeys, testEndpoints(t))
+	require.NoError(t, err)
+	*spec.Models["balanced"].Primary.Publisher = "google"
+	assert.Equal(t, config.VertexPublisherAnthropic, parsed.Models["balanced"].Primary.VertexPublisher())
+}
+
+func TestParse_RejectsUnqualifiedOrUnsupportedVertexBlocks(t *testing.T) {
+	for _, id := range []string{"claude-unsupported", "google/gemini-3", "Anthropic/claude", "anthropic/", "anthropic/model/extra"} {
+		spec := vertexSpec()
+		p := spec.Providers["anthropic"]
+		p.ModelBlocklist = []string{id}
+		spec.Providers["anthropic"] = p
+		_, err := Parse(spec, testKeys, testEndpoints(t))
+		require.ErrorContains(t, err, "providers.anthropic.modelBlocklist[0]")
+		assert.NotContains(t, err.Error(), id)
+	}
+}
+
+func TestParse_VertexQualifiedSelectorBound(t *testing.T) {
+	spec := vertexSpec()
+	const publisher = config.VertexPublisherAnthropic
+	instance := strings.Repeat("a", 63)
+	spec.Providers[instance] = v1alpha1.Provider{Type: "vertex", Project: new("tenant-project"), Location: new("global"), ServeAllModels: new(true)}
+	parsed, err := Parse(spec, append(slices.Clone(testKeys), instance), testEndpoints(t))
+	require.NoError(t, err)
+	model := strings.Repeat("m", config.MaxPublicIDBytes-len(instance)-len(publisher)-2)
+	assert.True(t, parsed.AllowsUnlistedModel(instance, publisher, model))
+	assert.False(t, parsed.AllowsUnlistedModel(instance, publisher, model+"m"))
+}
+
 func TestParse_VertexBlocklist(t *testing.T) {
 	const friendly, pinned = "claude-sonnet-4-5", "claude-sonnet-4-5@20250929"
 	spec := vertexSpec()
@@ -163,7 +201,7 @@ func TestParse_VertexBlocklist(t *testing.T) {
 	spec.Models["balanced"] = primary
 	provider := spec.Providers["anthropic"]
 	provider.ServeAllModels = new(false)
-	provider.ModelBlocklist = []string{pinned}
+	provider.ModelBlocklist = []string{"anthropic/" + pinned}
 	spec.Providers["anthropic"] = provider
 	_, err := Parse(spec, []string{"anthropic", "openai"}, testEndpoints(t))
 	require.ErrorContains(t, err, "providers.anthropic.modelBlocklist[0] conflicts with a listed target")
@@ -178,12 +216,16 @@ func TestParse_VertexBlocklist(t *testing.T) {
 	spec.Providers["openai"] = v1alpha1.Provider{Type: "openai", ServeAllModels: new(true), ModelBlocklist: []string{pinned}}
 	parsed, err := Parse(spec, []string{"anthropic", "openai", "other"}, testEndpoints(t))
 	require.NoError(t, err)
-	assert.False(t, parsed.AllowsUnlistedModel("anthropic", friendly))
-	assert.False(t, parsed.AllowsUnlistedModel("anthropic", pinned))
-	assert.False(t, parsed.AllowsUnlistedModel("anthropic", "with/slash"))
-	assert.True(t, parsed.AllowsUnlistedModel("anthropic", "Claude-sonnet-4-5"))
-	assert.True(t, parsed.AllowsUnlistedModel("anthropic", "claude-sonnet-4-5@20250505"))
-	assert.True(t, parsed.AllowsUnlistedModel("anthropic", "claude-sonnet-4-5@20250929-plus"))
-	assert.True(t, parsed.AllowsUnlistedModel("other", friendly))
-	assert.True(t, parsed.AllowsUnlistedModel("openai", friendly))
+	publisher := config.VertexPublisherAnthropic
+	assert.False(t, parsed.AllowsUnlistedModel("anthropic", publisher, friendly))
+	assert.False(t, parsed.AllowsUnlistedModel("anthropic", publisher, pinned))
+	assert.False(t, parsed.AllowsUnlistedModel("anthropic", publisher, "with/slash"))
+	assert.True(t, parsed.AllowsUnlistedModel("anthropic", publisher, "Claude-sonnet-4-5"))
+	assert.True(t, parsed.AllowsUnlistedModel("anthropic", publisher, "claude-sonnet-4-5@20250505"))
+	assert.True(t, parsed.AllowsUnlistedModel("anthropic", publisher, "claude-sonnet-4-5@20250929-plus"))
+	assert.True(t, parsed.AllowsUnlistedModel("other", publisher, friendly))
+	assert.False(t, parsed.AllowsUnlistedModel("other", "", friendly))
+	assert.False(t, parsed.AllowsUnlistedModel("other", "google", friendly))
+	assert.True(t, parsed.AllowsUnlistedModel("openai", "", friendly))
+	assert.False(t, parsed.AllowsUnlistedModel("openai", publisher, friendly))
 }

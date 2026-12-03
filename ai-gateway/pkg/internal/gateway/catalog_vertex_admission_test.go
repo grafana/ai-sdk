@@ -21,6 +21,30 @@ func savedVertexCredential(t *testing.T, key gatewayVertexKey) string {
 	return string(wire)
 }
 
+func savedVertexDocument(t *testing.T, providers, secure map[string]any, publisher *string, fallback bool) string {
+	t.Helper()
+	target := map[string]any{"provider": "gcp", "model": "claude-sonnet-4-6"}
+	if publisher != nil {
+		target["publisher"] = *publisher
+	}
+	model := map[string]any{"name": "Vertex model", "primary": target}
+	if fallback {
+		model["primary"] = map[string]any{"provider": "direct", "model": "native"}
+		model["fallback"] = []map[string]any{target}
+	}
+	object := map[string]any{
+		"apiVersion": "aigateway.ext.grafana.app/v1alpha1", "kind": "ModelCatalog",
+		"metadata": map[string]any{"name": "default"},
+		"spec":     map[string]any{"providers": providers, "models": map[string]any{"model-gcp": model}},
+	}
+	if secure != nil {
+		object["secure"] = secure
+	}
+	raw, err := json.Marshal(object)
+	require.NoError(t, err)
+	return string(raw)
+}
+
 func TestCatalogAdmission_VertexForbiddenProviderFields(t *testing.T) {
 	key := savedVertexCredential(t, newGatewayVertexKey(t, "forbidden-vertex-field@example.invalid"))
 	secure := map[string]any{"gcp": map[string]any{"create": key}}
@@ -39,7 +63,7 @@ func TestCatalogAdmission_VertexForbiddenProviderFields(t *testing.T) {
 	}
 	require.NotEmpty(t, schemaProperties)
 
-	for _, field := range []string{"tokenURI", "token_uri", "credentialFile"} {
+	for _, field := range []string{"tokenURI", "token_uri", "credentialFile", "publisher"} {
 		t.Run(field, func(t *testing.T) {
 			h := newHarness(t, platformhost.TopologyCloud)
 			token := h.serviceToken(t, testInternalService)
@@ -48,13 +72,52 @@ func TestCatalogAdmission_VertexForbiddenProviderFields(t *testing.T) {
 				"type": "vertex", "project": "saved-project", "location": "global",
 				field: "forbidden-value-sentinel",
 			}}
-			status, body := sendObject(t, t.Context(), http.MethodPost, catalogURL(h.server.URL, ""), token, catalogDocument(t, providers, secure))
+			document := savedVertexDocument(t, providers, secure, new("anthropic"), false)
+			status, body := sendObject(t, t.Context(), http.MethodPost, catalogURL(h.server.URL, ""), token, document)
 			assert.Equal(t, http.StatusBadRequest, status)
-			assert.Contains(t, body, "providers.gcp."+field+" is not supported")
+			assert.Contains(t, body, "providers.gcp."+field)
 			assert.NotContains(t, body, "forbidden-value-sentinel")
 		})
 	}
 	assert.False(t, schemaProperties["futureLabel"], "unrelated fields are not reserved")
+}
+
+func TestCatalogAdmission_VertexTargetPublisher(t *testing.T) {
+	key := savedVertexCredential(t, newGatewayVertexKey(t, "vertex-admission-publisher@example.invalid"))
+	for _, tc := range []struct {
+		name      string
+		publisher *string
+		fallback  bool
+		wantPath  string
+	}{
+		{name: "missing primary publisher", wantPath: "primary.publisher"},
+		{name: "empty primary publisher", publisher: new(""), wantPath: "primary.publisher"},
+		{name: "unknown primary publisher", publisher: new("publisher-sentinel"), wantPath: "primary.publisher"},
+		{name: "case-sensitive publisher", publisher: new("Anthropic"), wantPath: "primary.publisher"},
+		{name: "missing fallback publisher", fallback: true, wantPath: "fallback[0].publisher"},
+		{name: "google fallback publisher", publisher: new("google"), fallback: true, wantPath: "fallback[0].publisher"},
+		{name: "valid fallback publisher retained", publisher: new("anthropic"), fallback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, platformhost.TopologyCloud)
+			token := h.serviceToken(t, testInternalService)
+			providers := map[string]any{
+				"gcp":    map[string]any{"type": "vertex", "project": "saved-project", "location": "global"},
+				"direct": map[string]any{"type": "anthropic"},
+			}
+			secure := map[string]any{"gcp": map[string]any{"create": key}, "direct": map[string]any{"create": catalogKey}}
+			document := savedVertexDocument(t, providers, secure, tc.publisher, tc.fallback)
+			status, body := sendObject(t, t.Context(), http.MethodPost, catalogURL(h.server.URL, ""), token, document)
+			if tc.wantPath != "" {
+				assert.Equal(t, http.StatusBadRequest, status)
+				assert.Contains(t, body, tc.wantPath)
+				assert.NotContains(t, body, "publisher-sentinel")
+				return
+			}
+			require.Equal(t, http.StatusCreated, status)
+			assert.Contains(t, body, `"publisher":"anthropic"`)
+		})
+	}
 }
 
 func TestCatalogAdmission_VertexRotationAndTypeChange(t *testing.T) {
@@ -86,7 +149,12 @@ func TestCatalogAdmission_VertexRotationAndTypeChange(t *testing.T) {
 	}
 	mutate := func(method, name string, providers, secure map[string]any, status int) string {
 		t.Helper()
-		code, body := sendObject(t, t.Context(), method, catalogURL(h.server.URL, name), token, catalogDocument(t, providers, secure))
+		var publisher *string
+		if providers["gcp"].(map[string]any)["type"] == "vertex" {
+			publisher = new("anthropic")
+		}
+		document := savedVertexDocument(t, providers, secure, publisher, false)
+		code, body := sendObject(t, t.Context(), method, catalogURL(h.server.URL, name), token, document)
 		assertSecretSafe(body)
 		require.Equal(t, status, code, body)
 		return body

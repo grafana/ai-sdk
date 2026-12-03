@@ -111,6 +111,9 @@
                                     "providerName": {
                                         "type": "string"
                                     },
+                                    "publisher": {
+                                        "type": "string"
+                                    },
                                     "quotaProject": {
                                         "type": "string"
                                     },
@@ -145,6 +148,9 @@
                                         "type": "string"
                                     },
                                     "provider": {
+                                        "type": "string"
+                                    },
+                                    "publisher": {
                                         "type": "string"
                                     }
                                 },

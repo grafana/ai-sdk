@@ -283,8 +283,10 @@ sequenceDiagram
    unblocked backend model as `instance/model` when both the full selector and
    backend ID fit the public-ID rule. Catalog discovery can add those
    qualified IDs from bounded provider listings without constructing models.
-   Saved Vertex models use a token source scoped to that call, built from the
-   named provider's decrypted service-account credential. They do not use a
+   For Vertex, the route target names publisher `anthropic` and an unlisted
+   selector is `instance/anthropic/model`. The native adapter receives only the
+   model ID. Saved Vertex models use a token source scoped to that call, built
+   from the named provider's decrypted service-account credential. They do not use a
    custom endpoint, the operator account, or deployment identity. Discovery
    returns configured Vertex rows but does not probe Vertex inventory.
    Providers that support custom endpoints still require the endpoint in the

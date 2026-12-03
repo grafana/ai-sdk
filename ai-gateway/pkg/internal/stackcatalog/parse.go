@@ -66,6 +66,9 @@ func checkPolicy(spec v1alpha1.Spec) error {
 			return fmt.Errorf("modelcatalog: providers.%s.type must be %s, %s, %s or %s", name, providerAnthropic, providerOpenAI, providerCompatible, providerVertex)
 		}
 		prefix := "providers." + name
+		if provider.Publisher != nil {
+			return fmt.Errorf("modelcatalog: %s.publisher belongs on the model target", prefix)
+		}
 		for _, field := range []struct {
 			name  string
 			value *string
@@ -149,7 +152,11 @@ func deref[T any](pointer *T) T {
 }
 
 func target(value v1alpha1.Target) config.Primary {
-	return config.Primary{Provider: value.Provider, Model: value.Model}
+	var publisher *config.VertexPublisher
+	if value.Publisher != nil {
+		publisher = new(config.VertexPublisher(*value.Publisher))
+	}
+	return config.Primary{Provider: value.Provider, Publisher: publisher, Model: value.Model}
 }
 
 func checkKeys(file config.File, keys []string) error {

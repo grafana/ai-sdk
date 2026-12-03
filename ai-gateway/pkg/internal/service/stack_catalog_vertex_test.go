@@ -34,6 +34,12 @@ func savedVertexStack(t *testing.T, email string) StackCatalog {
 	stack := testStackCatalog()
 	stack.Spec.Providers["claude"] = v1alpha1.Provider{Type: "vertex", Project: new("saved-project"), Location: new("global"), ServeAllModels: new(true)}
 	stack.Spec.Providers["gpt"] = v1alpha1.Provider{Type: "anthropic"}
+	for id, route := range stack.Spec.Models {
+		if route.Primary.Provider == "claude" {
+			route.Primary.Publisher = new("anthropic")
+			stack.Spec.Models[id] = route
+		}
+	}
 	stack.Keys["claude"] = resource.RawSecureValue(wire)
 	return stack
 }
@@ -41,19 +47,30 @@ func savedVertexStack(t *testing.T, email string) StackCatalog {
 func TestSelectStackCatalog_VertexQualifiedSelectorAndExplicitFallback(t *testing.T) {
 	stack := savedVertexStack(t, "vertex-qualified@example.invalid")
 	vertex := stack.Spec.Providers["claude"]
-	vertex.ModelBlocklist = []string{"claude-sonnet-4-5@20250929"}
+	vertex.ModelBlocklist = []string{"anthropic/claude-sonnet-4-5@20250929"}
 	stack.Spec.Providers["claude"] = vertex
 	builds := &stackBuilds{}
-	_, err := selectStackCatalog(stack, "claude/claude-sonnet-4-5", nil, outbound.CustomEndpoints{}, builds.build)
-	require.ErrorIs(t, err, catalog.ErrUnknownModel)
-	_, err = selectStackCatalog(stack, "default", stackGateway(`{"models":["claude/claude-sonnet-4-5"]}`), outbound.CustomEndpoints{}, builds.build)
+	for _, name := range []string{"claude/anthropic/claude-sonnet-4-5", "claude/claude-sonnet-4-5", "claude/google/gemini-3", "claude/Anthropic/claude-sonnet-4-5", "claude/anthropic/", "claude/anthropic/other/model"} {
+		_, err := selectStackCatalog(stack, name, nil, outbound.CustomEndpoints{}, builds.build)
+		require.ErrorIs(t, err, catalog.ErrUnknownModel)
+	}
+	_, err := selectStackCatalog(stack, "default", stackGateway(`{"models":["claude/anthropic/claude-sonnet-4-5"]}`), outbound.CustomEndpoints{}, builds.build)
 	require.ErrorIs(t, err, execution.ErrUnknownFallbackModel)
 	assert.Empty(t, builds.built)
-	const allowed = "claude/claude-sonnet-4-5@20250505"
+	const allowed = "claude/anthropic/claude-sonnet-4-5@20250505"
 	selected, err := selectStackCatalog(stack, allowed, nil, outbound.CustomEndpoints{}, builds.build)
 	require.NoError(t, err)
 	assert.Equal(t, allowed, selected.ID)
-	assert.Equal(t, []string{allowed}, builds.built)
+	assert.Equal(t, []string{"claude/claude-sonnet-4-5@20250505"}, builds.built)
+
+	model := stack.Spec.Models["balanced"]
+	model.Aliases = append(model.Aliases, "claude/google/listed-alias", "claude/legacy-listed-alias")
+	stack.Spec.Models["balanced"] = model
+	for _, alias := range []string{"claude/google/listed-alias", "claude/legacy-listed-alias"} {
+		selected, err := selectStackCatalog(stack, alias, nil, outbound.CustomEndpoints{}, builds.build)
+		require.NoError(t, err)
+		assert.Equal(t, "balanced", selected.ID)
+	}
 }
 
 func TestCatalogVertex_ListingIsNotCheckedWithoutProbe(t *testing.T) {
@@ -93,6 +110,7 @@ func TestSelectStackCatalog_VertexFailuresAndFallback(t *testing.T) {
 	for _, tc := range []struct {
 		name                   string
 		local, missing         bool
+		invalidPublisher       bool
 		reject, filter         bool
 		fallback, stream       bool
 		postCommit             bool
@@ -102,6 +120,7 @@ func TestSelectStackCatalog_VertexFailuresAndFallback(t *testing.T) {
 	}{
 		{name: "local malformed 424", local: true, status: 424},
 		{name: "local missing 424", missing: true, status: 424},
+		{name: "stored unsupported publisher 424", invalidPublisher: true, status: 424},
 		{name: "local malformed filtered out", local: true, filter: true, fallback: true, status: 200, alt: 1},
 		{name: "remote rejection 502", reject: true, status: 502, exchanges: 1},
 		{name: "remote rejection SSE setup 502", reject: true, stream: true, status: 502, exchanges: 1},
@@ -126,6 +145,9 @@ func TestSelectStackCatalog_VertexFailuresAndFallback(t *testing.T) {
 			if !tc.fallback {
 				m := stack.Spec.Models["balanced"]
 				m.Fallback = nil
+				if tc.invalidPublisher {
+					m.Primary.Publisher = new("invalid-publisher-sentinel")
+				}
 				stack.Spec.Models["balanced"] = m
 			}
 			var exchanges, models, alt atomic.Int32
@@ -196,7 +218,10 @@ func TestSelectStackCatalog_VertexFailuresAndFallback(t *testing.T) {
 					attempts := views[len(views)-1].Attempts
 					require.Len(t, attempts, 2)
 					assert.Equal(t, "vertex", attempts[0].Provider)
+					assert.Equal(t, catalog.VertexPublisherAnthropic, attempts[0].Publisher)
 					assert.Equal(t, "claude", attempts[0].ProviderInstance)
+					assert.Equal(t, "claude-sonnet", attempts[0].ModelID)
+					assert.Empty(t, attempts[1].Publisher)
 					assert.Equal(t, fallback.AttemptFailed, attempts[0].Outcome)
 					assert.Equal(t, "gpt", attempts[1].ProviderInstance)
 					assert.Equal(t, fallback.AttemptSelected, attempts[1].Outcome)
@@ -233,7 +258,7 @@ func TestSelectStackCatalog_VertexFailuresAndFallback(t *testing.T) {
 				require.NoError(t, err)
 			}
 			capture := public + observed.logs.String() + testMetrics(t, observed.telemetry) + string(generation)
-			for _, marker := range []string{oauthDetail, issuer, bearer, "malformed-vertex-credential-sentinel", "PRIVATE KEY"} {
+			for _, marker := range []string{oauthDetail, issuer, bearer, "malformed-vertex-credential-sentinel", "invalid-publisher-sentinel", "PRIVATE KEY"} {
 				assert.False(t, strings.Contains(capture, marker), "credential material must not reach capture")
 			}
 		})

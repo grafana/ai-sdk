@@ -34,7 +34,11 @@ test('Grafana authorizes saved Vertex routes and retains only secure names on AP
     spec: {
       providers: { gcp: { type: 'vertex', project: 'e2e-saved-project', location: 'global' } },
       models: {
-        team: { name: 'Team', aliases: ['assistant'], primary: { provider: 'gcp', model: 'claude-sonnet-4-6' } },
+        team: {
+          name: 'Team',
+          aliases: ['assistant'],
+          primary: { provider: 'gcp', publisher: 'anthropic', model: 'claude-sonnet-4-6' },
+        },
       },
     },
   };
@@ -46,6 +50,13 @@ test('Grafana authorizes saved Vertex routes and retains only secure names on AP
     const data = { ...create, spec: { ...object.spec, providers: { gcp: provider } } };
     const refused = await safeBody(await accounts.Admin.post(catalogs, { data }), 400);
     expect(refused.message).toContain(`providers.gcp.${field} is not supported`);
+  }
+  for (const publisher of [undefined, '', 'google']) {
+    const team = object.spec.models.team;
+    const primary = { ...team.primary, publisher };
+    const data = { ...create, spec: { ...object.spec, models: { team: { ...team, primary } } } };
+    const refused = await safeBody(await accounts.Admin.post(catalogs, { data }), 400);
+    expect(refused.message).toContain('models.team.primary.publisher');
   }
   const saved = await safeBody(await accounts.Admin.post(catalogs, { data: create }), 201);
   try {
@@ -62,7 +73,12 @@ test('Grafana authorizes saved Vertex routes and retains only secure names on AP
       expect.objectContaining({
         id: 'team',
         gateway: expect.objectContaining({
-          primary: { providerInstance: 'gcp', provider: 'vertex', providerModelId: 'claude-sonnet-4-6' },
+          primary: {
+            providerInstance: 'gcp',
+            provider: 'vertex',
+            publisher: 'anthropic',
+            providerModelId: 'claude-sonnet-4-6',
+          },
         }),
       }),
     ]);
