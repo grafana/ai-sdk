@@ -16,6 +16,7 @@
   "dependencies": {
     "@ai-sdk/amazon-bedrock": "5.0.150",
     "@ai-sdk/anthropic": "4.0.111",
+    "@ai-sdk/google-vertex": "5.0.149",
     "@ai-sdk/openai": "4.0.125",
     "@ai-sdk/openai-compatible": "3.0.96",
     "@ai-sdk/provider": "4.0.39",
