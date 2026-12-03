@@ -327,6 +327,63 @@ describe('pages/CatalogPage', () => {
     expect(lastUpdate()[2]).toEqual({});
   });
 
+  test('validates Bedrock drawer primary and fallback targets without changing other providers', async () => {
+    signInAs(OrgRole.Admin, ALL);
+    const vertexTarget = storedVertex.spec.models.balanced.primary;
+    const otherTarget = { provider: 'openai', model: 'org/custom-model' };
+    const mixed: ModelCatalog = {
+      ...stored,
+      spec: {
+        providers: {
+          ...stored.spec.providers,
+          ...storedVertex.spec.providers,
+          aws: { type: 'bedrock', region: 'us-east-2' },
+        },
+        models: {
+          balanced: {
+            ...stored.spec.models.balanced,
+            primary: { provider: 'aws', model: 'amazon.nova-lite-v1:0' },
+            fallback: [{ provider: 'aws', model: 'us.anthropic.claude-sonnet-4-6' }, vertexTarget, otherTarget],
+          },
+        },
+      },
+    };
+    jest.mocked(getModelCatalog).mockResolvedValue(mixed);
+    await openPage();
+    fireEvent.click(card('aws').getByRole('button', { name: 'balanced' }));
+    const drawer = dialog();
+    const primary = drawer.getByRole('textbox', { name: 'Primary model' });
+    const fallback = drawer.getByRole('textbox', { name: 'Fallback 1 model' });
+    const vertexModel = drawer.getByRole('textbox', { name: 'Fallback 2 model' });
+    const save = drawer.getByRole('button', { name: 'Save model' });
+    const message = 'Enter a Bedrock model or inference profile ID or ARN.';
+
+    type(primary, 'org/not-a-bedrock-id');
+    type(fallback, 'arn:aws:bedrock:us-east-2:123456789012:provisioned-model/invalid');
+    fireEvent.click(save);
+    expect(drawer.getAllByText(message)).toHaveLength(2);
+    expect(updateModelCatalog).not.toHaveBeenCalled();
+
+    const profileARN = 'arn:aws:bedrock:us-east-2:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6';
+    type(primary, 'amazon.nova-lite-v1:0');
+    type(fallback, profileARN);
+    expect(drawer.queryByText(message)).not.toBeInTheDocument();
+    expect(drawer.getByRole('combobox', { name: 'Fallback 2 publisher' })).toHaveValue('Anthropic (Claude)');
+    type(vertexModel, 'anthropic/claude-sonnet-4-6');
+    fireEvent.click(save);
+    expect(drawer.getByText('Enter the model ID without a publisher or path.')).toBeInTheDocument();
+    expect(updateModelCatalog).not.toHaveBeenCalled();
+
+    type(drawer.getByRole('textbox', { name: 'Fallback 2 model' }), vertexTarget.model);
+    fireEvent.click(await drawer.findByRole('button', { name: 'Save model' }));
+    await waitFor(() => expect(updateModelCatalog).toHaveBeenCalledTimes(1));
+    expect(lastUpdate()[1].models.balanced).toMatchObject({
+      primary: { provider: 'aws', model: 'amazon.nova-lite-v1:0' },
+      fallback: [{ provider: 'aws', model: profileARN }, vertexTarget, otherTarget],
+    });
+    expect(lastUpdate()[2]).toEqual({});
+  });
+
   test('stores an Anthropic blocklist entry on Vertex without moving the publisher to the connection', async () => {
     signInAs(OrgRole.Admin, ALL);
     jest.mocked(getModelCatalog).mockResolvedValue({
@@ -421,6 +478,16 @@ describe('pages/CatalogPage', () => {
     expect(dialog().getByLabelText('AWS session token (optional)')).toHaveValue('');
     type(dialog().getByLabelText('AWS access key ID'), 'new-fake-access');
     type(dialog().getByLabelText('AWS secret access key'), 'new-fake-secret');
+    jest.mocked(updateModelCatalog).mockRejectedValueOnce({
+      status: 409,
+      data: { kind: 'Status', message: 'private-edit-error-sentinel' },
+    });
+    fireEvent.click(dialog().getByRole('button', { name: 'Rotate credential' }));
+    expect(
+      await dialog().findByText('The catalog changed while you were editing it. Reload and try again.')
+    ).toBeInTheDocument();
+    expect(screen.queryByText('private-edit-error-sentinel')).not.toBeInTheDocument();
+
     jest.mocked(updateModelCatalog).mockRejectedValueOnce(new Error('private-response-sentinel'));
     fireEvent.click(dialog().getByRole('button', { name: 'Rotate credential' }));
     expect(await dialog().findByText(/Could not save the Bedrock credential/)).toBeInTheDocument();
