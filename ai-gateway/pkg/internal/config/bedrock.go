@@ -19,11 +19,20 @@ func ValidBedrockRegion(region string) bool {
 	return len(region) <= 63 && bedrockRegionPattern.MatchString(region)
 }
 
+// ValidBedrockTarget reports whether id is a supported Bedrock model or profile spelling.
+func ValidBedrockTarget(id string) bool {
+	if strings.HasPrefix(id, "arn:") {
+		return bedrockModelARNPattern.MatchString(id)
+	}
+	return bedrockIDPattern.MatchString(id)
+}
+
 func validateBedrockProvider(name string, provider Provider) error {
 	if !ValidBedrockRegion(provider.Region) {
 		return fmt.Errorf("config: providers.%s.region must be an explicit lowercase AWS region", name)
 	}
-	if provider.APIKeyEnv != "" || provider.BaseURL != "" || provider.ProviderName != "" || provider.SupportsStructuredOutputs || provider.UseMaxCompletionTokens {
+	if provider.APIKeyEnv != "" || provider.BaseURL != "" || provider.ProviderName != "" || provider.SupportsStructuredOutputs || provider.UseMaxCompletionTokens ||
+		provider.Project != "" || provider.Location != "" || provider.Auth != "" || provider.ServiceAccountKeyEnv != nil {
 		return fmt.Errorf("config: providers.%s bedrock only accepts type and region", name)
 	}
 	return nil
@@ -33,11 +42,7 @@ func validateBedrockTarget(path, providerType, id string) error {
 	if providerType != "bedrock" {
 		return nil
 	}
-	valid := bedrockIDPattern.MatchString(id)
-	if strings.HasPrefix(id, "arn:") {
-		valid = bedrockModelARNPattern.MatchString(id)
-	}
-	if !valid {
+	if !ValidBedrockTarget(id) {
 		return fmt.Errorf("config: %s.model must be a Bedrock model or inference profile ID or ARN", path)
 	}
 	return nil

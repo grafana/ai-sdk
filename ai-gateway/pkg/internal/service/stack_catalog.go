@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/grafana/grafana-app-sdk/resource"
 
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"
@@ -17,7 +19,6 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativemodel"
-	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativeoptions"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/routing"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/stackcatalog"
@@ -60,7 +61,7 @@ type StackCatalogOptions struct {
 }
 
 // candidateBuilder constructs the physical model of one catalog candidate.
-type candidateBuilder func(providerConfig config.ResolvedProvider, descriptor config.Primary) (provider.LanguageModel, error)
+type candidateBuilder func(providerConfig config.ResolvedProvider, descriptor config.Primary, savedCredentials aws.Credentials) (provider.LanguageModel, error)
 
 // SelectStackCatalog selects modelID from one stack catalog for one request.
 // It refuses BYOK and any other unsupported gateway control, checks the stored
@@ -69,12 +70,28 @@ type candidateBuilder func(providerConfig config.ResolvedProvider, descriptor co
 // and composes the routed chain. Only the chain's candidates are constructed,
 // with the catalog's keys, and no physical attempt records are written. The
 // selection carries the catalog's name and keys.
-func SelectStackCatalog(stack StackCatalog, modelID string, gateway json.RawMessage, options StackCatalogOptions) (execution.Selection, error) {
+func SelectStackCatalog(ctx context.Context, stack StackCatalog, modelID string, gateway json.RawMessage, options StackCatalogOptions) (execution.Selection, error) {
 	if options.Client == nil {
 		return execution.Selection{}, fmt.Errorf("gateway service: model HTTP client is required")
 	}
-	return selectStackCatalog(stack, modelID, gateway, options.Endpoints, func(providerConfig config.ResolvedProvider, descriptor config.Primary) (provider.LanguageModel, error) {
-		candidate, _, err := newCandidate(providerConfig, descriptor, nativeoptions.AnthropicPolicy{}, options.Client, nativemodel.NewAnthropic)
+	return selectStackCatalog(stack, modelID, gateway, options.Endpoints, func(providerConfig config.ResolvedProvider, descriptor config.Primary, savedCredentials aws.Credentials) (provider.LanguageModel, error) {
+		if providerConfig.Type == "bedrock" {
+			chain := credentials.StaticCredentialsProvider{Value: savedCredentials}
+			model := nativemodel.NewBedrock(providerConfig.Region, descriptor.Model, options.Client, chain)
+			candidate, _ := configuredCandidate(model, execution.Target{Type: execution.TargetBedrock, ModelID: descriptor.Model}, providerConfig.Type, descriptor.Provider)
+			return candidate, nil
+		}
+		if providerConfig.Type == "vertex" {
+			construct := func(_ string, account config.ResolvedVertex, publisher catalog.VertexPublisher, modelID string) (provider.LanguageModel, error) {
+				return nativemodel.NewVertex(ctx, account, publisher, modelID, options.Client)
+			}
+			model, _, err := newVertexCandidate(providerConfig.Vertex, descriptor, construct)
+			if err != nil {
+				return nil, execution.ErrCatalogConfiguration
+			}
+			return model, nil
+		}
+		candidate, _, err := newCandidate(providerConfig, descriptor, anthropicPolicy(descriptor), options.Client, nativemodel.NewAnthropic)
 		return candidate, err
 	})
 }
@@ -88,14 +105,24 @@ func selectStackCatalog(stack StackCatalog, modelID string, gateway json.RawMess
 	if err != nil {
 		return execution.Selection{}, err
 	}
-	index := newStackIndex(file)
+	index := newStackIndex(file.Catalog)
 	groups, err := resolveGroups(modelID, controls.Models, index.resolve)
 	if err != nil {
 		return execution.Selection{}, err
 	}
 	lower, expected, err := composeRoute(groups, controls, func(group routedGroup, candidate int) (provider.LanguageModel, error) {
 		descriptor := group.descriptors[candidate]
-		return build(resolveStackProvider(file.Providers[descriptor.Provider], stack, descriptor.Provider), descriptor)
+		configured := file.Providers[descriptor.Provider]
+		resolved := resolveStackProvider(configured, stack, descriptor.Provider)
+		if configured.Type == "vertex" {
+			account, fields, err := stackcatalog.ResolveVertex(configured, string(stack.Keys[descriptor.Provider]))
+			if err != nil {
+				return nil, execution.ErrCatalogConfiguration
+			}
+			resolved.Vertex = &account
+			keys = append(keys, fields...)
+		}
+		return build(resolved, descriptor, file.bedrock[descriptor.Provider])
 	}, nil)
 	if err != nil {
 		return execution.Selection{}, err
@@ -107,10 +134,15 @@ func selectStackCatalog(stack StackCatalog, modelID string, gateway json.RawMess
 	return execution.StackCatalogSelection(groups[0].canonical, stack.Name, model, expected, keys), nil
 }
 
+type checkedStackCatalog struct {
+	stackcatalog.Catalog
+	bedrock map[string]aws.Credentials
+}
+
 // parseStackCatalog checks a stack catalog with the keys that have values, and
 // returns it with those values. Any failure is [execution.ErrCatalogConfiguration],
 // without the reason, which names spec identifiers.
-func parseStackCatalog(stack StackCatalog, endpoints outbound.CustomEndpoints) (stackcatalog.Catalog, []string, error) {
+func parseStackCatalog(stack StackCatalog, endpoints outbound.CustomEndpoints) (checkedStackCatalog, []string, error) {
 	secureKeys := make([]string, 0, len(stack.Keys))
 	keys := make([]string, 0, len(stack.Keys))
 	for name, value := range stack.Keys {
@@ -122,12 +154,36 @@ func parseStackCatalog(stack StackCatalog, endpoints outbound.CustomEndpoints) (
 	}
 	file, err := stackcatalog.Parse(stack.Spec, secureKeys, endpoints)
 	if err != nil {
-		return stackcatalog.Catalog{}, nil, execution.ErrCatalogConfiguration
+		return checkedStackCatalog{}, nil, execution.ErrCatalogConfiguration
 	}
-	return file, keys, nil
+	checked := checkedStackCatalog{Catalog: file}
+	for name, provider := range file.Providers {
+		if provider.Type != "bedrock" {
+			continue
+		}
+		credential, err := stackcatalog.ParseBedrockCredentials(stack.Keys[name])
+		if err != nil {
+			return checkedStackCatalog{}, nil, execution.ErrCatalogConfiguration
+		}
+		if checked.bedrock == nil {
+			checked.bedrock = make(map[string]aws.Credentials)
+		}
+		checked.bedrock[name] = credential
+		keys = append(keys, credential.AccessKeyID, credential.SecretAccessKey)
+		if credential.SessionToken != "" {
+			keys = append(keys, credential.SessionToken)
+		}
+	}
+	return checked, keys, nil
 }
 
 func resolveStackProvider(configured config.Provider, stack StackCatalog, name string) config.ResolvedProvider {
+	if configured.Type == "bedrock" {
+		return config.ResolvedProvider{Type: configured.Type, Region: configured.Region}
+	}
+	if configured.Type == "vertex" {
+		return config.ResolvedProvider{Type: configured.Type}
+	}
 	return config.ResolvedProvider{
 		Type:                      configured.Type,
 		APIKey:                    string(stack.Keys[name]),
@@ -170,7 +226,7 @@ func (lister StackCatalogLister) ListModels(ctx context.Context) ([]catalog.Mode
 	if err != nil {
 		return nil, err
 	}
-	index := newStackIndex(file)
+	index := newStackIndex(file.Catalog)
 	infos := make([]catalog.ModelInfo, 0, len(file.Models))
 	for _, id := range slices.Sorted(maps.Keys(file.Models)) {
 		model := file.Models[id]
@@ -181,7 +237,7 @@ func (lister StackCatalogLister) ListModels(ctx context.Context) ([]catalog.Mode
 		infos = append(infos, catalog.ModelInfo{ID: id, Name: model.Name, Description: model.Description, Aliases: slices.Clone(model.Aliases), Candidates: group.candidates})
 	}
 	if lister.listings != nil {
-		infos = lister.listings.appendUnlistedModels(ctx, stack, index, keys, infos)
+		infos = lister.listings.appendUnlistedModels(ctx, stack, file, index, keys, infos)
 	}
 	return infos, nil
 }
@@ -212,16 +268,27 @@ func (index stackIndex) resolve(name string) (routedGroup, error) {
 		descriptors = append([]config.Primary{model.Primary}, model.Fallback...)
 	} else {
 		instance, model, qualified := strings.Cut(name, "/")
-		if !qualified || !index.file.AllowsUnlistedModel(instance, model) {
+		descriptor := config.Primary{Provider: instance, Model: model}
+		var publisher config.VertexPublisher
+		if qualified && index.file.Providers[instance].Type == "vertex" {
+			var prefix string
+			prefix, descriptor.Model, qualified = strings.Cut(model, "/")
+			publisher = config.VertexPublisher(prefix)
+			descriptor.Publisher = new(publisher)
+		}
+		if !qualified || !index.file.AllowsUnlistedModel(instance, publisher, descriptor.Model) {
 			return routedGroup{}, &catalog.UnknownModelError{ModelID: name}
 		}
 		id = name
-		descriptors = []config.Primary{{Provider: instance, Model: model}}
+		descriptors = []config.Primary{descriptor}
 	}
 	candidates := make([]catalog.ConfiguredCandidate, len(descriptors))
 	for i, descriptor := range descriptors {
 		configured := index.file.Providers[descriptor.Provider]
-		candidates[i] = catalog.ConfiguredCandidate{ProviderInstance: descriptor.Provider, Provider: providerSlug(configured.Type, configured.ProviderName), ModelID: descriptor.Model}
+		candidates[i] = catalog.ConfiguredCandidate{
+			ProviderInstance: descriptor.Provider, Provider: providerSlug(configured.Type, configured.ProviderName),
+			ModelID: descriptor.Model, Publisher: descriptor.VertexPublisher(),
+		}
 	}
 	return routedGroup{name: name, canonical: id, candidates: candidates, descriptors: descriptors}, nil
 }

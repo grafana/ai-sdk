@@ -5,7 +5,7 @@ import { createGateway } from "@ai-sdk/gateway";
 import type { LanguageModelV4CallOptions, LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { streamText } from "ai";
 import { fetchConfiguredModels } from "../../examples/configured-discovery";
-import { bedrockProfile, bedrockSignature, bedrockTestCredentials, bedrockThought } from "./native-bedrock";
+import { bedrockFoundation, bedrockFoundationARN, bedrockListedProfileID, bedrockProfile, bedrockSignature, bedrockTestCredentials, bedrockThought } from "./native-bedrock";
 import type { startBedrock } from "./native-bedrock";
 import { captureGoClient } from "./go-client-capture";
 
@@ -17,7 +17,7 @@ type Host = {
   stderr: string;
   stop(): Promise<void>;
   metrics(): Promise<string>;
-  credential(request: { kind: "access-policy"; service: string } | { kind: "delegated"; service: string; identityType: "user"; uid: string; namespace: string }): Promise<string>;
+  credential(request: { kind: "access-policy" | "service"; service: string; namespace?: string } | { kind: "delegated"; service: string; identityType: "user"; uid: string; namespace: string }): Promise<string>;
 };
 type Harness = {
   token: string;
@@ -293,6 +293,256 @@ export function registerBedrockCommandTests(harness: Harness) {
         for (let i = 0; i < 100 && !fake.state.canceled; i++) await delay(20);
         assert.ok(fake.state.canceled);
         assertBYOKCalls(fake.requests.slice(2), [byokFirst.accessKeyId], true);
+      } finally { await close(); }
+    });
+  });
+
+  describe("saved Bedrock through the authenticated plugin", () => {
+    const pair = (name: string, sessionToken?: string) => ({
+      accessKeyId: `saved-access-${name}`, secretAccessKey: `saved-secret-${name}`, ...(sessionToken ? { sessionToken } : {}),
+    });
+    const fallbackID = "amazon.nova-lite-v1:0";
+    const authFor = (token: string, access = false): Record<string, string> => ({
+      ...headers, Authorization: `Bearer ${token}`, ...(access ? { "X-Access-Token": token } : {}),
+    });
+    async function save(baseURL: string, token: string, value: ReturnType<typeof pair>, method = "POST", backup = false, access = false, serveAllModels = false) {
+      const profile = { provider: "aws-east", model: bedrockProfile };
+      const second = { provider: "aws-backup", model: fallbackID };
+      const payload = {
+        apiVersion: "aigateway.ext.grafana.app/v1alpha1", kind: "ModelCatalog", metadata: { name: "team" },
+        spec: {
+          providers: {
+            "aws-east": { type: "bedrock", region: "us-east-2", ...(serveAllModels ? { serveAllModels } : {}) },
+            ...(backup ? { "aws-backup": { type: "bedrock", region: "us-east-2" } } : {}),
+          },
+          models: { "saved-balanced": { name: "Saved", aliases: ["assistant"], primary: profile, ...(backup ? { fallback: [second] } : {}) } },
+        },
+        secure: {
+          "aws-east": { create: JSON.stringify(value) },
+          ...(backup ? { "aws-backup": { create: JSON.stringify(pair("backup")) } } : {}),
+        },
+      };
+      const path = `${baseURL}/modelcatalogs${method === "PUT" ? "/team" : ""}`;
+      const response = await fetch(path, { method, headers: authFor(token, access), body: JSON.stringify(payload), signal: AbortSignal.timeout(10_000) });
+      const text = await response.text();
+      assert.doesNotMatch(text, /saved-(?:access|secret|session)-/);
+      assert.equal(response.status, method === "PUT" ? 200 : 201, text);
+      return `${baseURL}/modelcatalogs/team`;
+    }
+    const keyOf = (call: Pick<Fake["requests"][number], "headers">) => String(call.headers.authorization).match(/^AWS4-HMAC-SHA256 Credential=([^/]+)\/\d{8}\/us-east-2\/bedrock\/aws4_request,/)?.[1];
+
+    it("isolates colliding tenant aliases and rotates the bundle used by both registered clients", async () => {
+      const { host, fake, close } = await harness.start([], {}, "cloud-gateway");
+      try {
+        const otherNamespace = "stacks-41557";
+        const [tokenA, tokenB] = await Promise.all([harness.namespace, otherNamespace].map(namespace =>
+          host.credential({ kind: "service", service: harness.internalService, namespace })));
+        const baseB = `${host.apiRoot}/namespaces/${otherNamespace}`;
+        const [a, b] = await Promise.all([
+          save(host.baseURL, tokenA, pair("tenant-a", "saved-session-a"), "POST", false, true, true),
+          save(baseB, tokenB, pair("tenant-b-denied-test"), "POST", false, true),
+        ]);
+        const denied = await fetch(`${b}/config`, { headers: authFor(tokenA, true) });
+        assert.equal(denied.status, 403);
+        const discovery = await fetchConfiguredModels({ baseURL: a, headers: authFor(tokenA, true) });
+        const configured = discovery.models.find(row => row.id === "saved-balanced");
+        assert.deepEqual(configured?.gateway?.primary, { provider: "bedrock", providerInstance: "aws-east", providerModelId: bedrockProfile });
+        const deniedInventory = await fetch(`${b}/available-models?provider=aws-east`, { method: "POST", headers: authFor(tokenA, true) });
+        assert.equal(deniedInventory.status, 403);
+        const check = async (path: string, token: string, accepted: boolean) => {
+          const inventory = await fetch(`${path}/available-models?provider=aws-east`, { method: "POST", headers: authFor(token, true) });
+          assert.equal(inventory.status, 200);
+          assert.equal(inventory.headers.get("cache-control"), "no-store");
+          assert.deepEqual(await inventory.json(), accepted
+            ? { status: "ok", modelIds: [bedrockFoundation, bedrockProfile, bedrockFoundationARN, bedrockListedProfileID] }
+            : { status: "refused", modelIds: [] });
+          const health = await fetch(`${path}/health`, { method: "POST", headers: authFor(token, true) });
+          assert.equal(health.status, 200);
+          assert.equal(health.headers.get("cache-control"), "no-store");
+          assert.deepEqual(await health.json(), { providers: { "aws-east": accepted ? "ok" : "refused" }, models: { "saved-balanced": { primary: accepted ? "ok" : "notChecked", fallback: [] } } });
+        };
+        await Promise.all([check(a, tokenA, true), check(b, tokenB, false)]);
+        const metadata = await createGateway({ baseURL: a, apiKey: tokenA, headers: { "X-Access-Token": tokenA } }).getAvailableModels();
+        assert.ok(metadata.models.some(row => row.id === `aws-east/${bedrockFoundation}`));
+        const goDiscovery = await captureGoClient(harness.capturePath(), { baseURL: a, accessToken: tokenA, mode: "discovery" });
+        assert.equal(goDiscovery.error, undefined);
+        assert.deepEqual(goDiscovery.models, discovery.models);
+        const listingKeys = fake.listings.map(keyOf);
+        assert.equal(listingKeys.filter(key => key === "saved-access-tenant-a").length, 9);
+        assert.equal(listingKeys.filter(key => key === "saved-access-tenant-b-denied-test").length, 4);
+        assert.ok(fake.listings.every(call => call.headers["x-amz-security-token"] === (keyOf(call) === "saved-access-tenant-a" ? "saved-session-a" : undefined)));
+        const savedHostA = { ...host, baseURL: a };
+        const rejected = await fetch(`${savedHostA.baseURL}/language-model`, {
+          method: "POST", headers: {
+            ...authFor(tokenA, true), "ai-language-model-specification-version": "4",
+            "ai-language-model-id": "assistant", "ai-language-model-streaming": "false",
+          },
+          body: JSON.stringify({ ...options, providerOptions: { gateway: { byok: { bedrock: [pair("request-only")] } } } }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        assert.equal(rejected.status, 400);
+        assert.doesNotMatch(await rejected.text(), /request-only/);
+        assert.equal(fake.requests.length, 0);
+        const model = createGateway({ baseURL: a, apiKey: tokenA, headers: { "X-Access-Token": tokenA } })("assistant");
+        const [unary, go] = await Promise.all([
+          model.doGenerate(options),
+          captureGoClient(harness.capturePath(), { mode: "stream", modelID: "assistant", options, baseURL: b, accessToken: tokenB }),
+        ]);
+        assert.match(JSON.stringify(unary.content), /bedrock ok/);
+        assert.equal(go.error, undefined);
+        assert.match(JSON.stringify(go.parts), /bedrock ok/);
+        assert.deepEqual(fake.requests.map(keyOf).sort(), ["saved-access-tenant-a", "saved-access-tenant-b-denied-test"]);
+        for (const call of fake.requests) {
+          const fromA = keyOf(call) === "saved-access-tenant-a";
+          assert.equal(call.path, `/model/${encodeURIComponent(bedrockProfile)}/converse${fromA ? "" : "-stream"}`);
+          assert.equal(call.headers["x-amz-security-token"], fromA ? "saved-session-a" : undefined);
+        }
+        await save(host.baseURL, tokenA, pair("rotated"), "PUT", false, true, true);
+        assert.equal((await fetch(`${a}/config`, { headers: authFor(tokenA, true) })).status, 200);
+        assert.equal(keyOf(fake.listings.at(-1)!), "saved-access-rotated");
+        assert.equal(fake.listings.at(-1)?.headers["x-amz-security-token"], undefined);
+        const parts = await collect((await model.doStream(options)).stream);
+        assert.ok(parts.some(part => part.type === "text-delta"));
+        assert.equal(keyOf(fake.requests[2]), "saved-access-rotated");
+        assert.equal(fake.requests[2].headers["x-amz-security-token"], undefined);
+      } finally { await close(); }
+    });
+
+    it("keeps three credential sources separate for one native model", async () => {
+      const { host, fake, close } = await harness.start([], {}, "cloud-gateway");
+      try {
+        const service = await host.credential({ kind: "service", service: harness.internalService, namespace: harness.namespace });
+        const savedURL = await save(host.baseURL, service, pair("isolated", "saved-session-isolated"), "POST", false, true);
+        const configured = createGateway({ baseURL: host.baseURL, apiKey: service, headers: { "x-access-token": service } })("assistant");
+        const saved = createGateway({ baseURL: savedURL, apiKey: service, headers: { "x-access-token": service } })("assistant");
+        const byok = client(host)(byokModel);
+        const marker = (text: string) => ({ ...options, prompt: [{ role: "user", content: [{ type: "text", text }] }] } satisfies LanguageModelV4CallOptions);
+        await Promise.all([
+          configured.doGenerate(marker("configured")),
+          saved.doGenerate(marker("saved")),
+          byok.doGenerate(byokCall("request", [byokFirst])),
+        ]);
+        const actual = new Map(fake.requests.map(call => [call.body.messages[0].content[0].text, [keyOf(call), call.headers["x-amz-security-token"]]]));
+        assert.deepEqual(actual, new Map([
+          ["configured", [bedrockTestCredentials.AWS_ACCESS_KEY_ID, bedrockTestCredentials.AWS_SESSION_TOKEN]],
+          ["saved", ["saved-access-isolated", "saved-session-isolated"]],
+          ["request", [byokFirst.accessKeyId, undefined]],
+        ]));
+        assert.equal(fake.requests.length, 3);
+        assert.ok(fake.requests.every(call => call.path === `/model/${encodeURIComponent(bedrockProfile)}/converse`));
+        for (const model of [configured, saved]) {
+          await assert.rejects(() => Promise.resolve(model.doGenerate(byokCall("wrong source", [byokFirst]))), { statusCode: 400 });
+        }
+        await assert.rejects(() => Promise.resolve(byok.doGenerate(options)), { statusCode: 400 });
+        assert.equal(fake.requests.length, 3);
+      } finally { await close(); }
+    });
+
+    const savedEvidence = async (captureEnabled: boolean) => {
+      const observer = captureEnabled ? await harness.observe() : undefined;
+      const args = observer ? ["--agento11y.enabled", "--agento11y.protocol=http", `--agento11y.endpoint=${observer.url}`, "--no-agento11y.tls"] : [];
+      const { host, fake, close } = await harness.start(args, { GF_PLUGIN_AGENTO11Y_TOKEN: "integration-saved-agento11y-key" });
+      try {
+        const credential = pair("evidence", "saved-session-evidence");
+        const baseURL = await save(host.baseURL, harness.token, credential);
+        const savedHost = { ...host, baseURL };
+        const model = client(savedHost)("assistant");
+        fake.state.scenario = "reasoning";
+        const go = await capture(savedHost, "reasoning-replay", "assistant");
+        assert.equal(go.error, undefined);
+        assert.equal(fake.requests.length, 2);
+        assert.match(JSON.stringify(fake.requests[1].body.messages), new RegExp(bedrockSignature));
+        const custom = { ...options, tools: [tool], prompt: [
+          ...prompt,
+          { role: "assistant", content: [{ type: "tool-call", toolCallId: "call", toolName: "weather", input: {} }] },
+          { role: "tool", content: [{ type: "tool-result", toolCallId: "call", toolName: "weather", output: { type: "content", value: [{ type: "custom", providerOptions: { example: { secret: "custom-private-value" } } }] } }] },
+        ] };
+        const refused = await request(savedHost, "assistant", false, custom);
+        assert.equal(refused.status, 400);
+        assert.doesNotMatch(await refused.text(), /custom-private-value/);
+        assert.equal(fake.requests.length, 2);
+
+        fake.state.scenario = "cancel";
+        const abort = new AbortController();
+        const reader = (await model.doStream({ ...options, abortSignal: abort.signal })).stream.getReader();
+        for (let part = await reader.read(); part.value?.type !== "text-delta"; part = await reader.read()) {
+          assert.equal(part.done, false);
+        }
+        abort.abort();
+        await reader.cancel().catch(() => {});
+        for (let i = 0; i < 100 && !fake.state.canceled; i++) await delay(10);
+        assert.equal(fake.state.canceled, true);
+
+        fake.state.echoCredentials = credential;
+        const evidence: unknown[] = [];
+        for (const [scenario, streaming, expected] of [["echo", false, "Capacity is busy"], ["echo", true, "Capacity is busy"], ["expired-saved-session", false, "AWS authentication failed"]] as const) {
+          fake.state.scenario = scenario;
+          const failed = await request(savedHost, "assistant", streaming, { ...options, includeRawChunks: true });
+          const body = await failed.text();
+          assert.ok(body.includes(expected));
+          const signature = String(fake.requests.at(-1)?.headers.authorization).split("Signature=")[1];
+          assert.ok(signature);
+          for (const value of [...Object.values(credential), signature]) {
+            assert.equal(body.includes(value), false);
+            assert.equal((host.stderr + await host.metrics()).includes(value), false);
+          }
+          const failure = streaming ? ssePayloads(body).find(part => part.error?.data?.nativeError) : JSON.parse(body);
+          assert.ok(failure);
+          evidence.push(streaming ? failure.error : failure.providerMetadata?.gateway?.execution);
+        }
+        await host.stop();
+        if (observer) {
+          const captured = JSON.stringify(observer.generations);
+          assert.doesNotMatch(captured, /saved-(access|secret|session)-/);
+        }
+        return evidence;
+      } finally {
+        await close();
+        await observer?.stop();
+      }
+    };
+
+    it("preserves reasoning replay and safe failure evidence for a saved session with capture off or on", async () => {
+      assert.deepEqual(await savedEvidence(false), await savedEvidence(true));
+    });
+
+    it("uses only saved fallbacks and never replays committed tool output", async () => {
+      const { host, fake, fallback, close } = await harness.start();
+      try {
+        const baseURL = await save(host.baseURL, harness.token, pair("primary"), "POST", true);
+        const model = createGateway({ baseURL, apiKey: harness.token })("assistant");
+        fake.state.scenario = "early-first";
+        const success = await model.doGenerate(options);
+        const evidence = success.providerMetadata?.gateway?.execution;
+        assert.match(JSON.stringify(evidence), /"canonicalModelId":"saved-balanced"/);
+        assert.match(JSON.stringify(evidence), /"providerInstance":"aws-backup"/);
+        assert.deepEqual(fake.requests.map(keyOf), ["saved-access-primary", "saved-access-backup"]);
+        fake.state.scenario = "tool-then-fail";
+        const parts = await collect((await model.doStream({ ...options, tools: [tool] })).stream);
+        assert.ok(parts.some(part => part.type === "tool-call"));
+        assert.ok(parts.some(part => part.type === "error"));
+        assert.deepEqual(fake.requests.map(keyOf), ["saved-access-primary", "saved-access-backup", "saved-access-primary"]);
+        assert.equal(fallback.requests.length, 0);
+        fake.state.scenario = "tool";
+        const endpoints = [
+          ["chat/completions", { max_completion_tokens: 64, messages: [{ role: "user", content: "weather" }], tools: [{ type: "function", function: { name: "weather", parameters: tool.inputSchema } }] }],
+          ["messages", { max_tokens: 64, messages: [{ role: "user", content: "weather" }], tools: [{ name: "weather", input_schema: tool.inputSchema }] }],
+        ] as const;
+        for (const [route, body] of endpoints) {
+          const result = await fetch(`${baseURL}/v1/${route}`, { method: "POST", headers, body: JSON.stringify({ model: "assistant", ...body }) });
+          const text = await result.text();
+          assert.equal(result.status, 200, text);
+          assert.match(text, /bedrock-tool-1/);
+          assert.equal(keyOf(fake.requests.at(-1)!), "saved-access-primary");
+        }
+        fake.state.scenario = "success";
+        for (const controls of [{ only: ["bedrock"] }, { models: ["assistant"], order: ["bedrock"] }]) {
+          const unary = await model.doGenerate({ ...options, providerOptions: { gateway: controls } });
+          assert.ok(unary.content.some(part => part.type === "text" && part.text === "bedrock ok"));
+          assert.equal(keyOf(fake.requests.at(-1)!), "saved-access-primary");
+        }
+        await host.stop();
+        assert.doesNotMatch(host.stderr, /"event":"gateway_physical_attempt"/);
       } finally { await close(); }
     });
   });

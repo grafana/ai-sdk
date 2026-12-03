@@ -37,10 +37,11 @@ export function getModelCatalog(name: string): Promise<ModelCatalog> {
 
 /** HealthStatus is a fixed outcome from a provider model listing. */
 export type HealthStatus = 'ok' | 'invalidKey' | 'unknownModel' | 'unreachable' | 'refused' | 'notChecked';
+export type ProviderHealthStatus = HealthStatus | 'partial';
 
 /** CatalogHealth reports provider, primary and fallback listing outcomes. */
 export interface CatalogHealth {
-  providers: Record<string, HealthStatus>;
+  providers: Record<string, ProviderHealthStatus>;
   models: Record<string, { primary: HealthStatus; fallback: HealthStatus[] }>;
 }
 
@@ -51,7 +52,7 @@ export function checkModelCatalogHealth(name: string): Promise<CatalogHealth> {
 
 /** ProviderModelListing contains a fixed outcome and the provider model IDs observed. */
 export interface ProviderModelListing {
-  status: Exclude<HealthStatus, 'unknownModel'> | 'partial';
+  status: Exclude<ProviderHealthStatus, 'unknownModel'>;
   modelIds: string[];
 }
 
@@ -118,6 +119,13 @@ export async function deleteModelCatalog(name: string): Promise<void> {
 
 function withSecure(secure: SecureChanges): { secure?: SecureChanges } {
   return Object.keys(secure).length > 0 ? { secure } : {};
+}
+
+export function bedrockCredentialWriteError(error: unknown): string {
+  if (isFetchError(error) && error.status === 409) {
+    return 'The catalog changed while you were editing it. Reload and try again.';
+  }
+  return 'Could not save the Bedrock credential. Check the connection details and try again.';
 }
 
 /** errorMessage returns the message the platform returned for a failed request. */

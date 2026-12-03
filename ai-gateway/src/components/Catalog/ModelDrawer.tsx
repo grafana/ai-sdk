@@ -17,6 +17,8 @@ import {
   modelErrors,
   modelFieldValues,
   modelFromDraft,
+  ProviderType,
+  sameTarget,
   targetField,
   targetLabel,
   withModel,
@@ -44,7 +46,8 @@ export function ModelDrawer({ spec, id, fallbackHealth, readOnly, onSave, onClos
   const checks = useFieldErrors(
     modelErrors(
       draft,
-      Object.keys(spec.models).filter((other) => other !== id)
+      Object.keys(spec.models).filter((other) => other !== id),
+      spec.providers
     ),
     modelFieldValues(draft)
   );
@@ -145,10 +148,7 @@ export function ModelDrawer({ spec, id, fallbackHealth, readOnly, onSave, onClos
             {fallback.map((target, index) => {
               const title = `Fallback ${index + 1}`;
               const saved = stored.fallback?.[index];
-              const status =
-                saved?.provider === target.provider && saved.model === target.model
-                  ? fallbackHealth?.[index]
-                  : undefined;
+              const status = saved && sameTarget(saved, target) ? fallbackHealth?.[index] : undefined;
               return (
                 <TargetFields
                   key={index}
@@ -162,7 +162,11 @@ export function ModelDrawer({ spec, id, fallbackHealth, readOnly, onSave, onClos
                   onLeave={checks.leave}
                   actions={
                     <>
-                      <CatalogHealthBadge status={status} />
+                      <CatalogHealthBadge
+                        status={status}
+                        bedrock={spec.providers[target.provider]?.type === ProviderType.Bedrock ? 'target' : undefined}
+                        vertex={spec.providers[target.provider]?.type === ProviderType.Vertex ? 'target' : undefined}
+                      />
                       {!readOnly && (
                         <>
                           <IconButton
@@ -193,7 +197,7 @@ export function ModelDrawer({ spec, id, fallbackHealth, readOnly, onSave, onClos
               <Stack gap={1} wrap="wrap">
                 {suggestions.map((target) => (
                   <Button
-                    key={`${target.provider}/${target.model}`}
+                    key={`${target.provider}/${target.publisher ?? ''}/${target.model}`}
                     variant="secondary"
                     size="sm"
                     icon="plus"

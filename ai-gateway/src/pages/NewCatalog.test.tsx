@@ -76,6 +76,68 @@ describe('pages/NewCatalog', () => {
     );
   });
 
+  test('creates Vertex with write-only credential fields and no arrival health request', async () => {
+    signInAs(OrgRole.Admin, ALL);
+    renderPage();
+    const privateKey = '-----BEGIN PRIVATE KEY-----\ncreate-vertex-key\n-----END PRIVATE KEY-----\n';
+
+    type(screen.getByRole('textbox', { name: /^Catalog name/ }), 'vertex-team');
+    fireEvent.click(screen.getByRole('radio', { name: 'Google Vertex AI' }));
+    expect(screen.getByText(/Claude via Anthropic/)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/publisher/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Provider endpoint')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/^API key/)).not.toBeInTheDocument();
+    type(screen.getByLabelText('Service-account private key'), 'abandoned-vertex-key');
+    fireEvent.click(screen.getByRole('radio', { name: 'Anthropic' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Google Vertex AI' }));
+    expect(screen.getByLabelText('Service-account private key')).toHaveValue('');
+
+    type(screen.getByLabelText('Google Cloud project'), 'saved-project');
+    type(screen.getByLabelText('Vertex location'), 'us-east5');
+    type(screen.getByLabelText('Service-account email'), 'saved@example.invalid');
+    type(screen.getByLabelText('Service-account private key'), privateKey);
+    fireEvent.click(screen.getByRole('button', { name: 'Create catalog' }));
+
+    expect(await screen.findByText('catalog page')).toBeInTheDocument();
+    expect(createModelCatalog).toHaveBeenCalledTimes(1);
+    expect(createModelCatalog).toHaveBeenCalledWith(
+      'vertex-team',
+      {
+        providers: { vertex: { type: 'vertex', project: 'saved-project', location: 'us-east5', serveAllModels: true } },
+        models: {},
+      },
+      { vertex: { create: JSON.stringify({ clientEmail: 'saved@example.invalid', privateKey }) } }
+    );
+  });
+
+  test('creates Bedrock with one masked bundle, listed-only and no automatic health', async () => {
+    signInAs(OrgRole.Admin, ALL);
+    renderPage();
+    type(screen.getByRole('textbox', { name: /^Catalog name/ }), 'bedrock-team');
+    fireEvent.click(screen.getByRole('radio', { name: 'Amazon Bedrock' }));
+    expect(screen.queryByLabelText(/^Provider endpoint/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/^API key/)).not.toBeInTheDocument();
+    type(screen.getByLabelText('AWS source region'), 'us-east-2');
+    const key = { accessKeyId: 'dummy-access', secretAccessKey: 'dummy-secret', sessionToken: 'dummy-token' };
+    for (const [label, value] of [
+      ['AWS access key ID', key.accessKeyId],
+      ['AWS secret access key', key.secretAccessKey],
+      ['AWS session token (optional)', key.sessionToken],
+    ]) {
+      const field = screen.getByLabelText(label);
+      expect(field).toHaveAttribute('type', 'password');
+      type(field, value);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Create catalog' }));
+    expect(await screen.findByText('catalog page', { exact: true })).toBeInTheDocument();
+    expect(createModelCatalog).toHaveBeenCalledWith(
+      'bedrock-team',
+      { providers: { bedrock: { type: 'bedrock', region: 'us-east-2', serveAllModels: false } }, models: {} },
+      { bedrock: { create: JSON.stringify(key) } }
+    );
+    expect(screen.queryByLabelText('AWS session token (optional)')).not.toBeInTheDocument();
+  });
+
   test('checks the name as it is typed and shows the URL only for a valid one', () => {
     signInAs(OrgRole.Admin, ALL);
     renderPage();

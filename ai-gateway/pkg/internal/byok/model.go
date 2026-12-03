@@ -88,6 +88,12 @@ func newCandidate(destination Destination, account account, client *http.Client)
 			return nil, err
 		}
 		target = execution.TargetBedrock
+	case Vertex:
+		if config.ValidateVertexPublisher(destination.Publisher) != nil {
+			return nil, ErrInvalidSelector
+		}
+		candidate = nativeoptions.Model{LanguageModel: vertexCandidate{account: account.vertex, publisher: destination.Publisher, modelID: destination.Model, client: client}, Validate: nativeoptions.Vertex}
+		target = execution.TargetAnthropic
 	default:
 		return nil, ErrInvalidSelector
 	}

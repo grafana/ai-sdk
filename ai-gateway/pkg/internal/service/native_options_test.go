@@ -479,7 +479,7 @@ func TestNativeMCP_ActualCandidateConsumption(t *testing.T) {
 					writeNativeOptionsResponse(w, "anthropic", streaming)
 				}))
 				defer anthropic.Close()
-				catalog, err := BuildCatalog(config.File{Models: map[string]config.Model{"public": {Name: "Public", Primary: config.Primary{Provider: "compatible", Model: "compatible-model"}, Fallback: []config.Primary{{Provider: "anthropic", Model: "anthropic-model"}}}}}, map[string]config.ResolvedProvider{
+				catalog, err := BuildCatalog(t.Context(), config.File{Models: map[string]config.Model{"public": {Name: "Public", Primary: config.Primary{Provider: "compatible", Model: "compatible-model"}, Fallback: []config.Primary{{Provider: "anthropic", Model: "anthropic-model"}}}}}, map[string]config.ResolvedProvider{
 					"compatible": {Type: "openai-compatible", APIKey: "compatible-key", BaseURL: compatible.URL, ProviderName: tc.namespace},
 					"anthropic":  {Type: "anthropic", APIKey: "anthropic-key", BaseURL: anthropic.URL},
 				}, http.DefaultClient, identityModelFactory)
@@ -554,7 +554,7 @@ func nativeOptionsRequestWithProviders(t *testing.T, backend, body string, strea
 	if configure != nil {
 		configure(providers)
 	}
-	created, err := BuildCatalog(config.File{Models: map[string]config.Model{"public": model}}, providers, server.Client(), factory)
+	created, err := BuildCatalog(t.Context(), config.File{Models: map[string]config.Model{"public": model}}, providers, server.Client(), factory)
 	require.NoError(t, err)
 	handler, err := newWireHandler(execution.Config{Selector: execution.CatalogSelector(created), Limits: serviceTestLimits()})
 	require.NoError(t, err)

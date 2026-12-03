@@ -30,12 +30,15 @@ type bedrockRequestAccount struct {
 	CredentialProvider json.RawMessage `json:"credentialProvider"`
 }
 
-func validateBedrockAccounts(accounts []bedrockRequestAccount) ([]account, error) {
+func validateBedrockAccounts(ctx context.Context, accounts []bedrockRequestAccount) ([]account, error) {
 	if len(accounts) == 0 {
 		return nil, fmt.Errorf("%w: gateway.byok requires at least one account per provider", ErrInvalidRequest)
 	}
 	validated := make([]account, len(accounts))
 	for i, value := range accounts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if value.APIKey != "" || value.Organization != "" || value.Project != "" || value.CredentialProvider != nil || len(value.ModelMappings) != 0 {
 			return nil, fmt.Errorf("%w: unsupported bedrock account fields", ErrInvalidRequest)
 		}

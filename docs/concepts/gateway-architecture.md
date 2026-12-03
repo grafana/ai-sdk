@@ -2,12 +2,15 @@
 
 Suppose your application asks the public model `assistant` to summarize an
 incident. The application knows the Gateway URL and its own access credentials.
-The operator decides whether `assistant` calls Anthropic, Amazon Bedrock
-Converse, OpenAI Responses or an OpenAI-compatible service and whether it has
-backup models. On this configured-account path, the application does not need
-the operator's provider credentials. Bedrock uses the plugin deployment's AWS
-workload credentials. The separate Cloud path accepts caller-supplied Anthropic,
-OpenAI or Bedrock credentials for each request (BYOK).
+The operator decides whether `assistant` calls direct Anthropic, Claude on
+Vertex AI, Amazon Bedrock Converse, OpenAI Responses, or an OpenAI-compatible
+service, and whether it has backup models. On this configured-account path,
+the application does not need the operator's provider credentials. A Vertex
+connection supplies the account and location; each model target supplies its
+publisher and native model ID. Bedrock uses the plugin deployment's AWS
+workload credentials. Clients can keep using the same alias. The separate Cloud
+path accepts caller-supplied Anthropic, OpenAI, Vertex, or Bedrock credentials for each
+request (BYOK).
 
 The protocol the client speaks and the provider the Gateway calls are separate
 choices. They still need compatible capabilities: translating a request does
@@ -55,7 +58,7 @@ flowchart LR
       select[Account-access selection]
       catalog[Public model catalog]
       stack[Stack catalog from the route's ModelCatalog]
-      byok[Cloud request accounts: Anthropic, OpenAI or Bedrock]
+      byok[Cloud request accounts: Anthropic, OpenAI, Vertex, or Bedrock]
       compose[Request routing: models, order, only]
       logical[Logical model observation]
       extensions[Extension pipeline]
@@ -64,9 +67,10 @@ flowchart LR
     end
     subgraph outbound[Outbound provider adapters]
       anthropic[Anthropic Messages]
+      vertex[Claude on Vertex AI]
       openai[OpenAI Responses]
       compatible[OpenAI-compatible Chat Completions]
-      bedrock[Amazon Bedrock Converse with workload SigV4]
+      bedrock[Amazon Bedrock Converse with SigV4]
     end
   end
   apis[Upstream model APIs]
@@ -75,7 +79,7 @@ flowchart LR
   ts --> host
   chatclient --> host
   msgclient --> host
-  admin -->|Check health after create or on request; open model suggestions| host
+  admin -->|Request health or open model suggestions| host
   host --> health
   health -->|shared catalog checks| stack
   host --> discovery
@@ -83,7 +87,7 @@ flowchart LR
   discovery --> inventory
   inventory -->|cache miss| listing
   health --> listing
-  listing -->|model listings only| apis
+  listing -->|model listings and saved Vertex OAuth| apis
   host --> pw
   host --> chat --> runtime
   host --> messages --> runtime
@@ -104,10 +108,12 @@ flowchart LR
   tenantcfg -->|read as the plugin| grafanaapi
   byok --> anthropic
   byok --> openai
+  byok --> vertex
   routing --> anthropic --> apis
+  routing --> vertex --> apis
   routing --> openai --> apis
   routing --> compatible --> apis
-  routing -->|Operator catalog only| bedrock --> apis
+  routing -->|Operator workload or saved credentials| bedrock --> apis
 ```
 
 The plugin backend composes its routes from one route table. Each entry names a
@@ -137,13 +143,15 @@ version and the keys with the call. The Gateway checks that this parent is the
 catalog the path names before anything else, then decides catalog access. Its
 selector builds that catalog's models for the call with `SelectStackCatalog`,
 and discovery lists it without building models. Discovery can add qualified
-IDs from providers that serve unlisted models. This lookup, health, and the
-provider model ID field's suggestions share the same catalog checks, saved
-keys, and bounded listing transport, outside the execution pipeline. Discovery
-has its own admission slots and caches provider inventory for up to 30 seconds
-per catalog revision. Health and suggestions use their own shared admission and
-stay uncached. Health reports provider statuses even before models are configured
-and target statuses only for configured primaries and fallbacks.
+IDs from providers that serve unlisted models. Discovery, health and live
+writer inventory share catalog checks, saved keys and bounded provider
+transport, outside the execution pipeline. Discovery has its own admission
+slots and caches safe inventory for up to 30 seconds per catalog revision.
+Health and live writer inventory use separate shared admission and stay
+uncached. The Vertex picker shows IDs from the Anthropic publisher listing,
+without a regional filter or an invocation check. It shares the model ID
+resolver used by Vertex invocation and blocklists. Explicit Vertex health reads one publisher
+page using the saved identity and reports every Vertex target as not checked.
 Without the `model_catalog`
 setting the operator catalog is empty: the namespace routes list no configured
 models and every configured model ID is not found. The `Middleware` spec has
@@ -281,13 +289,26 @@ sequenceDiagram
    a configured route. A stack-catalog selection follows the same rules over
    one stored catalog: it checks the catalog on every request, refuses
    `gateway.byok`, and constructs only the candidates its chain attempts, with
-   that catalog's keys. An unmatched ID can name an enabled instance and an
-   unblocked backend model as `instance/model` when both the full selector and
-   backend ID fit the public-ID rule. Catalog discovery can add those
-   qualified IDs from bounded provider listings without constructing models.
-   A stack-catalog provider or request account may use a
-   custom endpoint only when the operator's `custom_endpoints` list holds it,
-   checked as a string before any model is built. Every selection names its
+   that catalog's credentials. Saved Bedrock signs Converse and bounded
+   control-plane lists with its own SigV4 bundle and configured source region.
+   Health reports listing evidence only; neither saving nor invoking runs a
+   listing. An unmatched ID can name an enabled instance and an unblocked
+   model as `instance/model`, or `instance/anthropic/model` for Vertex,
+   within the public-ID bounds. The unlisted candidate inherits no Anthropic
+   policies, even when a listed candidate has the same destination. A Vertex
+   connection has no publisher; the target names it alongside the bare model
+   ID sent to the native adapter.
+   Discovery can add qualified IDs without constructing models. Saved Vertex
+   models use a token source scoped to the call, built from the named provider's
+   decrypted service-account credential. They do not use a
+   custom endpoint, the operator account, or deployment identity. Discovery
+   preserves configured Vertex rows and may add opted-in hints from Anthropic
+   publisher rows that have documented Claude IDs at the saved location. It
+   skips the probe if every mapped selector is blocked or already configured.
+   The publisher listing is not checked against project inference access.
+   Providers that support custom endpoints still require the endpoint in the
+   operator's `custom_endpoints` list, checked before model construction.
+   Every selection names its
    source, `operator-catalog`,
    `stack-catalog` or `request-byok`. Invalid or unknown
    controls fail here, before any provider call. This private path refuses
@@ -478,20 +499,25 @@ and the verified token, not from a caller choosing a different model name:
   access; the selector decodes the provider/model destination and credentials
   from the call-level `gateway.byok` controls, plus one destination per
   `gateway.models` selector. The [BYOK engine](../../ai-gateway/pkg/internal/byok/model.go)
-  constructs one chain of request-local Anthropic, OpenAI or Bedrock accounts, ordered by
-  the same routing composition, under the requested selector as its logical
-  identity; the runtime observes it after selection like any other selection. The selection carries the destination expected
-  at each attempt position, which the BYOK execution overview is checked
-  against. It does not consult the
-  configured catalog or fall back to server-held keys. Direct Anthropic and
-  OpenAI can use a listed custom endpoint. Bedrock signs with the selected
-  request account and its resolved region, to the native endpoint only.
+  constructs one chain of request-local Anthropic, OpenAI, Vertex or Bedrock
+  accounts. The selection carries the expected destination at each position,
+  and the runtime checks the observed attempts against those destinations.
+  Vertex uses `vertex/anthropic/<model>` for both requested and fallback
+  selectors; attribution keeps `vertex`, `anthropic` and the bare model
+  separate. It never consults a catalog or falls back to server-held identities. Direct
+  accounts can use a listed custom endpoint. Each Vertex attempt uses an
+  explicit service-account key reconstructed from the typed request, with
+  fixed Google OAuth and Vertex endpoints. Its token source belongs to that
+  attempt, including its SSE lifetime; nothing key-bearing crosses requests.
+  Bedrock signs with the selected request pair in its resolved region,
+  to the native Runtime endpoint only.
 - **Catalog:** on a `ModelCatalog`'s routes, any verified user, service account
   or service acting alone whose token covers the namespace gets catalog access,
   whatever the `access_mode`; Grafana's declared checks decide who may invoke.
   Catalog discovery keeps configured models and adds eligible qualified IDs
   from opted-in providers' listings when available. An unblocked
-  `instance/model` can be called even if discovery does not list it. The selector uses
+  `instance/model` (or `instance/anthropic/model` for Vertex) can be called
+  even if discovery does not list it. The selector uses
   only that catalog and the keys Grafana decrypted for the call. It checks the catalog again on every call, builds
   only the candidates the call's chain attempts, and refuses `gateway.byok`.
   It never reaches the configured catalog, server-held keys or request accounts.

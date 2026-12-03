@@ -2,6 +2,7 @@ package byok
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,19 +26,25 @@ type Provider string
 const (
 	Anthropic Provider = "anthropic"
 	OpenAI    Provider = "openai"
+	Vertex    Provider = "vertex"
 	Bedrock   Provider = "bedrock"
 )
 
-// Destination is one native provider/model of a request and its ordered
-// accounts.
+// Destination is one request selector with its native model and ordered accounts.
 type Destination struct {
-	Provider Provider
-	Model    string
-	Accounts []account
+	Provider  Provider
+	Publisher config.VertexPublisher
+	Model     string
+	Accounts  []account
 }
 
-// Selector returns the destination's provider/model selector.
-func (d Destination) Selector() string { return string(d.Provider) + "/" + d.Model }
+// Selector returns the destination's request selector.
+func (d Destination) Selector() string {
+	if d.Publisher != "" {
+		return string(d.Provider) + "/" + string(d.Publisher) + "/" + d.Model
+	}
+	return string(d.Provider) + "/" + d.Model
+}
 
 // Request is a decoded BYOK request: the requested destination followed by one
 // destination per fallback model, in order.
@@ -47,6 +54,7 @@ type Request struct {
 
 type account struct {
 	nativemodel.Config
+	vertex  config.ResolvedVertex
 	bedrock bedrockAccount
 }
 
@@ -60,60 +68,73 @@ type requestAccount struct {
 // controls.Models. An invalid selector, requested or fallback, wraps
 // [ErrInvalidSelector]; invalid accounts, a destination without accounts, or
 // more requested-provider accounts than the attempt bound wrap
-// [ErrInvalidRequest]. An account's baseURL equal to its provider's native
-// endpoint is cleared, and any other must match one of endpoints, without a
-// DNS lookup, and is stored normalized; error messages never contain it.
-// Fallback
-// destinations are bounded by routing composition instead. A repeated selector
-// is decoded once, and destinations of the same provider share one read-only
-// account slice.
-func DecodeRequest(selector string, controls routing.Controls, endpoints outbound.CustomEndpoints) (Request, error) {
-	selected, model, ok := parseSelector(selector)
+// [ErrInvalidRequest]. The selected account count is checked before key
+// validation, which stops between accounts if ctx ends. A direct account's
+// baseURL is normalized against its provider's native endpoint or listed
+// endpoints without DNS. Fallback destinations are bounded by routing
+// composition. Destinations of the same provider share a read-only account slice.
+func DecodeRequest(ctx context.Context, selector string, controls routing.Controls, endpoints outbound.CustomEndpoints) (Request, error) {
+	if err := ctx.Err(); err != nil {
+		return Request{}, err
+	}
+	requested, ok := parseSelector(selector)
 	if !ok {
 		return Request{}, ErrInvalidSelector
 	}
-	configs, err := decodeAccounts(controls.BYOK, endpoints)
-	if err != nil {
-		return Request{}, err
-	}
-	requested, err := destination(selected, model, configs)
-	if err != nil {
-		return Request{}, err
-	}
-	if len(requested.Accounts) > config.MaxProviderAttempts {
-		return Request{}, fmt.Errorf("%w: gateway.byok allows at most %d accounts for the selected provider", ErrInvalidRequest, config.MaxProviderAttempts)
-	}
-	request := Request{Destinations: []Destination{requested}}
+	destinations := []Destination{requested}
 	seen := map[string]bool{selector: true}
 	for _, fallback := range controls.Models {
-		name, model, ok := parseSelector(fallback)
-		if !ok {
-			return Request{}, ErrInvalidSelector
+		if err := ctx.Err(); err != nil {
+			return Request{}, err
 		}
 		if seen[fallback] {
 			continue
 		}
-		seen[fallback] = true
-		next, err := destination(name, model, configs)
-		if err != nil {
-			return Request{}, err
+		next, ok := parseSelector(fallback)
+		if !ok {
+			return Request{}, ErrInvalidSelector
 		}
-		request.Destinations = append(request.Destinations, next)
+		seen[fallback] = true
+		destinations = append(destinations, next)
 	}
-	return request, nil
+	configs, err := decodeAccounts(ctx, requested.Provider, controls.BYOK, endpoints, nativemodel.ValidateVertexKey)
+	if err != nil {
+		return Request{}, err
+	}
+	for i := range destinations {
+		accounts := configs[destinations[i].Provider]
+		if len(accounts) == 0 {
+			return Request{}, fmt.Errorf("%w: gateway.byok requires accounts for each named provider", ErrInvalidRequest)
+		}
+		destinations[i].Accounts = accounts
+	}
+	return Request{Destinations: destinations}, nil
 }
 
-func parseSelector(selector string) (Provider, string, bool) {
+func parseSelector(selector string) (Destination, bool) {
 	name, model, ok := strings.Cut(selector, "/")
 	provider := Provider(name)
-	return provider, model, ok && model != "" && utf8.ValidString(selector) && supportedProvider(provider)
+	if !ok || model == "" || !utf8.ValidString(selector) || !supportedProvider(provider) {
+		return Destination{}, false
+	}
+	if provider != Vertex {
+		return Destination{Provider: provider, Model: model}, true
+	}
+	publisher, model, ok := strings.Cut(model, "/")
+	if !ok || model == "" || config.ValidateVertexPublisher(config.VertexPublisher(publisher)) != nil {
+		return Destination{}, false
+	}
+	return Destination{Provider: provider, Publisher: config.VertexPublisher(publisher), Model: model}, true
 }
 
 func supportedProvider(name Provider) bool {
-	return name == Anthropic || name == OpenAI || name == Bedrock
+	return name == Anthropic || name == OpenAI || name == Vertex || name == Bedrock
 }
 
-func decodeAccounts(raw json.RawMessage, endpoints outbound.CustomEndpoints) (map[Provider][]account, error) {
+func decodeAccounts(ctx context.Context, selected Provider, raw json.RawMessage, endpoints outbound.CustomEndpoints, validateVertexKey func(project, location, document string) error) (map[Provider][]account, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	raw = bytes.Trim(raw, " \t\r\n")
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
 		return nil, fmt.Errorf("%w: gateway.byok requires accounts", ErrInvalidRequest)
@@ -127,40 +148,71 @@ func decodeAccounts(raw json.RawMessage, endpoints outbound.CustomEndpoints) (ma
 		return nil, invalidFields
 	}
 	direct := make(map[Provider][]requestAccount)
-	var bedrockAccounts []bedrockRequestAccount
-	hasBedrock := false
+	var vertex []vertexRequestAccount
+	var hasVertex bool
+	var bedrock []bedrockRequestAccount
+	var hasBedrock, hasSessionToken bool
 	for decoder.More() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		key, err := decoder.Token()
-		selector, ok := key.(string)
+		slug, ok := key.(string)
 		if err != nil || !ok {
 			return nil, invalidFields
 		}
-		name := Provider(selector)
+		name := Provider(slug)
 		switch name {
-		case Bedrock:
-			var values []bedrockRequestAccount
-			if err := decoder.Decode(&values); err != nil {
-				return nil, invalidFields
-			}
-			for _, value := range values {
-				if value.SessionToken != nil {
-					return nil, ErrBedrockSessionToken
-				}
-			}
-			bedrockAccounts, hasBedrock = values, true
 		case Anthropic, OpenAI:
 			var values []requestAccount
 			if err := decoder.Decode(&values); err != nil {
 				return nil, invalidFields
 			}
 			direct[name] = values
+		case Vertex:
+			var values []vertexRequestAccount
+			if err := decoder.Decode(&values); err != nil {
+				return nil, invalidFields
+			}
+			vertex, hasVertex = values, true
+		case Bedrock:
+			var values []bedrockRequestAccount
+			if err := decoder.Decode(&values); err != nil {
+				return nil, invalidFields
+			}
+			for _, value := range values {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				hasSessionToken = hasSessionToken || value.SessionToken != nil
+			}
+			bedrock, hasBedrock = values, true
 		default:
 			return nil, fmt.Errorf("%w: unsupported gateway.byok provider", ErrInvalidRequest)
 		}
 	}
-	configs := make(map[Provider][]account, len(direct)+1)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if hasSessionToken {
+		return nil, ErrBedrockSessionToken
+	}
+	count := len(direct[selected])
+	switch selected {
+	case Vertex:
+		count = len(vertex)
+	case Bedrock:
+		count = len(bedrock)
+	}
+	if count == 0 {
+		return nil, fmt.Errorf("%w: gateway.byok requires accounts for each named provider", ErrInvalidRequest)
+	}
+	if count > config.MaxProviderAttempts {
+		return nil, fmt.Errorf("%w: gateway.byok allows at most %d accounts for the selected provider", ErrInvalidRequest, config.MaxProviderAttempts)
+	}
+	configs := make(map[Provider][]account, len(direct)+2)
 	for name, accounts := range direct {
-		if err := validateAccounts(name, accounts, endpoints); err != nil {
+		if err := validateAccounts(ctx, name, accounts, endpoints); err != nil {
 			return nil, err
 		}
 		configs[name] = make([]account, len(accounts))
@@ -168,21 +220,34 @@ func decodeAccounts(raw json.RawMessage, endpoints outbound.CustomEndpoints) (ma
 			configs[name][i] = account{Config: value.Config}
 		}
 	}
-	if hasBedrock {
-		validated, err := validateBedrockAccounts(bedrockAccounts)
+	if hasVertex {
+		accounts, err := resolveVertexAccounts(ctx, vertex, validateVertexKey)
 		if err != nil {
 			return nil, err
 		}
-		configs[Bedrock] = validated
+		configs[Vertex] = accounts
+	}
+	if hasBedrock {
+		accounts, err := validateBedrockAccounts(ctx, bedrock)
+		if err != nil {
+			return nil, err
+		}
+		configs[Bedrock] = accounts
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return configs, nil
 }
 
-func validateAccounts(name Provider, accounts []requestAccount, endpoints outbound.CustomEndpoints) error {
+func validateAccounts(ctx context.Context, name Provider, accounts []requestAccount, endpoints outbound.CustomEndpoints) error {
 	if len(accounts) == 0 {
 		return fmt.Errorf("%w: gateway.byok requires at least one account per provider", ErrInvalidRequest)
 	}
 	for i, account := range accounts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if len(account.ModelMappings) != 0 {
 			return fmt.Errorf("%w: modelMappings is not supported", ErrInvalidRequest)
 		}
@@ -202,12 +267,4 @@ func validateAccounts(name Provider, accounts []requestAccount, endpoints outbou
 		accounts[i].BaseURL = endpoint
 	}
 	return nil
-}
-
-func destination(name Provider, model string, configs map[Provider][]account) (Destination, error) {
-	accounts := configs[name]
-	if len(accounts) == 0 {
-		return Destination{}, fmt.Errorf("%w: gateway.byok requires accounts for each named provider", ErrInvalidRequest)
-	}
-	return Destination{Provider: name, Model: model, Accounts: accounts}, nil
 }

@@ -18,30 +18,127 @@ Gateway's catalog format, and you don't need this package to use them. See
 [Store model catalogs in Grafana](../README.md#store-model-catalogs-in-grafana).
 
 Creating a catalog in the app saves the first provider without listed models.
-Providers connected in the app start with **Serve every model** on, so apps can
-call them as `instance/model` without listing a model first. In this mode, the
-picker adds blocked IDs. To add a listed model, turn off **Serve every model**,
+Suggestions use the saved credential on demand, never on save. Providers
+other than Bedrock start with **Serve every model** on, so apps can call them
+without listing a model first. Use `instance/model` for ordinary
+providers and `instance/anthropic/model` for Vertex. In this mode, the picker
+adds blocked IDs; Vertex stores them as `anthropic/model`. To add a listed model, turn off **Serve every model**,
 choose or type an exact provider model ID, and select **Add model**. Manual
 entry works even if suggestions are empty, incomplete, or unavailable.
-Suggestions use the saved key on demand, never on save. The switch and
-blocklist edits save immediately. Turning the switch off keeps the saved blocklist and lets you remove blocked
+Opening the Vertex picker reads the Anthropic publisher catalogue using the
+saved credential. It suggests model IDs from the listing without filtering
+by location. Known aliases use their canonical IDs. A suggestion doesn't
+confirm that the model is offered in your region or that your project can
+invoke it. The picker does not run a model. Connect
+Google Vertex AI once, then select the Anthropic publisher on each primary or
+fallback and enter a bare Claude model ID. The switch and blocklist edits save
+immediately. Turning the switch off keeps the saved blocklist and lets you remove blocked
 IDs without adding new ones. Existing listed models stay visible and editable.
 
 Catalog discovery includes both configured models and qualified IDs from
 eligible provider listings. It omits blocked IDs and selectors already used
-by a listed ID or alias. Public IDs, aliases, and blocked IDs use up to 320
+by a listed ID or alias. A Vertex hint requires both an observed Anthropic
+publisher listing row and a documented exact Claude ID for the saved location.
+If no mapped, unblocked selector can be added, discovery does not probe that
+Vertex instance. Hints do not attest to project access. Public IDs, aliases, and blocked IDs use up to 320
 ASCII bytes, start with a letter or digit, and can include `._:/@+-` after it.
 For example, `claude-sonnet-4@20250514` is valid. Results can be incomplete or
 up to 30 seconds stale:
 a qualified ID may still be callable when discovery omits it. A catalog save
-invalidates discovery's inventory cache; health and model suggestions stay live.
+invalidates discovery's inventory cache; health and live provider suggestions
+do not reuse it.
 
 After saving, select **Check health** on the catalog page to see which provider
 model listings accepted the saved keys and which primary and fallback model
 IDs appeared. The Model catalog writer role grants this action by default.
 A listing can succeed even if inference is blocked by permissions, quota, or
 billing. A model ID that is not listed may still work as a provider alias.
-The check sends no prompts, generates no tokens, and does not run during save.
+For Vertex, an explicit check exchanges the saved service-account credential
+for a Google OAuth token and reads one publisher page. It reports whether
+the identity can read that listing; it does not check any target's access.
+No check calls a model or counts model tokens, and saving a Vertex provider
+does not trigger a probe.
+
+Listed Anthropic primaries and fallbacks can opt in to container skills and
+Anthropic server-side fallback using the ModelCatalog API. The catalog page
+keeps the policies on save but does not edit them or retarget entries that
+carry them. Unlisted selectors do not inherit grants. See
+[stack catalog policies](../README.md#allow-anthropic-skills-and-server-side-fallback-in-a-stack-catalog)
+for account scoping and blocklist rules.
+
+### Save a Bedrock provider through the resource API
+
+To connect in the app, choose **Amazon Bedrock**, enter the AWS source region,
+access key ID, secret access key, and the session token if your credential has
+one. Grafana stores the whole credential in one secure slot. Use **Rotate
+credential** to replace all parts; leaving the token blank removes it from the
+replacement. Other edits keep the stored credential. Saving is not a connection
+test and does not call AWS. Bedrock starts in listed-only mode.
+
+Browse a saved instance or type an exact model or inference profile ID or ARN.
+Prefer the ARN for an application profile. **Check health** makes bounded
+read-only calls to the Bedrock control plane. `bedrock:ListFoundationModels`
+and `bedrock:ListInferenceProfiles` grant those separate listing operations.
+A partial result preserves the observed IDs; unobserved targets are not
+checked. Even a complete listing does not verify inference access, Converse
+compatibility, quotas, or billing. Manual IDs and aliases do not need listing
+permissions.
+
+If you enable **Serve every model**, use `aws/amazon.nova-lite-v1:0` (where
+`aws` is the saved instance) or `aws/<ARN>`. Listed IDs and aliases win lookup.
+On that instance, blocking `amazon.nova-lite-v1:0` also blocks
+`arn:aws:bedrock:us-east-2::foundation-model/amazon.nova-lite-v1:0`. The exact
+case-sensitive final ID is shared by the short spelling and supported ARNs;
+distinct ARNs with the same final ID also match. A profile's own ID is not its
+destination model's ID. This blocklist is not a catalog-wide policy or a
+substitute for IAM. An existing listed target must be removed or retargeted
+before a conflicting block can be saved.
+
+For example, create the following resource in your stack namespace (replace
+the dummy credentials before sending the request over HTTPS):
+
+```yaml
+apiVersion: aigateway.ext.grafana.app/v1alpha1
+kind: ModelCatalog
+metadata:
+  name: team
+spec:
+  providers:
+    aws: {type: bedrock, region: us-east-2}
+  models:
+    balanced:
+      name: Balanced
+      aliases: [assistant]
+      primary: {provider: aws, model: 'amazon.nova-lite-v1:0'}
+secure:
+  aws:
+    create: '{"accessKeyId":"EXAMPLE","secretAccessKey":"EXAMPLE"}'
+```
+
+`create` is a single JSON-encoded string, not an object. For temporary AWS
+credentials include their `sessionToken` in the same object. Keep all parts in
+the secure value, never in `spec`. A resource read returns only the secure value
+name. To keep the secret, omit the slot or send back that same name. To rotate,
+update the same catalog with the current resource version and replace the
+whole slot with a new `create` value before expiry; the Gateway does not
+refresh sessions. A following invocation uses the new value when Grafana
+supplies the updated resource. Never refer to another catalog's secret.
+
+Use a restricted AWS principal. Grant `bedrock:InvokeModel` and, if you use
+streaming, `bedrock:InvokeModelWithResponseStream` for the target and any
+required project or inference-profile resources. The source region is
+explicit; a cross-region inference profile can still process the request
+elsewhere. Listing permissions are not needed to invoke a configured model.
+There is no custom Bedrock endpoint or fallback to the deployment's AWS
+identity. See [Converse permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html)
+and [cross-region profile permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html).
+
+Before rolling back to a plugin with saved Bedrock but no unlisted Bedrock
+support, disable unlisted serving and clear its blocklist. Before rolling
+back to a plugin without saved Bedrock support, repoint or
+remove affected targets, then remove the provider and its secure slot in the
+same catalog update. This requires Grafana's plugin-kind secure storage;
+[the Grafana Cloud limitation](../README.md#call-a-stored-catalog) is unchanged.
 
 ## Map public names to models
 

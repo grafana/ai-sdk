@@ -287,6 +287,17 @@ describe("Go and exact-pinned Gateway differential", () => {
     ["routing and request-account controls", routingGatewayOptions],
     ["Bedrock request accounts", { byok: { bedrock: [{ accessKeyId: "dummy-first", secretAccessKey: "dummy-secret-1" }, { accessKeyId: "dummy-next", secretAccessKey: "dummy-secret-2", region: "us-west-2" }], openai: [{ apiKey: "unchanged-direct" }] } }, "bedrock/profile"],
     ["explicit empty only", { only: [] }],
+    ["ordered Vertex and direct accounts", {
+      models: ["anthropic/fallback"],
+      byok: {
+        vertex: [
+          { project: "project-one", location: "us-east5", googleCredentials: { clientEmail: "first@example.test", privateKey: "dummy-key-one" } },
+          { project: "project-two", location: "global", googleCredentials: { clientEmail: "second@example.test", privateKey: "dummy-key-two" } },
+        ],
+        anthropic: [{ apiKey: "dummy-direct-key" }],
+        openai: [{ apiKey: "dummy-openai-key", organization: "fixture-org", project: "fixture-project" }],
+      },
+    }, "vertex/anthropic/claude-sonnet-4-6"],
   ] as const) {
     for (const streaming of [false, true]) it(`matches typed GatewayOptions with pinned GatewayProviderOptions for ${name} (streaming=${streaming})`, async () => {
       const body = streaming ? 'data: {"type":"stream-start","warnings":[]}\n\ndata: [DONE]\n\n' : JSON.stringify(unary);

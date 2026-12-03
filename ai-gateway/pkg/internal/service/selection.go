@@ -69,21 +69,21 @@ func NewSelector(models ConfiguredModels, byokOptions *BYOKOptions, stackOptions
 			if err != nil {
 				return execution.Selection{}, err
 			}
-			return selectBYOK(id, controls, *byokOptions)
+			return selectBYOK(ctx, id, controls, *byokOptions)
 		case caller.AccountAccess() == gatewayauth.CatalogAccounts && stackOptions != nil:
 			stack, ok := StackCatalogFromContext(ctx)
 			if !ok {
 				return execution.Selection{}, execution.ErrAccountAccess
 			}
-			return SelectStackCatalog(stack, id, gateway, *stackOptions)
+			return SelectStackCatalog(ctx, stack, id, gateway, *stackOptions)
 		default:
 			return execution.Selection{}, execution.ErrAccountAccess
 		}
 	}
 }
 
-func selectBYOK(id string, controls routing.Controls, options BYOKOptions) (execution.Selection, error) {
-	request, err := byok.DecodeRequest(id, controls, options.Endpoints)
+func selectBYOK(ctx context.Context, id string, controls routing.Controls, options BYOKOptions) (execution.Selection, error) {
+	request, err := byok.DecodeRequest(ctx, id, controls, options.Endpoints)
 	switch {
 	case errors.Is(err, byok.ErrInvalidSelector):
 		return execution.Selection{}, execution.ErrInvalidBYOKSelector
@@ -111,7 +111,7 @@ func selectBYOK(id string, controls routing.Controls, options BYOKOptions) (exec
 		destination := request.Destinations[placement.Group]
 		expected[i] = execution.ExpectedAttempt{
 			ModelID:     destination.Selector(),
-			Destination: catalog.ConfiguredCandidate{Provider: string(destination.Provider), ModelID: destination.Model},
+			Destination: catalog.ConfiguredCandidate{Provider: string(destination.Provider), Publisher: destination.Publisher, ModelID: destination.Model},
 		}
 	}
 	return execution.AccountSelection(id, model, expected), nil

@@ -105,6 +105,35 @@ func TestDecodeRequest_TypedProviderDuplicates(t *testing.T) {
 	assert.Equal(t, "us-east-1", got.Destinations[0].Accounts[0].bedrock.Region)
 }
 
+func TestDecodeRequest_MixedCredentialRefusal(t *testing.T) {
+	const token = `"sessionToken":"dummy-unsupported-session"`
+	validVertex, err := json.Marshal([]vertexRequestAccount{vertexTestAccount(t)})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, bedrock, vertex, models string
+		want                          error
+	}{
+		{"publisher precedes token", `[{` + bedrockKeys + `,` + token + `}]`, string(validVertex), `,"models":["vertex/google/model"]`, ErrInvalidSelector},
+		{"publisher precedes singular shape", `{` + bedrockKeys + `}`, string(validVertex), `,"models":["vertex/google/model"]`, ErrInvalidSelector},
+		{"singular account is not an array", `{` + bedrockKeys + `}`, string(validVertex), "", ErrInvalidRequest},
+		{"earlier token array is not erased", `[{` + bedrockKeys + `,` + token + `}],"bedrock":[{` + bedrockKeys + `}]`, string(validVertex), "", ErrBedrockSessionToken},
+		{"earlier malformed Vertex array is not erased", `[{` + bedrockKeys + `}]`, `[{"project":1}],"vertex":` + string(validVertex), "", ErrInvalidRequest},
+		{"unused bad key fails admission", `[{` + bedrockKeys + `}]`, `[{"project":"fixture","location":"global","googleCredentials":{"clientEmail":"fixture@example.test","privateKey":"dummy-invalid"}}]`, "", ErrInvalidRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"byok":{"bedrock":` + tc.bedrock + `,"vertex":` + tc.vertex + `}` + tc.models + `}`
+			got, err := decodeGateway("bedrock/profile", json.RawMessage(raw))
+			require.ErrorIs(t, err, tc.want)
+			if tc.want == ErrInvalidRequest {
+				assert.NotErrorIs(t, err, ErrInvalidSelector)
+				assert.NotErrorIs(t, err, ErrBedrockSessionToken)
+			}
+			assert.Zero(t, got)
+			assert.NotContains(t, err.Error(), "dummy-unsupported-session")
+		})
+	}
+}
+
 func TestNew_BedrockRequestAccounts(t *testing.T) {
 	const profile = "arn:aws:bedrock:eu-west-1:123456789012:application-inference-profile/test"
 	const escaped = "/model/arn%3Aaws%3Abedrock%3Aeu-west-1%3A123456789012%3Aapplication-inference-profile%2Ftest"
@@ -197,7 +226,7 @@ func TestNew_BedrockRoutedFallbackIsRequestOnly(t *testing.T) {
 		raw := json.RawMessage(`{"byok":{"bedrock":[{` + bedrockKeys + `}],"openai":[{"apiKey":"dummy-request-openai"}]},"models":["openai/secondary","bedrock/native"],"order":["openai","bedrock"]}`)
 		controls, err := routing.Decode(raw, routing.RequestAccountAccess)
 		require.NoError(t, err)
-		request, err := DecodeRequest("bedrock/native", controls, outbound.CustomEndpoints{})
+		request, err := DecodeRequest(t.Context(), "bedrock/native", controls, outbound.CustomEndpoints{})
 		require.NoError(t, err)
 		placements, err := routing.Compose(request.Groups(), &tc.only, controls.Order, config.MaxProviderAttempts)
 		require.NoError(t, err)
