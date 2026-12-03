@@ -314,12 +314,12 @@ The saved Vertex picker SHALL call the existing writer listing action only when 
 
 #### Scenario: Picker has a documented ID at the saved location
 - **WHEN** a permitted writer opens the Vertex picker
-- **THEN** it SHALL show applicable IDs only from the saved account's live listing
+- **THEN** it SHALL show IDs only from the saved account's live listing, without interpreting the location as availability evidence
 - **AND** when results contain usable IDs, the popup SHALL show the normal list even when the listing is partial, without publisher or incomplete-list warnings
 - **AND** choosing a suggestion SHALL fill the field but neither save nor probe
 
 #### Scenario: An ID or location has no evidence
-- **WHEN** the listing returns no matching suggestion for the location or the desired ID is absent
+- **WHEN** the listing returns no matching suggestion or the desired ID is absent
 - **THEN** the writer SHALL still be able to type and save any ID passing the existing validation
 
 ### Requirement: Select an explicit publisher on Vertex model targets

@@ -344,8 +344,9 @@ test.describe('model catalog page', () => {
     await model.click();
     const listing = await listed;
     expect(listing.request().postData()).toBeNull();
-    expect(await listing.json()).toEqual({ status: 'ok', modelIds: ['claude-opus-4-6'] });
+    expect(await listing.json()).toEqual({ status: 'ok', modelIds: ['claude-opus-4-6', 'claude-test-future'] });
     await expect(provider.getByRole('option', { name: 'claude-opus-4-6' })).toBeVisible();
+    await expect(provider.getByRole('option', { name: 'claude-test-future', exact: true })).toBeVisible();
     await expect(provider.getByText('Suggestions don’t verify project access.')).toBeVisible();
     await expect(model).toHaveAccessibleDescription('Suggestions don’t verify project access.');
     await expect(provider.getByRole('status')).toHaveCount(0);

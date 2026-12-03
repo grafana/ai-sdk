@@ -25,7 +25,6 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 	providerv4 "github.com/grafana/ai-sdk/ai-gateway/providerwire/v4"
-	"github.com/grafana/ai-sdk/providers/anthropic"
 )
 
 const testVertexSonnetRow = `{"name":"publishers/anthropic/models/claude-sonnet-4-6","versionId":"1234"}`
@@ -166,17 +165,23 @@ func TestCatalogVertexWriterInventory(t *testing.T) {
 		{name: "live pages include independently mapped model", first: `{"nextPageToken":"next+/%="}`,
 			next: `{"publisherModels":[{"name":"publishers/anthropic/models/claude-opus-4-6","versionId":"4"},` + testVertexSonnetRow + `]}`,
 			want: ListingOK, ids: []string{"claude-opus-4-6", "claude-sonnet-4-6"}},
-		{name: "partial because row is unknown or outside region",
-			first: `{"publisherModels":[` + testVertexOpusRow + `,{"name":"publishers/anthropic/models/unknown","versionId":"20251001"},` + testVertexSonnetRow + `]}`,
-			want:  ListingPartial, ids: []string{"claude-sonnet-4-6"}},
+		{name: "valid unknown IDs and IDs outside known regions are not filtered",
+			first: `{"publisherModels":[` + testVertexOpusRow + `,{"name":"publishers/anthropic/models/claude-test-future","versionId":"20251001"},` + testVertexSonnetRow + `]}`,
+			want:  ListingOK, ids: []string{"claude-opus-4-7", "claude-sonnet-4-6", "claude-test-future"}},
 		{name: "partial after later refusal", first: `{"publisherModels":[` + testVertexSonnetRow + `],"nextPageToken":"next+/%="}`,
 			next: bearer, nextStatus: http.StatusForbidden, want: ListingPartial, ids: []string{"claude-sonnet-4-6"}},
 		{name: "valid empty listing", first: `{}`, want: ListingOK, ids: []string{}},
-		{name: "unsupported row is not an authoritative empty list",
+		{name: "bare publisher slug is returned without its versionId",
 			first: `{"publisherModels":[{"name":"publishers/anthropic/models/claude-opus-5-5","versionId":"20251001"}]}`,
+			want:  ListingOK, ids: []string{"claude-opus-5-5"}},
+		{name: "invalid rows do not hide valid rows",
+			first: `{"publisherModels":[null,{"name":34},"not-an-object",{"name":"publishers/google/models/claude-unexpected"},{"name":"publishers/anthropic/models/nested/path"},` + testVertexSonnetRow + `]}`,
+			want:  ListingPartial, ids: []string{"claude-sonnet-4-6"}},
+		{name: "credential echoes are not selectable",
+			first: `{"publisherModels":[{"name":"publishers/anthropic/models/` + bearer + `"},{"name":"publishers/anthropic/models/eyJx.eyJy.fake-assertion"}]}`,
 			want:  ListingPartial, ids: []string{}},
-		{name: "observed Haiku uses the documented native ID, not versionId",
-			first: `{"publisherModels":[{"name":"publishers/anthropic/models/claude-haiku-4-5","versionId":"1"}]}`,
+		{name: "observed Haiku alias and pin deduplicate independently of versionId",
+			first: `{"publisherModels":[{"name":"publishers/anthropic/models/claude-haiku-4-5","versionId":"1"},{"name":"publishers/anthropic/models/claude-haiku-4-5@20251001","versionId":"42"}]}`,
 			want:  ListingOK, ids: []string{"claude-haiku-4-5@20251001"}},
 		{name: "credential in cursor is not forwarded", first: `{"nextPageToken":"foreshadow-` + issuer + `"}`,
 			want: ListingPartial, ids: []string{}},
@@ -185,7 +190,7 @@ func TestCatalogVertexWriterInventory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stack := savedVertexStack(t, issuer)
 			p := stack.Spec.Providers["claude"]
-			p.Location, p.ServeAllModels = new("us-east5"), new(false)
+			p.Location, p.ServeAllModels = new("us-central1"), new(false)
 			stack.Spec.Providers["claude"] = p
 			var calls []string
 			checker := NewCatalogHealthChecker(roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -221,51 +226,27 @@ func TestCatalogVertexWriterInventory(t *testing.T) {
 	}
 }
 
-func TestCatalogVertexWriterInventory_UsesDocumentedNativeIDs(t *testing.T) {
-	const haiku = "claude-haiku-4-5@20251001"
-	const opus46, opus47, opus48 = "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8"
-	const sonnet46, sonnet55 = "claude-sonnet-4-6", "claude-sonnet-5-5"
-	slugs := []string{"claude-haiku-4-5", opus46, opus47, opus48, "claude-opus-5-5", sonnet46, sonnet55}
-	rows := make([]map[string]string, 0, len(slugs))
-	for _, slug := range slugs {
-		rows = append(rows, map[string]string{"name": vertexPublisherPrefix + slug, "versionId": "42"})
+func TestCatalogVertexWriterInventory_BoundsReturnedIDs(t *testing.T) {
+	rows := make([]map[string]string, 0, maxListedModelIDs+1)
+	for n := range maxListedModelIDs + 1 {
+		rows = append(rows, map[string]string{"name": fmt.Sprintf("%sclaude-test-%03d", vertexPublisherPrefix, n)})
 	}
-	response, err := json.Marshal(map[string]any{"publisherModels": rows})
+	payload, err := json.Marshal(map[string]any{"publisherModels": rows, "nextPageToken": "do-not-follow"})
 	require.NoError(t, err)
-	stack := savedVertexStack(t, "native-id@example.invalid")
+	var calls int
 	checker := NewCatalogHealthChecker(roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Host == "oauth2.googleapis.com" {
-			return listingResponse(200, `{"access_token":"native-id-bearer","token_type":"Bearer"}`), nil
+			return listingResponse(200, `{"access_token":"cap-test-bearer","token_type":"Bearer"}`), nil
 		}
-		vertexTestListRequest(t, req, "native-id-bearer", "")
-		return listingResponse(200, string(response)), nil
+		calls++
+		vertexTestListRequest(t, req, "cap-test-bearer", "")
+		return listingResponse(200, string(payload)), nil
 	}), outbound.CustomEndpoints{})
-	for _, tc := range []struct {
-		location string
-		ids      []string
-	}{
-		{location: "global", ids: []string{haiku, opus46, opus47, opus48, sonnet46, sonnet55}},
-		{location: "us", ids: []string{opus47, opus48, sonnet55}},
-		{location: "eu", ids: []string{opus47, opus48, sonnet55}},
-		{location: "us-east5", ids: []string{haiku, opus46, sonnet46}},
-		{location: "europe-west1", ids: []string{haiku, opus46, sonnet46}},
-		{location: "asia-southeast1", ids: []string{opus46, sonnet46}},
-		{location: "us-central1", ids: []string{}},
-	} {
-		t.Run(tc.location, func(t *testing.T) {
-			p := stack.Spec.Providers["claude"]
-			p.Location = new(tc.location)
-			stack.Spec.Providers["claude"] = p
-			got, err := checker.AvailableModels(t.Context(), "stack", stack, "claude")
-			require.NoError(t, err)
-			assert.Equal(t, CatalogProviderModels{Status: ListingPartial, ModelIDs: tc.ids}, got)
-			for slug, id := range vertexWriterModelIDs(tc.location) {
-				assert.Contains(t, slugs, slug, "writer mappings must have an observed-row test")
-				assert.Contains(t, tc.ids, id, "writer mappings must have independent model ID evidence")
-				assert.Equal(t, id, anthropic.ResolveVertexModelID(id), "offered ID must already be the documented native ID")
-			}
-		})
-	}
+	got, err := checker.AvailableModels(t.Context(), "stack", savedVertexStack(t, "cap-picker@example.invalid"), "claude")
+	require.NoError(t, err)
+	assert.Equal(t, ListingPartial, got.Status)
+	assert.Len(t, got.ModelIDs, maxListedModelIDs)
+	assert.Equal(t, 1, calls)
 }
 
 func TestCatalogVertexWriterInventory_CanceledReadStopsPaging(t *testing.T) {

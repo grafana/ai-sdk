@@ -143,8 +143,9 @@ writer inventory share catalog checks, saved keys and bounded provider
 transport, outside the execution pipeline. Discovery has its own admission
 slots and caches safe inventory for up to 30 seconds per catalog revision.
 Health and live writer inventory use separate shared admission and stay
-uncached. The Vertex picker maps observed publisher rows to documented
-Claude IDs for the saved location. Explicit Vertex health reads one publisher
+uncached. The Vertex picker shows IDs from the Anthropic publisher listing,
+without a regional filter or an invocation check. It shares the model ID
+resolver used by Vertex invocation and blocklists. Explicit Vertex health reads one publisher
 page using the saved identity and reports every Vertex target as not checked.
 Without the `model_catalog`
 setting the operator catalog is empty: the namespace routes list no configured

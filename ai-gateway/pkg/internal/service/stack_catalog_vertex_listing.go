@@ -13,6 +13,7 @@ import (
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/stackcatalog"
+	"github.com/grafana/ai-sdk/providers/anthropic"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 )
@@ -42,32 +43,6 @@ func vertexDiscoveryIDs(location string) []string {
 	default:
 		return nil
 	}
-}
-
-func vertexPublisherIDs(ids []string) map[string]string {
-	models := make(map[string]string, len(ids))
-	for _, id := range ids {
-		models[id] = id
-	}
-	return models
-}
-
-func vertexWriterModelIDs(location string) map[string]string {
-	models := vertexPublisherIDs(vertexDiscoveryIDs(location))
-	switch location {
-	case "global", "us", "eu":
-		models["claude-opus-4-8"] = "claude-opus-4-8"
-		models["claude-sonnet-5-5"] = "claude-sonnet-5-5"
-	}
-	switch location {
-	case "global", "us-east5", "europe-west1", "asia-southeast1":
-		models["claude-opus-4-6"] = "claude-opus-4-6"
-	}
-	switch location {
-	case "global", "us-east5", "europe-west1":
-		models["claude-haiku-4-5"] = "claude-haiku-4-5@20251001"
-	}
-	return models
 }
 
 type probeRoundTrip func(*http.Request) (*http.Response, error)
@@ -143,10 +118,18 @@ func (c *CatalogHealthChecker) vertexListingToken(ctx context.Context, provider 
 }
 
 type vertexPublisherPage struct {
-	Models []struct {
+	Models []json.RawMessage `json:"publisherModels"`
+	Next   string            `json:"nextPageToken"`
+}
+
+func vertexPublisherName(raw json.RawMessage) string {
+	var model struct {
 		Name string `json:"name"`
-	} `json:"publisherModels"`
-	Next string `json:"nextPageToken"`
+	}
+	if json.Unmarshal(raw, &model) != nil {
+		return ""
+	}
+	return model.Name
 }
 
 func vertexListingHTTPStatus(resp *http.Response, err error) HealthStatus {
@@ -164,7 +147,11 @@ func vertexListingHTTPStatus(resp *http.Response, err error) HealthStatus {
 
 func unsafeListingRune(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }
 
-func (c *CatalogHealthChecker) vertexPublisherPage(ctx context.Context, token, cursor string) (vertexPublisherPage, HealthStatus) {
+func looksLikeVertexAssertion(value string) bool {
+	return strings.HasPrefix(value, "eyJ") && strings.Count(value, ".") == 2
+}
+
+func (c *CatalogHealthChecker) vertexPublisherPage(ctx context.Context, token, cursor string, requireNames bool) (vertexPublisherPage, HealthStatus) {
 	var page vertexPublisherPage
 	if ctx.Err() != nil {
 		return page, HealthNotChecked
@@ -203,9 +190,11 @@ func (c *CatalogHealthChecker) vertexPublisherPage(ctx context.Context, token, c
 		return page, HealthRefused
 	}
 	page = *decoded
-	for _, row := range page.Models {
-		if row.Name == "" {
-			return page, HealthRefused
+	if requireNames {
+		for _, row := range page.Models {
+			if vertexPublisherName(row) == "" {
+				return page, HealthRefused
+			}
 		}
 	}
 	return page, HealthOK
@@ -216,12 +205,12 @@ func (c *CatalogHealthChecker) vertexHealth(ctx context.Context, provider config
 	defer cancel()
 	token, status := c.vertexListingToken(ctx, provider, key)
 	if status == HealthOK {
-		_, status = c.vertexPublisherPage(ctx, token, "")
+		_, status = c.vertexPublisherPage(ctx, token, "", true)
 	}
 	return providerHealth{status: status}
 }
 
-func (c *CatalogHealthChecker) vertexInventory(ctx context.Context, provider config.Provider, key string, wanted map[string]string, containsKey func(string) bool) (CatalogProviderModels, bool) {
+func (c *CatalogHealthChecker) vertexInventory(ctx context.Context, provider config.Provider, key string, wanted []string, containsKey func(string) bool) (CatalogProviderModels, bool) {
 	ctx, cancel := context.WithTimeout(ctx, listingProviderTimeout)
 	defer cancel()
 	result := CatalogProviderModels{ModelIDs: make([]string, 0, len(wanted))}
@@ -232,11 +221,12 @@ func (c *CatalogHealthChecker) vertexInventory(ctx context.Context, provider con
 	}
 	containsCredential := func(value string) bool { return containsKey(value) || strings.Contains(value, token) }
 	seen := make(map[string]struct{}, vertexListingPages)
+	seenIDs := make(map[string]struct{}, len(wanted))
 	omitted := false
 	validPage := false
 	var cursor string
 	for range vertexListingPages {
-		page, outcome := c.vertexPublisherPage(ctx, token, cursor)
+		page, outcome := c.vertexPublisherPage(ctx, token, cursor, wanted != nil)
 		if outcome != HealthOK {
 			result.Status = ListingStatus(outcome)
 			if validPage {
@@ -247,20 +237,39 @@ func (c *CatalogHealthChecker) vertexInventory(ctx context.Context, provider con
 		}
 		validPage = true
 		for _, row := range page.Models {
-			slug, anthropic := strings.CutPrefix(row.Name, vertexPublisherPrefix)
-			id, mapped := wanted[slug]
-			if !anthropic || !mapped || containsCredential(row.Name) || containsCredential(id) {
+			name := vertexPublisherName(row)
+			slug, publisherRow := strings.CutPrefix(name, vertexPublisherPrefix)
+			if !publisherRow || containsCredential(name) || looksLikeVertexAssertion(slug) ||
+				(wanted != nil && !slices.Contains(wanted, slug)) {
 				omitted = true
 				continue
 			}
-			if !slices.Contains(result.ModelIDs, id) {
-				result.ModelIDs = append(result.ModelIDs, id)
+			id := slug
+			if wanted == nil {
+				if config.ValidateVertexTarget(config.VertexPublisherAnthropic, slug) != nil {
+					omitted = true
+					continue
+				}
+				id = anthropic.ResolveVertexModelID(slug)
 			}
+			if containsCredential(id) {
+				omitted = true
+				continue
+			}
+			if _, duplicate := seenIDs[id]; duplicate {
+				continue
+			}
+			if len(seenIDs) == maxListedModelIDs {
+				omitted = true
+				break
+			}
+			seenIDs[id] = struct{}{}
+			result.ModelIDs = append(result.ModelIDs, id)
 		}
 		cursor = page.Next
-		if len(result.ModelIDs) == len(wanted) || cursor == "" || len(cursor) > listingCursorBytes ||
-			strings.ContainsFunc(cursor, unsafeListingRune) || containsCredential(cursor) ||
-			(strings.HasPrefix(cursor, "eyJ") && strings.Count(cursor, ".") == 2) {
+		if (wanted != nil && len(result.ModelIDs) == len(wanted)) || len(seenIDs) == maxListedModelIDs ||
+			cursor == "" || len(cursor) > listingCursorBytes ||
+			strings.ContainsFunc(cursor, unsafeListingRune) || containsCredential(cursor) || looksLikeVertexAssertion(cursor) {
 			break
 		}
 		if _, repeated := seen[cursor]; repeated {

@@ -388,9 +388,10 @@ for the platform requirements and Grafana Cloud access policy scope.
 
 In the Gateway app, connect **Google Vertex AI**, edit the project or location,
 or replace the service-account credential. Opening the model picker reads
-the Anthropic publisher listing using the saved account and suggests models
-with documented IDs for the saved location. You can always enter a bare Claude
-ID with the Anthropic publisher selected. To set up the project, see [Google's Claude guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/use-claude).
+the Anthropic publisher listing using the saved account. Suggestions come
+from that listing, not a regional allowlist, so they don't confirm availability
+at the saved location. You can always enter a Claude model ID with the
+Anthropic publisher selected. To set up the project, see [Google's Claude guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/use-claude).
 The project must enable Vertex AI and Claude access, and the service account
 needs `aiplatform.endpoints.predict` for inference.
 

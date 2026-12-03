@@ -25,8 +25,10 @@ adds blocked IDs; Vertex stores them as `anthropic/model`. To add a listed model
 choose or type an exact provider model ID, and select **Add model**. Manual
 entry works even if suggestions are empty, incomplete, or unavailable.
 Opening the Vertex picker reads the Anthropic publisher catalogue using the
-saved credential. It suggests observed models with a documented Claude ID for
-the saved location. It does not check project access or run a model. Connect
+saved credential. It suggests model IDs from the listing without filtering
+by location. Known aliases use their canonical IDs. A suggestion doesn't
+confirm that the model is offered in your region or that your project can
+invoke it. The picker does not run a model. Connect
 Google Vertex AI once, then select the Anthropic publisher on each primary or
 fallback and enter a bare Claude model ID. The switch and blocklist edits save
 immediately. Turning the switch off keeps the saved blocklist and lets you remove blocked

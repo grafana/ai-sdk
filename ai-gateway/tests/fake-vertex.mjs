@@ -50,7 +50,10 @@ createServer(async (req, res) => {
     }
     if (req.headers.authorization === 'Bearer ' + bearer + 'picker') {
       return json(res, 200, {
-        publisherModels: [{ name: 'publishers/anthropic/models/claude-opus-4-6', versionId: '1' }],
+        publisherModels: [
+          { name: 'publishers/anthropic/models/claude-opus-4-6', versionId: '1' },
+          { name: 'publishers/anthropic/models/claude-test-future', versionId: '42' },
+        ],
       });
     }
     return json(res, 403, { error: { message: 'synthetic listing refusal' } });
