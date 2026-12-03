@@ -141,7 +141,7 @@ func New(options Options) (*Gateway, error) {
 	}
 	handler, err := newRouteHandler(settings, file, providers, append(configuredSecrets(providers, agentSecret), plan.Secrets()...), sinks, options.Logger)
 	if err != nil {
-		sinks.close()
+		sinks.close(options.Logger)
 		return nil, err
 	}
 	return &Gateway{handler: handler, authenticator: authenticator, sinks: sinks, definitions: options.Extensions, logger: options.Logger, endpoints: settings.Endpoints}, nil
@@ -228,13 +228,13 @@ func newSinks(settings config.Settings, options Options, agentSecret string, pla
 	}
 	return sinks{
 		telemetry: telemetry, agent: agent, attempts: service.NewPhysicalAttemptSink(options.Logger, telemetry),
-		extensions: extensions, customer: newCustomerTelemetry(settings.Access.Mode, options.LookupEnv, options.Logger),
+		extensions: extensions, customer: newCustomerTelemetry(settings.Access.Mode, options.LookupEnv, options.Logger, telemetry.ObserveCustomerOmission),
 	}, nil
 }
 
 // close flushes the sinks and closes the extensions concurrently for at most
 // the final flush budget.
-func (s sinks) close() {
+func (s sinks) close(logger *slog.Logger) {
 	ctx, cancel := context.WithTimeout(context.Background(), finalFlushBudget)
 	defer cancel()
 	var closing sync.WaitGroup
@@ -242,7 +242,7 @@ func (s sinks) close() {
 	closing.Go(func() { s.agent.Close(ctx) })
 	closing.Go(func() { s.extensions.Close(ctx) })
 	if s.customer != nil {
-		closing.Go(func() { _ = s.customer.Close(ctx) })
+		closing.Go(func() { reportCustomerClose(logger, s.customer.Close(ctx)) })
 	}
 	closing.Wait()
 }
@@ -385,5 +385,5 @@ func (g *Gateway) Close() {
 	if g.Idle() {
 		return
 	}
-	g.sinks.close()
+	g.sinks.close(g.logger)
 }

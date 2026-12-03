@@ -2,6 +2,7 @@ package customertelemetry
 
 import (
 	"context"
+	"sync/atomic"
 
 	"github.com/grafana/agento11y/go/otelgenai"
 	"go.opentelemetry.io/otel/attribute"
@@ -12,16 +13,22 @@ import (
 // The SDK's generation instruments include cache and reasoning sub-buckets.
 // Apply the Gateway profile before aggregation so those measurements cannot
 // collapse into an unlabelled token series when a dimension is filtered.
-type generationMeters struct{ metric.MeterProvider }
+type generationMeters struct {
+	metric.MeterProvider
+	canceled *atomic.Bool
+}
 
 func (p generationMeters) Meter(name string, _ ...metric.MeterOption) metric.Meter {
 	if name != otelgenai.ScopeName {
 		return noop.NewMeterProvider().Meter(name)
 	}
-	return generationMeter{Meter: p.MeterProvider.Meter(name)}
+	return generationMeter{Meter: p.MeterProvider.Meter(name), canceled: p.canceled}
 }
 
-type generationMeter struct{ metric.Meter }
+type generationMeter struct {
+	metric.Meter
+	canceled *atomic.Bool
+}
 
 func (m generationMeter) Float64Histogram(name string, opts ...metric.Float64HistogramOption) (metric.Float64Histogram, error) {
 	if name == "gen_ai.client.operation.time_to_first_chunk" {
@@ -31,7 +38,7 @@ func (m generationMeter) Float64Histogram(name string, opts ...metric.Float64His
 	if err != nil || name != operationDuration {
 		return instrument, err
 	}
-	return durationHistogram{instrument}, nil
+	return durationHistogram{instrument, m.canceled}, nil
 }
 
 func (m generationMeter) Int64Histogram(name string, opts ...metric.Int64HistogramOption) (metric.Int64Histogram, error) {
@@ -52,7 +59,10 @@ func (h tokenHistogram) Record(ctx context.Context, n int64, opts ...metric.Reco
 	}
 }
 
-type durationHistogram struct{ metric.Float64Histogram }
+type durationHistogram struct {
+	metric.Float64Histogram
+	canceled *atomic.Bool
+}
 
 func (h durationHistogram) Record(ctx context.Context, n float64, opts ...metric.RecordOption) {
 	attrs := metric.NewRecordConfig(opts).Attributes()
@@ -62,7 +72,8 @@ func (h durationHistogram) Record(ctx context.Context, n float64, opts ...metric
 		switch category.AsString() {
 		case "timeout":
 			class = "timeout"
-			if ctx.Err() == context.Canceled {
+			// The SDK supplies an exemplar context here. The middleware observed the terminal call error.
+			if h.canceled.Load() {
 				class = "canceled"
 			}
 		case "rate_limit":

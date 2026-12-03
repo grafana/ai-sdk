@@ -2,6 +2,7 @@ package agentobservability
 
 import (
 	"context"
+	"errors"
 	"log"
 	"sync"
 	"time"
@@ -113,7 +114,7 @@ func wrapRecordingGenerate(ctx context.Context, opts RecordingOptions, p middlew
 	if result != nil {
 		finishReason = result.FinishReason
 	}
-	recorder.SetResult(filterGeneration(generation, start, finishReason, opts.GenerationFilter), nil)
+	recorder.SetResult(filterGeneration(generation, start, finishReason, nil, opts.GenerationFilter), nil)
 	return result, nil
 }
 
@@ -124,7 +125,7 @@ func recordImmediateError(recorder *agento11y.GenerationRecorder, err error, par
 	if agento11y.ValidateGeneration(generation) != nil {
 		generation = agento11y.Generation{Model: start.Model}
 	}
-	recorder.SetResult(filterGeneration(generation, start, provider.FinishReason{}, opts.GenerationFilter), nil)
+	recorder.SetResult(filterGeneration(generation, start, provider.FinishReason{}, err, opts.GenerationFilter), nil)
 }
 
 func wrapRecordingStream(ctx context.Context, opts RecordingOptions, p middleware.WrapStreamParams) (*provider.StreamResult, error) {
@@ -157,7 +158,7 @@ func wrapRecordingStream(ctx context.Context, opts RecordingOptions, p middlewar
 	streamRec := NewStreamRecorder(start, p.Params)
 	streamRec.identitySource = opts.IdentitySource
 	if upstream == nil {
-		recorder.SetResult(filterGeneration(streamRec.Generation(), start, provider.FinishReason{}, opts.GenerationFilter), nil)
+		recorder.SetResult(filterGeneration(streamRec.Generation(), start, provider.FinishReason{}, nil, opts.GenerationFilter), nil)
 		finishRecordingAndComplete(recorder, opts.OnRecordError, complete)
 		return nil, nil
 	}
@@ -258,7 +259,7 @@ func runStreamTee(
 		if gen.AgentVersion == "" {
 			gen.AgentVersion = ctxInfo.AgentVersion
 		}
-		recorder.SetResult(filterGeneration(gen, streamRec.seed, state.finishReasonValue(), generationFilter), nil)
+		recorder.SetResult(filterGeneration(gen, streamRec.seed, state.finishReasonValue(), callErr, generationFilter), nil)
 		recordErr = endRecording(recorder)
 	}
 	defer func() {
@@ -318,7 +319,7 @@ streamLoop:
 	finalize(canceled)
 }
 
-func filterGeneration(generation agento11y.Generation, start agento11y.GenerationStart, finishReason provider.FinishReason, filter GenerationFilter) (filtered agento11y.Generation) {
+func filterGeneration(generation agento11y.Generation, start agento11y.GenerationStart, finishReason provider.FinishReason, callErr error, filter GenerationFilter) (filtered agento11y.Generation) {
 	if filter == nil {
 		return generation
 	}
@@ -328,7 +329,7 @@ func filterGeneration(generation agento11y.Generation, start agento11y.Generatio
 			filtered = agento11y.Generation{Model: start.Model}
 		}
 	}()
-	return filter(GenerationFilterInput{Generation: generation, FinishReason: finishReason})
+	return filter(GenerationFilterInput{Generation: generation, FinishReason: finishReason, Canceled: errors.Is(callErr, context.Canceled)})
 }
 
 func finishRecording(recorder *agento11y.GenerationRecorder, onError RecordErrorHandler) {

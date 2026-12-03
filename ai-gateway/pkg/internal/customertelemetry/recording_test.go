@@ -3,6 +3,7 @@ package customertelemetry
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -102,6 +103,85 @@ func TestRecordingClient_IndependentSignals(t *testing.T) {
 				require.NoError(t, tl.Value().ForceFlush(ctx))
 			}
 			assert.EqualValues(t, 1, posts.Load())
+		})
+	}
+}
+
+func TestRecordingClient_Omissions(t *testing.T) {
+	for _, reason := range []string{"", "pool_capacity", "build"} {
+		t.Run("generation/"+reason, func(t *testing.T) {
+			var metricsReceived atomic.Int32
+			receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path == otlpPath(SignalMetrics) {
+					raw, err := io.ReadAll(req.Body)
+					var payload collectormetric.ExportMetricsServiceRequest
+					if assert.NoError(t, err) && assert.NoError(t, proto.Unmarshal(raw, &payload)) {
+						for _, res := range payload.ResourceMetrics {
+							for _, scope := range res.ScopeMetrics {
+								for _, m := range scope.Metrics {
+									if m.Name == operationDuration {
+										metricsReceived.Add(1)
+									}
+								}
+							}
+						}
+					}
+				}
+				w.Header().Set("Content-Type", "application/x-protobuf")
+			}))
+			t.Cleanup(receiver.Close)
+			settings := testSettingsOptions(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, testSettingsBody(testSettingsHeaders(t, r), "", receiver.URL))
+			}, nil)
+			settings.AllowedOrigins = map[Signal][]string{SignalGenerations: {receiver.URL}, SignalMetrics: {receiver.URL}}
+			roots := x509.NewCertPool()
+			roots.AddCert(receiver.Certificate())
+			omissions := map[[2]string]int{}
+			d, err := NewOTLPDelivery(OTLPDeliveryOptions{Settings: settings, Roots: roots, Logger: slog.New(slog.DiscardHandler),
+				WriteCredential: testWriteCredential(t), ObserveOmission: func(signal, reason string) { omissions[[2]string{signal, reason}]++ },
+			})
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, d.Close(context.Background())) }()
+			stack := testStack(t, "stacks-101")
+			short, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			require.Nil(t, d.RecordingClient(short, stack))
+			require.Equal(t, map[[2]string]int{{"all", "budget"}: 1}, omissions)
+			canceled, stop := context.WithCancel(t.Context())
+			stop()
+			require.Nil(t, d.RecordingClient(canceled, stack))
+			pool := d.Generations.pool
+			switch reason {
+			case "pool_capacity":
+				pool.mu.Lock()
+				pool.options.MaxResources = 1
+				pool.mu.Unlock()
+				other, _, err := d.Generations.Acquire(t.Context(), testStack(t, "stacks-202"))
+				require.NoError(t, err)
+				defer other.Release()
+			case "build":
+				pool.mu.Lock()
+				pool.factory = func(context.Context, ExportTarget, *ExportGate) (Resource[TracePipeline], error) {
+					return Resource[TracePipeline]{}, errors.New("private-construction-canary")
+				}
+				pool.mu.Unlock()
+			}
+			record := d.RecordingClient(t.Context(), stack)
+			require.NotNil(t, record)
+			_, rec := record.Client.StartGeneration(t.Context(), agento11y.GenerationStart{Model: agento11y.ModelRef{Provider: "gateway", Name: "public"}})
+			rec.SetResult(agento11y.Generation{}, nil)
+			rec.End()
+			record.Complete()
+			want := map[[2]string]int{{"all", "budget"}: 1, {"all", "canceled"}: 1}
+			if reason != "" {
+				want[[2]string{"generations", reason}] = 1
+			}
+			assert.Equal(t, want, omissions)
+			meter, _, err := d.Metrics.Acquire(t.Context(), stack)
+			require.NoError(t, err)
+			defer meter.Release()
+			require.NoError(t, meter.Value().ForceFlush(t.Context()))
+			assert.EqualValues(t, 1, metricsReceived.Load())
 		})
 	}
 }

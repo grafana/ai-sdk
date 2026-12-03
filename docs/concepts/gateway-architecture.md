@@ -546,8 +546,10 @@ It uses the Gateway service identity and the `grafana-agento11y-app` audience
 in the authorized Cloud namespace. The signer and router use fixed,
 host-configured endpoints and refuse redirects. The router requires verified TLS.
 
-For an enabled app, `tenantId` (string) and `grafana_instance_id` (integer) must
-match the Cloud stack ID expected for the namespace. The direct generations API
+For an enabled app, `tenantId` and `grafana_instance_id` must each match
+the Cloud stack ID in the authorized namespace. Each field accepts a JSON
+number or string containing the same canonical positive decimal integer in
+the uint64 range. The direct generations API
 uses `agento11yApiURL` and `tenantId`. For the supported Cloud OTLP gateway,
 marked generation spans, ordinary traces and metrics use `otlpGatewayUrl` with the exact `/otlp/v1/traces` or
 `/otlp/v1/metrics` path and the Grafana instance ID as the Basic username. A host
@@ -662,7 +664,9 @@ retiring clients. Bytes already accepted by the receiver can still be processed.
 Current, constructing, retiring, and closing resources all count toward capacity.
 Shutdown errors quarantine capacity while the pool is open because complete
 teardown is unproven. Pending acquisitions count as activity, including while a
-client is being constructed. Failed construction retains its retry cooldown
+client is being constructed. A build remains active after its last waiter leaves.
+Releasing the last recording lease starts a fresh idle retention interval.
+Failed construction retains its retry cooldown
 across unchanged configuration updates and idle cleanup; a timed-out attempt's
 export gate stays revoked even when a later attempt receives a fresh gate.
 Idle clients retire; old clients close after their final lease
@@ -707,7 +711,7 @@ first eligible call. The observer selects generation and metric bindings from
 one policy snapshot. Each signal has a separate queue and write gate, including
 when a marked generation uses the same OTLP URL as ordinary traces.
 
-The generation middleware emits a single always-sampled root span. Its trace ID,
+The generation middleware emits a single always-sampled root span. This marked span also supplies the customer trace for the call. Its trace ID,
 span ID and SDK generation ID identify the same observation. The conversation ID
 is the Gateway-generated request correlation ID. The provider is labelled
 `gateway`. Operator catalog calls report their logical model ID. Customer-defined
@@ -730,6 +734,13 @@ report input and output counts as tokens. The metric view filters dimensions
 before aggregation and disables exemplars. A periodic reader exports every
 30 seconds. Client completion releases the recording without flushing either
 shared exporter on the inference path.
+
+The operator counter `grafana_ai_gateway_customer_recording_omissions_total`
+counts an omission at discovery or eligibility once per call with `signal="all"`. An eligible signal
+whose binding or lease cannot be acquired counts once under `generations` or
+`metrics`; the other signal can still record. Reasons distinguish cache
+capacity, insufficient lookup budget, pool capacity, construction failures and
+timeouts. The counter describes admission to recording. Export happens later.
 
 Controller shutdown stops publication and drains pools within their shutdown
 budget. Local tests decode OTLP and exercise namespace isolation and fail-open

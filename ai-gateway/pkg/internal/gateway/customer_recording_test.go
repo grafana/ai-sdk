@@ -15,11 +15,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry"
+	providerv4 "github.com/grafana/ai-sdk/ai-gateway/providerwire/v4"
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
 	"github.com/grafana/authlib/authn"
 	"github.com/grafana/authlib/types"
@@ -40,6 +42,7 @@ type recordingReceiver struct {
 	mu             sync.Mutex
 	spans          map[string][]*tracepb.Span
 	metrics        map[string][]string
+	durations      map[string]map[string]uint64
 	catalogMetrics map[string][]*metricspb.Metric
 	reads          map[string]int
 	operatorIDs    []string
@@ -94,8 +97,18 @@ func (r *recordingReceiver) receiver(t *testing.T, user string) *httptest.Server
 							r.catalogMetrics[user] = append(r.catalogMetrics[user], m)
 						}
 						for _, point := range m.GetHistogram().GetDataPoints() {
+							class := ""
 							for _, attr := range point.Attributes {
 								assert.Contains(t, []string{"gen_ai.token.type", "gen_ai.operation.name", "error.type"}, attr.Key)
+								if attr.Key == "error.type" {
+									class = attr.Value.GetStringValue()
+								}
+							}
+							if m.Name == "gen_ai.client.operation.duration" {
+								if r.durations[user] == nil {
+									r.durations[user] = make(map[string]uint64)
+								}
+								r.durations[user][class] = point.Count
 							}
 						}
 					}
@@ -114,7 +127,7 @@ func (r *recordingReceiver) receiver(t *testing.T, user string) *httptest.Server
 
 func newRecordingHarness(t *testing.T, operatorEnabled bool) (*harness, *recordingReceiver) {
 	t.Helper()
-	r := &recordingReceiver{spans: map[string][]*tracepb.Span{}, metrics: map[string][]string{}, catalogMetrics: map[string][]*metricspb.Metric{}, reads: map[string]int{}}
+	r := &recordingReceiver{spans: map[string][]*tracepb.Span{}, metrics: map[string][]string{}, durations: map[string]map[string]uint64{}, catalogMetrics: map[string][]*metricspb.Metric{}, reads: map[string]int{}}
 	origins := map[string]string{}
 	var allowed []string
 	for _, user := range []string{"1", "2", "5"} {
@@ -133,6 +146,11 @@ func newRecordingHarness(t *testing.T, operatorEnabled bool) (*harness, *recordi
 			return
 		}
 		id := strings.TrimPrefix(ns, "stacks-")
+		if _, exists := origins[id]; !exists && id != "3" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"kind":"Status","code":404,"reason":"NotFound","details":{"group":"grafana-agento11y-app","kind":"app","name":"instance"}}`)
+			return
+		}
 		_, _ = fmt.Fprintf(w, `{"kind":"Settings","metadata":{"namespace":%q,"name":"instance"},"spec":{"enabled":%t,"jsonData":{"tenantId":%q,"grafana_instance_id":%s,"otlpGatewayUrl":%q}}}`, ns, id != "3", id, id, origins[id])
 	})
 	signer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -296,6 +314,7 @@ func TestGateway_CustomerRecording(t *testing.T) {
 	flushRecording(t, h, "2")
 	recv.mu.Lock()
 	defer recv.mu.Unlock()
+	assert.Equal(t, map[string]uint64{"": 2, "provider_error": 2, "canceled": 1}, recv.durations["1"])
 	require.Len(t, recv.spans["1"], 5)
 	require.Len(t, recv.spans["2"], 1)
 	require.Len(t, recv.spans["5"], 1)
@@ -389,4 +408,113 @@ func TestGateway_CustomerRecordingWithOperatorDisabled(t *testing.T) {
 	defer recv.mu.Unlock()
 	assert.Len(t, recv.spans["1"], 1)
 	assert.Empty(t, recv.operatorIDs)
+}
+
+type recordingStreamResponse struct {
+	*httptest.ResponseRecorder
+	first chan struct{}
+	once  sync.Once
+}
+
+func (w *recordingStreamResponse) Write(data []byte) (int, error) {
+	n, err := w.ResponseRecorder.Write(data)
+	if strings.Contains(string(data), "first") {
+		w.once.Do(func() { close(w.first) })
+	}
+	return n, err
+}
+
+func TestGateway_CustomerStreamCancellationClasses(t *testing.T) {
+	h, receiver := newRecordingHarness(t, false)
+	flushRecording(t, h, "1")
+	release := h.anthropic.hold()
+	defer close(release)
+	start := func(deadline bool) (*recordingStreamResponse, context.CancelFunc, <-chan struct{}) {
+		req := bodyLanguageRequest(bodyConfiguredCaller, strings.NewReader(unaryBody))
+		req.Header.Set(providerv4.HeaderStreaming, "true")
+		var ctx context.Context
+		var cancel context.CancelFunc
+		if deadline {
+			ctx, cancel = context.WithTimeout(req.Context(), 2*time.Second)
+		} else {
+			ctx, cancel = context.WithCancel(req.Context())
+		}
+		w := &recordingStreamResponse{ResponseRecorder: httptest.NewRecorder(), first: make(chan struct{})}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			h.gateway.Handler().ServeHTTP(w, req.WithContext(ctx))
+		}()
+		return w, cancel, done
+	}
+	explicit, cancel, done := start(false)
+	defer cancel()
+	timed, cleanup, expired := start(true)
+	defer cleanup()
+	for _, w := range []*recordingStreamResponse{explicit, timed} {
+		select {
+		case <-w.first:
+		case <-time.After(4 * time.Second):
+			t.Fatal("stream did not return first delta")
+		}
+	}
+	cancel()
+	for _, ended := range []<-chan struct{}{done, expired} {
+		select {
+		case <-ended:
+		case <-time.After(4 * time.Second):
+			t.Fatal("stream did not terminate")
+		}
+	}
+	require.Equal(t, http.StatusOK, explicit.Code)
+	require.Equal(t, http.StatusOK, timed.Code)
+	require.Eventually(t, func() bool {
+		flushRecording(t, h, "1")
+		receiver.mu.Lock()
+		defer receiver.mu.Unlock()
+		return len(receiver.spans["1"]) == 2
+	}, 4*time.Second, 20*time.Millisecond)
+	receiver.mu.Lock()
+	defer receiver.mu.Unlock()
+	assert.Equal(t, map[string]uint64{"canceled": 1, "timeout": 1}, receiver.durations["1"])
+}
+
+func TestGateway_CustomerCacheCapacityOmission(t *testing.T) {
+	h, recv := newRecordingHarness(t, false)
+	for i := 0; i < 64; i++ {
+		ns := fmt.Sprintf("stacks-%d", 100+i)
+		token, err := h.host.ServiceToken(testInternalService, ns)
+		require.NoError(t, err)
+		route := strings.Replace(h.url("language-model"), testNamespace, ns, 1)
+		status, body := do(t, languageRequest(t, t.Context(), route, unaryBody, false, accessToken(token)))
+		require.Equal(t, http.StatusOK, status, body)
+	}
+	status, body := do(t, languageRequest(t, t.Context(), h.url("language-model"), unaryBody, false, accessToken(h.serviceToken(t, testInternalService))))
+	require.Equal(t, http.StatusOK, status, body)
+	assert.Contains(t, body, "hello")
+	assert.Contains(t, h.metrics(t), `grafana_ai_gateway_customer_recording_omissions_total{reason="cache_capacity",signal="all"} 1`)
+	recv.mu.Lock()
+	defer recv.mu.Unlock()
+	assert.Zero(t, recv.reads[testNamespace])
+}
+
+func TestGateway_CustomerImmediateErrorClasses(t *testing.T) {
+	h, receiver := newRecordingHarness(t, false)
+	var status atomic.Int32
+	useNativeAnthropicHandler(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(int(status.Load()))
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"api_error","message":"private-failure-canary"}}`)
+	}))
+	user := bearer(h.host.AddServiceAccount("user-canary", testNamespace))
+	for _, code := range []int{http.StatusTooManyRequests, http.StatusRequestTimeout} {
+		status.Store(int32(code))
+		req := byokRequest(t, h, []any{map[string]any{"apiKey": endpointCatalogKey}}, false, user)
+		got, _ := do(t, req)
+		assert.GreaterOrEqual(t, got, 400)
+	}
+	flushRecording(t, h, "1")
+	receiver.mu.Lock()
+	defer receiver.mu.Unlock()
+	assert.Equal(t, map[string]uint64{"rate_limited": 1, "timeout": 1}, receiver.durations["1"])
 }

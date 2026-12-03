@@ -44,7 +44,12 @@ func customerObserver(acquire recordingClientResolver, selected execution.Select
 			ContextProvider: func(context.Context) agentmiddleware.ContextInfo {
 				return agentmiddleware.ContextInfo{ConversationID: conversation}
 			},
-			GenerationFilter: customerGeneration,
+			GenerationFilter: func(input agentmiddleware.GenerationFilterInput) agento11y.Generation {
+				if input.Canceled {
+					record.MarkCanceled()
+				}
+				return customerGeneration(input)
+			},
 			OnRecordComplete: record.Complete,
 		}), record
 	}
