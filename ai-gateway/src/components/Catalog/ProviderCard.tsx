@@ -22,7 +22,6 @@ interface Props {
   onRemoveModel: (id: string) => void;
   listingRevision?: string;
   listModels?: () => Promise<ProviderModelListing>;
-  documentedIDs?: string[];
   onAddModel: (providerModel: string) => Promise<void>;
   addError: (providerModel: string) => string | undefined;
   onSaveServing: (provider: Provider) => Promise<void>;
@@ -84,7 +83,6 @@ export function ProviderCard(props: Props) {
           provider={provider}
           readOnly={readOnly}
           listModels={props.listModels}
-          documentedIDs={props.documentedIDs}
           listingRevision={props.listingRevision}
           onSave={props.onSaveServing}
         />
@@ -133,7 +131,7 @@ export function ProviderCard(props: Props) {
           onAdd={props.onAddModel}
           addError={props.addError}
           listModels={props.listModels}
-          documentedIDs={props.documentedIDs}
+          vertex={isVertex}
           listingRevision={props.listingRevision}
         />
       )}
@@ -147,11 +145,11 @@ interface QuickAddProps {
   onAdd: (providerModel: string) => Promise<void>;
   listModels?: () => Promise<ProviderModelListing>;
   listingRevision?: string;
-  documentedIDs?: string[];
+  vertex: boolean;
   addError: (providerModel: string) => string | undefined;
 }
 
-function QuickAdd({ name, label, onAdd, addError, listModels, documentedIDs, listingRevision }: QuickAddProps) {
+function QuickAdd({ name, label, onAdd, addError, listModels, vertex, listingRevision }: QuickAddProps) {
   const s = useStyles2(getStyles);
   const [value, setValue] = useState('');
   const [refusal, setRefusal] = useState<string>();
@@ -198,7 +196,7 @@ function QuickAdd({ name, label, onAdd, addError, listModels, documentedIDs, lis
         error={error}
         noMargin
       >
-        {listModels || documentedIDs ? (
+        {listModels ? (
           <ModelPicker
             key={listingRevision}
             label={fieldLabel}
@@ -206,7 +204,7 @@ function QuickAdd({ name, label, onAdd, addError, listModels, documentedIDs, lis
             onChange={setModel}
             onBlur={leaveModel}
             listModels={listModels}
-            documentedIDs={documentedIDs}
+            vertex={vertex}
           />
         ) : (
           <Input

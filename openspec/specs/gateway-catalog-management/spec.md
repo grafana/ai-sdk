@@ -206,7 +206,7 @@ The saved page SHALL explain that health checks listings, not inference. It SHAL
 - **THEN** the page SHALL label the provider outcome as a publisher listing read, and show that access to each target was not checked without treating it as unhealthy
 
 ### Requirement: Browse models when adding to a saved provider
-A writer with read, update, and `modelcatalogs/available-models:get` access SHALL be able to search a saved provider's listing and type a custom ID in the same model ID field. For a non-Vertex provider, opening the list SHALL fetch once or reuse a pending request for the same saved provider. Vertex SHALL use the documented suggestions instead. Focusing alone and filtering an open list SHALL NOT request a listing. Selecting a result SHALL fill the field without saving.
+A writer with read, update, and `modelcatalogs/available-models:get` access SHALL be able to search a saved provider's listing and type a custom ID in the same model ID field. Opening the list SHALL fetch once or reuse a pending request for the same saved provider. Focusing alone and filtering an open list SHALL NOT request a listing. Selecting a result SHALL fill the field without saving.
 
 #### Scenario: Writer adds a listed model
 - **WHEN** the writer opens the model ID field and searches the returned IDs
@@ -266,7 +266,7 @@ Each saved provider card SHALL show its saved serving mode and explain the quali
 
 #### Scenario: Writer edits the blocklist in serve-every mode
 - **WHEN** a writer opens a provider card in serve-every mode
-- **THEN** the editor SHALL show the saved blocklist and accept a typed ID, with suggestions only when the writer may list provider models; for Vertex, use the documented examples and no listing action
+- **THEN** the editor SHALL show the saved blocklist and accept a typed ID, with suggestions only when the writer may list provider models
 
 #### Scenario: Read-only catalog
 - **WHEN** a user can read but not update the catalog
@@ -310,15 +310,15 @@ The shared create and connect form SHALL support Vertex with public project and 
 - **AND** neither SHALL change other providers or show the stored credential on read
 
 ### Requirement: Documented Claude suggestions for a saved Vertex account
-The saved Vertex model field SHALL allow manual entry of exact model IDs, even without suggestions, subject to ordinary validation. When the writer may browse, its add-model or add-blocked-ID picker SHALL offer only evidence-backed examples for the saved location and label them as documented IDs whose project access is not checked. It SHALL NOT call a listing or health action to show them. This does not change which IDs can be saved or invoked.
+The saved Vertex picker SHALL call the existing writer listing action only when explicitly opened. It SHALL show only the returned Claude IDs and state that project access is not checked. It SHALL allow manual entry on every outcome and SHALL NOT issue requests on typing, save, or page arrival.
 
 #### Scenario: Picker has a documented ID at the saved location
 - **WHEN** a permitted writer opens the Vertex picker
-- **THEN** it SHALL show applicable documented examples independently of a provider listing
+- **THEN** it SHALL show applicable IDs only from the saved account's live listing
 - **AND** choosing a suggestion SHALL fill the field but neither save nor probe
 
 #### Scenario: An ID or location has no evidence
-- **WHEN** the app has no documented suggestion for the location or the desired ID is absent
+- **WHEN** the listing returns no matching suggestion for the location or the desired ID is absent
 - **THEN** the writer SHALL still be able to type and save any ID passing the existing validation
 
 ### Requirement: Select an explicit publisher on Vertex model targets

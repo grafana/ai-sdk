@@ -387,9 +387,10 @@ for the platform requirements and Grafana Cloud access policy scope.
 #### Save a Claude on Vertex account
 
 In the Gateway app, connect **Google Vertex AI**, edit the project or location,
-or replace the service-account credential. The model picker shows documented
-Anthropic Claude IDs for the saved location. You can always enter a bare
-Claude ID with the Anthropic publisher selected. To set up the project, see [Google's Claude guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/use-claude).
+or replace the service-account credential. Opening the model picker reads
+the Anthropic publisher listing using the saved account and suggests models
+with documented IDs for the saved location. You can always enter a bare Claude
+ID with the Anthropic publisher selected. To set up the project, see [Google's Claude guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/use-claude).
 The project must enable Vertex AI and Claude access, and the service account
 needs `aiplatform.endpoints.predict` for inference.
 
@@ -438,8 +439,9 @@ also matches other spellings that resolve to the same model for that publisher.
 **Check health** uses the saved service account to read one Anthropic Model
 Garden publisher listing page. This doesn't verify project entitlement,
 regional access, quota, or billing. Vertex targets remain `notChecked`.
-Saving never exchanges a token, and the Vertex `available-models` action
-returns `notChecked` without contacting Google.
+Saving never exchanges a token. The picker uses `available-models` to read
+the listing within its page and time limits; it does not call a model or
+check entitlement.
 
 Discovery preserves configured models. A connection serving unlisted models
 can also show a qualified hint when an observed publisher row maps to a

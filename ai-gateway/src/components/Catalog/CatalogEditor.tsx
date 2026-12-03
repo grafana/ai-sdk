@@ -6,7 +6,6 @@ import { ModelDrawer } from './ModelDrawer';
 import { ProviderCard } from './ProviderCard';
 import { ReplaceKeyModal } from './ReplaceKeyModal';
 import { EditVertexModal, ReplaceVertexCredentialModal } from './VertexProviderModals';
-import { vertexSuggestions } from './vertexSuggestions';
 import {
   CatalogChange,
   fallbackUsers,
@@ -143,16 +142,7 @@ export function CatalogEditor({ spec, keys, health, readOnly, listingRevision, l
           health={health}
           readOnly={readOnly}
           listingRevision={listingRevision}
-          listModels={
-            provider.type !== ProviderType.Vertex && keys.includes(name) && listModels
-              ? () => listSavedModels(name, listModels)
-              : undefined
-          }
-          documentedIDs={
-            provider.type === ProviderType.Vertex && keys.includes(name) && listModels
-              ? vertexSuggestions(provider.location)
-              : undefined
-          }
+          listModels={keys.includes(name) && listModels ? () => listSavedModels(name, listModels) : undefined}
           removeBlocked={removeBlocked(name)}
           onOpenModel={(id) => setDialog({ kind: 'model', id })}
           onRemoveModel={(id) => setDialog({ kind: 'removeModel', id })}

@@ -102,8 +102,8 @@ test('Grafana authorizes saved Vertex routes and retains only secure names on AP
     });
     await safeBody(await accounts.Editor.post(`${url}/available-models?provider=gcp`), 403);
     expect(await safeBody(await accounts.Admin.post(`${url}/available-models?provider=gcp`), 200)).toEqual({
-      status: 'notChecked',
-      modelIds: [],
+      status: 'ok',
+      modelIds: ['claude-sonnet-4-6'],
     });
 
     const edit = {
@@ -164,6 +164,10 @@ test('Grafana authorizes saved Vertex routes and retains only secure names on AP
     const refusedListing = await safeBody(await accounts.Admin.post(`${url}/health`), 200);
     expect(refusedListing.providers.gcp).toBe('refused');
     expect(refusedListing.models.team.primary).toBe('notChecked');
+    expect(await safeBody(await accounts.Admin.post(`${url}/available-models?provider=gcp`), 200)).toEqual({
+      status: 'refused',
+      modelIds: [],
+    });
     await safeBody(await accounts.Viewer.delete(url), 403);
   } finally {
     const deleted = await accounts.Admin.delete(url);

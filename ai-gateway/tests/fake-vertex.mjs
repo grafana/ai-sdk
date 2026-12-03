@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 
 const oid = 'oauth2.googleapis.com';
 const vertex = 'aiplatform.googleapis.com';
-const issuer = /^e2e-saved-vertex-(first|rotated)@example\.invalid$/;
+const issuer = /^e2e-saved-vertex-(first|rotated|picker|picker-refused)@example\.invalid$/;
 const bearer = 'synthetic-e2e-vertex-';
 const json = (res, status, body) =>
   res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
@@ -29,15 +29,28 @@ createServer(async (req, res) => {
     }
     return json(res, 401, { error: 'invalid_grant' });
   }
-  if (
+  const isPublisherList =
     req.headers.host === vertex &&
     req.method === 'GET' &&
     req.url === '/v1beta1/publishers/anthropic/models?pageSize=100' &&
-    !req.headers['x-goog-user-project']
+    !req.headers['x-goog-user-project'];
+  if (
+    req.headers.host === vertex &&
+    !isPublisherList &&
+    req.headers.authorization?.startsWith('Bearer ' + bearer + 'picker')
   ) {
+    console.error('unexpected model request by the Vertex picker test');
+    return json(res, 400, { error: 'expected publisher listing only' });
+  }
+  if (isPublisherList) {
     if (req.headers.authorization === 'Bearer ' + bearer + 'first') {
       return json(res, 200, {
         publisherModels: [{ name: 'publishers/anthropic/models/claude-sonnet-4-6', versionId: '1' }],
+      });
+    }
+    if (req.headers.authorization === 'Bearer ' + bearer + 'picker') {
+      return json(res, 200, {
+        publisherModels: [{ name: 'publishers/anthropic/models/claude-opus-4-6', versionId: '1' }],
       });
     }
     return json(res, 403, { error: { message: 'synthetic listing refusal' } });

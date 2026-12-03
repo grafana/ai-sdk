@@ -302,15 +302,18 @@ test.describe('model catalog page', () => {
       generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' });
     const privateKey = key();
     const replacement = key();
-    const account = 'e2e-saved-vertex-first@example.invalid';
-    const rotated = 'e2e-saved-vertex-rotated@example.invalid';
+    const account = 'e2e-saved-vertex-picker@example.invalid';
+    const rotated = 'e2e-saved-vertex-picker-refused@example.invalid';
     await gotoPage(`/${ROUTES.Catalogs}`);
     await page.getByRole('link', { name: 'New catalog' }).click();
     const watch = keyWatch(page);
     const probes: string[] = [];
     page.on('request', (request) => {
       const { pathname } = new URL(request.url());
-      if (pathname.includes(`${CATALOGS}/`) && /\/(health|available-models|config)$/.test(pathname)) {
+      if (
+        pathname.includes(`${CATALOGS}/`) &&
+        /\/(health|available-models|config|language-model|messages|completions)$/.test(pathname)
+      ) {
         probes.push(request.url());
       }
     });
@@ -331,16 +334,38 @@ test.describe('model catalog page', () => {
     await dialog.getByRole('button', { name: 'Save connection' }).click();
     expect((await edit).request().postDataJSON()).not.toHaveProperty('secure');
     await expect(provider.getByText('e2e-saved-project · us-east5')).toBeVisible();
+    await provider.getByRole('switch', { name: 'Serve every model' }).press('Space');
+    const model = provider.getByRole('combobox', { name: 'Add a model to vertex' });
+    await expect(model).toBeVisible();
+    expect(probes).toEqual([]);
+    const expectPicker = () =>
+      page.waitForResponse((response) => isCatalogWrite('POST', `${name}/available-models`)(response.request()));
+    const listed = expectPicker();
+    await model.click();
+    const listing = await listed;
+    expect(listing.request().postData()).toBeNull();
+    expect(await listing.json()).toEqual({ status: 'ok', modelIds: ['claude-opus-4-6'] });
+    await expect(provider.getByText(/Project access not checked/)).toBeVisible();
+    await expect(provider.getByRole('option', { name: 'claude-opus-4-6' })).toBeVisible();
+    await expect(provider.getByRole('option', { name: 'claude-haiku-4-5@20251001' })).toHaveCount(0);
+    await model.press('Escape');
     await provider.getByRole('button', { name: 'Replace credential' }).click();
     await expect(dialog.getByLabel('Service-account private key')).toHaveValue('');
     await dialog.getByLabel('Service-account email').fill(rotated);
     await dialog.getByLabel('Service-account private key').fill(replacement);
     await dialog.getByRole('button', { name: 'Save credential' }).click();
     await expect(dialog).not.toBeVisible();
-    await provider.getByRole('switch', { name: 'Serve every model' }).press('Space');
-    const model = provider.getByRole('combobox', { name: 'Add a model to vertex' });
+    expect(probes).toHaveLength(1);
+    for (const credential of [account, rotated, privateKey, replacement, 'PRIVATE KEY']) {
+      await watch.nowhere(credential);
+    }
+    await page.reload();
+    await expect(model).toBeVisible();
+    expect(probes).toHaveLength(1);
+    const refused = expectPicker();
     await model.click();
-    await expect(provider.getByText('Documented Claude IDs. Project access not checked.')).toBeVisible();
+    expect(await (await refused).json()).toEqual({ status: 'refused', modelIds: [] });
+    await expect(provider.getByText('The provider did not return a usable model listing.')).toBeVisible();
     const added = page.waitForRequest(isCatalogWrite('PUT', name));
     await addModel(page, 'vertex', 'claude-manual@20251201');
     expect((await added).postDataJSON().spec.models['claude-manual@20251201'].primary).toEqual({
@@ -348,10 +373,11 @@ test.describe('model catalog page', () => {
       publisher: 'anthropic',
       model: 'claude-manual@20251201',
     });
-    expect(probes).toEqual([]);
-    for (const credential of [account, rotated, privateKey, replacement, 'PRIVATE KEY']) {
-      await watch.nowhere(credential);
-    }
+    expect(probes.map((url) => new URL(url).pathname.split('/').at(-1))).toEqual([
+      'available-models',
+      'available-models',
+    ]);
+    await expect(page.locator('body')).not.toContainText('PRIVATE KEY');
   });
 
   test('an Admin edits a catalog one change at a time and keeps or replaces its key', async ({

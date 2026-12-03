@@ -73,7 +73,7 @@ func TestSelectStackCatalog_VertexQualifiedSelectorAndExplicitFallback(t *testin
 	}
 }
 
-func TestCatalogVertex_DisabledDiscoveryAndWriterInventoryDoNotProbe(t *testing.T) {
+func TestCatalogVertex_DisabledDiscoveryDoesNotProbe(t *testing.T) {
 	stack := savedVertexStack(t, "unprobed-vertex@example.invalid")
 	vertex := stack.Spec.Providers["claude"]
 	vertex.ServeAllModels = new(false)
@@ -85,7 +85,7 @@ func TestCatalogVertex_DisabledDiscoveryAndWriterInventoryDoNotProbe(t *testing.
 	balanced.Fallback = nil
 	stack.Spec.Models["balanced"] = balanced
 	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		t.Error("unsupported Vertex listing must not send a request")
+		t.Error("disabled Vertex discovery must not send a request")
 		return nil, context.Canceled
 	})
 	ctx := callerContext(t, gatewayauth.CatalogAccounts)
@@ -95,11 +95,6 @@ func TestCatalogVertex_DisabledDiscoveryAndWriterInventoryDoNotProbe(t *testing.
 	require.Len(t, models, 2)
 	assert.Equal(t, "balanced", models[0].ID)
 	assert.Equal(t, "vertex", models[0].Candidates[0].Provider)
-	checker := NewCatalogHealthChecker(transport, outbound.CustomEndpoints{})
-	inventory, err := checker.AvailableModels(ctx, "stack", stack, "claude")
-	require.NoError(t, err)
-	assert.Equal(t, ListingNotChecked, inventory.Status)
-	assert.Equal(t, []string{}, inventory.ModelIDs)
 }
 
 func TestSelectStackCatalog_VertexFailuresAndFallback(t *testing.T) {

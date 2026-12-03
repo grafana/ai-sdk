@@ -44,6 +44,20 @@ func vertexDiscoveryIDs(location string) []string {
 	}
 }
 
+func vertexWriterModelIDs(location string) []string {
+	ids := vertexDiscoveryIDs(location)
+	switch location {
+	case "global":
+		return append(ids, "claude-opus-4-6", "claude-opus-4-8", "claude-opus-5-5", "claude-sonnet-5-5")
+	case "us", "eu":
+		return append(ids, "claude-opus-4-8", "claude-opus-5-5", "claude-sonnet-5-5")
+	case "us-east5", "europe-west1", "asia-southeast1":
+		return append(ids, "claude-opus-4-6")
+	default:
+		return nil
+	}
+}
+
 type probeRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f probeRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
@@ -195,32 +209,43 @@ func (c *CatalogHealthChecker) vertexHealth(ctx context.Context, provider config
 	return providerHealth{status: status}
 }
 
-func (c *CatalogHealthChecker) vertexInventory(ctx context.Context, provider config.Provider, key string, wanted []string, containsKey func(string) bool) ([]string, bool) {
+func (c *CatalogHealthChecker) vertexInventory(ctx context.Context, provider config.Provider, key string, wanted []string, containsKey func(string) bool) (CatalogProviderModels, bool) {
 	ctx, cancel := context.WithTimeout(ctx, listingProviderTimeout)
 	defer cancel()
+	result := CatalogProviderModels{ModelIDs: make([]string, 0, len(wanted))}
 	token, status := c.vertexListingToken(ctx, provider, key)
 	if status != HealthOK {
-		return nil, false
+		result.Status = ListingStatus(status)
+		return result, false
 	}
 	containsCredential := func(value string) bool { return containsKey(value) || strings.Contains(value, token) }
 	seen := make(map[string]struct{}, vertexListingPages)
-	ids := make([]string, 0, len(wanted))
+	omitted := false
+	validPage := false
 	var cursor string
 	for range vertexListingPages {
 		page, outcome := c.vertexPublisherPage(ctx, token, cursor)
 		if outcome != HealthOK {
-			slices.Sort(ids)
-			return ids, false
+			result.Status = ListingStatus(outcome)
+			if validPage {
+				result.Status = ListingPartial
+			}
+			slices.Sort(result.ModelIDs)
+			return result, false
 		}
+		validPage = true
 		for _, row := range page.Models {
 			id, anthropic := strings.CutPrefix(row.Name, vertexPublisherPrefix)
-			if anthropic && slices.Contains(wanted, id) && !slices.Contains(ids, id) &&
-				!containsCredential(row.Name) {
-				ids = append(ids, id)
+			if !anthropic || !slices.Contains(wanted, id) || containsCredential(row.Name) {
+				omitted = true
+				continue
+			}
+			if !slices.Contains(result.ModelIDs, id) {
+				result.ModelIDs = append(result.ModelIDs, id)
 			}
 		}
 		cursor = page.Next
-		if len(ids) == len(wanted) || cursor == "" || len(cursor) > listingCursorBytes ||
+		if len(result.ModelIDs) == len(wanted) || cursor == "" || len(cursor) > listingCursorBytes ||
 			strings.ContainsFunc(cursor, unsafeListingRune) || containsCredential(cursor) ||
 			(strings.HasPrefix(cursor, "eyJ") && strings.Count(cursor, ".") == 2) {
 			break
@@ -230,6 +255,10 @@ func (c *CatalogHealthChecker) vertexInventory(ctx context.Context, provider con
 		}
 		seen[cursor] = struct{}{}
 	}
-	slices.Sort(ids)
-	return ids, ctx.Err() == nil
+	result.Status = ListingOK
+	if omitted || cursor != "" {
+		result.Status = ListingPartial
+	}
+	slices.Sort(result.ModelIDs)
+	return result, ctx.Err() == nil
 }

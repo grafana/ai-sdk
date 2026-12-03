@@ -80,8 +80,12 @@ grep -q 'available=true' <<<"$api_access" || fail "Grafana gave the plugin no AP
 if grep -F -- "$catalog_key_sentinel" >/dev/null <<<"$plugin_logs"; then
   fail "the plugin logged a catalog key"
 fi
-if grep -Eq 'e2e-saved-vertex-(first|rotated)@example\.invalid|synthetic-e2e-vertex-' <<<"$plugin_logs"; then
+if grep -Eq 'e2e-saved-vertex-(first|rotated|picker|picker-refused)@example\.invalid|synthetic-e2e-vertex-' <<<"$plugin_logs"; then
   fail "the plugin logged a Vertex credential marker"
+fi
+vertex_fixture_logs=$("${compose[@]}" logs fake-vertex)
+if grep -Fq 'unexpected model request by the Vertex picker test' <<<"$vertex_fixture_logs"; then
+  fail "the Vertex picker attempted a model request"
 fi
 if grep -F -- "$middleware_config_sentinel" >/dev/null <<<"$plugin_logs"; then
   fail "the plugin logged a Middleware config value"

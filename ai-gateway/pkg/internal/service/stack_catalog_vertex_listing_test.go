@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -151,6 +152,90 @@ func TestCatalogVertexPublisherHealth(t *testing.T) {
 			assert.NotContains(t, string(payload), bearer)
 		})
 	}
+}
+
+func TestCatalogVertexWriterInventory(t *testing.T) {
+	const issuer, bearer = "picker-account@example.invalid", "picker-secret-bearer"
+	for _, tc := range []struct {
+		name, first, next       string
+		firstStatus, nextStatus int
+		want                    ListingStatus
+		ids                     []string
+	}{
+		{name: "live pages include independently mapped model", first: `{"nextPageToken":"next+/%="}`,
+			next: `{"publisherModels":[{"name":"publishers/anthropic/models/claude-opus-4-6","versionId":"4"},` + testVertexSonnetRow + `]}`,
+			want: ListingOK, ids: []string{"claude-opus-4-6", "claude-sonnet-4-6"}},
+		{name: "partial because row is unknown or outside region",
+			first: `{"publisherModels":[` + testVertexOpusRow + `,{"name":"publishers/anthropic/models/unknown","versionId":"20251001"},` + testVertexSonnetRow + `]}`,
+			want:  ListingPartial, ids: []string{"claude-sonnet-4-6"}},
+		{name: "partial after later refusal", first: `{"publisherModels":[` + testVertexSonnetRow + `],"nextPageToken":"next+/%="}`,
+			next: bearer, nextStatus: http.StatusForbidden, want: ListingPartial, ids: []string{"claude-sonnet-4-6"}},
+		{name: "valid empty listing", first: `{}`, want: ListingOK, ids: []string{}},
+		{name: "all rows unmapped are not an authoritative empty list",
+			first: `{"publisherModels":[{"name":"publishers/anthropic/models/claude-haiku-4-5","versionId":"20251001"}]}`,
+			want:  ListingPartial, ids: []string{}},
+		{name: "credential in cursor is not forwarded", first: `{"nextPageToken":"foreshadow-` + issuer + `"}`,
+			want: ListingPartial, ids: []string{}},
+		{name: "publisher denied", first: issuer + bearer, firstStatus: http.StatusForbidden, want: ListingRefused, ids: []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stack := savedVertexStack(t, issuer)
+			p := stack.Spec.Providers["claude"]
+			p.Location, p.ServeAllModels = new("us-east5"), new(false)
+			stack.Spec.Providers["claude"] = p
+			var calls []string
+			checker := NewCatalogHealthChecker(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == "oauth2.googleapis.com" {
+					calls = append(calls, "token")
+					assert.Equal(t, issuer, vertexTestOAuthIssuer(t, req))
+					return listingResponse(200, `{"access_token":"`+bearer+`","token_type":"Bearer"}`), nil
+				}
+				if req.Method != http.MethodGet || req.URL.Path != "/v1beta1/publishers/anthropic/models" {
+					t.Error("writer listing must not invoke a model")
+					return nil, errors.New("unexpected outbound call")
+				}
+				cursor := req.URL.Query().Get("pageToken")
+				calls = append(calls, cursor)
+				if cursor == "" {
+					vertexTestListRequest(t, req, bearer, "")
+					return listingResponse(cmp.Or(tc.firstStatus, http.StatusOK), tc.first), nil
+				}
+				vertexTestListRequest(t, req, bearer, "next+/%=")
+				return listingResponse(cmp.Or(tc.nextStatus, http.StatusOK), tc.next), nil
+			}), outbound.CustomEndpoints{})
+			wantCalls := []string{"token", ""}
+			if tc.next != "" {
+				wantCalls = append(wantCalls, "next+/%=")
+			}
+			for range 2 {
+				got, err := checker.AvailableModels(t.Context(), "stack", stack, "claude")
+				require.NoError(t, err)
+				assert.Equal(t, CatalogProviderModels{Status: tc.want, ModelIDs: tc.ids}, got)
+			}
+			assert.Equal(t, append(slices.Clone(wantCalls), wantCalls...), calls, "writer listing is neither cached nor gated by discovery opt-in")
+		})
+	}
+}
+
+func TestCatalogVertexWriterInventory_CanceledReadStopsPaging(t *testing.T) {
+	stack := savedVertexStack(t, "canceled-picker@example.invalid")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var calls []string
+	checker := NewCatalogHealthChecker(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls = append(calls, req.URL.Host)
+		if req.URL.Host == "oauth2.googleapis.com" {
+			return listingResponse(200, `{"access_token":"cancel-picker-bearer","token_type":"Bearer"}`), nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: failingVertexRead(func() error {
+			cancel()
+			return req.Context().Err()
+		})}, nil
+	}), outbound.CustomEndpoints{})
+	got, err := checker.AvailableModels(ctx, "stack", stack, "claude")
+	require.NoError(t, err)
+	assert.Equal(t, CatalogProviderModels{Status: ListingNotChecked, ModelIDs: []string{}}, got)
+	assert.Equal(t, []string{"oauth2.googleapis.com", "aiplatform.googleapis.com"}, calls)
 }
 
 func TestCatalogVertexDiscoveryEvidenceAndCache(t *testing.T) {

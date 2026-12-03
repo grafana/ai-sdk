@@ -374,4 +374,20 @@ An explicit health check SHALL validate and use only the checked parent's saved 
 
 #### Scenario: Authorized writer requests Vertex inventory
 - **WHEN** `available-models` selects a saved Vertex provider
-- **THEN** it SHALL return `notChecked` and an empty `modelIds` array without Vertex requests, regardless of the latest health or discovery result
+- **THEN** it SHALL use the named account to read a bounded live publisher listing, without consulting the latest health or discovery result
+
+### Requirement: Vertex writer inventory uses observed Claude identifiers
+The named writer inventory action SHALL use only the checked parent's saved credential and the same fixed token and publisher listing endpoints as health. It SHALL return only observed publisher rows that map to documented bare Claude IDs for the saved location. It SHALL NOT invoke a model, count tokens, or check project entitlement. The action SHALL NOT consult or populate the discovery cache.
+
+#### Scenario: Saved provider serves listed models only
+- **WHEN** a writer opens a saved Vertex picker without opting into unlisted serving
+- **THEN** the named account's live listing SHALL still be available behind the existing writer permissions and listing limits
+
+#### Scenario: Publisher inventory is incomplete
+- **WHEN** a publisher row cannot be mapped, safely returned or verified for the location, or traversal stops without exhausting available pages after a valid response
+- **THEN** the writer inventory SHALL return `partial` with only the safe bare IDs observed within the budget
+- **AND** it SHALL NOT use static examples or fabricate invocation versions
+
+#### Scenario: Empty publisher page
+- **WHEN** a valid response contains no rows and no continuation, and no prior rows or pages were omitted
+- **THEN** inventory SHALL return `ok` and an empty array without implying that invocation is unavailable

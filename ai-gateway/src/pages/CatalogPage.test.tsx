@@ -213,23 +213,32 @@ describe('pages/CatalogPage', () => {
     expect(listProviderModels).not.toHaveBeenCalled();
   });
 
-  test.each(['us-east5', 'unmapped-region'])(
-    'offers offline Vertex model hints or manual entry in %s',
-    async (location) => {
+  test.each(['partial', 'ok', 'refused'] as const)(
+    'opens live Vertex suggestions once and accepts manual entry for %s',
+    async (status) => {
       signInAs(OrgRole.Admin, ALL);
-      jest.mocked(getModelCatalog).mockResolvedValue({
-        ...storedVertex,
-        spec: { ...storedVertex.spec, providers: { studio: { ...storedVertex.spec.providers.studio, location } } },
+      jest.mocked(getModelCatalog).mockResolvedValue(storedVertex);
+      jest.mocked(listProviderModels).mockResolvedValue({
+        status,
+        modelIds: status === 'partial' ? ['claude-opus-4-6'] : [],
       });
       await openPage();
       const input = card('studio').getByRole('combobox', { name: 'Add a model to studio' });
+      expect(listProviderModels).not.toHaveBeenCalled();
+      type(input, 'claude');
+      expect(listProviderModels).not.toHaveBeenCalled();
       fireEvent.click(input);
-      if (location === 'us-east5') {
-        expect(card('studio').getByText('Documented Claude IDs. Project access not checked.')).toBeInTheDocument();
-        fireEvent.click(card('studio').getByRole('option', { name: 'claude-haiku-4-5@20251001' }));
-        expect(input).toHaveValue('claude-haiku-4-5@20251001');
+      await waitFor(() => expect(listProviderModels).toHaveBeenCalledWith('team', 'studio'));
+      if (status === 'partial') {
+        await card('studio').findByText(/listing is incomplete/);
+        expect(card('studio').getByText(/Project access not checked/)).toBeInTheDocument();
+        expect(card('studio').queryByRole('option', { name: 'claude-haiku-4-5@20251001' })).not.toBeInTheDocument();
+        type(input, 'opus');
+        fireEvent.click(card('studio').getByRole('option', { name: 'claude-opus-4-6' }));
+        expect(input).toHaveValue('claude-opus-4-6');
       } else {
-        expect(card('studio').getByText(/No documented suggestions for this location/)).toBeInTheDocument();
+        await card('studio').findByText(status === 'ok' ? /no models/i : /usable model listing/);
+        fireEvent.keyDown(input, { key: 'Escape' });
       }
       expect(updateModelCatalog).not.toHaveBeenCalled();
       type(input, 'claude-manual-id@20250301');
@@ -241,9 +250,42 @@ describe('pages/CatalogPage', () => {
         model: 'claude-manual-id@20250301',
       });
       expect(lastUpdate()[2]).toEqual({});
-      expect(listProviderModels).not.toHaveBeenCalled();
+      expect(listProviderModels).toHaveBeenCalledTimes(1);
+      expect(checkModelCatalogHealth).not.toHaveBeenCalled();
     }
   );
+
+  test('reopens a pending Vertex list once and discards it after rotation', async () => {
+    signInAs(OrgRole.Admin, ALL);
+    jest.mocked(getModelCatalog).mockResolvedValue(storedVertex);
+    let complete!: (listing: ProviderModelListing) => void;
+    jest
+      .mocked(listProviderModels)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          complete = resolve;
+        })
+      )
+      .mockResolvedValueOnce({ status: 'ok', modelIds: ['claude-opus-4-6'] });
+    await openPage();
+    const input = () => card('studio').getByRole('combobox', { name: 'Add a model to studio' });
+    fireEvent.click(input());
+    fireEvent.keyDown(input(), { key: 'Escape' });
+    fireEvent.click(input());
+    expect(listProviderModels).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(card('studio').getByRole('button', { name: 'Replace credential' }));
+    type(dialog().getByLabelText('Service-account email'), 'rotated@example.invalid');
+    type(dialog().getByLabelText('Service-account private key'), 'test-new-secret');
+    fireEvent.click(dialog().getByRole('button', { name: 'Save credential' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(listProviderModels).toHaveBeenCalledTimes(1);
+    fireEvent.click(input());
+    await card('studio').findByRole('option', { name: 'claude-opus-4-6' });
+    await act(async () => complete({ status: 'ok', modelIds: ['claude-stale-model'] }));
+    expect(card('studio').queryByRole('option', { name: 'claude-stale-model' })).not.toBeInTheDocument();
+    expect(listProviderModels).toHaveBeenCalledTimes(2);
+  });
 
   test('selects the publisher separately on a Vertex primary and fallback', async () => {
     signInAs(OrgRole.Admin, ALL);

@@ -78,19 +78,17 @@ func (c *catalogDiscoveryListings) inventoryIDs(ctx context.Context, key discove
 	if ctx.Err() != nil {
 		return nil
 	}
-	var ids []string
+	var result CatalogProviderModels
 	var cacheable bool
 	if provider.Type == "vertex" {
-		ids, cacheable = c.checker.vertexInventory(ctx, provider, string(stack.Keys[key.provider]), vertexIDs, containsKey)
+		result, cacheable = c.checker.vertexInventory(ctx, provider, string(stack.Keys[key.provider]), vertexIDs, containsKey)
 	} else {
-		var result CatalogProviderModels
 		result, cacheable = c.checker.inventory(ctx, resolveStackProvider(provider, stack, key.provider), containsKey)
-		ids = result.ModelIDs
 	}
 	if key.revision != "" && cacheable {
-		c.remember(key, ids)
+		c.remember(key, result.ModelIDs)
 	}
-	return ids
+	return result.ModelIDs
 }
 
 func (c *catalogDiscoveryListings) appendUnlistedModels(ctx context.Context, stack StackCatalog, index stackIndex, keys []string, infos []catalog.ModelInfo) []catalog.ModelInfo {

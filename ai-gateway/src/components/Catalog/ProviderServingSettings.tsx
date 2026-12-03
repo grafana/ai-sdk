@@ -10,21 +10,12 @@ interface Props {
   provider: Provider;
   readOnly: boolean;
   listModels?: () => Promise<ProviderModelListing>;
-  documentedIDs?: string[];
   listingRevision?: string;
   onSave: (provider: Provider) => Promise<void>;
 }
 
 /** ProviderServingSettings saves changes to a provider's serving mode and blocklist. */
-export function ProviderServingSettings({
-  name,
-  provider,
-  readOnly,
-  listModels,
-  documentedIDs,
-  listingRevision,
-  onSave,
-}: Props) {
+export function ProviderServingSettings({ name, provider, readOnly, listModels, listingRevision, onSave }: Props) {
   const switchID = useId();
   const [modelID, setModelID] = useState('');
   const [saving, setSaving] = useState(false);
@@ -123,7 +114,7 @@ export function ProviderServingSettings({
           <Stack direction="column" gap={1}>
             {serveAllModels && (
               <Stack alignItems="flex-start" gap={1}>
-                {listModels || documentedIDs ? (
+                {listModels ? (
                   <ModelPicker
                     key={listingRevision}
                     label="Add a blocked model ID"
@@ -131,7 +122,7 @@ export function ProviderServingSettings({
                     onChange={setModelID}
                     disabled={saving}
                     listModels={listModels}
-                    documentedIDs={documentedIDs}
+                    vertex={vertex}
                   />
                 ) : (
                   <Input
