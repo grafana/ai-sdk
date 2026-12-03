@@ -223,7 +223,7 @@ A writer with read, update, and `modelcatalogs/available-models:get` access SHAL
 - **AND** the writer adding a model SHALL be able to enter its ID manually
 
 ### Requirement: The listing does not gate manual model entry
-The **Add model** form SHALL accept IDs that are absent from the list, subject to the same validation as manual entry before listing was available. It SHALL show progress, incomplete results, an empty listing, and failure as distinct states without overwriting or disabling manual entry.
+The **Add model** form SHALL accept IDs that are absent from the list, subject to the same validation as manual entry before listing was available. It SHALL show progress, an empty listing, and failure as distinct states without overwriting or disabling manual entry. It SHALL indicate incomplete results except when the Vertex picker has suggestions.
 
 #### Scenario: Writer leaves search without confirming
 - **WHEN** the writer presses Tab or Escape with a suggestion highlighted
@@ -310,11 +310,12 @@ The shared create and connect form SHALL support Vertex with public project and 
 - **AND** neither SHALL change other providers or show the stored credential on read
 
 ### Requirement: Documented Claude suggestions for a saved Vertex account
-The saved Vertex picker SHALL call the existing writer listing action only when explicitly opened. It SHALL show only the returned Claude IDs and state that project access is not checked. It SHALL allow manual entry on every outcome and SHALL NOT issue requests on typing, save, or page arrival.
+The saved Vertex picker SHALL call the existing writer listing action only when explicitly opened. It SHALL show only returned Claude IDs and explain outside the popup that suggestions do not verify project access. It SHALL allow manual entry on every outcome and SHALL NOT issue requests on typing, save, or page arrival.
 
 #### Scenario: Picker has a documented ID at the saved location
 - **WHEN** a permitted writer opens the Vertex picker
 - **THEN** it SHALL show applicable IDs only from the saved account's live listing
+- **AND** when results contain usable IDs, the popup SHALL show the normal list even when the listing is partial, without publisher or incomplete-list warnings
 - **AND** choosing a suggestion SHALL fill the field but neither save nor probe
 
 #### Scenario: An ID or location has no evidence

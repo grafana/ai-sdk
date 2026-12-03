@@ -345,8 +345,10 @@ test.describe('model catalog page', () => {
     const listing = await listed;
     expect(listing.request().postData()).toBeNull();
     expect(await listing.json()).toEqual({ status: 'ok', modelIds: ['claude-opus-4-6'] });
-    await expect(provider.getByText(/Project access not checked/)).toBeVisible();
     await expect(provider.getByRole('option', { name: 'claude-opus-4-6' })).toBeVisible();
+    await expect(provider.getByText('Suggestions don’t verify project access.', { exact: false })).toBeVisible();
+    await expect(provider.getByRole('status')).toHaveCount(0);
+    await expect(provider.getByText(/Anthropic publisher listing|listing is incomplete/i)).toHaveCount(0);
     await expect(provider.getByRole('option', { name: 'claude-haiku-4-5@20251001' })).toHaveCount(0);
     await model.press('Escape');
     await provider.getByRole('button', { name: 'Replace credential' }).click();
@@ -365,7 +367,7 @@ test.describe('model catalog page', () => {
     const refused = expectPicker();
     await model.click();
     expect(await (await refused).json()).toEqual({ status: 'refused', modelIds: [] });
-    await expect(provider.getByText('The provider did not return a usable model listing.')).toBeVisible();
+    await expect(provider.getByRole('status')).toHaveText('Could not list models. Enter a model ID manually.');
     const added = page.waitForRequest(isCatalogWrite('PUT', name));
     await addModel(page, 'vertex', 'claude-manual@20251201');
     expect((await added).postDataJSON().spec.models['claude-manual@20251201'].primary).toEqual({

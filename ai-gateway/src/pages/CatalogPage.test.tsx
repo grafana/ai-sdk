@@ -213,15 +213,19 @@ describe('pages/CatalogPage', () => {
     expect(listProviderModels).not.toHaveBeenCalled();
   });
 
-  test.each(['partial', 'ok', 'refused'] as const)(
-    'opens live Vertex suggestions once and accepts manual entry for %s',
-    async (status) => {
+  test.each([
+    { status: 'ok', modelIds: ['claude-opus-4-6'], message: undefined },
+    { status: 'partial', modelIds: ['claude-opus-4-6'], message: undefined },
+    { status: 'ok', modelIds: [], message: 'No models returned. Enter a model ID manually.' },
+    { status: 'partial', modelIds: [], message: 'No suggestions from this listing. Enter a model ID manually.' },
+    { status: 'refused', modelIds: [], message: 'Could not list models. Enter a model ID manually.' },
+    { status: 'invalidKey', modelIds: [], message: 'Saved credential rejected. Replace it or enter a model ID.' },
+  ] satisfies Array<ProviderModelListing & { message?: string }>)(
+    'opens live Vertex suggestions once and accepts manual entry for $status with IDs $modelIds',
+    async ({ status, modelIds, message }) => {
       signInAs(OrgRole.Admin, ALL);
       jest.mocked(getModelCatalog).mockResolvedValue(storedVertex);
-      jest.mocked(listProviderModels).mockResolvedValue({
-        status,
-        modelIds: status === 'partial' ? ['claude-opus-4-6'] : [],
-      });
+      jest.mocked(listProviderModels).mockResolvedValue({ status, modelIds });
       await openPage();
       const input = card('studio').getByRole('combobox', { name: 'Add a model to studio' });
       expect(listProviderModels).not.toHaveBeenCalled();
@@ -229,16 +233,24 @@ describe('pages/CatalogPage', () => {
       expect(listProviderModels).not.toHaveBeenCalled();
       fireEvent.click(input);
       await waitFor(() => expect(listProviderModels).toHaveBeenCalledWith('team', 'studio'));
-      if (status === 'partial') {
-        await card('studio').findByText(/listing is incomplete/);
-        expect(card('studio').getByText(/Project access not checked/)).toBeInTheDocument();
-        expect(card('studio').queryByRole('option', { name: 'claude-haiku-4-5@20251001' })).not.toBeInTheDocument();
+      if (message) {
+        await card('studio').findByText(message);
+        expect(card('studio').getByRole('status')).toHaveTextContent(message);
+        fireEvent.keyDown(input, { key: 'Escape' });
+      } else {
+        await card('studio').findByRole('option', { name: 'claude-opus-4-6' });
+        expect(card('studio').queryByRole('status')).not.toBeInTheDocument();
+        expect(
+          card('studio').queryByText(/Anthropic publisher listing|listing is incomplete/i)
+        ).not.toBeInTheDocument();
+        expect(card('studio').getAllByRole('option')).toHaveLength(1);
+        type(input, 'no-match');
+        expect(card('studio').getByRole('status')).toHaveTextContent(
+          'No matching models. You can add the ID you typed.'
+        );
         type(input, 'opus');
         fireEvent.click(card('studio').getByRole('option', { name: 'claude-opus-4-6' }));
         expect(input).toHaveValue('claude-opus-4-6');
-      } else {
-        await card('studio').findByText(status === 'ok' ? /no models/i : /usable model listing/);
-        fireEvent.keyDown(input, { key: 'Escape' });
       }
       expect(updateModelCatalog).not.toHaveBeenCalled();
       type(input, 'claude-manual-id@20250301');

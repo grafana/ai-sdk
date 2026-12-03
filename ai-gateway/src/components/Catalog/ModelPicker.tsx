@@ -16,6 +16,15 @@ const MESSAGES: Record<ProviderModelListing['status'], string> = {
   notChecked: 'This provider listing is unavailable.',
 };
 
+const VERTEX_EMPTY_MESSAGES: Record<ProviderModelListing['status'], string> = {
+  ok: 'No models returned. Enter a model ID manually.',
+  partial: 'No suggestions from this listing. Enter a model ID manually.',
+  invalidKey: 'Saved credential rejected. Replace it or enter a model ID.',
+  unreachable: 'Could not reach the provider. Enter a model ID manually.',
+  refused: 'Could not list models. Enter a model ID manually.',
+  notChecked: 'Model listing unavailable. Enter a model ID manually.',
+};
+
 interface Props {
   label: string;
   value: string;
@@ -47,8 +56,8 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
       ? 'Loading provider models…'
       : listing?.kind === 'failed'
         ? listing.message
-        : result && (result.status !== 'ok' || ids.length === 0)
-          ? MESSAGES[result.status]
+        : result && (ids.length === 0 || (!vertex && result.status !== 'ok'))
+          ? (vertex ? VERTEX_EMPTY_MESSAGES : MESSAGES)[result.status]
           : undefined;
 
   useEffect(() => {
@@ -166,9 +175,6 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
       />
       {open && (
         <div className={s.popup}>
-          {vertex && result && (result.status === 'ok' || result.status === 'partial') && (
-            <div className={s.message}>Anthropic publisher listing. Project access not checked.</div>
-          )}
           {message && (
             <div className={s.message} role="status">
               {message}
