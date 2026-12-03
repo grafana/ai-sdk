@@ -309,6 +309,7 @@ A Cloud request SHALL use only its supplied Vertex accounts for a `vertex/anthro
 - **THEN** it SHALL have the form `vertex/anthropic/<model>`, with the exact case-sensitive publisher `anthropic` and a nonempty model remainder
 - **AND** a missing, empty or unsupported publisher or missing model SHALL produce the existing fixed selector error before account validation or provider I/O; there is no legacy `vertex/<model>` alias or publisher inference
 - **AND** only the remainder SHALL reach the native Claude resolver, as model data with any additional slashes preserved and escaped by the adapter
+- **AND** unfamiliar model IDs SHALL retain their literal remainder without an implicit `@latest`; curated alias resolution and explicit versions remain owned by the native adapter
 - **AND** `byok.vertex`, `order` and `only` SHALL use the provider slug `vertex`; publisher SHALL NOT become a credential field or another account population
 
 #### Scenario: Complete map validation before I/O

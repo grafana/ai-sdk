@@ -115,7 +115,7 @@ func TestVertexCandidate_FixedDestinationsAndHeaders(t *testing.T) {
 					assert.Equal(t, "Bearer fixture-bearer", r.Header.Get("Authorization"))
 					assert.Equal(t, "ordinary", r.Header.Get("X-Request-Tag"))
 					assert.Empty(t, r.URL.RawQuery)
-					assert.Contains(t, r.URL.EscapedPath(), "/projects/fixture-project/locations/"+tc.location+"/publishers/anthropic/models/unknown%2Fmodel@latest:rawPredict")
+					assert.Equal(t, "/v1/projects/fixture-project/locations/"+tc.location+"/publishers/anthropic/models/unknown%2Fmodel:rawPredict", r.URL.EscapedPath())
 				default:
 					redirects.Add(1)
 				}
