@@ -61,8 +61,11 @@ for (const role of BROWSER_ROLES) {
         await expect(browser.getByRole('option', { name: 'balanced (model ID)' })).toBeVisible();
         await browser.getByRole('option', { name: 'team-balanced (alias for balanced)' }).click();
         await expect(model).toHaveValue('team-balanced (alias for balanced)');
-        await browser.getByRole('checkbox', { name: 'Claude Code' }).check();
-        await browser.getByRole('checkbox', { name: 'Pi' }).check();
+        const agents = browser.getByRole('group', { name: 'Coding agents', exact: true });
+        for (const agent of ['Claude Code', 'Pi']) {
+          await agents.getByText(agent, { exact: true }).click();
+          await expect(agents.getByRole('checkbox', { name: agent, exact: true })).toBeChecked();
+        }
         await expect(browser.getByText(/Messages setup is not available/)).toBeVisible();
         await expect(browser.getByText(/Chat Completions setup is not available/)).toBeVisible();
         await expect(browser.getByRole('checkbox', { name: 'Codex' })).toBeDisabled();
