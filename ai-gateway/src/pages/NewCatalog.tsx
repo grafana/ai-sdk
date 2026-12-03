@@ -37,7 +37,7 @@ function NewCatalog() {
         );
       } catch (error) {
         if (bedrock) {
-          throw new Error(bedrockCredentialWriteError(error));
+          throw new Error(bedrockCredentialWriteError(error, 'create'));
         }
         throw error;
       }

@@ -138,6 +138,39 @@ describe('pages/NewCatalog', () => {
     expect(screen.queryByLabelText('AWS session token (optional)')).not.toBeInTheDocument();
   });
 
+  test('uses a safe duplicate-name message for a Bedrock create and allows a different name', async () => {
+    const rawError = 'private-create-error-sentinel';
+    jest.mocked(createModelCatalog).mockRejectedValueOnce({
+      status: 409,
+      data: { kind: 'Status', message: rawError },
+    });
+    signInAs(OrgRole.Admin, ALL);
+    renderPage();
+
+    const name = screen.getByRole('textbox', { name: /^Catalog name/ });
+    type(name, 'taken');
+    fireEvent.click(screen.getByRole('radio', { name: 'Amazon Bedrock' }));
+    type(screen.getByLabelText('AWS source region'), 'us-east-2');
+    type(screen.getByLabelText('AWS access key ID'), 'fake-access-id');
+    type(screen.getByLabelText('AWS secret access key'), 'fake-secret-key');
+    fireEvent.click(screen.getByRole('button', { name: 'Create catalog' }));
+
+    expect(
+      await screen.findByText('A catalog with this name already exists. Choose a different name.')
+    ).toBeInTheDocument();
+    expect(screen.queryByText(rawError)).not.toBeInTheDocument();
+    expect(screen.queryByText(/changed while you were editing/)).not.toBeInTheDocument();
+    expect(name).toHaveValue('taken');
+    expect(screen.queryByText(/catalog page/)).not.toBeInTheDocument();
+
+    type(name, 'available');
+    fireEvent.click(screen.getByRole('button', { name: 'Create catalog' }));
+    expect(await screen.findByText('catalog page', { exact: true })).toBeInTheDocument();
+    expect(createModelCatalog).toHaveBeenLastCalledWith('available', expect.anything(), {
+      bedrock: { create: '{"accessKeyId":"fake-access-id","secretAccessKey":"fake-secret-key"}' },
+    });
+  });
+
   test('checks the name as it is typed and shows the URL only for a valid one', () => {
     signInAs(OrgRole.Admin, ALL);
     renderPage();

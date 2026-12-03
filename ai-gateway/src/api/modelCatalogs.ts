@@ -121,9 +121,11 @@ function withSecure(secure: SecureChanges): { secure?: SecureChanges } {
   return Object.keys(secure).length > 0 ? { secure } : {};
 }
 
-export function bedrockCredentialWriteError(error: unknown): string {
+export function bedrockCredentialWriteError(error: unknown, operation: 'create' | 'edit' = 'edit'): string {
   if (isFetchError(error) && error.status === 409) {
-    return 'The catalog changed while you were editing it. Reload and try again.';
+    return operation === 'create'
+      ? 'A catalog with this name already exists. Choose a different name.'
+      : 'The catalog changed while you were editing it. Reload and try again.';
   }
   return 'Could not save the Bedrock credential. Check the connection details and try again.';
 }

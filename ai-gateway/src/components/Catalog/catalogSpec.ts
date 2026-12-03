@@ -284,17 +284,20 @@ export function modelErrors(draft: ModelDraft, otherIds: string[], providers?: S
     if (target.provider === '') {
       errors[`${field}.provider`] = 'Choose a provider.';
     }
-    const isVertex = providers?.[target.provider]?.type === ProviderType.Vertex;
-    if (isVertex && target.publisher !== VERTEX_ANTHROPIC) {
+    const type = providers?.[target.provider]?.type;
+    if (type === ProviderType.Vertex && target.publisher !== VERTEX_ANTHROPIC) {
       errors[`${field}.publisher`] = 'Choose the Anthropic publisher.';
     }
+    const format =
+      type === ProviderType.Vertex
+        ? vertexModelIDError(target.model)
+        : type === ProviderType.Bedrock
+          ? bedrockTargetError(target.model)
+          : undefined;
     if (target.model.trim() === '') {
       errors[`${field}.model`] = "Enter the provider's model ID.";
-    } else if (isVertex) {
-      const format = vertexModelIDError(target.model);
-      if (format) {
-        errors[`${field}.model`] = format;
-      }
+    } else if (format) {
+      errors[`${field}.model`] = format;
     }
   });
   return errors;

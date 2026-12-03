@@ -84,6 +84,12 @@ checked. Even a complete listing does not verify inference access, Converse
 compatibility, quotas, or billing. Manual IDs and aliases do not need listing
 permissions.
 
+The Bedrock picker has up to 30 seconds for both listing sources and any
+continuation pages combined. Each upstream request still has 10 seconds to
+return headers, and an earlier caller deadline or cancellation takes precedence.
+A slow browse can occupy a shared listing slot for longer; the admission and
+page limits, health checks, and discovery budgets are unchanged.
+
 If you enable **Serve every model**, use `aws/amazon.nova-lite-v1:0` (where
 `aws` is the saved instance) or `aws/<ARN>`. Listed IDs and aliases win lookup.
 On that instance, blocking `amazon.nova-lite-v1:0` also blocks
