@@ -60,7 +60,7 @@ models:
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
 			client := &http.Client{Transport: selectionTransport(func(request *http.Request) (*http.Response, error) {
-				defer request.Body.Close()
+				defer func() { assert.NoError(t, request.Body.Close()) }()
 				status := http.StatusOK
 				var body string
 				var candidate string
