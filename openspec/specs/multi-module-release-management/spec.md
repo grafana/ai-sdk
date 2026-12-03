@@ -2,11 +2,30 @@
 
 ## Purpose
 
-Define independent, reviewable, and verifiable release management for the AI SDK
-library modules and the Gateway application, from merged commits through
-artifact-specific readiness, published tags and GitHub Releases.
+Define independent, reviewable release management for the AI SDK Go modules,
+including Gateway when enabled, from merged commits through shared preparation,
+readiness, published tags and external consumption.
 
 ## Requirements
+
+### Requirement: Consumable Gateway module
+
+When enabled for Go module releasing, `ai-gateway` SHALL follow the library release
+contract in this capability and use `ai-gateway/vX.Y.Z` tags. Local replacements
+SHALL remain in the repository for same-revision CI. A Gateway module release SHALL
+NOT change the plugin version or initiate plugin packaging, signing, release asset
+uploads or catalog publication.
+
+#### Scenario: A distribution imports Gateway
+
+- **WHEN** a separate module requires a published Gateway tag
+- **THEN** it can build an importer of Gateway's public backend package using published first-party requirements without local replacements
+
+#### Scenario: Gateway tag publishes
+
+- **WHEN** the publisher releases an authorized Gateway module candidate
+- **THEN** it creates the Go module tag and its ordinary GitHub Release after the co-released prerequisites
+- **AND** the plugin version and catalog workflows are unaffected
 
 ### Requirement: Pull-request-title-derived release intent
 
@@ -63,12 +82,11 @@ repository directory.
 
 ### Requirement: Reviewable release pull request
 
-The release system SHALL propose all pending library releases together in one
-release pull request that contains each library's calculated version, generated
+The release system SHALL propose all eligible pending Go module releases together
+in one release pull request containing their calculated versions, generated
 changelog entries, the updated version manifest and the co-released first-party
-requirement updates. Gateway SHALL keep its own release pull request. After
-activation, merging a validated release pull request SHALL create one tag and
-GitHub Release per released module.
+requirement updates. After activation, merging a validated release pull request
+SHALL create one tag and GitHub Release per released module.
 
 #### Scenario: Pending release
 
@@ -77,8 +95,9 @@ GitHub Release per released module.
 
 #### Scenario: Pending Gateway release
 
-- **WHEN** release-worthy Gateway changes land on the default branch
-- **THEN** Gateway's release is proposed in its own release pull request
+- **WHEN** release-worthy Gateway changes land on the default branch and `RELEASE_MODE=all`
+- **THEN** Gateway is proposed in the same release PR as any other eligible pending Go modules
+- **AND** its version is independent of the other modules' versions
 
 #### Scenario: Publication
 
@@ -121,39 +140,18 @@ the prerequisite's current source.
 - **THEN** dependent requirements already equal the published version
 - **AND** no follow-up requirement update or Renovate pull request is needed
 
-### Requirement: Gateway application release
-
-Gateway SHALL remain independently versioned with changelogs, release pull requests and
-`ai-gateway/vX.Y.Z` application tags. Its plugin packages SHALL build from same-revision
-SDK source through the local replacements in `ai-gateway/go.mod` and SHALL NOT wait for
-library tags. Relevant linked SDK changes SHALL contribute Gateway release intent through
-release-please mechanisms, without a competing version calculator or manufactured
-dependency changes.
-
-#### Scenario: Linked SDK change changes the Gateway image
-
-- **WHEN** a relevant SDK, provider or middleware change affects Gateway plugin behavior built from same-revision source
-- **THEN** Gateway can receive application release intent without requiring an ai-gateway path change
-
-#### Scenario: Application release validation
-
-- **WHEN** a Gateway release candidate is prepared
-- **THEN** same-revision application tests, plugin builds, plugin validation and protocol test host suites precede any publication
-- **AND** library release evidence cannot substitute for that evidence
-
 ### Requirement: Fail-closed activation
 
 Library release automation SHALL remain disabled until artifact-specific readiness,
 required-check protection, current-candidate authorization and App prerequisites are
 reviewed. Activation SHALL account for already-merged pending release pull requests.
-Published tags SHALL remain immutable. Gateway application delivery SHALL be
-activated independently and SHALL NOT gate library activation.
+Published tags SHALL remain immutable. Plugin delivery SHALL remain independent
+of Go module activation and SHALL NOT gate it.
 
 #### Scenario: Incomplete Gateway integration
 
-- **WHEN** Gateway application delivery integration is incomplete
-- **THEN** versioned Gateway publication remains disabled
-- **AND** independently verified libraries can activate after their prerequisites and explicit approval
+- **WHEN** plugin delivery does not complete
+- **THEN** independently verified Go modules can still publish when release automation is enabled
 
 ### Requirement: Publishable module validation
 
@@ -309,7 +307,10 @@ Authorization SHALL require successful applicable source jobs from the expected 
 
 ### Requirement: Independent library authorization decisions
 
-Authorization SHALL report each unambiguous library candidate separately. A selected library's own failure SHALL block that candidate and every library of the same release that requires it, directly or transitively; it SHALL NOT block other ready candidates. Existing candidate-source checks SHALL remain required. Gateway SHALL receive no library authorization.
+Authorization SHALL report each unambiguous library candidate separately. A
+selected library's own failure SHALL block that candidate and every library of
+the same release that requires it, directly or transitively; it SHALL NOT block
+other ready candidates. Existing candidate-source checks SHALL remain required.
 
 #### Scenario: Root ready and provider blocked
 
@@ -319,8 +320,9 @@ Authorization SHALL report each unambiguous library candidate separately. A sele
 
 #### Scenario: Gateway is selected
 
-- **WHEN** a Gateway candidate is discovered or explicitly selected
-- **THEN** it is identified as unsupported by this library authorization mode
+- **WHEN** a merged Gateway module candidate is selected
+- **THEN** it requires the same provenance and source evidence as the other libraries and successful Gateway source tests at the squash revision
+- **AND** a missing plugin publication result does not block it
 
 ### Requirement: Read-only authorization boundary
 
@@ -410,21 +412,23 @@ The publication entrypoint SHALL remain disabled until separate activation appro
 - **WHEN** read-only authorization sees any existing candidate tag
 - **THEN** it remains blocked regardless of publisher recovery support
 
-### Requirement: Explicit staged library activation
+### Requirement: Explicit Go module release activation
 
-Library automation SHALL require explicit activation on canonical main pushes and verified protection settings. Root bootstrap SHALL select only the retained initial root candidate. Library mode SHALL exclude Gateway and preserve independent component outcomes. An absent or unknown mode SHALL prevent writes. Gateway delivery SHALL NOT gate library activation. When main advanced since the run started, preparation SHALL be skipped without failing the run.
+Release automation SHALL require `RELEASE_MODE=all` on canonical main pushes
+and verified protection settings. This mode SHALL include every registered Go
+module, including Gateway. An absent or different value SHALL prevent App credential minting and all release writes. If main advanced since the run started,
+preparation SHALL be skipped without failing the run.
 
-#### Scenario: Root bootstrap
+#### Scenario: Release automation is off
 
-- **WHEN** root mode is selected
-- **THEN** only the retained bootstrap root candidate can publish
-- **AND** no additional release PR is prepared
+- **WHEN** `RELEASE_MODE` is missing or differs from `all`
+- **THEN** the workflow does not mint an App token or write releases, and the publisher refuses before credentials or network operations
 
-#### Scenario: Library progression
+#### Scenario: All modules are included
 
-- **WHEN** library mode is selected and one component remains blocked
-- **THEN** other independently valid libraries can publish and prepare releases
-- **AND** Gateway receives no writes
+- **WHEN** `RELEASE_MODE=all` and several modules have release-worthy changes
+- **THEN** the shared release PR includes eligible modules, including Gateway
+- **AND** a blocked module does not prevent publication of other independently valid modules
 
 #### Scenario: Missing protections
 
@@ -464,16 +468,22 @@ updates SHALL NOT change `go.sum` files and SHALL NOT create release intent.
 ### Requirement: Post-publication proxy verification
 
 After a library GitHub Release is published, a separate read-only workflow SHALL
-resolve the new version through the public Go proxy and checksum database in a fresh
-cache, with no replacements, build a consumer of its public packages and run its
-deterministic consumer scenarios. It SHALL first wait, for a bounded time, until the
-version and its first-party requirements resolve, and SHALL be rerunnable.
-A failure SHALL be reported for a fix-forward release and SHALL NOT move or delete tags.
+resolve the version through the public Go proxy and checksum database in a fresh
+cache, with no replacements, build an external consumer and run deterministic
+tests. It SHALL wait for the version and its first-party requirements for a
+bounded time and SHALL be rerunnable. Failure SHALL be reported for a fix-forward
+release and SHALL NOT move or delete tags.
 
 #### Scenario: Published library verified
 
 - **WHEN** a library tag is created
 - **THEN** an external consumer of that version builds and passes its consumer scenarios through the public proxy
+
+#### Scenario: Published Gateway verified
+
+- **WHEN** a Gateway module version is published
+- **THEN** a fresh external module builds against that exact proxy-resolved Gateway version without replacements
+- **AND** its downloaded source builds and passes credential-free Go tests in a temporary copy with all replacements removed and workspaces disabled
 
 #### Scenario: Published library fails as a consumer
 

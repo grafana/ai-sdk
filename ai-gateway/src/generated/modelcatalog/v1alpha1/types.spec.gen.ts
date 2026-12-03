@@ -30,11 +30,40 @@ export const defaultModel = (): Model => ({
 export interface Target {
 	provider: string;
 	model: string;
+	skills?: SkillsPolicy;
+	serverFallbacks?: ServerFallbacks;
 }
 
 export const defaultTarget = (): Target => ({
 	provider: "",
 	model: "",
+});
+
+export interface SkillsPolicy {
+	allow: AllowedSkill[];
+}
+
+export const defaultSkillsPolicy = (): SkillsPolicy => ({
+	allow: [],
+});
+
+export interface AllowedSkill {
+	type: string;
+	skillId: string;
+	versions?: string[];
+}
+
+export const defaultAllowedSkill = (): AllowedSkill => ({
+	type: "",
+	skillId: "",
+});
+
+export interface ServerFallbacks {
+	models?: string[];
+	allowDefault?: boolean;
+}
+
+export const defaultServerFallbacks = (): ServerFallbacks => ({
 });
 
 export interface Spec {

@@ -42,7 +42,7 @@ export async function preview(github, options = {}) {
   const config = await github.getFileJson('release-please-config.json', branch);
   const proposals = [];
   for (const candidate of candidates) {
-    if (!candidate.headRefName.endsWith('--components--ai-gateway')) await withRequirementUpdates(github, candidate, { branch, config });
+    await withRequirementUpdates(github, candidate, { branch, config });
     const changes = await github.buildChangeSet(candidate.updates, branch);
     proposals.push({
       title: candidate.title.toString(),

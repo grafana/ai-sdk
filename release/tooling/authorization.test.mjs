@@ -29,10 +29,10 @@ test('partial discovery and main movement never return an inventory', async () =
   await assert.rejects(discoverMerged(changed), /main advanced/);
 });
 
-test('authorization keeps ready root independent of blocked provider and Gateway', async () => {
+test('authorization keeps ready root independent of a blocked provider and missing Gateway source evidence', async () => {
   const { github, candidate, inventory } = fixture();
   inventory.candidates.push({ ...candidate, component: 'providers/bedrock', tag: 'providers/bedrock/v0.1.0', prNumber: 11,
-    pr: { ...candidate.pr, number: 11 } }, { ...candidate, component: 'ai-gateway', tag: 'ai-gateway/v0.1.0', prNumber: 12 });
+    pr: { ...candidate.pr, number: 11 } }, { ...candidate, component: 'ai-gateway', tag: 'ai-gateway/v0.1.0', prNumber: 12, pr: { ...candidate.pr, number: 12 } });
   const calls = [];
   const report = await authorizeInventory(github, inventory, async candidate => {
     calls.push(candidate.component);
@@ -41,7 +41,17 @@ test('authorization keeps ready root independent of blocked provider and Gateway
   }, sha('f'));
   assert.deepEqual(report.candidates.map(item => item.status), ['approved', 'blocked', 'blocked']);
   assert.deepEqual(calls, ['.', 'providers/bedrock']);
+  assert.match(report.candidates.at(-1).reason, /Test AI Gateway source/);
   assert.equal(report.publicationEnabled, false);
+});
+
+test('discovery freezes the candidate config at its merge parent', async () => {
+  const { github } = fixture();
+  const get = github.getFileJson;
+  const priorConfig = { ...config, 'pull-request-header': 'Previous release contract' };
+  github.getFileJson = (path, ref) => path === 'release-please-config.json' && ref === base ? priorConfig : get(path);
+  const inventory = await discoverMerged(github);
+  assert.deepEqual(inventory.candidates[0].config, priorConfig);
 });
 
 test('duplicate claims block before validation and new arrivals cannot join the frozen batch', async () => {

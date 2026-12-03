@@ -14,8 +14,8 @@ Cloud delivery and the public Gateway source have separate release needs. Once C
 
 - `gateway-plugin-publication`: Define the boundary between public source builds and Cloud delivery.
 - `gateway-plugin-packaging`: Keep package validation and artifact retention independent of Cloud delivery.
-- `multi-module-release-management`: Remove the dependency on dev catalog publication while keeping release activation unchanged.
+- `multi-module-release-management`: Remove the catalog reference without changing Go module release activation.
 
 ## Impact
 
-Repository Actions and maintainer documentation change. Plugin identity, packaging, frontend, runtime behavior, versioned release readiness and library releases do not.
+Repository Actions and maintainer documentation change. Plugin identity, packaging, frontend, runtime behavior, Go module release readiness and verification do not.
