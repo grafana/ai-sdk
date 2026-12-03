@@ -142,7 +142,7 @@ func (t settingsSignerTransport) RoundTrip(req *http.Request) (*http.Response, e
 	if err != nil {
 		return nil, err
 	}
-	var body io.Reader = io.LimitReader(response.Body, settingsLimit)
+	body := io.LimitReader(response.Body, settingsLimit)
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
 		body = deniedSignerResponse{}
 	}

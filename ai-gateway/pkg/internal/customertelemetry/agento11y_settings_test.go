@@ -339,10 +339,10 @@ func TestAgentO11ySettings_RejectsUntrustedConfiguration(t *testing.T) {
 		_, _, err := resolver.ResolveSnapshots(t.Context(), Stack{namespace: namespace}, time.Now())
 		assert.ErrorIs(t, err, ErrStack)
 	}
-	options.Router.TLSClientConfig.Insecure = true
+	options.Router.Insecure = true
 	_, err = NewAgentO11ySettings(options)
 	assert.ErrorIs(t, err, ErrSettingsOptions)
-	options.Router.TLSClientConfig.Insecure = false
+	options.Router.Insecure = false
 	options.AllowedOrigins[SignalLogs] = []string{testOTLPOrigin}
 	_, err = NewAgentO11ySettings(options)
 	assert.ErrorIs(t, err, ErrSettingsOptions)
@@ -352,7 +352,7 @@ func TestAgentO11ySettings_RequiresTrustedRouterCertificate(t *testing.T) {
 	options := testSettingsOptions(t, func(http.ResponseWriter, *http.Request) {
 		t.Error("request reached a router with an untrusted certificate")
 	}, nil)
-	options.Router.TLSClientConfig.CAData = nil
+	options.Router.CAData = nil
 	resolver, err := NewAgentO11ySettings(options)
 	require.NoError(t, err)
 	_, _, err = resolver.ResolveSnapshots(t.Context(), testStack(t, testSettingsNamespace), time.Now())
