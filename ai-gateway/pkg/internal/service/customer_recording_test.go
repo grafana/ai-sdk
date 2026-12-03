@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/grafana/agento11y/go/agento11y"
 	"github.com/grafana/agento11y/go/agento11y/testkit"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry"
@@ -38,9 +37,9 @@ func TestCustomerObserver_LeaseLifetime(t *testing.T) {
 			defer cancel()
 			var releases atomic.Int32
 			done := make(chan struct{}, 2)
-			acquire := func(_ context.Context, stack customertelemetry.Stack) (*agento11y.Client, func()) {
+			acquire := func(_ context.Context, stack customertelemetry.Stack) *customertelemetry.Recording {
 				assert.Equal(t, testNamespace, stack.Namespace())
-				return env.Client, func() { releases.Add(1); done <- struct{}{} }
+				return &customertelemetry.Recording{Client: env.Client, Complete: func() { releases.Add(1); done <- struct{}{} }}
 			}
 			failure := errors.New("provider-error-canary")
 			parts := make(chan provider.StreamPart)

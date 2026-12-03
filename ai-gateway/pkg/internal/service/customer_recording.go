@@ -13,7 +13,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-type recordingClientResolver func(context.Context, customertelemetry.Stack) (*agento11y.Client, func())
+type recordingClientResolver func(context.Context, customertelemetry.Stack) *customertelemetry.Recording
 
 func customerObserver(acquire recordingClientResolver, model provider.LanguageModel, label string, drain time.Duration) middleware.Middleware {
 	if label == "" {
@@ -29,8 +29,8 @@ func customerObserver(acquire recordingClientResolver, model provider.LanguageMo
 		if err != nil {
 			return middleware.Middleware{}, false
 		}
-		client, complete := acquire(ctx, stack)
-		if client == nil {
+		record := acquire(ctx, stack)
+		if record == nil {
 			return middleware.Middleware{}, false
 		}
 		conversation := observationCorrelationID(ctx)
@@ -38,12 +38,17 @@ func customerObserver(acquire recordingClientResolver, model provider.LanguageMo
 			StreamDrainTimeout: drain,
 			IdentitySource:     agentmiddleware.IdentityRequested,
 			ContextSource:      agentmiddleware.ContextProvidedOnly,
-			ClientResolver:     func(context.Context) *agento11y.Client { return client },
+			ClientResolver:     func(context.Context) *agento11y.Client { return record.Client },
 			ContextProvider: func(context.Context) agentmiddleware.ContextInfo {
 				return agentmiddleware.ContextInfo{ConversationID: conversation}
 			},
-			GenerationFilter: customerGeneration,
-			OnRecordComplete: complete,
+			GenerationFilter: func(input agentmiddleware.GenerationFilterInput) agento11y.Generation {
+				if input.Canceled {
+					record.MarkCanceled()
+				}
+				return customerGeneration(input)
+			},
+			OnRecordComplete: record.Complete,
 		}), true
 	}
 	return middleware.Middleware{

@@ -678,7 +678,7 @@ first eligible call. The observer selects generation and metric bindings from
 one policy snapshot. Each signal has a separate queue and write gate, including
 when a marked generation uses the same OTLP URL as ordinary traces.
 
-The generation middleware emits a single always-sampled root span. Its trace ID,
+The generation middleware emits a single always-sampled root span. This marked span also supplies the customer trace for the call. Its trace ID,
 span ID and SDK generation ID identify the same observation. The conversation ID
 is the Gateway-generated request correlation ID. The provider is labelled
 `gateway`. Operator catalog calls report their logical model ID. Customer-defined
@@ -700,6 +700,13 @@ report input and output counts as tokens. The metric view filters dimensions
 before aggregation and disables exemplars. A periodic reader exports every
 30 seconds. Client completion releases the recording without flushing either
 shared exporter on the inference path.
+
+The operator counter `grafana_ai_gateway_customer_recording_omissions_total`
+counts an omission at discovery or eligibility once per call with `signal="all"`. An eligible signal
+whose binding or lease cannot be acquired counts once under `generations` or
+`metrics`; the other signal can still record. Reasons distinguish cache
+capacity, insufficient lookup budget, pool capacity, construction failures and
+timeouts. The counter describes admission to recording. Export happens later.
 
 Controller shutdown stops publication and drains pools within their shutdown
 budget. Local tests decode OTLP and exercise namespace isolation and fail-open

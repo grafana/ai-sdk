@@ -228,7 +228,7 @@ func newSinks(settings config.Settings, options Options, agentSecret string, pla
 	}
 	return sinks{
 		telemetry: telemetry, agent: agent, attempts: service.NewPhysicalAttemptSink(options.Logger, telemetry),
-		extensions: extensions, customer: newCustomerTelemetry(settings.Access.Mode, options.LookupEnv, options.Logger),
+		extensions: extensions, customer: newCustomerTelemetry(settings.Access.Mode, options.LookupEnv, options.Logger, telemetry.ObserveCustomerOmission),
 	}, nil
 }
 
