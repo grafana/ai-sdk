@@ -104,7 +104,7 @@ export function ProviderServingSettings({ name, provider, readOnly, listModels, 
           description={
             serveAllModels
               ? vertex
-                ? `Choose or enter an exact Claude model ID. Changes save immediately.${listModels ? ' Suggestions don’t verify project access.' : ''}`
+                ? 'Choose or enter an exact Claude model ID. Changes save immediately.'
                 : 'Choose or enter an exact provider model ID. Adding or removing an ID saves immediately.'
               : 'These IDs still cannot be added as listed models. Remove an ID here to allow it.'
           }

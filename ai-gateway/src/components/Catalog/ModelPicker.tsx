@@ -1,7 +1,7 @@
 import React, { KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
-import { IconButton, Input, useStyles2 } from '@grafana/ui';
+import { IconButton, Input, Text, useFieldContext, useStyles2 } from '@grafana/ui';
 import { providerListingErrorMessage, ProviderModelListing } from '../../api/modelCatalogs';
 
 type Listing =
@@ -39,6 +39,9 @@ interface Props {
 export function ModelPicker({ label, value, onChange, onBlur, disabled, listModels, vertex }: Props) {
   const s = useStyles2(getStyles);
   const listId = useId();
+  const hintId = useId();
+  const fieldDescription = useFieldContext()['aria-describedby'];
+  const description = vertex ? [fieldDescription, hintId].filter(Boolean).join(' ') : undefined;
   const input = useRef<HTMLInputElement>(null);
   const activeOption = useRef<HTMLLIElement>(null);
   const generation = useRef(0);
@@ -127,13 +130,14 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
     }
   };
 
-  return (
+  const picker = (
     <div className={s.anchor}>
       <Input
         ref={input}
         role="combobox"
         aria-label={label}
         aria-autocomplete="list"
+        aria-describedby={description}
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         aria-activedescendant={active === undefined ? undefined : `${listId}-${highlight}`}
@@ -210,6 +214,17 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
         </div>
       )}
     </div>
+  );
+
+  return vertex ? (
+    <>
+      {picker}
+      <Text id={hintId} color="secondary" variant="bodySmall">
+        Suggestions don’t verify project access.
+      </Text>
+    </>
+  ) : (
+    picker
   );
 }
 

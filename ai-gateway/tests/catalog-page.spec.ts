@@ -346,7 +346,8 @@ test.describe('model catalog page', () => {
     expect(listing.request().postData()).toBeNull();
     expect(await listing.json()).toEqual({ status: 'ok', modelIds: ['claude-opus-4-6'] });
     await expect(provider.getByRole('option', { name: 'claude-opus-4-6' })).toBeVisible();
-    await expect(provider.getByText('Suggestions don’t verify project access.', { exact: false })).toBeVisible();
+    await expect(provider.getByText('Suggestions don’t verify project access.')).toBeVisible();
+    await expect(model).toHaveAccessibleDescription('Suggestions don’t verify project access.');
     await expect(provider.getByRole('status')).toHaveCount(0);
     await expect(provider.getByText(/Anthropic publisher listing|listing is incomplete/i)).toHaveCount(0);
     await expect(provider.getByRole('option', { name: 'claude-haiku-4-5@20251001' })).toHaveCount(0);

@@ -191,11 +191,7 @@ function QuickAdd({ name, label, onAdd, addError, listModels, vertex, listingRev
     >
       <Field
         className={s.addField}
-        description={
-          vertex && listModels
-            ? 'Enter a Claude model ID. Suggestions don’t verify project access.'
-            : `The model ID in ${label}'s API. Applications request it by the same ID.`
-        }
+        description={`The model ID in ${label}'s API. Applications request it by the same ID.`}
         invalid={error !== undefined}
         error={error}
         noMargin

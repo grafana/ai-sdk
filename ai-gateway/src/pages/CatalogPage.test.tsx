@@ -228,6 +228,8 @@ describe('pages/CatalogPage', () => {
       jest.mocked(listProviderModels).mockResolvedValue({ status, modelIds });
       await openPage();
       const input = card('studio').getByRole('combobox', { name: 'Add a model to studio' });
+      expect(card('studio').getByText('Suggestions don’t verify project access.')).toBeVisible();
+      expect(input).toHaveAccessibleDescription('Suggestions don’t verify project access.');
       expect(listProviderModels).not.toHaveBeenCalled();
       type(input, 'claude');
       expect(listProviderModels).not.toHaveBeenCalled();
@@ -337,8 +339,13 @@ describe('pages/CatalogPage', () => {
     await openPage();
     expect(card('studio').getByText(/studio\/anthropic\//)).toBeInTheDocument();
     const input = card('studio').getByRole('combobox', { name: 'Add a blocked model ID' });
+    expect(card('studio').getAllByText('Suggestions don’t verify project access.')).toHaveLength(1);
+    expect(input).toHaveAccessibleDescription('Suggestions don’t verify project access.');
     type(input, 'anthropic/claude-opus-4-7');
     expect(card('studio').getByText('Enter the model ID without a publisher or path.')).toBeInTheDocument();
+    expect(input).toHaveAccessibleDescription(
+      'Enter the model ID without a publisher or path. Suggestions don’t verify project access.'
+    );
     expect(card('studio').getByRole('button', { name: 'Add blocked ID' })).toBeDisabled();
     type(input, 'claude-opus-4-7');
     fireEvent.click(card('studio').getByRole('button', { name: 'Add blocked ID' }));
