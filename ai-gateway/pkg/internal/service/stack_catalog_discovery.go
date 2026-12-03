@@ -81,7 +81,7 @@ func (c *catalogDiscoveryListings) inventoryIDs(ctx context.Context, key discove
 	var result CatalogProviderModels
 	var cacheable bool
 	if provider.Type == "vertex" {
-		result, cacheable = c.checker.vertexInventory(ctx, provider, string(stack.Keys[key.provider]), vertexIDs, containsKey)
+		result, cacheable = c.checker.vertexInventory(ctx, provider, string(stack.Keys[key.provider]), vertexPublisherIDs(vertexIDs), containsKey)
 	} else {
 		result, cacheable = c.checker.inventory(ctx, resolveStackProvider(provider, stack, key.provider), containsKey)
 	}

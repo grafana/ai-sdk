@@ -44,18 +44,30 @@ func vertexDiscoveryIDs(location string) []string {
 	}
 }
 
-func vertexWriterModelIDs(location string) []string {
-	ids := vertexDiscoveryIDs(location)
-	switch location {
-	case "global":
-		return append(ids, "claude-opus-4-6", "claude-opus-4-8", "claude-opus-5-5", "claude-sonnet-5-5")
-	case "us", "eu":
-		return append(ids, "claude-opus-4-8", "claude-opus-5-5", "claude-sonnet-5-5")
-	case "us-east5", "europe-west1", "asia-southeast1":
-		return append(ids, "claude-opus-4-6")
-	default:
-		return nil
+func vertexPublisherIDs(ids []string) map[string]string {
+	models := make(map[string]string, len(ids))
+	for _, id := range ids {
+		models[id] = id
 	}
+	return models
+}
+
+func vertexWriterModelIDs(location string) map[string]string {
+	models := vertexPublisherIDs(vertexDiscoveryIDs(location))
+	switch location {
+	case "global", "us", "eu":
+		models["claude-opus-4-8"] = "claude-opus-4-8"
+		models["claude-sonnet-5-5"] = "claude-sonnet-5-5"
+	}
+	switch location {
+	case "global", "us-east5", "europe-west1", "asia-southeast1":
+		models["claude-opus-4-6"] = "claude-opus-4-6"
+	}
+	switch location {
+	case "global", "us-east5", "europe-west1":
+		models["claude-haiku-4-5"] = "claude-haiku-4-5@20251001"
+	}
+	return models
 }
 
 type probeRoundTrip func(*http.Request) (*http.Response, error)
@@ -209,7 +221,7 @@ func (c *CatalogHealthChecker) vertexHealth(ctx context.Context, provider config
 	return providerHealth{status: status}
 }
 
-func (c *CatalogHealthChecker) vertexInventory(ctx context.Context, provider config.Provider, key string, wanted []string, containsKey func(string) bool) (CatalogProviderModels, bool) {
+func (c *CatalogHealthChecker) vertexInventory(ctx context.Context, provider config.Provider, key string, wanted map[string]string, containsKey func(string) bool) (CatalogProviderModels, bool) {
 	ctx, cancel := context.WithTimeout(ctx, listingProviderTimeout)
 	defer cancel()
 	result := CatalogProviderModels{ModelIDs: make([]string, 0, len(wanted))}
@@ -235,8 +247,9 @@ func (c *CatalogHealthChecker) vertexInventory(ctx context.Context, provider con
 		}
 		validPage = true
 		for _, row := range page.Models {
-			id, anthropic := strings.CutPrefix(row.Name, vertexPublisherPrefix)
-			if !anthropic || !slices.Contains(wanted, id) || containsCredential(row.Name) {
+			slug, anthropic := strings.CutPrefix(row.Name, vertexPublisherPrefix)
+			id, mapped := wanted[slug]
+			if !anthropic || !mapped || containsCredential(row.Name) || containsCredential(id) {
 				omitted = true
 				continue
 			}

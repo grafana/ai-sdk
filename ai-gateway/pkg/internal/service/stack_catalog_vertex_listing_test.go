@@ -25,6 +25,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 	providerv4 "github.com/grafana/ai-sdk/ai-gateway/providerwire/v4"
+	"github.com/grafana/ai-sdk/providers/anthropic"
 )
 
 const testVertexSonnetRow = `{"name":"publishers/anthropic/models/claude-sonnet-4-6","versionId":"1234"}`
@@ -171,9 +172,12 @@ func TestCatalogVertexWriterInventory(t *testing.T) {
 		{name: "partial after later refusal", first: `{"publisherModels":[` + testVertexSonnetRow + `],"nextPageToken":"next+/%="}`,
 			next: bearer, nextStatus: http.StatusForbidden, want: ListingPartial, ids: []string{"claude-sonnet-4-6"}},
 		{name: "valid empty listing", first: `{}`, want: ListingOK, ids: []string{}},
-		{name: "all rows unmapped are not an authoritative empty list",
-			first: `{"publisherModels":[{"name":"publishers/anthropic/models/claude-haiku-4-5","versionId":"20251001"}]}`,
+		{name: "unsupported row is not an authoritative empty list",
+			first: `{"publisherModels":[{"name":"publishers/anthropic/models/claude-opus-5-5","versionId":"20251001"}]}`,
 			want:  ListingPartial, ids: []string{}},
+		{name: "observed Haiku uses the documented native ID, not versionId",
+			first: `{"publisherModels":[{"name":"publishers/anthropic/models/claude-haiku-4-5","versionId":"1"}]}`,
+			want:  ListingOK, ids: []string{"claude-haiku-4-5@20251001"}},
 		{name: "credential in cursor is not forwarded", first: `{"nextPageToken":"foreshadow-` + issuer + `"}`,
 			want: ListingPartial, ids: []string{}},
 		{name: "publisher denied", first: issuer + bearer, firstStatus: http.StatusForbidden, want: ListingRefused, ids: []string{}},
@@ -213,6 +217,53 @@ func TestCatalogVertexWriterInventory(t *testing.T) {
 				assert.Equal(t, CatalogProviderModels{Status: tc.want, ModelIDs: tc.ids}, got)
 			}
 			assert.Equal(t, append(slices.Clone(wantCalls), wantCalls...), calls, "writer listing is neither cached nor gated by discovery opt-in")
+		})
+	}
+}
+
+func TestCatalogVertexWriterInventory_UsesDocumentedNativeIDs(t *testing.T) {
+	const haiku = "claude-haiku-4-5@20251001"
+	const opus46, opus47, opus48 = "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8"
+	const sonnet46, sonnet55 = "claude-sonnet-4-6", "claude-sonnet-5-5"
+	slugs := []string{"claude-haiku-4-5", opus46, opus47, opus48, "claude-opus-5-5", sonnet46, sonnet55}
+	rows := make([]map[string]string, 0, len(slugs))
+	for _, slug := range slugs {
+		rows = append(rows, map[string]string{"name": vertexPublisherPrefix + slug, "versionId": "42"})
+	}
+	response, err := json.Marshal(map[string]any{"publisherModels": rows})
+	require.NoError(t, err)
+	stack := savedVertexStack(t, "native-id@example.invalid")
+	checker := NewCatalogHealthChecker(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "oauth2.googleapis.com" {
+			return listingResponse(200, `{"access_token":"native-id-bearer","token_type":"Bearer"}`), nil
+		}
+		vertexTestListRequest(t, req, "native-id-bearer", "")
+		return listingResponse(200, string(response)), nil
+	}), outbound.CustomEndpoints{})
+	for _, tc := range []struct {
+		location string
+		ids      []string
+	}{
+		{location: "global", ids: []string{haiku, opus46, opus47, opus48, sonnet46, sonnet55}},
+		{location: "us", ids: []string{opus47, opus48, sonnet55}},
+		{location: "eu", ids: []string{opus47, opus48, sonnet55}},
+		{location: "us-east5", ids: []string{haiku, opus46, sonnet46}},
+		{location: "europe-west1", ids: []string{haiku, opus46, sonnet46}},
+		{location: "asia-southeast1", ids: []string{opus46, sonnet46}},
+		{location: "us-central1", ids: []string{}},
+	} {
+		t.Run(tc.location, func(t *testing.T) {
+			p := stack.Spec.Providers["claude"]
+			p.Location = new(tc.location)
+			stack.Spec.Providers["claude"] = p
+			got, err := checker.AvailableModels(t.Context(), "stack", stack, "claude")
+			require.NoError(t, err)
+			assert.Equal(t, CatalogProviderModels{Status: ListingPartial, ModelIDs: tc.ids}, got)
+			for slug, id := range vertexWriterModelIDs(tc.location) {
+				assert.Contains(t, slugs, slug, "writer mappings must have an observed-row test")
+				assert.Contains(t, tc.ids, id, "writer mappings must have independent model ID evidence")
+				assert.Equal(t, id, anthropic.ResolveVertexModelID(id), "offered ID must already be the documented native ID")
+			}
 		})
 	}
 }
