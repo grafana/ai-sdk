@@ -33,6 +33,7 @@ type ResolvedVertex struct {
 	Project           string
 	Location          string
 	ServiceAccountKey string `json:"-"`
+	PrivateKey        string `json:"-"`
 }
 
 func (p Provider) validateVertex(name string) error {
@@ -81,7 +82,8 @@ func (p Provider) resolveVertex(name string, lookup func(string) string) (Resolv
 		return ResolvedVertex{}, fmt.Errorf("config: providers.%s.serviceAccountKeyEnv must resolve to a non-empty bounded service-account key", name)
 	}
 	var doc struct {
-		TokenURI json.RawMessage `json:"token_uri"`
+		TokenURI   json.RawMessage `json:"token_uri"`
+		PrivateKey string          `json:"private_key"`
 	}
 	if err := json.Unmarshal([]byte(value), &doc); err != nil {
 		return ResolvedVertex{}, fmt.Errorf("config: providers.%s.serviceAccountKeyEnv must contain service-account JSON", name)
@@ -93,5 +95,6 @@ func (p Provider) resolveVertex(name string, lookup func(string) string) (Resolv
 		}
 	}
 	resolved.ServiceAccountKey = value
+	resolved.PrivateKey = doc.PrivateKey
 	return resolved, nil
 }
