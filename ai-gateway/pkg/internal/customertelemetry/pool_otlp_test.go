@@ -80,7 +80,7 @@ func otlpTestFactory(t *testing.T, server *httptest.Server, queue, batch int, re
 			return Resource[*sdktrace.TracerProvider]{}, err
 		}
 		auth := base64.StdEncoding.EncodeToString([]byte(target.Destination.IngestionIdentity + ":dummy-" + target.Destination.Credential.Version))
-		exporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(target.Destination.Endpoint), otlptracehttp.WithHTTPClient(client), otlptracehttp.WithHeaders(map[string]string{"Authorization": "Basic " + auth}), otlptracehttp.WithRetry(otlptracehttp.RetryConfig{Enabled: retry, InitialInterval: time.Millisecond, MaxInterval: time.Millisecond, MaxElapsedTime: 20 * time.Millisecond}))
+		exporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(target.Destination.Endpoint), otlptracehttp.WithHTTPClient(client), otlptracehttp.WithHeaders(map[string]string{"Authorization": "Basic " + auth}), otlptracehttp.WithRetry(otlptracehttp.RetryConfig{Enabled: retry, InitialInterval: time.Millisecond, MaxInterval: time.Millisecond, MaxElapsedTime: time.Second}))
 		if err != nil {
 			transport.CloseIdleConnections()
 			return Resource[*sdktrace.TracerProvider]{}, err
