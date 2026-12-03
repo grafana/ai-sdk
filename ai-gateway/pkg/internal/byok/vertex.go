@@ -83,9 +83,10 @@ func resolveVertexAccounts(ctx context.Context, accounts []vertexRequestAccount,
 }
 
 type vertexCandidate struct {
-	account config.ResolvedVertex
-	modelID string
-	client  *http.Client
+	account   config.ResolvedVertex
+	publisher config.VertexPublisher
+	modelID   string
+	client    *http.Client
 }
 
 func (m vertexCandidate) SpecificationVersion() string               { return "v4" }
@@ -96,7 +97,7 @@ func (m vertexCandidate) SupportedURLs() map[string][]*regexp.Regexp { return ni
 func (m vertexCandidate) DoGenerate(ctx context.Context, options provider.CallOptions) (*provider.GenerateResult, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	inner, err := nativemodel.NewVertex(ctx, m.account, m.modelID, m.client)
+	inner, err := nativemodel.NewVertex(ctx, m.account, m.publisher, m.modelID, m.client)
 	if err != nil {
 		return nil, vertexAttemptConstructionError(ctx)
 	}
@@ -105,7 +106,7 @@ func (m vertexCandidate) DoGenerate(ctx context.Context, options provider.CallOp
 }
 
 func (m vertexCandidate) DoStream(ctx context.Context, options provider.CallOptions) (*provider.StreamResult, error) {
-	inner, err := nativemodel.NewVertex(ctx, m.account, m.modelID, m.client)
+	inner, err := nativemodel.NewVertex(ctx, m.account, m.publisher, m.modelID, m.client)
 	if err != nil {
 		return nil, vertexAttemptConstructionError(ctx)
 	}

@@ -2594,7 +2594,7 @@ describe("Cloud BYOK Vertex through the authenticated command", () => {
 models:
   operator-model:
     name: Operator Vertex
-    primary: {provider: operator-vertex, model: ${nativeModel}}
+    primary: {provider: operator-vertex, publisher: anthropic, model: ${nativeModel}}
 `;
       gateway = await GatewayProcess.start(nativeProxyBinaryPath, nativeURL, [], {
         ...nativeProxyEnvironment(proxy.url, nativeVertexProxyCertificate),
@@ -2615,7 +2615,7 @@ models:
         }
         assert.deepEqual(observed, []);
       }
-      const attempted = { provider: "vertex", modelId: nativeModel };
+      const attempted = { provider: "vertex", publisher: "anthropic", modelId: nativeModel };
       const failed = { ...attempted, outcome: "failed", error: { message: "upstream token exchange failed" } };
       for (const exhausted of [false, true]) {
         if (exhausted) rejected.add(second.googleCredentials.clientEmail);

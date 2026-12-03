@@ -28,14 +28,10 @@ const (
 	Vertex    Provider = "vertex"
 )
 
-type vertexPublisher string
-
-const vertexPublisherAnthropic vertexPublisher = "anthropic"
-
 // Destination is one request selector with its native model and ordered accounts.
 type Destination struct {
 	Provider  Provider
-	Publisher vertexPublisher
+	Publisher config.VertexPublisher
 	Model     string
 	Accounts  []account
 }
@@ -122,10 +118,10 @@ func parseSelector(selector string) (Destination, bool) {
 		return Destination{Provider: provider, Model: model}, true
 	}
 	publisher, model, ok := strings.Cut(model, "/")
-	if !ok || vertexPublisher(publisher) != vertexPublisherAnthropic || model == "" {
+	if !ok || model == "" || config.ValidateVertexPublisher(config.VertexPublisher(publisher)) != nil {
 		return Destination{}, false
 	}
-	return Destination{Provider: provider, Publisher: vertexPublisher(publisher), Model: model}, true
+	return Destination{Provider: provider, Publisher: config.VertexPublisher(publisher), Model: model}, true
 }
 
 func supportedProvider(name Provider) bool {

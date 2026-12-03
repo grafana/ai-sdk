@@ -109,7 +109,7 @@ func selectBYOK(ctx context.Context, id string, controls routing.Controls, optio
 		destination := request.Destinations[placement.Group]
 		expected[i] = execution.ExpectedAttempt{
 			ModelID:     destination.Selector(),
-			Destination: catalog.ConfiguredCandidate{Provider: string(destination.Provider), ModelID: destination.Model},
+			Destination: catalog.ConfiguredCandidate{Provider: string(destination.Provider), Publisher: destination.Publisher, ModelID: destination.Model},
 		}
 	}
 	return execution.AccountSelection(id, model, expected), nil

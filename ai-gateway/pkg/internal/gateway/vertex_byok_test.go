@@ -145,6 +145,8 @@ func TestGateway_VertexBYOK(t *testing.T) {
 					assert.NotContains(t, body, `"execution"`)
 				} else {
 					assert.Contains(t, body, `"provider":"vertex"`)
+					assert.Contains(t, body, `"publisher":"anthropic"`)
+					assert.Contains(t, body, `"modelId":"claude-sonnet-4-6"`)
 					assert.Contains(t, body, `"requestedModelId":"`+vertexBYOKModel+`"`)
 					assert.NotContains(t, body, `"providerInstance"`)
 					assert.NotContains(t, body, `"canonicalModelId"`)
