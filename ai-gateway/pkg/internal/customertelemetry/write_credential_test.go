@@ -82,11 +82,13 @@ func TestWriteCredential_ProcessSnapshot(t *testing.T) {
 	assert.NotEqual(t, traceRef.Version, next.reference(SignalTraces).Version)
 	assert.Equal(t, "fake-v1", old.token)
 	assert.Equal(t, "fake-v2", next.token)
-	for _, signal := range []Signal{SignalGenerations, SignalLogs} {
-		_, ok, err := next.Reference(t.Context(), stack, signal)
-		assert.NoError(t, err)
-		assert.False(t, ok)
-	}
+	genRef, ok, err := old.Reference(t.Context(), stack, SignalGenerations)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.NotEqual(t, traceRef.Name, genRef.Name)
+	_, ok, err = next.Reference(t.Context(), stack, SignalLogs)
+	require.NoError(t, err)
+	assert.False(t, ok)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, _, err = next.Reference(ctx, stack, SignalTraces)

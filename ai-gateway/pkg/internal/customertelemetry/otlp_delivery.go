@@ -18,10 +18,11 @@ type OTLPDeliveryOptions struct {
 
 // OTLPDelivery owns the controller and the trace and metric pipelines it leases.
 type OTLPDelivery struct {
-	Traces     *Delivery[TracePipeline]
-	Metrics    *Delivery[MetricPipeline]
-	controller *Controller
-	settings   *AgentO11ySettings
+	Generations *Delivery[TracePipeline]
+	Traces      *Delivery[TracePipeline]
+	Metrics     *Delivery[MetricPipeline]
+	controller  *Controller
+	settings    *AgentO11ySettings
 }
 
 // NewOTLPDelivery creates a cold controller. It does not discover stacks or
@@ -37,7 +38,7 @@ func NewOTLPDelivery(options OTLPDeliveryOptions) (*OTLPDelivery, error) {
 		}
 	}
 	settings.ResolveReference = options.WriteCredential.Reference
-	resolver, err := NewAgentO11ySettings(settings)
+	resolver, err := newAgentO11ySettings(settings, true)
 	if err != nil {
 		return nil, err
 	}
@@ -60,6 +61,12 @@ func NewOTLPDelivery(options OTLPDeliveryOptions) (*OTLPDelivery, error) {
 		closeOTLPComposition(resolver, poolTraces.Close)
 		return nil, err
 	}
+	poolGenerations, err := NewPool(factories.traces, optionsPool)
+	if err != nil {
+		closeOTLPComposition(resolver, poolTraces.Close, poolMetrics.Close)
+		return nil, err
+	}
+	generations := &Delivery[TracePipeline]{signal: SignalGenerations, pool: poolGenerations}
 	traces := &Delivery[TracePipeline]{signal: SignalTraces, pool: poolTraces}
 	metrics := &Delivery[MetricPipeline]{signal: SignalMetrics, pool: poolMetrics}
 	cache := CacheOptions{
@@ -67,12 +74,25 @@ func NewOTLPDelivery(options OTLPDeliveryOptions) (*OTLPDelivery, error) {
 		RefreshInterval: 30 * time.Second, RetryInterval: 5 * time.Second,
 		IdleRetention: 5 * time.Minute, MaintenanceInterval: time.Second,
 	}
-	controller, err := NewSnapshotController(resolver, cache, traces, metrics)
+	controller, err := NewSnapshotController(otlpSettingsSource{resolver, options.Logger}, cache, generations, traces, metrics)
 	if err != nil {
-		closeOTLPComposition(resolver, poolTraces.Close, poolMetrics.Close)
+		closeOTLPComposition(resolver, poolTraces.Close, poolMetrics.Close, poolGenerations.Close)
 		return nil, err
 	}
-	return &OTLPDelivery{Traces: traces, Metrics: metrics, controller: controller, settings: resolver}, nil
+	return &OTLPDelivery{Generations: generations, Traces: traces, Metrics: metrics, controller: controller, settings: resolver}, nil
+}
+
+type otlpSettingsSource struct {
+	resolver *AgentO11ySettings
+	logger   *slog.Logger
+}
+
+func (s otlpSettingsSource) ResolveSnapshots(ctx context.Context, stack Stack, now time.Time) (Destinations, Policy, error) {
+	destinations, policy, err := s.resolver.ResolveSnapshots(ctx, stack, now)
+	if err != nil {
+		s.logger.Warn("customer telemetry settings unavailable", "outcome", classifyLookup(err))
+	}
+	return destinations, policy, err
 }
 
 func closeOTLPComposition(settings *AgentO11ySettings, closePools ...func(context.Context) error) {

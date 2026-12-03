@@ -134,3 +134,49 @@ func (s customerSpan) ChildSpanCount() int              { return 0 }
 func (s customerSpan) InstrumentationScope() instrumentation.Scope {
 	return instrumentation.Scope{Name: CustomerTraceScope}
 }
+
+type generationSpanProcessor struct{ sdktrace.SpanProcessor }
+
+func (p generationSpanProcessor) OnEnd(span sdktrace.ReadOnlySpan) {
+	if span.InstrumentationScope().Name != otelgenai.ScopeName {
+		return
+	}
+	var attrs []attribute.KeyValue
+	var marked, identified bool
+	for _, kv := range span.Attributes() {
+		switch kv.Key {
+		case "agento11y.record":
+			marked = kv.Value.AsString() == "true"
+		case "agento11y.generation.id":
+			identified = kv.Value.AsString() != ""
+		case "agento11y.generation.metadata":
+			kv = kv.Key.String(`{"agento11y.sdk.content_capture_mode":"metadata_only"}`)
+		case "agento11y.sdk.name", "gen_ai.operation.name", "gen_ai.provider.name", "gen_ai.request.model",
+			"gen_ai.conversation.id", "gen_ai.request.stream", "gen_ai.response.finish_reasons",
+			"gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.cache_read.input_tokens",
+			"gen_ai.usage.cache_creation.input_tokens", "gen_ai.usage.reasoning.output_tokens",
+			"gen_ai.token.semantics", "agento11y.gen_ai.usage.total_tokens", "error.type", "error.category":
+		default:
+			continue
+		}
+		attrs = append(attrs, kv)
+	}
+	if !marked || !identified {
+		return
+	}
+	p.SpanProcessor.OnEnd(generationSpan{
+		customerSpan: customerSpan{attrs: attrs, start: span.StartTime(), end: span.EndTime(),
+			span: span.SpanContext().WithTraceState(trace.TraceState{}), code: sdktrace.Status{Code: span.Status().Code}},
+		name: span.Name(),
+	})
+}
+
+type generationSpan struct {
+	customerSpan
+	name string
+}
+
+func (s generationSpan) Name() string { return s.name }
+func (s generationSpan) InstrumentationScope() instrumentation.Scope {
+	return instrumentation.Scope{Name: otelgenai.ScopeName}
+}

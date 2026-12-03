@@ -252,7 +252,7 @@ func newRouteHandler(settings config.Settings, file config.File, providers map[s
 	if err != nil {
 		return nil, err
 	}
-	observers, err := service.NewModelObservers(sinks.telemetry, logger, sinks.agent, execution.DefaultLimits.StreamDrainDuration)
+	observers, err := service.NewModelObservers(sinks.telemetry, logger, sinks.agent, sinks.customer, execution.DefaultLimits.StreamDrainDuration)
 	if err != nil {
 		return nil, err
 	}

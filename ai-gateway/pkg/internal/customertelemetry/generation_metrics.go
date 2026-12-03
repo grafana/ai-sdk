@@ -1,0 +1,74 @@
+package customertelemetry
+
+import (
+	"context"
+
+	"github.com/grafana/agento11y/go/otelgenai"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/metric/noop"
+)
+
+// The SDK's generation instruments include cache and reasoning sub-buckets.
+// Apply the Gateway profile before aggregation so those measurements cannot
+// collapse into an unlabelled token series when a dimension is filtered.
+type generationMeters struct{ metric.MeterProvider }
+
+func (p generationMeters) Meter(name string, _ ...metric.MeterOption) metric.Meter {
+	if name != otelgenai.ScopeName {
+		return noop.NewMeterProvider().Meter(name)
+	}
+	return generationMeter{Meter: p.MeterProvider.Meter(name)}
+}
+
+type generationMeter struct{ metric.Meter }
+
+func (m generationMeter) Float64Histogram(name string, opts ...metric.Float64HistogramOption) (metric.Float64Histogram, error) {
+	if name == "gen_ai.client.operation.time_to_first_chunk" {
+		name = timeToFirstToken
+	}
+	instrument, err := m.Meter.Float64Histogram(name, opts...)
+	if err != nil || name != operationDuration {
+		return instrument, err
+	}
+	return durationHistogram{instrument}, nil
+}
+
+func (m generationMeter) Int64Histogram(name string, opts ...metric.Int64HistogramOption) (metric.Int64Histogram, error) {
+	instrument, err := m.Meter.Int64Histogram(name, opts...)
+	if err != nil || name != tokenUsage {
+		return instrument, err
+	}
+	return tokenHistogram{instrument}, nil
+}
+
+type tokenHistogram struct{ metric.Int64Histogram }
+
+func (h tokenHistogram) Record(ctx context.Context, n int64, opts ...metric.RecordOption) {
+	attrs := metric.NewRecordConfig(opts).Attributes()
+	v, ok := attrs.Value(tokenType)
+	if ok && (v.AsString() == "input" || v.AsString() == "output") {
+		h.Int64Histogram.Record(ctx, n, opts...)
+	}
+}
+
+type durationHistogram struct{ metric.Float64Histogram }
+
+func (h durationHistogram) Record(ctx context.Context, n float64, opts ...metric.RecordOption) {
+	attrs := metric.NewRecordConfig(opts).Attributes()
+	if _, ok := attrs.Value(errorType); ok {
+		category, _ := attrs.Value("error.category")
+		class := "provider_error"
+		switch category.AsString() {
+		case "timeout":
+			class = "timeout"
+			if ctx.Err() == context.Canceled {
+				class = "canceled"
+			}
+		case "rate_limit":
+			class = "rate_limited"
+		}
+		opts = append(opts, metric.WithAttributes(attribute.String(errorType, class)))
+	}
+	h.Float64Histogram.Record(ctx, n, opts...)
+}

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -20,6 +21,10 @@ func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *sl
 	}
 	path, configured := env(config.SettingName("customer_telemetry_token_file"))
 	if !configured {
+		return nil
+	}
+	if err := config.ValidateAgentSDKEnvironment(os.LookupEnv); err != nil {
+		logger.Warn("customer telemetry delivery unavailable", "reason", "ambient SDK configuration")
 		return nil
 	}
 	credential, err := customertelemetry.LoadWriteCredential(path)
@@ -45,8 +50,9 @@ func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *sl
 			}},
 			Signer: authn.TokenExchangeConfig{TokenExchangeURL: exchange, Token: serviceCAP},
 			AllowedOrigins: map[customertelemetry.Signal][]string{
-				customertelemetry.SignalTraces:  sources,
-				customertelemetry.SignalMetrics: sources,
+				customertelemetry.SignalGenerations: sources,
+				customertelemetry.SignalTraces:      sources,
+				customertelemetry.SignalMetrics:     sources,
 			},
 			Timeout: time.Second, Validity: time.Minute,
 		},
