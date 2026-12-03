@@ -94,8 +94,13 @@ models:
   assistant-main:
     name: Assistant
     aliases: [assistant]
-    primary: {provider: claude-vertex, model: claude-sonnet-4-6}
+    primary: {provider: claude-vertex, publisher: anthropic, model: claude-sonnet-4-6}
 ```
+
+Every primary or fallback that names a Vertex connection must set
+`publisher: anthropic` and a bare Claude model ID. Set the publisher on the
+model target, not the connection. No other publisher is supported. The
+routing slug remains `vertex` for `gateway.order` and `gateway.only`.
 
 Load the Google service-account key JSON into the named environment variable
 from your deployment's secret store. Do not put the JSON in the catalog.
@@ -113,7 +118,9 @@ validation does not prove that the account can invoke the model.
 
 An authorized configured-account client can discover and invoke `assistant`
 without Google credentials. Discovery identifies the route and its configured
-candidates, not the account settings or which candidate answered. Vertex can
+candidates, not the account settings or which candidate answered. Each Vertex
+candidate includes a separate publisher field; its provider model ID remains
+the bare model ID. Vertex can
 be a primary or a Gateway fallback. The ProviderWire, Anthropic Messages and
 OpenAI Chat Completions routes retain their existing subsets. With ProviderWire,
 send supported Anthropic options under `providerOptions.anthropic`; the Go
@@ -379,10 +386,10 @@ for the platform requirements and Grafana Cloud access policy scope.
 
 #### Save a Claude on Vertex account
 
-In the Gateway app, a catalog writer can connect **Claude on Vertex AI**, edit
-the project or location, or replace the service-account credential. The model
-picker suggests documented IDs for the saved location; you can always enter an
-exact Claude ID. To set up the project, see [Google's Claude guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/use-claude).
+In the Gateway app, connect **Google Vertex AI**, edit the project or location,
+or replace the service-account credential. The model picker shows documented
+Anthropic Claude IDs for the saved location. You can always enter a bare
+Claude ID with the Anthropic publisher selected. To set up the project, see [Google's Claude guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/use-claude).
 The project must enable Vertex AI and Claude access, and the service account
 needs `aiplatform.endpoints.predict` for inference.
 
@@ -398,7 +405,7 @@ spec:
   models:
     assistant:
       name: Assistant
-      primary: { provider: team-vertex, model: claude-sonnet-4-6 }
+      primary: { provider: team-vertex, publisher: anthropic, model: claude-sonnet-4-6 }
 secure:
   team-vertex:
     create: '{"clientEmail":"<service-account email>","privateKey":"<PEM key>"}'
@@ -420,18 +427,24 @@ with. A locally unusable selected credential returns the catalog's fixed
 `424`; a rejected token exchange on a single-candidate route returns a safe
 upstream `502`.
 
-**Check health** explicitly uses that saved service account to read one page
-of the Anthropic Model Garden publisher listing. A successful read does not
-prove project entitlement, regional model access, quota, or billing. Vertex
-targets remain `notChecked`. Saving never exchanges a token; the Vertex
-`available-models` action remains `notChecked` with no Google I/O.
+Put `publisher: anthropic` on every Vertex primary or fallback, not on the
+connection. Other publishers aren't supported. Discovery lists the publisher
+next to the bare model ID. Public IDs and aliases such as `assistant` still
+work. With `serveAllModels: true`, use `team-vertex/anthropic/claude-sonnet-4-6`
+for an unlisted model. The form without a publisher isn't accepted. Block an
+unlisted selector with `anthropic/claude-sonnet-4-6` on that instance; the block
+also matches other spellings that resolve to the same model for that publisher.
 
-Configured Vertex models always appear in discovery. For a provider that
-serves unlisted models, discovery can also show qualified hints when Google
-lists a publisher row that maps to a documented Claude ID at the saved
-location. Eligible qualified selectors do not require a listing. A Vertex blocklist
-blocks both the exact ID and spellings the Gateway resolves to that same
-backend ID, on that provider instance only.
+**Check health** uses the saved service account to read one Anthropic Model
+Garden publisher listing page. This doesn't verify project entitlement,
+regional access, quota, or billing. Vertex targets remain `notChecked`.
+Saving never exchanges a token, and the Vertex `available-models` action
+returns `notChecked` without contacting Google.
+
+Discovery preserves configured models. A connection serving unlisted models
+can also show a qualified hint when an observed publisher row maps to a
+documented Claude ID at the saved location. Eligible qualified selectors work
+even if discovery can't list them.
 
 ## Get your service allowed in Grafana Cloud
 

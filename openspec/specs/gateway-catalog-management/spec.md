@@ -284,7 +284,7 @@ Toggling **Serve every model**, adding an ID, or removing an ID SHALL each send 
 - **THEN** the card SHALL show the returned error, retain any ID being added for correction, and leave the saved policy unchanged by this attempted edit
 
 ### Requirement: New providers connected in the app serve unlisted models
-The shared provider form SHALL disclose that a new provider serves every model and save that provider with `serveAllModels: true`. This applies on catalog creation and when connecting another provider. The form SHALL NOT change other providers or the API default for an omitted field.
+The shared provider form SHALL disclose that a new provider serves its supported unlisted models and save that provider with `serveAllModels: true`. This applies on catalog creation and when connecting another provider. The form SHALL NOT change other providers or the API default for an omitted field.
 
 #### Scenario: Create with one provider and no listed models
 - **WHEN** a writer creates a catalog in the app
@@ -320,3 +320,15 @@ The saved Vertex model field SHALL allow manual entry of exact model IDs, even w
 #### Scenario: An ID or location has no evidence
 - **WHEN** the app has no documented suggestion for the location or the desired ID is absent
 - **THEN** the writer SHALL still be able to type and save any ID passing the existing validation
+
+### Requirement: Select an explicit publisher on Vertex model targets
+The app SHALL show Google Vertex AI as a connection, with Claude via Anthropic as the only implemented publisher. A newly selected Vertex primary or fallback MAY preselect Anthropic, but access and publisher selection SHALL be independent of the connection. Writers SHALL send the exact selected publisher and the bare Claude model ID on each Vertex target.
+
+#### Scenario: Add or change a Vertex model
+- **WHEN** a writer adds a model or selects a Vertex primary or fallback
+- **THEN** the app SHALL display Anthropic as the supported publisher and SHALL save `publisher: anthropic` and the bare `model` on that target
+- **AND** it SHALL NOT add publisher to the connection or any non-Vertex target
+
+#### Scenario: Add a blocked Vertex model
+- **WHEN** a writer enters a bare Anthropic model ID in the Vertex blocklist picker
+- **THEN** the update SHALL store `anthropic/<model>` for that instance without changing credentials or probing Google

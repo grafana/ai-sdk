@@ -5,6 +5,7 @@ package v1alpha1
 // +k8s:openapi-gen=true
 type Provider struct {
 	Type                      string   `json:"type"`
+	Publisher                 *string  `json:"publisher,omitempty"`
 	Project                   *string  `json:"project,omitempty"`
 	Location                  *string  `json:"location,omitempty"`
 	Auth                      *string  `json:"auth,omitempty"`
@@ -54,8 +55,9 @@ func (Model) OpenAPIModelName() string {
 
 // +k8s:openapi-gen=true
 type Target struct {
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
+	Provider  string  `json:"provider"`
+	Publisher *string `json:"publisher,omitempty"`
+	Model     string  `json:"model"`
 }
 
 // NewTarget creates a new Target object.

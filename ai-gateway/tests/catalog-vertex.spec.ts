@@ -51,6 +51,13 @@ test('Grafana authorizes saved Vertex routes and retains only secure names on AP
     const refused = await safeBody(await accounts.Admin.post(catalogs, { data }), 400);
     expect(refused.message).toContain(`providers.gcp.${field} is not supported`);
   }
+  for (const publisher of [undefined, '', 'google']) {
+    const team = object.spec.models.team;
+    const primary = { ...team.primary, publisher };
+    const data = { ...create, spec: { ...object.spec, models: { team: { ...team, primary } } } };
+    const refused = await safeBody(await accounts.Admin.post(catalogs, { data }), 400);
+    expect(refused.message).toContain('models.team.primary.publisher');
+  }
   const saved = await safeBody(await accounts.Admin.post(catalogs, { data: create }), 201);
   try {
     expect(Object.keys(saved.secure.gcp)).toEqual(['name']);

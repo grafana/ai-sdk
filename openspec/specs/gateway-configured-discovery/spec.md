@@ -9,6 +9,11 @@ Define authenticated, bounded discovery of explicitly configured route candidate
 ### Requirement: Explicit configured route projection
 Configured-access-authorized discovery SHALL expose ordered canonical public rows with typed aliases, primary and ordered fallback facts, without generation, inferred candidates or substitution of native identity.
 
+#### Scenario: Vertex publisher remains distinct from discovery identities
+- **WHEN** an authorized consumer reads a configured Vertex primary or fallback
+- **THEN** its candidate SHALL include the publisher in `publisher`, keep `provider` as `vertex` and keep the bare native model ID in `providerModelId`
+- **AND** the Go Grafana client and TypeScript configured discovery helper SHALL retain the publisher; non-Vertex candidates SHALL retain their existing shape
+
 #### Scenario: Explicit configured route projection policy
 - **WHEN** the activated Gateway enforces this contract
 - **THEN** Configured-access-authorized `GET` on the plugin `config` route SHALL return one row per visible canonical model, in ascending canonical-ID order, retaining its public `id` and `specification.modelId`, specification version `v4`, provider `grafana` and existing name/description. Each command-configured row SHALL include `gateway: {aliases, primary: {providerInstance, provider, providerModelId}, fallbacks: [{providerInstance, provider, providerModelId}]}`. Alias and fallback order SHALL preserve configuration; empty aliases and fallbacks SHALL be `[]`. Aliases SHALL remain callable without appearing as separate rows. `providerModelId` SHALL identify the configured native invocation model, never a public selection ID or response identity. Ordinary catalog entries without candidate metadata SHALL omit the extension rather than infer it.
@@ -260,6 +265,11 @@ A catalog route's `config` SHALL preserve the parent catalog's explicitly listed
 - **WHEN** discovery adds a qualified selector
 - **THEN** the row's ID and specification model ID SHALL be that selector, with one primary identifying the same provider instance, slug, and literal backend ID as invocation, and no aliases or fallbacks
 
+#### Scenario: Configured Vertex primary or fallback
+- **WHEN** a configured discovery row contains a Vertex primary or fallback
+- **THEN** the candidate SHALL expose `provider: vertex`, `publisher: anthropic`, and the unchanged bare `providerModelId` as separate facts
+- **AND** candidates for other provider types SHALL omit the publisher
+
 ### Requirement: Catalog provider discovery is bounded and best effort
 Discovery SHALL list only opted-in providers with a supported listing adapter using the checked catalog's keys and the bounded provider listing transport. It SHALL admit at most one discovery per catalog and four per process, independently of health and provider inventory actions. It SHALL probe at most eight providers within two seconds and retain configured rows within the existing 1,024-ID budget including aliases. Inventory SHALL NOT be required for invocation.
 
@@ -302,7 +312,7 @@ Within existing discovery limits, discovery SHALL use the saved identity and fix
 
 #### Scenario: Server observes an eligible model
 - **WHEN** unlisted serving is enabled and an observed row maps unambiguously to a documented Claude ID for the saved location
-- **THEN** catalog `config` SHALL publish the eligible qualified row with the existing wire schema and a description identifying it as a publisher hint whose project access was not checked
+- **THEN** catalog `config` SHALL publish `<instance>/anthropic/<model>` with candidate provider `vertex`, publisher `anthropic`, the bare provider model ID and the unchecked publisher hint description
 
 #### Scenario: Project data does not substantiate an exact ID
 - **WHEN** no listing row is observed, a row or version is ambiguous, or the model is not documented for the saved location
@@ -310,7 +320,7 @@ Within existing discovery limits, discovery SHALL use the saved identity and fix
 - **AND** neither the generic publisher `versionId` nor a documented picker example without listing evidence SHALL produce a row
 
 #### Scenario: Opt-out, shadow or blocklist
-- **WHEN** unlisted serving is off, a configured ID or alias shadows the selector, or the instance blocks the literal or resolved model ID
+- **WHEN** unlisted serving is off, a configured ID or alias shadows the selector, or the instance blocks the literal or resolved model ID in the Anthropic publisher
 - **THEN** discovery SHALL omit the unlisted row
 - **AND** it SHALL check these conditions for mapped IDs before allocating probe slots
 - **AND** when no eligible ID remains it SHALL NOT exchange a token or contact the publisher endpoint for that instance

@@ -194,6 +194,9 @@ func configuredSecrets(providers map[string]config.ResolvedProvider, agentSecret
 	secrets := make([]string, 0, len(providers)+1)
 	for _, provider := range providers {
 		secrets = append(secrets, provider.APIKey)
+		if vertex := provider.Vertex; vertex != nil && vertex.Auth == config.VertexServiceAccount {
+			secrets = append(secrets, vertex.ServiceAccountKey, vertex.PrivateKey)
+		}
 	}
 	if agentSecret != "" {
 		secrets = append(secrets, agentSecret)

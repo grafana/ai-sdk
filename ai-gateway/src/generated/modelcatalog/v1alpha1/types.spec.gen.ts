@@ -2,6 +2,7 @@
 
 export interface Provider {
 	type: string;
+	publisher?: string;
 	project?: string;
 	location?: string;
 	auth?: string;
@@ -37,6 +38,7 @@ export const defaultModel = (): Model => ({
 
 export interface Target {
 	provider: string;
+	publisher?: string;
 	model: string;
 }
 

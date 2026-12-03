@@ -50,7 +50,7 @@ func TestParse_ConvertsTheSpec(t *testing.T) {
 			},
 		},
 	}, file.File)
-	assert.False(t, file.AllowsUnlistedModel("openai", "unlisted"))
+	assert.False(t, file.AllowsUnlistedModel("openai", "", "unlisted"))
 }
 
 func TestParse_NativeDefaultCountsAsUnset(t *testing.T) {

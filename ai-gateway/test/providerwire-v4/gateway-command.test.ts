@@ -124,12 +124,12 @@ models:
   vertex-canonical:
     name: Vertex fixture
     aliases: [vertex-alias]
-    primary: {provider: vertex-fixture, model: ${modelID}}
+    primary: {provider: vertex-fixture, publisher: anthropic, model: ${modelID}}
 `;
       gateway = await GatewayProcess.start(nativeProxyBinaryPath, fakeURL, [], { ...nativeProxyEnvironment(proxy.url, nativeVertexProxyCertificate), VERTEX_FIXTURE_KEY: credentials }, "access-token", catalog);
       const baseURL = gateway.baseURL;
       const ts = createGateway({ baseURL, apiKey: TEST_TOKEN });
-      const expected = [{ id: "vertex-canonical", name: "Vertex fixture", specification: { specificationVersion: "v4", provider: "grafana", modelId: "vertex-canonical" }, gateway: { aliases: ["vertex-alias"], primary: { providerInstance: "vertex-fixture", provider: "vertex", providerModelId: modelID }, fallbacks: [] } }];
+      const expected = [{ id: "vertex-canonical", name: "Vertex fixture", specification: { specificationVersion: "v4", provider: "grafana", modelId: "vertex-canonical" }, gateway: { aliases: ["vertex-alias"], primary: { providerInstance: "vertex-fixture", provider: "vertex", providerModelId: modelID, publisher: "anthropic" }, fallbacks: [] } }];
       assert.deepEqual((await ts.getAvailableModels()).models.map(row => row.id), ["vertex-canonical"]);
       assert.deepEqual((await fetchConfiguredModels({ baseURL, headers: { Authorization: `Bearer ${TEST_TOKEN}` } })).models, expected);
       const discovered = await captureGoClient(goClientBinaryPath, { baseURL, mode: "discovery", serviceAccountToken: TEST_TOKEN });
@@ -714,8 +714,8 @@ models:
           body: JSON.stringify({
             apiVersion: "aigateway.ext.grafana.app/v1alpha1", kind: "ModelCatalog", metadata: { name },
             spec: {
-              providers: { gcp: { type: "vertex", project: "saved-project", location: "global", serveAllModels } },
-              models: { balanced: { name: "Saved", aliases: ["assistant"], primary: { provider: "gcp", publisher: "anthropic", model } } },
+              providers: { gcp: { type: "vertex", project: "saved-project", location: "global", serveAllModels, modelBlocklist: ["anthropic/claude-sonnet-4@20250514"] } },
+              models: { balanced: { name: "Saved", aliases: ["assistant", "gcp/google/literal-alias"], primary: { provider: "gcp", publisher: "anthropic", model } } },
             },
             secure: { gcp: { create: JSON.stringify({ clientEmail: account.email, privateKey: account.privateKey }) } },
           }),
@@ -730,21 +730,37 @@ models:
       await save("team-b", other, modelID);
       await save("team-rejected", rejected, modelID);
       const rows = await fetchConfiguredModels({ baseURL: catalogURL("team-a"), headers });
-      assert.deepEqual(rows.models.map(row => row.gateway?.primary), [{ providerInstance: "gcp", provider: "vertex", publisher: "anthropic", providerModelId: modelID }]);
+      assert.deepEqual(rows.models.map(row => row.gateway?.primary), [{ providerInstance: "gcp", provider: "vertex", providerModelId: modelID, publisher: "anthropic" }]);
       assert.equal(exchanges.length, 0);
       assert.equal(inference.length, 0);
 
       const options = { prompt: [{ role: "user" as const, content: [{ type: "text" as const, text: "fixture" }] }], maxOutputTokens: 32 };
-      const goCall = (name: string, mode: "generate" | "stream") =>
-        captureGoClient(goClientBinaryPath, { baseURL: catalogURL(name), serviceAccountToken: TEST_TOKEN, modelID: "assistant", mode, options });
-      const tsModel = (name: string) => createGateway({ baseURL: catalogURL(name), apiKey: TEST_TOKEN })("assistant");
+      const goCall = (name: string, mode: "generate" | "stream", selector = "assistant") =>
+        captureGoClient(goClientBinaryPath, { baseURL: catalogURL(name), serviceAccountToken: TEST_TOKEN, modelID: selector, mode, options });
+      const tsModel = (name: string, selector = "assistant") => createGateway({ baseURL: catalogURL(name), apiKey: TEST_TOKEN })(selector);
+      const assertAttempt = (metadata: unknown, requestedModelId: string, canonicalModelId: string, nativeModelId: string) => {
+        const execution = (metadata as { gateway?: { execution?: Record<string, unknown> } } | undefined)?.gateway?.execution;
+        assert.ok(execution, "missing saved Vertex execution overview");
+        assert.equal(execution.requestedModelId, requestedModelId);
+        assert.equal(execution.canonicalModelId, canonicalModelId);
+        assert.deepEqual(execution.attempts, [{ providerInstance: "gcp", provider: "vertex", publisher: "anthropic", modelId: nativeModelId, outcome: "selected" }]);
+      };
+      for (const id of [`gcp/${modelID}`, `gcp/google/${modelID}`, "gcp/google/gemini-3", "gcp/anthropic/", "gcp/anthropic/claude-sonnet-4"]) {
+        const refused = await goCall("team-a", "generate", id);
+        assert.equal(refused.error?.statusCode, 404, id);
+        assert.match(JSON.stringify(refused.error), /model_not_found/);
+      }
+      assert.equal(exchanges.length, 0);
+      assert.equal(inference.length, 0);
       const [a, b] = await Promise.all([
-        generateText({ model: tsModel("team-a"), prompt: "first", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) }),
+        generateText({ model: tsModel("team-a", "gcp/google/literal-alias"), prompt: "first", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) }),
         goCall("team-b", "stream"),
       ]);
       assert.equal(a.text, "saved first");
+      assertAttempt(a.providerMetadata, "gcp/google/literal-alias", "balanced", modelID);
       assert.equal(b.error, undefined, JSON.stringify(b.error));
       assert.match(JSON.stringify(b), /saved other/);
+      assertAttempt(b.partMetadata.at(-1), "assistant", "balanced", modelID);
       await save("team-a", rotated, rotatedID, "PUT", true);
       const ordinaryClient = createGateway({ baseURL: catalogURL("team-a"), apiKey: TEST_TOKEN, fetch: async (input, init) => {
         const response = await fetch(input, init);
@@ -755,17 +771,21 @@ models:
       const discovered = await ordinaryClient.getAvailableModels();
       assert.deepEqual(discovered.models.map(model => model.id), ["balanced", qualified]);
       assert.match(discovered.models[1].description ?? "", /project access not checked/);
-      const hinted = (await fetchConfiguredModels({ baseURL: catalogURL("team-a"), headers })).models.find(row => row.id === qualified);
+      const companion = await fetchConfiguredModels({ baseURL: catalogURL("team-a"), headers });
+      const hinted = companion.models.find(row => row.id === qualified);
       assert.deepEqual(hinted?.gateway?.primary, { providerInstance: "gcp", provider: "vertex", publisher: "anthropic", providerModelId: rotatedID });
-      const legacy = await captureGoClient(goClientBinaryPath, { baseURL: catalogURL("team-a"), serviceAccountToken: TEST_TOKEN, modelID: `gcp/${rotatedID}`, mode: "generate", options });
+      const goDiscovered = await captureGoClient(goClientBinaryPath, { baseURL: catalogURL("team-a"), serviceAccountToken: TEST_TOKEN, mode: "discovery" });
+      assert.equal(goDiscovered.error, undefined);
+      assert.deepEqual(goDiscovered.models, companion.models);
+      const legacy = await goCall("team-a", "generate", `gcp/${rotatedID}`);
       assert.equal(legacy.error?.statusCode, 404);
-      const [newUnary, newSSE] = await Promise.all([
-        goCall("team-a", "generate"),
-        streamText({ model: ordinaryClient(qualified), prompt: "after rotation", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) }).text,
-      ]);
+      const streamed = streamText({ model: ordinaryClient(qualified), prompt: "after rotation", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) });
+      const [newUnary, newSSE] = await Promise.all([goCall("team-a", "generate", qualified), streamed.text]);
       assert.equal(newUnary.error, undefined, JSON.stringify(newUnary.error));
       assert.match(JSON.stringify(newUnary), /saved rotated/);
+      assertAttempt(newUnary.result.providerMetadata, qualified, qualified, rotatedID);
       assert.equal(newSSE, "saved rotated");
+      assertAttempt(await streamed.providerMetadata, qualified, qualified, rotatedID);
 
       const abort = new AbortController();
       const deadline = AbortSignal.timeout(10_000);

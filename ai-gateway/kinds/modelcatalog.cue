@@ -10,11 +10,13 @@ modelCatalogKind: {
 	validation: operations: ["CREATE", "UPDATE"]
 	schema: {
 		#Target: {
-			provider: string
-			model:    string
+			provider:   string
+			publisher?: string
+			model:      string
 		}
 		#Provider: {
 			type:                       string
+			publisher?:                 string
 			project?:                   string
 			location?:                  string
 			auth?:                      string

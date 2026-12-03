@@ -5,7 +5,9 @@ incident. The application knows the Gateway URL and its own access credentials.
 The operator decides whether `assistant` calls direct Anthropic, Claude on
 Vertex AI, OpenAI Responses, or an OpenAI-compatible service, and whether it
 has backup models. On this configured-account path, the application does not
-need the operator's provider credentials. The separate Cloud path accepts caller-supplied Anthropic or OpenAI
+need the operator's provider credentials. A Vertex connection supplies the
+account and location; each model target supplies its publisher and native
+model ID. Clients can keep using the same alias. The separate Cloud path accepts caller-supplied Anthropic or OpenAI
 credentials for each request (BYOK).
 
 The protocol the client speaks and the provider the Gateway calls are separate
@@ -281,13 +283,12 @@ sequenceDiagram
    one stored catalog: it checks the catalog on every request, refuses
    `gateway.byok`, and constructs only the candidates its chain attempts, with
    that catalog's keys. An unmatched ID can name an enabled instance and an
-   unblocked backend model as `instance/model`, or `instance/anthropic/model`
-   for Vertex, when the selector fits the public-ID rule. A Vertex connection
-   has no publisher; each target names it alongside the bare model ID.
-   Catalog discovery can add those qualified IDs from bounded provider
-   listings without constructing models.
-   Saved Vertex models use a token source scoped to that call, built from the
-   named provider's decrypted service-account credential. They do not use a
+   unblocked model as `instance/model`, or `instance/anthropic/model` for Vertex,
+   within the public-ID bounds. A Vertex connection has no publisher; the
+   target names it alongside the bare model ID sent to the native adapter.
+   Discovery can add qualified IDs without constructing models. Saved Vertex
+   models use a token source scoped to the call, built from the named provider's
+   decrypted service-account credential. They do not use a
    custom endpoint, the operator account, or deployment identity. Discovery
    preserves configured Vertex rows and may add opted-in hints from Anthropic
    publisher rows that have documented Claude IDs at the saved location. It

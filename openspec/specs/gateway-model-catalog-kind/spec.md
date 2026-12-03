@@ -236,7 +236,7 @@ A `ModelCatalog` provider SHALL accept optional `serveAllModels` (boolean) and `
 - **THEN** the write SHALL be accepted and a read SHALL return those IDs without enabling unlisted models
 
 ### Requirement: Validate provider blocklists
-Each `modelBlocklist` SHALL contain at most 128 distinct literal backend IDs meeting the shared public-ID grammar and 320-byte bound. Admission SHALL reject invalid settings or exact, case-sensitive matches on that instance’s listed primary or fallback targets, even with unlisted serving off. For Vertex only, it SHALL also reject exact matches after applying the existing Vertex model-ID resolver to both IDs. Refusals SHALL identify the field without echoing the ID or keys.
+Each `modelBlocklist` SHALL contain at most 128 distinct literal backend IDs within the public-ID bounds. For Vertex, entries SHALL use `<publisher>/<bare-model-id>` with a supported publisher. Admission SHALL reject blocked listed targets even with unlisted serving off. Compare exact IDs for other providers; for Vertex, compare within the same publisher using the resolved model ID. Refusals SHALL name the field without echoing its value or keys.
 
 #### Scenario: Wrong field type
 - **WHEN** a write supplies either setting with the wrong type
@@ -255,8 +255,12 @@ Each `modelBlocklist` SHALL contain at most 128 distinct literal backend IDs mee
 - **THEN** the blocklist conflict check SHALL accept the write
 
 #### Scenario: Vertex model spellings resolve to the same backend
-- **WHEN** a saved Vertex provider blocks `claude-sonnet-4-5@20250929` and a primary or fallback on that instance targets `claude-sonnet-4-5`, or the spellings are reversed
+- **WHEN** a saved Vertex provider blocks `anthropic/claude-sonnet-4-5@20250929` and a primary or fallback on that instance uses `publisher: anthropic` and `model: claude-sonnet-4-5`, or the model spellings are reversed
 - **THEN** admission SHALL refuse the write with `400` even when unlisted serving is off
+
+#### Scenario: Missing or unsupported publisher in a Vertex exclusion
+- **WHEN** a saved Vertex blocklist entry is a bare model ID, uses an unsupported publisher, or does not identify one valid bare model after the publisher
+- **THEN** admission SHALL refuse the blocklist entry
 
 ### Requirement: Vertex provider destination
 A saved `vertex` provider SHALL require public `project` and `location` using the shared Vertex project path-segment and location DNS-label validation. These fields SHALL be reserved for Vertex. Vertex SHALL serve Claude and SHALL NOT accept `baseURL`, compatibility options, or meaningful controls that choose a credential source, token endpoint or quota project. Unrelated fields SHALL retain ordinary additive JSON handling.
@@ -290,3 +294,18 @@ Updating an existing provider instance into or out of type `vertex` SHALL requir
 #### Scenario: Edit public fields without changing type
 - **WHEN** a writer updates a Vertex provider's project or location while omitting its secure entry
 - **THEN** the write SHALL retain the existing secure value without decrypting or probing it
+
+### Requirement: Explicit publisher on saved Vertex targets
+Every saved primary and fallback that references a Vertex provider SHALL specify the case-sensitive publisher `anthropic` with a bare Vertex model ID. The schema SHALL retain publisher on targets and preserve a supplied connection-level publisher for admission to refuse. Other provider targets SHALL NOT specify publisher. A model-less Vertex connection SHALL require no publisher.
+
+#### Scenario: Vertex primary or fallback lacks a supported publisher
+- **WHEN** a writer supplies a Vertex primary or fallback with the publisher missing, empty, or not exactly `anthropic`
+- **THEN** admission SHALL return a fixed field-path `400` without contacting a provider
+
+#### Scenario: Publisher is set on the connection
+- **WHEN** a writer sets the provider's publisher instead of the target's
+- **THEN** admission SHALL refuse the connection-level field
+
+#### Scenario: Add the publisher to retained targets
+- **WHEN** a writer updates an existing Vertex catalog to add the supported publisher and does not replace the saved credential
+- **THEN** the ordinary secure-value retention rules SHALL apply

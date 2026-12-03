@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
@@ -13,35 +14,50 @@ import (
 const maxBlockedModelIDs = 128
 
 type servingPolicy struct {
-	all           bool
-	blocked       map[string]int
-	vertexBlocked map[string]int
+	all     bool
+	blocked map[backendID]int
 }
 
-func (p servingPolicy) blockedIndex(modelID string) (int, bool) {
-	if index, ok := p.blocked[modelID]; ok {
-		return index, true
+type backendID struct {
+	publisher config.VertexPublisher
+	model     string
+}
+
+func (id backendID) effective() backendID {
+	if id.publisher == config.VertexPublisherAnthropic {
+		id.model = anthropic.ResolveVertexModelID(id.model)
 	}
-	if len(p.vertexBlocked) > 0 {
-		index, ok := p.vertexBlocked[anthropic.ResolveVertexModelID(modelID)]
-		return index, ok
+	return id
+}
+
+func (id backendID) qualified() string {
+	if id.publisher == "" {
+		return id.model
 	}
-	return 0, false
+	return string(id.publisher) + "/" + id.model
 }
 
 // ServesUnlistedModels reports whether the provider opted in.
 func (c Catalog) ServesUnlistedModels(instance string) bool { return c.serving[instance].all }
 
-// AllowsUnlistedModel reports whether the named provider serves the exact backend ID.
-func (c Catalog) AllowsUnlistedModel(instance, modelID string) bool {
+// AllowsUnlistedModel reports whether the named provider serves the requested backend ID.
+func (c Catalog) AllowsUnlistedModel(instance string, publisher config.VertexPublisher, modelID string) bool {
 	policy := c.serving[instance]
-	if !policy.all || config.ValidatePublicID(modelID) != nil || config.ValidatePublicID(instance+"/"+modelID) != nil {
+	if !policy.all || config.ValidatePublicID(modelID) != nil {
 		return false
 	}
-	if c.Providers[instance].Type == providerVertex && !config.ValidVertexModelID(modelID) {
+	if c.Providers[instance].Type == providerVertex {
+		if config.ValidateVertexTarget(publisher, modelID) != nil {
+			return false
+		}
+	} else if publisher != "" {
 		return false
 	}
-	_, blocked := policy.blockedIndex(modelID)
+	id := backendID{publisher: publisher, model: modelID}
+	if config.ValidatePublicID(instance+"/"+id.qualified()) != nil {
+		return false
+	}
+	_, blocked := policy.blocked[id.effective()]
 	return !blocked
 }
 
@@ -56,29 +72,35 @@ func parseServingPolicies(spec v1alpha1.Spec, file config.File) (map[string]serv
 		if len(provider.ModelBlocklist) > maxBlockedModelIDs {
 			return nil, fmt.Errorf("modelcatalog: providers.%s.modelBlocklist allows at most %d entries", name, maxBlockedModelIDs)
 		}
-		policy := servingPolicy{all: all, blocked: make(map[string]int, len(provider.ModelBlocklist))}
-		if provider.Type == providerVertex {
-			policy.vertexBlocked = make(map[string]int, len(provider.ModelBlocklist))
-		}
+		policy := servingPolicy{all: all, blocked: make(map[backendID]int, len(provider.ModelBlocklist))}
+		seen := make(map[string]struct{}, len(provider.ModelBlocklist))
 		for index, id := range provider.ModelBlocklist {
+			path := blocklistPath(name, index)
 			if err := config.ValidatePublicID(id); err != nil {
-				return nil, fmt.Errorf("modelcatalog: %s: %w", blocklistPath(name, index), err)
+				return nil, fmt.Errorf("modelcatalog: %s: %w", path, err)
 			}
-			if _, exists := policy.blocked[id]; exists {
-				return nil, fmt.Errorf("modelcatalog: %s repeats an earlier entry", blocklistPath(name, index))
+			if _, exists := seen[id]; exists {
+				return nil, fmt.Errorf("modelcatalog: %s repeats an earlier entry", path)
 			}
-			policy.blocked[id] = index
-			if policy.vertexBlocked != nil {
-				resolved := anthropic.ResolveVertexModelID(id)
-				if _, exists := policy.vertexBlocked[resolved]; !exists {
-					policy.vertexBlocked[resolved] = index
+			seen[id] = struct{}{}
+			key := backendID{model: id}
+			if provider.Type == providerVertex {
+				publisher, model, _ := strings.Cut(id, "/")
+				key = backendID{publisher: config.VertexPublisher(publisher), model: model}
+				if config.ValidateVertexTarget(key.publisher, key.model) != nil {
+					return nil, fmt.Errorf("modelcatalog: %s must be a supported Vertex publisher and model in publisher/model form", path)
 				}
+			}
+			effective := key.effective()
+			if _, exists := policy.blocked[effective]; !exists {
+				policy.blocked[effective] = index
 			}
 		}
 		policies[name] = policy
 	}
 	conflict := func(target config.Primary) error {
-		if index, exists := policies[target.Provider].blockedIndex(target.Model); exists {
+		id := backendID{publisher: target.VertexPublisher(), model: target.Model}
+		if index, exists := policies[target.Provider].blocked[id.effective()]; exists {
 			return fmt.Errorf("modelcatalog: %s conflicts with a listed target", blocklistPath(target.Provider, index))
 		}
 		return nil

@@ -31,10 +31,18 @@ models:
   assistant-main:
     name: Assistant
     aliases: [assistant]
-    primary: {provider: vertex-primary, model: claude-sonnet-4-6}
+    primary: {provider: vertex-primary, publisher: anthropic, model: claude-sonnet-4-6}
     fallback:
-      - {provider: vertex-secondary, model: claude-sonnet-4-6}
+      - {provider: vertex-secondary, publisher: anthropic, model: claude-sonnet-4-6}
 ```
+
+The Vertex connection does not select a publisher. Each primary and fallback
+chooses the exact `anthropic` publisher explicitly, before credentials are
+resolved. The adapter receives only the bare `model`; aliases and `vertex`
+routing controls are unchanged. ProviderWire exposes the authorized publisher
+as a separate candidate and attempt field. The Go Grafana client and TS
+configured discovery helper keep it; the registered stock TS client does not
+preserve the Gateway-specific `gateway` extension.
 
 Use an explicit enum, not two booleans or a fallback on a missing key. The
 operator installs ADC for deployment mode (for example, workload identity);

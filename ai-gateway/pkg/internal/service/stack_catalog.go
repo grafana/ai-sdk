@@ -75,8 +75,8 @@ func SelectStackCatalog(ctx context.Context, stack StackCatalog, modelID string,
 	}
 	return selectStackCatalog(stack, modelID, gateway, options.Endpoints, func(providerConfig config.ResolvedProvider, descriptor config.Primary) (provider.LanguageModel, error) {
 		if providerConfig.Type == "vertex" {
-			construct := func(_ string, account config.ResolvedVertex, modelID string) (provider.LanguageModel, error) {
-				return nativemodel.NewVertex(ctx, account, modelID, options.Client)
+			construct := func(_ string, account config.ResolvedVertex, publisher catalog.VertexPublisher, modelID string) (provider.LanguageModel, error) {
+				return nativemodel.NewVertex(ctx, account, publisher, modelID, options.Client)
 			}
 			model, _, err := newVertexCandidate(providerConfig.Vertex, descriptor, construct)
 			if err != nil {
@@ -231,16 +231,27 @@ func (index stackIndex) resolve(name string) (routedGroup, error) {
 		descriptors = append([]config.Primary{model.Primary}, model.Fallback...)
 	} else {
 		instance, model, qualified := strings.Cut(name, "/")
-		if !qualified || !index.file.AllowsUnlistedModel(instance, model) {
+		descriptor := config.Primary{Provider: instance, Model: model}
+		var publisher config.VertexPublisher
+		if qualified && index.file.Providers[instance].Type == "vertex" {
+			var prefix string
+			prefix, descriptor.Model, qualified = strings.Cut(model, "/")
+			publisher = config.VertexPublisher(prefix)
+			descriptor.Publisher = new(publisher)
+		}
+		if !qualified || !index.file.AllowsUnlistedModel(instance, publisher, descriptor.Model) {
 			return routedGroup{}, &catalog.UnknownModelError{ModelID: name}
 		}
 		id = name
-		descriptors = []config.Primary{{Provider: instance, Model: model}}
+		descriptors = []config.Primary{descriptor}
 	}
 	candidates := make([]catalog.ConfiguredCandidate, len(descriptors))
 	for i, descriptor := range descriptors {
 		configured := index.file.Providers[descriptor.Provider]
-		candidates[i] = catalog.ConfiguredCandidate{ProviderInstance: descriptor.Provider, Provider: providerSlug(configured.Type, configured.ProviderName), ModelID: descriptor.Model}
+		candidates[i] = catalog.ConfiguredCandidate{
+			ProviderInstance: descriptor.Provider, Provider: providerSlug(configured.Type, configured.ProviderName),
+			ModelID: descriptor.Model, Publisher: descriptor.VertexPublisher(),
+		}
 	}
 	return routedGroup{name: name, canonical: id, candidates: candidates, descriptors: descriptors}, nil
 }
