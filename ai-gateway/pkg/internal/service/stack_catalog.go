@@ -129,8 +129,12 @@ func parseStackCatalog(stack StackCatalog, endpoints outbound.CustomEndpoints) (
 
 func resolveStackProvider(configured config.Provider, stack StackCatalog, name string) config.ResolvedProvider {
 	return config.ResolvedProvider{
-		Type: configured.Type, APIKey: string(stack.Keys[name]), BaseURL: configured.BaseURL,
-		ProviderName: configured.ProviderName, SupportsStructuredOutputs: configured.SupportsStructuredOutputs,
+		Type:                      configured.Type,
+		APIKey:                    string(stack.Keys[name]),
+		BaseURL:                   configured.BaseURL,
+		ProviderName:              configured.ProviderName,
+		SupportsStructuredOutputs: configured.SupportsStructuredOutputs,
+		UseMaxCompletionTokens:    configured.UseMaxCompletionTokens,
 	}
 }
 

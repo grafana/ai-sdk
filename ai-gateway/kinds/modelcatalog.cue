@@ -19,6 +19,7 @@ modelCatalogKind: {
 			baseURL?:                   string
 			providerName?:              string
 			supportsStructuredOutputs?: bool
+			useMaxCompletionTokens?: bool
 			serveAllModels?:             bool
 			modelBlocklist?:             [...string]
 		}

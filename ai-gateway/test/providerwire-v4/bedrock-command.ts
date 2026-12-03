@@ -398,7 +398,8 @@ export function registerBedrockCommandTests(harness: Harness) {
             assert.match(JSON.stringify(native.body.messages), /sunny/);
             assert.equal(native.body.toolConfig.tools[0].toolSpec.name, "weather");
             assert.equal(native.body.additionalModelRequestFields.tool_choice.disable_parallel_tool_use, true);
-            assert.doesNotMatch(JSON.stringify(native.body), /"store"|"anthropic_version"|"effort"|"strictJsonSchema"/);
+            assert.equal(native.body.inferenceConfig.maxTokens, 64);
+            assert.doesNotMatch(JSON.stringify(native.body), /"store"|"anthropic_version"|"effort"|"strictJsonSchema"|"max_tokens"|"max_completion_tokens"/);
           }
         }
         assert.equal(fallback.requests.length, 2);

@@ -83,6 +83,9 @@ schema requests as JSON-schema response formats instead of JSON mode. It
 defaults to `false`, and setting it to `true` on other types fails at startup.
 Only enable it for backends you have verified support JSON-schema outputs.
 
+Set `useMaxCompletionTokens: true` on a compatible provider that expects its
+output budget in `max_completion_tokens`. The default field is `max_tokens`.
+
 Each model needs a `name` and a `primary` provider and model. Applications
 select it by its ID, such as `balanced`, or by one of its `aliases`. When the
 primary model fails before it starts answering, the Gateway tries the
