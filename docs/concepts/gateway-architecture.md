@@ -516,8 +516,10 @@ It uses the Gateway service identity and the `grafana-agento11y-app` audience
 in the authorized Cloud namespace. The signer and router use fixed,
 host-configured endpoints and refuse redirects. The router requires verified TLS.
 
-For an enabled app, `tenantId` (string) and `grafana_instance_id` (integer) must
-match the Cloud stack ID expected for the namespace. The direct generations API
+For an enabled app, `tenantId` and `grafana_instance_id` must each match
+the Cloud stack ID in the authorized namespace. Each field accepts a JSON
+number or string containing the same canonical positive decimal integer in
+the uint64 range. The direct generations API
 uses `agento11yApiURL` and `tenantId`. For the supported Cloud OTLP gateway,
 traces and metrics use `otlpGatewayUrl` with the exact `/otlp/v1/traces` or
 `/otlp/v1/metrics` path and the Grafana instance ID as the Basic username. A host
@@ -632,7 +634,9 @@ retiring clients. Bytes already accepted by the receiver can still be processed.
 Current, constructing, retiring, and closing resources all count toward capacity.
 Shutdown errors quarantine capacity while the pool is open because complete
 teardown is unproven. Pending acquisitions count as activity, including while a
-client is being constructed. Failed construction retains its retry cooldown
+client is being constructed. A build remains active after its last waiter leaves.
+Releasing the last recording lease starts a fresh idle retention interval.
+Failed construction retains its retry cooldown
 across unchanged configuration updates and idle cleanup; a timed-out attempt's
 export gate stays revoked even when a later attempt receives a fresh gate.
 Idle clients retire; old clients close after their final lease
