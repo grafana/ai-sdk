@@ -581,7 +581,9 @@ describe("stack-catalog routes through the authenticated command", () => {
     writeFileSync(adcFile, serviceAccountDocument(ambient), { mode: 0o600 });
     const modelID = "claude-sonnet-4-5";
     const effectiveID = "claude-sonnet-4-5@20250929";
-    const rotatedID = "claude-sonnet-4-6";
+    const rotatedID = "claude-fixture-future";
+    const rotatedLatestID = `${rotatedID}@latest`;
+    const discoveredID = "claude-sonnet-4-6";
     const endpoint = (model: string, stream: boolean) =>
       `/v1/projects/saved-project/locations/global/publishers/anthropic/models/${model}:${stream ? "streamRawPredict" : "rawPredict"}`;
     const exchanges: string[] = [];
@@ -628,7 +630,10 @@ describe("stack-catalog routes through the authenticated command", () => {
           assert.equal(request.headers.authorization, `Bearer ${rotated.bearer}`);
           publisherReads.push(rotated.label);
           response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
-            publisherModels: [{ name: "publishers/anthropic/models/claude-sonnet-4-6", versionId: "1" }],
+            publisherModels: [
+              { name: `publishers/anthropic/models/${discoveredID}`, versionId: "1" },
+              { name: `publishers/anthropic/models/${rotatedID}`, versionId: "2" },
+            ],
           }));
           return;
         }
@@ -643,7 +648,10 @@ describe("stack-catalog routes through the authenticated command", () => {
         assert.ok(account && account !== ambient && account !== operator && account !== rejected);
         const stream = body.stream === true;
         inference.push({ label: account.label, target: request.url, stream });
-        assert.equal(request.url, endpoint(account === rotated ? rotatedID : effectiveID, stream));
+        const expectedID = account === rotated
+          ? payload.includes("from-discovery") ? discoveredID : stream && !payload.includes(heldPrompt) ? rotatedLatestID : rotatedID
+          : effectiveID;
+        assert.equal(request.url, endpoint(expectedID, stream));
         const message = { id: "msg_saved_vertex", type: "message", role: "assistant", model: "actual-saved-vertex", content: [], usage: { input_tokens: 2, output_tokens: 0 } };
         const answer = `saved ${account.label}`;
         if (!stream) {
@@ -767,25 +775,29 @@ models:
         if (new URL(input instanceof Request ? input.url : String(input)).pathname.endsWith("/config")) safe(await response.clone().text());
         return response;
       } });
-      const qualified = `gcp/anthropic/${rotatedID}`;
+      const qualified = `gcp/anthropic/${discoveredID}`;
       const discovered = await ordinaryClient.getAvailableModels();
       assert.deepEqual(discovered.models.map(model => model.id), ["balanced", qualified]);
       assert.match(discovered.models[1].description ?? "", /project access not checked/);
       const companion = await fetchConfiguredModels({ baseURL: catalogURL("team-a"), headers });
       const hinted = companion.models.find(row => row.id === qualified);
-      assert.deepEqual(hinted?.gateway?.primary, { providerInstance: "gcp", provider: "vertex", publisher: "anthropic", providerModelId: rotatedID });
+      assert.deepEqual(hinted?.gateway?.primary, { providerInstance: "gcp", provider: "vertex", publisher: "anthropic", providerModelId: discoveredID });
       const goDiscovered = await captureGoClient(goClientBinaryPath, { baseURL: catalogURL("team-a"), serviceAccountToken: TEST_TOKEN, mode: "discovery" });
       assert.equal(goDiscovered.error, undefined);
       assert.deepEqual(goDiscovered.models, companion.models);
       const legacy = await goCall("team-a", "generate", `gcp/${rotatedID}`);
       assert.equal(legacy.error?.statusCode, 404);
-      const streamed = streamText({ model: ordinaryClient(qualified), prompt: "after rotation", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) });
-      const [newUnary, newSSE] = await Promise.all([goCall("team-a", "generate", qualified), streamed.text]);
+      const qualifiedLatest = `gcp/anthropic/${rotatedLatestID}`;
+      const streamed = streamText({ model: ordinaryClient(qualifiedLatest), prompt: "after rotation", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) });
+      const [newUnary, newSSE] = await Promise.all([goCall("team-a", "generate"), streamed.text]);
       assert.equal(newUnary.error, undefined, JSON.stringify(newUnary.error));
       assert.match(JSON.stringify(newUnary), /saved rotated/);
-      assertAttempt(newUnary.result.providerMetadata, qualified, qualified, rotatedID);
+      assertAttempt(newUnary.result.providerMetadata, "assistant", "balanced", rotatedID);
       assert.equal(newSSE, "saved rotated");
-      assertAttempt(await streamed.providerMetadata, qualified, qualified, rotatedID);
+      assertAttempt(await streamed.providerMetadata, qualifiedLatest, qualifiedLatest, rotatedLatestID);
+      const discoveredCall = await generateText({ model: ordinaryClient(qualified), prompt: "from-discovery", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) });
+      assert.equal(discoveredCall.text, "saved rotated");
+      assertAttempt(discoveredCall.providerMetadata, qualified, qualified, discoveredID);
 
       const abort = new AbortController();
       const deadline = AbortSignal.timeout(10_000);
@@ -825,12 +837,13 @@ models:
         safe(await response.text());
       }
       assert.deepEqual(publisherReads, ["rotated"]);
-      assert.deepEqual(exchanges.sort(), ["first", "other", "rejected", "rotated", "rotated", "rotated", "rotated"]);
+      assert.deepEqual(exchanges.sort(), ["first", "other", "rejected", "rotated", "rotated", "rotated", "rotated", "rotated"]);
       assert.deepEqual(inference.sort((x, y) => x.label.localeCompare(y.label) || Number(x.stream) - Number(y.stream)), [
         { label: "first", target: endpoint(effectiveID, false), stream: false },
         { label: "other", target: endpoint(effectiveID, true), stream: true },
         { label: "rotated", target: endpoint(rotatedID, false), stream: false },
-        { label: "rotated", target: endpoint(rotatedID, true), stream: true },
+        { label: "rotated", target: endpoint(discoveredID, false), stream: false },
+        { label: "rotated", target: endpoint(rotatedLatestID, true), stream: true },
         { label: "rotated", target: endpoint(rotatedID, true), stream: true },
       ]);
       assert.deepEqual(violations, []);

@@ -218,6 +218,36 @@ func TestParse_VertexQualifiedSelectorBound(t *testing.T) {
 	assert.False(t, parsed.AllowsUnlistedModel(instance, publisher, model+"m"))
 }
 
+func TestParse_VertexBlocklistDistinguishesLiteralVersions(t *testing.T) {
+	const bare = "claude-fixture-future"
+	const latest = bare + "@latest"
+	for _, tc := range []struct{ blocked, allowed string }{
+		{blocked: bare, allowed: latest},
+		{blocked: latest, allowed: bare},
+	} {
+		t.Run(tc.blocked, func(t *testing.T) {
+			spec := vertexSpec()
+			provider := spec.Providers["anthropic"]
+			provider.ServeAllModels = new(true)
+			provider.ModelBlocklist = []string{"anthropic/" + tc.blocked}
+			spec.Providers["anthropic"] = provider
+			route := spec.Models["balanced"]
+			route.Primary.Model = tc.allowed
+			spec.Models["balanced"] = route
+
+			parsed, err := Parse(spec, testKeys, testEndpoints(t))
+			require.NoError(t, err)
+			assert.False(t, parsed.AllowsUnlistedModel("anthropic", config.VertexPublisherAnthropic, tc.blocked))
+			assert.True(t, parsed.AllowsUnlistedModel("anthropic", config.VertexPublisherAnthropic, tc.allowed))
+
+			route.Primary.Model = tc.blocked
+			spec.Models["balanced"] = route
+			_, err = Parse(spec, testKeys, testEndpoints(t))
+			require.ErrorContains(t, err, "providers.anthropic.modelBlocklist[0] conflicts with a listed target")
+		})
+	}
+}
+
 func TestParse_VertexBlocklist(t *testing.T) {
 	const friendly, pinned = "claude-sonnet-4-5", "claude-sonnet-4-5@20250929"
 	spec := vertexSpec()
