@@ -175,10 +175,17 @@ Approved metadata, tags, identity and request controls can still be exported.
 For a restricted recording, use `ContextProvidedOnly`, return only approved
 fields from `ContextProvider`, and configure trusted client defaults and
 resource attributes. A final `GenerationFilter` cannot retract values seen by
-the sampler or inherited from the generation start. Under full capture, a
-provider error before a result can also carry the mapped request and tool
-definitions. In OTel mode `full_with_metadata_spans` resolves to full capture
-because the span carries the generation.
+the sampler or inherited from the generation start.
+
+If a provider rejects a call before returning a result or stream, the SDK's
+default capture mode (`no_tool_content`) can export the failed request's
+prompt and tool definitions through HTTP, gRPC, or OTel. That mode limits
+content on separate tool-execution spans. Choose `metadata_only` to omit the
+content documents from a generation span. If the rejected request cannot be
+represented as a valid generation, the middleware passes a minimal record
+through the final filter and records the provider error with its original
+generation and conversation IDs. In OTel mode `full_with_metadata_spans`
+resolves to full capture because the span carries the generation.
 
 Wait for active recordings to finish, then call `client.Shutdown(ctx)` with
 a bounded context. The client calls the configured flusher. The application

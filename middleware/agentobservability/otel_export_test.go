@@ -205,6 +205,7 @@ func TestConformance_OTelGenerationExport_ImmediateErrorRetainsRequest(t *testin
 		captureMode agento11y.ContentCaptureMode
 		wantContent bool
 	}{
+		{name: "SDK default", captureMode: agento11y.ContentCaptureModeDefault, wantContent: true},
 		{name: "unary", captureMode: agento11y.ContentCaptureModeFull, wantContent: true},
 		{name: "stream", stream: true, captureMode: agento11y.ContentCaptureModeFull, wantContent: true},
 		{name: "metadata only", captureMode: agento11y.ContentCaptureModeMetadataOnly},
@@ -303,6 +304,79 @@ func TestConformance_OTelGenerationExport_ImmediateErrorRetainsRequest(t *testin
 				}
 			}
 			shutdown()
+		})
+	}
+}
+
+type panickingRecordingOption struct{}
+
+func (panickingRecordingOption) ProviderKey() string          { return "anthropic" }
+func (panickingRecordingOption) MarshalJSON() ([]byte, error) { panic("private option value") }
+
+func TestConformance_OTelGenerationExport_InvalidRequestError(t *testing.T) {
+	malformed := provider.CallOptions{Prompt: []provider.Message{{
+		Role:    provider.RoleAssistant,
+		Content: []provider.ContentPart{{Type: provider.ContentPartTypeToolCall, ToolCallID: "missing-name"}},
+	}}}
+	unmappable := provider.CallOptions{
+		Prompt:          []provider.Message{provider.UserText("valid message")},
+		ProviderOptions: provider.ProviderOptions{"anthropic": panickingRecordingOption{}},
+	}
+	for _, tc := range []struct {
+		name      string
+		stream    bool
+		params    provider.CallOptions
+		wantInput bool
+	}{
+		{"invalid message/generate", false, malformed, false},
+		{"invalid message/stream", true, malformed, false},
+		{"invalid option/generate", false, unmappable, true},
+		{"invalid option/stream", true, unmappable, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, spans, _, _, _ := newOTelExportTestClient(t, agento11y.ContentCaptureModeFull)
+			callErr := errors.New("invalid request")
+			model := &mockLanguageModel{
+				provider_: "anthropic", modelID: "test-model",
+				doGenerate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
+					return nil, callErr
+				},
+				doStream: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+					return nil, callErr
+				},
+			}
+			wrapped := Wrap(model, WrapOptions{Recording: RecordingOptions{
+				ClientResolver: func(context.Context) *agento11y.Client { return client },
+				ContextProvider: func(context.Context) ContextInfo {
+					return ContextInfo{ConversationID: "conversation-id"}
+				},
+				GenerationFilter: func(input GenerationFilterInput) agento11y.Generation {
+					input.Generation.Metadata = map[string]any{"filter": "applied"}
+					return input.Generation
+				},
+			}})
+			ctx := WithGenerationID(t.Context(), "failed-call")
+			var err error
+			if tc.stream {
+				_, err = wrapped.DoStream(ctx, tc.params)
+			} else {
+				_, err = wrapped.DoGenerate(ctx, tc.params)
+			}
+			require.ErrorIs(t, err, callErr)
+			ended := spans.Ended()
+			require.Len(t, ended, 1)
+			span := ended[0]
+			attrs := testkit.SpanAttributes(span)
+			assert.Equal(t, codes.Error, span.Status().Code)
+			assert.Equal(t, "true", attrs["agento11y.record"].AsString())
+			assert.Equal(t, "failed-call", attrs["agento11y.generation.id"].AsString())
+			assert.Equal(t, "conversation-id", attrs["gen_ai.conversation.id"].AsString())
+			assert.Contains(t, attrs["agento11y.generation.metadata"].AsString(), `"filter":"applied"`)
+			if tc.wantInput {
+				assert.Contains(t, attrs["gen_ai.input.messages"].AsString(), "valid message")
+			} else {
+				assert.NotContains(t, attrs, "gen_ai.input.messages")
+			}
 		})
 	}
 }

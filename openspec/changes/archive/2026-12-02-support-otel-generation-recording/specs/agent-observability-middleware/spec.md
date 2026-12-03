@@ -47,6 +47,7 @@ Middleware SHALL emit exactly one span of its own: `aisdk.hooks.preflight`. The 
 
 - **WHEN** the provider returns an immediate error
 - **THEN** the middleware SHALL apply the final generation filter to the mapped request without response identity, output or finish reason and record the original error
+- **AND** if the mapped request fails SDK generation validation, the middleware SHALL apply the filter to the requested model alone so the recorder can retain the seeded identity and provider error
 - **AND** the SDK content capture mode SHALL govern exported request content
 
 #### Scenario: Capture and sampling belong to the client
