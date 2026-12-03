@@ -135,7 +135,7 @@ func TestSelectStackCatalog_CompatibleTokenLimitField(t *testing.T) {
 			stack.Spec.Providers["local"] = compatible
 			calls := 0
 			client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-				defer request.Body.Close()
+				defer func() { assert.NoError(t, request.Body.Close()) }()
 				calls++
 				assert.Equal(t, "https://llm.example.com/v1/chat/completions", request.URL.String())
 				assert.Equal(t, "Bearer local-catalog-key", request.Header.Get("Authorization"))
