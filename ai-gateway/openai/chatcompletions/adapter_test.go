@@ -32,7 +32,12 @@ func (f *fakeModel) DoStream(ctx context.Context, o provider.CallOptions) (*prov
 }
 func testHandler(t *testing.T, f *fakeModel) *handler {
 	t.Helper()
-	c, err := catalog.NewStatic([]catalog.StaticEntry{{Info: catalog.ModelInfo{ID: "canonical", Aliases: []string{"alias"}}, Model: execution.Translate(f, execution.Target{Type: execution.TargetOpenAI})}})
+	return testHandlerWithTarget(t, f, execution.TargetOpenAI)
+}
+
+func testHandlerWithTarget(t *testing.T, model provider.LanguageModel, target execution.TargetType) *handler {
+	t.Helper()
+	c, err := catalog.NewStatic([]catalog.StaticEntry{{Info: catalog.ModelInfo{ID: "canonical", Aliases: []string{"alias"}}, Model: execution.Translate(model, execution.Target{Type: target})}})
 	require.NoError(t, err)
 	runtime, err := execution.New(execution.Config{Selector: execution.CatalogSelector(c), Limits: execution.DefaultLimits})
 	require.NoError(t, err)

@@ -29,6 +29,28 @@
                             }
                         },
                         "schemas": {
+                            "AllowedSkill": {
+                                "additionalProperties": false,
+                                "properties": {
+                                    "skillId": {
+                                        "type": "string"
+                                    },
+                                    "type": {
+                                        "type": "string"
+                                    },
+                                    "versions": {
+                                        "items": {
+                                            "type": "string"
+                                        },
+                                        "type": "array"
+                                    }
+                                },
+                                "required": [
+                                    "type",
+                                    "skillId"
+                                ],
+                                "type": "object"
+                            },
                             "Model": {
                                 "additionalProperties": false,
                                 "properties": {
@@ -134,10 +156,43 @@
                                     },
                                     "type": {
                                         "type": "string"
+                                    },
+                                    "useMaxCompletionTokens": {
+                                        "type": "boolean"
                                     }
                                 },
                                 "required": [
                                     "type"
+                                ],
+                                "type": "object"
+                            },
+                            "ServerFallbacks": {
+                                "additionalProperties": false,
+                                "properties": {
+                                    "allowDefault": {
+                                        "type": "boolean"
+                                    },
+                                    "models": {
+                                        "items": {
+                                            "type": "string"
+                                        },
+                                        "type": "array"
+                                    }
+                                },
+                                "type": "object"
+                            },
+                            "SkillsPolicy": {
+                                "additionalProperties": false,
+                                "properties": {
+                                    "allow": {
+                                        "items": {
+                                            "$ref": "#/components/schemas/AllowedSkill"
+                                        },
+                                        "type": "array"
+                                    }
+                                },
+                                "required": [
+                                    "allow"
                                 ],
                                 "type": "object"
                             },
@@ -152,6 +207,12 @@
                                     },
                                     "publisher": {
                                         "type": "string"
+                                    },
+                                    "serverFallbacks": {
+                                        "$ref": "#/components/schemas/ServerFallbacks"
+                                    },
+                                    "skills": {
+                                        "$ref": "#/components/schemas/SkillsPolicy"
                                     }
                                 },
                                 "required": [

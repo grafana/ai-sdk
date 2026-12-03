@@ -174,7 +174,7 @@ func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Prim
 		if providerConfig.BaseURL == "" {
 			return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: provider %q is invalid", descriptor.Provider)
 		}
-		candidate = openaicompatible.New(descriptor.Model,
+		options := []openaicompatible.Option{
 			openaicompatible.WithAPIKey(providerConfig.APIKey),
 			openaicompatible.WithBaseURL(providerConfig.BaseURL),
 			openaicompatible.WithHTTPClient(client),
@@ -182,7 +182,11 @@ func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Prim
 			openaicompatible.WithStructuredOutputs(providerConfig.SupportsStructuredOutputs),
 			// ProviderWire finish parts carry usage, so streams must request it.
 			openaicompatible.WithIncludeUsage(true),
-		)
+		}
+		if providerConfig.UseMaxCompletionTokens {
+			options = append(options, openaicompatible.WithRequestTransform(useMaxCompletionTokens))
+		}
+		candidate = openaicompatible.New(descriptor.Model, options...)
 		providerName := candidate.Provider()
 		validateOptions = func(options provider.CallOptions) error {
 			return nativeoptions.Compatible(options, providerName)
@@ -202,6 +206,16 @@ func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Prim
 	}
 	identity := catalog.ConfiguredCandidate{ProviderInstance: descriptor.Provider, Provider: providerSlug(providerConfig.Type, providerConfig.ProviderName), ModelID: descriptor.Model}
 	return execution.Translate(candidate, target), identity, nil
+}
+
+func useMaxCompletionTokens(body map[string]any) (map[string]any, error) {
+	if limit, ok := body["max_tokens"]; ok {
+		if _, explicit := body["max_completion_tokens"]; !explicit {
+			body["max_completion_tokens"] = limit
+		}
+		delete(body, "max_tokens")
+	}
+	return body, nil
 }
 
 // providerSlug returns a configured provider's slug in discovery and routing:

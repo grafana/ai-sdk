@@ -46,11 +46,13 @@ type Provider struct {
 	ProviderName string `yaml:"providerName,omitempty"`
 	// SupportsStructuredOutputs enables JSON-schema response formats for an
 	// openai-compatible provider.
-	SupportsStructuredOutputs bool       `yaml:"supportsStructuredOutputs,omitempty"`
-	Project                   string     `yaml:"project,omitempty"`
-	Location                  string     `yaml:"location,omitempty"`
-	Auth                      VertexAuth `yaml:"auth,omitempty"`
-	ServiceAccountKeyEnv      *string    `yaml:"serviceAccountKeyEnv,omitempty"`
+	SupportsStructuredOutputs bool `yaml:"supportsStructuredOutputs,omitempty"`
+	// UseMaxCompletionTokens sends the common output limit as max_completion_tokens.
+	UseMaxCompletionTokens bool       `yaml:"useMaxCompletionTokens,omitempty"`
+	Project                string     `yaml:"project,omitempty"`
+	Location               string     `yaml:"location,omitempty"`
+	Auth                   VertexAuth `yaml:"auth,omitempty"`
+	ServiceAccountKeyEnv   *string    `yaml:"serviceAccountKeyEnv,omitempty"`
 }
 
 // Model configures one canonical public model and its aliases.
@@ -93,6 +95,7 @@ type ResolvedProvider struct {
 	BaseURL                   string
 	ProviderName              string
 	SupportsStructuredOutputs bool
+	UseMaxCompletionTokens    bool
 	Vertex                    *ResolvedVertex
 }
 
@@ -155,6 +158,9 @@ func (file File) validate(operator bool) error {
 			}
 			if provider.SupportsStructuredOutputs {
 				return fmt.Errorf("config: providers.%s.supportsStructuredOutputs is only supported for openai-compatible providers", name)
+			}
+			if provider.UseMaxCompletionTokens {
+				return fmt.Errorf("config: providers.%s.useMaxCompletionTokens is only supported for openai-compatible providers", name)
 			}
 		case "openai-compatible":
 			if provider.ProviderName != "" && strings.TrimSpace(provider.ProviderName) == "" {
@@ -316,7 +322,14 @@ func (file File) ResolveProviderSecrets(lookupEnv LookupEnv) (map[string]Resolve
 			if value == "" {
 				return nil, fmt.Errorf("config: providers.%s.apiKeyEnv %q is unset or empty", name, provider.APIKeyEnv)
 			}
-			resolved[name] = ResolvedProvider{Type: provider.Type, APIKey: value, BaseURL: provider.BaseURL, ProviderName: provider.ProviderName, SupportsStructuredOutputs: provider.SupportsStructuredOutputs}
+			resolved[name] = ResolvedProvider{
+				Type:                      provider.Type,
+				APIKey:                    value,
+				BaseURL:                   provider.BaseURL,
+				ProviderName:              provider.ProviderName,
+				SupportsStructuredOutputs: provider.SupportsStructuredOutputs,
+				UseMaxCompletionTokens:    provider.UseMaxCompletionTokens,
+			}
 		case "vertex":
 			vertex, err := provider.resolveVertex(name, lookup)
 			if err != nil {

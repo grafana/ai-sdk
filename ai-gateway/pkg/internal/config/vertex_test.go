@@ -45,6 +45,7 @@ func TestVertexOperatorCatalog_Validate(t *testing.T) {
 		{"inline key", "serviceAccountKeyEnv: VERTEX_KEY", "serviceAccountKey: synthetic-secret", "invalid YAML fields"},
 		{"custom endpoint", "location: us-east5", "location: us-east5\n    baseURL: https://invalid.test", "baseURL"},
 		{"general API key", "location: us-east5", "location: us-east5\n    apiKeyEnv: API_KEY", "apiKeyEnv"},
+		{"Chat completion token option", "location: us-east5", "location: us-east5\n    useMaxCompletionTokens: true", ".useMaxCompletionTokens"},
 		{"project path escape", "sample-project", "another%2fproject", ".project"},
 		{"invalid DNS label", "us-east5", "us-east5.example", ".location"},
 		{"model path escape", "claude-future-13@latest", "other/claude", ".primary.model"},

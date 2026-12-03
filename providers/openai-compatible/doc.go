@@ -7,10 +7,12 @@
 //
 // Fields in providerOptions that this package does not recognize are merged
 // into the request body, which is how an endpoint-specific field reaches a
-// backend, and they may replace fields such as model or temperature. Seven
+// backend, and they may replace fields such as model or temperature. Six
 // fields cannot be set that way: messages, tools, tool_choice,
-// reasoning_effort, verbosity, stream and stream_options. Sending one is
-// reported as an unsupported feature and dropped. Use WithRequestTransform to
+// verbosity, stream and stream_options. Sending one is
+// reported as an unsupported feature and dropped. Raw reasoning_effort survives
+// when neither provider effort nor top-level reasoning is set; otherwise it is
+// dropped with an unsupported warning. Use WithRequestTransform to
 // rewrite the finished body, or WithRequestTransformAndWarnings to also report
 // compatibility adjustments in the call's warnings.
 package openaicompatible

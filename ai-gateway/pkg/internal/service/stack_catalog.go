@@ -17,7 +17,6 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativemodel"
-	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativeoptions"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/routing"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/stackcatalog"
@@ -84,7 +83,7 @@ func SelectStackCatalog(ctx context.Context, stack StackCatalog, modelID string,
 			}
 			return model, nil
 		}
-		candidate, _, err := newCandidate(providerConfig, descriptor, nativeoptions.AnthropicPolicy{}, options.Client, nativemodel.NewAnthropic)
+		candidate, _, err := newCandidate(providerConfig, descriptor, anthropicPolicy(descriptor), options.Client, nativemodel.NewAnthropic)
 		return candidate, err
 	})
 }
@@ -152,8 +151,12 @@ func resolveStackProvider(configured config.Provider, stack StackCatalog, name s
 		return config.ResolvedProvider{Type: configured.Type}
 	}
 	return config.ResolvedProvider{
-		Type: configured.Type, APIKey: string(stack.Keys[name]), BaseURL: configured.BaseURL,
-		ProviderName: configured.ProviderName, SupportsStructuredOutputs: configured.SupportsStructuredOutputs,
+		Type:                      configured.Type,
+		APIKey:                    string(stack.Keys[name]),
+		BaseURL:                   configured.BaseURL,
+		ProviderName:              configured.ProviderName,
+		SupportsStructuredOutputs: configured.SupportsStructuredOutputs,
+		UseMaxCompletionTokens:    configured.UseMaxCompletionTokens,
 	}
 }
 

@@ -36,71 +36,61 @@ func (m UIMessage) MarshalJSON() ([]byte, error) {
 	})
 }
 
+type uiPartType struct {
+	Type string `json:"type"`
+}
+
 func marshalPart(p Part) (json.RawMessage, error) {
-	var typeName string
 	switch v := p.(type) {
 	case TextPart:
-		typeName = string(UIPartText)
-		return marshalWithType(typeName, v)
+		return json.Marshal(struct {
+			uiPartType
+			TextPart
+		}{uiPartType{v.PartType()}, v})
 	case ReasoningPart:
-		typeName = string(UIPartReasoning)
-		return marshalWithType(typeName, v)
+		return json.Marshal(struct {
+			uiPartType
+			ReasoningPart
+		}{uiPartType{v.PartType()}, v})
 	case ToolInvocationPart:
-		typeName = "tool-" + v.ToolName
-		return marshalWithType(typeName, v)
+		return marshalToolPart(toolPartJSON(v), v.PartType(), nil)
 	case DynamicToolUIPart:
-		typeName = string(UIPartDynamicTool)
-		return marshalWithType(typeName, v)
-	case FilePart:
-		typeName = string(UIPartFile)
-		return marshalWithType(typeName, v)
+		return v.marshalJSON(v.PartType())
 	case ReasoningFilePart:
-		typeName = string(UIPartReasoningFile)
-		return marshalWithType(typeName, v)
+		return json.Marshal(struct {
+			uiPartType
+			ReasoningFilePart
+		}{uiPartType{v.PartType()}, v})
 	case SourceURLPart:
-		typeName = string(UIPartSourceURL)
-		return marshalWithType(typeName, v)
+		return json.Marshal(struct {
+			uiPartType
+			SourceURLPart
+		}{uiPartType{v.PartType()}, v})
 	case SourceDocumentPart:
-		typeName = string(UIPartSourceDocument)
-		return marshalWithType(typeName, v)
-	case DataPart:
-		typeName = "data-" + v.DataName
-		return marshalDataPart(typeName, v)
+		return json.Marshal(struct {
+			uiPartType
+			SourceDocumentPart
+		}{uiPartType{v.PartType()}, v})
 	case CustomPart:
-		typeName = string(UIPartCustom)
-		return marshalWithType(typeName, v)
+		return json.Marshal(struct {
+			uiPartType
+			CustomPart
+		}{uiPartType{v.PartType()}, v})
+	case FilePart:
+		return json.Marshal(v.wire(v.PartType()))
+	case DataPart:
+		return json.Marshal(struct {
+			uiPartType
+			ID   string          `json:"id,omitempty"`
+			Data json.RawMessage `json:"data"`
+		}{uiPartType{v.PartType()}, v.ID, v.Data})
 	case StepStartPart:
-		return json.Marshal(map[string]string{"type": string(UIPartStepStart)})
+		return json.Marshal(uiPartType{v.PartType()})
 	case rawPart:
 		return v.Raw, nil
 	default:
 		return nil, fmt.Errorf("unknown part type: %T", p)
 	}
-}
-
-func marshalWithType(typeName string, v any) (json.RawMessage, error) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(b, &m); err != nil {
-		return nil, err
-	}
-	typeBytes, _ := json.Marshal(typeName)
-	m["type"] = typeBytes
-	return json.Marshal(m)
-}
-
-func marshalDataPart(typeName string, v DataPart) (json.RawMessage, error) {
-	m := map[string]any{
-		"type": typeName,
-		"data": json.RawMessage(v.Data),
-	}
-	if v.ID != "" {
-		m["id"] = v.ID
-	}
-	return json.Marshal(m)
 }
 
 func (m *UIMessage) UnmarshalJSON(data []byte) error {

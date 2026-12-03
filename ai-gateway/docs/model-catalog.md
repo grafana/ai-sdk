@@ -56,6 +56,13 @@ the identity can read that listing; it does not check any target's access.
 No check calls a model or counts model tokens, and saving a Vertex provider
 does not trigger a probe.
 
+Listed Anthropic primaries and fallbacks can opt in to container skills and
+Anthropic server-side fallback using the ModelCatalog API. The catalog page
+keeps the policies on save but does not edit them or retarget entries that
+carry them. Unlisted selectors do not inherit grants. See
+[stack catalog policies](../README.md#allow-anthropic-skills-and-server-side-fallback-in-a-stack-catalog)
+for account scoping and blocklist rules.
+
 ## Map public names to models
 
 A catalog keeps three names separate:

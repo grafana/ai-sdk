@@ -100,6 +100,11 @@ file annotations become source parts only when the response contains no
 corresponding search results; container-file and file-path annotations always
 become source parts.
 
+For `openai.web_search` and `openai.web_search_preview`, omit optional arguments
+rather than setting them to `null`. Nulls, wrong types, and invalid enum values
+in recognized arguments now fail before the request is sent. An empty `filters`
+object and `externalWebAccess: false` on `openai.web_search` are sent as supplied.
+
 `openai.computer` is client-executed. Its tool-call input contains ordered
 computer actions and pending safety checks. Return a JSON tool result containing
 a `computer_screenshot` by `imageUrl` or `fileId`, plus any acknowledged safety
