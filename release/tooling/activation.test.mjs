@@ -4,27 +4,24 @@ import { GitHub, Manifest } from 'release-please';
 import { readFileSync } from 'node:fs';
 import { fixture, base, config } from './authorization-fixture.mjs';
 import { GATEWAY_PUBLICATION_JOBS, SOURCE_JOBS } from './authorization-evidence.mjs';
-import { activationContext, selectInventory, verifyProtections, waitForToolingCI, preparationTransport, prepareLibraries } from './activation.mjs';
+import { activationContext, verifyProtections, waitForToolingCI, preparationTransport, prepareLibraries } from './activation.mjs';
 import { DEV_PUBLICATION_JOB, main as publicationGate, promotionCommit, publicationCommit, requireDevPublication,
   requireSourceCI } from './gateway-publication-gate.mjs';
 import { REPOSITORY_ID } from './merged-candidates.mjs';
 
 const approval = { id: 1, updatedAt: '2026-10-22T00:00:00Z' };
-const env = { RELEASE_LIBRARY_MODE: 'root', GITHUB_REPOSITORY: 'grafana/ai-sdk',
+const env = { RELEASE_MODE: 'all', GITHUB_REPOSITORY: 'grafana/ai-sdk',
   GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main', GITHUB_SHA: base };
 
-test('activation rejects unapproved modes and noncanonical events', () => {
-  assert.equal(activationContext(env), 'root');
-  for (const change of [{ RELEASE_LIBRARY_MODE: '' }, { RELEASE_LIBRARY_MODE: 'all' },
-    { GITHUB_EVENT_NAME: 'workflow_dispatch' }, { GITHUB_REF: 'refs/heads/other' },
+test('activation requires all and the canonical main push context', () => {
+  assert.doesNotThrow(() => activationContext(env));
+  for (const mode of [undefined, '', 'root', 'libraries', 'libraries-and-gateway', 'ALL']) {
+    assert.throws(() => activationContext({ ...env, RELEASE_MODE: mode }), /disabled/);
+  }
+  for (const change of [{ GITHUB_EVENT_NAME: 'workflow_dispatch' }, { GITHUB_REF: 'refs/heads/other' },
     { GITHUB_REPOSITORY: 'fork/ai-sdk' }, { GITHUB_SHA: 'main' }]) {
     assert.throws(() => activationContext({ ...env, ...change }));
   }
-  const root = { component: '.', prNumber: 490, mergeSha: 'c8e497f3ca45571ef57c3556ebde32a836e8b918', tag: 'v0.1.0-alpha.2' };
-  const inventory = { candidates: [root, { component: 'providers/openai' }, { component: 'ai-gateway' }] };
-  assert.deepEqual(selectInventory(inventory, 'root').candidates, [root]);
-  assert.equal(selectInventory(inventory, 'libraries').candidates.length, 2);
-  assert.throws(() => selectInventory({ candidates: [{ ...root, prNumber: 491 }] }, 'root'));
 });
 
 function protectionFixture() {
@@ -108,7 +105,7 @@ test('tooling source CI waits boundedly for exact successful evidence', async ()
   await assert.rejects(waitForToolingCI(github, 'c'.repeat(40), { attempts: 1 }));
 });
 
-test('preparation cannot publish, target Gateway, or advance unsigned commits', async () => {
+test('preparation cannot publish, target a separate Gateway branch, or advance unsigned commits', async () => {
   let writes = 0, checks = 0;
   const send = preparationTransport(async () => { checks++; }, async () => {
     writes++; return new Response(JSON.stringify({ verification: { verified: false } }));
@@ -118,7 +115,7 @@ test('preparation cannot publish, target Gateway, or advance unsigned commits', 
     ['PATCH', '/git/refs/heads/main', {}],
     ['POST', '/git/refs', { ref: 'refs/heads/release-please--branches--main--components--ai-gateway' }],
     ['POST', '/pulls', { base: 'main', head: 'grafana:other' }],
-    ['POST', '/issues/490/comments', {}],
+    ['POST', '/issues/10/comments', {}],
   ]) await assert.rejects(send('https://api.github.com/repos/grafana/ai-sdk' + route, { method, body: JSON.stringify(body) }));
   assert.equal(writes, 0);
   await assert.rejects(send('https://api.github.com/repos/grafana/ai-sdk/git/commits', { method: 'POST', body: JSON.stringify({ message: 'release', tree: base, parents: [base] }) }), /verified/);
@@ -135,16 +132,13 @@ test('Renovate never proposes first-party requirement updates', () => {
 });
 
 
-const combined = { ...config, 'separate-pull-requests': false, packages: { ...config.packages,
-  'ai-gateway': { ...config.packages['ai-gateway'], 'separate-pull-requests': true } } };
-
 const modules = {
   'go.mod': 'module github.com/grafana/ai-sdk\n\ngo 1.27.3\n',
   'providers/openai/go.mod': 'module github.com/grafana/ai-sdk/providers/openai\n\ngo 1.27.3\n\nrequire github.com/grafana/ai-sdk v0.1.0-alpha.1\n\nreplace github.com/grafana/ai-sdk => ../..\n',
   'providers/bedrock/go.mod': 'module github.com/grafana/ai-sdk/providers/bedrock\n\ngo 1.27.3\n\nrequire (\n\tgithub.com/grafana/ai-sdk v0.1.0-alpha.1 // indirect\n\tgithub.com/grafana/ai-sdk/providers/openai v0.1.0-alpha.1\n)\n',
 };
 
-function combinedFixture(settings = combined) {
+function combinedFixture(settings = config) {
   const source = fixture();
   const { github } = source;
   github.getFileJson = async path => path === 'release-please-config.json' ? structuredClone(settings) : { '.': '0.1.0-alpha.1', 'providers/openai': '0.1.0-alpha.1' };
@@ -169,14 +163,14 @@ function mergedOnly(github) {
   };
 }
 
-test('preparation combines pending libraries and skips merged pending components and Gateway', async () => {
+test('preparation combines pending modules including Gateway and skips the merged pending root', async () => {
   const { github } = combinedFixture();
   github.mergeCommitIterator = libraryChanges;
   mergedOnly(github);
   const created = [], updates = [];
   github.createPullRequest = async (pr, target, message, files) => { created.push(pr); updates.push(files); return { number: 999 }; };
   const result = await prepareLibraries(github, base);
-  assert.deepEqual(result, [{ components: ['middleware/logger', 'providers/openai'],
+  assert.deepEqual(result, [{ components: ['ai-gateway', 'middleware/logger', 'providers/openai'],
     requirements: ['providers/bedrock/go.mod'], prNumber: 999 }]);
   assert.equal(created.length, 1);
   const bedrock = updates[0].find(update => update.path === 'providers/bedrock/go.mod');
@@ -185,12 +179,13 @@ test('preparation combines pending libraries and skips merged pending components
   assert.equal(created[0].headBranchName, 'release-please--branches--main');
   assert.equal(created[0].title, 'chore: release main');
   assert.match(created[0].body, /provider change[\s\S]*logger change|logger change[\s\S]*provider change/);
-  assert.doesNotMatch(created[0].body, /gateway change|root change/);
+  assert.match(created[0].body, /gateway change/);
+  assert.doesNotMatch(created[0].body, /root change/);
   await assert.rejects(prepareLibraries(github, 'e'.repeat(40)), /advanced/);
 });
 
 test('a separately configured library keeps its own release pull request', async () => {
-  const settings = structuredClone(combined);
+  const settings = structuredClone(config);
   settings.packages['providers/openai']['separate-pull-requests'] = true;
   const { github } = combinedFixture(settings);
   github.mergeCommitIterator = libraryChanges;
@@ -198,7 +193,7 @@ test('a separately configured library keeps its own release pull request', async
   const created = [];
   github.createPullRequest = async pr => { created.push(pr); return { number: 900 + created.length }; };
   const result = await prepareLibraries(github, base);
-  assert.deepEqual(result.map(entry => entry.components).sort(), [['middleware/logger'], ['providers/openai']]);
+  assert.deepEqual(result.map(entry => entry.components).sort(), [['ai-gateway', 'middleware/logger'], ['providers/openai']]);
   assert.deepEqual(result.find(entry => entry.components[0] === 'providers/openai').requirements, ['providers/bedrock/go.mod']);
   assert.deepEqual(created.map(pr => pr.headBranchName).sort(), [
     'release-please--branches--main', 'release-please--branches--main--components--providers/openai']);

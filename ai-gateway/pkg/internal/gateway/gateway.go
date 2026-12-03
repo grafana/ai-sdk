@@ -76,6 +76,7 @@ type Gateway struct {
 	definitions   []extension.Definition
 	logger        *slog.Logger
 	endpoints     outbound.CustomEndpoints
+	stopProviders context.CancelFunc
 	// access is decided once, when the first app is built.
 	access     sync.Once
 	apiAccess  bool
@@ -138,12 +139,14 @@ func New(options Options) (*Gateway, error) {
 	if err != nil {
 		return nil, err
 	}
-	handler, err := newRouteHandler(settings, file, providers, append(configuredSecrets(providers, agentSecret), plan.Secrets()...), sinks, options.Logger)
+	providerLifetime, stopProviders := context.WithCancel(context.Background())
+	handler, err := newRouteHandler(providerLifetime, settings, file, providers, append(configuredSecrets(providers, agentSecret), plan.Secrets()...), sinks, options.Logger)
 	if err != nil {
+		stopProviders()
 		sinks.close()
 		return nil, err
 	}
-	return &Gateway{handler: handler, authenticator: authenticator, sinks: sinks, definitions: options.Extensions, logger: options.Logger, endpoints: settings.Endpoints}, nil
+	return &Gateway{handler: handler, authenticator: authenticator, sinks: sinks, definitions: options.Extensions, logger: options.Logger, endpoints: settings.Endpoints, stopProviders: stopProviders}, nil
 }
 
 // operatorCatalog parses and validates the operator catalog and resolves its
@@ -162,6 +165,9 @@ func operatorCatalog(settings config.Settings, lookupEnv config.LookupEnv) (conf
 	}
 	providers, err := file.ResolveProviderSecrets(lookupEnv)
 	if err != nil {
+		return config.File{}, nil, err
+	}
+	if err := validateUnreferencedVertexKeys(file, providers); err != nil {
 		return config.File{}, nil, err
 	}
 	return file, providers, nil
@@ -188,6 +194,9 @@ func configuredSecrets(providers map[string]config.ResolvedProvider, agentSecret
 	secrets := make([]string, 0, len(providers)+1)
 	for _, provider := range providers {
 		secrets = append(secrets, provider.APIKey)
+		if vertex := provider.Vertex; vertex != nil && vertex.Auth == config.VertexServiceAccount {
+			secrets = append(secrets, vertex.ServiceAccountKey, vertex.PrivateKey)
+		}
 	}
 	if agentSecret != "" {
 		secrets = append(secrets, agentSecret)
@@ -239,7 +248,7 @@ func (s sinks) close() {
 	closing.Wait()
 }
 
-func newRouteHandler(settings config.Settings, file config.File, providers map[string]config.ResolvedProvider, secrets []string, sinks sinks, logger *slog.Logger) (http.Handler, error) {
+func newRouteHandler(providerLifetime context.Context, settings config.Settings, file config.File, providers map[string]config.ResolvedProvider, secrets []string, sinks sinks, logger *slog.Logger) (http.Handler, error) {
 	nativeClient, err := outbound.NewModelClient(config.ProviderResponseHeaderTimeout, config.ProviderResponseBytes)
 	if err != nil {
 		return nil, err
@@ -248,7 +257,7 @@ func newRouteHandler(settings config.Settings, file config.File, providers map[s
 	if err != nil {
 		return nil, err
 	}
-	catalog, err := service.BuildCatalog(file, providers, nativeClient, service.ConfiguredIdentity, sinks.attempts)
+	catalog, err := service.BuildCatalog(providerLifetime, file, providers, nativeClient, service.ConfiguredIdentity, sinks.attempts)
 	if err != nil {
 		return nil, err
 	}
@@ -377,5 +386,6 @@ func (g *Gateway) Close() {
 	if g.Idle() {
 		return
 	}
+	g.stopProviders()
 	g.sinks.close()
 }

@@ -23,7 +23,8 @@ func validateBedrockProvider(name string, provider Provider) error {
 	if !ValidBedrockRegion(provider.Region) {
 		return fmt.Errorf("config: providers.%s.region must be an explicit lowercase AWS region", name)
 	}
-	if provider.APIKeyEnv != "" || provider.BaseURL != "" || provider.ProviderName != "" || provider.SupportsStructuredOutputs || provider.UseMaxCompletionTokens {
+	if provider.APIKeyEnv != "" || provider.BaseURL != "" || provider.ProviderName != "" || provider.SupportsStructuredOutputs || provider.UseMaxCompletionTokens ||
+		provider.Project != "" || provider.Location != "" || provider.Auth != "" || provider.ServiceAccountKeyEnv != nil {
 		return fmt.Errorf("config: providers.%s bedrock only accepts type and region", name)
 	}
 	return nil

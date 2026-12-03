@@ -79,10 +79,13 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 	}
 
 	names := slices.Sorted(maps.Keys(file.Providers))
-	probeNames := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return file.Providers[name].Type == "bedrock" })
 	targets := make(map[string]map[string]struct{}, len(names))
+	probeNames := make([]string, 0, min(len(names), healthMaxProviders))
 	for _, name := range names {
 		targets[name] = make(map[string]struct{})
+		if len(probeNames) < healthMaxProviders && supportsCatalogListing(file.Providers[name].Type) {
+			probeNames = append(probeNames, name)
+		}
 	}
 	for _, model := range file.Models {
 		targets[model.Primary.Provider][model.Primary.Model] = struct{}{}
@@ -91,14 +94,19 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 		}
 	}
 
-	containsKey := listingKeyMatcher(keys)
-	results := make([]providerHealth, min(len(probeNames), healthMaxProviders))
+	containsKey := catalogListingKeyMatcher(stack, file.Catalog, keys)
+	results := make([]providerHealth, len(probeNames))
 	var workers sync.WaitGroup
 	for worker := range min(healthProviderWorkers, len(results)) {
 		workers.Go(func() {
 			for i := worker; i < len(results) && ctx.Err() == nil; i += healthProviderWorkers {
 				name := probeNames[i]
-				results[i] = c.list(ctx, resolveStackProvider(file.Providers[name], stack, name), targets[name], containsKey)
+				configured := file.Providers[name]
+				if configured.Type == "vertex" {
+					results[i] = c.vertexHealth(ctx, configured, string(stack.Keys[name]))
+				} else {
+					results[i] = c.list(ctx, resolveStackProvider(configured, stack, name), targets[name], containsKey)
+				}
 			}
 		})
 	}
@@ -109,11 +117,10 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 	for _, name := range names {
 		providers[name] = HealthNotChecked
 	}
-	for i, result := range results {
-		if result.status != "" {
-			name := probeNames[i]
-			byName[name] = result
-			providers[name] = result.status
+	for i, name := range probeNames {
+		if results[i].status != "" {
+			byName[name] = results[i]
+			providers[name] = results[i].status
 		}
 	}
 	models := make(map[string]ModelHealth, len(file.Models))

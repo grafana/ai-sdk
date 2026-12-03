@@ -49,12 +49,13 @@ func identityOf(entry AllowedSkill) skillIdentity {
 }
 
 type candidateKey struct {
-	provider string
-	model    string
+	provider  string
+	model     string
+	publisher VertexPublisher
 }
 
 func keyOf(candidate Primary) candidateKey {
-	return candidateKey{provider: candidate.Provider, model: candidate.Model}
+	return candidateKey{provider: candidate.Provider, model: candidate.Model, publisher: candidate.VertexPublisher()}
 }
 
 func validSkillPolicyText(value string) bool {

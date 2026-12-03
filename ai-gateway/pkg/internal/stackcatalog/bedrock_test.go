@@ -76,7 +76,7 @@ func TestParse_Bedrock(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "us-east-2", file.Providers["aws"].Region)
 	assert.Equal(t, profileARN, file.Models["assistant"].Primary.Model)
-	assert.False(t, file.AllowsUnlistedModel("aws", "amazon.nova-lite-v1:0"))
+	assert.False(t, file.AllowsUnlistedModel("aws", "", "amazon.nova-lite-v1:0"))
 
 	provider := spec.Providers["aws"]
 	provider.ServeAllModels = new(false)
@@ -104,6 +104,9 @@ func TestParse_BedrockRefusals(t *testing.T) {
 		{"unlisted serving", func(p *v1alpha1.Provider) { p.ServeAllModels = new(true) }, "serveAllModels"},
 		{"blocklist", func(p *v1alpha1.Provider) { p.ModelBlocklist = []string{"some-model"} }, "modelBlocklist"},
 		{"region on another provider", func(p *v1alpha1.Provider) { p.Type, p.Region = "openai", new("") }, "region"},
+		{"region on Vertex", func(p *v1alpha1.Provider) { p.Type = "vertex" }, "region"},
+		{"Vertex project on Bedrock", func(p *v1alpha1.Provider) { p.Project = new("saved-project") }, "project"},
+		{"Vertex location on Bedrock", func(p *v1alpha1.Provider) { p.Location = new("global") }, "location"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := bedrockSpec()
