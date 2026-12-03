@@ -61,10 +61,11 @@ gap and avoid substituting another version silently.
 
 ### Canonical Request Casing
 
-Emit canonical client field names. Use ordinary Go JSON decoding, including
-standard duplicate members, struct-field matching and additive fields. Do not
-normalize namespace/map keys or discriminator values without a protocol rule or
-explicit approval; HTTP header names remain case-insensitive.
+Emit canonical client field names and use ordinary Go JSON decoding. Do not
+promise support for alternate spellings or duplicate members, or repair or
+specially reject them without an explicit protocol or trust-boundary rule.
+Do not normalize namespace/map keys or discriminator values; HTTP header names
+remain case-insensitive.
 
 ### Parity Governance
 

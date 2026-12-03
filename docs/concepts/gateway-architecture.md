@@ -222,9 +222,9 @@ sequenceDiagram
   C->>H: POST model call with Gateway credentials
   H->>H: Match route and method, authenticate
   H->>W: Authenticated request and caller context
-  W->>W: Validate and map protocol
+  W->>W: Validate request shape, decode and map
   W->>R: Call with mapped options
-  R->>R: Apply host request policy
+  R->>R: Check tool history and apply host request policy
   R->>M: Resolve public model under request deadline
   M-->>R: Canonical model and configured candidates
   R->>R: Wrap the selection in its extension pipeline and logical observers
@@ -252,13 +252,14 @@ sequenceDiagram
    [authentication](../guides/gateway-authentication.md) and the
    [access decision](../../ai-gateway/pkg/internal/auth/access.go).
 2. **ProviderWire translates the request.** The handler validates protocol
-   headers, reads the whole body, which the platform's route message size
-   bounds, checks UTF-8 and the request schema, and maps
-   the body to `provider.CallOptions` and checks tool-call history. The
-   execution runtime then refuses credential-bearing call headers and removes
-   the call-level `gateway` options, which only the selector reads. Every other
-   provider-option namespace reaches the model unchanged. Invalid input can
-   fail before model selection. See the
+   headers and reads the whole UTF-8 JSON body within the host's route bound.
+   The request schema checks required members, nullability and tagged shapes;
+   it does not inspect the contents of opaque JSON. Go decoding and mapping
+   check representability and supported capabilities as they build
+   `provider.CallOptions`. The execution runtime then checks tool-call history,
+   refuses credential-bearing call headers and removes the call-level
+   `gateway` options for the selector. Other provider-option namespaces retain
+   their spelling and values during mapping. See the
    [handler](../../ai-gateway/providerwire/v4/handler.go) and
    [request mapper](../../ai-gateway/providerwire/v4/request.go).
 3. **Selection resolves a public name.** The shared
@@ -352,8 +353,15 @@ Configured Gateway fallback uses the default
 [fallback implementation](../../fallback/fallback.go): it may advance after an
 eligible setup failure or a stream that closes before its first part. The first
 received part selects the candidate, even if it is only `stream-start` or an
-error event. Later errors do not restart the chain. The SDK also offers opt-in
-complete-stream buffering, but the plugin backend's catalog does not enable it.
+error event. Later errors do not restart the chain. Request-account (BYOK)
+fallback uses the same boundary without native SDK retries. OpenAI Responses
+can return a setup error during its [startup grace](../guides/fallback-and-registry.md#know-the-streaming-commitment-point),
+including after `response.in_progress`. Exact streamed quota exhaustion stops
+account selection without changing the public error mapping. When the Gateway
+maps the native status to a retryable rate-limit error, a caller retrying the
+whole request may invoke the first account again. The SDK's opt-in complete-stream buffering is not enabled for either
+Gateway path.
+
 When every candidate fails before selection, the
 [execution classifier](../../ai-gateway/internal/execution/classify.go) reports
 one category for the chain: the call's own cancellation or deadline first,
@@ -399,6 +407,15 @@ when the last part other than raw parts and provider errors is a `finish`, or
 when a provider error follows that part, as the direct provider stream does.
 Idle time, the deadline and cancellation still end with their terminal error,
 even after a written `finish`.
+
+ProviderWire preserves an `interrupted` finish after partial text, reasoning or
+tool input without adding block ends. Only this finish reason may end a segment
+with open blocks, and an unfinished tool result preview still makes any finish
+invalid. A later segment may reuse text and reasoning IDs, but it cannot resume
+or reuse an abandoned tool input ID. Native adapters still reject a finish
+with open blocks. Extension inspection and observation use the same call policy
+as the shared lifecycle validator. A finish rejected by that validator is not
+inspected; adapter-specific representation checks still run separately.
 
 A provider error event can be followed by more content and a valid finish. It
 is different from a handler-terminal failure such as invalid ordering,

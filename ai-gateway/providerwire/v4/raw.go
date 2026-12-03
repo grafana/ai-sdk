@@ -3,11 +3,9 @@ package v4
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
-	"io"
+	"encoding/json/jsontext"
 	"net/url"
 	"strings"
-	"unicode/utf8"
 )
 
 // rawCredentialQueryKeys are the URL query parameters the Gateway developer
@@ -24,10 +22,9 @@ var rawCredentialQueryKeys = map[string]struct{}{
 // or false when the part carries nothing safe to forward. A part whose native
 // frame was not valid JSON reaches the Gateway with no value; it projects to
 // no value and is written as a raw event without one, as LanguageModelV4
-// providers emit it. Values that are not UTF-8 or that repeat an object key
-// are dropped: the first cannot be framed, and readers disagree on which
-// duplicate wins, so a projected copy could still show another reader a
-// credential.
+// providers emit it. Values that fail strict JSON validation are dropped.
+// This includes duplicate member names: readers disagree on which duplicate
+// wins, so projection could miss a credential.
 //
 // Raw values are native provider events, so the evidence decision's rule for
 // native bodies applies: remove the credential-bearing fields that the
@@ -41,7 +38,7 @@ func projectRawValue(raw json.RawMessage) (json.RawMessage, bool) {
 	if len(value) == 0 {
 		return nil, true
 	}
-	if !utf8.Valid(value) || !json.Valid(value) || hasDuplicateKeys(value) {
+	if !jsontext.Value(value).IsValid() {
 		return nil, false
 	}
 	decoder := json.NewDecoder(bytes.NewReader(value))
@@ -98,55 +95,6 @@ func projectMCPDefinitions(value any) bool {
 		}
 	}
 	return changed
-}
-
-// hasDuplicateKeys reports whether any object in a valid JSON value repeats a
-// key after unescaping.
-func hasDuplicateKeys(value []byte) bool {
-	type container struct {
-		keys      map[string]struct{}
-		expectKey bool
-	}
-	decoder := json.NewDecoder(bytes.NewReader(value))
-	decoder.UseNumber()
-	var stack []*container
-	for {
-		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) {
-			return false
-		}
-		if err != nil {
-			return true
-		}
-		var top *container
-		if len(stack) > 0 {
-			top = stack[len(stack)-1]
-		}
-		if top != nil && top.keys != nil && top.expectKey {
-			key, ok := token.(string)
-			if !ok {
-				stack = stack[:len(stack)-1]
-				continue
-			}
-			if _, duplicate := top.keys[key]; duplicate {
-				return true
-			}
-			top.keys[key] = struct{}{}
-			top.expectKey = false
-			continue
-		}
-		if top != nil && top.keys != nil {
-			top.expectKey = true
-		}
-		switch token {
-		case json.Delim('{'):
-			stack = append(stack, &container{keys: map[string]struct{}{}, expectKey: true})
-		case json.Delim('['):
-			stack = append(stack, &container{})
-		case json.Delim(']'):
-			stack = stack[:len(stack)-1]
-		}
-	}
 }
 
 // projectCredentialURL removes userinfo and authentication query keys from an
