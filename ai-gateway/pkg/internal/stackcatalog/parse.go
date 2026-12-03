@@ -91,7 +91,13 @@ func checkEndpoints(file config.File, endpoints outbound.CustomEndpoints) error 
 func convert(spec v1alpha1.Spec) config.File {
 	file := config.File{Providers: make(map[string]config.Provider, len(spec.Providers)), Models: make(map[string]config.Model, len(spec.Models))}
 	for name, provider := range spec.Providers {
-		file.Providers[name] = config.Provider{Type: provider.Type, BaseURL: deref(provider.BaseURL), ProviderName: deref(provider.ProviderName), SupportsStructuredOutputs: deref(provider.SupportsStructuredOutputs)}
+		file.Providers[name] = config.Provider{
+			Type:                      provider.Type,
+			BaseURL:                   deref(provider.BaseURL),
+			ProviderName:              deref(provider.ProviderName),
+			SupportsStructuredOutputs: deref(provider.SupportsStructuredOutputs),
+			UseMaxCompletionTokens:    deref(provider.UseMaxCompletionTokens),
+		}
 	}
 	for id, model := range spec.Models {
 		converted := config.Model{Name: model.Name, Primary: target(model.Primary), Aliases: slices.Clone(model.Aliases)}
@@ -115,7 +121,18 @@ func deref[T any](pointer *T) T {
 }
 
 func target(value v1alpha1.Target) config.Primary {
-	return config.Primary{Provider: value.Provider, Model: value.Model}
+	target := config.Primary{Provider: value.Provider, Model: value.Model}
+	if skills := value.Skills; skills != nil {
+		allow := make([]config.AllowedSkill, len(skills.Allow))
+		for i, entry := range skills.Allow {
+			allow[i] = config.AllowedSkill{Type: config.SkillType(entry.Type), SkillID: entry.SkillId, Versions: slices.Clone(entry.Versions)}
+		}
+		target.Skills = &config.SkillsPolicy{Allow: allow}
+	}
+	if fallbacks := value.ServerFallbacks; fallbacks != nil {
+		target.ServerFallbacks = &config.ServerFallbacks{Models: slices.Clone(fallbacks.Models), AllowDefault: deref(fallbacks.AllowDefault)}
+	}
+	return target
 }
 
 func checkKeys(file config.File, keys []string) error {

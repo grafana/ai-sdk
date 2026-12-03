@@ -72,6 +72,12 @@ omitted function strictness separately to each native fallback candidate,
 without overwriting the resolved prompt or settings. These Chat defaults do
 not change ProviderWire requests.
 
+For OpenAI-compatible backends, send either `max_tokens` or
+`max_completion_tokens`. Each compatible backend receives the effective limit as
+`max_tokens` by default. Set `useMaxCompletionTokens: true` on a provider
+that requires `max_completion_tokens`. The setting applies to both unary and
+streaming calls, including fallback attempts.
+
 Structured response and function schemas support self-contained JSON Schema,
 including local references and unions produced by SDK helpers such as
 `zodResponseFormat`. Schema compilation never loads external files or URLs.
@@ -86,6 +92,17 @@ not include the per-call execution overview returned by ProviderWire.
 Empty completions are valid. A token limit or content filter can leave function
 arguments incomplete: inspect `finish_reason` before parsing or executing a tool
 call. Successful complete strict tool calls remain schema-validated.
+
+For a completed unary tool call, a blank provider argument string becomes
+`"{}"`. The Go OpenAI-compatible provider also decodes omitted or `null`
+backend arguments as an empty string, so those calls can return `"{}"`, subject
+to strict schema validation. Malformed nonblank arguments are rejected on
+completion.
+
+For streaming tool calls, the adapter emits `"{}"` once when an empty final
+argument string follows a start and end with no argument bytes. Nonempty
+malformed streamed arguments are not repaired. This normalization applies to
+Gateway output, not direct provider results.
 
 ## Streaming and failures
 

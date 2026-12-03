@@ -79,7 +79,8 @@ func (m *model) buildRequest(opts provider.CallOptions, streaming bool) (map[str
 		warnings = append(warnings, rfWarnings...)
 	}
 
-	if effort := reasoningEffort(opts.Reasoning, openAIOpts); effort != "" {
+	effort, hasEffort := resolvedReasoningEffort(opts.Reasoning, openAIOpts)
+	if hasEffort {
 		body["reasoning_effort"] = effort
 	}
 	if openAIOpts.TextVerbosity != "" {
@@ -108,7 +109,7 @@ func (m *model) buildRequest(opts provider.CallOptions, streaming bool) (map[str
 	// degrading it, and the body is the only other place a caller could see it.
 	skipped := make([]string, 0, len(openAIOpts.extraFields))
 	for k, v := range openAIOpts.extraFields {
-		if _, protected := protectedRequestFields[k]; protected {
+		if _, protected := protectedRequestFields[k]; protected || (k == "reasoning_effort" && hasEffort) {
 			skipped = append(skipped, k)
 			continue
 		}
@@ -141,19 +142,19 @@ func (m *model) buildRequest(opts provider.CallOptions, streaming bool) (map[str
 // protectedRequestFields are the body fields a provider option cannot set.
 // Matches the registered @ai-sdk/openai-compatible getArgs ordering
 // (test/conformance/upstream.yaml): unknown option fields are spread before
-// reasoning_effort, verbosity, messages, tools and tool_choice, and its
+// messages, tools and tool_choice, and its
 // doStream writes stream and stream_options after that. Upstream's doGenerate
 // writes neither stream key, so there a caller's stream and stream_options
-// survive; this package drops them on both paths, so an option can never flip
+// survive; this package also protects verbosity regardless of its typed value.
+// Stream fields are dropped on both paths, so an option can never flip
 // the transport under a reader expecting the other one.
 var protectedRequestFields = map[string]struct{}{
-	"reasoning_effort": {},
-	"verbosity":        {},
-	"messages":         {},
-	"tools":            {},
-	"tool_choice":      {},
-	"stream":           {},
-	"stream_options":   {},
+	"verbosity":      {},
+	"messages":       {},
+	"tools":          {},
+	"tool_choice":    {},
+	"stream":         {},
+	"stream_options": {},
 }
 
 func readOpenAIOptions(opts provider.ProviderOptions, providerName string) (OpenAIOptions, error) {
@@ -309,7 +310,7 @@ func mergeOpenAIOptions(dst *OpenAIOptions, src OpenAIOptions) {
 	if src.User != "" {
 		dst.User = src.User
 	}
-	if src.ReasoningEffort != "" {
+	if src.ReasoningEffort.kind != effortUnset {
 		dst.ReasoningEffort = src.ReasoningEffort
 	}
 	if src.TextVerbosity != "" {
@@ -378,7 +379,7 @@ func collectText(parts []provider.ContentPart, role string) (string, error) {
 	return b.String(), nil
 }
 
-func convertUserContent(parts []provider.ContentPart, messageOptions provider.ProviderOptions, providerName string) (any, map[string]any, error) {
+func convertUserContent(parts []provider.ContentPart, messageOptions provider.ProviderOptions, providerName string) (any, map[string]json.RawMessage, error) {
 	if len(parts) == 1 && parts[0].Type == provider.ContentPartTypeText {
 		extra, err := openAICompatibleMetadata(parts[0].ProviderOptions)
 		return parts[0].Text, extra, err
@@ -397,7 +398,7 @@ func convertUserContent(parts []provider.ContentPart, messageOptions provider.Pr
 		}
 		switch part.Type {
 		case provider.ContentPartTypeText:
-			out = append(out, chatContentPart{Type: "text", Text: part.Text, ExtraFields: partExtra})
+			out = append(out, chatContentPart{Type: "text", Text: new(part.Text), ExtraFields: partExtra})
 		case provider.ContentPartTypeFile:
 			converted, err := convertFileContent(part, providerName)
 			if err != nil {
@@ -481,13 +482,10 @@ func convertAssistantMessage(parts []provider.ContentPart, messageOptions provid
 	return msg, nil
 }
 
-func openAICompatibleMetadata(opts provider.ProviderOptions) (map[string]any, error) {
-	meta, ok, err := provider.ResolveOption[map[string]any](opts, "openaiCompatible")
+func openAICompatibleMetadata(opts provider.ProviderOptions) (map[string]json.RawMessage, error) {
+	meta, _, err := provider.ResolveOption[map[string]json.RawMessage](opts, "openaiCompatible")
 	if err != nil {
 		return nil, fmt.Errorf("openai: reading openaiCompatible provider metadata: %w", err)
-	}
-	if !ok || len(meta) == 0 {
-		return nil, nil
 	}
 	return meta, nil
 }
@@ -654,7 +652,7 @@ func convertFileContent(part provider.ContentPart, providerName string) (chatCon
 		if err != nil {
 			return chatContentPart{}, err
 		}
-		return chatContentPart{Type: "text", Text: text}, nil
+		return chatContentPart{Type: "text", Text: &text}, nil
 	default:
 		return chatContentPart{}, fmt.Errorf("openai: unsupported file media type %q", part.MediaType)
 	}
@@ -908,9 +906,13 @@ func (m *model) convertResponseFormat(format *provider.ResponseFormat, opts Open
 	}, nil
 }
 
-func reasoningEffort(reasoning provider.ReasoningEffort, opts OpenAIOptions) string {
-	if opts.ReasoningEffort != "" {
-		return opts.ReasoningEffort
+func resolvedReasoningEffort(reasoning provider.ReasoningEffort, opts OpenAIOptions) (any, bool) {
+	switch opts.ReasoningEffort.kind {
+	case effortNull:
+		return nil, true
+	case effortString:
+		return opts.ReasoningEffort.text, true
+	default:
+		return string(reasoning), reasoning != provider.ReasoningProviderDefault
 	}
-	return string(reasoning)
 }

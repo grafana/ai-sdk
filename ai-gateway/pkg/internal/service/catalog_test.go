@@ -527,3 +527,21 @@ func TestBuildCatalog_ServerFallbacksLeaveDiscoveryUnchanged(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "claude-b")
 }
+
+func TestUseMaxCompletionTokens_PreservesRawOption(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+		want map[string]any
+	}{
+		{"no limit", map[string]any{}, map[string]any{}},
+		{"raw only", map[string]any{"max_completion_tokens": 29}, map[string]any{"max_completion_tokens": 29}},
+		{"raw and common", map[string]any{"max_tokens": 64, "max_completion_tokens": 29}, map[string]any{"max_completion_tokens": 29}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := useMaxCompletionTokens(tc.body)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, body)
+		})
+	}
+}

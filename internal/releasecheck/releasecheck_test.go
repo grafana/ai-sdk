@@ -1,7 +1,6 @@
 package releasecheck
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -23,19 +22,6 @@ func TestReleasePleaseConfig_ReleaseComponents(t *testing.T) {
 		_, err := os.Stat(filepath.Join(repositoryRoot, "ai-gateway"))
 		require.True(t, os.IsNotExist(err), "isolation test must exclude Gateway source")
 	}
-	applications := 0
-	for _, module := range modules {
-		if module.Application {
-			applications++
-			assert.Equal(t, "ai-gateway", module.Directory)
-		}
-	}
-	if isolated {
-		assert.Equal(t, 0, applications)
-	} else {
-		assert.Equal(t, 1, applications)
-	}
-
 	t.Run("every published module is registered", func(t *testing.T) {
 		for _, module := range modules {
 			assert.Containsf(t, config.Packages, module.Directory,
@@ -99,46 +85,16 @@ func TestReleasePleaseConfig_Settings(t *testing.T) {
 	assert.False(t, *root.IncludeComponentInTag, "the root module is tagged vX.Y.Z without a component")
 }
 
-func TestReleasePleaseConfig_LibrariesShareOneReleasePullRequest(t *testing.T) {
+func TestReleasePleaseConfig_SharedModuleRelease(t *testing.T) {
 	config, err := LoadConfig(repositoryRoot)
 	require.NoError(t, err)
 
 	require.NotNil(t, config.SeparatePullRequests)
-	assert.False(t, *config.SeparatePullRequests, "libraries are released together from one pull request")
-	gateway := config.Packages["ai-gateway"]
-	require.NotNil(t, gateway.SeparatePullRequests)
-	assert.True(t, *gateway.SeparatePullRequests, "Gateway keeps its own release pull request")
-}
-
-func TestReleasePleaseConfig_GatewayVersionsThePluginPackage(t *testing.T) {
-	config, err := LoadConfig(repositoryRoot)
-	require.NoError(t, err)
-	for packagePath, packageConfig := range config.Packages {
-		if packagePath == "ai-gateway" {
-			assert.Equal(t, []ExtraFile{{Type: "json", Path: "package.json", JSONPath: "$.version"}}, packageConfig.ExtraFiles)
-			continue
-		}
-		assert.Emptyf(t, packageConfig.ExtraFiles, "library %q is versioned by its tag only", packagePath)
+	assert.False(t, *config.SeparatePullRequests, "modules are released together from one pull request")
+	for path, pkg := range config.Packages {
+		assert.False(t, boolOr(pkg.SeparatePullRequests, false), "%q must use the shared release pull request", path)
+		assert.Empty(t, pkg.ExtraFiles, "%q must not update non-module version files", path)
 	}
-
-	if os.Getenv("SDK_GATEWAY_ISOLATION") == "1" {
-		t.Skip("Gateway source is absent in the SDK isolation check")
-	}
-	content, err := os.ReadFile(filepath.Join(repositoryRoot, "ai-gateway", "package.json"))
-	require.NoError(t, err)
-	var plugin struct {
-		Version string `json:"version"`
-	}
-	require.NoError(t, json.Unmarshal(content, &plugin))
-	manifest, err := os.ReadFile(filepath.Join(repositoryRoot, ".release-please-manifest.json"))
-	require.NoError(t, err)
-	var released map[string]string
-	require.NoError(t, json.Unmarshal(manifest, &released))
-	expected, ok := released["ai-gateway"]
-	if !ok {
-		expected = config.Packages["ai-gateway"].InitialVersion
-	}
-	assert.Equal(t, expected, plugin.Version, "the plugin package version must match the Gateway release version")
 }
 
 func TestReleasePleaseConfig_RootExcludesNestedModules(t *testing.T) {

@@ -8,6 +8,7 @@ type Provider struct {
 	BaseURL                   *string  `json:"baseURL,omitempty"`
 	ProviderName              *string  `json:"providerName,omitempty"`
 	SupportsStructuredOutputs *bool    `json:"supportsStructuredOutputs,omitempty"`
+	UseMaxCompletionTokens    *bool    `json:"useMaxCompletionTokens,omitempty"`
 	ServeAllModels            *bool    `json:"serveAllModels,omitempty"`
 	ModelBlocklist            []string `json:"modelBlocklist,omitempty"`
 }
@@ -45,8 +46,10 @@ func (Model) OpenAPIModelName() string {
 
 // +k8s:openapi-gen=true
 type Target struct {
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
+	Provider        string           `json:"provider"`
+	Model           string           `json:"model"`
+	Skills          *SkillsPolicy    `json:"skills,omitempty"`
+	ServerFallbacks *ServerFallbacks `json:"serverFallbacks,omitempty"`
 }
 
 // NewTarget creates a new Target object.
@@ -57,6 +60,56 @@ func NewTarget() *Target {
 // OpenAPIModelName returns the OpenAPI model name for Target.
 func (Target) OpenAPIModelName() string {
 	return "com.github.grafana.ai-sdk.ai-gateway.pkg.internal.modelcatalog.v1alpha1.Target"
+}
+
+// +k8s:openapi-gen=true
+type SkillsPolicy struct {
+	Allow []AllowedSkill `json:"allow"`
+}
+
+// NewSkillsPolicy creates a new SkillsPolicy object.
+func NewSkillsPolicy() *SkillsPolicy {
+	return &SkillsPolicy{
+		Allow: []AllowedSkill{},
+	}
+}
+
+// OpenAPIModelName returns the OpenAPI model name for SkillsPolicy.
+func (SkillsPolicy) OpenAPIModelName() string {
+	return "com.github.grafana.ai-sdk.ai-gateway.pkg.internal.modelcatalog.v1alpha1.SkillsPolicy"
+}
+
+// +k8s:openapi-gen=true
+type AllowedSkill struct {
+	Type     string   `json:"type"`
+	SkillId  string   `json:"skillId"`
+	Versions []string `json:"versions,omitempty"`
+}
+
+// NewAllowedSkill creates a new AllowedSkill object.
+func NewAllowedSkill() *AllowedSkill {
+	return &AllowedSkill{}
+}
+
+// OpenAPIModelName returns the OpenAPI model name for AllowedSkill.
+func (AllowedSkill) OpenAPIModelName() string {
+	return "com.github.grafana.ai-sdk.ai-gateway.pkg.internal.modelcatalog.v1alpha1.AllowedSkill"
+}
+
+// +k8s:openapi-gen=true
+type ServerFallbacks struct {
+	Models       []string `json:"models,omitempty"`
+	AllowDefault *bool    `json:"allowDefault,omitempty"`
+}
+
+// NewServerFallbacks creates a new ServerFallbacks object.
+func NewServerFallbacks() *ServerFallbacks {
+	return &ServerFallbacks{}
+}
+
+// OpenAPIModelName returns the OpenAPI model name for ServerFallbacks.
+func (ServerFallbacks) OpenAPIModelName() string {
+	return "com.github.grafana.ai-sdk.ai-gateway.pkg.internal.modelcatalog.v1alpha1.ServerFallbacks"
 }
 
 // +k8s:openapi-gen=true

@@ -148,7 +148,7 @@ For text/reasoning blocks and tool input/call/result variants, the client SHALL 
 - **THEN** the client SHALL fail explicitly rather than decoding through provider-domain JSON
 
 #### Scenario: Unary warning is malformed
-- **WHEN** a warning has an unknown discriminator, malformed field type or missing required feature/setting/message
+- **WHEN** a warning has an unknown discriminator, a malformed field consumed by its variant or a missing required feature/setting/message
 - **THEN** the client SHALL fail through its existing bounded protocol-error path
 
 #### Scenario: Required warning strings are empty
@@ -347,14 +347,13 @@ Every non-2xx model or discovery response SHALL be read within the fixed buffere
 - **WHEN** the server returns one of the registered error type/status/code documents
 - **THEN** `errors.As` SHALL find the matching `GatewayError` category and underlying `*provider.APICallError`, and retryability SHALL match the Gateway version registered in test/conformance/upstream.yaml, independently of nested native retry facts
 
-#### Scenario: Error members use noncanonical property casing
-- **WHEN** an otherwise valid HTTP error envelope or committed error payload uses case-insensitive Go matches for its member names
-- **THEN** typed error decoding SHALL accept those members using standard encoding/json behavior
-- **AND** retained HTTP documents and selected SSE data SHALL preserve their original JSON bytes without changing classification or retryability rules
+#### Scenario: Registered error omits or supplies an opaque parameter
+- **WHEN** an otherwise valid HTTP or committed SSE error omits `param` or carries any valid JSON value under it
+- **THEN** classification, retryability and retention of the HTTP envelope or SSE `error.data` SHALL NOT depend on `param`
 
-#### Scenario: Error body is malformed or oversized
-- **WHEN** a non-2xx body is malformed, has a wrong media type, or exceeds the buffered-read backstop
-- **THEN** the client SHALL return a bounded local `*provider.APICallError` without accepting a partial category or exposing the full body in its message
+#### Scenario: Error is not trusted
+- **WHEN** a required error field is missing or null, the status/type/code is unregistered, committed retryability disagrees with the registered status, or an HTTP error body is malformed, oversized or has the wrong media type
+- **THEN** the client SHALL report a bounded local non-retryable `*provider.APICallError` without retaining the untrusted message or data
 
 #### Scenario: Transport fails
 - **WHEN** HTTP transport fails without context cancellation
@@ -382,21 +381,13 @@ For a valid registered envelope the client SHALL retain the complete bounded JSO
 - **WHEN** a valid error envelope contains additive providerMetadata.gateway.evidence
 - **THEN** the API-call cause SHALL retain the entire bounded document as Data and ResponseBody without importing Gateway or adding an evidence interpretation API
 
-### Requirement: Error fallback messages and standard Go member matching
+### Requirement: Bounded error fallback messages
 
-Unknown or malformed error bodies, wrong media types, and transport failures SHALL use local bounded error text rather than copying arbitrary response bytes into the primary message. Context cancellation and deadlines SHALL remain discoverable with `errors.Is`. HTTP error envelopes and committed error payloads SHALL use standard Go JSON struct-member matching, including case-insensitive matches and standard duplicate-member processing, rather than a custom exact-name filter.
+Unknown or malformed error bodies, wrong media types, and transport failures SHALL use local bounded error text rather than copying arbitrary response bytes into the primary message. Context cancellation and deadlines SHALL remain discoverable with `errors.Is`.
 
-#### Scenario: Error fallback messages and standard Go member matching
-- **WHEN** a valid envelope uses case-variant members and a malformed envelope contains arbitrary response bytes
-- **THEN** valid typed decoding SHALL follow standard Go matching/duplicate processing, while malformed input SHALL use bounded local primary text and preserve context error identity
-
-### Requirement: Opaque error bytes remain unmodified
-
-Opaque raw data SHALL remain unmodified by that typed decoding.
-
-#### Scenario: Opaque error bytes remain unmodified
-- **WHEN** typed error decoding accepts case-variant JSON member names
-- **THEN** retained opaque data SHALL preserve the original bytes
+#### Scenario: Untrusted error content is not reflected
+- **WHEN** a malformed error envelope contains arbitrary response data
+- **THEN** the public message SHALL use bounded local text without reflecting untrusted data
 
 ### Requirement: Authenticated public discovery
 ListModels SHALL read authenticated bounded /config into public typed rows and optional configured-route facts using ordinary Go decoding. It SHALL preserve order, ignore additive fields and avoid server-policy revalidation or inferred configuration. Discovery by a BYOK caller SHALL report its fixed unsupported-operation error.
@@ -1054,3 +1045,11 @@ The client SHALL reject an empty name, `.` or `..`, and any name containing `/` 
 #### Scenario: Catalog name is explicitly empty or could alter path structure
 - **WHEN** the selected name is empty, `.` or `..`, or contains a slash
 - **THEN** the call SHALL fail locally, not select a namespace route
+
+### Requirement: Ordinary typed selected-arm response decoding
+
+The Go client SHALL use typed JSON decoding for the fields consumed by the selected content, stream event, warning, source or generated-file arm. Required selected fields, supported capabilities, null and presence rules, and bounded protocol failures SHALL remain effective.
+
+#### Scenario: Inactive variant fields are present
+- **WHEN** a supported warning, URL/document source or inline/URL file includes fields used only by another variant
+- **THEN** the Go client SHALL preserve the selected fields and ignore the other members even if they carry values of the wrong type for the inactive variant

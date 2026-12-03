@@ -91,6 +91,13 @@ Per-call `OpenAIOptions` cover compatible reasoning and schema settings where
 the server supports them. Unsupported values may be ignored or rejected by the
 server, so include the target implementation in integration tests.
 
+Forwarded `openaiCompatible` prompt options are opaque JSON values. The adapter
+does not normalize nested keys or round numbers to `float64`. A user message
+with a single text part uses that part's options, not the enclosing message's.
+Forwarded extensions override same-name fields at their location, except that a
+generated Google thought signature replaces the extension's tool-call
+`extra_content`.
+
 ## Read array-valued response content
 
 Some compatible servers return an array instead of a string in assistant
@@ -98,6 +105,14 @@ Some compatible servers return an array instead of a string in assistant
 blocks in order: `text` becomes text, and the text fragments inside a
 `thinking` block are joined into reasoning. Unsupported block types are
 ignored. This applies to responses only; it does not change request formatting.
+
+## Read tool-call arguments
+
+Direct `DoGenerate` results and completed `DoStream` tool-call parts preserve
+Chat argument strings, including empty strings, whitespace, and malformed
+JSON. If you use `StreamText` or `GenerateText` to execute tools, the SDK core
+uses `{}` for blank arguments and rejects malformed nonblank arguments before
+execution.
 
 ## Recognize refusals
 
