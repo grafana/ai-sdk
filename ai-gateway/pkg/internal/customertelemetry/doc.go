@@ -1,15 +1,15 @@
 // Package customertelemetry defines the Gateway's customer telemetry contracts,
 // bounded discovery cache, ordered delivery controller and exporter lifecycle.
-// AgentO11ySettings resolves settings with service credentials. The host
-// supplies versioned ingestion references. Production requests do not yet
-// instantiate the resolver, delivery controller, or customer recorders.
+// AgentO11ySettings resolves settings with service credentials. Cloud startup
+// can compose the resolver, controller and OTLP pipelines with a file-backed
+// credential. Inference routes do not yet record through those pipelines.
 //
 // Stack attribution comes from an authorized auth.Caller. Destination discovery,
 // product eligibility and recording preferences, and ingestion credentials have
 // separate owners. A destination's existence never authorizes recording.
 // CredentialRef contains a deployment-owned reference and rotation version, not
-// caller authentication, provider keys, or an ingestion secret. Concrete secret
-// acquisition and transport authentication belong to later delivery adapters.
+// caller authentication, provider keys, or an ingestion secret. The Cloud OTLP
+// transport uses a dedicated write credential loaded at startup.
 //
 // Snapshots are immutable after construction. Callers must not mutate input maps
 // during construction. Resolve results must be checked for the requesting stack

@@ -112,9 +112,8 @@ func (l *Lease[T]) Release() {
 }
 
 // Pool owns bounded exporter generations, including construction and retirement.
-// It has no production consumer or default credential source. Its configuration
-// owner must serialize authoritative Update calls per stack; opaque revisions
-// cannot order arbitrary stale request snapshots.
+// The host supplies the credential source through the factory. The configuration
+// owner serializes authoritative updates per stack because revisions are opaque.
 type Pool[T any] struct {
 	mu            sync.Mutex
 	factory       ResourceFactory[T]

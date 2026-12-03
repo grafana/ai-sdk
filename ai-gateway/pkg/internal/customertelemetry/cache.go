@@ -112,7 +112,7 @@ type cachePublisher interface {
 }
 
 // Cache owns bounded metadata work and immutable per-stack snapshots.
-// It has no inference callback, exporter, secret material, or production wiring.
+// The controller owns publication. The cache stores discovery metadata.
 // Resolver implementations must honor cancellation and bound transport work.
 type Cache struct {
 	mu           sync.Mutex

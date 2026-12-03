@@ -460,8 +460,9 @@ catalog keys, but is not a general filter for generated content or secrets.
 
 The internal [customer telemetry package](../../ai-gateway/pkg/internal/customertelemetry/doc.go)
 defines validation, policy, service-authenticated settings discovery and ordered
-delivery for a customer's stack. Production routes do not instantiate this
-composition. Existing operator telemetry follows the paths described above.
+delivery for a customer's stack. Cloud Gateway startup can initialize the
+customer OTLP delivery controller. Inference routes still need recorders that
+acquire its signal leases. Operator telemetry follows the paths described above.
 
 Stack attribution accepts authorized operator-catalog, request-BYOK and
 stack-catalog callers. It retains only their verified namespace; catalog access
@@ -520,7 +521,8 @@ the Cloud stack ID in the authorized namespace. Each field accepts a JSON
 number or string containing the same canonical positive decimal integer in
 the uint64 range. The direct generations API
 uses `agento11yApiURL` and `tenantId`. For the supported Cloud OTLP gateway,
-traces and metrics use `otlpGatewayUrl` and the Grafana instance ID. A host
+traces and metrics use `otlpGatewayUrl` with the exact `/otlp/v1/traces` or
+`/otlp/v1/metrics` path and the Grafana instance ID as the Basic username. A host
 opts each signal in through its allowed HTTPS origins and must supply that
 stack and signal's managed write credential reference and version. An absent
 reference omits the signal. These identity conventions are specific to these
@@ -603,18 +605,22 @@ flowchart LR
   resolvers[Independent destination and policy resolvers] --> cache
   signer[Service token signer] -->|Namespace and app audience| settings[AgentO11y settings resolver]
   api[App Platform settings singleton] -->|Enabled state and connection fields| settings
-  refs[Host write credential references] --> settings
+  token[Dedicated write credential file] --> startup[Cloud Gateway startup snapshot]
+  startup -->|Per-signal references| settings
   settings -->|Paired observation| cache
   cache -->|Accepted update, expiry, eviction| controller[Ordered controller]
   controller -->|Publish without transport I/O| pool[Per-signal pool]
   delivery -->|Acquire current binding and policy| pool
   pool --> lease[Recording lease]
-  lease --> gate[Export gate]
-  gate --> receiver[Signal destination]
+  lease --> sdk[Owned trace or metric OTLP SDK]
+  sdk -->|Each send or retry| gate[Export gate]
+  startup -->|Write credential| transport[Verified Basic-auth transport]
+  gate --> transport
+  transport --> receiver[Signal destination]
 ```
 
-This is the internal composition exercised by tests; production routes do not
-yet instantiate it. Opaque revisions do not order publication. The controller
+Production startup owns this composition when configured. Route recording needs
+a separate integration. Opaque revisions do not order publication. The controller
 serializes local acceptance, but cannot detect stale remote responses without an
 adapter consistency contract. Delivery across signals is not atomic.
 
@@ -623,7 +629,7 @@ their supported SDK queues/retries. They must install the pool's export gate at
 the real send boundary. The gate checks expiry, bounds each export, and cancels
 in-flight sends after revocation. Its HTTP client accepts only the bound endpoint
 and refuses redirects. Removing or disabling a signal revokes its current and
-retiring clients; already-delivered bytes cannot be retracted.
+retiring clients. Bytes already accepted by the receiver can still be processed.
 
 Current, constructing, retiring, and closing resources all count toward capacity.
 Shutdown errors quarantine capacity while the pool is open because complete
@@ -637,6 +643,46 @@ Idle clients retire; old clients close after their final lease
 unless the bounded shutdown period has elapsed. Late construction is cleaned up,
 and non-cooperative construction or shutdown remains charged until it returns.
 The pool owns no additional payload queue or export retry loop.
+
+### Cloud OTLP host configuration
+
+Cloud deployments set `GF_PLUGIN_CUSTOMER_TELEMETRY_TOKEN_FILE` to a
+read-only Secret mount containing the dedicated credential with trace and
+metric write scopes. The process reads a single token at startup. One final
+line break is permitted. The host supplies a comma-separated list of trusted
+HTTPS OTLP gateway origins in `GF_PLUGIN_CUSTOMER_TELEMETRY_OTLP_ORIGINS`.
+The settings reader uses the App Platform router and API-access token
+exchange settings. That service authority is used only to read settings.
+
+The process assigns separate names to its trace and metric credential references
+and a random version shared by both references for this startup. The file is
+read once. Restart or roll the workload to load a replacement and keep the
+previous credential valid for the intended rollback window. Running processes
+keep their original token. A mount enforced by the platform can prevent a new
+process from starting if the Secret is missing. A running Gateway that cannot
+read the file disables customer delivery with a diagnostic and still serves
+inference. An unset file setting leaves customer delivery off.
+
+Each stack and signal has separate SDK state. The HTTP transport verifies TLS
+using trusted roots and sends Basic authentication only to the exact approved
+signal URL. Operator environment headers, proxies, caller tokens, and provider
+keys cannot supply ingestion authority. A 401 or 403 suppresses further sends
+from the affected exporter and produces a bounded diagnostic. A replacement
+exporter can attempt delivery again. Other transport failures drop the affected
+export after the applicable retry budget. The shared service credential can
+have authority for multiple stacks. Verified namespace attribution and the
+separate pipeline bindings enforce the application's routing isolation.
+
+The trace provider explicitly samples supported spans, including children of
+unsampled parents. Before queuing, it projects the approved span to correlation
+IDs, timing, status code, and closed operation and error classifications. Metric
+views admit only the listed model histograms, filter dimensions before
+aggregation, and disable exemplars. A periodic metric reader collects every
+30 seconds. Caller deadlines bound how long a flush waits, while the metric
+reader's export remains subject to its own deadline and the live gate. Local
+receiver tests establish OTLP delivery behavior. Inference recording, managed
+Cloud ingest and query acceptance, and generation delivery require separate
+validation.
 
 Controller shutdown first stops cache admission and publication, then closes all
 pools concurrently with waiting for resolver completion. A blocked resolver cannot
