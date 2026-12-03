@@ -103,6 +103,9 @@ func (l *Lease[T]) Release() {
 		p := l.binding.pool
 		p.mu.Lock()
 		l.binding.refs--
+		if l.binding.refs == 0 {
+			l.binding.lastUsed = time.Now()
+		}
 		p.notify()
 		p.mu.Unlock()
 	})
@@ -360,7 +363,7 @@ func (p *Pool[T]) maintain() {
 			if !b.gate.valid() {
 				p.retire(b, true)
 			}
-			if b.refs == 0 && b.waiters == 0 && !now.Before(b.lastUsed.Add(p.options.IdleRetention)) && !now.Before(b.retryAt) {
+			if b.build == nil && b.refs == 0 && b.waiters == 0 && !now.Before(b.lastUsed.Add(p.options.IdleRetention)) && !now.Before(b.retryAt) {
 				p.retire(b, false)
 			}
 			force := p.closed && !now.Before(p.deadline)
