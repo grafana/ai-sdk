@@ -455,3 +455,71 @@ func TestPool_ConcurrentAcquireRotateAndClose(t *testing.T) {
 		}
 	})
 }
+
+func TestPool_IdleAfterRelease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := poolTestOptions()
+		o.IdleRetention = time.Second
+		p := newTestPool(t, func(_ context.Context, target ExportTarget, gate *ExportGate) (Resource[*poolTestClient], error) {
+			return poolTestResource(target, gate), nil
+		}, o)
+		stack := testStack(t, "A")
+		b := poolTestBinding(t, p, stack, "v1")
+		l := acquireTestLease(t, b)
+		client := l.Value()
+		time.Sleep(2 * time.Second)
+		l.Release()
+		time.Sleep(250 * time.Millisecond)
+		synctest.Wait()
+		require.Zero(t, client.closed.Load())
+		again := acquireTestLease(t, b)
+		require.Same(t, client, again.Value())
+		again.Release()
+		time.Sleep(750 * time.Millisecond)
+		l.Release()
+		time.Sleep(400 * time.Millisecond)
+		synctest.Wait()
+		require.EqualValues(t, 1, client.closed.Load())
+	})
+}
+
+func TestPool_IdleDuringBuild(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := poolTestOptions()
+		o.MaxResources = 1
+		o.IdleRetention = 200 * time.Millisecond
+		o.MaintenanceInterval = 50 * time.Millisecond
+		o.BuildTimeout = time.Second
+		o.RetryInterval = 5 * time.Second
+		var builds atomic.Int32
+		release := make(chan struct{})
+		p := newTestPool(t, func(_ context.Context, _ ExportTarget, _ *ExportGate) (Resource[*poolTestClient], error) {
+			builds.Add(1)
+			<-release
+			return Resource[*poolTestClient]{}, errors.New("test factory failed")
+		}, o)
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		stack := testStack(t, "A")
+		b := poolTestBinding(t, p, stack, "v1")
+		_, err := b.Acquire(ctx)
+		require.Error(t, err)
+		time.Sleep(600 * time.Millisecond)
+		synctest.Wait()
+		other := testStack(t, "B")
+		dest, policy := poolTestSnapshots(t, other, "v1")
+		_, err = p.Update(other, SignalMetrics, dest, policy)
+		require.ErrorIs(t, err, ErrPoolCapacity)
+		close(release)
+		synctest.Wait()
+		again := poolTestBinding(t, p, stack, "v1")
+		require.Same(t, b, again)
+		_, err = again.Acquire(t.Context())
+		require.ErrorIs(t, err, ErrBuild)
+		require.EqualValues(t, 1, builds.Load())
+		time.Sleep(o.RetryInterval)
+		_, err = poolTestBinding(t, p, stack, "v1").Acquire(t.Context())
+		require.ErrorIs(t, err, ErrBuild)
+		require.EqualValues(t, 2, builds.Load())
+	})
+}
