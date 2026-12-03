@@ -27,12 +27,46 @@ function modelCatalogURL(name: string): string {
 /** listModelCatalogs returns every catalog in this Grafana's namespace. */
 export async function listModelCatalogs(): Promise<ModelCatalog[]> {
   const list = await getBackendSrv().get<ModelCatalogList>(modelCatalogsURL(), undefined, undefined, REQUEST_OPTIONS);
-  return list.items ?? [];
+  if (!list || typeof list !== 'object' || Array.isArray(list)) {
+    throw new Error('Unexpected catalog list response');
+  }
+  const items = list.items ?? [];
+  if (!Array.isArray(items) || items.some((item) => typeof item?.metadata?.name !== 'string')) {
+    throw new Error('Unexpected catalog list response');
+  }
+  return items;
 }
 
 /** getModelCatalog returns one catalog. Its secure values carry names only. */
 export function getModelCatalog(name: string): Promise<ModelCatalog> {
   return getBackendSrv().get<ModelCatalog>(modelCatalogURL(name), undefined, undefined, REQUEST_OPTIONS);
+}
+
+export interface DiscoveredCatalogModel {
+  id: string;
+  gateway?: { aliases: string[] };
+}
+
+export async function discoverCatalogModels(name: string): Promise<DiscoveredCatalogModel[]> {
+  const result = await getBackendSrv().get<{ models: DiscoveredCatalogModel[] }>(
+    `${modelCatalogURL(name)}/config`,
+    undefined,
+    undefined,
+    REQUEST_OPTIONS
+  );
+  if (!Array.isArray(result?.models)) {
+    throw new Error('Unexpected catalog discovery response');
+  }
+  return result.models.map((model) => {
+    const aliases = model?.gateway?.aliases;
+    if (
+      typeof model?.id !== 'string' ||
+      (model.gateway !== undefined && (!Array.isArray(aliases) || aliases.some((alias) => typeof alias !== 'string')))
+    ) {
+      throw new Error('Unexpected catalog discovery response');
+    }
+    return { id: model.id, ...(aliases && { gateway: { aliases } }) };
+  });
 }
 
 /** HealthStatus is a fixed outcome from a provider model listing. */

@@ -8,6 +8,7 @@ export const PLUGIN_BASE_URL = `/a/${pluginJson.id}`;
 export enum ROUTES {
   Overview = 'overview',
   Catalogs = 'catalogs',
+  ConnectCodingAgents = 'connect-coding-agents',
   NewCatalog = 'catalogs/new',
   EditCatalog = 'catalogs/edit',
 }
