@@ -84,6 +84,9 @@ schema requests as JSON-schema response formats instead of JSON mode. It
 defaults to `false`, and setting it to `true` on other types fails at startup.
 Only enable it for backends you have verified support JSON-schema outputs.
 
+Set `useMaxCompletionTokens: true` on a compatible provider that expects its
+output budget in `max_completion_tokens`. The default field is `max_tokens`.
+
 Each model needs a `name` and a `primary` provider and model. Applications
 select it by its ID, such as `balanced`, or by one of its `aliases`. When the
 primary model fails before it starts answering, the Gateway tries the
@@ -371,9 +374,25 @@ for example
 - This needs the Grafana version and feature toggles in
   [Requirements](#requirements). Grafana Cloud doesn't store secure values for
   plugin resources yet, so catalogs with keys are refused there.
-- Catalog models can't allow [agent skills](#allow-anthropic-agent-skills)
-  or [server-side fallbacks](#allow-anthropic-server-side-fallbacks) yet, so
-  they refuse both ([#781](https://github.com/grafana/ai-sdk/issues/781)).
+
+### Allow Anthropic skills and server-side fallback in a stack catalog
+
+Set [`skills`](#allow-anthropic-agent-skills) or
+[`serverFallbacks`](#allow-anthropic-server-side-fallbacks) on an Anthropic
+model's `primary` or a `fallback` entry through the ModelCatalog API. The
+policy shapes match the operator catalog. Targets for the same provider
+instance and backend model must agree on both policies. The catalog page
+preserves them on save; to retarget an entry with a policy, use the API.
+
+Without a policy, the candidate refuses that option. An unlisted
+`<instance>/<model>` selector never inherits policies from a listed model.
+For server-side fallback, explicit IDs must not match the instance's
+blocklist, and `allowDefault: true` requires an empty blocklist, even when
+the instance serves listed models only.
+
+A custom skill uses the candidate's saved provider key and is available to
+everyone who can call that candidate, subject to the key's Anthropic workspace
+permissions. Caller-supplied container IDs remain refused.
 
 ## Settings
 

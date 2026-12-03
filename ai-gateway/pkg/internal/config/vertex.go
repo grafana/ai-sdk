@@ -56,6 +56,9 @@ func (p Provider) validateVertexShape(name string) error {
 	if p.APIKeyEnv != "" || p.BaseURL != "" || p.ProviderName != "" || p.SupportsStructuredOutputs {
 		return fmt.Errorf("config: %s does not support apiKeyEnv, baseURL, providerName or supportsStructuredOutputs for Vertex", path)
 	}
+	if p.UseMaxCompletionTokens {
+		return fmt.Errorf("config: %s.useMaxCompletionTokens is only supported for openai-compatible providers", path)
+	}
 	return nil
 }
 

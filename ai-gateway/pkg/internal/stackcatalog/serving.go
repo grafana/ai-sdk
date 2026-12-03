@@ -98,25 +98,38 @@ func parseServingPolicies(spec v1alpha1.Spec, file config.File) (map[string]serv
 		}
 		policies[name] = policy
 	}
-	conflict := func(target config.Primary) error {
-		id := backendID{publisher: target.VertexPublisher(), model: target.Model}
-		if index, exists := policies[target.Provider].blocked[id.effective()]; exists {
-			return fmt.Errorf("modelcatalog: %s conflicts with a listed target", blocklistPath(target.Provider, index))
-		}
-		return nil
-	}
 	for _, id := range slices.Sorted(maps.Keys(file.Models)) {
 		model := file.Models[id]
-		if err := conflict(model.Primary); err != nil {
+		if err := policies[model.Primary.Provider].checkTarget(model.Primary, "models."+id+".primary"); err != nil {
 			return nil, err
 		}
-		for _, target := range model.Fallback {
-			if err := conflict(target); err != nil {
+		for i, target := range model.Fallback {
+			if err := policies[target.Provider].checkTarget(target, fmt.Sprintf("models.%s.fallback[%d]", id, i)); err != nil {
 				return nil, err
 			}
 		}
 	}
 	return policies, nil
+}
+
+func (policy servingPolicy) checkTarget(target config.Primary, path string) error {
+	id := backendID{publisher: target.VertexPublisher(), model: target.Model}
+	if index, exists := policy.blocked[id.effective()]; exists {
+		return fmt.Errorf("modelcatalog: %s conflicts with a listed target", blocklistPath(target.Provider, index))
+	}
+	fallbacks := target.ServerFallbacks
+	if len(policy.blocked) == 0 || fallbacks == nil {
+		return nil
+	}
+	if fallbacks.AllowDefault {
+		return fmt.Errorf("modelcatalog: %s.serverFallbacks.allowDefault is incompatible with providers.%s.modelBlocklist", path, target.Provider)
+	}
+	for i, model := range fallbacks.Models {
+		if index, exists := policy.blocked[backendID{model: model}]; exists {
+			return fmt.Errorf("modelcatalog: %s.serverFallbacks.models[%d] conflicts with %s", path, i, blocklistPath(target.Provider, index))
+		}
+	}
+	return nil
 }
 
 func blocklistPath(name string, index int) string {

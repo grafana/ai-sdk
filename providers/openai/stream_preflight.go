@@ -273,15 +273,21 @@ func openAIStreamRawError(raw json.RawMessage, eventType string, requestBody res
 		return nil
 	}
 
+	code, errorType := details["code"], details["type"]
+	var retryable *bool
+	if code == "insufficient_quota" || (eventType != "response.failed" && errorType == "insufficient_quota") {
+		retryable = new(false)
+	}
 	requestJSON, _ := json.Marshal(requestBody)
 	url, headers := openAIResponseContext(response)
 	return provider.NewAPICallError(provider.APICallErrorOptions{
 		Message:           message,
 		URL:               url,
 		RequestBodyValues: requestJSON,
-		StatusCode:        openAIStreamErrorStatus(details["code"], details["type"]),
+		StatusCode:        openAIStreamErrorStatus(code, errorType),
 		ResponseHeaders:   headers,
 		ResponseBody:      string(raw),
+		IsRetryable:       retryable,
 		Data:              append(json.RawMessage(nil), raw...),
 	})
 }

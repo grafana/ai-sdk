@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import release_readiness as readiness
 
@@ -172,7 +173,7 @@ class ReleaseReadinessTest(unittest.TestCase):
                     git("add", ".")
                     git("commit", "-qm", "feature")
                     head = git("rev-parse", "HEAD")
-                    git("checkout", "--detach", old_base)
+                    git("switch", "-c", "updated-base", old_base)
                     Path(readiness.MANIFEST).write_text('{".": "0.2.0"}')
                     git("add", ".")
                     git("commit", "-qm", "intervening release")
@@ -219,12 +220,12 @@ class ReleaseReadinessTest(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 readiness.verify_release_files(["providers/openai"], [readiness.MANIFEST, path])
 
-    def test_gateway_release_may_update_the_plugin_version(self):
-        readiness.verify_release_files(["ai-gateway"], [readiness.MANIFEST, "ai-gateway/CHANGELOG.md", "ai-gateway/package.json"])
-        with self.assertRaises(ValueError):
-            readiness.verify_release_files(["providers/openai"], [readiness.MANIFEST, "ai-gateway/package.json"])
-        with self.assertRaises(ValueError):
-            readiness.verify_release_files(["ai-gateway"], [readiness.MANIFEST, "ai-gateway/go.sum"])
+    def test_gateway_release_uses_the_library_footprint(self):
+        files = [readiness.MANIFEST, "ai-gateway/CHANGELOG.md", "ai-gateway/go.mod"]
+        readiness.verify_release_files(["ai-gateway"], files)
+        for forbidden in ["ai-gateway/package.json", "ai-gateway/go.sum"]:
+            with self.subTest(path=forbidden), self.assertRaises(ValueError):
+                readiness.verify_release_files(["ai-gateway"], files + [forbidden])
 
     def test_generated_release_files_cannot_change_file_kind(self):
         files = [readiness.MANIFEST, "CHANGELOG.md"]
@@ -232,10 +233,6 @@ class ReleaseReadinessTest(unittest.TestCase):
             with self.subTest(mode=mode), self.assertRaises(ValueError):
                 readiness.verify_release_files(["."], files, {
                     readiness.MANIFEST: "100644 blob manifest", "CHANGELOG.md": f"{mode} blob notes"})
-
-    def test_gateway_is_an_application_not_a_standalone_library(self):
-        with self.assertRaisesRegex(ValueError, "Gateway application"):
-            readiness.verify_requirements("ai-gateway", ["ai-gateway"], {}, "base")
 
     def git_repository(self, directory):
         def git(*args):
@@ -313,7 +310,7 @@ class ReleaseReadinessTest(unittest.TestCase):
             git("add", ".")
             git("commit", "-qm", "candidate")
             head = git("rev-parse", "HEAD")
-            git("checkout", "--detach", base)
+            git("switch", "-c", "test-merge", base)
             git("merge", "--no-ff", "-m", "merge", head)
             pr = copy.deepcopy(self.pr)
             pr["base"]["sha"], pr["head"]["sha"] = base, head
@@ -348,7 +345,7 @@ class ReleaseReadinessTest(unittest.TestCase):
                 git("add", ".")
                 git("commit", "-qm", "release")
                 head = git("rev-parse", "HEAD")
-                git("checkout", "--detach", base)
+                git("switch", "-c", "test-merge", base)
                 git("merge", "--no-ff", "-m", "merge", head)
                 pr = copy.deepcopy(self.pr)
                 pr["number"] = 123
@@ -420,7 +417,7 @@ class ReleaseReadinessTest(unittest.TestCase):
                 git("add", ".")
                 git("commit", "-qm", "release")
                 head = git("rev-parse", "HEAD")
-                git("checkout", "--detach", base)
+                git("switch", "-c", "test-merge", base)
                 git("merge", "--no-ff", "-m", "merge", head)
                 pr["number"] = 124
                 pr["base"]["sha"], pr["head"]["sha"] = base, head
@@ -473,14 +470,47 @@ class ReleaseReadinessTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify_graph(graph, path, "v0.1.1", Path(directory))
 
-    def test_consumer_parses_only_library_release_tags(self):
+    def test_consumer_parses_only_module_release_tags(self):
         from release_consumer import parse_tag
         self.assertEqual(parse_tag("v0.1.0-alpha.4"), (".", "v0.1.0-alpha.4"))
         self.assertEqual(parse_tag("providers/openai/v0.1.0-alpha.2"), ("providers/openai", "v0.1.0-alpha.2"))
         self.assertEqual(parse_tag("middleware/logger/v1.2.3"), ("middleware/logger", "v1.2.3"))
-        for tag in ["ai-gateway/v0.1.0", "providers/openai/0.1.0", "providers/../v1.0.0", "v1.0.0; rm -rf /", ""]:
+        self.assertEqual(parse_tag("ai-gateway/v0.1.0"), ("ai-gateway", "v0.1.0"))
+        for tag in ["ai-gateway/0.1.0", "providers/openai/0.1.0", "providers/../v1.0.0", "v1.0.0; rm -rf /", ""]:
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 parse_tag(tag)
+
+    def test_gateway_consumer_builds_and_tests_a_replace_free_copy(self):
+        import release_consumer
+        path = readiness.PREFIX + "/ai-gateway"
+        version = "v0.1.0-alpha.1"
+        with tempfile.TemporaryDirectory() as directory:
+            proxy = Path(directory)
+            versions = proxy / path / "@v"
+            versions.mkdir(parents=True)
+            mod = (f"module {path}\n\ngo 1.24.0\n\n"
+                   "replace example.com/x => ../x\n"
+                   "replace example.com/y v1.0.0 => ../y\n")
+            (versions / f"{version}.mod").write_text(mod)
+            (versions / f"{version}.info").write_text(json.dumps({"Version": version}))
+            with ZipFile(versions / f"{version}.zip", "w") as archive:
+                archive.writestr(f"{path}@{version}/go.mod", mod)
+                archive.writestr(f"{path}@{version}/pkg/gateway/gateway.go", "package gateway\n")
+                archive.writestr(f"{path}@{version}/pkg/gateway/gateway_test.go",
+                    'package gateway\nimport ("os"; "strings"; "testing")\n'
+                    'func TestStreamingSegments_UpstreamFixtureReplay(t *testing.T) { t.Fatal("requires checkout fixture") }\n'
+                    'func TestStreamingSegments_SyntheticAnthropicReplay(t *testing.T) { t.Fatal("requires checkout fixture") }\n'
+                    'func TestNoReplaces(t *testing.T) {\n'
+                    '    mod, err := os.ReadFile("../../go.mod");\n'
+                    '    if err != nil || strings.Contains(string(mod), "replace ") { t.Fatal("replacements present", err) }\n'
+                    '}\n')
+            real_env = release_consumer.proxy_env
+
+            def offline_env(cache):
+                return dict(real_env(cache), GOPROXY=proxy.as_uri(), GOSUMDB="off", GOTOOLCHAIN="local")
+
+            with patch.object(release_consumer, "proxy_env", side_effect=offline_env):
+                release_consumer.verify_published("ai-gateway", version)
 
     def test_consumer_waits_for_the_version_and_its_first_party_requirements(self):
         import release_consumer
@@ -560,18 +590,19 @@ class ReleaseReadinessTest(unittest.TestCase):
         self.assertEqual(record["runAttempt"], "2")
         self.assertNotIn("do-not-retain", json.dumps(record))
 
-    def test_library_activation_keeps_workflow_permissions_and_mode_explicit(self):
+    def test_release_activation_keeps_workflow_permissions_and_mode_explicit(self):
         root = Path(__file__).resolve().parent.parent
         workflow = (root / ".github/workflows/release-please.yml").read_text()
         for expected in ["github.event_name == 'push'", "github.ref == 'refs/heads/main'",
-                         "github.repository == 'grafana/ai-sdk'", "vars.RELEASE_LIBRARY_MODE == 'root'",
-                         "vars.RELEASE_LIBRARY_MODE == 'libraries'", "cancel-in-progress: false",
+                         "github.repository == 'grafana/ai-sdk'", "vars.RELEASE_MODE == 'all'",
+                         "RELEASE_MODE: ${{ vars.RELEASE_MODE }}", "cancel-in-progress: false",
                          "GH_READ_TOKEN: ${{ github.token }}", "persist-credentials: false",
                          "checks: read", "actions: read", "node release/tooling/publish.mjs"]:
             self.assertIn(expected, workflow)
         self.assertNotIn("contents: write", workflow)
         self.assertNotIn("token-smoke-test:", workflow)
         self.assertNotIn("app-pr-test:", workflow)
+        self.assertNotIn("RELEASE_LIBRARY_MODE", workflow)
 
 
     def test_release_verification_workflow_is_read_only_and_tag_scoped(self):
@@ -579,7 +610,7 @@ class ReleaseReadinessTest(unittest.TestCase):
         workflow = (root / ".github/workflows/release-verification.yml").read_text()
         for expected in ["types: [published]", "workflow_dispatch:", "permissions: {}", "contents: read",
                          "persist-credentials: false", "cancel-in-progress: false",
-                         "!startsWith(github.event.release.tag_name || inputs.tag, 'ai-gateway/')",
+                         "github.repository == 'grafana/ai-sdk'",
                          'python3 scripts/release_consumer.py "$RELEASE_TAG" --wait-minutes 40']:
             self.assertIn(expected, workflow)
         for forbidden in ["write", "secrets.", "GH_TOKEN", "run: python3 scripts/release_consumer.py ${{"]:

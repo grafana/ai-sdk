@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -82,20 +81,6 @@ func (d StreamFileData) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON decodes the upstream LanguageModelV4 generated-file data union.
 func (d *StreamFileData) UnmarshalJSON(data []byte) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	var kind StreamFileDataType
-	if err := json.Unmarshal(fields["type"], &kind); err != nil {
-		return err
-	}
-	if kind != StreamFileDataTypeData && kind != StreamFileDataTypeURL {
-		return errors.New("provider: unsupported stream file-data variant")
-	}
-	if kind == StreamFileDataTypeData && (fields["data"] == nil || string(fields["data"]) == "null") {
-		return errors.New("provider: stream file data variant is missing required data")
-	}
 	var value DataContent
 	if err := json.Unmarshal(data, &value); err != nil {
 		return err
@@ -215,287 +200,120 @@ type StreamPart struct {
 // streamTimestampLayout matches JavaScript's Date#toISOString.
 const streamTimestampLayout = "2006-01-02T15:04:05.000Z"
 
-// MarshalJSON emits the upstream Vercel AI SDK LanguageModelV4 stream-part
-// JSON shape. In addition to mapping the "id" field (ResponseID for
-// response-metadata parts, ID for all others), it reconciles divergent parts.
-//
-// It works by marshaling the flat struct once (via the "alias" type to avoid
-// recursion), unmarshaling that into a map, mutating only the keys that differ
-// from upstream, and re-marshaling. The transformed types and their mappings:
-//
-//   - text-delta / reasoning-delta / tool-input-delta: preserves the required `delta` field when empty
-//   - tool-result: suppresses the Go-only `providerExecuted` field
-//   - source:                nested `source` -> flat `sourceType`/`id`/`url`/`title`/`mediaType`/`filename`
-//   - error:                 `apiCallError` -> `error`
-//   - stream-start:          always emits `warnings`, empty when there are none
-//   - all types:             zero-value `timestamp` is suppressed; others are UTC with milliseconds
-//
-// Every other type flows through unchanged via the base alias marshal, so a new
-// struct field with a plain json tag Just Works for non-transformed types. A
-// new field on one of the transformed types above may need explicit handling in
-// the corresponding switch case. Decoding stays tolerant of both the upstream
-// and legacy Go shapes (see [StreamPart.UnmarshalJSON]).
+// MarshalJSON emits the LanguageModelV4 wire shape, keeping the flat struct's
+// tags except where a variant requires different field names or presence.
+// Zero timestamps and flat metadata replaced by source metadata are not validated.
 func (p StreamPart) MarshalJSON() ([]byte, error) {
 	type alias StreamPart
-	id := p.ID
-	if p.Type == PartResponseMeta {
-		id = p.ResponseID
-	}
-	cp := p
-	cp.ID = ""
-	cp.ResponseID = ""
-	base, err := json.Marshal(struct {
+	wire := struct {
 		*alias
-		ID string `json:"id,omitempty"`
-	}{
-		alias: (*alias)(&cp),
-		ID:    id,
-	})
-	if err != nil {
-		return nil, err
-	}
+		Delta      *string       `json:"delta,omitempty"`
+		Input      *string       `json:"input,omitempty"`
+		Warnings   *[]Warning    `json:"warnings,omitempty"`
+		Timestamp  string        `json:"timestamp,omitempty"`
+		SourceType SourceType    `json:"sourceType,omitempty"`
+		URL        string        `json:"url,omitempty"`
+		Error      *APICallError `json:"error,omitempty"`
+	}{alias: (*alias)(&p)}
 
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(base, &m); err != nil {
-		return nil, err
-	}
-
-	// Suppress zero-value timestamps that leak from the flat struct and encode
-	// the rest as JavaScript's Date#toISOString does (UTC, milliseconds).
-	if p.Timestamp.IsZero() {
-		delete(m, "timestamp")
-	} else {
-		timestamp, terr := json.Marshal(p.Timestamp.UTC().Format(streamTimestampLayout))
-		if terr != nil {
-			return nil, terr
+	if !p.Timestamp.IsZero() {
+		var buf [64]byte
+		if _, err := p.Timestamp.AppendText(buf[:0]); err != nil {
+			return nil, err
 		}
-		m["timestamp"] = timestamp
+		wire.Timestamp = p.Timestamp.UTC().Format(streamTimestampLayout)
+	}
+	if p.Delta != "" {
+		wire.Delta = &p.Delta
+	}
+	if p.Input != "" {
+		wire.Input = &p.Input
+	}
+	if len(p.Warnings) > 0 {
+		wire.Warnings = &p.Warnings
 	}
 
 	switch p.Type {
+	case PartResponseMeta:
+		p.ID = p.ResponseID
 	case PartStreamStart:
-		if len(p.Warnings) == 0 {
-			m["warnings"] = json.RawMessage("[]")
+		if p.Warnings == nil {
+			p.Warnings = []Warning{}
 		}
+		wire.Warnings = &p.Warnings
 	case PartTextDelta, PartReasoningDelta, PartToolInputDelta:
-		delta, derr := json.Marshal(p.Delta)
-		if derr != nil {
-			return nil, derr
-		}
-		m["delta"] = delta
+		wire.Delta = &p.Delta
+	case PartToolCall:
+		wire.Input = &p.Input
 	case PartToolResult:
-		delete(m, "providerExecuted")
+		p.ProviderExecuted = false
 	case PartSource:
-		delete(m, "source")
-		if p.Source != nil {
-			s := p.Source
-			setJSONString(m, "sourceType", string(s.SourceType))
-			setJSONString(m, "id", s.ID)
-			setJSONString(m, "url", s.URL)
-			setJSONString(m, "title", s.Title)
-			setJSONString(m, "mediaType", s.MediaType)
-			setJSONString(m, "filename", s.Filename)
+		if s := p.Source; s != nil {
+			p.Source = nil
+			wire.SourceType = s.SourceType
+			wire.URL = s.URL
+			p.ID, p.Title, p.MediaType, p.Filename = s.ID, s.Title, s.MediaType, s.Filename
 			if len(s.ProviderMetadata) > 0 {
-				pmb, merr := json.Marshal(s.ProviderMetadata)
-				if merr != nil {
-					return nil, merr
-				}
-				m["providerMetadata"] = pmb
+				p.ProviderMetadata = s.ProviderMetadata
 			}
 		}
 	case PartError:
-		delete(m, "apiCallError")
-		if p.APICallError != nil {
-			eb, eerr := json.Marshal(p.APICallError)
-			if eerr != nil {
-				return nil, eerr
-			}
-			m["error"] = eb
-		}
+		wire.Error, p.APICallError = p.APICallError, nil
 	}
-
-	return json.Marshal(m)
+	return json.Marshal(wire)
 }
 
-// setJSONString sets m[key] to the JSON-encoded string v, or removes it when v
-// is empty.
-func setJSONString(m map[string]json.RawMessage, key, v string) {
-	if v == "" {
-		delete(m, key)
-		return
-	}
-	b, _ := json.Marshal(v)
-	m[key] = b
-}
-
-// legacyToolResult converts the old prompt-oriented stream output into the
-// upstream flat result and error fields. It is used only when decoding legacy
-// Go JSON events.
-func legacyToolResult(o *ToolResultOutput) (json.RawMessage, bool) {
-	if o == nil {
-		return json.RawMessage("null"), false
-	}
-	switch o.Type {
-	case ToolOutputText:
-		b, _ := json.Marshal(o.Text)
-		return b, false
-	case ToolOutputErrorText:
-		b, _ := json.Marshal(o.Text)
-		return b, true
-	case ToolOutputJSON:
-		if len(o.JSON) == 0 {
-			return json.RawMessage("null"), false
-		}
-		return o.JSON, false
-	case ToolOutputErrorJSON:
-		if len(o.JSON) == 0 {
-			return json.RawMessage("null"), true
-		}
-		return o.JSON, true
-	case ToolOutputContent:
-		b, err := json.Marshal(o.Content)
-		if err != nil {
-			return json.RawMessage("null"), false
-		}
-		return b, false
-	case ToolOutputExecutionDenied:
-		b, _ := json.Marshal(func() string {
-			if o.Reason != nil {
-				return *o.Reason
-			}
-			return ""
-		}())
-		return b, true
-	default:
-		return json.RawMessage("null"), false
-	}
-}
-
-// UnmarshalJSON decodes a [StreamPart], tolerating both the upstream Vercel AI
-// SDK LanguageModelV4 stream-part shapes and legacy Go encodings. It maps the
-// "id" field (ResponseID for response-metadata parts, ID for all others) and
-// accepts the upstream file `data` union, tool-result `result`/`isError`, flat
-// `source`, and `error` shapes.
-//
-// Unlike the request-path decoders (which fail closed), the response-path
-// stream decoders are lenient: they never return an error for an
-// unrepresentable part, because a decode error on the SSE reader tears down the
-// whole stream over a single bad event. Instead they degrade gracefully and
-// preserve as much detail as the struct allows — e.g. an `error` payload that
-// is not an APICallError object is preserved as the message.
+// UnmarshalJSON decodes LanguageModelV4 stream parts. Unrepresentable file and
+// source payloads are left unset, while arbitrary error details become messages.
 func (p *StreamPart) UnmarshalJSON(data []byte) error {
 	type alias StreamPart
-	var decoded alias
-	var wireFields struct {
-		*alias
-		Data           json.RawMessage `json:"data"`
-		LegacyFileData json.RawMessage `json:"fileData"`
-		ID             string          `json:"id"`
-		ResponseID     string          `json:"responseId"`
+	var wire struct {
+		alias
+		Data         json.RawMessage `json:"data"`
+		SourceType   json.RawMessage `json:"sourceType"`
+		URL          json.RawMessage `json:"url"`
+		Error        json.RawMessage `json:"error"`
+		Source       json.RawMessage `json:"source"`
+		APICallError json.RawMessage `json:"apiCallError"`
 	}
-	wireFields.alias = &decoded
-	if err := json.Unmarshal(data, &wireFields); err != nil {
+	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
 
-	*p = StreamPart(decoded)
-	p.Data = nil
-	p.ID = ""
-	p.ResponseID = ""
-	if p.Type == PartResponseMeta {
-		if wireFields.ID != "" {
-			p.ResponseID = wireFields.ID
-		} else {
-			p.ResponseID = wireFields.ResponseID
-		}
-	} else {
-		p.ID = wireFields.ID
-	}
-
+	*p = StreamPart(wire.alias)
 	switch p.Type {
+	case PartResponseMeta:
+		p.ResponseID, p.ID = p.ID, ""
 	case PartFile, PartReasoningFile:
-		if trimmed := bytes.TrimSpace(wireFields.Data); len(trimmed) > 0 && string(trimmed) != "null" {
+		if len(wire.Data) != 0 && string(wire.Data) != "null" {
 			var fileData StreamFileData
-			if err := json.Unmarshal(trimmed, &fileData); err == nil {
+			if err := json.Unmarshal(wire.Data, &fileData); err == nil {
 				p.Data = &fileData
 			}
 		}
-		if p.Data == nil {
-			if trimmed := bytes.TrimSpace(wireFields.LegacyFileData); len(trimmed) > 0 && string(trimmed) != "null" {
-				var legacy []byte
-				if err := json.Unmarshal(trimmed, &legacy); err == nil {
-					p.Data = &StreamFileData{Type: StreamFileDataTypeData, Bytes: legacy}
-				}
-			}
-		}
-	case PartToolResult:
-		if len(p.Result) == 0 {
-			var legacy struct {
-				Output *ToolResultOutput `json:"output"`
-			}
-			if err := json.Unmarshal(data, &legacy); err == nil && legacy.Output != nil {
-				result, isError := legacyToolResult(legacy.Output)
-				p.Result = result
-				p.IsError = p.IsError || isError
-			}
-		}
 	case PartSource:
-		if p.Source == nil {
-			var probe struct {
-				SourceType       SourceType       `json:"sourceType"`
-				ID               string           `json:"id"`
-				URL              string           `json:"url"`
-				Title            string           `json:"title"`
-				MediaType        string           `json:"mediaType"`
-				Filename         string           `json:"filename"`
-				ProviderMetadata ProviderMetadata `json:"providerMetadata"`
+		var sourceType SourceType
+		var url string
+		if len(wire.SourceType) != 0 && json.Unmarshal(wire.SourceType, &sourceType) == nil && sourceType != "" &&
+			(len(wire.URL) == 0 || json.Unmarshal(wire.URL, &url) == nil) {
+			p.Source = &SourceInfo{
+				SourceType:       sourceType,
+				ID:               p.ID,
+				URL:              url,
+				Title:            p.Title,
+				MediaType:        p.MediaType,
+				Filename:         p.Filename,
+				ProviderMetadata: p.ProviderMetadata,
 			}
-			if err := json.Unmarshal(data, &probe); err == nil && probe.SourceType != "" {
-				p.Source = &SourceInfo{
-					SourceType:       probe.SourceType,
-					ID:               probe.ID,
-					URL:              probe.URL,
-					Title:            probe.Title,
-					MediaType:        probe.MediaType,
-					Filename:         probe.Filename,
-					ProviderMetadata: probe.ProviderMetadata,
-				}
-				// Clear flat fields absorbed into Source so the decoded part
-				// matches the canonical nested representation.
-				p.ID = ""
-				p.Title = ""
-				p.MediaType = ""
-				p.Filename = ""
-				p.ProviderMetadata = nil
-			}
+			p.ID, p.Title, p.MediaType, p.Filename, p.ProviderMetadata = "", "", "", "", nil
 		}
 	case PartError:
-		if p.APICallError == nil {
-			var probe struct {
-				Error json.RawMessage `json:"error"`
-			}
-			if err := json.Unmarshal(data, &probe); err == nil {
-				if trimmed := bytes.TrimSpace(probe.Error); len(trimmed) > 0 && string(trimmed) != "null" {
-					// Upstream `error` is typed `unknown`, so it may be an
-					// APICallError-shaped object, a bare string, or an arbitrary
-					// value. Decode the object shape when possible; otherwise
-					// preserve the raw detail as the message rather than dropping
-					// it (a bare PartError would otherwise surface downstream as a
-					// generic "PartError without details" message).
-					if trimmed[0] == '{' {
-						// Only accept the decoded object when it actually carries
-						// error info; an arbitrary object decodes into an empty
-						// APICallError (unknown fields are ignored) and would lose
-						// the detail.
-						var ae APICallError
-						if derr := json.Unmarshal(trimmed, &ae); derr == nil && (ae.Message != "" || ae.StatusCode != 0) {
-							p.APICallError = &ae
-						}
-					}
-					if p.APICallError == nil {
-						p.APICallError = NewAPICallError(APICallErrorOptions{Message: rawErrorMessage(trimmed)})
-					}
-				}
+		if len(wire.Error) != 0 && string(wire.Error) != "null" {
+			var ae APICallError
+			if wire.Error[0] == '{' && json.Unmarshal(wire.Error, &ae) == nil && (ae.Message != "" || ae.StatusCode != 0) {
+				p.APICallError = &ae
+			} else {
+				p.APICallError = NewAPICallError(APICallErrorOptions{Message: rawErrorMessage(wire.Error)})
 			}
 		}
 	}

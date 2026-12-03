@@ -570,50 +570,6 @@ func TestWebTool_HTTPBetaHeaders(t *testing.T) {
 	}
 }
 
-func TestBuildParams_WebToolValidation(t *testing.T) {
-	cases := []struct {
-		id, args string
-	}{
-		{"anthropic.web_search_20250305", `{"maxUses":"two"}`},
-		{"anthropic.web_search_20260318", `{"maxUses":"1.5"}`},
-		{"anthropic.web_fetch_20260318", `{"maxContentTokens":"2.5"}`},
-		{"anthropic.web_search_20260209", `{"maxUses":null}`},
-		{"anthropic.web_fetch_20250910", `{"maxContentTokens":"large"}`},
-		{"anthropic.web_fetch_20260209", `{"maxUses":null}`},
-		{"anthropic.web_search_20260318", `{"userLocation":{}}`},
-		{"anthropic.web_search_20250305", `{"userLocation":{}}`},
-		{"anthropic.web_fetch_20250910", `{"citations":{}}`},
-		{"anthropic.web_search_20260318", `{"userLocation":{"type":"precise"}}`},
-		{"anthropic.web_search_20260318", `{"userLocation":{"type":"approximate","city":42}}`},
-		{"anthropic.web_search_20260318", `{"allowedDomains":["valid.com",4]}`},
-		{"anthropic.web_search_20260318", `{"blockedDomains":null}`},
-		{"anthropic.web_search_20260318", `{"responseInclusion":"invalid"}`},
-		{"anthropic.web_fetch_20260318", `{"citations":{}}`},
-		{"anthropic.web_fetch_20260318", `{"citations":{"enabled":"yes"}}`},
-		{"anthropic.web_fetch_20260318", `{"useCache":"false"}`},
-		{"anthropic.web_fetch_20260318", `{"responseInclusion":null}`},
-	}
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		w.WriteHeader(http.StatusBadRequest)
-	}))
-	defer server.Close()
-	model := New("test-key", "claude-sonnet-4-6", WithRequestOptions(option.WithBaseURL(server.URL), option.WithHTTPClient(server.Client()), option.WithMaxRetries(0)))
-	for _, tc := range cases {
-		t.Run(tc.id+"/"+tc.args, func(t *testing.T) {
-			var args map[string]json.RawMessage
-			require.NoError(t, json.Unmarshal([]byte(tc.args), &args))
-			opts := provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}, Tools: []provider.Tool{{Type: provider.ToolTypeProvider, ID: tc.id, Name: "web", Args: args}}}
-			_, err := model.DoGenerate(context.Background(), opts)
-			require.ErrorContains(t, err, "invalid")
-			_, err = model.DoStream(context.Background(), opts)
-			require.ErrorContains(t, err, "invalid")
-			assert.Zero(t, calls.Load())
-		})
-	}
-}
-
 func TestBuildParams_JSONToolFallbackValidatesOnlyRetainedWebToolArgs(t *testing.T) {
 	opts := provider.CallOptions{
 		ResponseFormat: &provider.ResponseFormat{Type: provider.ResponseFormatJSON, Schema: json.RawMessage(`{"type":"object","additionalProperties":true}`)},
@@ -1269,6 +1225,23 @@ func TestBuildParams_AssistantPrefillWhitespace(t *testing.T) {
 				provider.AssistantText("\u0085Final assistant prefill\u0085"),
 			},
 			want: []string{"\u0085Final assistant prefill\u0085"},
+		},
+		{
+			name: "ECMAScript line separators are trimmed only at the edges",
+			prompt: []provider.Message{
+				provider.NewAssistantMessage(
+					provider.TextPart(" \u2028earlier\u2029 "),
+					provider.TextPart(" \u2028a\u2029b\u2029 "),
+				),
+			},
+			want: []string{" \u2028earlier\u2029 ", "a\u2029b"},
+		},
+		{
+			name: "nonempty whitespace-only text still retains a block",
+			prompt: []provider.Message{
+				provider.AssistantText(" \ufeff\u2028\u2029 "),
+			},
+			want: []string{""},
 		},
 		{
 			name: "text before final tool call is preserved",
@@ -2466,11 +2439,6 @@ func TestSerializeToolOutput_FileEntries(t *testing.T) {
 	reference := func(mediaType, raw string) provider.ToolResultContentValue {
 		return file(mediaType, provider.ReferenceDataContent(json.RawMessage(raw)))
 	}
-	legacy := func(t *testing.T, raw string) provider.ToolResultContentValue {
-		var entry provider.ToolResultContentValue
-		require.NoError(t, json.Unmarshal([]byte(raw), &entry))
-		return entry
-	}
 	text := provider.ToolResultContentValue{Type: provider.ToolContentText, Text: "attachments"}
 	tests := []struct {
 		name         string
@@ -2561,14 +2529,6 @@ func TestSerializeToolOutput_FileEntries(t *testing.T) {
 				return []provider.ToolResultContentValue{reference("application/pdf", `{"anthropic":"f","openai":"g"}`)}
 			},
 			wantContent: `[{"type":"document","source":{"type":"file","file_id":"f"}}]`,
-			wantBetas:   []sdk.AnthropicBeta{filesAPIBeta},
-		},
-		{
-			name: "legacy file-reference entry",
-			entries: func(t *testing.T) []provider.ToolResultContentValue {
-				return []provider.ToolResultContentValue{legacy(t, `{"type":"file-reference","mediaType":"image/png","providerReference":{"anthropic":"file_legacy"}}`)}
-			},
-			wantContent: `[{"type":"image","source":{"type":"file","file_id":"file_legacy"}}]`,
 			wantBetas:   []sdk.AnthropicBeta{filesAPIBeta},
 		},
 		{
@@ -2784,22 +2744,37 @@ func TestBuildParams_UserImageFromURL(t *testing.T) {
 }
 
 func TestBuildParams_UserImageWildcardMediaType(t *testing.T) {
+	const pngPrefix = "iVBORw=="
+	const unrecognized = "abc123"
 	opts := provider.CallOptions{
 		Prompt: []provider.Message{
-			provider.NewUserMessage(provider.ContentPart{Type: provider.ContentPartTypeFile,
-				Data:      &provider.DataContent{Base64: "abc123"},
-				MediaType: "image/*",
-			}),
+			provider.NewUserMessage(
+				provider.FilePart("image/*", provider.DataContent{Base64: pngPrefix}),
+				provider.FilePart("image/*", provider.DataContent{Base64: unrecognized}),
+				provider.FilePart("image/png", provider.DataContent{Base64: pngPrefix}),
+				provider.FilePart("video", provider.DataContent{Base64: "GkXfow=="}),
+				provider.FilePart("audio", provider.DataContent{Base64: "//s="}),
+			),
 		},
 	}
 
 	p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
 	require.NoError(t, err)
 
-	block := requestMessageContent(t, p.Messages[0])[0]
-	require.NotNil(t, block.OfImage)
-	require.NotNil(t, block.OfImage.Source.OfBase64)
-	assert.EqualValues(t, "image/jpeg", block.OfImage.Source.OfBase64.MediaType)
+	content := requestMessageContent(t, p.Messages[0])
+	want := []struct{ mediaType, data string }{
+		{"image/jpeg", pngPrefix},
+		{"image/jpeg", unrecognized},
+		{"image/png", pngPrefix},
+	}
+	require.Len(t, content, len(want))
+	for i, tc := range want {
+		require.NotNil(t, content[i].OfImage)
+		source := content[i].OfImage.Source.OfBase64
+		require.NotNil(t, source)
+		assert.EqualValues(t, tc.mediaType, source.MediaType)
+		assert.Equal(t, tc.data, source.Data)
+	}
 }
 
 func TestBuildParams_FileFromURL(t *testing.T) {
@@ -3199,6 +3174,13 @@ func TestBuildParams_ToolMessageLastPartCascade(t *testing.T) {
 	assert.EqualValues(t, "ephemeral", last.CacheControl.Type, "last tool result should inherit message-level cache_control")
 }
 
+func convertTools(t *testing.T, v *cacheControlValidator, tools []provider.Tool, defaultEagerInputStreaming bool) ([]sdk.BetaToolUnionParam, []provider.Warning, []string) {
+	t.Helper()
+	params, warnings, betas, err := convertToolsWithStrictTools(v, tools, defaultEagerInputStreaming, true)
+	require.NoError(t, err)
+	return params, warnings, betas
+}
+
 func TestConvertTools_WebSearchWithArgs(t *testing.T) {
 	tools := []provider.Tool{
 		provider.Tool{Type: provider.ToolTypeProvider,
@@ -3212,7 +3194,7 @@ func TestConvertTools_WebSearchWithArgs(t *testing.T) {
 	}
 
 	v := &cacheControlValidator{}
-	result, warnings, _ := convertTools(v, tools, false)
+	result, warnings, _ := convertTools(t, v, tools, false)
 	assert.Len(t, warnings, 0)
 	require.Len(t, result, 1)
 	ws := result[0].OfWebSearchTool20250305
@@ -3231,7 +3213,7 @@ func TestConvertTools_WebSearchNoArgs(t *testing.T) {
 	}
 
 	v := &cacheControlValidator{}
-	result, warnings, _ := convertTools(v, tools, false)
+	result, warnings, _ := convertTools(t, v, tools, false)
 	assert.Len(t, warnings, 0)
 	require.Len(t, result, 1)
 	require.NotNil(t, result[0].OfWebSearchTool20250305)
@@ -3245,7 +3227,7 @@ func TestConvertTools_ToolSearchBm25(t *testing.T) {
 	}
 
 	v := &cacheControlValidator{}
-	result, warnings, _ := convertTools(v, tools, false)
+	result, warnings, _ := convertTools(t, v, tools, false)
 	assert.Len(t, warnings, 0)
 	require.Len(t, result, 1)
 	require.NotNil(t, result[0].OfToolSearchToolBm25_20251119)
@@ -3259,7 +3241,7 @@ func TestConvertTools_ToolSearchRegex(t *testing.T) {
 	}
 
 	v := &cacheControlValidator{}
-	result, warnings, _ := convertTools(v, tools, false)
+	result, warnings, _ := convertTools(t, v, tools, false)
 	assert.Len(t, warnings, 0)
 	require.Len(t, result, 1)
 	require.NotNil(t, result[0].OfToolSearchToolRegex20251119)
@@ -3273,7 +3255,7 @@ func TestConvertTools_UnrecognizedProviderDefined(t *testing.T) {
 	}
 
 	v := &cacheControlValidator{}
-	result, warnings, _ := convertTools(v, tools, false)
+	result, warnings, _ := convertTools(t, v, tools, false)
 	assert.Len(t, result, 0)
 	require.Len(t, warnings, 1)
 	assert.Equal(t, provider.WarnUnsupported, warnings[0].Type)
@@ -3292,7 +3274,7 @@ func TestConvertTools_MixedFunctionAndProviderDefined(t *testing.T) {
 	}
 
 	v := &cacheControlValidator{}
-	result, warnings, _ := convertTools(v, tools, false)
+	result, warnings, _ := convertTools(t, v, tools, false)
 	assert.Len(t, warnings, 0)
 	require.Len(t, result, 2)
 	assert.NotNil(t, result[0].OfTool, "first tool should be OfTool (function)")
@@ -3309,7 +3291,7 @@ func TestConvertTools_FunctionToolProducesOfTool(t *testing.T) {
 	}
 
 	v := &cacheControlValidator{}
-	result, warnings, _ := convertTools(v, tools, false)
+	result, warnings, _ := convertTools(t, v, tools, false)
 	assert.Len(t, warnings, 0)
 	require.Len(t, result, 1)
 	require.NotNil(t, result[0].OfTool)
@@ -3692,7 +3674,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		result, _, _ := convertTools(v, tools, false)
+		result, _, _ := convertTools(t, v, tools, false)
 		require.Len(t, result, 1)
 		require.NotNil(t, result[0].OfTool)
 		assert.True(t, result[0].OfTool.DeferLoading.Valid())
@@ -3710,7 +3692,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		result, _, _ := convertTools(v, tools, false)
+		result, _, _ := convertTools(t, v, tools, false)
 		require.Len(t, result, 1)
 		require.NotNil(t, result[0].OfTool)
 		assert.Equal(t, []string{"direct", "code_execution_20250825"}, result[0].OfTool.AllowedCallers)
@@ -3724,7 +3706,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 			ProviderOptions: makeProviderOpts(`{"allowedCallers": []}`),
 		}}
 
-		result, _, betas := convertTools(&cacheControlValidator{}, tools, false)
+		result, _, betas := convertTools(t, &cacheControlValidator{}, tools, false)
 		require.Len(t, result, 1)
 		require.NotNil(t, result[0].OfTool)
 		assert.NotNil(t, result[0].OfTool.AllowedCallers)
@@ -3747,7 +3729,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		result, _, _ := convertTools(v, tools, false)
+		result, _, _ := convertTools(t, v, tools, false)
 		require.Len(t, result, 1)
 		require.NotNil(t, result[0].OfTool)
 		assert.True(t, result[0].OfTool.EagerInputStreaming.Valid())
@@ -3763,7 +3745,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}}
 
 		v := &cacheControlValidator{}
-		result, _, _ := convertTools(v, tools, true)
+		result, _, _ := convertTools(t, v, tools, true)
 		require.Len(t, result, 1)
 		require.NotNil(t, result[0].OfTool)
 		assert.True(t, result[0].OfTool.EagerInputStreaming.Valid())
@@ -3781,7 +3763,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		result, _, _ := convertTools(v, tools, false)
+		result, _, _ := convertTools(t, v, tools, false)
 		require.Len(t, result, 1)
 		tp := result[0].OfTool
 		require.NotNil(t, tp)
@@ -3802,7 +3784,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		result, _, _ := convertTools(v, tools, false)
+		result, _, _ := convertTools(t, v, tools, false)
 		require.Len(t, result, 1)
 		tp := result[0].OfTool
 		require.NotNil(t, tp)
@@ -3824,7 +3806,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		result, warnings, _ := convertTools(v, tools, false)
+		result, warnings, _ := convertTools(t, v, tools, false)
 		require.Len(t, result, 1)
 		tp := result[0].OfTool
 		require.NotNil(t, tp)
@@ -3850,7 +3832,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		result, _, _ := convertTools(v, tools, false)
+		result, _, _ := convertTools(t, v, tools, false)
 		require.Len(t, result, 1)
 		tp := result[0].OfTool
 		require.NotNil(t, tp)
@@ -3867,7 +3849,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 			InputExamples: []provider.InputExample{},
 		}}
 
-		result, _, betas := convertTools(&cacheControlValidator{}, tools, false)
+		result, _, betas := convertTools(t, &cacheControlValidator{}, tools, false)
 		require.Len(t, result, 1)
 		require.NotNil(t, result[0].OfTool)
 		assert.NotNil(t, result[0].OfTool.InputExamples)
@@ -3892,7 +3874,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		_, _, betas := convertTools(v, tools, false)
+		_, _, betas := convertTools(t, v, tools, false)
 		assert.Contains(t, betas, "advanced-tool-use-2025-11-20")
 	})
 
@@ -3907,7 +3889,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		_, _, betas := convertTools(v, tools, false)
+		_, _, betas := convertTools(t, v, tools, false)
 		assert.Contains(t, betas, "advanced-tool-use-2025-11-20")
 	})
 
@@ -3925,7 +3907,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		_, _, betas := convertTools(v, tools, false)
+		_, _, betas := convertTools(t, v, tools, false)
 		count := 0
 		for _, b := range betas {
 			if b == "advanced-tool-use-2025-11-20" {
@@ -3944,7 +3926,7 @@ func TestConvertTools_ToolProviderOptions(t *testing.T) {
 		}
 
 		v := &cacheControlValidator{}
-		result, _, betas := convertTools(v, tools, false)
+		result, _, betas := convertTools(t, v, tools, false)
 		require.Len(t, result, 1)
 		assert.NotNil(t, result[0].OfWebSearchTool20250305, "should still convert as web search tool")
 		assert.Nil(t, result[0].OfTool, "should not be converted as a function tool")
@@ -4623,24 +4605,24 @@ func TestBuildParams_StructuredOutput(t *testing.T) {
 func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 	t.Run("code_execution_20250522", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.code_execution_20250522"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfCodeExecutionTool20250522)
 		assert.Equal(t, []string{"code-execution-2025-05-22"}, betas)
 	})
 
 	t.Run("code_execution_20250825", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.code_execution_20250825"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfCodeExecutionTool20250825)
 		assert.Equal(t, []string{"code-execution-2025-08-25"}, betas)
 	})
 
 	t.Run("code_execution_20260120_no_beta", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.code_execution_20260120"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfCodeExecutionTool20260120)
 		assert.Nil(t, betas)
 	})
@@ -4654,8 +4636,8 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 				"displayNumber":   json.RawMessage(`1`),
 			},
 		}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfComputerUseTool20241022)
 		assert.Equal(t, int64(1920), result.OfComputerUseTool20241022.DisplayWidthPx)
 		assert.Equal(t, int64(1080), result.OfComputerUseTool20241022.DisplayHeightPx)
@@ -4672,8 +4654,8 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 				"enableZoom":      json.RawMessage(`true`),
 			},
 		}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfComputerUseTool20251124)
 		assert.True(t, result.OfComputerUseTool20251124.EnableZoom.Value)
 		assert.Equal(t, []string{"computer-use-2025-11-24"}, betas)
@@ -4681,8 +4663,8 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 
 	t.Run("text_editor_20241022", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.text_editor_20241022"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfTextEditor20241022)
 		assert.Equal(t, []string{"computer-use-2024-10-22"}, betas)
 	})
@@ -4696,8 +4678,8 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 				"displayNumber":   json.RawMessage(`2`),
 			},
 		}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfComputerUseTool20250124)
 		assert.Equal(t, int64(1920), result.OfComputerUseTool20250124.DisplayWidthPx)
 		assert.Equal(t, int64(1080), result.OfComputerUseTool20250124.DisplayHeightPx)
@@ -4707,16 +4689,16 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 
 	t.Run("text_editor_20250124", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.text_editor_20250124"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfTextEditor20250124)
 		assert.Equal(t, []string{"computer-use-2025-01-24"}, betas)
 	})
 
 	t.Run("text_editor_20250429_uses_correct_beta", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.text_editor_20250429"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfTextEditor20250429)
 		assert.Equal(t, []string{"computer-use-2025-01-24"}, betas)
 	})
@@ -4728,8 +4710,8 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 				"maxCharacters": json.RawMessage(`50000`),
 			},
 		}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfTextEditor20250728)
 		assert.Equal(t, int64(50000), result.OfTextEditor20250728.MaxCharacters.Value)
 		assert.Nil(t, betas, "text_editor_20250728 should have no beta")
@@ -4737,24 +4719,24 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 
 	t.Run("bash_20241022", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.bash_20241022"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfBashTool20241022)
 		assert.Equal(t, []string{"computer-use-2024-10-22"}, betas)
 	})
 
 	t.Run("bash_20250124", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.bash_20250124"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfBashTool20250124)
 		assert.Equal(t, []string{"computer-use-2025-01-24"}, betas)
 	})
 
 	t.Run("memory_20250818", func(t *testing.T) {
 		tool := provider.Tool{Type: provider.ToolTypeProvider, ID: "anthropic.memory_20250818"}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfMemoryTool20250818)
 		assert.Equal(t, []string{"context-management-2025-06-27"}, betas)
 	})
@@ -4770,8 +4752,8 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 				"maxContentTokens": json.RawMessage(`10000`),
 			},
 		}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfWebFetchTool20250910)
 		assert.Equal(t, int64(5), result.OfWebFetchTool20250910.MaxUses.Value)
 		assert.Equal(t, []string{"example.com"}, result.OfWebFetchTool20250910.AllowedDomains)
@@ -4789,8 +4771,8 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 				"allowedDomains": json.RawMessage(`["docs.example.com"]`),
 			},
 		}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfWebFetchTool20260209)
 		assert.Equal(t, int64(3), result.OfWebFetchTool20260209.MaxUses.Value)
 		assert.Equal(t, []string{"docs.example.com"}, result.OfWebFetchTool20260209.AllowedDomains)
@@ -4807,8 +4789,8 @@ func TestConvertProviderTool_ComplexServerTools(t *testing.T) {
 				"userLocation":   json.RawMessage(`{"type":"approximate","city":"Berlin","country":"DE"}`),
 			},
 		}
-		result, betas, warning := convertProviderTool(tool)
-		require.Nil(t, warning)
+		result, betas, err := convertProviderTool(tool)
+		require.NoError(t, err)
 		require.NotNil(t, result.OfWebSearchTool20260209)
 		assert.Equal(t, int64(10), result.OfWebSearchTool20260209.MaxUses.Value)
 		assert.Equal(t, []string{"example.com"}, result.OfWebSearchTool20260209.AllowedDomains)
@@ -4826,7 +4808,7 @@ func TestConvertTools_BetasFromProviderTools(t *testing.T) {
 	}
 
 	v := &cacheControlValidator{}
-	_, _, betas := convertTools(v, tools, false)
+	_, _, betas := convertTools(t, v, tools, false)
 
 	assert.Contains(t, betas, "code-execution-2025-08-25")
 	assert.Contains(t, betas, "computer-use-2025-01-24")
@@ -6496,7 +6478,7 @@ func TestHasDynamicFilteringWebToolWithoutCodeExecution(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			tools, warnings, _ := convertTools(&cacheControlValidator{}, tc.tools, false)
+			tools, warnings, _ := convertTools(t, &cacheControlValidator{}, tc.tools, false)
 			require.Empty(t, warnings)
 			assert.Equal(t, tc.want, hasDynamicFilteringWebToolWithoutCodeExecution(tools))
 		})

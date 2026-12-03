@@ -144,6 +144,8 @@ func TestParse_VertexShape(t *testing.T) {
 		{name: "token endpoint override", mutate: func(p *v1alpha1.Provider) { p.TokenURI = new("https://other.invalid") }, want: ".tokenURI"},
 		{name: "quota project override", mutate: func(p *v1alpha1.Provider) { p.QuotaProject = new("other") }, want: ".quotaProject"},
 		{name: "compatibility option", mutate: func(p *v1alpha1.Provider) { p.SupportsStructuredOutputs = new(false) }, want: ".supportsStructuredOutputs"},
+		{name: "compatible output limit", mutate: func(p *v1alpha1.Provider) { p.UseMaxCompletionTokens = new(true) }, want: ".useMaxCompletionTokens"},
+		{name: "explicit false compatible output limit", mutate: func(p *v1alpha1.Provider) { p.UseMaxCompletionTokens = new(false) }, want: ".useMaxCompletionTokens"},
 		{name: "non-Vertex project", mutate: func(p *v1alpha1.Provider) { p.Type = "anthropic" }, want: ".project"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,6 +159,29 @@ func TestParse_VertexShape(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+		})
+	}
+}
+
+func TestParse_VertexRejectsDirectAnthropicGrants(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		apply func(*v1alpha1.Target)
+	}{
+		{"skills", func(target *v1alpha1.Target) {
+			target.Skills = &v1alpha1.SkillsPolicy{Allow: []v1alpha1.AllowedSkill{{Type: "anthropic", SkillId: "pptx"}}}
+		}},
+		{"serverFallbacks", func(target *v1alpha1.Target) {
+			target.ServerFallbacks = &v1alpha1.ServerFallbacks{Models: []string{"claude-sonnet-4-6"}}
+		}},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			spec := vertexSpec()
+			route := spec.Models["balanced"]
+			tc.apply(&route.Primary)
+			spec.Models["balanced"] = route
+			_, err := Parse(spec, testKeys, testEndpoints(t))
+			require.ErrorContains(t, err, ".primary."+tc.field+" is only supported for anthropic")
 		})
 	}
 }

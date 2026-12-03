@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   release-please:
-    if: ${{ github.repository == 'grafana/ai-sdk' && github.event_name == 'push' && github.ref == 'refs/heads/main' && (vars.RELEASE_LIBRARY_MODE == 'root' || vars.RELEASE_LIBRARY_MODE == 'libraries') }}
+    if: ${{ github.repository == 'grafana/ai-sdk' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.RELEASE_MODE == 'all' }}
     runs-on: ubuntu-latest
     timeout-minutes: 55
     permissions:
@@ -22,6 +22,11 @@ jobs:
       pull-requests: read
       id-token: write
     steps:
+      - name: Require exact release mode
+        env:
+          RELEASE_MODE: ${{ vars.RELEASE_MODE }}
+        run: test "$RELEASE_MODE" = all
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -44,10 +49,10 @@ jobs:
         with:
           github_app: grafana-ai-sdk-release
 
-      - name: Validate and release selected libraries
+      - name: Validate and release Go modules
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_READ_TOKEN: ${{ github.token }}
-          RELEASE_LIBRARY_MODE: ${{ vars.RELEASE_LIBRARY_MODE }}
+          RELEASE_MODE: ${{ vars.RELEASE_MODE }}
           RELEASE_TAG_RULESET: ${{ vars.RELEASE_TAG_RULESET }}
         run: node release/tooling/publish.mjs

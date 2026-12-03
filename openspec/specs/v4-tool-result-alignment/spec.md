@@ -68,10 +68,6 @@ UI conversion SHALL derive dynamic classification from the generation's original
 - **WHEN** a `ToolResultContentValue` is constructed with `Type: "file"` and `Data.Reference` containing `{"openai":"file-abc123"}`
 - **THEN** the reference SHALL serialize through the tagged data union
 
-#### Scenario: legacy raw base64 content value
-- **WHEN** a legacy `{"type":"file-data","data":"<base64>"}` value is decoded
-- **THEN** it SHALL normalize to `ToolContentFile` with `DataContent.Base64` populated
-
 #### Scenario: custom content value
 - **WHEN** a `ToolResultContentValue` is constructed with `Type: "custom"` and `ProviderOptions` containing provider-specific data
 - **THEN** only the Type and ProviderOptions fields SHALL be present in the marshaled output
@@ -87,14 +83,6 @@ Tool-result file `MediaType` SHALL accept full IANA type, top-level segment or e
 #### Scenario: Tool-result file media and presence
 - **WHEN** a file has wildcard media type, selected empty text and explicit empty filename
 - **THEN** media acceptance and JSON/provider conversion SHALL retain the selected payload and filename presence
-
-### Requirement: Legacy tool-result file discriminator normalization
-
-Decoding SHALL continue accepting "file-data", "file-url" and "file-reference", normalizing them to "file". Marshaling SHALL emit canonical "file" with tagged data union.
-
-#### Scenario: Legacy tool-result file discriminator normalization
-- **WHEN** a legacy file-reference tool-result is decoded then marshaled
-- **THEN** its decoded type SHALL normalize to "file" and output SHALL use canonical "file" and tagged reference data
 
 ### Requirement: Stream part ID verification for Anthropic provider
 

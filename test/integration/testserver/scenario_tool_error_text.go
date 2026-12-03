@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 
 	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/provider"
+	openaicompatible "github.com/grafana/ai-sdk/providers/openai-compatible"
 )
 
 const (
@@ -21,6 +24,7 @@ const (
 // compare the UI error text with what the model saw.
 func init() {
 	registerScenario("tool-error-text", handleToolErrorText)
+	registerScenario("compatible-blank-tool-error", handleCompatibleBlankToolError)
 }
 
 type toolErrorTextModel struct {
@@ -63,6 +67,29 @@ func (m *toolErrorTextModel) DoStream(_ context.Context, opts provider.CallOptio
 	}
 	close(stream)
 	return &provider.StreamResult{Stream: stream}, nil
+}
+
+func handleCompatibleBlankToolError(w http.ResponseWriter, r *http.Request) {
+	args := ""
+	if r.URL.Query().Get("input") == "spaces" {
+		args = " \t"
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: [DONE]\n\n",
+			fmt.Sprintf(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"missing-1","type":"function","function":{"name":"missing","arguments":%q}}]}}]}`, args),
+			`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`)
+	}))
+	defer server.Close()
+
+	model := openaicompatible.New("test", openaicompatible.WithBaseURL(server.URL))
+	result := aisdk.StreamText(r.Context(), model,
+		aisdk.WithModelMessages(provider.UserText("weather")),
+		aisdk.WithTools(aisdk.ToolSet{"weather": {}}),
+		aisdk.WithStopWhen(aisdk.StepCountIs(1)))
+	if err := aisdk.WriteUIMessageStream(w, result); err != nil && r.Context().Err() == nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
 }
 
 func handleToolErrorText(w http.ResponseWriter, r *http.Request) {

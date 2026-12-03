@@ -132,9 +132,16 @@ The provider SHALL translate `provider.CallOptions` into the AWS Bedrock Convers
 
 #### Scenario: Top-level inline media type resolution
 
-- **WHEN** an inline user file part supplies only the top-level media type `image` or `application`
-- **THEN** request conversion detects the full media type from the inline bytes before selecting the image or document request shape
-- **AND** recognized PNG and PDF signatures resolve to `image/png` and `application/pdf` respectively
+- **WHEN** an inline user file part supplies raw bytes or base64 with an incomplete media type
+- **THEN** request conversion checks the existing Converse inference signatures for the declared top-level type at byte offset zero
+- **AND** base64 detection decodes only the first 24 encoded characters, while emitted request blocks retain the original attachment bytes
+- **AND** recognized PNG, PDF, and WebM signatures under their corresponding top-level types produce image, document, and video blocks, respectively
+- **AND** recognizing a signature does not add a Converse format; an inferred BMP produces an unsupported-image error
+
+#### Scenario: General-purpose detection does not expand Bedrock inference
+
+- **WHEN** raw or successfully prefix-decoded base64 data with an incomplete media type supplies an audio file declared as audio, an AVI declared as video, or a signature that appears only after an ID3 tag
+- **THEN** request conversion returns the missing-subtype error before issuing an HTTP request
 
 #### Scenario: Inline text document data
 
@@ -170,6 +177,7 @@ The provider SHALL translate `provider.CallOptions` into the AWS Bedrock Convers
 
 - **WHEN** the final prompt block is an assistant block and its final source message ends with text containing surrounding whitespace after foreign empty text is filtered
 - **THEN** that final text is trimmed before it is emitted to Converse, while every other retained text part and signed reasoning text are emitted byte-for-byte unchanged
+- **AND** both prefill trimming and the whitespace-only text check use ECMAScript `String.prototype.trim()` semantics, which remove U+FEFF, U+2028, U+2029, and ordinary spaces at the edges but keep U+0085 and interior whitespace
 
 #### Scenario: Foreign empty assistant text is not replayed
 
