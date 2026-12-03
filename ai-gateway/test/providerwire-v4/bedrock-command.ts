@@ -5,7 +5,7 @@ import { createGateway } from "@ai-sdk/gateway";
 import type { LanguageModelV4CallOptions, LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { streamText } from "ai";
 import { fetchConfiguredModels } from "../../examples/configured-discovery";
-import { bedrockFoundation, bedrockFoundationARN, bedrockListedProfileID, bedrockProfile, bedrockSignature, bedrockTestCredentials, bedrockThought } from "./native-bedrock";
+import { bedrockFoundation, bedrockFoundationARN, bedrockListedProfileID, bedrockProfile, bedrockSignature, bedrockTestCredentials, bedrockThought, verifiesConverseSignature } from "./native-bedrock";
 import type { startBedrock } from "./native-bedrock";
 import { captureGoClient } from "./go-client-capture";
 
@@ -192,13 +192,55 @@ export function registerBedrockCommandTests(harness: Harness) {
           }
         }
         assert.equal(fake.requests.length, 0);
+        const service = await host.credential({ kind: "service", service: harness.internalService, namespace: harness.namespace });
+        const configuredHeaders = { ...headers, Authorization: `Bearer ${service}`, "X-Access-Token": service };
         for (const path of ["/v1/chat/completions", "/v1/messages"]) {
-          const result = await fetch(`${host.baseURL}${path}`, {
-            method: "POST", headers, body: JSON.stringify({ model: byokModel, messages: [{ role: "user", content: "no native call" }], max_tokens: 64, ...byokCall("no native call") }),
-          });
-          assert.equal(result.ok, false);
+          const valid = { model: "assistant", messages: [{ role: "user", content: "route witness" }], max_tokens: 64 };
+          const send = (value: unknown, requestHeaders: Record<string, string>) => fetch(`${host.baseURL}${path}`, { method: "POST", headers: requestHeaders, body: JSON.stringify(value) });
+          const response = await send(valid, configuredHeaders);
+          assert.equal(response.status, 200, await response.text());
+          const before: number = fake.requests.length;
+          for (const extra of [{}, { providerOptions: byokCall("no native call").providerOptions }]) {
+            const result = await send({ ...valid, model: byokModel, ...extra }, headers);
+            assert.equal(result.status, 400);
+            const body = await result.json();
+            assert.match(body.error.message, /invalid or unsupported request|invalid request|unsupported request/);
+            assert.doesNotMatch(JSON.stringify(body), /DUMMYBYOK|dummy-first-bedrock-secret/);
+            assert.equal(fake.requests.length, before);
+          }
         }
-        assert.equal(fake.requests.length, 0);
+        assert.equal(fake.requests.length, 2);
+      } finally { await close(); }
+    });
+
+    it("replays signed reasoning with a new request account and refuses custom tool results before I/O", async () => {
+      const { host, fake, close } = await harness.start([], {}, "cloud-gateway");
+      try {
+        fake.state.scenario = "reasoning";
+        const model = client(host)(byokModel);
+        const first = streamText({ model, prompt: "remember", providerOptions: byokCall("remember", [byokFirst]).providerOptions });
+        const response = await first.response;
+        assert.equal(await first.reasoningText, bedrockThought);
+        const second = streamText({
+          model, messages: [{ role: "user", content: "remember" }, ...response.messages],
+          providerOptions: byokCall("continue", [byokSecond]).providerOptions,
+        });
+        await second.consumeStream();
+        assertBYOKCalls(fake.requests, [byokFirst.accessKeyId, byokSecond.accessKeyId], true);
+        assert.match(JSON.stringify(fake.requests[1]!.body.messages), /synthetic-reasoning-signature/);
+        const custom = {
+          ...byokCall("unsupported", [byokSecond]), tools: [tool], prompt: [
+            ...prompt,
+            { role: "assistant", content: [{ type: "tool-call", toolCallId: "tool-1", toolName: "weather", input: {} }] },
+            { role: "tool", content: [{ type: "tool-result", toolCallId: "tool-1", toolName: "weather", output: { type: "content", value: [{ type: "custom", providerOptions: { example: { secret: "custom-private-value" } } }] } }] },
+          ],
+        };
+        for (const streaming of [false, true]) {
+          const res = await request(host, byokModel, streaming, custom);
+          assert.equal(res.status, 400);
+          assert.doesNotMatch(await res.text(), /custom-private-value/);
+          assert.equal(fake.requests.length, 2);
+        }
       } finally { await close(); }
     });
 
@@ -429,7 +471,19 @@ export function registerBedrockCommandTests(harness: Harness) {
           ["request", [byokFirst.accessKeyId, undefined]],
         ]));
         assert.equal(fake.requests.length, 3);
-        assert.ok(fake.requests.every(call => call.path === `/model/${encodeURIComponent(bedrockProfile)}/converse`));
+        const secrets = new Map([
+          ["configured", bedrockTestCredentials.AWS_SECRET_ACCESS_KEY],
+          ["saved", "saved-secret-isolated"],
+          ["request", byokFirst.secretAccessKey],
+        ]);
+        for (const call of fake.requests) {
+          const label = call.body.messages[0].content[0].text;
+          const secret = secrets.get(label);
+          assert.ok(secret, "every fixture call must identify its expected credential source");
+          assert.equal(call.path, `/model/${encodeURIComponent(bedrockProfile)}/converse`);
+          assert.ok(verifiesConverseSignature(call, secret), `${label} must sign with its own secret`);
+          assert.ok(!verifiesConverseSignature(call, "mismatched-test-secret"));
+        }
         for (const model of [configured, saved]) {
           await assert.rejects(() => Promise.resolve(model.doGenerate(byokCall("wrong source", [byokFirst]))), { statusCode: 400 });
         }

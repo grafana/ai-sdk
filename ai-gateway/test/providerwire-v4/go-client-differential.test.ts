@@ -7,6 +7,7 @@ import { after, before, describe, it } from "node:test";
 import { generateText } from "ai";
 import { createGateway } from "@ai-sdk/gateway";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
+import { redactTelemetryValue } from "@ai-sdk/provider-utils";
 import { buildGoClientCapture, captureGoClient } from "./go-client-capture";
 import { comprehensiveGoldenCase, fileInputGoldenCase, routingGatewayOptions } from "./request-cases";
 import { assertValidRequest } from "./schema";
@@ -317,6 +318,42 @@ describe("Go and exact-pinned Gateway differential", () => {
       } finally { await server.stop(); }
     });
   }
+
+  it("keeps Bedrock request metadata caller-owned and redacts the pinned telemetry view", async () => {
+    const account = { accessKeyId: "dummy-capture-id", secretAccessKey: "dummy-capture-secret", region: "us-east-2" };
+    const options: LanguageModelV4CallOptions = { prompt: [], providerOptions: { gateway: { byok: { bedrock: [account] } }, bedrock: { requestMetadata: { accessKeyId: "ordinary-metadata" } } } };
+    for (const streaming of [false, true]) {
+      for (const fails of [false, true]) {
+        const body = fails
+          ? JSON.stringify({ error: { type: "invalid_request_error", code: "invalid_request", message: "bad request" } })
+          : streaming ? 'data: {"type":"stream-start","warnings":[]}\n\ndata: [DONE]\n\n' : JSON.stringify(unary);
+        const server = await endpoint(body, fails ? 400 : 200, streaming && !fails ? "text/event-stream" : "application/json");
+        try {
+          const model = createGateway({ apiKey: "test-key", baseURL: server.baseURL })("bedrock/profile");
+          const call = () => streaming ? model.doStream(options) : model.doGenerate(options);
+          const retained: unknown[] = [];
+          if (fails) {
+            await assert.rejects(async () => call(), (err: unknown) => {
+              retained.push((err as { cause: { requestBodyValues: unknown } }).cause.requestBodyValues);
+              return true;
+            });
+          } else {
+            const result = await call();
+            if ("stream" in result) await collect(result.stream);
+            retained.push(result.request?.body);
+          }
+          assert.equal(server.requests.length, 1);
+          const [raw] = retained;
+          assert.deepEqual(raw, server.requests[0]!.body);
+          const rendered = JSON.stringify(redactTelemetryValue(raw));
+          assert.doesNotMatch(rendered, /dummy-capture-id|dummy-capture-secret/);
+          assert.match(rendered, /\[redacted\]/);
+          assert.match(rendered, /ordinary-metadata/);
+          assert.match(JSON.stringify(raw), /dummy-capture-secret/);
+        } finally { await server.stop(); }
+      }
+    }
+  });
 
   it("decodes relevant variant fields without rejecting unrelated fields", async () => {
     const tools = [

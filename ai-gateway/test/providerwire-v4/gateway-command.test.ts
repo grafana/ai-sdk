@@ -20,7 +20,7 @@ import { nativeApprovalReply } from "./native-approvals";
 import { nativeMetadataReply } from "./native-metadata";
 import { nativeProxyEnvironment, nativeVertexProxyCertificate, startNativeProviderProxy } from "./native-provider-proxy";
 import { registerBedrockCommandTests } from "./bedrock-command";
-import { bedrockAuthority, bedrockControlAuthority, bedrockProfile, bedrockTestCredentials, startBedrock } from "./native-bedrock";
+import { bedrockAuthority, bedrockControlAuthority, bedrockProfile, bedrockTestCredentials, startBedrock, verifiesConverseSignature } from "./native-bedrock";
 import { loadConfig, mockId, normalizeRequestSnapshot, writeRequestSnapshots } from "../../../test/conformance/tools/common.mts";
 
 const BYOK_MODEL = "anthropic/request-only-native";
@@ -3074,6 +3074,7 @@ models:
             assert.equal(native.path, `/model/${encodeURIComponent(bedrockProfile)}/converse${mode === "stream" ? "-stream" : ""}`);
             assert.match(String(native.headers.authorization), /^AWS4-HMAC-SHA256 Credential=DUMMYMIXEDBEDROCK\/\d{8}\/us-east-2\/bedrock\/aws4_request,/);
             assert.equal(native.headers["x-amz-security-token"], undefined);
+            assert.ok(verifiesConverseSignature(native, aws.secretAccessKey));
             assertCloudPrivateValuesAbsent(JSON.stringify([metadata, native.body]), [aws.accessKeyId, aws.secretAccessKey, "PRIVATE KEY", "googleCredentials"]);
           }
         }

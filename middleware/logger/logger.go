@@ -579,14 +579,21 @@ func jsonValueAttr(key string, value any, size int, capture CaptureOptions) slog
 }
 
 func redactBedrockRequestAccount(key string, value any) {
-	options, _ := value.(map[string]any)
+	object, _ := value.(map[string]any)
 	switch key {
 	case "ai_sdk.request.body":
-		options, _ = options["providerOptions"].(map[string]any)
+		for field, raw := range object {
+			if strings.EqualFold(field, "providerOptions") {
+				options, _ := raw.(map[string]any)
+				redactBedrockProviderOptions(options)
+			}
+		}
 	case "ai_sdk.request.provider_options":
-	default:
-		return
+		redactBedrockProviderOptions(object)
 	}
+}
+
+func redactBedrockProviderOptions(options map[string]any) {
 	gateway, _ := options["gateway"].(map[string]any)
 	for field, raw := range gateway {
 		if !strings.EqualFold(field, "byok") {

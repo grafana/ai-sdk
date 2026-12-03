@@ -155,15 +155,16 @@ func TestJSONAttr_CredentialFieldRedaction(t *testing.T) {
 }
 
 func TestCapture_BedrockBYOKAccessKeyIsScoped(t *testing.T) {
-	for _, tc := range []struct{ name, open, close string }{
-		{"array", "[", "]"},
-		{"rejected object", "", ""},
+	for _, tc := range []struct{ name, open, close, outer string }{
+		{"array", "[", "]", "providerOptions"},
+		{"mixed-case array", "[", "]", "ProviderOptions"},
+		{"rejected object", "", "", "ProviderOptions"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, mode := range []string{"generate", "stream"} {
 				t.Run(mode, func(t *testing.T) {
 					options := `{"BYOK":{"bedrock":` + tc.open + `{"AccessKeyID":"options-private-id","secretAccessKey":"options-private-secret","region":"us-east-2"}` + tc.close + `}}`
-					body := `{"providerOptions":{"gateway":{"byok":{"bedrock":` + tc.open + `{"accessKeyId":"body-private-id","SecretAccessKey":"body-private-secret"}` + tc.close + `}},"opaque":{"accessKeyId":"body-application-value"}}}`
+					body := `{"` + tc.outer + `":{"gateway":{"byok":{"bedrock":` + tc.open + `{"accessKeyId":"body-private-id","SecretAccessKey":"body-private-secret"}` + tc.close + `}},"opaque":{"accessKeyId":"body-application-value"}}}`
 					call := provider.CallOptions{ProviderOptions: provider.ProviderOptions{
 						"gateway": provider.RawProviderOption{Raw: json.RawMessage(options)},
 						"opaque":  provider.RawProviderOption{Raw: json.RawMessage(`{"accessKeyId":"options-application-value"}`)},
