@@ -28,6 +28,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension/tenanttype"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/discovery"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/extensionhost"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/manifestdata"
@@ -202,6 +203,7 @@ type sinks struct {
 	agent      *service.AgentObservabilityRuntime
 	attempts   *service.PhysicalAttemptSink
 	extensions *extensionhost.Host
+	customer   *customertelemetry.OTLPDelivery
 }
 
 func newSinks(settings config.Settings, options Options, agentSecret string, plan *extensionhost.Plan) (sinks, error) {
@@ -224,7 +226,10 @@ func newSinks(settings config.Settings, options Options, agentSecret string, pla
 	if err != nil {
 		return sinks{}, err
 	}
-	return sinks{telemetry: telemetry, agent: agent, attempts: service.NewPhysicalAttemptSink(options.Logger, telemetry), extensions: extensions}, nil
+	return sinks{
+		telemetry: telemetry, agent: agent, attempts: service.NewPhysicalAttemptSink(options.Logger, telemetry),
+		extensions: extensions, customer: newCustomerTelemetry(settings.Access.Mode, options.LookupEnv, options.Logger),
+	}, nil
 }
 
 // close flushes the sinks and closes the extensions concurrently for at most
@@ -236,6 +241,9 @@ func (s sinks) close() {
 	closing.Go(func() { s.attempts.Close(ctx) })
 	closing.Go(func() { s.agent.Close(ctx) })
 	closing.Go(func() { s.extensions.Close(ctx) })
+	if s.customer != nil {
+		closing.Go(func() { _ = s.customer.Close(ctx) })
+	}
 	closing.Wait()
 }
 

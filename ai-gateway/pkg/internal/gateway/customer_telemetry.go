@@ -1,0 +1,60 @@
+package gateway
+
+import (
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/grafana/authlib/authn"
+	"github.com/grafana/grafana-app-sdk/plugin"
+	"k8s.io/client-go/rest"
+
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry"
+)
+
+func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *slog.Logger) *customertelemetry.OTLPDelivery {
+	if mode != auth.AccessModeCloud {
+		return nil
+	}
+	path, configured := env(config.SettingName("customer_telemetry_token_file"))
+	if !configured {
+		return nil
+	}
+	credential, err := customertelemetry.LoadWriteCredential(path)
+	if err != nil {
+		logger.Warn("customer telemetry delivery unavailable", "reason", err.Error())
+		return nil
+	}
+
+	origins, _ := env(config.SettingName("customer_telemetry_otlp_origins"))
+	router, _ := env(plugin.EnvVarAPIAccessRouterURL)
+	routerCA, _ := env(plugin.EnvVarAPIAccessCAFile)
+	insecure, _ := env(plugin.EnvVarAPIAccessInsecureTLS)
+	exchange, _ := env(plugin.EnvVarAPIAccessTokenExchangeURL)
+	serviceCAP, _ := env(plugin.EnvVarAPIAccessCAPToken)
+	sources := strings.Split(origins, ",")
+	for i := range sources {
+		sources[i] = strings.TrimSpace(sources[i])
+	}
+	delivery, err := customertelemetry.NewOTLPDelivery(customertelemetry.OTLPDeliveryOptions{
+		Settings: customertelemetry.AgentO11ySettingsOptions{
+			Router: rest.Config{Host: router, TLSClientConfig: rest.TLSClientConfig{
+				CAFile: routerCA, Insecure: insecure == "true",
+			}},
+			Signer: authn.TokenExchangeConfig{TokenExchangeURL: exchange, Token: serviceCAP},
+			AllowedOrigins: map[customertelemetry.Signal][]string{
+				customertelemetry.SignalTraces:  sources,
+				customertelemetry.SignalMetrics: sources,
+			},
+			Timeout: time.Second, Validity: time.Minute,
+		},
+		WriteCredential: credential, Logger: logger,
+	})
+	if err != nil {
+		logger.Warn("customer telemetry delivery unavailable", "reason", "invalid settings or OTLP configuration")
+		return nil
+	}
+	return delivery
+}
