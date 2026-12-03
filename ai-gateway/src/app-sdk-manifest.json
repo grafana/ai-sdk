@@ -104,6 +104,9 @@
                                     },
                                     "type": {
                                         "type": "string"
+                                    },
+                                    "useMaxCompletionTokens": {
+                                        "type": "boolean"
                                     }
                                 },
                                 "required": [

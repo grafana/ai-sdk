@@ -47,6 +47,8 @@ type Provider struct {
 	// SupportsStructuredOutputs enables JSON-schema response formats for an
 	// openai-compatible provider.
 	SupportsStructuredOutputs bool `yaml:"supportsStructuredOutputs,omitempty"`
+	// UseMaxCompletionTokens sends the common output limit as max_completion_tokens.
+	UseMaxCompletionTokens bool `yaml:"useMaxCompletionTokens,omitempty"`
 }
 
 // Model configures one canonical public model and its aliases.
@@ -88,6 +90,7 @@ type ResolvedProvider struct {
 	BaseURL                   string
 	ProviderName              string
 	SupportsStructuredOutputs bool
+	UseMaxCompletionTokens    bool
 }
 
 // ParseModelCatalog validates exactly one bounded strict YAML model catalog
@@ -147,6 +150,9 @@ func (file File) validate(operator bool) error {
 			}
 			if provider.SupportsStructuredOutputs {
 				return fmt.Errorf("config: providers.%s.supportsStructuredOutputs is only supported for openai-compatible providers", name)
+			}
+			if provider.UseMaxCompletionTokens {
+				return fmt.Errorf("config: providers.%s.useMaxCompletionTokens is only supported for openai-compatible providers", name)
 			}
 		case "openai-compatible":
 			if provider.ProviderName != "" && strings.TrimSpace(provider.ProviderName) == "" {
@@ -280,7 +286,14 @@ func (file File) ResolveProviderSecrets(lookupEnv LookupEnv) (map[string]Resolve
 			}
 			values[provider.APIKeyEnv] = value
 		}
-		resolved[name] = ResolvedProvider{Type: provider.Type, APIKey: value, BaseURL: provider.BaseURL, ProviderName: provider.ProviderName, SupportsStructuredOutputs: provider.SupportsStructuredOutputs}
+		resolved[name] = ResolvedProvider{
+			Type:                      provider.Type,
+			APIKey:                    value,
+			BaseURL:                   provider.BaseURL,
+			ProviderName:              provider.ProviderName,
+			SupportsStructuredOutputs: provider.SupportsStructuredOutputs,
+			UseMaxCompletionTokens:    provider.UseMaxCompletionTokens,
+		}
 	}
 	return resolved, nil
 }
