@@ -40,7 +40,7 @@ type bedrockListingRow struct {
 	ProfileARN json.RawMessage `json:"inferenceProfileArn"`
 }
 
-func (c *CatalogHealthChecker) bedrockInventory(ctx context.Context, region string, cred aws.Credentials, keys []string, targetless bool) CatalogProviderModels {
+func (c *CatalogHealthChecker) bedrockInventory(ctx context.Context, region string, cred aws.Credentials, matchesKey func(string) bool, targetless bool) CatalogProviderModels {
 	ctx, cancel := context.WithTimeout(ctx, listingProviderTimeout)
 	defer cancel()
 	result := CatalogProviderModels{Status: ListingNotChecked, ModelIDs: []string{}}
@@ -48,7 +48,6 @@ func (c *CatalogHealthChecker) bedrockInventory(ctx context.Context, region stri
 		return result
 	}
 
-	matchesKey := listingKeyMatcher(bedrockListingForms(keys))
 	var signedValues []string
 	containsSecret := func(value string) bool {
 		return matchesKey(value) || slices.ContainsFunc(signedValues, func(secret string) bool { return strings.Contains(value, secret) })
@@ -136,6 +135,17 @@ func (c *CatalogHealthChecker) bedrockInventory(ctx context.Context, region stri
 		}
 	}
 	return result
+}
+
+func (c *CatalogHealthChecker) bedrockHealth(ctx context.Context, region string, cred aws.Credentials, targets map[string]struct{}, containsKey func(string) bool) providerHealth {
+	inventory := c.bedrockInventory(ctx, region, cred, containsKey, len(targets) == 0)
+	found := make(map[string]struct{})
+	for _, id := range inventory.ModelIDs {
+		if _, wanted := targets[id]; wanted {
+			found[id] = struct{}{}
+		}
+	}
+	return providerHealth{status: HealthStatus(inventory.Status), found: found, complete: inventory.Status == ListingOK}
 }
 
 func bedrockListingForms(values []string) []string {

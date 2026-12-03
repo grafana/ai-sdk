@@ -12,6 +12,8 @@ const bedrock = await startBedrock();
 await startNativeProviderProxy(
   {
     'api.anthropic.com:443': 'http://fake-anthropic:8080',
+    'oauth2.googleapis.com:443': 'http://fake-vertex:8080',
+    'aiplatform.googleapis.com:443': 'http://fake-vertex:8080',
     [bedrockAuthority]: bedrock.url,
     [bedrockControlAuthority]: bedrock.url,
   },

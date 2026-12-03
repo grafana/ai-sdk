@@ -5,6 +5,7 @@ import { ConnectProviderModal } from './ConnectProviderModal';
 import { ModelDrawer } from './ModelDrawer';
 import { ProviderCard } from './ProviderCard';
 import { ReplaceKeyModal } from './ReplaceKeyModal';
+import { EditVertexModal, ReplaceVertexCredentialModal } from './VertexProviderModals';
 import {
   bedrockTargetError,
   CatalogChange,
@@ -14,6 +15,7 @@ import {
   ProviderType,
   quickAddError,
   quickModel,
+  vertexModelIDError,
   withModel,
   withProvider,
   withoutModel,
@@ -24,6 +26,7 @@ import { Spec } from '../../generated/modelcatalog/v1alpha1/types.spec.gen';
 type Dialog =
   | { kind: 'connect' }
   | { kind: 'replaceKey'; provider: string }
+  | { kind: 'editVertex'; provider: string }
   | { kind: 'model'; id: string }
   | { kind: 'removeProvider'; provider: string }
   | { kind: 'removeModel'; id: string };
@@ -109,8 +112,14 @@ export function CatalogEditor({ spec, keys, health, readOnly, listingRevision, l
 
   const removalText = (provider: string) => {
     const own = modelsOf(spec, provider).map(([id]) => id);
-    const stored = spec.providers[provider].type === ProviderType.Bedrock ? 'AWS credential' : 'API key';
-    return `Remove ${provider}? Its saved ${stored} is deleted${own.length > 0 ? `, and its models are removed: ${own.join(', ')}` : ''}.`;
+    const ptype = spec.providers[provider].type;
+    const credential =
+      ptype === ProviderType.Vertex
+        ? 'service-account credential'
+        : ptype === ProviderType.Bedrock
+          ? 'AWS credential'
+          : 'API key';
+    return `Remove ${provider}? Its saved ${credential} is deleted${own.length > 0 ? `, and its models are removed: ${own.join(', ')}` : ''}.`;
   };
 
   const removal = (() => {
@@ -156,14 +165,22 @@ export function CatalogEditor({ spec, keys, health, readOnly, listingRevision, l
           onOpenModel={(id) => setDialog({ kind: 'model', id })}
           onRemoveModel={(id) => setDialog({ kind: 'removeModel', id })}
           onAddModel={(providerModel) =>
-            applyChange({ spec: withModel(spec, providerModel, quickModel(name, providerModel)), secure: {} })
+            applyChange({
+              spec: withModel(spec, providerModel, quickModel(name, providerModel, provider.type)),
+              secure: {},
+            })
           }
           addError={(providerModel) =>
             quickAddError(spec, providerModel) ??
-            (provider.type === ProviderType.Bedrock ? bedrockTargetError(providerModel) : undefined)
+            (provider.type === ProviderType.Vertex
+              ? vertexModelIDError(providerModel)
+              : provider.type === ProviderType.Bedrock
+                ? bedrockTargetError(providerModel)
+                : undefined)
           }
           onSaveServing={(provider) => applyChange({ spec: withProvider(spec, name, provider), secure: {} })}
           onReplaceKey={() => setDialog({ kind: 'replaceKey', provider: name })}
+          onEditVertex={() => setDialog({ kind: 'editVertex', provider: name })}
           onRemove={() => setDialog({ kind: 'removeProvider', provider: name })}
         />
       ))}
@@ -176,9 +193,17 @@ export function CatalogEditor({ spec, keys, health, readOnly, listingRevision, l
       )}
 
       {!readOnly && dialog?.kind === 'connect' && <ConnectProviderModal spec={spec} onSave={save} onDismiss={close} />}
-      {!readOnly && dialog?.kind === 'replaceKey' && Object.hasOwn(spec.providers, dialog.provider) && (
-        <ReplaceKeyModal spec={spec} provider={dialog.provider} onSave={save} onDismiss={close} />
+      {!readOnly && dialog?.kind === 'editVertex' && spec.providers[dialog.provider]?.type === ProviderType.Vertex && (
+        <EditVertexModal spec={spec} provider={dialog.provider} onSave={save} onDismiss={close} />
       )}
+      {!readOnly &&
+        dialog?.kind === 'replaceKey' &&
+        Object.hasOwn(spec.providers, dialog.provider) &&
+        (spec.providers[dialog.provider].type === ProviderType.Vertex ? (
+          <ReplaceVertexCredentialModal spec={spec} provider={dialog.provider} onSave={save} onDismiss={close} />
+        ) : (
+          <ReplaceKeyModal spec={spec} provider={dialog.provider} onSave={save} onDismiss={close} />
+        ))}
       {dialog?.kind === 'model' && (
         <ModelDrawer
           spec={spec}

@@ -18,6 +18,11 @@ services:
     volumes:
       - ./tests/fake-anthropic.mjs:/srv/fake-anthropic.mjs:ro
       - ${E2E_NATIVE_PROXY_CERTIFICATES:?run the end-to-end tests through scripts/e2e.sh}:/etc/native-proxy:ro
+  fake-vertex:
+    image: node:24-alpine
+    command: ['node', '/srv/fake-vertex.mjs']
+    volumes:
+      - ./tests/fake-vertex.mjs:/srv/fake-vertex.mjs:ro
   native-proxy:
     image: node:24-alpine
     command: ['node', '/srv/native-proxy.mjs']
@@ -28,3 +33,4 @@ services:
       - ${E2E_NATIVE_PROXY_CERTIFICATES:?run the end-to-end tests through scripts/e2e.sh}:/etc/native-proxy:ro
     depends_on:
       - fake-anthropic
+      - fake-vertex

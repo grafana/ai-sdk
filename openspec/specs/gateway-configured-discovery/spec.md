@@ -9,6 +9,11 @@ Define authenticated, bounded discovery of explicitly configured route candidate
 ### Requirement: Explicit configured route projection
 Configured-access-authorized discovery SHALL expose ordered canonical public rows with typed aliases, primary and ordered fallback facts, without generation, inferred candidates or substitution of native identity.
 
+#### Scenario: Vertex publisher remains distinct from discovery identities
+- **WHEN** an authorized consumer reads a configured Vertex primary or fallback
+- **THEN** its candidate SHALL include the publisher in `publisher`, keep `provider` as `vertex` and keep the bare native model ID in `providerModelId`
+- **AND** the Go Grafana client and TypeScript configured discovery helper SHALL retain the publisher; non-Vertex candidates SHALL retain their existing shape
+
 #### Scenario: Explicit configured route projection policy
 - **WHEN** the activated Gateway enforces this contract
 - **THEN** Configured-access-authorized `GET` on the plugin `config` route SHALL return one row per visible canonical model, in ascending canonical-ID order, retaining its public `id` and `specification.modelId`, specification version `v4`, provider `grafana` and existing name/description. Each command-configured row SHALL include `gateway: {aliases, primary: {providerInstance, provider, providerModelId}, fallbacks: [{providerInstance, provider, providerModelId}]}`. Alias and fallback order SHALL preserve configuration; empty aliases and fallbacks SHALL be `[]`. Aliases SHALL remain callable without appearing as separate rows. `providerModelId` SHALL identify the configured native invocation model, never a public selection ID or response identity. Ordinary catalog entries without candidate metadata SHALL omit the extension rather than infer it.
@@ -254,7 +259,7 @@ A catalog route's `config` SHALL preserve the parent catalog's explicitly listed
 - **THEN** the response SHALL be `200` with `{"models":[]}`, with no provider requests
 
 #### Scenario: Catalog has an enabled provider
-- **WHEN** a caller requests `config` for a catalog with a `serveAllModels` provider
+- **WHEN** a caller requests `config` for a catalog with a `serveAllModels` provider whose listing is supported
 - **THEN** discovery SHALL also list qualified selectors from that provider's saved account inventory, subject to eligibility and the discovery limits
 
 #### Scenario: Inventory contains a blocked or shadowed selector
@@ -270,21 +275,36 @@ A catalog route's `config` SHALL preserve the parent catalog's explicitly listed
 - **THEN** discovery SHALL append it only if its literal qualified selector meets normal invocation policy, including the Bedrock block key, and does not shadow a listed ID or alias
 - **AND** discovery SHALL NOT remove explicit rows on denial, exhaustion or cancellation of optional work
 
+#### Scenario: Configured Vertex primary or fallback
+- **WHEN** a configured discovery row contains a Vertex primary or fallback
+- **THEN** the candidate SHALL expose `provider: vertex`, `publisher: anthropic`, and the unchanged bare `providerModelId` as separate facts
+- **AND** candidates for other provider types SHALL omit the publisher
+
 ### Requirement: Catalog provider discovery is bounded and best effort
-Discovery SHALL list only opted-in providers using the checked catalog's keys and the bounded provider listing transport. It SHALL admit at most one discovery per catalog and four per process, independently of health and provider inventory actions. It SHALL probe at most eight providers within two seconds and retain configured rows within the existing 1,024-ID budget including aliases. Inventory SHALL NOT be required for invocation.
+Discovery SHALL list only opted-in providers with a supported listing adapter using the checked catalog's keys and the bounded provider listing transport. It SHALL admit at most one discovery per catalog and four per process, independently of health and provider inventory actions. It SHALL probe at most eight providers within two seconds and retain configured rows within the existing 1,024-ID budget including aliases. Inventory SHALL NOT be required for invocation.
 
 #### Scenario: Listing is unavailable or incomplete
 - **WHEN** a provider fails, returns a partial listing, or a discovery budget is exhausted
 - **THEN** discovery SHALL still return all configured rows and any eligible IDs already collected within the budget, without upstream error details
 
 #### Scenario: Inventory echoes a key
-- **WHEN** a provider lists an ID that contains a saved key or its header form
-- **THEN** discovery SHALL NOT publish the ID or follow a continuation cursor containing that key
+- **WHEN** an untrusted listing ID or continuation cursor contains a saved key, its header form, or a decoded credential field from any known Vertex account in the checked parent
+- **THEN** discovery SHALL NOT publish the ID or follow that cursor
+- **AND** protection SHALL be local to listing in that catalog, not a reason to contact any additional provider or cache credential material
 
 #### Scenario: Discovery is busy
 - **WHEN** another discovery for the catalog is active or the process-wide discovery slots are occupied
 - **THEN** discovery SHALL return configured rows only
 - **AND** discovery SHALL NOT occupy a health or provider inventory action slot
+
+#### Scenario: Catalog includes Vertex without inventory
+- **WHEN** an eligible Vertex mapping is unavailable or a Vertex probe has no usable listing
+- **THEN** discovery SHALL preserve configured Vertex rows and listing for other providers
+- **AND** if no mapping is available for the location it SHALL NOT probe that Vertex instance
+
+#### Scenario: Future Vertex inventory contains an effectively blocked ID
+- **WHEN** a qualifying publisher listing returns a row that maps to an effectively blocked ID
+- **THEN** discovery SHALL omit the qualified row using the same blocklist checks as unlisted invocation
 
 ### Requirement: Short catalog discovery inventory cache
 Discovery SHALL cache complete and partial inventories (Bedrock: complete only, including empty) for 30 seconds keyed by namespace, catalog name, resource version and provider instance. No inventory with a failed page or without a verified revision SHALL be cached. The in-process cache SHALL retain at most 128 entries, evicting expired entries before the oldest. Health and inventory actions SHALL remain live and uncached.
@@ -300,3 +320,33 @@ Discovery SHALL cache complete and partial inventories (Bedrock: complete only, 
 #### Scenario: Rotated accounts, same names in other tenants or incomplete inventory
 - **WHEN** Bedrock discovery sees an unverified revision, a different namespace, a different catalog resource version, a different instance, or only a partial, failed or cancelled prior result
 - **THEN** it SHALL NOT use that prior inventory as a cache hit for this request
+
+### Requirement: Qualified Vertex discovery requires observed and mapped inventory
+Within existing discovery limits, discovery SHALL use the saved identity and fixed publisher endpoint to list Vertex only for opted-in instances with a documented model mapping for their location. Each qualified hint SHALL require an observed Anthropic publisher row or same-revision cached evidence and a documented mapping to an exact Claude invocation ID at the saved location. It SHALL use bounded pagination only as needed.
+
+#### Scenario: Server observes an eligible model
+- **WHEN** unlisted serving is enabled and an observed row maps unambiguously to a documented Claude ID for the saved location
+- **THEN** catalog `config` SHALL publish `<instance>/anthropic/<model>` with candidate provider `vertex`, publisher `anthropic`, the bare provider model ID and the unchecked publisher hint description
+
+#### Scenario: Project data does not substantiate an exact ID
+- **WHEN** no listing row is observed, a row or version is ambiguous, or the model is not documented for the saved location
+- **THEN** discovery SHALL omit the unsubstantiated hint, retain the configured rows and not restrict manual invocation
+- **AND** neither the generic publisher `versionId` nor a documented picker example without listing evidence SHALL produce a row
+
+#### Scenario: Opt-out, shadow or blocklist
+- **WHEN** unlisted serving is off, a configured ID or alias shadows the selector, or the instance blocks the literal or resolved model ID in the Anthropic publisher
+- **THEN** discovery SHALL omit the unlisted row
+- **AND** it SHALL check these conditions for mapped IDs before allocating probe slots
+- **AND** when no eligible ID remains it SHALL NOT exchange a token or contact the publisher endpoint for that instance
+
+#### Scenario: Vertex publisher page contains a cursor but no rows
+- **WHEN** the publisher listing returns a usable ProtoJSON object with a safe continuation cursor and no publisher rows
+- **THEN** discovery SHALL follow the cursor within the existing bounds only if an eligible ID is still missing
+
+#### Scenario: Vertex inventory contains an effectively blocked ID
+- **WHEN** a mapped ID is blocked by the named Vertex instance's exact or resolved-ID comparison
+- **THEN** discovery SHALL omit the qualified row, using the same blocklist checks as unlisted invocation
+
+#### Scenario: Cached inventory and rotation
+- **WHEN** another request uses the same verified revision, or the account is rotated or the destination edited
+- **THEN** only a cache hit for the exact namespace, catalog, revision and instance MAY avoid a new probe; old-revision inventory SHALL NOT be used after the update

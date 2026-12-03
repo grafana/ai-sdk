@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import type { APIRequestContext, Request } from '@playwright/test';
 import { accountsTest as test, BROWSER_ROLES, expect } from './fixtures';
 import { API_GROUP, API_VERSION, catalogPageURL, ROUTES } from '../src/constants';
@@ -125,6 +126,85 @@ test('Bedrock Admin creates, adds a manual model, rotates and blocks equivalent 
       await expect(reader.getByRole('button', { name: 'Check health' })).toHaveCount(0);
       expect((await accounts[role].post(`${CATALOGS}/${name}/available-models?provider=bedrock`)).status()).toBe(403);
     }
+  } finally {
+    await accounts.Admin.delete(`${CATALOGS}/${name}`);
+  }
+});
+
+test('mixed Vertex and Bedrock catalog keeps the publisher picker and distinct listing evidence', async ({
+  accounts,
+  page,
+  gotoPage,
+}) => {
+  const name = `e2e-mixed-catalog-${process.pid}-${Date.now()}`;
+  const vertexTarget = { provider: 'gcp', publisher: 'anthropic', model: 'claude-sonnet-4-6' };
+  const foundationARN = `arn:aws:bedrock:${REGION}::foundation-model/${FOUNDATION}`;
+  const key = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+  const created = await accounts.Admin.post(CATALOGS, {
+    data: {
+      apiVersion: `${API_GROUP}/${API_VERSION}`,
+      kind: 'ModelCatalog',
+      metadata: { name },
+      spec: {
+        providers: {
+          gcp: { type: 'vertex', project: 'e2e-saved-project', location: 'global', serveAllModels: true },
+          aws: { type: 'bedrock', region: REGION },
+        },
+        models: { claude: { name: 'Claude', primary: vertexTarget } },
+      },
+      secure: {
+        gcp: {
+          create: JSON.stringify({
+            clientEmail: 'e2e-saved-vertex-first@example.invalid',
+            privateKey: key.export({ type: 'pkcs1', format: 'pem' }),
+          }),
+        },
+        aws: { create: JSON.stringify(bundle('partial')) },
+      },
+    },
+  });
+  expect(created.status()).toBe(201);
+  try {
+    const checks: string[] = [];
+    page.on('request', (request) => {
+      if (isCheck(request)) checks.push(new URL(request.url()).searchParams.get('provider') ?? 'health');
+    });
+    await gotoPage(`/${ROUTES.EditCatalog}/${name}`);
+    const gcp = page.getByRole('region', { name: 'gcp', exact: true });
+    const aws = page.getByRole('region', { name: 'aws', exact: true });
+    const block = gcp.getByRole('combobox', { name: 'Add a blocked model ID' });
+    await expect(block).toHaveAccessibleDescription('Suggestions don’t verify project access.');
+    await block.fill('claude-sonnet-4-6');
+    await expect(block).toHaveAttribute('aria-expanded', 'false');
+    expect(checks).toEqual([]);
+    await block.click();
+    await expect(gcp.getByRole('option', { name: 'claude-sonnet-4-6', exact: true })).toBeVisible();
+    expect(checks).toEqual(['gcp']);
+    await block.press('Escape');
+
+    const add = aws.getByRole('combobox', { name: 'Add a model to aws' });
+    await add.click();
+    await expect(aws.getByText(/Bedrock listing is incomplete/)).toBeVisible();
+    await expect(aws.getByRole('option', { name: foundationARN, exact: true })).toBeVisible();
+    await add.fill(foundationARN);
+    const write = page.waitForResponse((response) => writeTo(response.request(), 'PUT', name));
+    await aws.getByRole('button', { name: 'Add model' }).click();
+    const result = await write;
+    expect(result.status()).toBe(200);
+    const sent = result.request().postDataJSON();
+    expect(sent.secure === undefined).toBe(true);
+    expect(sent.spec.models.claude.primary).toEqual(vertexTarget);
+    expect(sent.spec.models[foundationARN].primary).toEqual({ provider: 'aws', model: foundationARN });
+    await expect(aws.getByRole('listitem', { name: foundationARN, exact: true })).toBeVisible();
+    expect(checks).toEqual(['gcp', 'aws']);
+
+    await page.getByRole('button', { name: 'Check health' }).click();
+    await expect(gcp.getByText('Publisher listing read · Project access not checked')).toBeVisible();
+    await expect(gcp.getByText('Model access not checked', { exact: true })).toBeVisible();
+    await expect(aws.getByText('Listing incomplete')).toBeVisible();
+    await expect(aws.getByText('Listed', { exact: true })).toBeVisible();
+    await expect(page.getByText('No problems found')).toHaveCount(0);
+    expect(checks).toEqual(['gcp', 'aws', 'health']);
   } finally {
     await accounts.Admin.delete(`${CATALOGS}/${name}`);
   }

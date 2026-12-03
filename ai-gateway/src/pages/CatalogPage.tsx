@@ -34,11 +34,25 @@ function containsBedrock(catalog?: ModelCatalog): boolean {
   return !!catalog && Object.values(catalog.spec.providers).some((provider) => provider.type === ProviderType.Bedrock);
 }
 
-function countHealthProblems(health: CatalogHealth): number {
-  return [
-    ...Object.values(health.providers),
-    ...Object.values(health.models).flatMap(({ primary, fallback }) => [primary, ...fallback]),
-  ].filter((status) => status !== 'ok').length;
+function summarizeHealth(health: CatalogHealth, catalog: ModelCatalog) {
+  let problems = 0;
+  let unchecked = 0;
+  const count = (provider: string | undefined, status: string) => {
+    if (status === 'notChecked' && provider && catalog.spec.providers[provider]?.type === ProviderType.Vertex) {
+      unchecked++;
+    } else if (status !== 'ok') {
+      problems++;
+    }
+  };
+  for (const [provider, status] of Object.entries(health.providers)) {
+    count(provider, status);
+  }
+  for (const [id, { primary, fallback }] of Object.entries(health.models)) {
+    const model = catalog.spec.models[id];
+    count(model?.primary.provider, primary);
+    fallback.forEach((status, index) => count(model?.fallback?.[index]?.provider, status));
+  }
+  return { problems, unchecked };
 }
 
 /**
@@ -66,7 +80,7 @@ function CatalogView({ name }: Props) {
     inFlight.current = false;
   }, []);
   const canCheckHealth = permissions.read && permissions.checkHealth && hasProviders(stored);
-  const problems = canCheckHealth && health ? countHealthProblems(health) : undefined;
+  const summary = canCheckHealth && health && stored ? summarizeHealth(health, stored) : undefined;
 
   const save = async ({ spec, secure }: CatalogChange) => {
     if (stored) {
@@ -133,7 +147,13 @@ function CatalogView({ name }: Props) {
         setHealth(undefined);
         setHealthError(undefined);
         setChecking(false);
-        if (autoCheck && permissions.checkHealth && hasProviders(catalog) && !containsBedrock(catalog)) {
+        if (
+          autoCheck &&
+          permissions.checkHealth &&
+          hasProviders(catalog) &&
+          !containsBedrock(catalog) &&
+          !Object.values(catalog.spec.providers).some((provider) => provider.type === ProviderType.Vertex)
+        ) {
           void checkHealth();
         }
       },
@@ -173,19 +193,24 @@ function CatalogView({ name }: Props) {
             </Text>
             {canCheckHealth && (
               <div role="status">
-                {problems !== undefined && (
-                  <Badge
-                    color={problems === 0 ? 'darkgrey' : 'orange'}
-                    text={
-                      bedrock
-                        ? problems === 0
-                          ? 'Listing checks complete'
-                          : 'See listing results below'
-                        : problems === 0
-                          ? 'No problems found'
-                          : `${problems} ${problems === 1 ? 'problem' : 'problems'}`
-                    }
-                  />
+                {summary && (
+                  <Stack gap={1}>
+                    {(summary.problems > 0 || summary.unchecked === 0) && (
+                      <Badge
+                        color={summary.problems === 0 ? 'darkgrey' : 'orange'}
+                        text={
+                          bedrock
+                            ? summary.problems === 0
+                              ? 'Listing checks complete'
+                              : 'See listing results below'
+                            : summary.problems === 0
+                              ? 'No problems found'
+                              : `${summary.problems} ${summary.problems === 1 ? 'problem' : 'problems'}`
+                        }
+                      />
+                    )}
+                    {summary.unchecked > 0 && <Badge color="darkgrey" text={`${summary.unchecked} not checked`} />}
+                  </Stack>
                 )}
               </div>
             )}

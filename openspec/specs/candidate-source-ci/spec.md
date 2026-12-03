@@ -6,6 +6,16 @@ Validate coordinated candidate SDK and Gateway source independently of standalon
 
 ## Requirements
 
+### Requirement: CI cache independence
+
+Non-tag cache hits, misses or partial caches SHALL NOT change source-check
+selection, module or lockfile verification, or artifact provenance.
+
+#### Scenario: Empty or partial dependency caches
+
+- **WHEN** non-tag CI has an empty or partial Go module cache or pnpm download store
+- **THEN** the same checks SHALL run with ordinary checked dependency resolution and frozen pnpm installs
+
 ### Requirement: Required CI integrates candidate source
 
 Required source CI SHALL build, vet, lint, test and exercise cross-language integration against candidate SDK, providers, middleware and Gateway through each module's local first-party replacements. It SHALL retain formatting, docs, license/isolation, parity/conformance, structural boundary, module-policy and manifest-aligned requirement checks. Compiling candidate code against published first-party versions SHALL NOT be a merge prerequisite.
@@ -78,12 +88,21 @@ A green source PR SHALL NOT authorize an SDK release or change required-check/ru
 
 ### Requirement: Gateway publication checkout and plugin validation
 
-Plugin validation SHALL run on pull requests and eligible pushes. On eligible canonical main or Gateway-tag pushes, plugin validation SHALL use a fresh clean checkout, verify HEAD equals the push SHA with standard Git cleanliness checks, build the plugin backend from `ai-gateway/go.mod` with `GOWORK=off`, check generated manifest consistency and run plugin package validation.
+Plugin validation SHALL run on pull requests and eligible main pushes. On an
+eligible canonical main push, plugin validation SHALL use a fresh clean checkout,
+verify HEAD equals the push SHA with standard Git cleanliness checks, build the
+plugin backend from `ai-gateway/go.mod` with `GOWORK=off`, check generated manifest
+consistency and run plugin package validation.
 
 #### Scenario: Gateway publication checkout and plugin validation
 
-- **WHEN** plugin validation runs for an eligible Gateway-tag push
+- **WHEN** plugin validation runs for an eligible canonical main push
 - **THEN** the clean push-SHA checkout SHALL build and validate the plugin package from same-revision source and retain it as the validated artifact
+
+#### Scenario: Gateway Go module tag
+
+- **WHEN** an `ai-gateway/vX.Y.Z` module tag is published
+- **THEN** it SHALL NOT trigger a plugin package build or artifact upload
 
 ### Requirement: Narrative-only pull requests retain required status checks
 
@@ -114,18 +133,3 @@ Source CI SHALL run the existing official OpenAI Go and TypeScript client contra
 - **THEN** both suites SHALL share one ordinary Gateway and host build from the candidate's local module graph, with separate test processes and fixtures
 - **AND** Go stack-catalog scenarios SHALL use a distinct race-enabled, test-only Gateway build with the same host
 - **AND** a failed contract assertion, reported race or missing execution SHALL prevent required source success and Gateway publication
-
-### Requirement: Tag artifact validation bypasses CI caches
-
-Gateway tag validation SHALL neither restore nor save CI caches in the Build & Test workflow. Non-tag cache hits, misses or partial caches SHALL NOT change source-check selection, module or lockfile verification, or artifact provenance.
-
-#### Scenario: Eligible Gateway tag push
-
-- **WHEN** Build & Test validates a Gateway tag
-- **THEN** source and artifact validation SHALL run without CI cache exchange
-- **AND** only same-revision artifact evidence SHALL be eligible for publication
-
-#### Scenario: Empty or partial dependency caches
-
-- **WHEN** non-tag CI has an empty or partial Go module cache or pnpm download store
-- **THEN** the same checks SHALL run with ordinary checked dependency resolution and frozen pnpm installs

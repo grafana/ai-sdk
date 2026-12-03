@@ -41,7 +41,12 @@ function NewCatalog() {
         }
         throw error;
       }
-      navigate(catalogPageURL(name), bedrock ? undefined : { state: { checkHealthAfterCreate: true } });
+      navigate(
+        catalogPageURL(name),
+        bedrock || account.provider.type === ProviderType.Vertex
+          ? undefined
+          : { state: { checkHealthAfterCreate: true } }
+      );
     }
   });
 

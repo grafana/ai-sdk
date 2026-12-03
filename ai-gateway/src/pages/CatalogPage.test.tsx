@@ -71,6 +71,20 @@ const stored: ModelCatalog = {
   },
 };
 
+const storedVertex: ModelCatalog = {
+  ...stored,
+  spec: {
+    providers: { studio: { type: 'vertex', project: 'saved-project', location: 'us-east5' } },
+    models: {
+      balanced: {
+        name: 'Balanced',
+        primary: { provider: 'studio', publisher: 'anthropic', model: 'claude-sonnet-4-6' },
+      },
+    },
+  },
+  secure: { studio: { name: 'inline-studio' } },
+};
+
 const listing: CatalogHealth = {
   providers: { anthropic: 'ok', openai: 'invalidKey', spare: 'unreachable' },
   models: { balanced: { primary: 'ok', fallback: ['notChecked'] }, 'gpt-5': { primary: 'notChecked', fallback: [] } },
@@ -160,6 +174,211 @@ describe('pages/CatalogPage', () => {
       .mockReset()
       .mockImplementation((catalog, spec, secure) => Promise.resolve(updated(catalog, spec, secure)));
     jest.mocked(deleteModelCatalog).mockReset().mockResolvedValue();
+  });
+
+  test('edits the Vertex destination without a secret, then replaces the write-only credential', async () => {
+    signInAs(OrgRole.Admin, ALL);
+    jest.mocked(getModelCatalog).mockResolvedValue(storedVertex);
+    await openPage();
+    expect(card('studio').getByText('saved-project · us-east5')).toBeInTheDocument();
+    fireEvent.click(card('studio').getByRole('button', { name: 'Edit connection' }));
+    expect(dialog().queryByLabelText('Service-account private key')).not.toBeInTheDocument();
+    type(dialog().getByLabelText('Google Cloud project'), 'changed-project');
+    type(dialog().getByLabelText('Vertex location'), 'global');
+    fireEvent.click(dialog().getByRole('button', { name: 'Save connection' }));
+    await card('studio').findByText('changed-project · global');
+    expect(lastUpdate()).toEqual([
+      storedVertex,
+      {
+        ...storedVertex.spec,
+        providers: { studio: { type: 'vertex', project: 'changed-project', location: 'global' } },
+      },
+      {},
+    ]);
+
+    fireEvent.click(card('studio').getByRole('button', { name: 'Replace credential' }));
+    const privateKey = '-----BEGIN PRIVATE KEY-----\nrotation-sentinel\n-----END PRIVATE KEY-----\n';
+    expect(dialog().getByLabelText('Service-account private key')).toHaveValue('');
+    expect(dialog().getByLabelText('Service-account email')).toHaveValue('');
+    type(dialog().getByLabelText('Service-account email'), 'rotated@example.invalid');
+    type(dialog().getByLabelText('Service-account private key'), privateKey);
+    fireEvent.click(dialog().getByRole('button', { name: 'Save credential' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(lastUpdate()[0].metadata.resourceVersion).toBe('8');
+    expect(lastUpdate()[2]).toEqual({
+      studio: { create: JSON.stringify({ clientEmail: 'rotated@example.invalid', privateKey }) },
+    });
+    expect(screen.queryByText(/rotation-sentinel/)).not.toBeInTheDocument();
+    expect(checkModelCatalogHealth).not.toHaveBeenCalled();
+    expect(listProviderModels).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { status: 'ok', modelIds: ['claude-opus-4-6'], message: undefined },
+    { status: 'partial', modelIds: ['claude-opus-4-6'], message: undefined },
+    { status: 'ok', modelIds: [], message: 'No models returned. Enter a model ID manually.' },
+    { status: 'partial', modelIds: [], message: 'No suggestions from this listing. Enter a model ID manually.' },
+    { status: 'refused', modelIds: [], message: 'Could not list models. Enter a model ID manually.' },
+    { status: 'invalidKey', modelIds: [], message: 'Saved credential rejected. Replace it or enter a model ID.' },
+  ] satisfies Array<ProviderModelListing & { message?: string }>)(
+    'opens live Vertex suggestions once and accepts manual entry for $status with IDs $modelIds',
+    async ({ status, modelIds, message }) => {
+      signInAs(OrgRole.Admin, ALL);
+      jest.mocked(getModelCatalog).mockResolvedValue(storedVertex);
+      jest.mocked(listProviderModels).mockResolvedValue({ status, modelIds });
+      await openPage();
+      const input = card('studio').getByRole('combobox', { name: 'Add a model to studio' });
+      expect(card('studio').getByText('Suggestions don’t verify project access.')).toBeVisible();
+      expect(input).toHaveAccessibleDescription('Suggestions don’t verify project access.');
+      expect(listProviderModels).not.toHaveBeenCalled();
+      type(input, 'claude');
+      expect(listProviderModels).not.toHaveBeenCalled();
+      fireEvent.click(input);
+      await waitFor(() => expect(listProviderModels).toHaveBeenCalledWith('team', 'studio'));
+      if (message) {
+        await card('studio').findByText(message);
+        expect(card('studio').getByRole('status')).toHaveTextContent(message);
+        fireEvent.keyDown(input, { key: 'Escape' });
+      } else {
+        await card('studio').findByRole('option', { name: 'claude-opus-4-6' });
+        expect(card('studio').queryByRole('status')).not.toBeInTheDocument();
+        expect(
+          card('studio').queryByText(/Anthropic publisher listing|listing is incomplete/i)
+        ).not.toBeInTheDocument();
+        expect(card('studio').getAllByRole('option')).toHaveLength(1);
+        type(input, 'no-match');
+        expect(card('studio').getByRole('status')).toHaveTextContent(
+          'No matching models. You can add the ID you typed.'
+        );
+        type(input, 'opus');
+        fireEvent.click(card('studio').getByRole('option', { name: 'claude-opus-4-6' }));
+        expect(input).toHaveValue('claude-opus-4-6');
+      }
+      expect(updateModelCatalog).not.toHaveBeenCalled();
+      type(input, 'claude-manual-id@20250301');
+      fireEvent.click(card('studio').getByRole('button', { name: 'Add model' }));
+      await card('studio').findByRole('listitem', { name: 'claude-manual-id@20250301' });
+      expect(lastUpdate()[1].models['claude-manual-id@20250301'].primary).toEqual({
+        provider: 'studio',
+        publisher: 'anthropic',
+        model: 'claude-manual-id@20250301',
+      });
+      expect(lastUpdate()[2]).toEqual({});
+      expect(listProviderModels).toHaveBeenCalledTimes(1);
+      expect(checkModelCatalogHealth).not.toHaveBeenCalled();
+    }
+  );
+
+  test('reopens a pending Vertex list once and discards it after rotation', async () => {
+    signInAs(OrgRole.Admin, ALL);
+    jest.mocked(getModelCatalog).mockResolvedValue(storedVertex);
+    let complete!: (listing: ProviderModelListing) => void;
+    jest
+      .mocked(listProviderModels)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          complete = resolve;
+        })
+      )
+      .mockResolvedValueOnce({ status: 'ok', modelIds: ['claude-opus-4-6'] });
+    await openPage();
+    const input = () => card('studio').getByRole('combobox', { name: 'Add a model to studio' });
+    fireEvent.click(input());
+    fireEvent.keyDown(input(), { key: 'Escape' });
+    fireEvent.click(input());
+    expect(listProviderModels).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(card('studio').getByRole('button', { name: 'Replace credential' }));
+    type(dialog().getByLabelText('Service-account email'), 'rotated@example.invalid');
+    type(dialog().getByLabelText('Service-account private key'), 'test-new-secret');
+    fireEvent.click(dialog().getByRole('button', { name: 'Save credential' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(listProviderModels).toHaveBeenCalledTimes(1);
+    fireEvent.click(input());
+    await card('studio').findByRole('option', { name: 'claude-opus-4-6' });
+    await act(async () => complete({ status: 'ok', modelIds: ['claude-stale-model'] }));
+    expect(card('studio').queryByRole('option', { name: 'claude-stale-model' })).not.toBeInTheDocument();
+    expect(listProviderModels).toHaveBeenCalledTimes(2);
+  });
+
+  test('selects the publisher separately on a Vertex primary and fallback', async () => {
+    signInAs(OrgRole.Admin, ALL);
+    jest.mocked(getModelCatalog).mockResolvedValue(storedVertex);
+    await openPage();
+    fireEvent.click(card('studio').getByRole('button', { name: 'balanced' }));
+    expect(dialog().getByRole('combobox', { name: 'Primary publisher' })).toHaveValue('Anthropic (Claude)');
+    fireEvent.click(dialog().getByRole('button', { name: 'Another provider model' }));
+    const fallbackProvider = dialog().getByRole('combobox', { name: 'Fallback 1 provider' });
+    fireEvent.keyDown(fallbackProvider, { key: 'ArrowDown' });
+    fireEvent.keyDown(fallbackProvider, { key: 'Enter' });
+    const fallbackPublisher = dialog().getByRole('combobox', { name: 'Fallback 1 publisher' });
+    expect(fallbackPublisher).toHaveValue('Anthropic (Claude)');
+    type(dialog().getByRole('textbox', { name: 'Fallback 1 model' }), 'anthropic/claude-haiku-4-5@20251001');
+    fireEvent.click(dialog().getByRole('button', { name: 'Save model' }));
+    expect(dialog().getByText('Enter the model ID without a publisher or path.')).toBeInTheDocument();
+    expect(updateModelCatalog).not.toHaveBeenCalled();
+    type(dialog().getByRole('textbox', { name: 'Fallback 1 model' }), 'claude-haiku-4-5@20251001');
+    fireEvent.click(await dialog().findByRole('button', { name: 'Save model' }));
+    await waitFor(() => expect(updateModelCatalog).toHaveBeenCalledTimes(1));
+    expect(lastUpdate()[1].models.balanced).toMatchObject({
+      primary: { provider: 'studio', publisher: 'anthropic', model: 'claude-sonnet-4-6' },
+      fallback: [{ provider: 'studio', publisher: 'anthropic', model: 'claude-haiku-4-5@20251001' }],
+    });
+    expect(lastUpdate()[2]).toEqual({});
+  });
+
+  test('stores an Anthropic blocklist entry on Vertex without moving the publisher to the connection', async () => {
+    signInAs(OrgRole.Admin, ALL);
+    jest.mocked(getModelCatalog).mockResolvedValue({
+      ...storedVertex,
+      spec: {
+        ...storedVertex.spec,
+        providers: { studio: { ...storedVertex.spec.providers.studio, serveAllModels: true } },
+      },
+    });
+    await openPage();
+    expect(card('studio').getByText(/studio\/anthropic\//)).toBeInTheDocument();
+    const input = card('studio').getByRole('combobox', { name: 'Add a blocked model ID' });
+    const hints = card('studio').getAllByText('Suggestions don’t verify project access.');
+    expect(hints).toHaveLength(1);
+    expect(hints[0].parentElement).toContainElement(input);
+    expect(hints[0].parentElement).not.toContainElement(card('studio').getByRole('button', { name: 'Add blocked ID' }));
+    expect(input).toHaveAccessibleDescription('Suggestions don’t verify project access.');
+    type(input, 'anthropic/claude-opus-4-7');
+    expect(card('studio').getByText('Enter the model ID without a publisher or path.')).toBeInTheDocument();
+    expect(input).toHaveAccessibleDescription(
+      'Enter the model ID without a publisher or path. Suggestions don’t verify project access.'
+    );
+    expect(card('studio').getByRole('button', { name: 'Add blocked ID' })).toBeDisabled();
+    type(input, 'claude-opus-4-7');
+    fireEvent.click(card('studio').getByRole('button', { name: 'Add blocked ID' }));
+    await card('studio').findByText('anthropic/claude-opus-4-7');
+    expect(lastUpdate()[1].providers.studio).toEqual({
+      ...storedVertex.spec.providers.studio,
+      serveAllModels: true,
+      modelBlocklist: ['anthropic/claude-opus-4-7'],
+    });
+    expect(lastUpdate()[2]).toEqual({});
+    expect(listProviderModels).not.toHaveBeenCalled();
+  });
+
+  test('does not probe Vertex on arrival; explicit health shows listing-only success', async () => {
+    signInAs(OrgRole.Admin, ALL);
+    jest.mocked(getModelCatalog).mockResolvedValue(storedVertex);
+    jest.mocked(checkModelCatalogHealth).mockResolvedValue({
+      providers: { studio: 'ok' },
+      models: { balanced: { primary: 'notChecked', fallback: [] } },
+    });
+    renderPage(true, 'create');
+    fireEvent.click(screen.getByRole('link', { name: 'Create arrival' }));
+    await screen.findByRole('listitem', { name: 'balanced' });
+    expect(checkModelCatalogHealth).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Check health' }));
+    expect(await screen.findByText('Publisher listing read · Project access not checked')).toBeInTheDocument();
+    expect(screen.getByText('Model access not checked')).toBeInTheDocument();
+    expect(screen.getByText('1 not checked')).toBeInTheDocument();
+    expect(screen.queryByText('No problems found')).not.toBeInTheDocument();
+    expect(checkModelCatalogHealth).toHaveBeenCalledTimes(1);
   });
 
   test('shows Bedrock partial evidence and rotates the complete write-only bundle', async () => {
@@ -290,6 +509,10 @@ describe('pages/CatalogPage', () => {
     expect(updateModelCatalog).toHaveBeenCalledTimes(1);
     fireEvent.click(provider.getByRole('button', { name: 'Add blocked ID' }));
     expect(await provider.findByRole('list', { name: 'Blocked model IDs' })).toHaveTextContent('claude-listed');
+    const blockedField = provider.getByRole('combobox', { name: 'Add a blocked model ID' });
+    type(blockedField, 'claude-listed');
+    expect(blockedField).toHaveAccessibleDescription('This ID is already blocked.');
+    expect(provider.queryByText('Suggestions don’t verify project access.')).not.toBeInTheDocument();
     const blocked = specWith(true, ['claude-listed']);
     expect(lastUpdate()).toEqual([updated(stored, enabled, {}), blocked, {}]);
 
@@ -307,7 +530,7 @@ describe('pages/CatalogPage', () => {
     expectListedOnly();
     expect(updateModelCatalog).toHaveBeenCalledTimes(4);
     expect(checkModelCatalogHealth).not.toHaveBeenCalled();
-    expect(listProviderModels).toHaveBeenCalledTimes(1);
+    expect(listProviderModels).toHaveBeenCalledTimes(2);
   });
 
   test('enables an empty blocklist in one click and reflects only the saved mode', async () => {

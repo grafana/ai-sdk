@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -15,8 +16,11 @@ import (
 
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
+	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
+	providerv4 "github.com/grafana/ai-sdk/ai-gateway/providerwire/v4"
+	"github.com/grafana/ai-sdk/fallback"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -80,7 +84,7 @@ func TestSelectStackCatalog_SavedBedrockSignsOnlyItsSelectedAccount(t *testing.T
 	})}
 	opts := StackCatalogOptions{Client: client}
 	call := func(stack StackCatalog) error {
-		sel, err := SelectStackCatalog(stack, "assistant", stackGateway(`{"only":["bedrock"]}`), opts)
+		sel, err := SelectStackCatalog(t.Context(), stack, "assistant", stackGateway(`{"only":["bedrock"]}`), opts)
 		if err != nil {
 			return err
 		}
@@ -97,13 +101,94 @@ func TestSelectStackCatalog_SavedBedrockSignsOnlyItsSelectedAccount(t *testing.T
 
 	for _, value := range []resource.RawSecureValue{"", "malformed-secret"} {
 		a.Keys["aws"] = value
-		_, err := SelectStackCatalog(a, "assistant", nil, opts)
+		_, err := SelectStackCatalog(t.Context(), a, "assistant", nil, opts)
 		require.ErrorIs(t, err, execution.ErrCatalogConfiguration)
 		assert.NotContains(t, err.Error(), "malformed-secret")
 	}
-	_, err := SelectStackCatalog(rotated, "aws/amazon.nova-lite-v1:0", nil, opts)
+	_, err := SelectStackCatalog(t.Context(), rotated, "aws/amazon.nova-lite-v1:0", nil, opts)
 	require.ErrorIs(t, err, catalog.ErrUnknownModel)
 	assert.Len(t, seen, 3)
+}
+
+func TestStackCatalog_BedrockToVertexFallbackUsesOwnedAccounts(t *testing.T) {
+	const (
+		access   = "mixed-saved-aws-access"
+		session  = "mixed-saved-aws-session"
+		issuer   = "mixed-saved-vertex@example.invalid"
+		bearer   = "mixed-saved-vertex-bearer"
+		vertexID = "claude-test-mixed"
+	)
+	stack := savedBedrockCatalog("us-east-2", access, session)
+	vertex := savedVertexStack(t, issuer)
+	stack.Spec.Providers["claude"], stack.Keys["claude"] = vertex.Spec.Providers["claude"], vertex.Keys["claude"]
+	model := stack.Spec.Models["balanced"]
+	model.Fallback = []v1alpha1.Target{{Provider: "claude", Publisher: new("anthropic"), Model: vertexID}}
+	stack.Spec.Models["balanced"] = model
+
+	var calls []string
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Body != nil {
+			defer func() { assert.NoError(t, r.Body.Close()) }()
+		}
+		calls = append(calls, r.URL.Host)
+		switch r.URL.Host {
+		case "bedrock-runtime.us-east-2.amazonaws.com":
+			assert.Equal(t, http.MethodPost, r.Method)
+			assert.Equal(t, "/model/arn%3Aaws%3Abedrock%3Aus-east-2%3A123456789012%3Ainference-profile%2Fus.anthropic.claude-sonnet-4-6/converse", r.URL.EscapedPath())
+			assert.Regexp(t, `^AWS4-HMAC-SHA256 Credential=`+access+`/\d{8}/us-east-2/bedrock/aws4_request,`, r.Header.Get("Authorization"))
+			assert.Equal(t, session, r.Header.Get("X-Amz-Security-Token"))
+			return listingResponse(503, `{"__type":"ServiceUnavailableException","message":"capacity: `+access+` `+session+`"}`), nil
+		case "oauth2.googleapis.com":
+			assert.Equal(t, issuer, vertexTestOAuthIssuer(t, r))
+			assert.Empty(t, r.Header.Get("X-Amz-Security-Token"))
+			return listingResponse(200, `{"access_token":"`+bearer+`","token_type":"Bearer"}`), nil
+		case "aiplatform.googleapis.com":
+			assert.Equal(t, http.MethodPost, r.Method)
+			assert.Equal(t, "/v1/projects/saved-project/locations/global/publishers/anthropic/models/"+vertexID+":rawPredict", r.URL.Path)
+			assert.Equal(t, "Bearer "+bearer, r.Header.Get("Authorization"))
+			assert.Empty(t, r.Header.Get("X-Amz-Security-Token"))
+			resp := listingResponse(200, `{"id":"mixed","type":"message","role":"assistant","model":"`+vertexID+`","content":[{"type":"text","text":"vertex fallback"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+			resp.Header = http.Header{"Content-Type": {"application/json"}}
+			return resp, nil
+		default:
+			return nil, fmt.Errorf("unexpected test transport destination")
+		}
+	})}
+	ctx := callerContext(t, gatewayauth.CatalogAccounts)
+	_, err := SelectStackCatalog(ctx, stack, "assistant", stackGateway(`{"byok":{"vertex":[]}}`), StackCatalogOptions{Client: client})
+	require.ErrorIs(t, err, execution.ErrUnsupportedGatewayControl)
+	assert.Empty(t, calls)
+
+	observed := newObservedRuntime(t, stackSelector(stack, client))
+	wire, err := providerv4.New(observed.runtime)
+	require.NoError(t, err)
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, providerv4.LanguageModelPath, strings.NewReader(`{"prompt":[{"role":"user","content":[{"type":"text","text":"hello"}]}],"maxOutputTokens":16}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(providerv4.HeaderModelID, "assistant")
+	request.Header.Set(providerv4.HeaderSpecificationVersion, "4")
+	request.Header.Set(providerv4.HeaderStreaming, "false")
+	written := httptest.NewRecorder()
+	wire.ServeHTTP(written, request)
+	public := written.Body.String()
+	require.Equal(t, http.StatusOK, written.Code, public)
+	assert.Contains(t, public, "vertex fallback")
+	assert.Equal(t, []string{"bedrock-runtime.us-east-2.amazonaws.com", "oauth2.googleapis.com", "aiplatform.googleapis.com"}, calls)
+	views := responseOverviews(t, public)
+	require.Len(t, views, 1)
+	attempts := views[0].Attempts
+	require.Len(t, attempts, 2)
+	assert.Equal(t, "bedrock", attempts[0].Provider)
+	assert.Equal(t, "aws", attempts[0].ProviderInstance)
+	assert.Equal(t, savedProfile, attempts[0].ModelID)
+	assert.Equal(t, fallback.AttemptFailed, attempts[0].Outcome)
+	assert.Equal(t, "vertex", attempts[1].Provider)
+	assert.Equal(t, "claude", attempts[1].ProviderInstance)
+	assert.Equal(t, catalog.VertexPublisherAnthropic, attempts[1].Publisher)
+	assert.Equal(t, vertexID, attempts[1].ModelID)
+	assert.Equal(t, fallback.AttemptSelected, attempts[1].Outcome)
+	for _, value := range []string{access, session, issuer, bearer} {
+		assert.NotContains(t, public+observed.logs.String(), value)
+	}
 }
 
 func TestSelectStackCatalog_BedrockQualifiedPolicyAndLiteralTarget(t *testing.T) {
@@ -132,7 +217,7 @@ func TestSelectStackCatalog_BedrockQualifiedPolicyAndLiteralTarget(t *testing.T)
 	})}
 	call := func(selector string) {
 		t.Helper()
-		sel, err := SelectStackCatalog(stack, selector, nil, StackCatalogOptions{Client: client})
+		sel, err := SelectStackCatalog(t.Context(), stack, selector, nil, StackCatalogOptions{Client: client})
 		require.NoError(t, err)
 		_, err = sel.Model.DoGenerate(t.Context(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}})
 		require.NoError(t, err)
@@ -144,10 +229,10 @@ func TestSelectStackCatalog_BedrockQualifiedPolicyAndLiteralTarget(t *testing.T)
 		"/model/arn%3Aaws%3Abedrock%3Aus-east-2%3A123456789012%3Aapplication-inference-profile%2Fopaque001/converse",
 	}, calls)
 	for _, target := range []string{blockedARN, sameLeaf, "org/model", "arn:aws:bedrock:us-east-2:123456789012:provisioned-model/no"} {
-		_, err := SelectStackCatalog(stack, "aws/"+target, nil, StackCatalogOptions{Client: client})
+		_, err := SelectStackCatalog(t.Context(), stack, "aws/"+target, nil, StackCatalogOptions{Client: client})
 		require.ErrorIs(t, err, catalog.ErrUnknownModel)
 	}
-	_, err := SelectStackCatalog(stack, "assistant", stackGateway(fmt.Sprintf(`{"models":[%q]}`, "aws/"+blockedARN)), StackCatalogOptions{Client: client})
+	_, err := SelectStackCatalog(t.Context(), stack, "assistant", stackGateway(fmt.Sprintf(`{"models":[%q]}`, "aws/"+blockedARN)), StackCatalogOptions{Client: client})
 	require.ErrorIs(t, err, execution.ErrUnknownFallbackModel)
 	assert.Len(t, calls, 2)
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/ai-sdk/ai-gateway/catalog"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
@@ -120,6 +121,80 @@ func verifyBedrockListingSignature(r *http.Request, host, path, query, region, a
 	}
 	return r.Header.Get("X-Amz-Date") == stamp && r.Header.Get("X-Amz-Content-Sha256") == payload &&
 		r.Header.Get("Authorization") == "AWS4-HMAC-SHA256 Credential="+access+"/"+scope+", SignedHeaders="+signed+", Signature="+hex.EncodeToString(hashWith(key, toSign))
+}
+
+func TestMixedCatalog_BedrockAndVertexListingKeepDistinctEvidence(t *testing.T) {
+	const issuer, bearer = "mixed-listing@example.invalid", "mixed-listing-bearer"
+	const access, session = "mixed-access-key", "mixed-session-token"
+	const vertexID = "claude-sonnet-4-6"
+	stack := savedBedrockCatalog("us-east-2", access, session)
+	vertex := savedVertexStack(t, issuer)
+	stack.Spec.Providers["claude"], stack.Keys["claude"] = vertex.Spec.Providers["claude"], vertex.Keys["claude"]
+	model := stack.Spec.Models["balanced"]
+	model.Primary.Model = fixtureFoundationARN
+	model.Fallback = []v1alpha1.Target{{Provider: "claude", Publisher: new("anthropic"), Model: vertexID}}
+	stack.Spec.Models["balanced"] = model
+	for _, name := range []string{"aws", "claude"} {
+		p := stack.Spec.Providers[name]
+		p.ServeAllModels = new(true)
+		stack.Spec.Providers[name] = p
+	}
+
+	var mu sync.Mutex
+	calls := map[string]int{}
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls[req.URL.Host]++
+		switch req.URL.Host {
+		case "bedrock.us-east-2.amazonaws.com":
+			assert.Equal(t, http.MethodGet, req.Method)
+			assert.True(t, strings.Contains(req.Header.Get("Authorization"), "Credential="+access+"/"))
+			assert.True(t, req.Header.Get("X-Amz-Security-Token") == session)
+			if req.URL.Path == bedrockFoundationPath {
+				assert.Equal(t, "byOutputModality=TEXT", req.URL.RawQuery)
+				return bedrockReply(200, fixtureFoundation), nil
+			}
+			assert.Equal(t, bedrockProfilesPath, req.URL.Path)
+			assert.Equal(t, "maxResults=100", req.URL.RawQuery)
+			return bedrockReply(403, "denied"), nil
+		case "oauth2.googleapis.com":
+			assert.Equal(t, issuer, vertexTestOAuthIssuer(t, req))
+			assert.Empty(t, req.Header.Get("X-Amz-Security-Token"))
+			return listingResponse(200, `{"access_token":"`+bearer+`","token_type":"Bearer"}`), nil
+		case "aiplatform.googleapis.com":
+			vertexTestListRequest(t, req, bearer, "")
+			assert.Empty(t, req.Header.Get("X-Amz-Security-Token"))
+			return listingResponse(200, `{"publisherModels":[`+testVertexSonnetRow+`]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected listing destination")
+		}
+	})
+
+	checker := NewCatalogHealthChecker(transport, outbound.CustomEndpoints{})
+	health, err := checker.Check(t.Context(), "mixed", stack)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]HealthStatus{"aws": HealthPartial, "claude": HealthOK}, health.Providers)
+	assert.Equal(t, ModelHealth{Primary: HealthOK, Fallback: []HealthStatus{HealthNotChecked}}, health.Models["balanced"])
+	assert.Equal(t, map[string]int{"bedrock.us-east-2.amazonaws.com": 2, "oauth2.googleapis.com": 1, "aiplatform.googleapis.com": 1}, calls)
+	aws, err := checker.AvailableModels(t.Context(), "mixed", stack, "aws")
+	require.NoError(t, err)
+	assert.Equal(t, CatalogProviderModels{Status: ListingPartial, ModelIDs: []string{fixtureFoundationID, fixtureFoundationARN}}, aws)
+	google, err := checker.AvailableModels(t.Context(), "mixed", stack, "claude")
+	require.NoError(t, err)
+	assert.Equal(t, CatalogProviderModels{Status: ListingOK, ModelIDs: []string{vertexID}}, google)
+	assert.Equal(t, map[string]int{"bedrock.us-east-2.amazonaws.com": 4, "oauth2.googleapis.com": 2, "aiplatform.googleapis.com": 2}, calls)
+
+	lister := NewStackCatalogLister(transport, outbound.CustomEndpoints{})
+	models, err := lister.ListModels(WithStackCatalog(callerContext(t, gatewayauth.CatalogAccounts), stack))
+	require.NoError(t, err)
+	rows := make(map[string][]catalog.ConfiguredCandidate)
+	for _, row := range models {
+		rows[row.ID] = row.Candidates
+	}
+	assert.Equal(t, []catalog.ConfiguredCandidate{{Provider: "bedrock", ProviderInstance: "aws", ModelID: fixtureFoundationARN}}, rows["aws/"+fixtureFoundationARN])
+	assert.Equal(t, []catalog.ConfiguredCandidate{{Provider: "vertex", ProviderInstance: "claude", ModelID: vertexID, Publisher: catalog.VertexPublisherAnthropic}}, rows["claude/anthropic/"+vertexID])
+	assert.Equal(t, map[string]int{"bedrock.us-east-2.amazonaws.com": 6, "oauth2.googleapis.com": 3, "aiplatform.googleapis.com": 3}, calls)
 }
 
 func TestBedrockInventory_TwoSourceOutcomes(t *testing.T) {
@@ -376,7 +451,7 @@ func TestBedrockDiscovery_IsolatesAccountsAndCachesOnlyComplete(t *testing.T) {
 	require.NoError(t, err)
 	getIDs := func(id healthCatalogID, instance string) []string {
 		key := discoveryInventoryKey{catalog: id, revision: stack.ResourceVersion, provider: instance}
-		return lister.listings.inventoryIDs(ctx, key, resolveStackProvider(checked.Providers["aws"], other, "aws"), checked.bedrock["aws"], keys, listingKeyMatcher(keys))
+		return lister.listings.inventoryIDs(ctx, key, other, checked, "aws", nil, listingKeyMatcher(keys))
 	}
 	assert.Contains(t, getIDs(healthCatalogID{"another-namespace", stack.Name}, "aws"), "discovered-b")
 	assert.Equal(t, 8, calls)

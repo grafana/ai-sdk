@@ -7,8 +7,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 )
 
@@ -43,7 +41,7 @@ func (c *CatalogHealthChecker) AvailableModels(ctx context.Context, namespace st
 	if err != nil {
 		return CatalogProviderModels{}, err
 	}
-	configured, ok := file.Providers[provider]
+	_, ok := file.Providers[provider]
 	if !ok {
 		return CatalogProviderModels{}, ErrCatalogProviderNotFound
 	}
@@ -53,16 +51,21 @@ func (c *CatalogHealthChecker) AvailableModels(ctx context.Context, namespace st
 	}
 	defer c.release(id)
 
-	result, _ := c.inventoryFor(ctx, resolveStackProvider(configured, stack, provider), file.bedrock[provider], keys, listingKeyMatcher(keys))
+	result, _ := c.inventoryFor(ctx, stack, file, provider, nil, catalogListingKeyMatcher(stack, file.Catalog, keys))
 	return result, nil
 }
 
-func (c *CatalogHealthChecker) inventoryFor(ctx context.Context, provider config.ResolvedProvider, cred aws.Credentials, keys []string, containsKey func(string) bool) (CatalogProviderModels, bool) {
-	if provider.Type == "bedrock" {
-		result := c.bedrockInventory(ctx, provider.Region, cred, keys, false)
+func (c *CatalogHealthChecker) inventoryFor(ctx context.Context, stack StackCatalog, checked checkedStackCatalog, name string, vertexIDs []string, containsKey func(string) bool) (CatalogProviderModels, bool) {
+	configured := checked.Providers[name]
+	switch configured.Type {
+	case "bedrock":
+		result := c.bedrockInventory(ctx, configured.Region, checked.bedrock[name], containsKey, false)
 		return result, result.Status == ListingOK && ctx.Err() == nil
+	case "vertex":
+		return c.vertexInventory(ctx, configured, string(stack.Keys[name]), vertexIDs, containsKey)
+	default:
+		return c.inventory(ctx, resolveStackProvider(configured, stack, name), containsKey)
 	}
-	return c.inventory(ctx, provider, containsKey)
 }
 
 func (c *CatalogHealthChecker) inventory(ctx context.Context, provider config.ResolvedProvider, containsKey func(string) bool) (result CatalogProviderModels, cacheable bool) {

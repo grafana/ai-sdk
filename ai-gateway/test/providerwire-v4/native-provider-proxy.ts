@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { createSecureContext, TLSSocket } from "node:tls";
 
 export const nativeProxyCertificate = resolve(import.meta.dirname, "fixtures/native-proxy/cert.pem");
+export const nativeVertexProxyCertificate = resolve(import.meta.dirname, "fixtures/native-proxy/vertex-cert.pem");
 
 const nativeProxyKey = `-----BEGIN RSA PRIVATE KEY-----
 MIIEogIBAAKCAQEA1t2JLr+ylfCjaP3en+NBOYyR6pI9LfoDWdpYJxHaeoK3v42z
@@ -33,16 +34,16 @@ AZQyZzpO1m2j7ssH8rnVewhnqwAJ34q2IakKRIgtfelx+zsYbGLe1R2s8aJJXm0m
 Ls6diS9KzfBJWfXD/xMY6j+zruhyaKYlUK/ffIFVbVYMUA4+Xck=
 -----END RSA PRIVATE KEY-----`; // trufflehog:ignore
 
-export function nativeProxyEnvironment(proxyURL: string, caFile = nativeProxyCertificate): Record<string, string> {
+export function nativeProxyEnvironment(proxyURL: string, certificate = nativeProxyCertificate): Record<string, string> {
   return {
     HTTPS_PROXY: proxyURL,
     NO_PROXY: "127.0.0.1,localhost",
-    GATEWAY_TEST_CA_FILE: caFile,
+    GATEWAY_TEST_CA_FILE: certificate,
     GODEBUG: [process.env.GODEBUG, "x509usefallbackroots=1"].filter(Boolean).join(","),
   };
 }
 
-export type NativeAuthority = "api.anthropic.com:443" | "api.openai.com:443" | "bedrock-runtime.us-east-2.amazonaws.com:443" | "bedrock.us-east-2.amazonaws.com:443";
+export type NativeAuthority = "api.anthropic.com:443" | "api.openai.com:443" | "oauth2.googleapis.com:443" | "aiplatform.googleapis.com:443" | "bedrock.us-east-2.amazonaws.com:443" | "bedrock-runtime.us-east-2.amazonaws.com:443";
 
 // NativeProxyOptions sets the certificate the proxy presents for the native
 // authorities and the address it listens on. The defaults are the committed
@@ -51,8 +52,8 @@ export type NativeProxyOptions = { cert: string | Buffer; key: string | Buffer; 
 
 // startNativeProviderProxy forwards TLS CONNECT tunnels for each native
 // authority to its fake target, and refuses every other authority.
-export async function startNativeProviderProxy(targets: Partial<Record<NativeAuthority, string>>, options?: NativeProxyOptions) {
-  const { cert, key, host, port } = options ?? { cert: readFileSync(nativeProxyCertificate), key: nativeProxyKey, host: "127.0.0.1", port: 0 };
+export async function startNativeProviderProxy(targets: Partial<Record<NativeAuthority, string>>, options: Partial<NativeProxyOptions> = {}) {
+  const { cert = readFileSync(nativeProxyCertificate), key = nativeProxyKey, host = "127.0.0.1", port = 0 } = options;
   const context = createSecureContext({ cert, key });
   const sockets = new Set<TLSSocket>();
   const forwarders = new Map(Object.entries(targets).map(([name, url]) => [name, createServer((request, response) => {

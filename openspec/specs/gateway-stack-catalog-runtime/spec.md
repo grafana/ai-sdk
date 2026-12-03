@@ -141,7 +141,7 @@ The health action SHALL accept no body or query parameters. It SHALL use only th
 - **THEN** the request SHALL fail with a fixed `400` before any provider requests
 
 ### Requirement: Health checks use provider model listings
-The action SHALL use only supported read-only provider model listings, not inference. A valid listing response SHALL confirm that the listing request was accepted, and only an exact match on the configured backend model ID SHALL count as listed. A match SHALL NOT attest to inference, quota, billing, or capability support.
+The action SHALL use only supported read-only provider model listings, not inference. A valid listing response SHALL confirm that the listing request was accepted, and only an exact match on the configured backend model ID SHALL count as listed for providers whose listings report backend model IDs. A Vertex publisher listing SHALL NOT establish target statuses. A match SHALL NOT attest to inference, quota, billing, or capability support.
 
 #### Scenario: Catalog has primary and fallback models
 - **WHEN** a catalog has primary and fallback targets sharing a provider with a supported listing
@@ -159,7 +159,7 @@ On an accepted check the response SHALL be non-cacheable `200` JSON with `provid
 - **THEN** it SHALL check the first listing page with the same provider outcomes as other providers, SHALL NOT request another page, and SHALL NOT emit any target statuses for that provider
 
 #### Scenario: Accepted native listing
-- **WHEN** an official non-Bedrock endpoint returns a valid model listing
+- **WHEN** an official non-Bedrock, non-Vertex endpoint returns a valid model listing
 - **THEN** its provider status SHALL be `ok` and listed targets SHALL be `ok`
 - **AND** unmatched targets SHALL be `unknownModel` only if the listing is complete, otherwise `notChecked`
 
@@ -241,14 +241,14 @@ Inventory and health SHALL share endpoint validation and the bounded listing ope
 - **AND** the key SHALL NOT appear in logs, metrics or traces
 
 ### Requirement: Do not cache provider inventory
-Each admitted, valid request SHALL query the provider using the current checked parent. The Gateway SHALL NOT cache inventory, and Gateway-produced action responses SHALL use `Cache-Control: no-store`.
+Each admitted, valid request for a provider with supported writer inventory SHALL query the provider using the current checked parent. The Gateway SHALL NOT cache inventory, and Gateway-produced action responses SHALL use `Cache-Control: no-store`.
 
 #### Scenario: A writer replaces a provider key
 - **WHEN** an authorized caller requests a listing after key replacement
 - **THEN** the action SHALL query the provider using the newly saved key rather than reuse the earlier listing
 
 ### Requirement: Qualified unlisted stack-catalog selectors
-After listed lookup misses, split `<instance>/<model-id>` at the first slash. Both full selector and suffix SHALL meet public-ID rules; the instance SHALL opt in and the suffix SHALL NOT be blocked. Bedrock SHALL also check saved target grammar and its exact block key. Use the full selector as canonical ID and the literal suffix as backend ID, with that instance's saved credential and destination. Selection SHALL NOT consult inventory.
+After listed lookup, selection SHALL split the selector at the first slash. For Vertex, the suffix SHALL contain a supported publisher and a bare model ID. Other providers use the literal suffix; Bedrock also checks saved target grammar and its exact block key. Selection SHALL apply the public-ID bounds, require opt-in, and exclude blocked targets, comparing resolved Vertex model IDs only within their publisher. It SHALL retain the full canonical ID and use only the selected instance's account without consulting inventory.
 
 #### Scenario: Two instances of the same provider type are enabled
 - **WHEN** a call requests `team-openai/org/new-model` and the catalog has enabled `team-openai` and `other-openai` instances but has no listed models
@@ -260,13 +260,30 @@ After listed lookup misses, split `<instance>/<model-id>` at the first slash. Bo
 - **THEN** the call SHALL fail with `404 model_not_found`, without building a candidate or contacting a provider
 
 #### Scenario: Prefix or case differs from a blocked ID
-- **WHEN** a valid unlisted selector's ID has a blocked ID as a proper prefix or differs only in case
+- **WHEN** a valid unlisted selector's ID has a blocked ID as a proper prefix or differs only in case, with no exact resolved-ID match on Vertex
 - **THEN** the blocklist SHALL NOT prevent selecting that ID
 
 #### Scenario: Qualified Bedrock ARN, fallback and alias precedence
 - **WHEN** a qualified-looking name is a listed ID or alias
 - **THEN** listed resolution SHALL win
 - **AND** otherwise an eligible qualified selector, including a valid ARN suffix with a slash, SHALL use the unchanged literal suffix and the selected saved account; a blocked fallback entry SHALL fail as unknown before invocation
+
+#### Scenario: Qualified Vertex spelling resolves to a blocked backend
+- **WHEN** an unlisted `team-vertex/anthropic/claude-sonnet-4-5` is requested and `team-vertex` blocks `anthropic/claude-sonnet-4-5@20250929`
+- **THEN** selection SHALL return `404 model_not_found` before constructing a candidate or contacting Google
+- **AND** a different Vertex version or another instance that is not blocked SHALL remain eligible under the existing rules
+
+#### Scenario: Missing or unsupported publisher after listed lookup
+- **WHEN** an unlisted Vertex selector uses an omitted, empty, or unsupported publisher
+- **THEN** return `404 model_not_found` before constructing a candidate or contacting Google
+
+#### Scenario: Listed ID or alias takes precedence over the Vertex grammar
+- **WHEN** a listed ID or alias looks like a qualified Vertex selector but does not otherwise satisfy the unlisted grammar
+- **THEN** select its configured target rather than treating it as an unlisted selector
+
+#### Scenario: Listed and unlisted selectors use the same instance
+- **WHEN** an authorized client selects a listed alias and then an eligible qualified Vertex selector for that same instance
+- **THEN** both calls SHALL use that instance's saved credential and pass only the bare model ID to the selected publisher's native adapter
 
 ### Requirement: Blocklist applies to language-model routing
 The provider blocklist SHALL apply to language-model routing. Provider-hosted tool options that name their own model SHALL NOT be covered.
@@ -293,6 +310,117 @@ An unlisted selector SHALL resolve to one candidate and SHALL NOT inherit listed
 #### Scenario: Anthropic opts in on an unlisted model
 - **WHEN** a caller requests a container skill or active Anthropic server-side fallback on an unlisted candidate
 - **THEN** the candidate SHALL refuse the option under the existing deny-by-default policy
+
+### Requirement: Saved Vertex credentials belong to the call
+A stack-catalog Vertex candidate SHALL use the shared inference path with only the selected instance's saved credential from the verified parent. The Gateway SHALL build the SDK service-account key from the typed fields and fixed `https://oauth2.googleapis.com/token` endpoint. It SHALL NOT use ADC, ambient quota, operator providers, or caller credentials. Models, keys and token sources SHALL NOT outlive the call, including SSE.
+
+#### Scenario: Same names in concurrent calls
+- **WHEN** two authorized calls select catalogs with the same provider name and model ID but different saved accounts, and an operator provider also uses those names
+- **THEN** each call SHALL use only its own saved account and target
+
+#### Scenario: Credential rotated while the previous token is valid
+- **WHEN** Grafana passes a new saved credential and spec after an edit
+- **THEN** the next call SHALL build from the new spec and credential, even when the old token is unexpired
+- **AND** a previously authorized stream MAY finish on its old snapshot
+
+### Requirement: Validate selected decrypted Vertex credentials
+After authorized decryption, selection SHALL recheck the current spec and nonempty key set. It SHALL validate the local credential material for Vertex candidates retained by routing, before any provider request. A failed check SHALL yield the fixed catalog configuration error without parser, SDK or credential details.
+
+#### Scenario: Required key or selected credential is unusable locally
+- **WHEN** a decrypted key is missing or empty or a retained Vertex candidate's decrypted credential is malformed
+- **THEN** selection SHALL fail with the fixed nonretryable catalog configuration error (`424`) with no token or inference request
+
+#### Scenario: A candidate is filtered out
+- **WHEN** an otherwise valid catalog has a Vertex candidate excluded by the routing controls
+- **THEN** selection SHALL NOT build that candidate or try its credential
+
+### Requirement: Vertex token exchange failures are safe upstream errors
+Vertex token exchange SHALL be lazy, bounded and nonredirecting. A rejected exchange SHALL use the shared Vertex upstream error projection before capture, separate from local validation, caller permission and inference errors. Cancellation, timeouts, attempt eligibility and post-commit stream behavior SHALL retain existing Gateway semantics.
+
+#### Scenario: Token rejected before inference
+- **WHEN** Google rejects the saved account's token exchange
+- **THEN** that attempt SHALL NOT send an inference request or leak credential fields, assertions, tokens, raw OAuth responses or URLs to public error evidence, plugin logs, metrics or observability
+- **AND** a single-candidate rejection SHALL return the generic safe upstream error (`502`) rather than the local catalog configuration error (`424`)
+
+#### Scenario: Native inference succeeds after token exchange
+- **WHEN** an authorized catalog call presents a token from its saved account and Vertex succeeds
+- **THEN** the response SHALL preserve the established inference output and attempt identity of the existing adapter and protocol
+
+### Requirement: Explicit Vertex publisher listing health
+An explicit health check SHALL validate and use only the checked parent's saved credential for each Vertex probe. It SHALL use one call-scoped token exchange at `https://oauth2.googleapis.com/token` with the cloud-platform scope and a first-page GET of `https://aiplatform.googleapis.com/v1beta1/publishers/anthropic/models` under one provider deadline.
+
+#### Scenario: Writer checks a saved Vertex instance
+- **WHEN** health probes a saved Vertex instance
+- **THEN** it SHALL NOT follow redirects or page tokens, retry, use ambient credentials or an independently supplied quota project, invoke any model, or call a token-counting endpoint
+- **AND** output and telemetry SHALL NOT expose credential fields, signed assertions, bearer tokens or upstream details
+
+#### Scenario: Publisher listing succeeds
+- **WHEN** Vertex returns a usable publisher listing page with the saved identity
+- **THEN** the provider SHALL report `ok`, meaning only that the named identity read the publisher listing
+- **AND** every corresponding primary and fallback SHALL report `notChecked`, whether the target appears, is missing, or more pages exist
+
+#### Scenario: Google rejects or cannot serve the listing
+- **WHEN** credential authentication is explicitly rejected, the publisher listing is refused or malformed, transport or an upstream server fails, or the check cannot complete within the listing bounds
+- **THEN** the provider SHALL report the applicable existing `invalidKey`, `refused`, `unreachable` or `notChecked` status and every Vertex target SHALL report `notChecked`
+- **AND** no outcome SHALL imply a decision about the project's ability to invoke a target
+
+#### Scenario: OAuth HTTP 400 is not an explicit credential refusal
+- **WHEN** Google's OAuth HTTP 400 body lacks the exact `error` member holding `invalid_grant` or `invalid_client`
+- **THEN** the provider SHALL report `refused`, not `invalidKey`, without using `error_description`
+
+#### Scenario: Budget interrupt or dependency failure
+- **WHEN** the local context expires or is canceled during a probe, or a listing exceeds the response bound
+- **THEN** the provider SHALL report `notChecked`
+- **AND** unexpected transport or response-read failures with a live context and upstream 5xx responses SHALL report `unreachable`
+
+#### Scenario: ProtoJSON omits an empty repeated field
+- **WHEN** the first publisher page is a valid ProtoJSON object with no publisher rows
+- **THEN** the provider SHALL report `ok` for the listing and SHALL NOT follow a cursor
+
+#### Scenario: Unsupported providers do not consume probe slots
+- **WHEN** unsupported providers sort before providers with a listing adapter
+- **THEN** health SHALL count only supported providers against the provider probe cap and retain all unsupported providers and targets as `notChecked`
+
+#### Scenario: Authorized writer requests Vertex inventory
+- **WHEN** `available-models` selects a saved Vertex provider
+- **THEN** it SHALL use the named account to read a bounded live publisher listing, without consulting the latest health or discovery result
+
+### Requirement: Vertex writer inventory uses observed Claude identifiers
+The named writer inventory action SHALL use only the checked parent's saved credential and the same fixed token and publisher listing endpoints as health. It SHALL return only valid model IDs from observed Anthropic publisher rows, without a model allowlist or location filter. It SHALL NOT invoke a model, count tokens, or check project entitlement. The action SHALL NOT consult or populate the discovery cache.
+
+#### Scenario: Saved provider serves listed models only
+- **WHEN** a writer opens a saved Vertex picker without opting into unlisted serving
+- **THEN** the named account's live listing SHALL still be available behind the existing writer permissions and listing limits
+
+#### Scenario: Publisher inventory is incomplete
+- **WHEN** a publisher row is malformed or cannot be safely returned, or traversal stops without exhausting available pages after a valid response
+- **THEN** the writer inventory SHALL return `partial` with only the safe IDs observed within the budget
+- **AND** it SHALL NOT use static examples or fabricate invocation versions
+
+#### Scenario: Empty publisher page
+- **WHEN** a valid response contains no rows and no continuation, and no prior rows or pages were omitted
+- **THEN** inventory SHALL return `ok` and an empty array without implying that invocation is unavailable
+
+#### Scenario: Publisher returns an unfamiliar model
+- **WHEN** a usable Anthropic publisher row contains a valid model segment
+- **THEN** writer inventory SHALL offer its ID even if the Gateway has no model or location mapping
+- **AND** it SHALL use the shared Vertex ID resolver, canonicalizing known aliases and preserving other IDs literally
+- **AND** the result SHALL NOT imply regional availability or project entitlement
+
+### Requirement: Listed stack candidates enforce Anthropic policies
+The Gateway SHALL recheck both policies on every use of the stored catalog. Each listed Anthropic candidate SHALL apply its own policies after translation and before unary or streaming native I/O, using only its instance's saved key and checked destination. Caller container IDs SHALL stay refused, and nothing SHALL change fallback ordering or expose policy values in discovery or refusals.
+
+#### Scenario: Allowed and refused options
+- **WHEN** an attempt receives skills or active server-side fallbacks
+- **THEN** it SHALL send only options allowed by that candidate's corresponding policy; a missing policy or a disallowed option SHALL fail the attempt before native I/O under the existing fallback rules
+
+#### Scenario: Invalid policy in a stored catalog
+- **WHEN** a stored catalog fails the shared policy or blocklist checks
+- **THEN** requests using the catalog SHALL fail with the fixed catalog configuration error without provider I/O or policy values in the response
+
+#### Scenario: Unlisted selector shares a listed destination
+- **WHEN** a synthesized `<instance>/<model>` selector reaches the same backend as a differently named listed route with grants
+- **THEN** the synthesized candidate SHALL inherit neither policy and SHALL refuse skills and active server-side fallbacks
 
 ### Requirement: Saved Bedrock serves explicit catalog targets
 The catalog's `language-model`, `v1/messages` and `v1/chat/completions` routes SHALL use signed regional Bedrock Converse for explicitly listed Bedrock targets. The usual routing controls, tool mappings, stream semantics and fallback limits SHALL apply. Bedrock SHALL also serve eligible qualified targets from opted-in saved instances. No Bedrock listing permission SHALL be needed for either selection.

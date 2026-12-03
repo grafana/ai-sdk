@@ -82,8 +82,12 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 
 	names := slices.Sorted(maps.Keys(file.Providers))
 	targets := make(map[string]map[string]struct{}, len(names))
+	probeNames := make([]string, 0, min(len(names), healthMaxProviders))
 	for _, name := range names {
 		targets[name] = make(map[string]struct{})
+		if len(probeNames) < healthMaxProviders && supportsCatalogListing(file.Providers[name].Type) {
+			probeNames = append(probeNames, name)
+		}
 	}
 	for _, model := range file.Models {
 		targets[model.Primary.Provider][model.Primary.Model] = struct{}{}
@@ -92,25 +96,21 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 		}
 	}
 
-	containsKey := listingKeyMatcher(keys)
-	results := make([]providerHealth, min(len(names), healthMaxProviders))
+	containsKey := catalogListingKeyMatcher(stack, file.Catalog, keys)
+	results := make([]providerHealth, len(probeNames))
 	var workers sync.WaitGroup
 	for worker := range min(healthProviderWorkers, len(results)) {
 		workers.Go(func() {
 			for i := worker; i < len(results) && ctx.Err() == nil; i += healthProviderWorkers {
-				name := names[i]
-				provider := resolveStackProvider(file.Providers[name], stack, name)
-				if provider.Type == "bedrock" {
-					inventory := c.bedrockInventory(ctx, provider.Region, file.bedrock[name], keys, len(targets[name]) == 0)
-					found := make(map[string]struct{})
-					for _, id := range inventory.ModelIDs {
-						if _, wanted := targets[name][id]; wanted {
-							found[id] = struct{}{}
-						}
-					}
-					results[i] = providerHealth{status: HealthStatus(inventory.Status), found: found, complete: inventory.Status == ListingOK}
-				} else {
-					results[i] = c.list(ctx, provider, targets[name], containsKey)
+				name := probeNames[i]
+				configured := file.Providers[name]
+				switch configured.Type {
+				case "bedrock":
+					results[i] = c.bedrockHealth(ctx, configured.Region, file.bedrock[name], targets[name], containsKey)
+				case "vertex":
+					results[i] = c.vertexHealth(ctx, configured, string(stack.Keys[name]))
+				default:
+					results[i] = c.list(ctx, resolveStackProvider(configured, stack, name), targets[name], containsKey)
 				}
 			}
 		})
@@ -122,11 +122,10 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 	for _, name := range names {
 		providers[name] = HealthNotChecked
 	}
-	for i, result := range results {
-		if result.status != "" {
-			name := names[i]
-			byName[name] = result
-			providers[name] = result.status
+	for i, name := range probeNames {
+		if results[i].status != "" {
+			byName[name] = results[i]
+			providers[name] = results[i].status
 		}
 	}
 	models := make(map[string]ModelHealth, len(file.Models))

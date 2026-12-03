@@ -50,7 +50,7 @@ func TestParse_ConvertsTheSpec(t *testing.T) {
 			},
 		},
 	}, file.File)
-	assert.False(t, file.AllowsUnlistedModel("openai", "unlisted"))
+	assert.False(t, file.AllowsUnlistedModel("openai", "", "unlisted"))
 }
 
 func TestParse_NativeDefaultCountsAsUnset(t *testing.T) {
@@ -151,7 +151,7 @@ func TestParse_Refuses(t *testing.T) {
 		{name: "provider name too long", mutate: withProvider(strings.Repeat("a", 64), v1alpha1.Provider{Type: "anthropic"}), wantErr: invalidName},
 		{name: "compatible type without an endpoint", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai-compatible"}), wantErr: "config: providers.openai.baseURL is required for openai-compatible providers"},
 		{name: "compatible type with an empty endpoint", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai-compatible", BaseURL: &empty}), wantErr: "config: providers.openai.baseURL is required for openai-compatible providers"},
-		{name: "unknown type", mutate: withProvider("openai", v1alpha1.Provider{Type: "unknown"}), wantErr: "modelcatalog: providers.openai.type must be anthropic, bedrock, openai or openai-compatible"},
+		{name: "unknown type", mutate: withProvider("openai", v1alpha1.Provider{Type: "unknown"}), wantErr: "modelcatalog: providers.openai.type must be anthropic, bedrock, openai, openai-compatible or vertex"},
 		{name: "provider name on a native type", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai", ProviderName: pointer("acme")}), wantErr: "config: providers.openai.providerName is only supported for openai-compatible providers"},
 		{name: "structured outputs on a native type", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai", SupportsStructuredOutputs: pointer(true)}), wantErr: "config: providers.openai.supportsStructuredOutputs is only supported for openai-compatible providers"},
 		{name: "completion token field on a native type", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai", UseMaxCompletionTokens: pointer(true)}), wantErr: "config: providers.openai.useMaxCompletionTokens is only supported for openai-compatible providers"},

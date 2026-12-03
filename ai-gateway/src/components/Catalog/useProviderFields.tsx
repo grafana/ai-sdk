@@ -3,6 +3,13 @@ import { Field, Input, RadioButtonGroup, SecretInput, Stack, Text } from '@grafa
 import { useFieldErrors } from './useFieldErrors';
 import { useBedrockCredentialFields } from './useBedrockCredentialFields';
 import {
+  VertexCredentialFields,
+  VertexDestinationFields,
+  vertexCredentialErrors,
+  vertexCredentialKey,
+  vertexDestinationErrors,
+} from './VertexFields';
+import {
   bedrockRegionError,
   defaultProviderName,
   fieldErrors,
@@ -29,17 +36,27 @@ export function useProviderFields(providers: Spec['providers']) {
   const [region, setRegion] = useState('');
   const bedrock = type === ProviderType.Bedrock;
   const credential = useBedrockCredentialFields();
+  const [vertexDestination, setVertexDestination] = useState({ project: '', location: '' });
+  const [vertexCredential, setVertexCredential] = useState({ clientEmail: '', privateKey: '' });
+  const isVertex = type === ProviderType.Vertex;
   const askName = taken.includes(type);
   const name = askName ? (customName ?? defaultProviderName(type, taken)) : type;
   const checks = useFieldErrors(
     fieldErrors({
       name: askName ? providerNameError(name, taken) : undefined,
-      key: bedrock ? undefined : keyError(key),
-      region: bedrock ? bedrockRegionError(region) : undefined,
-      endpoint:
-        type === ProviderType.OpenAICompatible && endpoint.trim() === '' ? 'Enter the provider endpoint.' : undefined,
+      ...(isVertex
+        ? { ...vertexDestinationErrors(vertexDestination), ...vertexCredentialErrors(vertexCredential) }
+        : bedrock
+          ? { region: bedrockRegionError(region) }
+          : {
+              key: keyError(key),
+              endpoint:
+                type === ProviderType.OpenAICompatible && endpoint.trim() === ''
+                  ? 'Enter the provider endpoint.'
+                  : undefined,
+            }),
     }),
-    { name, key, endpoint, region }
+    { name, key, endpoint, region, ...vertexDestination, ...vertexCredential }
   );
   const { errors } = checks;
 
@@ -53,6 +70,18 @@ export function useProviderFields(providers: Spec['providers']) {
     }
     if (!valid) {
       return;
+    }
+    if (isVertex) {
+      return {
+        name,
+        provider: {
+          type,
+          project: vertexDestination.project.trim(),
+          location: vertexDestination.location.trim(),
+          serveAllModels: true,
+        },
+        key: vertexCredentialKey(vertexCredential),
+      };
     }
     const baseURL = endpoint.trim();
     const provider: Provider = { type, ...(baseURL ? { baseURL } : {}), serveAllModels: true };
@@ -74,6 +103,9 @@ export function useProviderFields(providers: Spec['providers']) {
               setKey('');
               setRegion('');
               credential.reset();
+              setVertexDestination({ project: '', location: '' });
+              setVertexCredential({ clientEmail: '', privateKey: '' });
+              checks.reset();
             }
           }}
         />
@@ -108,6 +140,21 @@ export function useProviderFields(providers: Spec['providers']) {
           <Text color="secondary">
             Grafana stores the whole credential as one secret. This provider starts in listed-only mode.
           </Text>
+        </>
+      ) : isVertex ? (
+        <>
+          <VertexDestinationFields
+            value={vertexDestination}
+            errors={errors}
+            onChange={setVertexDestination}
+            onLeave={checks.leave}
+          />
+          <VertexCredentialFields
+            value={vertexCredential}
+            errors={errors}
+            onChange={setVertexCredential}
+            onLeave={checks.leave}
+          />
         </>
       ) : (
         <>
@@ -154,10 +201,14 @@ export function useProviderFields(providers: Spec['providers']) {
               onBlur={() => checks.leave('key')}
             />
           </Field>
-          <Text color="secondary">
-            This provider will serve every model its account can use. You can change this on the saved provider card.
-          </Text>
         </>
+      )}
+      {!bedrock && (
+        <Text color="secondary">
+          {isVertex
+            ? 'This connection can serve Claude via Anthropic. Other Vertex publishers are not supported.'
+            : 'This provider will serve every model its account can use. You can change this on the saved provider card.'}
+        </Text>
       )}
     </Stack>
   );

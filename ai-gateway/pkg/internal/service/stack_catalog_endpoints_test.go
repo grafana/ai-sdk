@@ -84,7 +84,7 @@ func TestSelectStackCatalog_ListedEndpointsUseTheSharedClient(t *testing.T) {
 	shared := &recordingClient{}
 	options := StackCatalogOptions{Client: shared.client(), Endpoints: listedEndpoints(t)}
 	for _, id := range []string{"balanced", "local-only"} {
-		selected, err := SelectStackCatalog(customEndpointCatalog(), id, nil, options)
+		selected, err := SelectStackCatalog(t.Context(), customEndpointCatalog(), id, nil, options)
 		require.NoError(t, err)
 		_, err = selected.Model.DoGenerate(context.Background(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}, MaxOutputTokens: new(16)})
 		require.Error(t, err)
@@ -153,7 +153,7 @@ func TestSelectStackCatalog_CompatibleTokenLimitField(t *testing.T) {
 					Body:       io.NopCloser(strings.NewReader(`{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)),
 				}, nil
 			})}
-			selected, err := SelectStackCatalog(stack, "local-only", nil, StackCatalogOptions{Client: client, Endpoints: listedEndpoints(t)})
+			selected, err := SelectStackCatalog(t.Context(), stack, "local-only", nil, StackCatalogOptions{Client: client, Endpoints: listedEndpoints(t)})
 			require.NoError(t, err)
 			_, err = selected.Model.DoGenerate(t.Context(), provider.CallOptions{
 				Prompt: []provider.Message{provider.UserText("hello")}, MaxOutputTokens: new(16),

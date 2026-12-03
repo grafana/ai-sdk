@@ -26,6 +26,7 @@ interface Props {
   addError: (providerModel: string) => string | undefined;
   onSaveServing: (provider: Provider) => Promise<void>;
   onReplaceKey: () => void;
+  onEditVertex: () => void;
   onRemove: () => void;
 }
 
@@ -39,6 +40,7 @@ export function ProviderCard(props: Props) {
   const label = providerTypeLabel(provider.type);
   const bedrock = provider.type === ProviderType.Bedrock;
   const serveAllModels = provider.serveAllModels === true;
+  const isVertex = provider.type === ProviderType.Vertex;
 
   return (
     <section className={s.card} aria-label={name}>
@@ -50,12 +52,27 @@ export function ProviderCard(props: Props) {
           {name !== provider.type && <code className={s.name}>{name}</code>}
           {bedrock && <Text color="secondary">Source region: {provider.region}</Text>}
           {!hasKey && <Badge text="No key" icon="lock" color="orange" />}
-          <CatalogHealthBadge status={health?.providers[name]} bedrock={bedrock ? 'provider' : undefined} />
+          {isVertex && (
+            <Text color="secondary" variant="bodySmall">
+              {provider.project} · {provider.location}
+            </Text>
+          )}
+          {isVertex && <Text variant="bodySmall">Claude via Anthropic</Text>}
+          <CatalogHealthBadge
+            status={health?.providers[name]}
+            bedrock={bedrock ? 'provider' : undefined}
+            vertex={isVertex ? 'provider' : undefined}
+          />
         </Stack>
         {!readOnly && (
           <Stack alignItems="center" gap={1}>
+            {isVertex && (
+              <Button variant="secondary" size="sm" onClick={props.onEditVertex}>
+                Edit connection
+              </Button>
+            )}
             <Button variant="secondary" size="sm" onClick={props.onReplaceKey}>
-              {bedrock ? 'Rotate credential' : 'Replace key'}
+              {bedrock ? 'Rotate credential' : isVertex ? 'Replace credential' : 'Replace key'}
             </Button>
             <IconButton
               name="trash-alt"
@@ -90,12 +107,17 @@ export function ProviderCard(props: Props) {
                   {id}
                 </button>
                 {model.name !== id && <Text color="secondary">{model.name}</Text>}
-                {model.primary.model !== id && (
+                {(model.primary.publisher || model.primary.model !== id) && (
                   <Text color="secondary" variant="bodySmall">
-                    serves {model.primary.model}
+                    serves {model.primary.publisher ? `${model.primary.publisher}/` : ''}
+                    {model.primary.model}
                   </Text>
                 )}
-                <CatalogHealthBadge status={health?.models[id]?.primary} bedrock={bedrock ? 'target' : undefined} />
+                <CatalogHealthBadge
+                  status={health?.models[id]?.primary}
+                  bedrock={bedrock ? 'target' : undefined}
+                  vertex={isVertex ? 'target' : undefined}
+                />
               </Stack>
               {(model.fallback ?? []).length > 0 && (
                 <Text color="secondary" variant="bodySmall">
@@ -116,10 +138,11 @@ export function ProviderCard(props: Props) {
         <QuickAdd
           name={name}
           bedrock={bedrock}
-          label={label}
+          label={isVertex ? 'Anthropic (Claude)' : label}
           onAdd={props.onAddModel}
           addError={props.addError}
           listModels={props.listModels}
+          vertex={isVertex}
           listingRevision={props.listingRevision}
         />
       )}
@@ -134,10 +157,11 @@ interface QuickAddProps {
   onAdd: (providerModel: string) => Promise<void>;
   listModels?: () => Promise<ProviderModelListing>;
   listingRevision?: string;
+  vertex: boolean;
   addError: (providerModel: string) => string | undefined;
 }
 
-function QuickAdd({ name, bedrock, label, onAdd, addError, listModels, listingRevision }: QuickAddProps) {
+function QuickAdd({ name, bedrock, label, onAdd, addError, listModels, vertex, listingRevision }: QuickAddProps) {
   const s = useStyles2(getStyles);
   const [value, setValue] = useState('');
   const [refusal, setRefusal] = useState<string>();
@@ -197,6 +221,7 @@ function QuickAdd({ name, bedrock, label, onAdd, addError, listModels, listingRe
             onChange={setModel}
             onBlur={leaveModel}
             listModels={listModels}
+            vertex={vertex}
           />
         ) : (
           <Input
