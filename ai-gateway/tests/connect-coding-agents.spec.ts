@@ -42,7 +42,9 @@ for (const role of BROWSER_ROLES) {
           requests.push([request.method(), path]);
         }
       });
-      await browser.getByRole('link', { name: 'Connect coding agents', exact: true }).first().click();
+      const navigation = browser.getByRole('navigation', { name: 'Navigation', exact: true });
+      await navigation.getByRole('button', { name: 'Expand section: AI Gateway', exact: true }).click();
+      await navigation.getByRole('link', { name: 'Connect coding agents', exact: true }).click();
       await expect(browser).toHaveURL(new RegExp(`${prefixRoute(ROUTES.ConnectCodingAgents)}$`));
       const catalogPicker = browser.getByRole('combobox', { name: 'Saved model catalog' });
       await catalogPicker.fill(name);
