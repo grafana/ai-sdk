@@ -42,7 +42,7 @@ const (
 
 // DefaultProfileVersion identifies the reviewed content and metric profile.
 // Changing content or metric dimensions requires an explicit compatibility review.
-const DefaultProfileVersion = "metadata-only-v1"
+const DefaultProfileVersion = "metadata-only-v2"
 
 var (
 	// ErrPolicy indicates an invalid policy input rather than configuration absence.
@@ -139,12 +139,11 @@ func (p Policy) MetricNames(stack Stack, now time.Time) []string {
 	if !p.Allows(stack, SignalMetrics, now) {
 		return nil
 	}
-	return []string{operationDuration, tokenUsage, timeToFirstToken}
+	return []string{operationDuration, tokenUsage, timeToFirstToken, catalogCalls, catalogAttempts, catalogFallbacks}
 }
 
 // MetricAttributes returns permitted dimensions for an allowed instrument.
-// Values must be closed, normalized classifications. Customer/model identities,
-// and arbitrary attributes are not authorized by this profile.
+// Catalog counters also admit the bounded, verified catalog object name.
 func (p Policy) MetricAttributes(stack Stack, instrument string, now time.Time) []string {
 	if !p.Allows(stack, SignalMetrics, now) {
 		return nil

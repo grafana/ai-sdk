@@ -17,10 +17,11 @@ var errMissingRoute = errors.New("gateway service: resolved model has no configu
 // its canonical ID, and its candidates and their descriptors in configured
 // order.
 type routedGroup struct {
-	name        string
-	canonical   string
-	candidates  []catalog.ConfiguredCandidate
-	descriptors []config.Primary
+	name             string
+	canonical        string
+	candidates       []catalog.ConfiguredCandidate
+	descriptors      []config.Primary
+	listedStackModel bool
 }
 
 // resolveGroups resolves the requested model and each models entry, in order.
@@ -90,7 +91,7 @@ func planRoute(groups []routedGroup, controls routing.Controls) ([]routing.Place
 	expected := make([]execution.ExpectedAttempt, len(placements))
 	for i, placement := range placements {
 		group := groups[placement.Group]
-		expected[i] = execution.ExpectedAttempt{ModelID: group.name, CanonicalID: group.canonical, Destination: group.candidates[placement.Candidate]}
+		expected[i] = execution.ExpectedAttempt{ModelID: group.name, CanonicalID: group.canonical, Destination: group.candidates[placement.Candidate], ListedStackModel: group.listedStackModel}
 	}
 	return placements, expected, nil
 }

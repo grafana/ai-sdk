@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"time"
 
 	"github.com/grafana/agento11y/go/agento11y"
@@ -15,7 +16,8 @@ import (
 
 type recordingClientResolver func(context.Context, customertelemetry.Stack) *customertelemetry.Recording
 
-func customerObserver(acquire recordingClientResolver, model provider.LanguageModel, label string, drain time.Duration) middleware.Middleware {
+func customerObserver(acquire recordingClientResolver, selected execution.Selection, label string, drain time.Duration) middleware.Middleware {
+	model := selected.Model
 	if label == "" {
 		label = boundedObservationValue(model.ModelID())
 		if label == "" {
@@ -23,15 +25,15 @@ func customerObserver(acquire recordingClientResolver, model provider.LanguageMo
 		}
 	}
 	identity := middleware.Wrap(middleware.WrapOptions{Model: model, ProviderID: "gateway", ModelID: label})
-	recording := func(ctx context.Context) (middleware.Middleware, bool) {
+	recording := func(ctx context.Context) (middleware.Middleware, *customertelemetry.Recording) {
 		caller, _ := auth.CallerFromContext(ctx)
 		stack, err := customertelemetry.StackFromCaller(caller)
 		if err != nil {
-			return middleware.Middleware{}, false
+			return middleware.Middleware{}, nil
 		}
 		record := acquire(ctx, stack)
 		if record == nil {
-			return middleware.Middleware{}, false
+			return middleware.Middleware{}, nil
 		}
 		conversation := observationCorrelationID(ctx)
 		return agentmiddleware.RecordingMiddleware(agentmiddleware.RecordingOptions{
@@ -49,25 +51,33 @@ func customerObserver(acquire recordingClientResolver, model provider.LanguageMo
 				return customerGeneration(input)
 			},
 			OnRecordComplete: record.Complete,
-		}), true
+		}), record
 	}
 	return middleware.Middleware{
 		WrapGenerate: func(ctx context.Context, p middleware.WrapGenerateParams) (*provider.GenerateResult, error) {
-			observer, ok := recording(ctx)
-			if !ok {
+			observer, record := recording(ctx)
+			if record == nil {
 				return p.DoGenerate(ctx)
 			}
 			return observer.WrapGenerate(trace.ContextWithSpanContext(ctx, trace.SpanContext{}), middleware.WrapGenerateParams{
-				Model: identity, DoGenerate: func(context.Context) (*provider.GenerateResult, error) { return p.DoGenerate(ctx) },
+				Model: identity, DoGenerate: func(generationCtx context.Context) (*provider.GenerateResult, error) {
+					result, err := p.DoGenerate(ctx)
+					record.RecordCatalog(generationCtx, selected.CatalogOutcome(err))
+					return result, err
+				},
 			})
 		},
 		WrapStream: func(ctx context.Context, p middleware.WrapStreamParams) (*provider.StreamResult, error) {
-			observer, ok := recording(ctx)
-			if !ok {
+			observer, record := recording(ctx)
+			if record == nil {
 				return p.DoStream(ctx)
 			}
 			return observer.WrapStream(trace.ContextWithSpanContext(ctx, trace.SpanContext{}), middleware.WrapStreamParams{
-				Model: identity, DoStream: func(context.Context) (*provider.StreamResult, error) { return p.DoStream(ctx) },
+				Model: identity, DoStream: func(generationCtx context.Context) (*provider.StreamResult, error) {
+					result, err := p.DoStream(ctx)
+					record.RecordCatalog(generationCtx, selected.CatalogOutcome(err))
+					return result, err
+				},
 			})
 		},
 	}

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -206,4 +207,42 @@ func TestStackCatalogSelection_WritesNoPhysicalAttemptRecords(t *testing.T) {
 		assert.Contains(t, []string{"primary-instance", "secondary-instance"}, record.ProviderInstance)
 	}
 	assert.NotContains(t, output.String(), "claude")
+}
+
+func TestStackCatalogSelection_RetryInsideCandidate(t *testing.T) {
+	stack := stackObservedCatalog("team", "configured")
+	first, retry := stackAnthropicClient(true).Transport, stackAnthropicClient(false).Transport
+	requests := 0
+	client := &http.Client{Transport: selectionTransport(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		requests++
+		response, err := first.RoundTrip(r)
+		if err != nil || response.StatusCode != http.StatusServiceUnavailable {
+			return response, err
+		}
+		_ = response.Body.Close()
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		requests++
+		return retry.RoundTrip(r)
+	})}
+	var selected execution.Selection
+	runtime, err := execution.New(execution.Config{
+		Selector: stackSelector(stack, client), Limits: execution.DefaultLimits,
+		Compose: func(s execution.Selection) (provider.LanguageModel, error) {
+			selected = s
+			return s.Model, nil
+		},
+	})
+	require.NoError(t, err)
+	call, err := runtime.Call(t.Context(), "configured", provider.CallOptions{MaxOutputTokens: new(16)})
+	require.NoError(t, err)
+	defer call.Close()
+	_, err = call.Generate()
+	require.NoError(t, err)
+	assert.Equal(t, 2, requests)
+	assert.Equal(t, execution.CatalogOutcome{Catalog: "team", Decisions: []fallback.AttemptOutcome{fallback.AttemptSelected}, ProviderInstance: "claude", Model: "claude-primary"}, selected.CatalogOutcome(nil))
 }

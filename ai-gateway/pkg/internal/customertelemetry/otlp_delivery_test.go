@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/grafana/agento11y/go/otelgenai"
+	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
+	"github.com/grafana/ai-sdk/fallback"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
@@ -213,6 +215,9 @@ func TestOTLPDelivery_ReceivesIsolatedSignals(t *testing.T) {
 	require.NoError(t, err)
 	histogram.Record(ctx, 1)
 	recordCustomerSpan(ctx, traceLease.Value())
+	metricLease.Value().catalog.record(ctx, execution.CatalogOutcome{
+		Catalog: "team", Decisions: []fallback.AttemptOutcome{fallback.AttemptFailed, fallback.AttemptSelected},
+	})
 
 	disableA.Store(true)
 	cache := delivery.controller.cache
