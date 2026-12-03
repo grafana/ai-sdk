@@ -363,9 +363,15 @@ To see the observed provider/model attempts in order, read the
 
 ### Use Claude on Vertex with request credentials
 
-Select `vertex/claude-sonnet-4-6` (or another Claude model available to your
-Google project). Supply `project`, `location`, and `googleCredentials` under
-`providerOptions.gateway.byok.vertex`:
+Select `vertex/anthropic/claude-sonnet-4-6` (or another Claude model available
+to your Google project). Use the same `vertex/anthropic/<model>` form in
+`gateway.models` for a Vertex fallback. The publisher segment must be exactly
+`anthropic`; the Gateway rejects `vertex/<model>` rather than inferring one.
+Routing controls `order` and `only` still use `vertex`.
+
+Supply `project`, `location`, and `googleCredentials` under
+`providerOptions.gateway.byok.vertex`. Publisher belongs to the selector,
+not the credential object:
 
 ```ts
 providerOptions: {

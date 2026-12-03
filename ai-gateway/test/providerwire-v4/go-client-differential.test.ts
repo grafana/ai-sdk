@@ -290,7 +290,7 @@ describe("Go and exact-pinned Gateway differential", () => {
         anthropic: [{ apiKey: "dummy-direct-key" }],
         openai: [{ apiKey: "dummy-openai-key", organization: "fixture-org", project: "fixture-project" }],
       },
-    }, "vertex/claude-sonnet-4-6"],
+    }, "vertex/anthropic/claude-sonnet-4-6"],
   ] as const) {
     for (const streaming of [false, true]) it(`matches typed GatewayOptions with pinned GatewayProviderOptions for ${name} (streaming=${streaming})`, async () => {
       const body = streaming ? 'data: {"type":"stream-start","warnings":[]}\n\ndata: [DONE]\n\n' : JSON.stringify(unary);

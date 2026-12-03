@@ -19,7 +19,7 @@ The client SHALL export `GatewayOptions`, a provider option for the `gateway` na
 
 #### Scenario: Typed Vertex accounts match the pinned client
 - **WHEN** the typed Go client and pinned TypeScript client send equivalent mixed-provider BYOK requests with ordered Vertex accounts in unary and streaming modes
-- **THEN** both captures SHALL use the existing `vertex/<model>` header value and the same `providerOptions.gateway.byok.vertex` array of `project`, `location` and `googleCredentials: { clientEmail, privateKey }` objects in account order
+- **THEN** both captures SHALL preserve the `vertex/anthropic/<model>` selector in the existing model header and the same `providerOptions.gateway.byok.vertex` array of `project`, `location` and `googleCredentials: { clientEmail, privateKey }` objects in account order
 - **AND** unset direct-account fields SHALL NOT appear on those Vertex objects and unset Vertex fields SHALL NOT appear on direct Anthropic or OpenAI objects
 - **AND** existing valid typed direct-account JSON SHALL be unchanged, and the Apache-licensed client SHALL NOT import the Gateway server
 - **AND** no client-side OAuth, account selection, or extra Gateway request SHALL be introduced; local request metadata SHALL remain caller-owned

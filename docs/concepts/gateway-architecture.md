@@ -467,7 +467,9 @@ and the verified token, not from a caller choosing a different model name:
   constructs one chain of request-local Anthropic, OpenAI or Claude on Vertex
   accounts. The selection carries the expected destination at each position,
   and the runtime checks the observed attempts against those destinations.
-  It never consults a catalog or falls back to server-held identities. Direct
+  Vertex uses `vertex/anthropic/<model>` for both requested and fallback
+  selectors; attribution keeps `vertex`, `anthropic` and the bare model
+  separate. It never consults a catalog or falls back to server-held identities. Direct
   accounts can use a listed custom endpoint. Each Vertex attempt uses an
   explicit service-account key reconstructed from the typed request, with
   fixed Google OAuth and Vertex endpoints. Its token source belongs to that

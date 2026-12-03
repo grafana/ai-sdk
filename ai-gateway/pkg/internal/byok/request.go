@@ -28,16 +28,25 @@ const (
 	Vertex    Provider = "vertex"
 )
 
-// Destination is one native provider/model of a request and its ordered
-// accounts.
+type vertexPublisher string
+
+const vertexPublisherAnthropic vertexPublisher = "anthropic"
+
+// Destination is one request selector with its native model and ordered accounts.
 type Destination struct {
-	Provider Provider
-	Model    string
-	Accounts []account
+	Provider  Provider
+	Publisher vertexPublisher
+	Model     string
+	Accounts  []account
 }
 
-// Selector returns the destination's provider/model selector.
-func (d Destination) Selector() string { return string(d.Provider) + "/" + d.Model }
+// Selector returns the destination's request selector.
+func (d Destination) Selector() string {
+	if d.Publisher != "" {
+		return string(d.Provider) + "/" + string(d.Publisher) + "/" + d.Model
+	}
+	return string(d.Provider) + "/" + d.Model
+}
 
 // Request is a decoded BYOK request: the requested destination followed by one
 // destination per fallback model, in order.
@@ -69,45 +78,54 @@ func DecodeRequest(ctx context.Context, selector string, controls routing.Contro
 	if err := ctx.Err(); err != nil {
 		return Request{}, err
 	}
-	selected, model, ok := parseSelector(selector)
+	requested, ok := parseSelector(selector)
 	if !ok {
 		return Request{}, ErrInvalidSelector
 	}
-	configs, err := decodeAccounts(ctx, selected, controls.BYOK, endpoints, nativemodel.ValidateVertexKey)
-	if err != nil {
-		return Request{}, err
-	}
-	requested, err := destination(selected, model, configs)
-	if err != nil {
-		return Request{}, err
-	}
-	request := Request{Destinations: []Destination{requested}}
+	destinations := []Destination{requested}
 	seen := map[string]bool{selector: true}
 	for _, fallback := range controls.Models {
 		if err := ctx.Err(); err != nil {
 			return Request{}, err
 		}
-		name, model, ok := parseSelector(fallback)
-		if !ok {
-			return Request{}, ErrInvalidSelector
-		}
 		if seen[fallback] {
 			continue
 		}
-		seen[fallback] = true
-		next, err := destination(name, model, configs)
-		if err != nil {
-			return Request{}, err
+		next, ok := parseSelector(fallback)
+		if !ok {
+			return Request{}, ErrInvalidSelector
 		}
-		request.Destinations = append(request.Destinations, next)
+		seen[fallback] = true
+		destinations = append(destinations, next)
 	}
-	return request, nil
+	configs, err := decodeAccounts(ctx, requested.Provider, controls.BYOK, endpoints, nativemodel.ValidateVertexKey)
+	if err != nil {
+		return Request{}, err
+	}
+	for i := range destinations {
+		accounts := configs[destinations[i].Provider]
+		if len(accounts) == 0 {
+			return Request{}, fmt.Errorf("%w: gateway.byok requires accounts for each named provider", ErrInvalidRequest)
+		}
+		destinations[i].Accounts = accounts
+	}
+	return Request{Destinations: destinations}, nil
 }
 
-func parseSelector(selector string) (Provider, string, bool) {
+func parseSelector(selector string) (Destination, bool) {
 	name, model, ok := strings.Cut(selector, "/")
 	provider := Provider(name)
-	return provider, model, ok && model != "" && utf8.ValidString(selector) && supportedProvider(provider)
+	if !ok || model == "" || !utf8.ValidString(selector) || !supportedProvider(provider) {
+		return Destination{}, false
+	}
+	if provider != Vertex {
+		return Destination{Provider: provider, Model: model}, true
+	}
+	publisher, model, ok := strings.Cut(model, "/")
+	if !ok || vertexPublisher(publisher) != vertexPublisherAnthropic || model == "" {
+		return Destination{}, false
+	}
+	return Destination{Provider: provider, Publisher: vertexPublisher(publisher), Model: model}, true
 }
 
 func supportedProvider(name Provider) bool {
@@ -223,12 +241,4 @@ func validateAccounts(ctx context.Context, name Provider, accounts []requestAcco
 		accounts[i].BaseURL = endpoint
 	}
 	return nil
-}
-
-func destination(name Provider, model string, configs map[Provider][]account) (Destination, error) {
-	accounts := configs[name]
-	if len(accounts) == 0 {
-		return Destination{}, fmt.Errorf("%w: gateway.byok requires accounts for each named provider", ErrInvalidRequest)
-	}
-	return Destination{Provider: name, Model: model, Accounts: accounts}, nil
 }

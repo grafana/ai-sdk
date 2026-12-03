@@ -82,6 +82,9 @@ func newCandidate(destination Destination, account account, client *http.Client)
 	case OpenAI:
 		candidate, target = nativemodel.NewOpenAI(account.Config, destination.Model, client), execution.TargetOpenAI
 	case Vertex:
+		if destination.Publisher != vertexPublisherAnthropic {
+			return nil, ErrInvalidSelector
+		}
 		candidate = nativeoptions.Model{LanguageModel: vertexCandidate{account: account.vertex, modelID: destination.Model, client: client}, Validate: nativeoptions.Vertex}
 		target = execution.TargetAnthropic
 	default:

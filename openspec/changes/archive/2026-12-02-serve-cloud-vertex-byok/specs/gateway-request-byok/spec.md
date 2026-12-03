@@ -3,14 +3,14 @@
 ## MODIFIED Requirements
 
 ### Requirement: Authenticated request-only destination
-Authenticated BYOK SHALL use the shared engine's native provider/model selection without configured lookup, new selector grammar or extra byte ceilings. Native model suffixes and provider-owned availability SHALL remain unchanged.
+Authenticated BYOK SHALL use the shared engine's native model selection without configured lookup or extra byte ceilings. Native model suffixes and provider-owned availability SHALL remain unchanged.
 
 #### Scenario: Authenticated destination policy
 - **WHEN** a platform-verified user or service-account caller with BYOK access in `cloud` mode requests native BYOK inference
-- **THEN** Authenticated BYOK inference SHALL require a provider/model selector in the existing ai-language-model-id header.
+- **THEN** BYOK inference SHALL require a selector in the existing `ai-language-model-id` header: `provider/model` for direct providers or `vertex/anthropic/model` for Vertex.
 - **AND** The selector SHALL be valid UTF-8, have a supported case-sensitive provider prefix before the first slash and a nonempty native-model suffix.
-- **AND** The service SHALL reuse the request-only engine's decoder and the existing whole-request and HTTP header bounds without adding selector grammar or a separate byte ceiling.
-- **AND** The suffix SHALL be preserved, including additional slashes, as model data rather than a URL.
+- **AND** The service SHALL reuse the request-only decoder and the existing whole-request and HTTP header bounds without a separate byte ceiling.
+- **AND** The native model suffix after any required publisher segment SHALL be preserved, including additional slashes, as model data rather than a URL.
 - **AND** Supported providers SHALL be `anthropic`, `openai` and `vertex`, using direct Anthropic Messages, OpenAI Responses and Claude on Vertex respectively.
 - **AND** The selector SHALL NOT resolve configured models, aliases, provider instances, endpoints, defaults or fallback routes.
 - **AND** Advisory native model lists SHALL NOT act as a configured-catalog allowlist.
@@ -68,7 +68,7 @@ The BYOK engine SHALL select a supported native provider/model from request data
 - **THEN** When invoked by a host selector, the internal BYOK engine SHALL require a provider/model selector in the existing ai-language-model-id header.
 - **AND** The selector SHALL be valid UTF-8, have a supported case-sensitive provider prefix before the first slash and a nonempty native-model suffix.
 - **AND** Existing HTTP header limits SHALL apply without an additional engine-specific byte ceiling.
-- **AND** The suffix SHALL be preserved, including additional slashes, as model data rather than a URL.
+- **AND** Vertex selectors SHALL require the explicit publisher specified by the Vertex request-account contract. The native model suffix after any required publisher segment SHALL be preserved, including additional slashes, as model data rather than a URL.
 - **AND** Supported providers SHALL be `anthropic`, `openai` and `vertex`, using direct Anthropic Messages, OpenAI Responses and Claude on Vertex respectively.
 - **AND** The selector SHALL NOT resolve configured models, aliases, provider instances, endpoints, defaults or fallback routes.
 - **AND** An explicitly submitted `baseURL` on a provider that supports it SHALL be governed by the operator's custom endpoint list; Vertex does not support `baseURL`. No configured provider or catalog SHALL supply an endpoint or account.
@@ -302,7 +302,14 @@ On direct Anthropic and OpenAI accounts, `baseURL` SHALL follow the custom endpo
 ## ADDED Requirements
 
 ### Requirement: Vertex request accounts
-A Cloud request SHALL use only its supplied Vertex accounts for a `vertex/<model>` destination. Each account SHALL specify `project`, `location` and `googleCredentials` with `clientEmail` and `privateKey`. Each account SHALL pass local service-account key and destination validation before any account attempt; there is no live validation or discovery.
+A Cloud request SHALL use only its supplied Vertex accounts for a `vertex/anthropic/<model>` destination. Each account SHALL specify `project`, `location` and `googleCredentials` with `clientEmail` and `privateKey`. Each account SHALL pass local service-account key and destination validation before any account attempt; there is no live validation or discovery.
+
+#### Scenario: Publisher-qualified Vertex selection
+- **WHEN** the requested selector or a selector in `gateway.models` starts with `vertex/`
+- **THEN** it SHALL have the form `vertex/anthropic/<model>`, with the exact case-sensitive publisher `anthropic` and a nonempty model remainder
+- **AND** a missing, empty or unsupported publisher or missing model SHALL produce the existing fixed selector error before account validation or provider I/O; there is no legacy `vertex/<model>` alias or publisher inference
+- **AND** only the remainder SHALL reach the native Claude resolver, as model data with any additional slashes preserved and escaped by the adapter
+- **AND** `byok.vertex`, `order` and `only` SHALL use the provider slug `vertex`; publisher SHALL NOT become a credential field or another account population
 
 #### Scenario: Complete map validation before I/O
 - **WHEN** any supplied Vertex account, even an unused one, has missing or malformed required fields, invalid key material, or invalid project or location
@@ -361,7 +368,8 @@ Vertex BYOK SHALL use the existing observed-attempt and capture contracts withou
 
 #### Scenario: Requested and native identity stay separate
 - **WHEN** a mixed routed request attempts a Vertex account
-- **THEN** published execution and routing evidence SHALL identify that attempt with the `vertex` slug and native model suffix, only if observation matches the composed chain
+- **THEN** observed request and fallback selectors in execution and routing evidence SHALL retain the full `vertex/anthropic/<model>` route
+- **AND** a matched physical attempt SHALL report `provider: vertex`, `publisher: anthropic` and the bare native model ID separately, only if observation matches the composed chain; non-Vertex attempts SHALL omit publisher
 - **AND** the evidence SHALL show only observed outcomes, with no canonical model, provider instance, project, location, account identifier or credential; selection SHALL NOT imply stream completion
 - **AND** supported native response model, content, options, warnings, usage and metadata SHALL retain their existing semantics
 

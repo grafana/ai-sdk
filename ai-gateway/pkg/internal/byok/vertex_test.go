@@ -57,7 +57,7 @@ func TestDecodeRequest_VertexAccountControls(t *testing.T) {
 		{"missing Google key cannot use process identity", `"vertex":[{"project":"fixture-project","location":"global"}]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			request, err := decodeListed("vertex/native/model", json.RawMessage(`{"byok":{`+tc.accounts+`}}`), endpoints)
+			request, err := decodeListed("vertex/anthropic/native/model", json.RawMessage(`{"byok":{`+tc.accounts+`}}`), endpoints)
 			if tc.rejected {
 				require.ErrorIs(t, err, ErrInvalidRequest)
 				assert.NotContains(t, err.Error(), "private-fixture-marker")
@@ -68,6 +68,7 @@ func TestDecodeRequest_VertexAccountControls(t *testing.T) {
 			require.Len(t, request.Destinations, 1)
 			dest := request.Destinations[0]
 			assert.Equal(t, "native/model", dest.Model)
+			assert.Equal(t, "vertex/anthropic/native/model", dest.Selector())
 			require.Len(t, dest.Accounts, 1)
 			var safeDoc map[string]string
 			require.NoError(t, json.Unmarshal([]byte(dest.Accounts[0].vertex.ServiceAccountKey), &safeDoc))
@@ -126,7 +127,7 @@ func TestVertexCandidate_FixedDestinationsAndHeaders(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			model := newTestModel(t, "vertex/unknown/model", wire, client)
+			model := newTestModel(t, "vertex/anthropic/unknown/model", wire, client)
 			require.Error(t, invokeTestModel(ctx, model, false, options))
 			assert.Zero(t, redirects.Load())
 			if tc.rejectHeader {
@@ -213,7 +214,7 @@ func TestVertexAccount_ExchangeErrorsBeforeFallbackObservation(t *testing.T) {
 					"models": []string{"anthropic/backup"},
 				})
 				require.NoError(t, err)
-				chain := newTestModel(t, "vertex/"+model, encoded, client)
+				chain := newTestModel(t, "vertex/anthropic/"+model, encoded, client)
 				var attempts []fallback.Attempt
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()

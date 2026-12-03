@@ -22,7 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const vertexBYOKModel = "vertex/claude-sonnet-4-6"
+const vertexBYOKModel = "vertex/anthropic/claude-sonnet-4-6"
 const vertexBYOKNativeResponse = `{"id":"msg_vertex","type":"message","role":"assistant","model":"actual-vertex-model","content":[{"type":"text","text":"vertex answer"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":1}}`
 
 func TestGateway_VertexBYOK(t *testing.T) {

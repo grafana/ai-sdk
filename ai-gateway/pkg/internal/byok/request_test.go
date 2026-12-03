@@ -168,7 +168,7 @@ func TestDecodeRequest_RoutingRefusals(t *testing.T) {
 		{name: "fallback without split", raw: `{` + accounts + `,"models":["configured-alias"]}`, want: ErrInvalidSelector},
 		{name: "fallback with unsupported provider", raw: `{` + accounts + `,"models":["bedrock/y"]}`, want: ErrInvalidSelector},
 		{name: "fallback with empty model", raw: `{` + accounts + `,"models":["anthropic/"]}`, want: ErrInvalidSelector},
-		{name: "requested credentials precede fallback", raw: `{"byok":{"openai":[{"apiKey":"o"}]},"models":["bedrock/y"]}`, want: ErrInvalidRequest},
+		{name: "fallback selector precedes credentials", raw: `{"byok":{"openai":[{"apiKey":"o"}]},"models":["bedrock/y"]}`, want: ErrInvalidSelector},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := decodeGateway("anthropic/x", json.RawMessage(tc.raw))
@@ -180,6 +180,51 @@ func TestDecodeRequest_RoutingRefusals(t *testing.T) {
 			assert.NotContains(t, err.Error(), "dummy-secret")
 		})
 	}
+}
+
+func TestDecodeRequest_VertexAndDirectDestinations(t *testing.T) {
+	const direct = "anthropic/anthropic/direct/model"
+	const firstVertex = "vertex/anthropic/first/model"
+	const secondVertex = "vertex/anthropic/second/model"
+	raw, err := json.Marshal(map[string]any{
+		"byok": map[string]any{
+			"anthropic": []map[string]string{{"apiKey": "direct"}},
+			"vertex":    []vertexRequestAccount{vertexTestAccount(t), vertexTestAccount(t)},
+		},
+		"models": []string{firstVertex, secondVertex, firstVertex},
+	})
+	require.NoError(t, err)
+	request, err := decodeGateway(direct, raw)
+	require.NoError(t, err)
+	require.Len(t, request.Destinations, 3)
+	assert.Equal(t, direct, request.Destinations[0].Selector())
+	assert.Equal(t, "anthropic/direct/model", request.Destinations[0].Model)
+	assert.Equal(t, firstVertex, request.Destinations[1].Selector())
+	assert.Equal(t, secondVertex, request.Destinations[2].Selector())
+	assert.Equal(t, "first/model", request.Destinations[1].Model)
+	assert.Equal(t, "second/model", request.Destinations[2].Model)
+	assert.Same(t, &request.Destinations[1].Accounts[0], &request.Destinations[2].Accounts[0])
+	only := []string{"vertex"}
+	placements, err := routing.Compose(request.Groups(), &only, []string{"anthropic", "vertex"}, config.MaxProviderAttempts)
+	require.NoError(t, err)
+	assert.Equal(t, []routing.Placement{{Group: 1, Candidate: 0}, {Group: 1, Candidate: 1}, {Group: 2, Candidate: 0}, {Group: 2, Candidate: 1}}, placements)
+}
+
+func TestDecodeRequest_VertexPublisherBeforeCredentials(t *testing.T) {
+	const badKey = `"byok":{"anthropic":[{"apiKey":"direct"}],"vertex":[{"project":"fixture","location":"global","googleCredentials":{"clientEmail":"dummy@example.test","privateKey":"invalid-key"}}]}`
+	for _, invalid := range []string{"vertex", "vertex/claude-sonnet-4-6", "vertex/anthropic", "vertex/anthropic/", "vertex//model", "vertex/Anthropic/model", "vertex/google/model"} {
+		t.Run(invalid, func(t *testing.T) {
+			_, err := decodeGateway(invalid, json.RawMessage(`{`+badKey+`}`))
+			require.ErrorIs(t, err, ErrInvalidSelector)
+			fallback, err := json.Marshal([]string{invalid})
+			require.NoError(t, err)
+			_, err = decodeGateway("anthropic/direct/model", json.RawMessage(`{`+badKey+`,"models":`+string(fallback)+`}`))
+			require.ErrorIs(t, err, ErrInvalidSelector)
+		})
+	}
+	_, err := decodeGateway("vertex/anthropic/model", json.RawMessage(`{`+badKey+`}`))
+	require.ErrorIs(t, err, ErrInvalidRequest)
+	require.NotErrorIs(t, err, ErrInvalidSelector)
 }
 
 func TestDecodeRequest_LargeFallbackAccounts(t *testing.T) {
