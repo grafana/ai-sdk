@@ -91,7 +91,13 @@ func checkEndpoints(file config.File, endpoints outbound.CustomEndpoints) error 
 func convert(spec v1alpha1.Spec) config.File {
 	file := config.File{Providers: make(map[string]config.Provider, len(spec.Providers)), Models: make(map[string]config.Model, len(spec.Models))}
 	for name, provider := range spec.Providers {
-		file.Providers[name] = config.Provider{Type: provider.Type, BaseURL: deref(provider.BaseURL), ProviderName: deref(provider.ProviderName), SupportsStructuredOutputs: deref(provider.SupportsStructuredOutputs)}
+		file.Providers[name] = config.Provider{
+			Type:                      provider.Type,
+			BaseURL:                   deref(provider.BaseURL),
+			ProviderName:              deref(provider.ProviderName),
+			SupportsStructuredOutputs: deref(provider.SupportsStructuredOutputs),
+			UseMaxCompletionTokens:    deref(provider.UseMaxCompletionTokens),
+		}
 	}
 	for id, model := range spec.Models {
 		converted := config.Model{Name: model.Name, Primary: target(model.Primary), Aliases: slices.Clone(model.Aliases)}

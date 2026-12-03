@@ -2028,6 +2028,30 @@ func TestBuildRequest_TopLevelProviderOptionsDoNotOverrideActiveToolConfig(t *te
 	assert.Equal(t, "weather", config.Tools[0].ToolSpec.Name)
 }
 
+func TestBuildRequest_ExtensionEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		options provider.ProviderOptions
+		want    string
+	}{
+		{"no extension", nil, ""},
+		{"opaque tool config without generated tools", provider.BuildProviderOptions(provider.RawProviderOption{
+			Key: "amazonBedrock",
+			Raw: json.RawMessage(`{"toolConfig":{"custom":{"n":9007199254740993}}}`),
+		}), `{"custom":{"n":9007199254740993}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _, _ := mustBuildRequest(t, testAnthropicModel, provider.CallOptions{
+				Prompt: []provider.Message{provider.UserText("x")}, ProviderOptions: tc.options,
+			})
+			fields := marshalRequestBody(t, req)
+			assert.Equal(t, "[]", string(fields["system"]))
+			assert.Equal(t, tc.want, string(fields["toolConfig"]))
+			assert.NotContains(t, fields, "requestMetadata")
+		})
+	}
+}
+
 func TestBuildRequest_ServiceTierPassthrough(t *testing.T) {
 	bo := BedrockOptions{ServiceTier: "priority"}
 	req, _, _ := mustBuildRequest(t, testAnthropicModel, provider.CallOptions{

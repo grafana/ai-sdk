@@ -24,6 +24,8 @@ func TestBedrockOperatorConfig(t *testing.T) {
 		{"forbidden endpoint", "    region: us-east-2\n    baseURL: https://private.invalid\n", "amazon.nova-lite-v1:0", "only accept type and region"},
 		{"forbidden blank key", "    region: us-east-2\n    apiKeyEnv: ''\n", "amazon.nova-lite-v1:0", "only accept type and region"},
 		{"forbidden false flag", "    region: us-east-2\n    supportsStructuredOutputs: false\n", "amazon.nova-lite-v1:0", "only accept type and region"},
+		{"foreign completion token setting", "    region: us-east-2\n    useMaxCompletionTokens: true\n", "amazon.nova-lite-v1:0", "only accept type and region"},
+		{"foreign completion token setting false", "    region: us-east-2\n    useMaxCompletionTokens: false\n", "amazon.nova-lite-v1:0", "only accept type and region"},
 		{"prompt ARN refused", "    region: us-east-2\n", "arn:aws:bedrock:us-east-2:123456789012:prompt/ABCDEFGHIJ:1", ".model"},
 		{"path refused", "    region: us-east-2\n", "amazon.nova-lite-v1:0/converse", ".model"},
 	} {
@@ -46,6 +48,14 @@ func TestBedrockOperatorConfig(t *testing.T) {
 			assert.Equal(t, ResolvedProvider{Type: "bedrock", Region: catalog.Providers["aws"].Region}, resolved["aws"])
 		})
 	}
+}
+
+func TestBedrockOperatorConfig_RejectsCompatibleTokenFieldInTypedCatalog(t *testing.T) {
+	file := File{
+		Providers: map[string]Provider{"aws": {Type: "bedrock", Region: "us-east-2", UseMaxCompletionTokens: true}},
+		Models:    map[string]Model{"assistant": {Name: "Assistant", Primary: Primary{Provider: "aws", Model: "amazon.nova-lite-v1:0"}}},
+	}
+	require.ErrorContains(t, file.Validate(), "providers.aws bedrock only accepts type and region")
 }
 
 func TestBedrockOperatorConfig_DoesNotValidateExtensionSettings(t *testing.T) {

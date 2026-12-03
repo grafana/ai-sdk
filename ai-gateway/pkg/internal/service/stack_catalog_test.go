@@ -193,7 +193,7 @@ func TestSelectStackCatalog_UnlistedCustomEndpoint(t *testing.T) {
 	selected, err := selectStackCatalog(stack, "local/org/new", stackGateway(`{"only":["acme"]}`), listedEndpoints(t), builds.build)
 	require.NoError(t, err)
 	assert.Equal(t, "local/org/new", selected.ID)
-	assert.Equal(t, []config.ResolvedProvider{{Type: "openai-compatible", APIKey: "local-catalog-key", BaseURL: "https://llm.example.com/v1", ProviderName: "acme", SupportsStructuredOutputs: true}}, builds.configs)
+	assert.Equal(t, []config.ResolvedProvider{{Type: "openai-compatible", APIKey: "local-catalog-key", BaseURL: "https://llm.example.com/v1", ProviderName: "acme", SupportsStructuredOutputs: true, UseMaxCompletionTokens: true}}, builds.configs)
 
 	builds = &recordedConfigs{}
 	_, err = selectStackCatalog(stack, "local/org/blocked", nil, listedEndpoints(t), builds.build)
