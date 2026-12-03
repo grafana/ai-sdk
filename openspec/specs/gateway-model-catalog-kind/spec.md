@@ -17,11 +17,11 @@ The Gateway's API group SHALL serve a namespaced `ModelCatalog` kind in version 
 - **THEN** the platform SHALL refuse it
 
 #### Scenario: Operator catalog document as a spec
-- **WHEN** a valid operator catalog document without `apiKeyEnv`, whose custom endpoints are listed, is used as a `spec` together with one secure value per provider
+- **WHEN** a valid operator catalog document uses only stack-supported settings, omits `apiKeyEnv`, and is submitted as a `spec` with listed custom endpoints and one secure value per provider
 - **THEN** the catalog SHALL be accepted
 
 ### Requirement: Stack catalog provider policy
-Admission SHALL accept only provider types `anthropic`, `openai` and `openai-compatible`, and provider names that are DNS labels: 1 to 63 lowercase ASCII letters, digits or `-`, starting and ending with a letter or digit.
+Admission SHALL accept only provider types `anthropic`, `openai`, `openai-compatible` and `vertex`, and provider names that are DNS labels: 1 to 63 lowercase ASCII letters, digits or `-`, starting and ending with a letter or digit.
 
 #### Scenario: Compatible provider type
 - **WHEN** a catalog provider has type `openai-compatible` with a listed `baseURL`
@@ -63,7 +63,7 @@ A stack catalog SHALL require `spec.providers` and `spec.models` maps with at le
 - **THEN** the write SHALL be refused
 
 ### Requirement: One secure value per provider
-Each provider's API key SHALL be a secure value whose key is the provider name. After an operation, the resource's secure keys and its providers SHALL match one to one. Reads SHALL return only secure value names, never the key.
+Each provider's credential SHALL be a secure value whose key is the provider name. After an operation, the resource's secure keys and its providers SHALL match one to one. In catalog responses, secure values SHALL contain only their names, never credential material.
 
 #### Scenario: Key created inline
 - **WHEN** a writer creates a catalog with `secure.<provider>.create`
@@ -198,7 +198,7 @@ Operator documentation SHALL explain managing catalogs from the app, which roles
 - **THEN** it SHALL say that stack catalogs are stored `ModelCatalog` resources the Gateway serves, and link to their documentation
 
 ### Requirement: Endpoint and compatibility fields
-The kind schema SHALL keep `baseURL`, `providerName` and `supportsStructuredOutputs`, so pruning cannot drop them before admission. Admission SHALL apply the operator catalog's rules to them: `openai-compatible` requires `baseURL`, and only it may set the other two. A `baseURL` SHALL pass the operator endpoint form checks, and a custom one, other than its type's native default, SHALL be listed in `custom_endpoints`.
+The kind schema SHALL keep `baseURL`, `providerName` and `supportsStructuredOutputs`, so pruning cannot drop them before admission. For providers other than Vertex, admission SHALL apply the operator catalog's rules to them: `openai-compatible` requires `baseURL`, and only it may set the other two. A `baseURL` SHALL pass the operator endpoint form checks, and a custom one, other than its type's native default, SHALL be listed in `custom_endpoints`. A Vertex provider SHALL NOT set these fields.
 
 #### Scenario: Listed Anthropic endpoint
 - **WHEN** an `anthropic` provider sets a `baseURL` the list holds
@@ -236,7 +236,7 @@ A `ModelCatalog` provider SHALL accept optional `serveAllModels` (boolean) and `
 - **THEN** the write SHALL be accepted and a read SHALL return those IDs without enabling unlisted models
 
 ### Requirement: Validate provider blocklists
-Each provider's `modelBlocklist` SHALL contain at most 128 distinct, exact, case-sensitive backend IDs. Each ID SHALL meet the shared public model-ID grammar and 320-byte bound. Admission SHALL reject invalid fields and a blocklist entry that equals a listed primary or fallback target's backend ID for that provider instance, regardless of the switch. Refusals SHALL identify the field without echoing the blocked ID or keys.
+Each `modelBlocklist` SHALL contain at most 128 distinct literal backend IDs within the public-ID bounds. For Vertex, entries SHALL use `<publisher>/<bare-model-id>` with a supported publisher. Admission SHALL reject blocked listed targets even with unlisted serving off. Compare exact IDs for other providers; for Vertex, compare within the same publisher using the resolved model ID. Refusals SHALL name the field without echoing its value or keys.
 
 #### Scenario: Wrong field type
 - **WHEN** a write supplies either setting with the wrong type
@@ -253,3 +253,81 @@ Each provider's `modelBlocklist` SHALL contain at most 128 distinct, exact, case
 #### Scenario: Same backend ID on another instance
 - **WHEN** a listed target uses an ID blocked only by a different instance, even of the same provider type
 - **THEN** the blocklist conflict check SHALL accept the write
+
+#### Scenario: Vertex model spellings resolve to the same backend
+- **WHEN** a saved Vertex provider blocks `anthropic/claude-sonnet-4-5@20250929` and a primary or fallback on that instance uses `publisher: anthropic` and `model: claude-sonnet-4-5`, or the model spellings are reversed
+- **THEN** admission SHALL refuse the write with `400` even when unlisted serving is off
+
+#### Scenario: Missing or unsupported publisher in a Vertex exclusion
+- **WHEN** a saved Vertex blocklist entry is a bare model ID, uses an unsupported publisher, or does not identify one valid bare model after the publisher
+- **THEN** admission SHALL refuse the blocklist entry
+
+### Requirement: Vertex provider destination
+A saved `vertex` provider SHALL require public `project` and `location` using the shared Vertex project path-segment and location DNS-label validation. These fields SHALL be reserved for Vertex. Vertex SHALL serve Claude and SHALL NOT accept `baseURL`, compatibility options, or meaningful controls that choose a credential source, token endpoint or quota project. Unrelated fields SHALL retain ordinary additive JSON handling.
+
+#### Scenario: Invalid or overridden destination
+- **WHEN** a writer omits a required destination field, sets an invalid destination or supplies a Vertex endpoint even if allowlisted for another provider
+- **THEN** admission SHALL refuse the write with a field-path error that does not echo the value, without contacting the provider
+
+#### Scenario: Known forbidden destination and credential fields survive schema pruning
+- **WHEN** a writer supplies a nonempty `tokenURI`, `token_uri`, or `credentialFile` on a saved provider
+- **THEN** the generated schema SHALL preserve the field for admission to refuse it without echoing its value
+
+### Requirement: Validate new inline Vertex credentials
+Vertex SHALL require a service-account credential as a JSON string with `clientEmail` and `privateKey` in `secure.<instance>.create` on creation. Admission SHALL apply existing write limits and validate new inline credentials offline. It SHALL NOT decrypt retained values, contact Google, or claim to verify remote key acceptance, IAM, model availability, quota, or billing.
+
+#### Scenario: Save a Vertex provider
+- **WHEN** a writer saves a named Vertex provider with valid public fields and a locally valid inline credential
+- **THEN** the write SHALL succeed without provider requests and subsequent reads SHALL return the public fields and only the opaque name of the secure value
+
+#### Scenario: Malformed credential or alternate credential source
+- **WHEN** a writer supplies a malformed inline Vertex credential or meaningful controls such as a token URI or a credential file
+- **THEN** admission SHALL refuse the write with a field-path error, without echoing credential fields, values or parser details in the response or plugin logs
+
+### Requirement: Replace credentials on Vertex type transitions
+Updating an existing provider instance into or out of type `vertex` SHALL require a new inline credential in `secure.<instance>.create`. An update that keeps the provider type SHALL retain the ordinary secure-value merge semantics. Admission SHALL NOT reinterpret a previously stored credential across a Vertex type transition.
+
+#### Scenario: Change provider type and retain the old key
+- **WHEN** a writer changes a provider's type into or out of Vertex and omits `secure` or repeats its previous secure value name
+- **THEN** admission SHALL refuse the write with a field-path error
+
+#### Scenario: Edit public fields without changing type
+- **WHEN** a writer updates a Vertex provider's project or location while omitting its secure entry
+- **THEN** the write SHALL retain the existing secure value without decrypting or probing it
+
+### Requirement: Explicit publisher on saved Vertex targets
+Every saved primary and fallback that references a Vertex provider SHALL specify the case-sensitive publisher `anthropic` with a bare Vertex model ID. The schema SHALL retain publisher on targets and preserve a supplied connection-level publisher for admission to refuse. Other provider targets SHALL NOT specify publisher. A model-less Vertex connection SHALL require no publisher.
+
+#### Scenario: Vertex primary or fallback lacks a supported publisher
+- **WHEN** a writer supplies a Vertex primary or fallback with the publisher missing, empty, or not exactly `anthropic`
+- **THEN** admission SHALL return a fixed field-path `400` without contacting a provider
+
+#### Scenario: Publisher is set on the connection
+- **WHEN** a writer sets the provider's publisher instead of the target's
+- **THEN** admission SHALL refuse the connection-level field
+
+#### Scenario: Add the publisher to retained targets
+- **WHEN** a writer updates an existing Vertex catalog to add the supported publisher and does not replace the saved credential
+- **THEN** the ordinary secure-value retention rules SHALL apply
+
+### Requirement: Listed Anthropic candidate policies
+The `ModelCatalog` kind SHALL store optional `skills` and `serverFallbacks` policies on `primary` and `fallback` targets. The fields SHALL use the operator policy shapes and shared validation, including the Anthropic provider type requirement and equal policies on repeated provider-instance and backend-model destinations. Omitted policies SHALL grant nothing. Admission refusals SHALL identify the failing field without returning policy values or secure values.
+
+#### Scenario: Both policies survive a catalog write
+- **WHEN** a catalog writer configures valid policies on Anthropic primary and fallback targets
+- **THEN** create and update SHALL accept the catalog and an authorized resource read SHALL return the policies on those targets
+
+#### Scenario: Invalid policy
+- **WHEN** a policy is malformed, is on a non-Anthropic target, or differs between two listed targets for the same provider instance and backend model
+- **THEN** the write SHALL be refused without echoing policy or secure values
+
+### Requirement: Server-side fallback respects the provider blocklist
+A listed candidate SHALL NOT allow an explicit Anthropic server-fallback model whose backend ID exactly matches an entry in its provider instance's `modelBlocklist`. A candidate on an instance with a non-empty blocklist SHALL NOT set `serverFallbacks.allowDefault: true`, because Anthropic chooses the model. Admission and the shared stored-catalog check SHALL enforce both rules regardless of `serveAllModels`.
+
+#### Scenario: Explicit overlap or unchecked default
+- **WHEN** a primary or fallback target allows an explicitly blocked model or enables default on an instance with a non-empty blocklist
+- **THEN** the catalog SHALL be refused without echoing the fallback IDs, blocked IDs or keys
+
+#### Scenario: Different provider instance
+- **WHEN** an allowed fallback model is blocked only on a different instance, or only another instance has a blocklist and the candidate allows default
+- **THEN** the blocklist check SHALL accept the policy

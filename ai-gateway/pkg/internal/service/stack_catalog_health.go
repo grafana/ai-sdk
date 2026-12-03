@@ -80,8 +80,12 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 
 	names := slices.Sorted(maps.Keys(file.Providers))
 	targets := make(map[string]map[string]struct{}, len(names))
+	probeNames := make([]string, 0, min(len(names), healthMaxProviders))
 	for _, name := range names {
 		targets[name] = make(map[string]struct{})
+		if len(probeNames) < healthMaxProviders && supportsCatalogListing(file.Providers[name].Type) {
+			probeNames = append(probeNames, name)
+		}
 	}
 	for _, model := range file.Models {
 		targets[model.Primary.Provider][model.Primary.Model] = struct{}{}
@@ -90,14 +94,19 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 		}
 	}
 
-	containsKey := listingKeyMatcher(keys)
-	results := make([]providerHealth, min(len(names), healthMaxProviders))
+	containsKey := catalogListingKeyMatcher(stack, file, keys)
+	results := make([]providerHealth, len(probeNames))
 	var workers sync.WaitGroup
 	for worker := range min(healthProviderWorkers, len(results)) {
 		workers.Go(func() {
 			for i := worker; i < len(results) && ctx.Err() == nil; i += healthProviderWorkers {
-				name := names[i]
-				results[i] = c.list(ctx, resolveStackProvider(file.Providers[name], stack, name), targets[name], containsKey)
+				name := probeNames[i]
+				configured := file.Providers[name]
+				if configured.Type == "vertex" {
+					results[i] = c.vertexHealth(ctx, configured, string(stack.Keys[name]))
+				} else {
+					results[i] = c.list(ctx, resolveStackProvider(configured, stack, name), targets[name], containsKey)
+				}
 			}
 		})
 	}
@@ -105,9 +114,11 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 
 	providers := make(map[string]HealthStatus, len(names))
 	byName := make(map[string]providerHealth, len(results))
-	for i, name := range names {
+	for _, name := range names {
 		providers[name] = HealthNotChecked
-		if i < len(results) && results[i].status != "" {
+	}
+	for i, name := range probeNames {
+		if results[i].status != "" {
 			byName[name] = results[i]
 			providers[name] = results[i].status
 		}

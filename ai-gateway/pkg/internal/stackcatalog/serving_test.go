@@ -20,14 +20,14 @@ func TestParse_ProviderServingPolicy(t *testing.T) {
 	spec.Providers["off"] = v1alpha1.Provider{Type: "openai", ServeAllModels: new(false), ModelBlocklist: []string{"org/blocked"}}
 	parsed, err := Parse(spec, []string{"anthropic", "openai", "second", "off"}, outbound.CustomEndpoints{})
 	require.NoError(t, err)
-	assert.False(t, parsed.AllowsUnlistedModel("openai", "org/blocked"))
-	assert.True(t, parsed.AllowsUnlistedModel("openai", "org/blocked-next"))
-	assert.True(t, parsed.AllowsUnlistedModel("openai", "org/Blocked"))
-	assert.True(t, parsed.AllowsUnlistedModel("second", "org/blocked"))
-	assert.False(t, parsed.AllowsUnlistedModel("second", "gpt-5"))
-	assert.False(t, parsed.AllowsUnlistedModel("off", "unlisted"))
-	assert.False(t, parsed.AllowsUnlistedModel("anthropic", "unlisted"))
-	assert.False(t, parsed.AllowsUnlistedModel("unknown", "unlisted"))
+	assert.False(t, parsed.AllowsUnlistedModel("openai", "", "org/blocked"))
+	assert.True(t, parsed.AllowsUnlistedModel("openai", "", "org/blocked-next"))
+	assert.True(t, parsed.AllowsUnlistedModel("openai", "", "org/Blocked"))
+	assert.True(t, parsed.AllowsUnlistedModel("second", "", "org/blocked"))
+	assert.False(t, parsed.AllowsUnlistedModel("second", "", "gpt-5"))
+	assert.False(t, parsed.AllowsUnlistedModel("off", "", "unlisted"))
+	assert.False(t, parsed.AllowsUnlistedModel("anthropic", "", "unlisted"))
+	assert.False(t, parsed.AllowsUnlistedModel("unknown", "", "unlisted"))
 }
 
 func TestParse_VersionedPublicID(t *testing.T) {

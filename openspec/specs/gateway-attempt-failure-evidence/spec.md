@@ -90,6 +90,11 @@ The Gateway SHALL protect exact configured API-key values in its produced native
 - **AND** changes to caller-owned configuration slices SHALL NOT change that policy; keys SHALL NOT enter discovery or request-selected catalog identity
 - **AND** static Gateway access keys SHALL remain outside this policy, preserving their authentication-owned hash-only storage without retaining raw copies for summary matching
 
+#### Scenario: Operator Vertex service-account key echo
+- **WHEN** the operator selects explicit service-account keys for Vertex instances
+- **THEN** the immutable policy SHALL protect the literal startup-resolved key documents and their decoded `private_key` values, including unused instances
+- **AND** this policy SHALL NOT enumerate deployment credentials or Google access tokens or treat project and account identifiers as secrets
+
 #### Scenario: Configured and BYOK callers receive summaries
 - **WHEN** message, type or string code contains an exact configured-key match
 - **THEN** every occurrence SHALL be replaced before publishing execution metadata or event-local nativeError, including after successful fallback

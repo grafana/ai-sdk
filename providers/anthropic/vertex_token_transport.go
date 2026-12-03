@@ -8,7 +8,7 @@ import (
 	"golang.org/x/oauth2"
 )
 
-func (m *model) oauthContext(ctx context.Context) context.Context {
+func (m *model) oauthContext(ctx context.Context, wait *vertexCredentialWait) context.Context {
 	base := m.httpClient
 	if base == nil {
 		base, _ = ctx.Value(oauth2.HTTPClient).(*http.Client)
@@ -21,23 +21,28 @@ func (m *model) oauthContext(ctx context.Context) context.Context {
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	client.Transport = vertexTokenTransport{base: transport, lifetime: ctx}
+	client.Transport = vertexTokenTransport{base: transport, lifetime: ctx, wait: wait}
 	return context.WithValue(ctx, oauth2.HTTPClient, &client)
 }
 
 type vertexTokenTransport struct {
 	base     http.RoundTripper
 	lifetime context.Context
+	wait     *vertexCredentialWait
 }
 
 func (t vertexTokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if err := t.lifetime.Err(); err != nil {
+	lifetime := t.lifetime
+	if t.wait != nil {
+		lifetime = t.wait.exchangeContext()
+	}
+	if err := lifetime.Err(); err != nil {
 		if r.Body != nil {
 			_ = r.Body.Close()
 		}
 		return nil, err
 	}
-	deadline, hasDeadline := t.lifetime.Deadline()
+	deadline, hasDeadline := lifetime.Deadline()
 	var ctx context.Context
 	var cancel context.CancelFunc
 	if hasDeadline {
@@ -45,8 +50,8 @@ func (t vertexTokenTransport) RoundTrip(r *http.Request) (*http.Response, error)
 	} else {
 		ctx, cancel = context.WithCancel(r.Context())
 	}
-	stop := context.AfterFunc(t.lifetime, func() {
-		if !hasDeadline || t.lifetime.Err() != context.DeadlineExceeded {
+	stop := context.AfterFunc(lifetime, func() {
+		if !hasDeadline || lifetime.Err() != context.DeadlineExceeded {
 			cancel()
 		}
 	})

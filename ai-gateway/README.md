@@ -75,9 +75,10 @@ models:
         model: gpt-5
 ```
 
-Each provider needs a `type` (`anthropic`, `openai` or `openai-compatible`)
-and an `apiKeyEnv`. An `openai-compatible` provider also needs a `baseURL`;
-the other types use it to replace the provider's default endpoint. Set
+`anthropic`, `openai` and `openai-compatible` providers require `apiKeyEnv`.
+An `openai-compatible` provider also needs `baseURL`; the other API-key types
+use it to replace the provider's default endpoint. For a `vertex` provider, see
+[Use Claude on Vertex AI in the operator catalog](../docs/guides/gateway-authentication.md#use-claude-on-vertex-ai-in-the-operator-catalog). Set
 `supportsStructuredOutputs: true` on an `openai-compatible` provider to send
 schema requests as JSON-schema response formats instead of JSON mode. It
 defaults to `false`, and setting it to `true` on other types fails at startup.
@@ -261,6 +262,8 @@ deletes the old secret, and deleting the catalog deletes its secrets.
 - Each provider needs exactly one secure value with the provider's name. Reads
   return secret names, never keys. Updates can omit `secure` to keep the stored
   keys, and `remove` a key only together with its provider.
+  See [Save a Claude on Vertex account](../docs/guides/gateway-authentication.md#save-a-claude-on-vertex-account)
+  for the Vertex API fields and write-only credential.
 - Catalogs aren't in folders. Viewers and Editors can read them (`aigateway:catalogreader`)
   and Admins can write them (`aigateway:catalogwriter`).
 - The Gateway validates every create and update, so writes fail while the
@@ -280,14 +283,17 @@ enable serving in one API update, set `serveAllModels: true` and optionally `mod
 on that provider in `spec.providers`.
 The blocklist applies to language-model routing and matches exact,
 case-sensitive backend IDs on that provider instance, not prefixes or other
-accounts. It does not cover provider-hosted tool options that name their own
+accounts. On Vertex, entries use `anthropic/<model-id>` and also match IDs
+that resolve to the same backend within that publisher.
+The blocklist does not cover provider-hosted tool options that name their own
 model. The blocklist stays saved when you turn unlisted serving off. A listed
 model's primary or fallback cannot use a blocked target. Removing a listed
 model does not block its backend ID; add the ID to the blocklist to stop
 serving it through that instance.
 
 Call an unlisted model as `<provider-instance>/<model-id>`, for example
-`team-openai/gpt-5` for the instance named `team-openai`. Catalog Chat
+`team-openai/gpt-5` for the instance named `team-openai`. Vertex requires
+`<provider-instance>/anthropic/<model-id>`. Catalog Chat
 Completions accepts the same selector in its `model` field. A listed ID or
 alias wins if it matches the full selector. If no listed ID or alias matches,
 a blocked selector returns `404 model_not_found`. Unlisted models have no
@@ -301,14 +307,16 @@ and best-effort, and provider failures do not hide configured models. An ID
 can be callable even if discovery omits it, as long as both the full selector
 and its backend ID fit the model ID format. Discovery reuses provider inventory
 for up to 30 seconds per catalog revision. The next admitted discovery after
-saving the catalog fetches fresh inventory. Health and the model picker query
-providers live and use separate
-admission from discovery.
+saving the catalog fetches fresh inventory. Live writer listings and health
+use separate admission from discovery. Opening the Vertex picker reads the
+Anthropic publisher listing with the saved account. It does not check project
+access or call a model.
 
 ### Custom endpoints
 
-Stored catalogs, and in `cloud` mode the accounts a caller brings, can set a
-`baseURL` other than the provider's own endpoint. The Gateway accepts only the
+Supported providers in stored catalogs and, in `cloud` mode, in the accounts
+a caller brings can set a `baseURL` other than the provider's own endpoint.
+Saved Vertex providers do not accept `baseURL`. The Gateway accepts only the
 endpoints the operator lists:
 
 ```ini
@@ -373,9 +381,25 @@ for example
 - This needs the Grafana version and feature toggles in
   [Requirements](#requirements). Grafana Cloud doesn't store secure values for
   plugin resources yet, so catalogs with keys are refused there.
-- Catalog models can't allow [agent skills](#allow-anthropic-agent-skills)
-  or [server-side fallbacks](#allow-anthropic-server-side-fallbacks) yet, so
-  they refuse both ([#781](https://github.com/grafana/ai-sdk/issues/781)).
+
+### Allow Anthropic skills and server-side fallback in a stack catalog
+
+Set [`skills`](#allow-anthropic-agent-skills) or
+[`serverFallbacks`](#allow-anthropic-server-side-fallbacks) on an Anthropic
+model's `primary` or a `fallback` entry through the ModelCatalog API. The
+policy shapes match the operator catalog. Targets for the same provider
+instance and backend model must agree on both policies. The catalog page
+preserves them on save; to retarget an entry with a policy, use the API.
+
+Without a policy, the candidate refuses that option. An unlisted
+`<instance>/<model>` selector never inherits policies from a listed model.
+For server-side fallback, explicit IDs must not match the instance's
+blocklist, and `allowDefault: true` requires an empty blocklist, even when
+the instance serves listed models only.
+
+A custom skill uses the candidate's saved provider key and is available to
+everyone who can call that candidate, subject to the key's Anthropic workspace
+permissions. Caller-supplied container IDs remain refused.
 
 ## Settings
 
