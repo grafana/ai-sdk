@@ -199,14 +199,22 @@ func TestCatalogVertexDiscoveryEvidenceAndCache(t *testing.T) {
 		}
 		return ids
 	}
-	const sonnet = "claude/claude-sonnet-4-6"
+	const sonnet = "claude/anthropic/claude-sonnet-4-6"
 	assert.Contains(t, ids(models), sonnet)
-	assert.Contains(t, ids(models), "claude/claude-opus-4-7")
-	assert.NotContains(t, ids(models), "claude/claude-sonnet-4-6@1234")
+	assert.Contains(t, ids(models), "claude/anthropic/claude-opus-4-7")
+	assert.NotContains(t, ids(models), "claude/claude-sonnet-4-6")
+	assert.NotContains(t, ids(models), "claude/anthropic/claude-sonnet-4-6@1234")
 	assert.Len(t, models, len(first.Spec.Models)+2)
 	body, err := (providerv4.DiscoveryProjection{}).ProjectDiscovery(models)
 	require.NoError(t, err)
 	assert.Contains(t, string(body), `"modelId":"`+sonnet+`"`)
+	for _, row := range models {
+		if row.ID == sonnet {
+			require.Len(t, row.Candidates, 1)
+			assert.Equal(t, config.VertexPublisherAnthropic, row.Candidates[0].Publisher)
+			assert.Equal(t, "claude-sonnet-4-6", row.Candidates[0].ModelID)
+		}
+	}
 	assert.Contains(t, string(body), `"description":"`+vertexDiscoveryHint+`"`)
 	for _, secret := range []string{"original", "first@example.invalid", "opaque+/%=", "publisherModels", "versionId"} {
 		assert.NotContains(t, string(body), secret)
@@ -232,12 +240,14 @@ func TestCatalogVertexDiscoveryPartialAndEligibility(t *testing.T) {
 	for _, tc := range []struct {
 		name, location, next string
 		block, shadow        bool
+		legacyShadow         bool
 		failNext, wantHint   bool
 		listings, exchanges  int32
 	}{
 		{name: "unmapped location", location: "us-central1"},
 		{name: "literal block", location: "us-east5", block: true},
 		{name: "configured alias shadow", location: "us-east5", shadow: true},
+		{name: "old-shaped alias does not shadow qualified ID", location: "us-east5", legacyShadow: true, wantHint: true, exchanges: 1, listings: 1},
 		{name: "ineligible mapping does not keep paging", location: "global", block: true, next: "never-fetch", exchanges: 1, listings: 1},
 		{name: "partial failed page not cached", location: "global", next: "continue", failNext: true, wantHint: true, exchanges: 2, listings: 4},
 		{name: "echoed bearer cursor not followed", location: "global", next: "prefix-cursor-test-bearer", wantHint: true, exchanges: 1, listings: 1},
@@ -249,13 +259,17 @@ func TestCatalogVertexDiscoveryPartialAndEligibility(t *testing.T) {
 			p := stack.Spec.Providers["claude"]
 			p.Location = new(tc.location)
 			if tc.block {
-				p.ModelBlocklist = []string{"claude-sonnet-4-6"}
+				p.ModelBlocklist = []string{"anthropic/claude-sonnet-4-6"}
 			}
 			stack.Spec.Providers["claude"] = p
-			const selector = "claude/claude-sonnet-4-6"
-			if tc.shadow {
+			const selector = "claude/anthropic/claude-sonnet-4-6"
+			if tc.shadow || tc.legacyShadow {
+				shadowed := selector
+				if tc.legacyShadow {
+					shadowed = "claude/claude-sonnet-4-6"
+				}
 				backup := stack.Spec.Models["balanced"]
-				backup.Aliases = append(backup.Aliases, selector)
+				backup.Aliases = append(backup.Aliases, shadowed)
 				stack.Spec.Models["balanced"] = backup
 			}
 			var exchanges, listings atomic.Int32
@@ -425,7 +439,7 @@ func TestCatalogVertexDiscovery_CursorOnlyAndSiblingCredentials(t *testing.T) {
 			rows, err := NewStackCatalogLister(transport, outbound.CustomEndpoints{}).ListModels(WithStackCatalog(ctx, stack))
 			require.NoError(t, err)
 			assert.Equal(t, tc.listings == 2, slices.ContainsFunc(rows, func(row catalog.ModelInfo) bool {
-				return row.ID == "claude/claude-sonnet-4-6"
+				return row.ID == "claude/anthropic/claude-sonnet-4-6"
 			}))
 			assert.EqualValues(t, 1, exchanges.Load())
 			assert.Equal(t, tc.listings, listings.Load())
@@ -439,7 +453,7 @@ func TestCatalogVertexDiscovery_IneligibleInstancesDoNotConsumeProbeSlots(t *tes
 		name := fmt.Sprintf("aa-vertex-%02d", i)
 		stack.Spec.Providers[name] = v1alpha1.Provider{
 			Type: "vertex", Project: new("saved-project"), Location: new("us-east5"),
-			ServeAllModels: new(true), ModelBlocklist: []string{"claude-sonnet-4-6"},
+			ServeAllModels: new(true), ModelBlocklist: []string{"anthropic/claude-sonnet-4-6"},
 		}
 		stack.Keys[name] = stack.Keys["claude"]
 	}

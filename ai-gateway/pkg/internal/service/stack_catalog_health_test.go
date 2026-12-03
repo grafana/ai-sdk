@@ -230,7 +230,7 @@ func TestCatalogHealthChecker_MixedProviderProbeSlots(t *testing.T) {
 		stack.Keys[name] = "extra-key"
 	}
 	route := stack.Spec.Models["balanced"]
-	route.Fallback = append(route.Fallback, v1alpha1.Target{Provider: "a-vertex", Model: "claude-sonnet-4-6"})
+	route.Fallback = append(route.Fallback, v1alpha1.Target{Provider: "a-vertex", Publisher: new("anthropic"), Model: "claude-sonnet-4-6"})
 	stack.Spec.Models["balanced"] = route
 	var direct, openAI, oauth, publisher atomic.Int32
 	checker := NewCatalogHealthChecker(selectionTransport(func(r *http.Request) (*http.Response, error) {

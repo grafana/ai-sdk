@@ -691,7 +691,7 @@ models:
   balanced:
     name: Operator collision
     aliases: [assistant]
-    primary: {provider: gcp, model: ${modelID}}
+    primary: {provider: gcp, publisher: anthropic, model: ${modelID}}
 `;
       gateway = await GatewayProcess.start(nativeProxyBinaryPath, fakeURL, [], {
         ...nativeProxyEnvironment(proxy.url, nativeVertexProxyCertificate),
@@ -715,7 +715,7 @@ models:
             apiVersion: "aigateway.ext.grafana.app/v1alpha1", kind: "ModelCatalog", metadata: { name },
             spec: {
               providers: { gcp: { type: "vertex", project: "saved-project", location: "global", serveAllModels } },
-              models: { balanced: { name: "Saved", aliases: ["assistant"], primary: { provider: "gcp", model } } },
+              models: { balanced: { name: "Saved", aliases: ["assistant"], primary: { provider: "gcp", publisher: "anthropic", model } } },
             },
             secure: { gcp: { create: JSON.stringify({ clientEmail: account.email, privateKey: account.privateKey }) } },
           }),
@@ -730,7 +730,7 @@ models:
       await save("team-b", other, modelID);
       await save("team-rejected", rejected, modelID);
       const rows = await fetchConfiguredModels({ baseURL: catalogURL("team-a"), headers });
-      assert.deepEqual(rows.models.map(row => row.gateway?.primary), [{ providerInstance: "gcp", provider: "vertex", providerModelId: modelID }]);
+      assert.deepEqual(rows.models.map(row => row.gateway?.primary), [{ providerInstance: "gcp", provider: "vertex", publisher: "anthropic", providerModelId: modelID }]);
       assert.equal(exchanges.length, 0);
       assert.equal(inference.length, 0);
 
@@ -751,10 +751,14 @@ models:
         if (new URL(input instanceof Request ? input.url : String(input)).pathname.endsWith("/config")) safe(await response.clone().text());
         return response;
       } });
-      const qualified = `gcp/${rotatedID}`;
+      const qualified = `gcp/anthropic/${rotatedID}`;
       const discovered = await ordinaryClient.getAvailableModels();
       assert.deepEqual(discovered.models.map(model => model.id), ["balanced", qualified]);
       assert.match(discovered.models[1].description ?? "", /project access not checked/);
+      const hinted = (await fetchConfiguredModels({ baseURL: catalogURL("team-a"), headers })).models.find(row => row.id === qualified);
+      assert.deepEqual(hinted?.gateway?.primary, { providerInstance: "gcp", provider: "vertex", publisher: "anthropic", providerModelId: rotatedID });
+      const legacy = await captureGoClient(goClientBinaryPath, { baseURL: catalogURL("team-a"), serviceAccountToken: TEST_TOKEN, modelID: `gcp/${rotatedID}`, mode: "generate", options });
+      assert.equal(legacy.error?.statusCode, 404);
       const [newUnary, newSSE] = await Promise.all([
         goCall("team-a", "generate"),
         streamText({ model: ordinaryClient(qualified), prompt: "after rotation", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) }).text,

@@ -15,6 +15,7 @@ import {
   ProviderType,
   quickAddError,
   quickModel,
+  vertexModelIDError,
   withModel,
   withProvider,
   withoutModel,
@@ -156,9 +157,15 @@ export function CatalogEditor({ spec, keys, health, readOnly, listingRevision, l
           onOpenModel={(id) => setDialog({ kind: 'model', id })}
           onRemoveModel={(id) => setDialog({ kind: 'removeModel', id })}
           onAddModel={(providerModel) =>
-            applyChange({ spec: withModel(spec, providerModel, quickModel(name, providerModel)), secure: {} })
+            applyChange({
+              spec: withModel(spec, providerModel, quickModel(name, providerModel, provider.type)),
+              secure: {},
+            })
           }
-          addError={(providerModel) => quickAddError(spec, providerModel)}
+          addError={(providerModel) =>
+            quickAddError(spec, providerModel) ??
+            (provider.type === ProviderType.Vertex ? vertexModelIDError(providerModel) : undefined)
+          }
           onSaveServing={(provider) => applyChange({ spec: withProvider(spec, name, provider), secure: {} })}
           onReplaceKey={() => setDialog({ kind: 'replaceKey', provider: name })}
           onEditVertex={() => setDialog({ kind: 'editVertex', provider: name })}

@@ -34,7 +34,11 @@ test('Grafana authorizes saved Vertex routes and retains only secure names on AP
     spec: {
       providers: { gcp: { type: 'vertex', project: 'e2e-saved-project', location: 'global' } },
       models: {
-        team: { name: 'Team', aliases: ['assistant'], primary: { provider: 'gcp', model: 'claude-sonnet-4-6' } },
+        team: {
+          name: 'Team',
+          aliases: ['assistant'],
+          primary: { provider: 'gcp', publisher: 'anthropic', model: 'claude-sonnet-4-6' },
+        },
       },
     },
   };
@@ -62,7 +66,12 @@ test('Grafana authorizes saved Vertex routes and retains only secure names on AP
       expect.objectContaining({
         id: 'team',
         gateway: expect.objectContaining({
-          primary: { providerInstance: 'gcp', provider: 'vertex', providerModelId: 'claude-sonnet-4-6' },
+          primary: {
+            providerInstance: 'gcp',
+            provider: 'vertex',
+            publisher: 'anthropic',
+            providerModelId: 'claude-sonnet-4-6',
+          },
         }),
       }),
     ]);
@@ -101,11 +110,26 @@ test('Grafana authorizes saved Vertex routes and retains only secure names on AP
     const hinted = await safeBody(await accounts.Editor.get(`${url}/config`), 200);
     expect(hinted.models).toEqual([
       expect.objectContaining({
-        id: 'gcp/claude-sonnet-4-6',
+        id: 'gcp/anthropic/claude-sonnet-4-6',
         description: 'Anthropic publisher listing; project access not checked',
+        gateway: expect.objectContaining({
+          primary: {
+            providerInstance: 'gcp',
+            provider: 'vertex',
+            publisher: 'anthropic',
+            providerModelId: 'claude-sonnet-4-6',
+          },
+        }),
       }),
       expect.objectContaining({ id: 'team' }),
     ]);
+    await safeBody(
+      await accounts.Editor.post(`${url}/language-model`, {
+        ...unknownCall,
+        headers: { ...unknownCall.headers, 'ai-language-model-id': 'gcp/claude-sonnet-4-6' },
+      }),
+      404
+    );
     const invoked = await safeBody(
       await accounts.Editor.post(`${url}/language-model`, {
         ...unknownCall,

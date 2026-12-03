@@ -82,12 +82,14 @@ describe('pages/NewCatalog', () => {
     const privateKey = '-----BEGIN PRIVATE KEY-----\ncreate-vertex-key\n-----END PRIVATE KEY-----\n';
 
     type(screen.getByRole('textbox', { name: /^Catalog name/ }), 'vertex-team');
-    fireEvent.click(screen.getByRole('radio', { name: 'Claude on Vertex AI' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Google Vertex AI' }));
+    expect(screen.getByText(/Claude via Anthropic/)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/publisher/i)).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Provider endpoint')).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/^API key/)).not.toBeInTheDocument();
     type(screen.getByLabelText('Service-account private key'), 'abandoned-vertex-key');
     fireEvent.click(screen.getByRole('radio', { name: 'Anthropic' }));
-    fireEvent.click(screen.getByRole('radio', { name: 'Claude on Vertex AI' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Google Vertex AI' }));
     expect(screen.getByLabelText('Service-account private key')).toHaveValue('');
 
     type(screen.getByLabelText('Google Cloud project'), 'saved-project');

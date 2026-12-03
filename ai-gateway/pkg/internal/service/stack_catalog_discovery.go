@@ -109,10 +109,10 @@ func (c *catalogDiscoveryListings) appendUnlistedModels(ctx context.Context, sta
 		probe := catalogDiscoveryProbe{name: name}
 		if provider.Type == "vertex" {
 			for _, id := range vertexDiscoveryIDs(provider.Location) {
-				selector := name + "/" + id
+				selector := name + "/" + vertexInventoryModelID(id)
 				if _, shadowed := index.canonical[selector]; !shadowed &&
 					!containsKey(selector) && !containsKey(vertexPublisherPrefix+id) &&
-					index.file.AllowsUnlistedModel(name, id) {
+					index.file.AllowsUnlistedModel(name, config.VertexPublisherAnthropic, id) {
 					probe.vertexIDs = append(probe.vertexIDs, id)
 				}
 			}
@@ -152,7 +152,12 @@ func (c *catalogDiscoveryListings) appendUnlistedModels(ctx context.Context, sta
 
 	for i, inventory := range inventories {
 		for _, model := range inventory {
-			selector := probes[i].name + "/" + model
+			isVertex := len(probes[i].vertexIDs) > 0
+			modelID := model
+			if isVertex {
+				modelID = vertexInventoryModelID(model)
+			}
+			selector := probes[i].name + "/" + modelID
 			if _, listed := index.canonical[selector]; listed || containsKey(selector) || config.ValidatePublicID(selector) != nil {
 				continue
 			}
@@ -161,7 +166,7 @@ func (c *catalogDiscoveryListings) appendUnlistedModels(ctx context.Context, sta
 				continue
 			}
 			info := catalog.ModelInfo{ID: selector, Name: model, Candidates: group.candidates}
-			if len(probes[i].vertexIDs) > 0 {
+			if isVertex {
 				info.Description = vertexDiscoveryHint
 			}
 			infos = append(infos, info)

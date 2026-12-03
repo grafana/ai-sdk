@@ -75,7 +75,12 @@ const storedVertex: ModelCatalog = {
   ...stored,
   spec: {
     providers: { studio: { type: 'vertex', project: 'saved-project', location: 'us-east5' } },
-    models: { balanced: { name: 'Balanced', primary: { provider: 'studio', model: 'claude-sonnet-4-6' } } },
+    models: {
+      balanced: {
+        name: 'Balanced',
+        primary: { provider: 'studio', publisher: 'anthropic', model: 'claude-sonnet-4-6' },
+      },
+    },
   },
   secure: { studio: { name: 'inline-studio' } },
 };
@@ -230,10 +235,68 @@ describe('pages/CatalogPage', () => {
       type(input, 'claude-manual-id@20250301');
       fireEvent.click(card('studio').getByRole('button', { name: 'Add model' }));
       await card('studio').findByRole('listitem', { name: 'claude-manual-id@20250301' });
+      expect(lastUpdate()[1].models['claude-manual-id@20250301'].primary).toEqual({
+        provider: 'studio',
+        publisher: 'anthropic',
+        model: 'claude-manual-id@20250301',
+      });
       expect(lastUpdate()[2]).toEqual({});
       expect(listProviderModels).not.toHaveBeenCalled();
     }
   );
+
+  test('selects the publisher separately on a Vertex primary and fallback', async () => {
+    signInAs(OrgRole.Admin, ALL);
+    jest.mocked(getModelCatalog).mockResolvedValue(storedVertex);
+    await openPage();
+    fireEvent.click(card('studio').getByRole('button', { name: 'balanced' }));
+    expect(dialog().getByRole('combobox', { name: 'Primary publisher' })).toHaveValue('Anthropic (Claude)');
+    fireEvent.click(dialog().getByRole('button', { name: 'Another provider model' }));
+    const fallbackProvider = dialog().getByRole('combobox', { name: 'Fallback 1 provider' });
+    fireEvent.keyDown(fallbackProvider, { key: 'ArrowDown' });
+    fireEvent.keyDown(fallbackProvider, { key: 'Enter' });
+    const fallbackPublisher = dialog().getByRole('combobox', { name: 'Fallback 1 publisher' });
+    expect(fallbackPublisher).toHaveValue('Anthropic (Claude)');
+    type(dialog().getByRole('textbox', { name: 'Fallback 1 model' }), 'anthropic/claude-haiku-4-5@20251001');
+    fireEvent.click(dialog().getByRole('button', { name: 'Save model' }));
+    expect(dialog().getByText('Enter the model ID without a publisher or path.')).toBeInTheDocument();
+    expect(updateModelCatalog).not.toHaveBeenCalled();
+    type(dialog().getByRole('textbox', { name: 'Fallback 1 model' }), 'claude-haiku-4-5@20251001');
+    fireEvent.click(await dialog().findByRole('button', { name: 'Save model' }));
+    await waitFor(() => expect(updateModelCatalog).toHaveBeenCalledTimes(1));
+    expect(lastUpdate()[1].models.balanced).toMatchObject({
+      primary: { provider: 'studio', publisher: 'anthropic', model: 'claude-sonnet-4-6' },
+      fallback: [{ provider: 'studio', publisher: 'anthropic', model: 'claude-haiku-4-5@20251001' }],
+    });
+    expect(lastUpdate()[2]).toEqual({});
+  });
+
+  test('stores an Anthropic blocklist entry on Vertex without moving the publisher to the connection', async () => {
+    signInAs(OrgRole.Admin, ALL);
+    jest.mocked(getModelCatalog).mockResolvedValue({
+      ...storedVertex,
+      spec: {
+        ...storedVertex.spec,
+        providers: { studio: { ...storedVertex.spec.providers.studio, serveAllModels: true } },
+      },
+    });
+    await openPage();
+    expect(card('studio').getByText(/studio\/anthropic\//)).toBeInTheDocument();
+    const input = card('studio').getByRole('combobox', { name: 'Add a blocked model ID' });
+    type(input, 'anthropic/claude-opus-4-7');
+    expect(card('studio').getByText('Enter the model ID without a publisher or path.')).toBeInTheDocument();
+    expect(card('studio').getByRole('button', { name: 'Add blocked ID' })).toBeDisabled();
+    type(input, 'claude-opus-4-7');
+    fireEvent.click(card('studio').getByRole('button', { name: 'Add blocked ID' }));
+    await card('studio').findByText('anthropic/claude-opus-4-7');
+    expect(lastUpdate()[1].providers.studio).toEqual({
+      ...storedVertex.spec.providers.studio,
+      serveAllModels: true,
+      modelBlocklist: ['anthropic/claude-opus-4-7'],
+    });
+    expect(lastUpdate()[2]).toEqual({});
+    expect(listProviderModels).not.toHaveBeenCalled();
+  });
 
   test('does not probe Vertex on arrival; explicit health shows listing-only success', async () => {
     signInAs(OrgRole.Admin, ALL);

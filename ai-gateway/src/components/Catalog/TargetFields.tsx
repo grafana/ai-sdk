@@ -2,7 +2,7 @@ import React, { ReactNode } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { Combobox, ComboboxOption, Field, Input, useStyles2 } from '@grafana/ui';
-import { FieldErrors, providerTypeLabel } from './catalogSpec';
+import { FieldErrors, providerTypeLabel, ProviderType, targetForProvider, VERTEX_ANTHROPIC } from './catalogSpec';
 import { Provider, Target } from '../../generated/modelcatalog/v1alpha1/types.spec.gen';
 
 interface Props {
@@ -29,6 +29,8 @@ export function TargetFields({ title, field, target, providers, errors, onChange
   }
   const providerError = errors[`${field}.provider`];
   const modelError = errors[`${field}.model`];
+  const publisherError = errors[`${field}.publisher`];
+  const vertex = providers[target.provider]?.type === ProviderType.Vertex;
 
   return (
     <div className={s.row}>
@@ -46,10 +48,23 @@ export function TargetFields({ title, field, target, providers, errors, onChange
           placeholder="Choose a provider"
           invalid={providerError !== undefined}
           disabled={disabled}
-          onChange={(option) => onChange({ ...target, provider: option.value })}
+          onChange={(option) => onChange(targetForProvider(option.value, target.model, providers[option.value]?.type))}
           onBlur={() => onLeave?.(`${field}.provider`)}
         />
       </Field>
+      {vertex && (
+        <Field label={`${title} publisher`} invalid={publisherError !== undefined} error={publisherError} noMargin>
+          <Combobox<string>
+            aria-label={`${title} publisher`}
+            options={[{ value: VERTEX_ANTHROPIC, label: 'Anthropic (Claude)' }]}
+            value={target.publisher || null}
+            placeholder="Choose a publisher"
+            disabled={disabled}
+            onChange={(option) => onChange({ ...target, publisher: option.value })}
+            onBlur={() => onLeave?.(`${field}.publisher`)}
+          />
+        </Field>
+      )}
       <Field
         className={s.model}
         label={`${title} model`}

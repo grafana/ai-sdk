@@ -281,9 +281,11 @@ sequenceDiagram
    one stored catalog: it checks the catalog on every request, refuses
    `gateway.byok`, and constructs only the candidates its chain attempts, with
    that catalog's keys. An unmatched ID can name an enabled instance and an
-   unblocked backend model as `instance/model` when both the full selector and
-   backend ID fit the public-ID rule. Catalog discovery can add those
-   qualified IDs from bounded provider listings without constructing models.
+   unblocked backend model as `instance/model`, or `instance/anthropic/model`
+   for Vertex, when the selector fits the public-ID rule. A Vertex connection
+   has no publisher; each target names it alongside the bare model ID.
+   Catalog discovery can add those qualified IDs from bounded provider
+   listings without constructing models.
    Saved Vertex models use a token source scoped to that call, built from the
    named provider's decrypted service-account credential. They do not use a
    custom endpoint, the operator account, or deployment identity. Discovery
@@ -483,7 +485,8 @@ and the verified token, not from a caller choosing a different model name:
   whatever the `access_mode`; Grafana's declared checks decide who may invoke.
   Catalog discovery keeps configured models and adds eligible qualified IDs
   from opted-in providers' listings when available. An unblocked
-  `instance/model` can be called even if discovery does not list it. The selector uses
+  `instance/model` (or `instance/anthropic/model` for Vertex) can be called
+  even if discovery does not list it. The selector uses
   only that catalog and the keys Grafana decrypted for the call. It checks the catalog again on every call, builds
   only the candidates the call's chain attempts, and refuses `gateway.byok`.
   It never reaches the configured catalog, server-held keys or request accounts.

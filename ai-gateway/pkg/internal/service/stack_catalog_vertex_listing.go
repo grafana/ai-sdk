@@ -18,13 +18,18 @@ import (
 )
 
 const (
-	vertexPublisherEndpoint = "https://aiplatform.googleapis.com/v1beta1/publishers/anthropic/models"
-	vertexPublisherPrefix   = "publishers/anthropic/models/"
+	vertexPublisherParent   = "publishers/" + string(config.VertexPublisherAnthropic)
+	vertexPublisherEndpoint = "https://aiplatform.googleapis.com/v1beta1/" + vertexPublisherParent + "/models"
+	vertexPublisherPrefix   = vertexPublisherParent + "/models/"
 	vertexCloudScope        = "https://www.googleapis.com/auth/cloud-platform"
 	vertexListingPageSize   = "100"
 	vertexListingPages      = 3
 	vertexDiscoveryHint     = "Anthropic publisher listing; project access not checked"
 )
+
+func vertexInventoryModelID(model string) string {
+	return string(config.VertexPublisherAnthropic) + "/" + model
+}
 
 func vertexDiscoveryIDs(location string) []string {
 	switch location {

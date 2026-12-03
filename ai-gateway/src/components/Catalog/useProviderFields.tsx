@@ -170,7 +170,9 @@ export function useProviderFields(providers: Spec['providers']) {
         </>
       )}
       <Text color="secondary">
-        This provider will serve every model its account can use. You can change this on the saved provider card.
+        {isVertex
+          ? 'This connection can serve Claude via Anthropic. Other Vertex publishers are not supported.'
+          : 'This provider will serve every model its account can use. You can change this on the saved provider card.'}
       </Text>
     </Stack>
   );

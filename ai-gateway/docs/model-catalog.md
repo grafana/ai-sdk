@@ -19,13 +19,16 @@ Gateway's catalog format, and you don't need this package to use them. See
 
 Creating a catalog in the app saves the first provider without listed models.
 Providers connected in the app start with **Serve every model** on, so apps can
-call them as `instance/model` without listing a model first. In this mode, the
-picker adds blocked IDs. To add a listed model, turn off **Serve every model**,
+call them without listing a model first. Use `instance/model` for ordinary
+providers and `instance/anthropic/model` for Vertex. In this mode, the picker
+adds blocked IDs; Vertex stores them as `anthropic/model`. To add a listed model, turn off **Serve every model**,
 choose or type an exact provider model ID, and select **Add model**. Manual
 entry works even if suggestions are empty, incomplete, or unavailable.
 Non-Vertex suggestions use the saved key on demand. The Vertex picker instead
-offers documented Claude IDs for the saved location, without checking project
-access or contacting Google. The switch and blocklist edits save immediately. Turning the switch off keeps the saved blocklist and lets you remove blocked
+offers documented Anthropic Claude IDs for the saved location, without checking
+project access or contacting Google. Connect Google Vertex AI once, then select
+the Anthropic publisher on each primary or fallback and enter a bare Claude
+model ID. The switch and blocklist edits save immediately. Turning the switch off keeps the saved blocklist and lets you remove blocked
 IDs without adding new ones. Existing listed models stay visible and editable.
 
 Catalog discovery includes both configured models and qualified IDs from

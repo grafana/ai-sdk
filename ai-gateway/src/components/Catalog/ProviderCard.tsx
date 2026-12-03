@@ -56,6 +56,7 @@ export function ProviderCard(props: Props) {
               {provider.project} · {provider.location}
             </Text>
           )}
+          {isVertex && <Text variant="bodySmall">Claude via Anthropic</Text>}
           <CatalogHealthBadge status={health?.providers[name]} vertex={isVertex ? 'provider' : undefined} />
         </Stack>
         {!readOnly && (
@@ -102,9 +103,10 @@ export function ProviderCard(props: Props) {
                   {id}
                 </button>
                 {model.name !== id && <Text color="secondary">{model.name}</Text>}
-                {model.primary.model !== id && (
+                {(model.primary.publisher || model.primary.model !== id) && (
                   <Text color="secondary" variant="bodySmall">
-                    serves {model.primary.model}
+                    serves {model.primary.publisher ? `${model.primary.publisher}/` : ''}
+                    {model.primary.model}
                   </Text>
                 )}
                 <CatalogHealthBadge status={health?.models[id]?.primary} vertex={isVertex ? 'target' : undefined} />
@@ -127,7 +129,7 @@ export function ProviderCard(props: Props) {
       {!readOnly && !serveAllModels && (
         <QuickAdd
           name={name}
-          label={label}
+          label={isVertex ? 'Anthropic (Claude)' : label}
           onAdd={props.onAddModel}
           addError={props.addError}
           listModels={props.listModels}

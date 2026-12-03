@@ -314,7 +314,8 @@ test.describe('model catalog page', () => {
         probes.push(request.url());
       }
     });
-    await page.getByRole('radio', { name: 'Claude on Vertex AI' }).check();
+    await page.getByRole('radio', { name: 'Google Vertex AI' }).check();
+    await expect(page.getByText(/Claude via Anthropic/)).toBeVisible();
     await page.getByRole('textbox', { name: /^Catalog name/ }).fill(name);
     await page.getByLabel('Google Cloud project').fill('e2e-saved-project');
     await page.getByLabel('Vertex location').fill('global');
@@ -340,7 +341,13 @@ test.describe('model catalog page', () => {
     const model = provider.getByRole('combobox', { name: 'Add a model to vertex' });
     await model.click();
     await expect(provider.getByText('Documented Claude IDs. Project access not checked.')).toBeVisible();
+    const added = page.waitForRequest(isCatalogWrite('PUT', name));
     await addModel(page, 'vertex', 'claude-manual@20251201');
+    expect((await added).postDataJSON().spec.models['claude-manual@20251201'].primary).toEqual({
+      provider: 'vertex',
+      publisher: 'anthropic',
+      model: 'claude-manual@20251201',
+    });
     expect(probes).toEqual([]);
     for (const credential of [account, rotated, privateKey, replacement, 'PRIVATE KEY']) {
       await watch.nowhere(credential);
