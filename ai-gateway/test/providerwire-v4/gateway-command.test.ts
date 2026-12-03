@@ -715,7 +715,7 @@ describe("native option forwarding through the authenticated command", () => {
         ] }],
       } : {
         maxOutputTokens: 64,
-        providerOptions: { "compatible-backend": { user: "raw", extension: { ignored: true } }, openaiCompatible: { user: "fixed" }, compatibleBackend: { user: "camel", extension: nested, headers: { Authorization: "ordinary-body-value" }, messages: [], tools: [], stream: false }, anthropic: { model: "ignored" } },
+        providerOptions: { "compatible-backend": { user: "raw", extension: { ignored: true } }, openaiCompatible: { user: "fixed" }, compatibleBackend: { user: "camel", max_completion_tokens: 29, extension: nested, headers: { Authorization: "ordinary-body-value" }, messages: [], tools: [], stream: false }, anthropic: { model: "ignored" } },
         prompt: [{ role: "user", providerOptions: { openaiCompatible: { priority: "high" } }, content: [
           { type: "text", text: "normal-stream", providerOptions: { openaiCompatible: { sentiment: "positive", nested } } },
           { type: "text", text: "two" },
@@ -745,6 +745,7 @@ describe("native option forwarding through the authenticated command", () => {
             assert.equal(input[1]!.encrypted_content, "supplied-encrypted");
           } else {
             assert.equal(tsBody.user, "camel");
+            assert.equal(tsBody.max_completion_tokens, 29);
             assert.deepEqual(tsBody.extension, nested);
             const messages = tsBody.messages as Array<{ priority: string; content: Array<Record<string, unknown>> }>;
             assert.equal(messages[0]!.priority, "high");

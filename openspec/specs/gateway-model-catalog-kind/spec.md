@@ -262,7 +262,7 @@ A saved Bedrock instance SHALL have an explicit lowercase AWS source `region`. A
 - **THEN** the write SHALL pass without a provider probe
 
 #### Scenario: Invalid Bedrock shape
-- **WHEN** the region is missing or malformed, the target shape is invalid, or the Bedrock provider specifies `baseURL`, `providerName` or `supportsStructuredOutputs`
+- **WHEN** the region is missing or malformed, the target shape is invalid, or the Bedrock provider specifies `baseURL`, `providerName`, `supportsStructuredOutputs` or `useMaxCompletionTokens`, even if a boolean is explicitly false
 - **THEN** admission SHALL refuse the write without a provider probe
 
 #### Scenario: Bedrock inventory-backed serving is not enabled

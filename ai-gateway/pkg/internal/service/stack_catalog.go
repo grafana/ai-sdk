@@ -164,8 +164,12 @@ func resolveStackProvider(configured config.Provider, stack StackCatalog, name s
 		return config.ResolvedProvider{Type: configured.Type, Region: configured.Region}
 	}
 	return config.ResolvedProvider{
-		Type: configured.Type, APIKey: string(stack.Keys[name]), BaseURL: configured.BaseURL,
-		ProviderName: configured.ProviderName, SupportsStructuredOutputs: configured.SupportsStructuredOutputs,
+		Type:                      configured.Type,
+		APIKey:                    string(stack.Keys[name]),
+		BaseURL:                   configured.BaseURL,
+		ProviderName:              configured.ProviderName,
+		SupportsStructuredOutputs: configured.SupportsStructuredOutputs,
+		UseMaxCompletionTokens:    configured.UseMaxCompletionTokens,
 	}
 }
 

@@ -76,6 +76,12 @@ OpenAI storage or strict-output provider switches to Bedrock. Explicit
 parallel-tool settings use the supported Claude mapping where applicable.
 Use ProviderWire V4 for Bedrock-specific options and reasoning continuation.
 
+For OpenAI-compatible backends, send either `max_tokens` or
+`max_completion_tokens`. Each compatible backend receives the effective limit as
+`max_tokens` by default. Set `useMaxCompletionTokens: true` on a provider
+that requires `max_completion_tokens`. The setting applies to both unary and
+streaming calls, including fallback attempts.
+
 Structured response and function schemas support self-contained JSON Schema,
 including local references and unions produced by SDK helpers such as
 `zodResponseFormat`. Schema compilation never loads external files or URLs.

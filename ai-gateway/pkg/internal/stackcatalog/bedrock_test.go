@@ -99,6 +99,8 @@ func TestParse_BedrockRefusals(t *testing.T) {
 		{"empty endpoint override", func(p *v1alpha1.Provider) { p.BaseURL = new("") }, "baseURL"},
 		{"provider alias", func(p *v1alpha1.Provider) { p.ProviderName = new("") }, "providerName"},
 		{"compatibility flag", func(p *v1alpha1.Provider) { p.SupportsStructuredOutputs = new(false) }, "supportsStructuredOutputs"},
+		{"completion token flag true", func(p *v1alpha1.Provider) { p.UseMaxCompletionTokens = new(true) }, "useMaxCompletionTokens"},
+		{"completion token flag false", func(p *v1alpha1.Provider) { p.UseMaxCompletionTokens = new(false) }, "useMaxCompletionTokens"},
 		{"unlisted serving", func(p *v1alpha1.Provider) { p.ServeAllModels = new(true) }, "serveAllModels"},
 		{"blocklist", func(p *v1alpha1.Provider) { p.ModelBlocklist = []string{"some-model"} }, "modelBlocklist"},
 		{"region on another provider", func(p *v1alpha1.Provider) { p.Type, p.Region = "openai", new("") }, "region"},

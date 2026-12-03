@@ -9,6 +9,7 @@ type Provider struct {
 	BaseURL                   *string  `json:"baseURL,omitempty"`
 	ProviderName              *string  `json:"providerName,omitempty"`
 	SupportsStructuredOutputs *bool    `json:"supportsStructuredOutputs,omitempty"`
+	UseMaxCompletionTokens    *bool    `json:"useMaxCompletionTokens,omitempty"`
 	ServeAllModels            *bool    `json:"serveAllModels,omitempty"`
 	ModelBlocklist            []string `json:"modelBlocklist,omitempty"`
 }

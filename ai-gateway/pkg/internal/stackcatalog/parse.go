@@ -84,6 +84,8 @@ func checkBedrockFields(name string, provider v1alpha1.Provider) error {
 		return fmt.Errorf("modelcatalog: providers.%s.providerName is not supported for bedrock providers", name)
 	case provider.SupportsStructuredOutputs != nil:
 		return fmt.Errorf("modelcatalog: providers.%s.supportsStructuredOutputs is not supported for bedrock providers", name)
+	case provider.UseMaxCompletionTokens != nil:
+		return fmt.Errorf("modelcatalog: providers.%s.useMaxCompletionTokens is not supported for bedrock providers", name)
 	case deref(provider.ServeAllModels):
 		return fmt.Errorf("modelcatalog: providers.%s.serveAllModels is not supported for bedrock providers", name)
 	case len(provider.ModelBlocklist) != 0:
@@ -116,7 +118,14 @@ func checkEndpoints(file config.File, endpoints outbound.CustomEndpoints) error 
 func convert(spec v1alpha1.Spec) config.File {
 	file := config.File{Providers: make(map[string]config.Provider, len(spec.Providers)), Models: make(map[string]config.Model, len(spec.Models))}
 	for name, provider := range spec.Providers {
-		file.Providers[name] = config.Provider{Type: provider.Type, Region: deref(provider.Region), BaseURL: deref(provider.BaseURL), ProviderName: deref(provider.ProviderName), SupportsStructuredOutputs: deref(provider.SupportsStructuredOutputs)}
+		file.Providers[name] = config.Provider{
+			Type:                      provider.Type,
+			Region:                    deref(provider.Region),
+			BaseURL:                   deref(provider.BaseURL),
+			ProviderName:              deref(provider.ProviderName),
+			SupportsStructuredOutputs: deref(provider.SupportsStructuredOutputs),
+			UseMaxCompletionTokens:    deref(provider.UseMaxCompletionTokens),
+		}
 	}
 	for id, model := range spec.Models {
 		converted := config.Model{Name: model.Name, Primary: target(model.Primary), Aliases: slices.Clone(model.Aliases)}

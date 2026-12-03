@@ -189,6 +189,12 @@ test.describe('ModelCatalog', () => {
       await create(admin, catalog(name, providers, inline({ accessKeyId: pair('invalid').accessKeyId }))),
       'secure.aws.create must contain a Bedrock SigV4 credential bundle'
     );
+    for (const useMaxCompletionTokens of [true, false]) {
+      await expectRefused(
+        await create(admin, catalog(name, { aws: { ...providers.aws, useMaxCompletionTokens } }, inline(pair('invalid-flag')))),
+        'providers.aws.useMaxCompletionTokens is not supported for bedrock providers'
+      );
+    }
     const initial = catalog(name, providers, inline(pair('before')));
     for (const role of ['Viewer', 'Editor'] as const) {
       expect((await create(accounts[role], initial)).status()).toBe(403);
