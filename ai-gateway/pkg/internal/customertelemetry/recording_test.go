@@ -182,6 +182,18 @@ func TestRecordingClient_Omissions(t *testing.T) {
 			defer meter.Release()
 			require.NoError(t, meter.Value().ForceFlush(t.Context()))
 			assert.EqualValues(t, 1, metricsReceived.Load())
+			if reason == "" {
+				t.Run("expired policy without refresh budget", func(t *testing.T) {
+					cache := d.controller.cache
+					cache.mu.Lock()
+					cache.entries[stack].slots[policyComponent].value.validUntil = cache.now().Add(-time.Second)
+					cache.mu.Unlock()
+					limited, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+					defer cancel()
+					require.Nil(t, d.RecordingClient(limited, stack))
+					assert.Equal(t, map[[2]string]int{{"all", "budget"}: 2, {"all", "canceled"}: 1}, omissions)
+				})
+			}
 		})
 	}
 }

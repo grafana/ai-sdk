@@ -49,6 +49,9 @@ func (d *OTLPDelivery) RecordingClient(ctx context.Context, stack Stack) *Record
 	}
 	if result.DestinationOutcome == LookupBudget || result.Policy.Revision() == "" {
 		outcome := result.DestinationOutcome
+		if outcome != LookupBudget && result.Policy.Revision() == "" {
+			outcome = result.PolicyOutcome
+		}
 		if outcome == LookupCapacity {
 			d.omit("all", "cache_capacity")
 		} else {
