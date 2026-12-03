@@ -266,11 +266,11 @@ func assertSafeAuthProjection(t *testing.T, err, privateCause error) {
 
 func vertexErrorRoute(t *testing.T, account config.ResolvedVertex, client *http.Client, backup provider.LanguageModel) provider.LanguageModel {
 	t.Helper()
-	file := config.File{Models: map[string]config.Model{"public": {Name: "Public", Primary: config.Primary{Provider: "vertex", Model: "claude-sonnet-4-6"}, Fallback: []config.Primary{{Provider: "backup", Model: "other"}}}}}
+	file := config.File{Models: map[string]config.Model{"public": {Name: "Public", Primary: config.Primary{Provider: "vertex", Publisher: new(config.VertexPublisherAnthropic), Model: "claude-sonnet-4-6"}, Fallback: []config.Primary{{Provider: "backup", Model: "other"}}}}}
 	providers := map[string]config.ResolvedProvider{"vertex": {Type: "vertex", Vertex: &account}, "backup": {Type: "anthropic", APIKey: "fixture"}}
 	models, err := buildOperatorCatalog(file, providers, client, func(nativemodel.Config, string, *http.Client) provider.LanguageModel { return backup },
-		func(_ string, account config.ResolvedVertex, model string) (provider.LanguageModel, error) {
-			return nativemodel.NewVertex(t.Context(), account, model, client)
+		func(_ string, account config.ResolvedVertex, publisher config.VertexPublisher, model string) (provider.LanguageModel, error) {
+			return nativemodel.NewVertex(t.Context(), account, publisher, model, client)
 		}, ConfiguredIdentity)
 	require.NoError(t, err)
 	resolved, err := models.ResolveModel(t.Context(), "public")

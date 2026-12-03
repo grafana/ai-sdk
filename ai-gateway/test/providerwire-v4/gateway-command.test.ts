@@ -124,12 +124,12 @@ models:
   vertex-canonical:
     name: Vertex fixture
     aliases: [vertex-alias]
-    primary: {provider: vertex-fixture, model: ${modelID}}
+    primary: {provider: vertex-fixture, publisher: anthropic, model: ${modelID}}
 `;
       gateway = await GatewayProcess.start(nativeProxyBinaryPath, fakeURL, [], { ...nativeProxyEnvironment(proxy.url, nativeVertexProxyCertificate), VERTEX_FIXTURE_KEY: credentials }, "access-token", catalog);
       const baseURL = gateway.baseURL;
       const ts = createGateway({ baseURL, apiKey: TEST_TOKEN });
-      const expected = [{ id: "vertex-canonical", name: "Vertex fixture", specification: { specificationVersion: "v4", provider: "grafana", modelId: "vertex-canonical" }, gateway: { aliases: ["vertex-alias"], primary: { providerInstance: "vertex-fixture", provider: "vertex", providerModelId: modelID }, fallbacks: [] } }];
+      const expected = [{ id: "vertex-canonical", name: "Vertex fixture", specification: { specificationVersion: "v4", provider: "grafana", modelId: "vertex-canonical" }, gateway: { aliases: ["vertex-alias"], primary: { providerInstance: "vertex-fixture", provider: "vertex", providerModelId: modelID, publisher: "anthropic" }, fallbacks: [] } }];
       assert.deepEqual((await ts.getAvailableModels()).models.map(row => row.id), ["vertex-canonical"]);
       assert.deepEqual((await fetchConfiguredModels({ baseURL, headers: { Authorization: `Bearer ${TEST_TOKEN}` } })).models, expected);
       const discovered = await captureGoClient(goClientBinaryPath, { baseURL, mode: "discovery", serviceAccountToken: TEST_TOKEN });

@@ -12,7 +12,10 @@ import (
 )
 
 // NewVertex constructs a model bound to one operator account.
-func NewVertex(ctx context.Context, account config.ResolvedVertex, modelID string, client *http.Client) (provider.LanguageModel, error) {
+func NewVertex(ctx context.Context, account config.ResolvedVertex, publisher config.VertexPublisher, modelID string, client *http.Client) (provider.LanguageModel, error) {
+	if err := config.ValidateVertexPublisher(publisher); err != nil {
+		return nil, err
+	}
 	options := []anthropic.Option{anthropic.WithHTTPClient(client), anthropic.WithRequestOptions(option.WithMaxRetries(0))}
 	switch account.Auth {
 	case config.VertexServiceAccount:

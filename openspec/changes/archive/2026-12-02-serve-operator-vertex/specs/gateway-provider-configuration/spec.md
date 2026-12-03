@@ -37,6 +37,13 @@ use only `https://oauth2.googleapis.com/token` with bounded HTTP I/O
 independent of any one attempt. Every attempt SHALL have a bounded token
 wait. Credentials SHALL remain scoped to the configured account.
 
+#### Scenario: Publisher belongs to the model target
+
+- **WHEN** an operator primary or fallback references a Vertex instance
+- **THEN** the target SHALL require the exact publisher `anthropic` and a bare native `model` ID; the connection SHALL NOT accept a publisher
+- **AND** missing, empty, null, or unsupported publishers SHALL fail startup before credential lookup; non-Vertex targets SHALL omit the field
+- **AND** duplicate destinations and candidate construction SHALL distinguish publisher from the instance and model, without changing the `vertex` routing slug
+
 #### Scenario: The configured target is validated
 
 - **WHEN** startup validates a Vertex destination
@@ -73,8 +80,9 @@ wait. Credentials SHALL remain scoped to the configured account.
 Vertex primary and fallback candidates SHALL use the existing configured
 authorization, route selection, attempt, diagnostic and observation
 contracts. Discovery SHALL use the existing published fields with the
-configured provider-instance name, provider slug `vertex` and configured
-model ID. It SHALL NOT add account settings or credentials to that projection.
+configured provider-instance name, provider slug `vertex`, publisher and bare
+configured model ID. Attempt evidence SHALL report publisher separately from
+provider and model ID. Neither projection SHALL add account settings or credentials.
 
 #### Scenario: A public alias uses Vertex in a mixed-provider route
 

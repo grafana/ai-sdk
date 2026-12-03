@@ -9,6 +9,11 @@ Define authenticated, bounded discovery of explicitly configured route candidate
 ### Requirement: Explicit configured route projection
 Configured-access-authorized discovery SHALL expose ordered canonical public rows with typed aliases, primary and ordered fallback facts, without generation, inferred candidates or substitution of native identity.
 
+#### Scenario: Vertex publisher remains distinct from discovery identities
+- **WHEN** an authorized consumer reads a configured Vertex primary or fallback
+- **THEN** its candidate SHALL include the publisher in `publisher`, keep `provider` as `vertex` and keep the bare native model ID in `providerModelId`
+- **AND** the Go Grafana client and TypeScript configured discovery helper SHALL retain the publisher; non-Vertex candidates SHALL retain their existing shape
+
 #### Scenario: Explicit configured route projection policy
 - **WHEN** the activated Gateway enforces this contract
 - **THEN** Configured-access-authorized `GET` on the plugin `config` route SHALL return one row per visible canonical model, in ascending canonical-ID order, retaining its public `id` and `specification.modelId`, specification version `v4`, provider `grafana` and existing name/description. Each command-configured row SHALL include `gateway: {aliases, primary: {providerInstance, provider, providerModelId}, fallbacks: [{providerInstance, provider, providerModelId}]}`. Alias and fallback order SHALL preserve configuration; empty aliases and fallbacks SHALL be `[]`. Aliases SHALL remain callable without appearing as separate rows. `providerModelId` SHALL identify the configured native invocation model, never a public selection ID or response identity. Ordinary catalog entries without candidate metadata SHALL omit the extension rather than infer it.

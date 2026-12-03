@@ -18,13 +18,23 @@ const vertexCatalog = `providers:
 models:
   assistant-main:
     name: Assistant
-    primary: {provider: gcp, model: claude-future-13@latest}
+    primary: {provider: gcp, publisher: anthropic, model: claude-future-13@latest}
     aliases: [assistant]
 `
 
 func TestVertexOperatorCatalog_Validate(t *testing.T) {
 	for _, tc := range []struct{ name, old, replacement, want string }{
 		{"valid future model", "", "", ""},
+		{"missing primary publisher", "publisher: anthropic, ", "", ".primary.publisher"},
+		{"empty primary publisher", "publisher: anthropic", `publisher: ""`, ".primary.publisher"},
+		{"null primary publisher", "publisher: anthropic", "publisher: null", ".primary.publisher"},
+		{"wrong-case primary publisher", "publisher: anthropic", "publisher: Anthropic", ".primary.publisher"},
+		{"unsupported primary publisher", "publisher: anthropic", "publisher: google", ".primary.publisher"},
+		{"connection publisher", "type: vertex", "type: vertex\n    publisher: anthropic", "invalid YAML fields"},
+		{"missing fallback publisher", "    aliases:", "    fallback: [{provider: gcp, model: claude-other}]\n    aliases:", ".fallback[0].publisher"},
+		{"empty fallback publisher", "    aliases:", `    fallback: [{provider: gcp, publisher: "", model: claude-other}]
+    aliases:`, ".fallback[0].publisher"},
+		{"duplicate destination", "    aliases:", "    fallback: [{provider: gcp, publisher: anthropic, model: claude-future-13@latest}]\n    aliases:", "repeats a candidate"},
 		{"deployment", "auth: service-account\n    serviceAccountKeyEnv: VERTEX_KEY", "auth: deployment-identity", ""},
 		{"no auth", "auth: service-account\n    ", "", ".auth"},
 		{"bad auth", "auth: service-account", "auth: adc", ".auth"},
@@ -38,8 +48,8 @@ func TestVertexOperatorCatalog_Validate(t *testing.T) {
 		{"project path escape", "sample-project", "another%2fproject", ".project"},
 		{"invalid DNS label", "us-east5", "us-east5.example", ".location"},
 		{"model path escape", "claude-future-13@latest", "other/claude", ".primary.model"},
-		{"fallback bad model", "    aliases:", "    fallback: [{provider: gcp, model: 'claude?x=1'}]\n    aliases:", ".fallback[0].model"},
-		{"direct fallback policy", "    aliases:", "    fallback: [{provider: gcp, model: claude-opus-4-6, serverFallbacks: {allowDefault: true}}]\n    aliases:", ".fallback[0].serverFallbacks"},
+		{"fallback bad model", "    aliases:", "    fallback: [{provider: gcp, publisher: anthropic, model: 'claude?x=1'}]\n    aliases:", ".fallback[0].model"},
+		{"direct fallback policy", "    aliases:", "    fallback: [{provider: gcp, publisher: anthropic, model: claude-opus-4-6, serverFallbacks: {allowDefault: true}}]\n    aliases:", ".fallback[0].serverFallbacks"},
 		{"direct skills policy", "model: claude-future-13@latest}", "model: claude-future-13@latest, skills: {}}", ".primary.skills"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -52,6 +62,23 @@ func TestVertexOperatorCatalog_Validate(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "claude-future-13@latest", file.Models["assistant-main"].Primary.Model)
 			require.NoError(t, file.ValidateShape())
+		})
+	}
+}
+
+func TestOperatorCatalog_RejectsPublisherOnOtherProviders(t *testing.T) {
+	for _, publisher := range []string{"anthropic", `""`, "null"} {
+		t.Run(publisher, func(t *testing.T) {
+			for _, target := range []string{"primary", "fallback[0]"} {
+				document := minimalConfigYAML
+				if target == "primary" {
+					document = strings.Replace(document, "    primary:\n", "    primary:\n      publisher: "+publisher+"\n", 1)
+				} else {
+					document += "\n    fallback: [{provider: anthropic-primary, model: backup, publisher: " + publisher + "}]\n"
+				}
+				_, err := ParseModelCatalog(document)
+				require.ErrorContains(t, err, "."+target+".publisher")
+			}
 		})
 	}
 }

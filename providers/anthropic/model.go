@@ -103,7 +103,7 @@ func NewVertex(ctx context.Context, location, projectID, modelID string, opts ..
 	credCtx := m.oauthContext(ctx, wait)
 	creds, err := discoverVertexCredentials(credCtx)
 	if err != nil {
-		return nil, fmt.Errorf("anthropic vertex auth: failed to find default credentials: %v", err)
+		return nil, fmt.Errorf("anthropic vertex auth: failed to find default credentials: %w", err)
 	}
 	if err := m.configureVertexClient(credCtx, location, projectID, creds, wait, os.Getenv("GOOGLE_CLOUD_QUOTA_PROJECT")); err != nil {
 		return nil, err

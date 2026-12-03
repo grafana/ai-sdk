@@ -64,8 +64,9 @@ type Model struct {
 
 // Primary maps one public model to a named provider and backend model ID.
 type Primary struct {
-	Provider string `yaml:"provider"`
-	Model    string `yaml:"model"`
+	Provider  string           `yaml:"provider"`
+	Model     string           `yaml:"model"`
+	Publisher *VertexPublisher `yaml:"publisher,omitempty"`
 	// ServerFallbacks allows Anthropic server-side fallback for this
 	// candidate. Without it, the candidate refuses server-side fallback.
 	ServerFallbacks *ServerFallbacks `yaml:"serverFallbacks,omitempty"`
@@ -106,6 +107,9 @@ func ParseModelCatalog(document string) (File, error) {
 		return File{}, fmt.Errorf("config: invalid YAML document")
 	}
 	if err := validateDocumentShape(&node); err != nil {
+		return File{}, err
+	}
+	if err := validatePublisherYAML(node.Content[0]); err != nil {
 		return File{}, err
 	}
 	decoder := yaml.NewDecoder(strings.NewReader(document))
@@ -225,7 +229,7 @@ func (file File) validate(operator bool) error {
 		}
 		path := fmt.Sprintf("models.%s.primary", id)
 		providerType := file.Providers[model.Primary.Provider].Type
-		if err := validateVertexModel(path, providerType, model.Primary.Model); err != nil {
+		if err := validateTarget(path, providerType, model.Primary); err != nil {
 			return err
 		}
 		if err := validateServerFallbacks(path, model.Primary.ServerFallbacks, providerType); err != nil {
@@ -248,7 +252,7 @@ func (file File) validate(operator bool) error {
 			seenCandidates[keyOf(candidate)] = struct{}{}
 			path := fmt.Sprintf("models.%s.fallback[%d]", id, index)
 			providerType := file.Providers[candidate.Provider].Type
-			if err := validateVertexModel(path, providerType, candidate.Model); err != nil {
+			if err := validateTarget(path, providerType, candidate); err != nil {
 				return err
 			}
 			if err := validateServerFallbacks(path, candidate.ServerFallbacks, providerType); err != nil {

@@ -5,7 +5,9 @@ incident. The application knows the Gateway URL and its own access credentials.
 The operator decides whether `assistant` calls direct Anthropic, Claude on
 Vertex AI, OpenAI Responses, or an OpenAI-compatible service, and whether it
 has backup models. On this configured-account path, the application does not
-need the operator's provider credentials. The separate Cloud path accepts caller-supplied Anthropic or OpenAI
+need the operator's provider credentials. A Vertex connection supplies the
+account and location; each model target supplies its publisher and native
+model ID. Clients can keep using the same alias. The separate Cloud path accepts caller-supplied Anthropic or OpenAI
 credentials for each request (BYOK).
 
 The protocol the client speaks and the provider the Gateway calls are separate

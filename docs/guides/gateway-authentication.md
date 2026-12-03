@@ -94,8 +94,13 @@ models:
   assistant-main:
     name: Assistant
     aliases: [assistant]
-    primary: {provider: claude-vertex, model: claude-sonnet-4-6}
+    primary: {provider: claude-vertex, publisher: anthropic, model: claude-sonnet-4-6}
 ```
+
+Every primary or fallback that names a Vertex connection must set
+`publisher: anthropic` and a bare Claude model ID. Set the publisher on the
+model target, not the connection. No other publisher is supported. The
+routing slug remains `vertex` for `gateway.order` and `gateway.only`.
 
 Load the Google service-account key JSON into the named environment variable
 from your deployment's secret store. Do not put the JSON in the catalog.
@@ -113,7 +118,9 @@ validation does not prove that the account can invoke the model.
 
 An authorized configured-account client can discover and invoke `assistant`
 without Google credentials. Discovery identifies the route and its configured
-candidates, not the account settings or which candidate answered. Vertex can
+candidates, not the account settings or which candidate answered. Each Vertex
+candidate includes a separate publisher field; its provider model ID remains
+the bare model ID. Vertex can
 be a primary or a Gateway fallback. The ProviderWire, Anthropic Messages and
 OpenAI Chat Completions routes retain their existing subsets. With ProviderWire,
 send supported Anthropic options under `providerOptions.anthropic`; the Go
