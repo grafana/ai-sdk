@@ -145,6 +145,8 @@ func TestParse_BedrockRefusals(t *testing.T) {
 		{"empty endpoint override", func(p *v1alpha1.Provider) { p.BaseURL = new("") }, "baseURL"},
 		{"provider alias", func(p *v1alpha1.Provider) { p.ProviderName = new("") }, "providerName"},
 		{"compatibility flag", func(p *v1alpha1.Provider) { p.SupportsStructuredOutputs = new(false) }, "supportsStructuredOutputs"},
+		{"completion token flag true", func(p *v1alpha1.Provider) { p.UseMaxCompletionTokens = new(true) }, "useMaxCompletionTokens"},
+		{"completion token flag false", func(p *v1alpha1.Provider) { p.UseMaxCompletionTokens = new(false) }, "useMaxCompletionTokens"},
 		{"invalid blocklist ARN", func(p *v1alpha1.Provider) {
 			p.ModelBlocklist = []string{"arn:aws:bedrock:us-east-2:123456789012:provisioned-model/abcd"}
 		}, "modelBlocklist"},

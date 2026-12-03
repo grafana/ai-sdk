@@ -215,6 +215,45 @@ describe('pages/CatalogPage', () => {
     expect(screen.queryByText(/opaque-stored-reference|new-fake-access|new-fake-secret/)).not.toBeInTheDocument();
   });
 
+  test.each([true, false])('retains a saved compatible token setting of %s on ordinary edits', async (setting) => {
+    signInAs(OrgRole.Admin, ALL);
+    const compatible = {
+      type: 'openai-compatible',
+      baseURL: 'https://llm.example.com/v1',
+      useMaxCompletionTokens: setting,
+    };
+    const mixed: ModelCatalog = {
+      ...stored,
+      spec: {
+        ...stored.spec,
+        providers: { ...stored.spec.providers, local: compatible, aws: { type: 'bedrock', region: 'us-east-2' } },
+      },
+      secure: {
+        ...stored.secure,
+        local: { name: 'opaque-local-reference' },
+        aws: { name: 'opaque-bedrock-reference' },
+      },
+    };
+    jest.mocked(getModelCatalog).mockResolvedValue(mixed);
+    await openPage();
+
+    const aws = card('aws');
+    type(aws.getByRole('combobox', { name: 'Add a model to aws' }), 'manual-profile');
+    fireEvent.click(aws.getByRole('button', { name: 'Add model' }));
+    expect(await aws.findByRole('listitem', { name: 'manual-profile' })).toBeInTheDocument();
+    expect(lastUpdate()[1].providers.local).toEqual(compatible);
+    expect(lastUpdate()[2]).toEqual({});
+
+    const local = card('local');
+    const toggle = local.getByRole('switch', { name: 'Serve every model' });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(lastUpdate()[1].providers.local).toEqual({ ...compatible, serveAllModels: true });
+    expect(lastUpdate()[2]).toEqual({});
+    expect(checkModelCatalogHealth).not.toHaveBeenCalled();
+    expect(screen.queryByText(/opaque-(local|bedrock)-reference/)).not.toBeInTheDocument();
+  });
+
   test('adds blocked IDs only in serve-every mode and keeps them removable while disabled', async () => {
     signInAs(OrgRole.Viewer, ALL);
     await openPage();

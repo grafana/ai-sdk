@@ -195,23 +195,10 @@ func (p GenerateContentPart) MarshalJSON() ([]byte, error) {
 	if p.Type != ContentToolCall {
 		return json.Marshal(alias(p))
 	}
-	// Encode the raw JSON input object as a stringified JSON string.
-	inputStr, err := json.Marshal(string(p.Input))
-	if err != nil {
-		return nil, err
-	}
-	cp := p
-	cp.Input = nil
-	base, err := json.Marshal(alias(cp))
-	if err != nil {
-		return nil, err
-	}
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(base, &m); err != nil {
-		return nil, err
-	}
-	m["input"] = inputStr
-	return json.Marshal(m)
+	return json.Marshal(struct {
+		alias
+		Input string `json:"input"`
+	}{alias(p), string(p.Input)})
 }
 
 // UnmarshalJSON decodes generated tool-call input from the LanguageModelV4
