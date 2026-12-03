@@ -486,12 +486,16 @@ and the verified token, not from a caller choosing a different model name:
   access; the selector decodes the provider/model destination and credentials
   from the call-level `gateway.byok` controls, plus one destination per
   `gateway.models` selector. The [BYOK engine](../../ai-gateway/pkg/internal/byok/model.go)
-  constructs one chain of request-local Anthropic or OpenAI accounts, ordered by
-  the same routing composition, under the requested selector as its logical
-  identity; the runtime observes it after selection like any other selection. The selection carries the destination expected
-  at each attempt position, which the BYOK execution overview is checked
-  against. It does not consult the
-  configured catalog or fall back to server-held keys. This host supplies no custom base-URL approval map.
+  constructs one chain of request-local Anthropic, OpenAI or Claude on Vertex
+  accounts. The selection carries the expected destination at each position,
+  and the runtime checks the observed attempts against those destinations.
+  Vertex uses `vertex/anthropic/<model>` for both requested and fallback
+  selectors; attribution keeps `vertex`, `anthropic` and the bare model
+  separate. It never consults a catalog or falls back to server-held identities. Direct
+  accounts can use a listed custom endpoint. Each Vertex attempt uses an
+  explicit service-account key reconstructed from the typed request, with
+  fixed Google OAuth and Vertex endpoints. Its token source belongs to that
+  attempt, including its SSE lifetime; nothing key-bearing crosses requests.
 - **Catalog:** on a `ModelCatalog`'s routes, any verified user, service account
   or service acting alone whose token covers the namespace gets catalog access,
   whatever the `access_mode`; Grafana's declared checks decide who may invoke.
