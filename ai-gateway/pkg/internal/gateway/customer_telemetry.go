@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"strings"
@@ -63,4 +65,15 @@ func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *sl
 		return nil
 	}
 	return delivery
+}
+
+func reportCustomerClose(logger *slog.Logger, err error) {
+	if err == nil {
+		return
+	}
+	reason := "cleanup"
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, customertelemetry.ErrPoolTimeout) {
+		reason = "timeout"
+	}
+	logger.Warn("customer telemetry shutdown incomplete", "reason", reason)
 }

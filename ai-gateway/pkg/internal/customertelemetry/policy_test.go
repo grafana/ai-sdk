@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/sdk/instrumentation"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 )
 
 func policyInput(namespace string) PolicyInput {
@@ -99,6 +102,21 @@ func TestPolicy_ProfileAndImmutableSnapshots(t *testing.T) {
 	assert.Equal(t, CaptureNone, policy.Capture(stack, SignalLogs, testNow))
 	want := []string{"gen_ai.client.operation.duration", "gen_ai.client.token.usage", "gen_ai.client.time_to_first_token"}
 	assert.Equal(t, want, policy.MetricNames(stack, testNow))
+	var viewNames, attributeNames []string
+	for _, name := range append(slices.Clone(want), "gen_ai.client.tool_calls_per_operation", "arbitrary") {
+		if len(metricAttributes(name)) > 0 {
+			attributeNames = append(attributeNames, name)
+		}
+		for _, kind := range []sdkmetric.InstrumentKind{sdkmetric.InstrumentKindHistogram, sdkmetric.InstrumentKindCounter} {
+			stream, matched := customerMetricView(sdkmetric.Instrument{Name: name, Kind: kind, Scope: instrumentation.Scope{Name: CustomerTraceScope}})
+			require.True(t, matched)
+			if _, drop := stream.Aggregation.(sdkmetric.AggregationDrop); !drop {
+				viewNames = append(viewNames, stream.Name)
+			}
+		}
+	}
+	assert.ElementsMatch(t, policy.MetricNames(stack, testNow), viewNames)
+	assert.ElementsMatch(t, policy.MetricNames(stack, testNow), attributeNames)
 	names := policy.MetricNames(stack, testNow)
 	names[0] = "arbitrary"
 	assert.Equal(t, want, policy.MetricNames(stack, testNow))

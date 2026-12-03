@@ -103,15 +103,17 @@ func (l *Lease[T]) Release() {
 		p := l.binding.pool
 		p.mu.Lock()
 		l.binding.refs--
+		if l.binding.refs == 0 {
+			l.binding.lastUsed = time.Now()
+		}
 		p.notify()
 		p.mu.Unlock()
 	})
 }
 
 // Pool owns bounded exporter generations, including construction and retirement.
-// It has no production consumer or default credential source. Its configuration
-// owner must serialize authoritative Update calls per stack; opaque revisions
-// cannot order arbitrary stale request snapshots.
+// The host supplies the credential source through the factory. The configuration
+// owner serializes authoritative updates per stack because revisions are opaque.
 type Pool[T any] struct {
 	mu            sync.Mutex
 	factory       ResourceFactory[T]
@@ -382,7 +384,7 @@ func (p *Pool[T]) maintain() {
 			if !b.gate.valid() {
 				p.retire(b, true)
 			}
-			if b.refs == 0 && b.waiters == 0 && !now.Before(b.lastUsed.Add(p.options.IdleRetention)) && !now.Before(b.retryAt) {
+			if b.build == nil && b.refs == 0 && b.waiters == 0 && !now.Before(b.lastUsed.Add(p.options.IdleRetention)) && !now.Before(b.retryAt) {
 				p.retire(b, false)
 			}
 			force := p.closed && !now.Before(p.deadline)
