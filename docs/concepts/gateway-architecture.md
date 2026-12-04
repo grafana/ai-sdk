@@ -142,19 +142,18 @@ per catalog revision. Health and suggestions use their own shared admission and
 stay uncached. Health reports provider statuses even before models are configured
 and target statuses only for configured primaries and fallbacks.
 
-In the Grafana app, **AI Gateway → Connect coding agents** lists saved catalogs
-as the signed-in user. A separate catalog config permission controls discovery:
-selecting a catalog reads its `/config` route and shows the public IDs and
-explicit aliases it returns. The page shows the catalog URL, including any
-Grafana subpath, but does not show a CLI recipe. The browser checks the
-Messages and Chat Completions actions as hints only, not as proof that a
-terminal credential can invoke the catalog. The page does not call inference,
-health or provider inventory endpoints, or issue credentials. The page puts
-agent selection and saved catalog selection in separate sections. Below them,
-two read-only cards explain that Gateway-only use requires no local tooling
-and that optional Agent Observability tooling can capture local tool activity.
-Both use the same saved catalog, model settings and Grafana permissions. The
-page does not enable or configure either option.
+In the Grafana app, **AI Gateway → Connect coding agents** shows one agent
+setup guide at a time. The browser lists saved catalogs as the signed-in user
+and reads only the selected catalog's `/config` to get public IDs and aliases.
+It preselects a catalog or canonical model only when there is one choice of
+that kind. Switching guides keeps the selected catalog and model. When a
+catalog cannot be used, the page gives permission-appropriate guidance rather
+than showing setup settings. A guide receives the selected ID or alias and
+the catalog URL, including any Grafana subpath. Messages and Chat Completions
+action checks are browser hints, not terminal authentication or authorization.
+Opening a guide or changing selections does not invoke models, check provider
+health, call writer-only inventory, or issue credentials. Optional Agent
+Observability does not change the selected catalog or permissions.
 
 ```mermaid
 flowchart LR
@@ -164,6 +163,7 @@ flowchart LR
   grafana -->|Authorize config subresource| discovery[Gateway catalog discovery]
   discovery -->|Public model IDs and aliases| grafana
   grafana --> page
+  page -->|Resolved catalog and model| guide[Active agent setup guide]
 ```
 
 Without the `model_catalog`

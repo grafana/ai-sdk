@@ -47,27 +47,34 @@ for (const role of BROWSER_ROLES) {
   }, testInfo) => {
     const name = `e2e-agents-${randomUUID()}-synthetic-preview`;
     const catalog = `${CATALOGS}/${name}`;
-    const created = await page.request.post(CATALOGS, {
-      data: {
-        apiVersion: `${API_GROUP}/${API_VERSION}`,
-        kind: 'ModelCatalog',
-        metadata: { name },
-        spec: {
-          providers: { claude: { type: 'anthropic' } },
-          models: {
-            balanced: {
-              name: 'Balanced',
-              aliases: ['team-balanced', LONG_ALIAS],
-              primary: { provider: 'claude', model: 'native' },
+    const survivor = `e2e-agents-${randomUUID()}-replacement`;
+    const save = (name: string) =>
+      page.request.post(CATALOGS, {
+        data: {
+          apiVersion: `${API_GROUP}/${API_VERSION}`,
+          kind: 'ModelCatalog',
+          metadata: { name },
+          spec: {
+            providers: { claude: { type: 'anthropic' } },
+            models: {
+              balanced: {
+                name: 'Balanced',
+                aliases: ['team-balanced', LONG_ALIAS],
+                primary: { provider: 'claude', model: 'native' },
+              },
             },
           },
+          secure: { claude: { create: SENTINEL } },
         },
-        secure: { claude: { create: SENTINEL } },
-      },
-    });
+      });
+    const created = await save(name);
     expect(created.status(), await created.text()).toBe(201);
 
     try {
+      if (role === 'Editor') {
+        const replacement = await save(survivor);
+        expect(replacement.status(), await replacement.text()).toBe(201);
+      }
       const browser = await pageAs(role);
       const requests: Array<[string, string]> = [];
       const theme = role === 'Viewer' ? 'light' : 'dark';
@@ -92,48 +99,55 @@ for (const role of BROWSER_ROLES) {
       const content = browser.getByTestId('connect-coding-agents');
       const pluginPage = browser.locator('[data-plugin-id="grafana-aigateway-app"]').filter({ has: content });
       await expect(pluginPage.getByRole('heading', { level: 1, name: 'Connect coding agents' })).toBeVisible();
-      await expect(content.getByRole('heading', { level: 2 })).toHaveText([
-        'Agents',
-        'Saved catalog',
-        'Connection options',
-      ]);
+      const agent = content.getByRole('combobox', { name: 'Coding agent' });
+      await expect(content.getByRole('region', { name: 'Claude Code setup' })).toBeVisible();
+      await expect(agent).toHaveValue('Claude Code');
       const catalogPicker = browser.getByRole('combobox', { name: 'Saved model catalog' });
-      await catalogPicker.fill(name);
-      await browser.getByRole('option', { name, exact: true }).click();
+      if ((await catalogPicker.inputValue()) !== name) {
+        await catalogPicker.click();
+        await catalogPicker.fill(name);
+        await browser.getByRole('option', { name, exact: true }).click();
+      }
       const model = browser.getByRole('combobox', { name: 'Model ID or alias' });
 
       if (role === 'Viewer') {
         await expect(browser.getByText('You can read catalogs but not discover their models')).toBeVisible();
         await expect(model).toHaveCount(0);
+        await expect(content.getByText(/permission to read the config for/)).toContainText(name);
+        await expect(content.getByText(/session insights/)).toHaveCount(0);
+        await expect(content.getByRole('button', { name: /copy the url/i })).toHaveCount(0);
         expect(requests).toEqual([['GET', CATALOGS]]);
         expect((await browser.request.get(`${catalog}/config`)).status()).toBe(403);
         await attachCapture(pluginPage, testInfo, 'desktop-light');
       } else {
+        await expect(model).toHaveValue('balanced (model ID)');
         await model.click();
         await expect(browser.getByRole('option', { name: 'balanced (model ID)' })).toBeVisible();
         await browser.getByRole('option', { name: 'team-balanced (alias for balanced)' }).click();
         await expect(model).toHaveValue('team-balanced (alias for balanced)');
-        const agents = browser.getByRole('group', { name: 'Coding agents', exact: true });
-        for (const agent of ['Claude Code', 'Pi']) {
-          await agents.getByText(agent, { exact: true }).click();
-          await expect(agents.getByRole('checkbox', { name: agent, exact: true })).toBeChecked();
-        }
-        await expect(browser.getByText(/Messages setup is not available/)).toBeVisible();
-        await expect(browser.getByText(/Chat Completions setup is not available/)).toBeVisible();
-        await expect(browser.getByRole('checkbox', { name: 'Codex' })).toBeDisabled();
-        await expect(browser.getByText(/requires a Responses endpoint on saved catalogs/)).toBeVisible();
-        const url = content.getByText(new URL(catalog, browser.url()).href, { exact: true });
-        await expect(url).toBeVisible();
+        const setupResult = content.getByTestId('coding-agent-setup-result');
+        await expect(setupResult).toBeVisible();
         await attachCapture(pluginPage, testInfo, 'desktop-dark');
 
-        const pi = agents.getByRole('checkbox', { name: 'Pi', exact: true });
-        await agents.getByRole('checkbox', { name: 'OpenCode', exact: true }).focus();
-        await browser.keyboard.press('Tab');
-        await expect(pi).toBeFocused();
-        await browser.keyboard.press('Space');
-        await expect(pi).not.toBeChecked();
-        await browser.keyboard.press('Space');
-        await expect(pi).toBeChecked();
+        await agent.focus();
+        await expect(agent).toBeFocused();
+        await agent.press('ArrowDown');
+        await expect(agent).toHaveAttribute('aria-expanded', 'true');
+        const codex = browser.getByRole('option', { name: 'Codex', exact: true });
+        await expect(codex).toBeVisible();
+        await agent.press('End');
+        const codexOptionID = await codex.getAttribute('id');
+        expect(codexOptionID).toBeTruthy();
+        await expect(agent).toHaveAttribute('aria-activedescendant', codexOptionID!);
+        await agent.press('Enter');
+        await expect(content.getByRole('region', { name: 'Codex setup' })).toBeVisible();
+        await expect(content.getByText(/requires a Responses endpoint on saved catalogs/)).toBeVisible();
+        await expect(content.getByRole('region', { name: 'Claude Code setup' })).toHaveCount(0);
+        await expect(model).toHaveValue('team-balanced (alias for balanced)');
+        await agent.click();
+        await browser.getByRole('option', { name: 'Claude Code', exact: true }).click();
+        await expect(model).toHaveValue('team-balanced (alias for balanced)');
+        await expect(catalogPicker).toHaveValue(name);
 
         await browser.setViewportSize({ width: 390, height: 900 });
         await model.scrollIntoViewIfNeeded();
@@ -147,18 +161,13 @@ for (const role of BROWSER_ROLES) {
         await longOption.click();
         await expect(model).toHaveValue(`${LONG_ALIAS} (alias for balanced)`);
         const selected = content.getByText(LONG_ALIAS, { exact: true });
-        const copyURL = content.getByRole('button', { name: `Copy the URL of ${name}` });
         await expect(selected).toBeVisible();
-        await expect(copyURL).toBeVisible();
         await expect(selected).toHaveCSS('white-space', 'normal');
-        await expect(url).toHaveCSS('white-space', 'normal');
         await expectHorizontalFit(content, 'page content', true);
-        await expectHorizontalFit(agents, 'agent tiles', true);
+        await expectHorizontalFit(agent, 'active agent picker');
         await expectHorizontalFit(catalogPicker, 'saved catalog picker');
         await expectHorizontalFit(model, 'model picker');
         await expectHorizontalFit(selected, 'selected model summary', true);
-        await expectHorizontalFit(url, 'catalog URL', true);
-        await expectHorizontalFit(copyURL, 'copy URL button');
         await browser.setViewportSize({ width: 390, height: 1700 });
         await attachCapture(pluginPage, testInfo, 'narrow');
         await browser.setViewportSize({ width: 1440, height: 1000 });
@@ -172,20 +181,38 @@ for (const role of BROWSER_ROLES) {
         await browser.getByRole('button', { name: 'Refresh catalogs' }).click();
         const response = await refreshed;
         expect(response.ok()).toBe(true);
-        const { items = [] } = await response.json();
-        if (items.length === 0) {
-          await expect(browser.getByText('No saved model catalogs in this namespace.')).toBeVisible();
-        } else {
-          await catalogPicker.fill(name);
-          await expect(browser.getByText('No options found.', { exact: true })).toBeVisible();
-          await expect(browser.getByRole('option', { name, exact: true })).toHaveCount(0);
-        }
+        await expect(catalogPicker).toHaveValue('');
+        await catalogPicker.click();
+        await catalogPicker.fill(name);
+        await expect(browser.getByText('No options found.', { exact: true })).toBeVisible();
+        await expect(browser.getByRole('option', { name, exact: true })).toHaveCount(0);
         await expect(model).toHaveCount(0);
+        await expect(setupResult).toHaveCount(0);
+        await expect(content.getByText(/session insights/)).toHaveCount(0);
+        await expect(content.getByText(LONG_ALIAS, { exact: true })).toHaveCount(0);
+        expect(requests).toEqual([
+          ['GET', CATALOGS],
+          ['GET', `${catalog}/config`],
+          ['GET', CATALOGS],
+        ]);
         await expect(browser.getByRole('button', { name: `Copy the URL of ${name}` })).toHaveCount(0);
-        await expect(browser.getByRole('checkbox', { name: 'Claude Code' })).toBeChecked();
+        await expect(content.getByRole('region', { name: 'Claude Code setup' })).toBeVisible();
+        await catalogPicker.fill(survivor);
+        await browser.getByRole('option', { name: survivor, exact: true }).click();
+        await expect(setupResult).toBeVisible();
+        await expect(model).toHaveValue('balanced (model ID)');
+        expect(requests).toEqual([
+          ['GET', CATALOGS],
+          ['GET', `${catalog}/config`],
+          ['GET', CATALOGS],
+          ['GET', `${CATALOGS}/${survivor}/config`],
+        ]);
       }
       expect(await browser.content()).not.toContain(SENTINEL);
     } finally {
+      if (role === 'Editor') {
+        await page.request.delete(`${CATALOGS}/${survivor}`);
+      }
       await page.request.delete(catalog);
     }
   });

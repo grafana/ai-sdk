@@ -1,21 +1,25 @@
 import React from 'react';
 import { OrgRole } from '@grafana/data';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { discoverCatalogModels, DiscoveredCatalogModel, listModelCatalogs } from '../api/modelCatalogs';
 import { CatalogActions, CatalogConnectionActions } from '../permissions';
 import { signInAs } from '../testUtils';
+import { CodingAgentSetup } from './CodingAgentSetup';
 import ConnectCodingAgents from './ConnectCodingAgents';
 
-jest.mock('../api/modelCatalogs', () => ({
-  discoverCatalogModels: jest.fn(),
-  listModelCatalogs: jest.fn(),
-}));
-
+jest.mock('../api/modelCatalogs', () => ({ discoverCatalogModels: jest.fn(), listModelCatalogs: jest.fn() }));
+jest.mock('./CodingAgentSetup', () => {
+  const actual = jest.requireActual('./CodingAgentSetup');
+  return { ...actual, CodingAgentSetup: jest.fn(actual.CodingAgentSetup) };
+});
 jest.mock('@grafana/runtime', () => ({
   ...jest.requireActual('@grafana/runtime'),
-  config: { appUrl: 'https://grafana.example/nested/grafana/', namespace: 'stacks/test?#' },
+  config: {
+    appUrl: 'https://grafana.example/nested/grafana/',
+    appSubUrl: '/nested/grafana',
+    namespace: 'stacks/test?#',
+  },
 }));
-
 jest.mock('@grafana/ui', () => ({
   ...jest.requireActual('@grafana/ui'),
   Combobox: ({
@@ -27,14 +31,21 @@ jest.mock('@grafana/ui', () => ({
     id: string;
     options: Array<{ value: string; label: string }>;
     value: string | null;
-    onChange: (option: { value: string } | null) => void;
+    onChange: (option: { value: string }) => void;
   }) => (
     <select
       id={id}
       value={value ?? ''}
-      onChange={(event) => onChange(options.find(({ value }) => value === event.target.value) ?? null)}
+      onChange={(event) => {
+        const option = options.find(({ value }) => value === event.target.value);
+        if (option) {
+          onChange(option);
+        }
+      }}
     >
-      <option value="">Choose an option</option>
+      <option value="" disabled>
+        Choose an option
+      </option>
       {options.map(({ value, label }) => (
         <option key={value} value={value}>
           {label}
@@ -46,6 +57,7 @@ jest.mock('@grafana/ui', () => ({
 
 const list = jest.mocked(listModelCatalogs);
 const discover = jest.mocked(discoverCatalogModels);
+const setup = jest.mocked(CodingAgentSetup);
 const catalogs = ['first', 'second'].map((name) => ({
   apiVersion: 'aigateway.ext.grafana.app/v1alpha1',
   kind: 'ModelCatalog',
@@ -57,10 +69,10 @@ const catalogs = ['first', 'second'].map((name) => ({
 }));
 const models: DiscoveredCatalogModel[] = [{ id: 'balanced', gateway: { aliases: ['team'] } }];
 
-async function selectCatalog(name: string) {
-  const picker = await screen.findByRole('combobox', { name: 'Saved model catalog' });
+async function choose(label: string, value: string) {
+  const picker = await screen.findByRole('combobox', { name: label });
   await act(async () => {
-    fireEvent.change(picker, { target: { value: name } });
+    fireEvent.change(picker, { target: { value } });
   });
 }
 
@@ -68,119 +80,103 @@ function serverError(status: number) {
   return { status, data: { message: 'private server details' } };
 }
 
+function expectNoSetup() {
+  expect(setup).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: /copy the url/i })).not.toBeInTheDocument();
+  expect(screen.queryByText(/session insights/i)).not.toBeInTheDocument();
+}
+
 describe('Connect coding agents', () => {
   beforeEach(() => {
     list.mockReset().mockResolvedValue(catalogs);
     discover.mockReset().mockResolvedValue(models);
+    setup.mockClear();
     signInAs(OrgRole.Editor, [CatalogActions.Read, ...Object.values(CatalogConnectionActions)]);
   });
 
-  test('refuses direct navigation without catalog read, even for an Admin', () => {
+  test('refuses catalog access without read permission even for an Admin', () => {
     signInAs(OrgRole.Admin, Object.values(CatalogConnectionActions));
     render(<ConnectCodingAgents />);
-    expect(screen.getByText("You can't view model catalogs")).toBeInTheDocument();
+    expect(screen.getByText("You can't view model catalogs")).toBeVisible();
     expect(list).not.toHaveBeenCalled();
     expect(discover).not.toHaveBeenCalled();
+    expectNoSetup();
   });
 
-  test('shows the saved catalog list to a Viewer but does not request discovery without its separate action', async () => {
+  test('Viewer can choose the catalog but is guided to ask for its discovery permission', async () => {
     signInAs(OrgRole.Viewer, [CatalogActions.Read]);
     render(<ConnectCodingAgents />);
-    expect(screen.getByRole('region', { name: 'Connection options' })).toBeVisible();
-    await selectCatalog('first');
-    expect(screen.getByText('You can read catalogs but not discover their models')).toBeInTheDocument();
+    await choose('Saved model catalog', 'first');
+    expect(screen.getByText('You can read catalogs but not discover their models')).toBeVisible();
+    expect(screen.getByText(/permission to read the config for/)).toHaveTextContent('first');
     expect(discover).not.toHaveBeenCalled();
     expect(screen.queryByRole('combobox', { name: 'Model ID or alias' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /copy the url/i })).not.toBeInTheDocument();
+    expectNoSetup();
   });
 
-  test('describes the two connection options after the shared picker without offering setup controls', async () => {
+  test('defaults to one active guide and auto-selects a sole catalog and canonical model, not its alias', async () => {
+    list.mockResolvedValueOnce([catalogs[0]]);
     render(<ConnectCodingAgents />);
-    await selectCatalog('first');
-    const model = await screen.findByRole('combobox', { name: 'Model ID or alias' });
-    const section = screen.getByRole('region', { name: 'Connection options' });
-    expect(model.compareDocumentPosition(section)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    const headings = screen.getAllByRole('heading', { level: 2 });
-    expect(headings).toHaveLength(3);
-    expect(headings[0]).toHaveAccessibleName('Agents');
-    expect(headings[1]).toHaveAccessibleName('Saved catalog');
-    expect(headings[2]).toHaveAccessibleName('Connection options');
-
-    const options = within(section);
-    expect(options.getByRole('heading', { level: 3, name: 'Gateway only' })).toBeVisible();
-    expect(options.getByText('No local tooling required.')).toBeVisible();
-    expect(
-      options.getByRole('heading', {
-        level: 3,
-        name: 'Gateway + Agent Observability',
-      })
-    ).toBeVisible();
-    expect(options.getByText('Recommended for richer session insights')).toBeVisible();
-    expect(options.getByText(/optional agent-side tooling can capture local tool activity/)).toBeVisible();
-    expect(
-      options.getByText('Both use the same saved catalog, model settings, and Grafana permissions.')
-    ).toBeVisible();
-    expect(options.getByText('This page does not enable or configure either option.')).toBeVisible();
-    expect(
-      section.querySelector('a, button, input, select, textarea, [tabindex], [role="switch"], [role="radio"]')
-    ).toBeNull();
-    expect(list).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('region', { name: 'Claude Code setup' })).toBeVisible();
+    expect(await screen.findByRole('combobox', { name: 'Saved model catalog' })).toHaveValue('first');
+    expect(await screen.findByRole('combobox', { name: 'Model ID or alias' })).toHaveValue('balanced');
+    expect(screen.getByRole('option', { name: 'team (alias for balanced)' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /stored-not-discovered|native/ })).not.toBeInTheDocument();
     expect(discover).toHaveBeenCalledTimes(1);
     expect(discover).toHaveBeenCalledWith('first');
+    expect(setup.mock.calls.at(-1)?.[0]).toEqual({
+      agent: 'claude-code',
+      catalogName: 'first',
+      modelSelector: 'balanced',
+      catalogURL:
+        'https://grafana.example/nested/grafana/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/stacks%2Ftest%3F%23/modelcatalogs/first',
+      hasInvokeAction: true,
+    });
+    expect(screen.queryByRole('button', { name: /copy the url/i })).not.toBeInTheDocument();
+    const capture = screen.getByText('After you verify the connection: session insights');
+    fireEvent.click(capture);
+    expect(screen.getByText('Gateway only:')).toBeVisible();
+    expect(screen.getByText('Gateway + Agent Observability:')).toBeVisible();
+    expect(screen.getByText(/Both use the same saved catalog/)).toBeVisible();
   });
 
-  test('checks profile actions independently, without treating them as terminal rights or setup support', async () => {
-    signInAs(OrgRole.Viewer, [
+  test('multiple candidates require explicit selection; switching guides retains the alias and uses the right action hint', async () => {
+    signInAs(OrgRole.Editor, [
       CatalogActions.Read,
       CatalogConnectionActions.Discover,
-      CatalogConnectionActions.Messages,
+      CatalogConnectionActions.ChatCompletions,
     ]);
+    discover.mockResolvedValueOnce([...models, { id: 'other' }]);
     render(<ConnectCodingAgents />);
-    const agents = screen.getByRole('group', { name: 'Coding agents' });
-    expect(agents).toBeInTheDocument();
-    const claude = screen.getByRole('checkbox', { name: 'Claude Code' });
-    const opencode = screen.getByRole('checkbox', { name: 'OpenCode' });
-    const pi = screen.getByRole('checkbox', { name: 'Pi' });
-    expect(claude).toHaveAccessibleDescription('Messages');
-    expect(pi).toHaveAccessibleDescription('Chat Completions');
-    fireEvent.click(claude);
-    fireEvent.click(opencode);
-    expect(claude).toBeChecked();
-    expect(opencode).toBeChecked();
-    expect(screen.getByText(/Messages setup is not available/)).toBeInTheDocument();
-    expect(screen.queryByText(/do not include the catalog Messages action/)).not.toBeInTheDocument();
-    expect(screen.getByText(/do not include the catalog Chat Completions action/)).toBeInTheDocument();
-    fireEvent.click(opencode);
-    fireEvent.click(pi);
-    expect(opencode).not.toBeChecked();
-    expect(pi).toBeChecked();
-    expect(claude).toBeChecked();
-    expect(screen.getByRole('checkbox', { name: 'Codex' })).toBeDisabled();
-    expect(screen.getByText(/requires a Responses endpoint on saved catalogs/)).toBeInTheDocument();
-    await screen.findByRole('combobox', { name: 'Saved model catalog' });
+    expect(await screen.findByRole('combobox', { name: 'Saved model catalog' })).toHaveValue('');
     expect(discover).not.toHaveBeenCalled();
-    expect(screen.getByText(/does not verify provider or key health/)).toBeInTheDocument();
-  });
-
-  test('projects only canonical IDs and explicit aliases, preserving the subpath in the saved catalog URL', async () => {
-    render(<ConnectCodingAgents />);
-    await selectCatalog('first');
-    expect(discover).toHaveBeenCalledWith('first');
-    const picker = await screen.findByRole('combobox', { name: 'Model ID or alias' });
-    expect(screen.getByRole('option', { name: 'balanced (model ID)' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'team (alias for balanced)' })).toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: /stored-not-discovered|native/i })).not.toBeInTheDocument();
-    fireEvent.change(picker, { target: { value: 'team' } });
-    expect(picker).toHaveValue('team');
-    expect(
-      screen.getByText(
-        'https://grafana.example/nested/grafana/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/stacks%2Ftest%3F%23/modelcatalogs/first'
-      )
-    ).toBeInTheDocument();
+    await choose('Saved model catalog', 'first');
+    expect(await screen.findByRole('combobox', { name: 'Model ID or alias' })).toHaveValue('');
+    expectNoSetup();
+    await choose('Model ID or alias', 'team');
+    expect(setup.mock.calls.at(-1)?.[0]).toEqual({
+      agent: 'claude-code',
+      catalogName: 'first',
+      modelSelector: 'team',
+      catalogURL:
+        'https://grafana.example/nested/grafana/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/stacks%2Ftest%3F%23/modelcatalogs/first',
+      hasInvokeAction: false,
+    });
+    await choose('Coding agent', 'pi');
+    expect(screen.getByRole('region', { name: 'Pi setup' })).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Claude Code setup' })).not.toBeInTheDocument();
+    expect(setup.mock.calls.at(-1)?.[0]).toMatchObject({ agent: 'pi', modelSelector: 'team', hasInvokeAction: true });
+    await choose('Coding agent', 'codex');
+    expect(screen.getByText(/requires a Responses endpoint/)).toBeVisible();
+    expect(setup.mock.calls.at(-1)?.[0]).toMatchObject({ agent: 'codex', hasInvokeAction: false });
+    await choose('Coding agent', 'claude-code');
+    expect(screen.getByRole('combobox', { name: 'Saved model catalog' })).toHaveValue('first');
+    expect(screen.getByRole('combobox', { name: 'Model ID or alias' })).toHaveValue('team');
     expect(discover).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledTimes(1);
   });
 
-  test('clears model choice on catalog changes and ignores delayed discovery for a previously selected catalog', async () => {
+  test('catalog changes invalidate previous selections and ignore a superseded response', async () => {
     let finish!: (value: DiscoveredCatalogModel[]) => void;
     const delayed = new Promise<DiscoveredCatalogModel[]>((resolve) => {
       finish = resolve;
@@ -190,66 +186,143 @@ describe('Connect coding agents', () => {
       .mockReturnValueOnce(delayed)
       .mockResolvedValueOnce([{ id: 'new' }]);
     render(<ConnectCodingAgents />);
-    await selectCatalog('first');
-    const initial = await screen.findByRole('combobox', { name: 'Model ID or alias' });
-    fireEvent.change(initial, { target: { value: 'team' } });
-    expect(initial).toHaveValue('team');
-    await selectCatalog('second');
+    await choose('Saved model catalog', 'first');
+    await choose('Model ID or alias', 'team');
+    await choose('Saved model catalog', 'second');
     expect(screen.queryByRole('combobox', { name: 'Model ID or alias' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Copy the URL of first' })).not.toBeInTheDocument();
-    await selectCatalog('first');
-    const picker = await screen.findByRole('combobox', { name: 'Model ID or alias' });
-    expect(picker).toHaveValue('');
+    await choose('Saved model catalog', 'first');
     await act(async () => finish([{ id: 'stale' }]));
-    expect(screen.getByRole('option', { name: 'new (model ID)' })).toBeInTheDocument();
+    expect(await screen.findByRole('combobox', { name: 'Model ID or alias' })).toHaveValue('new');
     expect(screen.queryByRole('option', { name: /stale|team/ })).not.toBeInTheDocument();
   });
 
   test.each([
-    [403, 'Grafana did not allow you to discover models in this catalog.'],
-    [404, /could not find this catalog or its discovery route/],
-    [424, /could not use this saved catalog configuration/],
+    [403, /permission to read the config for/],
+    [404, /could not find/],
+    [424, /could not use the saved configuration/],
     [501, /saved catalog API needed here is unavailable/],
-  ])('reports discovery %s without displaying server details or stale output', async (status, message) => {
+  ])('handles discovery %s without leaking server details and can choose another catalog', async (status, message) => {
     discover.mockRejectedValueOnce(serverError(status));
     render(<ConnectCodingAgents />);
-    await selectCatalog('first');
-    expect(await screen.findByText(message)).toBeInTheDocument();
+    await choose('Saved model catalog', 'first');
+    expect(await screen.findByText(message)).toBeVisible();
     expect(screen.queryByText(/private server details/)).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: 'Model ID or alias' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /copy the url/i })).not.toBeInTheDocument();
+    expectNoSetup();
+    fireEvent.click(screen.getByRole('button', { name: 'Choose another catalog' }));
+    expect(screen.getByRole('combobox', { name: 'Saved model catalog' })).toHaveFocus();
+    expect(screen.getByRole('combobox', { name: 'Saved model catalog' })).toHaveValue('');
   });
 
-  test('refresh removes a deleted catalog and does not infer replacements or reset agent choices', async () => {
+  test('refresh removes a deleted catalog without resetting the active agent', async () => {
     list.mockResolvedValueOnce([catalogs[0]]).mockResolvedValueOnce([]);
-    discover.mockRejectedValueOnce(serverError(404));
     render(<ConnectCodingAgents />);
-    const claude = screen.getByRole('checkbox', { name: 'Claude Code' });
-    fireEvent.click(claude);
-    await selectCatalog('first');
-    await screen.findByText(/could not find this catalog or its discovery route/);
+    await screen.findByText('Claude Code setup is not available here yet');
+    await choose('Coding agent', 'pi');
     fireEvent.click(screen.getByRole('button', { name: 'Refresh catalogs' }));
-    expect(await screen.findByText('No saved model catalogs in this namespace.')).toBeInTheDocument();
-    expect(claude).toBeChecked();
-    expect(discover).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('No saved model catalogs in this namespace.')).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Pi setup' })).toBeVisible();
+    expect(screen.queryByRole('combobox', { name: 'Model ID or alias' })).not.toBeInTheDocument();
   });
 
-  test('distinguishes an empty discovery response from a denied or unavailable API', async () => {
+  test('refresh keeps a still-valid catalog and alias even if another catalog appears', async () => {
+    list.mockResolvedValueOnce([catalogs[0]]).mockResolvedValueOnce(catalogs);
+    render(<ConnectCodingAgents />);
+    await choose('Model ID or alias', 'team');
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh catalogs' }));
+    expect(screen.queryByTestId('coding-agent-setup-result')).not.toBeInTheDocument();
+    expect(await screen.findByRole('combobox', { name: 'Saved model catalog' })).toHaveValue('first');
+    expect(await screen.findByRole('combobox', { name: 'Model ID or alias' })).toHaveValue('team');
+    expect(discover.mock.calls).toEqual([['first'], ['first']]);
+  });
+
+  test('refresh preselects the first available catalog after an empty list', async () => {
+    list.mockResolvedValueOnce([]).mockResolvedValueOnce([catalogs[0]]);
+    render(<ConnectCodingAgents />);
+    await screen.findByText('No saved model catalogs in this namespace.');
+    expect(discover).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh catalogs' }));
+    expect(await screen.findByRole('combobox', { name: 'Saved model catalog' })).toHaveValue('first');
+    expect(await screen.findByRole('combobox', { name: 'Model ID or alias' })).toHaveValue('balanced');
+    expect(discover.mock.calls).toEqual([['first']]);
+  });
+
+  test('refresh never switches a deleted catalog to its sole replacement', async () => {
+    list.mockResolvedValueOnce([catalogs[0]]).mockResolvedValueOnce([catalogs[1]]);
+    render(<ConnectCodingAgents />);
+    await choose('Model ID or alias', 'team');
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh catalogs' }));
+    expect(await screen.findByRole('combobox', { name: 'Saved model catalog' })).toHaveValue('');
+    expect(screen.queryByTestId('coding-agent-setup-result')).not.toBeInTheDocument();
+    expect(discover.mock.calls).toEqual([['first']]);
+    await choose('Saved model catalog', 'second');
+    expect(await screen.findByRole('combobox', { name: 'Model ID or alias' })).toHaveValue('balanced');
+    expect(discover.mock.calls).toEqual([['first'], ['second']]);
+  });
+
+  test.each([false, true])(
+    'gates catalog management for unusable configuration (can update: %s)',
+    async (canUpdate) => {
+      signInAs(OrgRole.Editor, [
+        CatalogActions.Read,
+        CatalogConnectionActions.Discover,
+        ...(canUpdate ? [CatalogActions.Update] : []),
+      ]);
+      list.mockResolvedValueOnce([catalogs[0]]);
+      discover.mockRejectedValueOnce(serverError(424));
+      render(<ConnectCodingAgents />);
+      expect(await screen.findByText(/could not use the saved configuration/)).toBeVisible();
+      if (canUpdate) {
+        expect(screen.getByRole('link', { name: 'Manage catalog' })).toBeVisible();
+      } else {
+        expect(screen.queryByRole('link', { name: 'Manage catalog' })).not.toBeInTheDocument();
+      }
+      expectNoSetup();
+    }
+  );
+
+  test.each([false, true])('gates manage links when a catalog has no models (can update: %s)', async (canUpdate) => {
+    signInAs(OrgRole.Editor, [
+      CatalogActions.Read,
+      CatalogConnectionActions.Discover,
+      ...(canUpdate ? [CatalogActions.Update] : []),
+    ]);
+    list.mockResolvedValueOnce([catalogs[0]]);
     discover.mockResolvedValueOnce([]);
     render(<ConnectCodingAgents />);
-    await selectCatalog('first');
-    expect(await screen.findByText('No models were returned for this catalog.')).toBeInTheDocument();
-    expect(screen.queryByRole('combobox', { name: 'Model ID or alias' })).not.toBeInTheDocument();
+    expect(await screen.findByText('No models were returned for this catalog.')).toBeVisible();
+    const manage = screen.queryByRole('link', { name: 'Manage catalog' });
+    if (canUpdate) {
+      expect(manage).toHaveAttribute('href', '/nested/grafana/a/grafana-aigateway-app/catalogs/edit/first');
+    } else {
+      expect(manage).not.toBeInTheDocument();
+      expect(screen.getByText('Ask an administrator to add a model to first.')).toBeVisible();
+    }
+    expectNoSetup();
+  });
+
+  test.each([false, true])('gates catalog management for the empty list (can create: %s)', async (canCreate) => {
+    signInAs(OrgRole.Editor, [CatalogActions.Read, ...(canCreate ? [CatalogActions.Create] : [])]);
+    list.mockResolvedValueOnce([]);
+    render(<ConnectCodingAgents />);
+    expect(await screen.findByText('No saved model catalogs in this namespace.')).toBeVisible();
+    if (canCreate) {
+      expect(screen.getByRole('link', { name: 'Manage catalogs' })).toBeVisible();
+    } else {
+      expect(screen.queryByRole('link', { name: 'Manage catalogs' })).not.toBeInTheDocument();
+    }
+    expectNoSetup();
   });
 
   test.each([
     [403, /did not allow you to list model catalogs/],
     [404, /saved catalog API needed here is unavailable/],
-  ])('reports catalog list %s without offering any other catalog source', async (status, message) => {
+  ])('reports catalog list %s without trying another model source', async (status, message) => {
     list.mockRejectedValueOnce(serverError(status));
     render(<ConnectCodingAgents />);
-    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(await screen.findByText(message)).toBeVisible();
     expect(screen.queryByRole('combobox', { name: 'Saved model catalog' })).not.toBeInTheDocument();
     expect(discover).not.toHaveBeenCalled();
+    expectNoSetup();
   });
 });

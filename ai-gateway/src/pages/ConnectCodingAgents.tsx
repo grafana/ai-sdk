@@ -1,173 +1,192 @@
 import React, { useEffect, useState } from 'react';
 import { config, hasPermission, isFetchError, PluginPage } from '@grafana/runtime';
-import { Alert, Button, Combobox, Field, Icon, LoadingPlaceholder, Text, useStyles2 } from '@grafana/ui';
+import { Alert, Button, Combobox, Field, LinkButton, LoadingPlaceholder, Stack, Text, useStyles2 } from '@grafana/ui';
 import { discoverCatalogModels, DiscoveredCatalogModel, listModelCatalogs } from '../api/modelCatalogs';
-import { CatalogURL } from '../components/Catalog/CatalogURL';
-import { NoCatalogAccess } from '../components/NoCatalogAccess/NoCatalogAccess';
-import { catalogBaseURL, gatewayEndpoint } from '../constants';
+import { catalogBaseURL, catalogPageURL, gatewayEndpoint, prefixRoute, ROUTES } from '../constants';
 import { CatalogActions, CatalogConnectionActions } from '../permissions';
+import { CodingAgent, CodingAgentSetup } from './CodingAgentSetup';
 import { getStyles } from './ConnectCodingAgents.styles';
 
-const profiles = [
-  { name: 'Claude Code', protocol: 'Messages', action: CatalogConnectionActions.Messages },
-  { name: 'OpenCode', protocol: 'Chat Completions', action: CatalogConnectionActions.ChatCompletions },
-  { name: 'Pi', protocol: 'Chat Completions', action: CatalogConnectionActions.ChatCompletions },
-] as const;
+const profiles = {
+  'claude-code': { name: 'Claude Code', action: CatalogConnectionActions.Messages },
+  opencode: { name: 'OpenCode', action: CatalogConnectionActions.ChatCompletions },
+  pi: { name: 'Pi', action: CatalogConnectionActions.ChatCompletions },
+  codex: { name: 'Codex', action: undefined },
+} satisfies Record<CodingAgent, { name: string; action: string | undefined }>;
 
-function SectionHeader({
-  id,
-  number,
-  title,
-  action,
-}: {
-  id: string;
-  number: string;
-  title: string;
-  action?: React.ReactNode;
-}) {
+const agents = (Object.keys(profiles) as CodingAgent[]).map((value) => ({ value, label: profiles[value].name }));
+const catalogPickerID = 'coding-agent-catalog';
+
+type Result<T> = { data: T } | { status: number | undefined };
+
+function requestStatus(error: unknown) {
+  return isFetchError(error) ? error.status : undefined;
+}
+
+function manageURL(catalog?: string) {
+  return `${config.appSubUrl ?? ''}${catalog ? catalogPageURL(catalog) : prefixRoute(ROUTES.Catalogs)}`;
+}
+
+function CatalogHelp({ catalog, another, manage }: { catalog?: string; another?: () => void; manage?: string }) {
+  return (
+    <Stack alignItems="center" wrap="wrap" gap={1}>
+      {another && (
+        <Button variant="secondary" size="sm" onClick={another}>
+          Choose another catalog
+        </Button>
+      )}
+      {manage && (
+        <LinkButton variant="secondary" size="sm" href={manageURL(catalog)}>
+          {manage}
+        </LinkButton>
+      )}
+    </Stack>
+  );
+}
+
+function SetupNotice({ title, children }: { title: string; children: React.ReactNode }) {
   const s = useStyles2(getStyles);
   return (
-    <div className={s.sectionHeader}>
-      <div className={s.sectionTitle}>
-        <span className={s.number} aria-hidden="true">
-          {number}
-        </span>
-        <Text element="h2" variant="h4" id={id}>
-          {title}
-        </Text>
-      </div>
-      {action}
+    <div className={s.fullRow}>
+      <Alert severity="info" title={title}>
+        {children}
+      </Alert>
     </div>
   );
 }
 
-type Result<T> = { data: T } | { error: string };
-
-function loadError(error: unknown, resource: 'catalogs' | 'models'): string {
-  const status = isFetchError(error) ? error.status : undefined;
-  if (status === 403) {
-    return resource === 'catalogs'
-      ? 'Grafana did not allow you to list model catalogs.'
-      : 'Grafana did not allow you to discover models in this catalog.';
-  }
-  if (status === 404 && resource === 'models') {
-    return 'Grafana could not find this catalog or its discovery route. Refresh catalogs to check whether the catalog still exists.';
-  }
-  if (status === 404 || status === 405 || status === 501) {
-    return 'The saved catalog API needed here is unavailable on this Grafana deployment.';
-  }
-  if (status === 424 && resource === 'models') {
-    return 'Grafana could not use this saved catalog configuration. Ask a catalog administrator to check it.';
-  }
-  return resource === 'catalogs' ? 'Could not load saved catalogs.' : 'Could not discover models in this catalog.';
-}
-
-function AgentPicker() {
-  const s = useStyles2(getStyles);
-  const [selected, setSelected] = useState<string[]>([]);
-
+function CatalogModelNotice({
+  catalog,
+  status,
+  another,
+}: {
+  catalog: string;
+  status: number | undefined;
+  another?: () => void;
+}) {
+  const missing = status === 404;
+  const unavailable = status === 405 || status === 501;
+  const permission = status === 403;
+  const unusable = status === 424;
   return (
-    <section className={s.section} aria-labelledby="coding-agents-heading">
-      <SectionHeader id="coding-agents-heading" number="01" title="Agents" />
-      <Text color="secondary">Select one or more agents to see their setup status.</Text>
-      <div className={s.agentGrid} role="group" aria-label="Coding agents">
-        {profiles.map(({ name, protocol, action }, index) => {
-          const checked = selected.includes(name);
-          const labelId = `coding-agent-name-${index}`;
-          const protocolId = `coding-agent-protocol-${index}`;
-          const statusId = `coding-agent-status-${index}`;
-          return (
-            <div key={name} className={s.agentTile} data-selected={checked}>
-              <label className={s.agentLabel}>
-                <input
-                  type="checkbox"
-                  className={s.agentCheckbox}
-                  checked={checked}
-                  aria-labelledby={labelId}
-                  aria-describedby={checked ? `${protocolId} ${statusId}` : protocolId}
-                  onChange={(event) => {
-                    const next = event.currentTarget.checked;
-                    setSelected((previous) =>
-                      next ? [...previous, name] : previous.filter((agent) => agent !== name)
-                    );
-                  }}
-                />
-                <span className={s.agentDetails}>
-                  <Text id={labelId} weight="medium">
-                    {name}
-                  </Text>
-                  <Text variant="bodySmall" color="secondary" id={protocolId}>
-                    {protocol}
-                  </Text>
-                </span>
-              </label>
-              {checked && (
-                <div className={s.agentNote} id={statusId}>
-                  <Text variant="bodySmall" color="secondary">
-                    {protocol} setup is not available here yet; it needs verification with a saved catalog.{' '}
-                    {!hasPermission(action) &&
-                      `Your Grafana permissions do not include the catalog ${protocol} action.`}
-                  </Text>
-                </div>
-              )}
-            </div>
-          );
-        })}
-        <div className={s.agentTile} data-disabled="true">
-          <label className={s.agentLabel}>
-            <input
-              type="checkbox"
-              className={s.agentCheckbox}
-              disabled
-              aria-labelledby="coding-agent-name-codex"
-              aria-describedby="coding-agent-status-codex"
-            />
-            <span className={s.agentDetails}>
-              <Text id="coding-agent-name-codex" weight="medium">
-                Codex
-              </Text>
-              <Text variant="bodySmall" color="secondary">
-                Unavailable
-              </Text>
-            </span>
-          </label>
-          <div className={s.agentNote} id="coding-agent-status-codex">
-            <Text variant="bodySmall" color="secondary">
-              Codex requires a Responses endpoint on saved catalogs.
-            </Text>
-          </div>
-        </div>
-      </div>
-    </section>
+    <SetupNotice
+      title={
+        missing
+          ? 'Catalog no longer available'
+          : permission
+            ? 'Model discovery access needed'
+            : 'Model discovery unavailable'
+      }
+    >
+      <Stack direction="column" gap={1}>
+        {permission ? (
+          <Text>
+            Ask a Grafana administrator for permission to read the config for <strong>{catalog}</strong>.
+          </Text>
+        ) : missing ? (
+          <Text>
+            Grafana could not find <strong>{catalog}</strong> or its discovery route. Refresh catalogs to check whether
+            it still exists.
+          </Text>
+        ) : unavailable ? (
+          <Text>The saved catalog API needed here is unavailable on this Grafana deployment.</Text>
+        ) : unusable ? (
+          <Text>
+            Grafana could not use the saved configuration for <strong>{catalog}</strong>. Ask a catalog administrator to
+            check it.
+          </Text>
+        ) : (
+          <Text>
+            Could not discover models in <strong>{catalog}</strong>. Refresh catalogs to try again.
+          </Text>
+        )}
+        <CatalogHelp
+          catalog={catalog}
+          another={another}
+          manage={unusable && hasPermission(CatalogActions.Update) ? 'Manage catalog' : undefined}
+        />
+      </Stack>
+    </SetupNotice>
   );
 }
 
-function CatalogDiscovery({ catalog }: { catalog: string }) {
+function CaptureOptions() {
+  return (
+    <details>
+      <summary>After you verify the connection: session insights</summary>
+      <Stack direction="column" gap={1}>
+        <Text>
+          <strong>Gateway only:</strong> No local tooling required.
+        </Text>
+        <Text>
+          <strong>Gateway + Agent Observability:</strong> Recommended for richer session insights. Sigil’s optional
+          agent-side tooling can capture local tool activity.
+        </Text>
+        <Text color="secondary">
+          Both use the same saved catalog, model settings, and Grafana permissions. This page does not enable or
+          configure either option.
+        </Text>
+      </Stack>
+    </details>
+  );
+}
+
+function CatalogModels({
+  agent,
+  catalog,
+  another,
+  selected,
+  setSelected,
+}: {
+  agent: CodingAgent;
+  catalog: string;
+  another?: () => void;
+  selected: string | null;
+  setSelected: React.Dispatch<React.SetStateAction<string | null>>;
+}) {
   const s = useStyles2(getStyles);
   const [result, setResult] = useState<Result<DiscoveredCatalogModel[]>>();
-  const [model, setModel] = useState<string | null>(null);
 
   useEffect(() => {
     let current = true;
     discoverCatalogModels(catalog).then(
-      (data) => current && setResult({ data }),
-      (error) => current && setResult({ error: loadError(error, 'models') })
+      (data) => {
+        if (current) {
+          setResult({ data });
+          setSelected((previous) => {
+            if (previous && data.some(({ id, gateway }) => id === previous || gateway?.aliases.includes(previous))) {
+              return previous;
+            }
+            return data.length === 1 ? data[0].id : null;
+          });
+        }
+      },
+      (error) => current && setResult({ status: requestStatus(error) })
     );
     return () => {
       current = false;
     };
-  }, [catalog]);
+  }, [catalog, setSelected]);
 
   if (!result) {
-    return <LoadingPlaceholder className={s.fullRow} text="Discovering catalog models…" />;
+    return <LoadingPlaceholder className={s.fullRow} text="Loading catalog models…" />;
   }
-  if ('error' in result) {
+  if ('status' in result) {
+    return <CatalogModelNotice catalog={catalog} status={result.status} another={another} />;
+  }
+  if (result.data.length === 0) {
+    const canUpdate = hasPermission(CatalogActions.Update);
     return (
-      <div className={s.fullRow}>
-        <Alert severity="warning" title="Model discovery unavailable">
-          {result.error}
-        </Alert>
-      </div>
+      <SetupNotice title="No models were returned for this catalog.">
+        <Stack direction="column" gap={1}>
+          <Text>
+            {canUpdate
+              ? `Add a model to ${catalog}, then refresh catalogs.`
+              : `Ask an administrator to add a model to ${catalog}.`}
+          </Text>
+          <CatalogHelp catalog={catalog} another={another} manage={canUpdate ? 'Manage catalog' : undefined} />
+        </Stack>
+      </SetupNotice>
     );
   }
 
@@ -175,154 +194,193 @@ function CatalogDiscovery({ catalog }: { catalog: string }) {
     { value: id, label: `${id} (model ID)` },
     ...(gateway?.aliases ?? []).map((alias) => ({ value: alias, label: `${alias} (alias for ${id})` })),
   ]);
-  const url = catalogBaseURL(gatewayEndpoint(config.appUrl, config.namespace), catalog);
-
+  const action = profiles[agent].action;
+  const hasInvokeAction = action !== undefined && hasPermission(action);
   return (
     <>
-      {options.length === 0 ? (
+      <Field label="Model ID or alias" noMargin>
+        <Combobox
+          id="coding-agent-model"
+          options={options}
+          placeholder="Choose a model ID or alias"
+          value={selected}
+          onChange={(option) => setSelected(option.value)}
+        />
+      </Field>
+      {!selected ? (
         <div className={s.fullRow}>
-          <Text>No models were returned for this catalog.</Text>
+          <Text color="secondary">Choose a model to continue.</Text>
         </div>
       ) : (
-        <Field label="Model ID or alias" noMargin>
-          <Combobox
-            id="coding-agent-model"
-            options={options}
-            placeholder="Choose a model ID or alias"
-            value={model}
-            isClearable
-            onChange={(option) => setModel(option?.value ?? null)}
-          />
-        </Field>
-      )}
-      <div className={s.catalogSummary}>
-        {model && (
-          <div className={s.summaryRow}>
-            <Text variant="bodySmall" weight="medium">
+        <div className={s.result} data-testid="coding-agent-setup-result">
+          <div className={s.modelSummary}>
+            <Text weight="medium" variant="bodySmall">
               Selected model
             </Text>
-            <code className={s.modelID}>{model}</code>
+            <code className={s.modelID}>{selected}</code>
           </div>
-        )}
-        <div className={s.summaryRow}>
-          <Text variant="bodySmall" weight="medium">
-            Saved catalog URL
-          </Text>
-          <CatalogURL name={catalog} url={url} wrap />
+          <CodingAgentSetup
+            key={`${agent}:${selected}`}
+            agent={agent}
+            catalogName={catalog}
+            modelSelector={selected}
+            catalogURL={catalogBaseURL(gatewayEndpoint(config.appUrl, config.namespace), catalog)}
+            hasInvokeAction={hasInvokeAction}
+          />
+          {agent === 'claude-code' && hasInvokeAction && <CaptureOptions key={selected} />}
         </div>
-      </div>
+      )}
     </>
   );
 }
 
-function CatalogPicker() {
+function CatalogPicker({ agent, revision }: { agent: CodingAgent; revision: number }) {
   const s = useStyles2(getStyles);
-  const [result, setResult] = useState<Result<string[]>>();
-  const [catalog, setCatalog] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState<{ revision: number; result: Result<string[]> }>();
+  const [catalog, setCatalog] = useState<string | null>();
+  const [model, setModel] = useState<string | null>(null);
   const canDiscover = hasPermission(CatalogConnectionActions.Discover);
 
   useEffect(() => {
     let current = true;
     listModelCatalogs().then(
-      (items) => current && setResult({ data: items.map(({ metadata }) => metadata.name) }),
-      (error) => current && setResult({ error: loadError(error, 'catalogs') })
+      (items) => {
+        if (current) {
+          const names = items.map(({ metadata }) => metadata.name);
+          setCatalog((previous) => {
+            if (previous === undefined) {
+              return names.length === 1 ? names[0] : undefined;
+            }
+            return previous && names.includes(previous) ? previous : null;
+          });
+          setLoaded({ revision, result: { data: names } });
+        }
+      },
+      (error) => current && setLoaded({ revision, result: { status: requestStatus(error) } })
     );
     return () => {
       current = false;
     };
-  }, []);
+  }, [revision]);
 
-  if (!result) {
+  if (!loaded || loaded.revision !== revision) {
     return <LoadingPlaceholder text="Loading saved catalogs…" />;
   }
-  if ('error' in result) {
+  const { result } = loaded;
+  if ('status' in result) {
+    const unavailable = result.status === 404 || result.status === 405 || result.status === 501;
     return (
-      <Alert severity="warning" title="Saved catalogs unavailable">
-        {result.error}
-      </Alert>
+      <SetupNotice title="Saved catalogs unavailable">
+        {result.status === 403
+          ? 'Grafana did not allow you to list model catalogs. Ask an administrator for catalog read access.'
+          : unavailable
+            ? 'The saved catalog API needed here is unavailable on this Grafana deployment.'
+            : 'Could not load saved catalogs. Refresh catalogs to try again.'}
+      </SetupNotice>
     );
   }
   if (result.data.length === 0) {
-    return <Text element="p">No saved model catalogs in this namespace.</Text>;
+    const canCreate = hasPermission(CatalogActions.Create);
+    return (
+      <SetupNotice title="No saved model catalogs in this namespace.">
+        <Stack direction="column" gap={1}>
+          <Text>
+            {canCreate
+              ? 'Create a model catalog, then refresh catalogs to use it here.'
+              : 'Ask a Grafana administrator to create a model catalog and grant you access.'}
+          </Text>
+          <CatalogHelp manage={canCreate ? 'Manage catalogs' : undefined} />
+        </Stack>
+      </SetupNotice>
+    );
   }
 
+  const another =
+    result.data.length > 1
+      ? () => {
+          setCatalog(null);
+          setModel(null);
+          document.getElementById(catalogPickerID)?.focus();
+        }
+      : undefined;
+
   return (
-    <div className={s.catalogFields}>
+    <div className={s.fields}>
       <Field label="Saved model catalog" noMargin>
         <Combobox
-          id="coding-agent-catalog"
+          id={catalogPickerID}
           options={result.data.map((name) => ({ value: name, label: name }))}
           placeholder="Choose a saved catalog"
-          value={catalog}
-          isClearable
-          onChange={(option) => setCatalog(option?.value ?? null)}
+          value={catalog ?? null}
+          onChange={(option) => {
+            if (option.value !== catalog) {
+              setCatalog(option.value);
+              setModel(null);
+            }
+          }}
         />
       </Field>
-      {!canDiscover && (
-        <div className={s.fullRow}>
-          <Alert severity="info" title="You can read catalogs but not discover their models">
-            Model discovery needs separate permission to read the catalog config.
-          </Alert>
-        </div>
+      {catalog && !canDiscover && (
+        <SetupNotice title="You can read catalogs but not discover their models">
+          <Text>
+            Ask a Grafana administrator for permission to read the config for <strong>{catalog}</strong>.
+          </Text>
+        </SetupNotice>
       )}
-      {catalog && canDiscover && <CatalogDiscovery key={catalog} catalog={catalog} />}
+      {catalog && canDiscover && (
+        <CatalogModels
+          key={catalog}
+          agent={agent}
+          catalog={catalog}
+          another={another}
+          selected={model}
+          setSelected={setModel}
+        />
+      )}
+      {!catalog && <Text color="secondary">Choose a saved catalog to continue.</Text>}
     </div>
-  );
-}
-
-function ConnectionOptions() {
-  const s = useStyles2(getStyles);
-  return (
-    <section className={s.section} aria-labelledby="coding-agents-connection-options">
-      <SectionHeader id="coding-agents-connection-options" number="03" title="Connection options" />
-      <div className={s.optionGrid}>
-        <div className={s.optionPanel}>
-          <div className={s.optionHeading}>
-            <Icon name="link" />
-            <Text element="h3" variant="h5">
-              Gateway only
-            </Text>
-          </div>
-          <Text color="secondary">No local tooling required.</Text>
-        </div>
-        <div className={s.optionPanel}>
-          <div className={s.optionHeading}>
-            <Icon name="chart-line" />
-            <Text element="h3" variant="h5">
-              Gateway + Agent Observability
-            </Text>
-            <span className={s.recommended}>Recommended for richer session insights</span>
-          </div>
-          <Text color="secondary">Sigil’s optional agent-side tooling can capture local tool activity.</Text>
-        </div>
-      </div>
-      <p className={s.comparisonNote}>
-        <Text color="secondary">Both use the same saved catalog, model settings, and Grafana permissions.</Text>{' '}
-        <Text color="secondary">This page does not enable or configure either option.</Text>
-      </p>
-    </section>
   );
 }
 
 function ConnectCodingAgents() {
   const s = useStyles2(getStyles);
+  const [agent, setAgent] = useState<CodingAgent>('claude-code');
   const [revision, setRevision] = useState(0);
   const canRead = hasPermission(CatalogActions.Read);
 
   return (
     <PluginPage
       pageNav={{ text: 'Connect coding agents' }}
-      subTitle="Choose agents and find the model IDs and aliases in a saved catalog."
+      subTitle="Set up a coding agent to use models from a saved Grafana catalog."
     >
-      {canRead ? (
-        <div className={s.page} data-testid="connect-coding-agents">
-          <AgentPicker />
-          <section className={s.section} aria-labelledby="coding-agents-catalog-heading">
-            <SectionHeader
-              id="coding-agents-catalog-heading"
-              number="02"
-              title="Saved catalog"
-              action={
+      <div className={s.page} data-testid="connect-coding-agents">
+        <section className={s.guide} aria-labelledby="active-agent-guide">
+          <div className={s.header}>
+            <Text element="h2" variant="h3" id="active-agent-guide">
+              {profiles[agent].name} setup
+            </Text>
+            <Field label="Coding agent" noMargin>
+              <Combobox
+                id="coding-agent-profile"
+                options={agents}
+                value={agent}
+                onChange={(option) => setAgent(option.value)}
+              />
+            </Field>
+          </div>
+          {agent !== 'claude-code' && (
+            <Alert severity="info" title={`${profiles[agent].name} setup is not available here yet`}>
+              {agent === 'codex'
+                ? 'Codex requires a Responses endpoint on saved catalogs.'
+                : 'Setup for this agent needs verification with a saved catalog.'}
+            </Alert>
+          )}
+          {canRead ? (
+            <>
+              <div className={s.catalogHeader}>
+                <Text element="h3" variant="h5">
+                  Catalog and model
+                </Text>
                 <Button
                   icon="sync"
                   variant="secondary"
@@ -331,20 +389,16 @@ function ConnectCodingAgents() {
                 >
                   Refresh catalogs
                 </Button>
-              }
-            />
-            <div className={s.catalogPanel}>
-              <CatalogPicker key={revision} />
-              <Text variant="bodySmall" color="secondary">
-                Catalog discovery does not verify provider or key health, or what a terminal credential can invoke.
-              </Text>
-            </div>
-          </section>
-          <ConnectionOptions />
-        </div>
-      ) : (
-        <NoCatalogAccess />
-      )}
+              </div>
+              <CatalogPicker revision={revision} agent={agent} />
+            </>
+          ) : (
+            <Alert severity="info" title="You can't view model catalogs">
+              Ask a Grafana administrator for read access to model catalogs before continuing.
+            </Alert>
+          )}
+        </section>
+      </div>
     </PluginPage>
   );
 }

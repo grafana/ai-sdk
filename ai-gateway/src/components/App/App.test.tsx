@@ -68,7 +68,7 @@ describe('Components/App', () => {
 
   test.each([
     ['/catalogs', () => screen.findByText('No model catalogs yet')],
-    ['/connect-coding-agents', () => screen.findByRole('checkbox', { name: 'Claude Code' })],
+    ['/connect-coding-agents', () => screen.findByRole('combobox', { name: 'Coding agent' })],
     ['/catalogs/edit/team', () => screen.findByRole('listitem', { name: 'balanced' })],
     ['/catalogs/new', () => screen.findByRole('textbox', { name: /^Catalog name/ })],
   ])(
