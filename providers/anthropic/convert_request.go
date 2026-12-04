@@ -2974,7 +2974,7 @@ func applyProviderOptions(p *anthropic.BetaMessageNewParams, ao AnthropicOptions
 		}
 	}
 
-	for _, beta := range ao.Betas {
+	for _, beta := range ao.AnthropicBeta {
 		p.Betas = appendBetaUnique(p.Betas, anthropic.AnthropicBeta(beta))
 	}
 

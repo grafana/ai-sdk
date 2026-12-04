@@ -134,7 +134,7 @@ Direct Anthropic SHALL enable native structured output and strict function tools
 
 #### Scenario: Vertex preserves an explicit structured-output beta
 
-- **WHEN** the Vertex provider uses a function tool or JSON-tool fallback and the caller explicitly includes `structured-outputs-2025-11-13` in `AnthropicOptions.Betas`
+- **WHEN** the Vertex provider uses a function tool or JSON-tool fallback and the caller explicitly includes `structured-outputs-2025-11-13` in `AnthropicOptions.AnthropicBeta`
 - **THEN** the `structured-outputs-2025-11-13` beta SHALL be included in the request even though automatic transport gating would omit it
 
 ### Requirement: Stream remapping for JSON response tool

@@ -71,6 +71,7 @@ func TestNewAnthropic_ProtocolAndIdentity(t *testing.T) {
 		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "/anthropic/v1/messages", r.URL.Path)
+				assert.Contains(t, r.Header.Get("anthropic-beta"), "foundry-custom-beta")
 				assert.Empty(t, r.URL.Query().Get("api-version"))
 				assert.Equal(t, "foundry-test-key", r.Header.Get("x-api-key"))
 				assert.Empty(t, r.Header.Get("api-key"))
@@ -107,7 +108,7 @@ func TestNewAnthropic_ProtocolAndIdentity(t *testing.T) {
 			message.ProviderOptions = provider.BuildProviderOptions(anthropic.CacheControl("ephemeral"))
 			tokens := 4096
 			opts := provider.CallOptions{MaxOutputTokens: &tokens, Prompt: []provider.Message{message}, Tools: []provider.Tool{{Type: provider.ToolTypeFunction, Name: "lookup", InputSchema: json.RawMessage(`{"type":"object","properties":{"service":{"type":"string"}}}`)}}}
-			require.NoError(t, json.Unmarshal([]byte(`{"reasoning":"low"}`), &opts))
+			require.NoError(t, json.Unmarshal([]byte(`{"reasoning":"low","providerOptions":{"anthropic":{"anthropicBeta":["foundry-custom-beta"]}}}`), &opts))
 			var usage provider.Usage
 			if stream {
 				result, err := model.DoStream(t.Context(), opts)

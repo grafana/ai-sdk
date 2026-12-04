@@ -48,7 +48,7 @@ type AnthropicOptions struct {
 	StructuredOutputMode   StructuredOutputMode `json:"structuredOutputMode,omitempty"`
 	DisableParallelToolUse *bool                `json:"disableParallelToolUse,omitempty"`
 	Effort                 string               `json:"effort,omitempty"` // "low", "medium", "high", "xhigh", "max"
-	Betas                  []string             `json:"betas,omitempty"`
+	AnthropicBeta          []string             `json:"anthropicBeta,omitempty"`
 	// Safeguards requests opt-in dangerous-tool-use classification. A nonempty
 	// list sends the dangerous-tool-use-2026-09-03 beta. Confirm Anthropic has
 	// authorized it for the credential, model, and endpoint before enabling it.
