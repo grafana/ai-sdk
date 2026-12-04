@@ -294,6 +294,11 @@ function assertKnownKeys(value: unknown, allowed: readonly string[], path: strin
 
 // --- Tool Builder ---
 
+export function orderFixtureMockResult(result: unknown): unknown {
+  const object = requestObject(result);
+  return object ? Object.fromEntries(Object.keys(object).sort().map(key => [key, object[key]])) : result;
+}
+
 export function buildTools(
   toolConfigs: Record<string, ToolConfig> | undefined,
   providerToolConfigs: Record<string, ProviderToolConfig> | undefined,
@@ -337,7 +342,7 @@ export function buildTools(
                     `No more mock results for tool "${name}" (used ${resultIdx}/${mockResults.length})`
                   );
                 }
-                return mockResults[resultIdx++];
+                return orderFixtureMockResult(mockResults[resultIdx++]);
               },
             }
           : {}),
@@ -363,7 +368,7 @@ export function buildTools(
     }
   }
 
-  return tools;
+  return Object.fromEntries(Object.keys(tools).sort().map(name => [name, tools[name]]));
 }
 
 export function buildToolChoice(cfg: Config): unknown {
@@ -638,24 +643,68 @@ export function normalizeRequestSnapshot(
   req: { method?: string; url?: string; headers: IncomingHttpHeaders },
   bodyText: string,
 ): RequestSnapshot {
-  return {
-    method: (req.method ?? "").toUpperCase(),
-    path: normalizeRequestPath(req.url),
-    headers: normalizeRequestHeaders(provider, req.headers),
-    body: parseRequestBody(bodyText),
-  };
+  const method = req.method ?? "";
+  const path = normalizeRequestPath(req.url);
+  const body = parseRequestBody(bodyText);
+  return { method, path, headers: normalizeRequestHeaders(provider, req.headers), body };
 }
 
 export function writeRequestSnapshots(path: string, snapshots: RequestSnapshot[]): void {
-  writeFileSync(path, snapshots.map(stableStringify).join("\n") + (snapshots.length > 0 ? "\n" : ""));
+  writeFileSync(path, serializeRequestSnapshots(snapshots));
+}
+
+export function serializeRequestSnapshots(snapshots: RequestSnapshot[]): string {
+  return snapshots.map(stableStringify).join("\n") + (snapshots.length > 0 ? "\n" : "");
+}
+
+export function parseRequestSnapshots(text: string): RequestSnapshot[] {
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return lines.map(line => JSON.parse(line));
+}
+
+export function requestSnapshotForComparison(provider: string, snapshot: RequestSnapshot): RequestSnapshot {
+  if (provider !== "anthropic" || snapshot.method !== "POST" ||
+      snapshot.path.split("?", 1)[0] !== "/v1/messages") return snapshot;
+
+  const body = requestObject(snapshot.body);
+  if (!body || !Array.isArray(body.messages)) return snapshot;
+  const messages = body.messages.map(value => {
+    const message = requestObject(value);
+    if (!message || !Array.isArray(message.content)) return value;
+    const content = message.content.map(value => {
+      const result = requestObject(value);
+      if (message.role === "assistant" && result?.type === "web_search_tool_result" && Array.isArray(result.content)) {
+        return {
+          ...result,
+          content: result.content.map(value => {
+            const hit = requestObject(value);
+            if (hit?.type !== "web_search_result" || hit.page_age !== null) return value;
+            const { page_age: _, ...rest } = hit;
+            return rest;
+          }),
+        };
+      }
+      if (message.role !== "user" || result?.type !== "tool_result" ||
+          !Array.isArray(result.content) || result.content.length !== 1) {
+        return value;
+      }
+      const block = requestObject(result.content[0]);
+      return block?.type === "text" && typeof block.text === "string" && Object.keys(block).length === 2
+        ? { ...result, content: block.text }
+        : value;
+    });
+    return { ...message, content };
+  });
+  return { ...snapshot, body: { ...body, messages } };
 }
 
 function normalizeRequestPath(rawURL: string | undefined): string {
   const target = (rawURL ?? "/").split("#", 1)[0];
-  const url = new URL(target, "http://localhost");
   const queryIndex = target.indexOf("?");
+  const path = queryIndex < 0 ? target : target.slice(0, queryIndex);
   const query = queryIndex < 0 || queryIndex === target.length - 1 ? "" : target.slice(queryIndex);
-  return url.pathname + query;
+  return (path.replace(/^https?:\/\/[^/\\]+/i, "") || "/") + query;
 }
 
 function normalizeRequestHeaders(
@@ -696,9 +745,7 @@ function normalizeBetaHeader(value: string): string {
 }
 
 function parseRequestBody(bodyText: string): unknown {
-  const trimmed = bodyText.trim();
-  if (trimmed === "") return null;
-  return JSON.parse(trimmed);
+  return /^[ \t\r\n]*$/.test(bodyText) ? null : JSON.parse(bodyText);
 }
 
 function stableStringify(value: unknown): string {
@@ -706,76 +753,21 @@ function stableStringify(value: unknown): string {
 }
 
 function stableJSONValue(value: unknown): unknown {
-  return stableJSONValueForKey("", value);
-}
-
-function stableJSONValueForKey(key: string, value: unknown): unknown {
-  if (Array.isArray(value)) {
-    const normalized = value.map((item) => stableJSONValueForKey("", item));
-    if (key === "tools") {
-      return normalized.sort((a, b) => toolSortKey(a).localeCompare(toolSortKey(b)));
-    }
-    return normalized;
-  }
-  if (value !== null && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    if (record.type === "tool_result" && "content" in record) {
-      record.content = normalizeToolResultContent(record.content);
-    }
-    // OpenAI function_call_output carries the tool result as a JSON string;
-    // parse it so object field ordering is compared insensitively, matching the
-    // upstream serialization which preserves tool-result key order.
-    if (record.type === "function_call_output" && typeof record.output === "string") {
-      record.output = parseJSONIfPossible(record.output);
-    }
-    if (record.type === "web_search_result" && record.page_age == null) {
-      delete record.page_age;
-    }
-    return sortObject(record);
-  }
-  return value;
-}
-
-function normalizeToolResultContent(content: unknown): unknown {
-  if (typeof content === "string") {
-    return parseJSONIfPossible(content);
-  }
-  if (Array.isArray(content) && content.length === 1) {
-    const first = content[0];
-    if (first !== null && typeof first === "object") {
-      const block = first as Record<string, unknown>;
-      if (block.type === "text" && typeof block.text === "string") {
-        return parseJSONIfPossible(block.text);
-      }
-    }
-  }
-  return content;
-}
-
-function parseJSONIfPossible(value: string): unknown {
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
+  if (Array.isArray(value)) return value.map(stableJSONValue);
+  const object = requestObject(value);
+  return object ? sortObject(object) : value;
 }
 
 function sortObject(obj: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(obj)
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, value]) => [key, stableJSONValueForKey(key, value)]),
+      .map(([key, value]) => [key, stableJSONValue(value)]),
   );
 }
 
-function toolSortKey(value: unknown): string {
-  if (value !== null && typeof value === "object") {
-    const tool = value as Record<string, unknown>;
-    if (tool.toolSpec !== null && typeof tool.toolSpec === "object") {
-      const spec = tool.toolSpec as Record<string, unknown>;
-      return `${String(spec.name ?? "")}\u0000toolSpec`;
-    }
-    return `${String(tool.name ?? "")}\u0000${String(tool.type ?? "")}`;
-  }
-  return "";
+function requestObject(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
 }
