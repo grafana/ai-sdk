@@ -346,7 +346,7 @@ func TestDecodeRequest(t *testing.T) {
 			assert.Equal(t, tc.wantKeys, keys)
 		})
 	}
-	for _, selector := range []string{"", "alias", "/model", "openai/", "OpenAI/model", "bedrock/model", "openai/" + string([]byte{255})} {
+	for _, selector := range []string{"", "alias", "/model", "openai/", "OpenAI/model", "unsupported/model", "openai/" + string([]byte{255})} {
 		t.Run("invalid selector/"+selector, func(t *testing.T) {
 			got, err := decodeGateway(selector, json.RawMessage(valid))
 			require.ErrorIs(t, err, ErrInvalidRequest)
@@ -418,7 +418,7 @@ func TestNew_PlainAccounts(t *testing.T) {
 		model    string
 		accounts []account
 	}{
-		{name: "unsupported provider", provider: "bedrock", model: "model", accounts: []account{{Config: nativemodel.Config{APIKey: "key"}}}},
+		{name: "bedrock without static keys", provider: Bedrock, model: "model", accounts: []account{{Config: nativemodel.Config{APIKey: "key"}}}},
 		{name: "missing model", provider: OpenAI, accounts: []account{{Config: nativemodel.Config{APIKey: "key"}}}},
 		{name: "missing accounts", provider: OpenAI, model: "model"},
 		{name: "too many accounts", provider: OpenAI, model: "model", accounts: make([]account, config.MaxProviderAttempts+1)},

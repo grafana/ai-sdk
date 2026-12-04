@@ -63,7 +63,8 @@ func (w *bedrockWorkload) Retrieve(ctx context.Context) (aws.Credentials, error)
 	return creds, nil
 }
 
-func bedrockAuthority(region string) string {
+// BedrockAuthority returns the native Runtime authority for a validated region.
+func BedrockAuthority(region string) string {
 	return "bedrock-runtime." + region + "." + bedrockPartitionSuffix(region)
 }
 
@@ -90,7 +91,7 @@ func bedrockPartitionSuffix(region string) string {
 
 // NewBedrock constructs a regional Bedrock Converse candidate over the shared client.
 func NewBedrock(region, modelID string, client *http.Client, credentials aws.CredentialsProvider) provider.LanguageModel {
-	authority := bedrockAuthority(region)
+	authority := BedrockAuthority(region)
 	model := bedrock.New(modelID,
 		bedrock.WithRegion(region),
 		bedrock.WithBaseURL("https://"+authority),

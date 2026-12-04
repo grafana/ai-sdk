@@ -22,6 +22,7 @@ const (
 	routingNoCandidates           requestFailureReason = "routing-no-candidates"
 	routingAttemptBound           requestFailureReason = "routing-attempt-bound"
 	routingFallbackModel          requestFailureReason = "routing-fallback-model"
+	byokBedrockSessionToken       requestFailureReason = "byok-bedrock-session-token"
 )
 
 type wireRequest struct {

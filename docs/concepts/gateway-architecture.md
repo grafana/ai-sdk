@@ -9,7 +9,7 @@ the application does not need the operator's provider credentials. A Vertex
 connection supplies the account and location; each model target supplies its
 publisher and native model ID. Bedrock uses the plugin deployment's AWS
 workload credentials. Clients can keep using the same alias. The separate Cloud
-path accepts caller-supplied Anthropic, OpenAI, or Vertex credentials for each
+path accepts caller-supplied Anthropic, OpenAI, Vertex, or Bedrock credentials for each
 request (BYOK).
 
 The protocol the client speaks and the provider the Gateway calls are separate
@@ -58,7 +58,7 @@ flowchart LR
       select[Account-access selection]
       catalog[Public model catalog]
       stack[Stack catalog from the route's ModelCatalog]
-      byok[Cloud request accounts: Anthropic, OpenAI or Vertex]
+      byok[Cloud request accounts: Anthropic, OpenAI, Vertex, or Bedrock]
       compose[Request routing: models, order, only]
       logical[Logical model observation]
       extensions[Extension pipeline]
@@ -499,7 +499,7 @@ and the verified token, not from a caller choosing a different model name:
   access; the selector decodes the provider/model destination and credentials
   from the call-level `gateway.byok` controls, plus one destination per
   `gateway.models` selector. The [BYOK engine](../../ai-gateway/pkg/internal/byok/model.go)
-  constructs one chain of request-local Anthropic, OpenAI or Claude on Vertex
+  constructs one chain of request-local Anthropic, OpenAI, Vertex or Bedrock
   accounts. The selection carries the expected destination at each position,
   and the runtime checks the observed attempts against those destinations.
   Vertex uses `vertex/anthropic/<model>` for both requested and fallback
@@ -509,6 +509,8 @@ and the verified token, not from a caller choosing a different model name:
   explicit service-account key reconstructed from the typed request, with
   fixed Google OAuth and Vertex endpoints. Its token source belongs to that
   attempt, including its SSE lifetime; nothing key-bearing crosses requests.
+  Bedrock signs with the selected request pair in its resolved region,
+  to the native Runtime endpoint only.
 - **Catalog:** on a `ModelCatalog`'s routes, any verified user, service account
   or service acting alone whose token covers the namespace gets catalog access,
   whatever the `access_mode`; Grafana's declared checks decide who may invoke.

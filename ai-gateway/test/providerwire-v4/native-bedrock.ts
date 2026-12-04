@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createHash, createHmac } from "node:crypto";
 import { once } from "node:events";
 import { crc32 } from "node:zlib";
 import { setTimeout as delay } from "node:timers/promises";
@@ -27,8 +28,27 @@ export const bedrockTestCredentials = {
 type FakeBedrockRequest = {
   path: string;
   body: Record<string, any>;
+  bodyBytes: Buffer;
   headers: IncomingMessage["headers"];
 };
+
+export function verifiesConverseSignature(call: FakeBedrockRequest, secret: string): boolean {
+  const auth = /^AWS4-HMAC-SHA256 Credential=[^/]+\/(\d{8})\/(us-east-2)\/bedrock\/aws4_request, SignedHeaders=([a-z0-9;-]+), Signature=([0-9a-f]{64})$/.exec(call.headers.authorization ?? "");
+  const date = call.headers["x-amz-date"];
+  if (!auth || typeof date !== "string" || !date.startsWith(auth[1])) return false;
+  const [, day, region, signedHeaders, signature] = auth;
+  const scope = `${day}/${region}/bedrock/aws4_request`;
+  const canonicalHeaders = signedHeaders.split(";").map(name => {
+    const value = call.headers[name];
+    if (value === undefined) throw new Error(`missing signed fixture header: ${name}`);
+    return `${name}:${(Array.isArray(value) ? value : [value]).map(v => v.trim().replace(/\s+/g, " ")).join(",")}\n`;
+  }).join("");
+  const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
+  const mac = (key: Buffer, value: string) => createHmac("sha256", key).update(value).digest();
+  const canonical = ["POST", call.path.replaceAll("%", "%25"), "", canonicalHeaders, signedHeaders, sha256(call.bodyBytes)].join("\n");
+  const key = [day, region, "bedrock", "aws4_request"].reduce(mac, Buffer.from(`AWS4${secret}`));
+  return mac(key, ["AWS4-HMAC-SHA256", date, scope, sha256(canonical)].join("\n")).toString("hex") === signature;
+}
 
 function frame(type: string, value: object | string, exception = false) {
   const header = (key: string, text: string) => {
@@ -62,6 +82,7 @@ export async function startBedrock() {
     scenario: "success",
     release: undefined as (() => void) | undefined,
     canceled: false,
+    byokFailures: new Map<string, { status: number; secret: string }>(),
     echoCredentials: undefined as { accessKeyId: string; secretAccessKey: string; sessionToken?: string } | undefined,
   };
   const usage = { inputTokens: 8, outputTokens: 4, totalTokens: 12, cacheReadInputTokens: 2 };
@@ -74,9 +95,10 @@ export async function startBedrock() {
       }
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk as Buffer);
-      const body = JSON.parse(Buffer.concat(chunks).toString());
+      const bodyBytes = Buffer.concat(chunks);
+      const body = JSON.parse(bodyBytes.toString());
       const path = request.url ?? "";
-      requests.push({ path, body, headers: request.headers });
+      requests.push({ path, body, bodyBytes, headers: request.headers });
       await reply(response, path.endsWith("/converse-stream"), body, request.headers);
     } catch (error) {
       response.destroy(error as Error);
@@ -115,13 +137,23 @@ export async function startBedrock() {
     }
     const auth = String(headers.authorization);
     const signature = auth.split("Signature=")[1] ?? "";
+    const accessKeyId = auth.match(/Credential=([^/]+)\//)?.[1] ?? "";
+    const byokFailure = state.byokFailures.get(accessKeyId);
+    if (byokFailure && scenario !== "byok-late") {
+      response.writeHead(byokFailure.status, options).end(JSON.stringify({
+        message: `Bedrock capacity is busy: ${accessKeyId} ${byokFailure.secret} ${signature}`,
+        code: "capacity",
+      }));
+      return;
+    }
     const echo = state.echoCredentials ?? {
       accessKeyId: bedrockTestCredentials.AWS_ACCESS_KEY_ID,
       secretAccessKey: bedrockTestCredentials.AWS_SECRET_ACCESS_KEY,
       sessionToken: bedrockTestCredentials.AWS_SESSION_TOKEN,
     };
-    const text = scenario === "echo"
-      ? "Capacity is busy: " + [echo.accessKeyId, echo.secretAccessKey, echo.sessionToken, signature].join(" ")
+    const text = scenario === "byok-late" && byokFailure
+      ? `Capacity is busy: ${accessKeyId} ${byokFailure.secret} ${signature}`
+      : scenario === "echo" ? "Capacity is busy: " + [echo.accessKeyId, echo.secretAccessKey, echo.sessionToken, signature].join(" ")
       : "Capacity is busy";
     const failure = { message: text, type: "ServiceUnavailableException", code: "capacity" };
     if (scenario === "early" || (scenario === "early-first" && auth.includes("Credential=saved-access-primary/"))) {
@@ -202,7 +234,7 @@ export async function startBedrock() {
       }
     }
     end(index);
-    if (scenario === "late" || scenario === "tool-then-fail") {
+    if (scenario === "late" || scenario === "byok-late" || scenario === "tool-then-fail") {
       response.end(frame("modelStreamErrorException", failure, true));
       return;
     }
