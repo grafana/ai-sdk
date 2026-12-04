@@ -141,6 +141,31 @@ has its own admission slots and caches provider inventory for up to 30 seconds
 per catalog revision. Health and suggestions use their own shared admission and
 stay uncached. Health reports provider statuses even before models are configured
 and target statuses only for configured primaries and fallbacks.
+
+In the Grafana app, **AI Gateway → Connect coding agents** shows one agent
+setup guide at a time. The browser lists saved catalogs as the signed-in user
+and reads only the selected catalog's `/config` to get public IDs and aliases.
+It preselects a catalog or canonical model only when there is one choice of
+that kind. Switching guides keeps the selected catalog and model. When a
+catalog cannot be used, the page gives permission-appropriate guidance rather
+than showing setup settings. A guide receives the selected ID or alias and
+the catalog URL, including any Grafana subpath. Messages and Chat Completions
+action checks are browser hints, not terminal authentication or authorization.
+Opening a guide or changing selections does not invoke models, check provider
+health, call writer-only inventory, or issue credentials. Optional Agent
+Observability does not change the selected catalog or permissions.
+
+```mermaid
+flowchart LR
+  user[Signed-in Grafana user] --> page[Connect coding agents]
+  page -->|List saved catalogs| grafana[Grafana ModelCatalog API]
+  page -->|GET selected catalog config| grafana
+  grafana -->|Authorize config subresource| discovery[Gateway catalog discovery]
+  discovery -->|Public model IDs and aliases| grafana
+  grafana --> page
+  page -->|Resolved catalog and model| guide[Active agent setup guide]
+```
+
 Without the `model_catalog`
 setting the operator catalog is empty: the namespace routes list no configured
 models and every configured model ID is not found. The `Middleware` spec has

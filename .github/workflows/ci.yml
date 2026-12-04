@@ -484,6 +484,7 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}
 
       - name: Plugin end-to-end tests
+        id: plugin_e2e
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         timeout-minutes: 10
         run: mise run test-ai-gateway-e2e
@@ -495,6 +496,30 @@ jobs:
           name: grafana-aigateway-app-playwright-report-${{ github.sha }}
           path: ai-gateway/playwright-report
           if-no-files-found: ignore
+
+      - name: Verify synthetic coding-agent page captures
+        id: coding_agent_captures
+        if: ${{ success() && github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'false' && steps.plugin_e2e.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          test -s ai-gateway/test-results/connect-coding-agents-captures/desktop-light.png
+          test -s ai-gateway/test-results/connect-coding-agents-captures/desktop-dark.png
+          test -s ai-gateway/test-results/connect-coding-agents-captures/narrow.png
+
+      - name: Keep synthetic coding-agent page captures
+        id: upload_coding_agent_captures
+        if: ${{ success() && github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'false' && steps.plugin_e2e.outcome == 'success' && steps.coding_agent_captures.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coding-agents-visual-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ai-gateway/test-results/connect-coding-agents-captures/desktop-light.png
+            ai-gateway/test-results/connect-coding-agents-captures/desktop-dark.png
+            ai-gateway/test-results/connect-coding-agents-captures/narrow.png
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Plugin test host suites
         if: >-

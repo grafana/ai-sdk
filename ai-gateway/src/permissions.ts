@@ -11,6 +11,12 @@ export const CatalogActions = {
   Delete: `${API_GROUP}/modelcatalogs:delete`,
 } as const;
 
+export const CatalogConnectionActions = {
+  Discover: `${API_GROUP}/modelcatalogs/config:get`,
+  Messages: `${API_GROUP}/modelcatalogs/messages:get`,
+  ChatCompletions: `${API_GROUP}/modelcatalogs/chat-completions:get`,
+} as const;
+
 /** CatalogPermissions says which catalog actions the signed-in user holds. */
 export interface CatalogPermissions {
   read: boolean;

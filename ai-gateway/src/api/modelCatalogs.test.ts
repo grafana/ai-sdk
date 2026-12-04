@@ -3,6 +3,7 @@ import {
   checkModelCatalogHealth,
   createModelCatalog,
   deleteModelCatalog,
+  discoverCatalogModels,
   errorMessage,
   getModelCatalog,
   listModelCatalogs,
@@ -68,10 +69,50 @@ describe('api/modelCatalogs', () => {
     await expect(listModelCatalogs()).resolves.toEqual([]);
   });
 
+  test.each(['<html>unsupported</html>', { items: {} }, { items: [null] }])(
+    'rejects a malformed catalog list: %j',
+    async (body) => {
+      backendSrv.get.mockResolvedValue(body);
+      await expect(listModelCatalogs()).rejects.toThrow('Unexpected catalog list response');
+    }
+  );
+
   test('gets one catalog by name', async () => {
     backendSrv.get.mockResolvedValue(stored);
     await expect(getModelCatalog('team')).resolves.toBe(stored);
     expect(backendSrv.get).toHaveBeenCalledWith(`${CATALOGS}/team`, undefined, undefined, OPTIONS);
+  });
+
+  test('discovers models from the named catalog under the app subpath with escaped segments', async () => {
+    const namespace = config.namespace;
+    config.namespace = 'stack/../other?';
+    const models = [{ id: 'balanced', gateway: { aliases: ['team'] } }];
+    backendSrv.get.mockResolvedValue({
+      models: [{ id: 'balanced', gateway: { aliases: ['team'], primary: { providerModelId: 'native' } } }],
+    });
+    try {
+      await expect(discoverCatalogModels('team/config?#')).resolves.toEqual(models);
+      expect(backendSrv.get).toHaveBeenCalledWith(
+        '/grafana/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/stack%2F..%2Fother%3F/modelcatalogs/team%2Fconfig%3F%23/config',
+        undefined,
+        undefined,
+        OPTIONS
+      );
+      expect(backendSrv.post).not.toHaveBeenCalled();
+    } finally {
+      config.namespace = namespace;
+    }
+  });
+
+  test.each([
+    '<html>unsupported</html>',
+    { models: [null] },
+    { models: [{ id: 12 }] },
+    { models: [{ id: 'good' }, { id: 'invalid', gateway: { aliases: 'team' } }] },
+    { models: [{ id: 'invalid', gateway: { aliases: [null] } }] },
+  ])('rejects a malformed discovery response: %j', async (body) => {
+    backendSrv.get.mockResolvedValue(body);
+    await expect(discoverCatalogModels('team')).rejects.toThrow('Unexpected catalog discovery response');
   });
 
   test('checks only the named saved catalog with no request body', async () => {

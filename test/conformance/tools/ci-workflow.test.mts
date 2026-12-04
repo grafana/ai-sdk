@@ -9,7 +9,7 @@ import { parseAllDocuments, parseDocument } from "yaml";
 const root = resolve(import.meta.dirname, "../../..");
 const document = parseDocument(readFileSync(resolve(root, ".github/workflows/ci.yml"), "utf8"));
 assert.deepEqual(document.errors, []);
-const workflow = document.toJS() as { concurrency: { group: string; "cancel-in-progress": string }; on: { push: { branches: string[]; tags?: string[] }; pull_request: unknown }; jobs: Record<string, { name?: string; if?: string; needs?: string | string[]; permissions?: Record<string, string>; concurrency?: unknown; secrets?: unknown; uses?: string; with?: Record<string, unknown>; "continue-on-error"?: boolean; steps?: Array<{ name?: string; if?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, unknown>; "continue-on-error"?: boolean; "timeout-minutes"?: number }> }> };
+const workflow = document.toJS() as { concurrency: { group: string; "cancel-in-progress": string }; on: { push: { branches: string[]; tags?: string[] }; pull_request: unknown }; jobs: Record<string, { name?: string; if?: string; needs?: string | string[]; permissions?: Record<string, string>; concurrency?: unknown; secrets?: unknown; uses?: string; with?: Record<string, unknown>; "continue-on-error"?: boolean; steps?: Array<{ id?: string; name?: string; if?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, unknown>; "continue-on-error"?: boolean; "timeout-minutes"?: number }> }> };
 const jobs = workflow.jobs;
 const source = ["ci", "race", "docs-lint", "module-resolution", "parity-baseline", "integration-test", "conformance-test"];
 const pushGuard = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' }}";
@@ -62,6 +62,59 @@ const normalize = (value: string | undefined) => value?.replace(/\s+/g, " ").tri
 const needs = (job: string) => [jobs[job]!.needs ?? []].flat();
 const steps = (job: string) => jobs[job]!.steps ?? [];
 const commands = (job: string) => steps(job).map((step) => step.run ?? "").join("\n");
+const capturePaths = ["desktop-light.png", "desktop-dark.png", "narrow.png"].map(
+  (name) => `ai-gateway/test-results/connect-coding-agents-captures/${name}`,
+);
+const captureGuard = "success() && github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'false' && steps.plugin_e2e.outcome == 'success'";
+const verifyCaptures = {
+  id: "coding_agent_captures",
+  name: "Verify synthetic coding-agent page captures",
+  if: "${{ " + captureGuard + " }}",
+  "continue-on-error": true,
+  shell: "bash",
+  run: capturePaths.map((path) => `test -s ${path}\n`).join(""),
+};
+const uploadCaptures = {
+  id: "upload_coding_agent_captures",
+  name: "Keep synthetic coding-agent page captures",
+  if: "${{ " + captureGuard + " && steps.coding_agent_captures.outcome == 'success' }}",
+  "continue-on-error": true,
+  uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+  with: {
+    name: "coding-agents-visual-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}",
+    path: `${capturePaths.join("\n")}\n`,
+    "if-no-files-found": "error",
+    "retention-days": 3,
+  },
+};
+const captureStep = (id: string | undefined) => [verifyCaptures, uploadCaptures].find((step) => step.id === id);
+const isBlocking = (value: boolean | undefined) => value === undefined || value === false;
+
+function assertPluginWorkIsBlocking(worker: string, job: (typeof jobs)[string]) {
+  assert.ok(isBlocking(job["continue-on-error"]), `${worker} must remain blocking`);
+  const jobSteps = job.steps ?? [];
+  for (const step of jobSteps) {
+    const capture = worker === "plugin-build" && captureStep(step.id);
+    if (capture) {
+      assert.deepEqual(step, capture, `${capture.id} must stay limited to the approved capture operation`);
+    } else {
+      assert.ok(isBlocking(step["continue-on-error"]), `${worker}: ${step.name ?? step.uses} must remain blocking`);
+    }
+  }
+  if (worker !== "plugin-build") return;
+  assert.equal(jobSteps.filter((step) => step.id === "plugin_e2e").length, 1);
+  const e2e = jobSteps.findIndex((step) => step.id === "plugin_e2e");
+  assert.equal(jobSteps[e2e]?.run, "mise run test-ai-gateway-e2e");
+  const reports = jobSteps.filter((step) => step.name === "Keep the Playwright report of a failed run");
+  assert.equal(reports.length, 1);
+  assert.equal(normalize(reports[0]!.if), "${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (failure()) }}");
+  const report = jobSteps.indexOf(reports[0]!);
+  const verify = jobSteps.findIndex((step) => step.id === verifyCaptures.id);
+  assert.ok(report > e2e && verify > report);
+  assert.deepEqual(jobSteps.filter((step) => captureStep(step.id)), [verifyCaptures, uploadCaptures]);
+  assert.equal(jobSteps[verify + 1]?.id, uploadCaptures.id);
+  assert.ok(jobSteps.slice(verify + 2).every((step) => normalize(step.if) === pushGuard));
+}
 const dependencies = (job: string) => {
   const seen = new Set<string>();
   const pending = [...needs(job)];
@@ -141,7 +194,7 @@ describe("candidate-source workflow gates", () => {
     assert.equal(job.if, "${{ !cancelled() }}", "plugin validation must run despite classification failure");
     const jobSteps = steps("plugin-build");
     assert.ok(jobSteps.some((step) => step.uses?.startsWith("actions/checkout@") && step.with?.["persist-credentials"] === false));
-    assert.ok(jobSteps.every((step) => step["continue-on-error"] !== true));
+    assertPluginWorkIsBlocking("plugin-build", job);
     const clean = jobSteps.find((step) => step.name === "Verify clean plugin source at the artifact revision")!;
     assert.equal(normalize(clean.if), "${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (github.event_name == 'push') }}");
     assert.match(clean.run!, /git rev-parse HEAD.*GITHUB_SHA/);
@@ -197,8 +250,7 @@ describe("candidate-source workflow gates", () => {
     for (const worker of ["plugin-build", "gateway-test"]) {
       assert.deepEqual(needs(worker), ["changes"]);
       assert.equal(jobs[worker]!.if, "${{ !cancelled() }}");
-      assert.notEqual(jobs[worker]!["continue-on-error"], true);
-      assert.ok(steps(worker).every((step) => step["continue-on-error"] !== true));
+      assertPluginWorkIsBlocking(worker, jobs[worker]!);
     }
     const sourceTests = steps("gateway-test").find((step) => step.run === "mise run test-ai-gateway")!;
     assert.ok(sourceTests);
@@ -216,6 +268,19 @@ describe("candidate-source workflow gates", () => {
         assert.equal(result.status === 0, plugin === "success" && gateway === "success", `${plugin}/${gateway}`);
       }
     }
+  });
+
+  it("rejects weakening mounted checks or broadening synthetic capture retention", () => {
+    const weakenedE2E = structuredClone(jobs["plugin-build"]!);
+    weakenedE2E.steps!.find((step) => step.id === "plugin_e2e")!["continue-on-error"] = true;
+    assert.throws(() => assertPluginWorkIsBlocking("plugin-build", weakenedE2E), /Plugin end-to-end tests must remain blocking/);
+
+    const weakenedJob = { ...jobs["gateway-test"]!, "continue-on-error": true };
+    assert.throws(() => assertPluginWorkIsBlocking("gateway-test", weakenedJob), /gateway-test must remain blocking/);
+
+    const broadUpload = structuredClone(jobs["plugin-build"]!);
+    broadUpload.steps!.find((step) => step.id === uploadCaptures.id)!.with!.path = "ai-gateway/test-results";
+    assert.throws(() => assertPluginWorkIsBlocking("plugin-build", broadUpload), /must stay limited to the approved capture operation/);
   });
 
   it("promotes only the same-run candidate after all plugin checks pass on eligible pushes", () => {
@@ -692,6 +757,8 @@ describe("documentation-only CI selection", () => {
           assert.ok(step.run?.startsWith("echo "));
         } else if (["Plugin test host suites", "Archive candidate plugin package", "Keep candidate plugin package"].includes(step.name ?? "")) {
           assert.equal(normalize(step.if), pushGuard);
+        } else if (worker === "plugin-build" && captureStep(step.id)) {
+          assert.deepEqual(step, captureStep(step.id));
         } else if (!step.uses?.startsWith("actions/cache/save@")) {
           assert.ok(step.if?.includes(guard), `${worker}: ${step.name ?? step.uses} lacks fail-closed guard`);
         }
