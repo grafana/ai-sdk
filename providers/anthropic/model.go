@@ -74,6 +74,7 @@ func New(apiKey, modelID string, opts ...Option) provider.LanguageModel {
 
 // NewVertex creates a LanguageModel for Anthropic models on Google Vertex AI.
 // location must be a single DNS label, such as "us-east5" or "global".
+// Model IDs follow [ResolveVertexModelID].
 //
 // The underlying anthropic-sdk-go Vertex helper panics when the region is
 // empty, when Application Default Credentials cannot be loaded, or when the
@@ -116,6 +117,7 @@ func NewVertex(ctx context.Context, location, projectID, modelID string, opts ..
 // Default Credentials or the ambient GOOGLE_CLOUD_QUOTA_PROJECT. It requires a
 // location (one DNS label), project ID, and a "service_account" JSON key with
 // client_email and a PKCS #1 or PKCS #8 RSA private_key of at least 1024 bits.
+// Model IDs follow [ResolveVertexModelID].
 //
 // An omitted token_uri uses Google's default endpoint. If supplied, token_uri
 // must be a string containing an absolute HTTPS URL without user info or a fragment. Use only
