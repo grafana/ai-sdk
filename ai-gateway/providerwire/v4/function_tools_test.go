@@ -256,6 +256,24 @@ func TestRuntimeFunctionTools_Boundaries(t *testing.T) {
 	}
 }
 
+func TestRuntimeFunctionTools_OpaqueInputPresence(t *testing.T) {
+	const body = `{"prompt":[{"role":"assistant","content":[{"type":"tool-call","toolCallId":"a","toolName":"f"%s}]}]}`
+
+	t.Run("explicit null", func(t *testing.T) {
+		harness := newRuntimeHarness(t, testLimits())
+		response := harness.serve(validRequest(fmt.Sprintf(body, `,"input":null`)))
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		assert.Equal(t, json.RawMessage(`null`), harness.model.receivedOptions().Prompt[0].Content[0].Input)
+	})
+	t.Run("missing input", func(t *testing.T) {
+		harness := newRuntimeHarness(t, testLimits())
+		response := harness.serve(validRequest(fmt.Sprintf(body, "")))
+		assert.Equal(t, http.StatusBadRequest, response.Code)
+		assert.Zero(t, harness.resolver.callCount())
+		assert.Zero(t, harness.model.callCount())
+	})
+}
+
 func TestRuntimeFunctionTools_SelectedEmptyArms(t *testing.T) {
 	for _, output := range []string{
 		`{"type":"text","value":""}`, `{"type":"error-text","value":""}`,

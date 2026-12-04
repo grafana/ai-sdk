@@ -27,7 +27,7 @@ Individual requests have a 30-second timeout.
 
 This is proposal evidence, not publication approval. It does not run library
 readiness checks or prove that the release App can create signed commits and
-trigger required checks. Release automation remains disabled.
+trigger required checks. The preview does not require or enable `RELEASE_MODE=all`.
 
 The exported `prepareCandidates` function uses the pinned manifest API's
 component filter. The pinned Action's `path` input does **not** filter manifest
@@ -56,5 +56,6 @@ For read-only decisions about already merged library candidates, see
 [merged library authorization](AUTHORIZATION.md). It verifies exact revision evidence
 and selected readiness without creating tags or releases.
 
-For the disabled writer and partial-failure recovery contract, see
-[library publication integration](PUBLICATION.md). See the [activation rollout](ACTIVATION.md) for the explicit mode and settings.
+For the writer and partial-failure recovery contract, see
+[Go module publication](PUBLICATION.md). See the [activation runbook](ACTIVATION.md)
+for the explicit mode and settings.

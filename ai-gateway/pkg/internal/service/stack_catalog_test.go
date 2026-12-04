@@ -193,7 +193,7 @@ func TestSelectStackCatalog_UnlistedCustomEndpoint(t *testing.T) {
 	selected, err := selectStackCatalog(stack, "local/org/new", stackGateway(`{"only":["acme"]}`), listedEndpoints(t), builds.build)
 	require.NoError(t, err)
 	assert.Equal(t, "local/org/new", selected.ID)
-	assert.Equal(t, []config.ResolvedProvider{{Type: "openai-compatible", APIKey: "local-catalog-key", BaseURL: "https://llm.example.com/v1", ProviderName: "acme", SupportsStructuredOutputs: true}}, builds.configs)
+	assert.Equal(t, []config.ResolvedProvider{{Type: "openai-compatible", APIKey: "local-catalog-key", BaseURL: "https://llm.example.com/v1", ProviderName: "acme", SupportsStructuredOutputs: true, UseMaxCompletionTokens: true}}, builds.configs)
 
 	builds = &recordedConfigs{}
 	_, err = selectStackCatalog(stack, "local/org/blocked", nil, listedEndpoints(t), builds.build)
@@ -201,6 +201,84 @@ func TestSelectStackCatalog_UnlistedCustomEndpoint(t *testing.T) {
 	_, err = selectStackCatalog(stack, "local/org/new", nil, outbound.CustomEndpoints{}, builds.build)
 	require.ErrorIs(t, err, execution.ErrCatalogConfiguration)
 	assert.Empty(t, builds.configs)
+}
+
+func TestSelectStackCatalog_AnthropicPolicies(t *testing.T) {
+	stack := testStackCatalog()
+	stack.Spec.Providers["claude"] = v1alpha1.Provider{Type: "anthropic", ServeAllModels: new(true)}
+	granted := stack.Spec.Models["same"]
+	granted.Primary.Model = "claude-granted"
+	granted.Primary.Skills = &v1alpha1.SkillsPolicy{Allow: []v1alpha1.AllowedSkill{
+		{Type: "anthropic", SkillId: "pptx"},
+		{Type: "custom", SkillId: "skill_stack", Versions: []string{"1"}},
+	}}
+	granted.Primary.ServerFallbacks = &v1alpha1.ServerFallbacks{Models: []string{"claude-b"}, AllowDefault: new(true)}
+	stack.Spec.Models["same"] = granted
+	balanced := stack.Spec.Models["balanced"]
+	balanced.Fallback = []v1alpha1.Target{granted.Primary}
+	stack.Spec.Models["balanced"] = balanced
+
+	const skill = `{"prompt":[],"tools":[{"type":"provider","id":"anthropic.code_execution_20250825","name":"code_execution","args":{}}],"providerOptions":{"anthropic":{"container":{"skills":[{"type":"anthropic","skillId":"pptx"},{"type":"custom","providerReference":{"anthropic":"skill_stack"},"version":"1"}]}}}}`
+	for _, streaming := range []bool{false, true} {
+		for _, tc := range []struct {
+			name, id, body, option string
+			want                   any
+		}{
+			{name: "skills on ordered fallback", id: "default", body: skill, option: "container", want: map[string]any{"skills": []any{
+				map[string]any{"type": "anthropic", "skill_id": "pptx"},
+				map[string]any{"type": "custom", "skill_id": "skill_stack", "version": "1"},
+			}}},
+			{name: "fallback chain", id: "same", body: serverFallbackChain, option: "fallbacks", want: []any{map[string]any{"model": "claude-b", "max_tokens": float64(2048), "thinking": map[string]any{"type": "disabled"}}}},
+			{name: "default fallback", id: "same", body: serverFallbackDefault, option: "fallbacks", want: "default"},
+			{name: "unlisted options don't inherit", id: "claude/claude-granted", body: skill},
+			{name: "unlisted fallbacks don't inherit", id: "claude/claude-granted", body: serverFallbackChain},
+			{name: "unlisted skill", id: "same", body: strings.Replace(skill, "pptx", "skill-refused", 1)},
+			{name: "unlisted version", id: "same", body: strings.Replace(skill, `"version":"1"`, `"version":"skill-refused"`, 1)},
+			{name: "unlisted fallback model", id: "same", body: strings.Replace(serverFallbackChain, "claude-b", "skill-refused", 1)},
+			{name: "caller container ID", id: "same", body: strings.Replace(skill, `"container":{`, `"container":{"id":"skill-refused",`, 1)},
+		} {
+			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, streaming), func(t *testing.T) {
+				backend := &serverFallbackBackend{}
+				selector := func(_ context.Context, id string, _ provider.CallOptions, controls json.RawMessage) (execution.Selection, error) {
+					return SelectStackCatalog(stack, id, controls, StackCatalogOptions{Client: backend.client()})
+				}
+				body := strings.Replace(tc.body, `"prompt":[]`, `"prompt":[],"maxOutputTokens":64`, 1)
+				response, _ := serveConfigured(t, selector, tc.id, body, streaming)
+				requests := backend.requests()
+				if tc.option == "" {
+					assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+					assert.NotContains(t, response.Body.String(), "skill-refused")
+					assert.Empty(t, requests)
+					return
+				}
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.Len(t, requests, 1)
+				assert.Equal(t, tc.want, requests[0].body[tc.option])
+				assert.Equal(t, "claude-granted", requests[0].body["model"])
+				assert.Equal(t, "claude-catalog-key", requests[0].key)
+			})
+		}
+	}
+
+	for _, tc := range []struct {
+		name         string
+		blocked      string
+		allowDefault bool
+	}{
+		{name: "stored default conflict", blocked: "other-model", allowDefault: true},
+		{name: "stored explicit conflict", blocked: "claude-b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			updated := stack.Spec.Providers["claude"]
+			updated.ModelBlocklist = []string{tc.blocked}
+			stack.Spec.Providers["claude"] = updated
+			granted.Primary.ServerFallbacks.AllowDefault = new(tc.allowDefault)
+			builds := &stackBuilds{}
+			_, err := selectStackCatalog(stack, "same", nil, outbound.CustomEndpoints{}, builds.build)
+			require.Equal(t, execution.ErrCatalogConfiguration, err)
+			assert.Empty(t, builds.built)
+		})
+	}
 }
 
 func TestSelectStackCatalog_UnlistedAnthropicRejectsNativeGrants(t *testing.T) {

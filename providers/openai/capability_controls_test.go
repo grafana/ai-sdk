@@ -28,6 +28,8 @@ func TestBuildParams_ResponsesReasoningEffort(t *testing.T) {
 		{model: "gpt-5.4", want: [4]string{"none", "low", "xhigh", "xhigh"}},
 		{model: "gpt-5.6", want: [4]string{"none", "low", "xhigh", "max"}},
 		{model: "gpt-6-astra", want: [4]string{"low", "low", "xhigh", "max"}},
+		{model: "gpt-6.2-astra", want: [4]string{"low", "low", "xhigh", "max"}},
+		{model: "gpt-6.2-sol", want: [4]string{"low", "low", "xhigh", "max"}},
 		{model: "gpt-6.1-terra", want: [4]string{"none", "low", "xhigh", "max"}},
 		{model: "gpt-7", want: [4]string{"low", "low", "xhigh", "max"}},
 		{model: "openai.gpt-6-astra", want: [4]string{"none", "minimal", "xhigh", "max"}},
@@ -414,5 +416,25 @@ func TestBuildParams_NonReasoningControlsByModel(t *testing.T) {
 			assert.Equal(t, want, body)
 			assert.Equal(t, tc.wantWarnings, warnings)
 		})
+	}
+}
+
+func TestBuildParams_GPT62ServiceTier(t *testing.T) {
+	for _, model := range []string{"gpt-6.2-astra", "gpt-6.2-sol"} {
+		for _, tier := range []string{"flex", "priority"} {
+			t.Run(model+"/"+tier, func(t *testing.T) {
+				body, warnings := buildBody(t, model, provider.CallOptions{
+					Prompt:          []provider.Message{provider.UserText("hi")},
+					ProviderOptions: withOpenAIOptions(OpenAIResponsesOptions{ServiceTier: tier}),
+				})
+				if tier == "flex" {
+					assert.NotContains(t, body, "service_tier")
+					assert.Equal(t, []provider.Warning{{Type: provider.WarnUnsupported, Feature: "serviceTier", Details: "flex processing is only available for o3, o4-mini, and gpt-5 models"}}, warnings)
+				} else {
+					assert.Equal(t, tier, body["service_tier"])
+					assert.Empty(t, warnings)
+				}
+			})
+		}
 	}
 }
