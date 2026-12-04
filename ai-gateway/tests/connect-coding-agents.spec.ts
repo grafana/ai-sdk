@@ -114,7 +114,7 @@ for (const role of BROWSER_ROLES) {
         await expect(browser.getByText('You can read catalogs but not discover their models')).toBeVisible();
         await expect(model).toHaveCount(0);
         await expect(content.getByText(/permission to read the config for/)).toContainText(name);
-        await expect(content.getByText(/session insights/)).toHaveCount(0);
+        await expect(content.getByRole('region', { name: 'Agent Observability (optional)' })).toHaveCount(0);
         await expect(content.getByRole('button', { name: /copy the url/i })).toHaveCount(0);
         expect(requests).toEqual([['GET', CATALOGS]]);
         expect((await browser.request.get(`${catalog}/config`)).status()).toBe(403);
@@ -136,7 +136,7 @@ for (const role of BROWSER_ROLES) {
         await expect(content.getByRole('region', { name: 'Codex setup' })).toBeVisible();
         await expect(content.getByText(/requires a Responses endpoint on saved catalogs/)).toBeVisible();
         await expect(content.getByRole('region', { name: 'Claude Code setup' })).toHaveCount(0);
-        await expect(content.getByText(/session insights/)).toHaveCount(0);
+        await expect(content.getByRole('region', { name: 'Agent Observability (optional)' })).toHaveCount(0);
         await expect(model).toHaveValue('team-balanced (alias for balanced)');
         await agent.press('Home');
         await expect(agent).toHaveValue('claude-code');
@@ -192,7 +192,7 @@ for (const role of BROWSER_ROLES) {
         await expect(browser.getByRole('option', { name, exact: true })).toHaveCount(0);
         await expect(model).toHaveCount(0);
         await expect(setupResult).toHaveCount(0);
-        await expect(content.getByText(/session insights/)).toHaveCount(0);
+        await expect(content.getByRole('region', { name: 'Agent Observability (optional)' })).toHaveCount(0);
         await expect(content.getByText(LONG_ALIAS, { exact: true })).toHaveCount(0);
         expect(requests).toEqual([
           ['GET', CATALOGS],

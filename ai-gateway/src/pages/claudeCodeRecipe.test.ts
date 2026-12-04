@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { claudeLaunchCommand, isLiteralClaudeModel, isSafeCatalogURL } from './claudeCodeRecipe';
 
 const url =
@@ -20,10 +20,11 @@ function runInShell(shell: ShellProfile, script: string, token?: string) {
     writeFileSync(
       join(bin, 'claude'),
       `#!/bin/sh
-printf '%s\\n' "$@" "$ANTHROPIC_BASE_URL" "$ANTHROPIC_MODEL" "$ANTHROPIC_DEFAULT_HAIKU_MODEL"
+printf '%s\\n' "$#" "$@" "$ANTHROPIC_BASE_URL" "$ANTHROPIC_MODEL" "$ANTHROPIC_DEFAULT_HAIKU_MODEL"
 printf '%s\\n' "\${ANTHROPIC_API_KEY-unset}" "\${ANTHROPIC_CUSTOM_HEADERS-unset}" "\${CLAUDE_CODE_USE_VERTEX-unset}"
 printf '%s\\n' "\${GRAFANA_SERVICE_ACCOUNT_TOKEN-unset}" "$ANTHROPIC_AUTH_TOKEN"
 printf '%s\\n' "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" "$CLAUDE_CODE_ENABLE_TELEMETRY" "$CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"
+printf '%s\\n' "$AGENTO11Y_ENDPOINT" "$AGENTO11Y_CONTENT_CAPTURE_MODE" "$AGENTO11Y_GUARDS_ENABLED" "$OTEL_EXPORTER_OTLP_ENDPOINT"
 `,
       { mode: 0o700 }
     );
@@ -31,12 +32,17 @@ printf '%s\\n' "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" "$CLAUDE_CODE_ENABLE_
       input: script,
       encoding: 'utf-8',
       env: {
-        PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+        PATH: bin,
         ANTHROPIC_BASE_URL: 'https://ordinary.example',
         ANTHROPIC_API_KEY: 'preexisting-key',
+        ANTHROPIC_AUTH_TOKEN: 'preexisting-auth',
         ANTHROPIC_CUSTOM_HEADERS: 'preexisting-headers',
         CLAUDE_CODE_USE_VERTEX: '1',
         ANTHROPIC_MODEL: 'ordinary-model',
+        AGENTO11Y_ENDPOINT: 'https://existing-capture.example',
+        AGENTO11Y_CONTENT_CAPTURE_MODE: 'full',
+        AGENTO11Y_GUARDS_ENABLED: 'true',
+        OTEL_EXPORTER_OTLP_ENDPOINT: 'https://existing-otlp.example',
         ...(token !== undefined && { GRAFANA_SERVICE_ACCOUNT_TOKEN: token }),
       },
     });
@@ -46,66 +52,79 @@ printf '%s\\n' "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" "$CLAUDE_CODE_ENABLE_
 }
 
 describe.each(shellProfiles)('Claude Code launch recipe in $name', (shell) => {
-  test('passes every quoted value verbatim and leaves the parent shell unchanged', () => {
-    const token = "synthetic token with '$quotes' and $(printf BAD)!";
-    const launch = claudeLaunchCommand(url, model);
-    expect(launch).not.toContain(token);
-    const result = runInShell(
-      shell,
-      `set -x\n${launch}\nset +x\nprintf '%s\\n' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_MODEL" "$ANTHROPIC_API_KEY"`,
-      token
-    );
-    expect(result.error).toBeUndefined();
-    expect(result.status).toBe(0);
-    expect(result.stderr).not.toContain(token);
-    expect(result.stdout.trimEnd().split('\n')).toEqual([
-      '--safe-mode',
-      url,
-      model,
-      model,
-      'unset',
-      'unset',
-      'unset',
-      'unset',
-      token,
-      '1',
-      '0',
-      '0',
-      'https://ordinary.example',
-      'ordinary-model',
-      'preexisting-key',
-    ]);
-  });
-
-  test.each([undefined, ''])('never launches with a missing or empty token (%p)', (token) => {
-    const result = runInShell(shell, claudeLaunchCommand(url, model), token);
-    expect(result.error).toBeUndefined();
-    expect(result.status).not.toBe(0);
-    expect(result.stdout).toBe('');
-    expect(result.stderr).toContain('Load your approved Grafana token locally first');
-  });
-
-  test.each(['ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY'])(
-    'never launches when clearing or setting %s fails',
-    (variable) => {
-      const token = 'synthetic-local-bearer';
+  describe.each([
+    { label: 'Direct launch', mode: undefined, argv: ['--safe-mode'] },
+    { label: 'Existing capture launch', mode: 'existingCapture' as const, argv: ['--setting-sources', 'user'] },
+  ])('$label', ({ mode, argv }) => {
+    test('passes every quoted value verbatim and leaves the parent shell unchanged', () => {
+      const tokenMarker = 'synthetic-token-sentinel';
+      const token = `${tokenMarker} with '$quotes' and $(printf BAD)!`;
+      const launch = claudeLaunchCommand(url, model, mode);
+      expect(launch).not.toContain(tokenMarker);
       const result = runInShell(
         shell,
-        `set -x\nreadonly ${variable}\n${claudeLaunchCommand(url, model)}\nlaunch_status=$?\nset +x\n` +
-          `printf '%s\\n' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_MODEL" "$ANTHROPIC_API_KEY"\nexit "$launch_status"`,
+        `set -x\n${launch}\nset +x\nprintf '%s\\n' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_MODEL" "$ANTHROPIC_API_KEY" "$ANTHROPIC_AUTH_TOKEN" "$GRAFANA_SERVICE_ACCOUNT_TOKEN"`,
         token
       );
       expect(result.error).toBeUndefined();
-      expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain(variable);
-      expect(result.stderr).not.toContain(token);
+      expect(result.status).toBe(0);
+      expect(result.stderr).not.toContain(tokenMarker);
       expect(result.stdout.trimEnd().split('\n')).toEqual([
+        `${argv.length}`,
+        ...argv,
+        url,
+        model,
+        model,
+        'unset',
+        'unset',
+        'unset',
+        'unset',
+        token,
+        '1',
+        '0',
+        '0',
+        'https://existing-capture.example',
+        'full',
+        'true',
+        'https://existing-otlp.example',
         'https://ordinary.example',
         'ordinary-model',
         'preexisting-key',
+        'preexisting-auth',
+        token,
       ]);
-    }
-  );
+    });
+
+    test.each([undefined, ''])('never launches with a missing or empty token (%p)', (token) => {
+      const result = runInShell(shell, claudeLaunchCommand(url, model, mode), token);
+      expect(result.error).toBeUndefined();
+      expect(result.status).not.toBe(0);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain('Load your approved Grafana token locally first');
+    });
+
+    test.each(['ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY'])(
+      'never launches when clearing or setting %s fails',
+      (variable) => {
+        const token = 'synthetic-local-bearer';
+        const result = runInShell(
+          shell,
+          `set -x\nreadonly ${variable}\n${claudeLaunchCommand(url, model, mode)}\nlaunch_status=$?\nset +x\n` +
+            `printf '%s\\n' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_MODEL" "$ANTHROPIC_API_KEY"\nexit "$launch_status"`,
+          token
+        );
+        expect(result.error).toBeUndefined();
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain(variable);
+        expect(result.stderr).not.toContain(token);
+        expect(result.stdout.trimEnd().split('\n')).toEqual([
+          'https://ordinary.example',
+          'ordinary-model',
+          'preexisting-key',
+        ]);
+      }
+    );
+  });
 });
 
 describe('Claude Code recipe inputs', () => {

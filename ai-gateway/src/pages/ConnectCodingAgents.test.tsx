@@ -1,6 +1,7 @@
 import React from 'react';
 import { OrgRole } from '@grafana/data';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { config } from '@grafana/runtime';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { discoverCatalogModels, DiscoveredCatalogModel, listModelCatalogs } from '../api/modelCatalogs';
 import { CatalogActions, CatalogConnectionActions } from '../permissions';
 import { signInAs } from '../testUtils';
@@ -84,7 +85,7 @@ function expectNoSetup() {
   expect(setup).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: /copy claude code launch/i })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /copy access request/i })).not.toBeInTheDocument();
-  expect(screen.queryByText(/session insights/i)).not.toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Agent Observability (optional)' })).not.toBeInTheDocument();
 }
 
 describe('Connect coding agents', () => {
@@ -92,6 +93,8 @@ describe('Connect coding agents', () => {
     list.mockReset().mockResolvedValue(catalogs);
     discover.mockReset().mockResolvedValue(models);
     setup.mockClear();
+    config.appUrl = 'https://grafana.example/nested/grafana/';
+    config.namespace = 'stacks/test?#';
     signInAs(OrgRole.Editor, [CatalogActions.Read, ...Object.values(CatalogConnectionActions)]);
   });
 
@@ -134,11 +137,17 @@ describe('Connect coding agents', () => {
       hasInvokeAction: true,
     });
     expect(screen.queryByRole('button', { name: /copy the url/i })).not.toBeInTheDocument();
-    const capture = screen.getByText('After you verify the connection: session insights');
-    fireEvent.click(capture);
-    expect(screen.getByText('Gateway only:')).toBeVisible();
-    expect(screen.getByText('Gateway + Agent Observability:')).toBeVisible();
-    expect(screen.getByText(/Both use the same saved catalog/)).toBeVisible();
+    const capture = screen.getByRole('region', { name: 'Agent Observability (optional)' });
+    const troubleshoot = screen.getByText('Troubleshoot, revoke access, or undo');
+    expect(troubleshoot.compareDocumentPosition(capture) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(capture).getByRole('link', { name: 'Open Agent Observability setup' })).toHaveAttribute(
+      'href',
+      '/nested/grafana/a/grafana-agento11y-app/setup-coding-agent'
+    );
+    fireEvent.click(within(capture).getByText('Already configured'));
+    const withCapture = within(capture).getByText(/command claude --setting-sources user/);
+    const direct = screen.getByTestId('claude-code-launch-command');
+    expect(withCapture.textContent?.replace('--setting-sources user', '--safe-mode')).toEqual(direct.textContent);
   });
 
   test('multiple candidates require explicit selection; switching guides retains the alias and uses the right action hint', async () => {
@@ -165,9 +174,12 @@ describe('Connect coding agents', () => {
     });
     expect(screen.getByRole('button', { name: 'Copy access request for your admin' })).toBeVisible();
     expect(screen.getByText(/Your terminal token is checked separately/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Copy Claude Code launch' })).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Agent Observability (optional)' })).not.toBeInTheDocument();
     await choose('Coding agent', 'pi');
     expect(screen.getByRole('region', { name: 'Pi setup' })).toBeVisible();
     expect(screen.queryByRole('region', { name: 'Claude Code setup' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Agent Observability (optional)' })).not.toBeInTheDocument();
     expect(setup.mock.calls.at(-1)?.[0]).toMatchObject({ agent: 'pi', modelSelector: 'team', hasInvokeAction: true });
     await choose('Coding agent', 'codex');
     expect(screen.getByText(/requires a Responses endpoint/)).toBeVisible();
@@ -179,15 +191,27 @@ describe('Connect coding agents', () => {
     expect(list).toHaveBeenCalledTimes(1);
   });
 
-  test('does not offer the session insights comparison if the Claude selector cannot be used', async () => {
-    list.mockResolvedValueOnce([catalogs[0]]);
-    discover.mockResolvedValueOnce([{ id: 'sonnet' }]);
-    render(<ConnectCodingAgents />);
-    expect(await screen.findByText('Choose a different model ID or alias')).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Copy access request for your admin' })).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Copy Claude Code launch' })).not.toBeInTheDocument();
-    expect(screen.queryByText(/session insights/i)).not.toBeInTheDocument();
-  });
+  test.each([
+    ['https://grafana.example/nested/grafana/', 'default', 'sonnet', 'Choose a different model ID or alias'],
+    [
+      'https://grafana.example/nested/grafana/',
+      'stacks-123',
+      'balanced',
+      'Launch instructions are not available for this stack namespace',
+    ],
+    ['http://grafana.example/nested/grafana/', 'default', 'balanced', 'Use a secure Grafana URL'],
+  ])(
+    'does not offer capture when %s (%s, %s) cannot show direct instructions',
+    async (appUrl, namespace, model, message) => {
+      Object.assign(config, { appUrl, namespace });
+      list.mockResolvedValueOnce([catalogs[0]]);
+      discover.mockResolvedValueOnce([{ id: model }]);
+      render(<ConnectCodingAgents />);
+      expect(await screen.findByText(message)).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Copy Claude Code launch' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: 'Agent Observability (optional)' })).not.toBeInTheDocument();
+    }
+  );
 
   test('catalog changes invalidate previous selections and ignore a superseded response', async () => {
     let finish!: (value: DiscoveredCatalogModel[]) => void;

@@ -159,8 +159,17 @@ namespaces the guide withholds launch instructions and keeps the admin request
 to confirm deployment support. The launch uses a local Grafana bearer and the
 named catalog's prefix. Only the terminal client sends the
 bearer and invokes `v1/messages`. The user checks inference from that session;
-this is separate from a verified stock-client profile. Optional Agent
-Observability does not change the selected catalog or permissions.
+this is separate from a verified stock-client profile. The direct launch does
+not require Agent Observability. When the direct guide is available and the
+signed-in account has the Messages action, an optional **Preview** link opens
+Agent Observability setup on the same Grafana stack. It does not pass catalog
+or credential data, check availability, or configure capture. A developer
+with an already-enabled user-scope capture plugin can copy a launch that sets
+the same temporary catalog, model and bearer variables. Managed settings can
+affect both launches. The existing-capture launch also relies on trusted user
+settings and enabled hooks, which can access the launch environment.
+Agent Observability owns the capture settings, destination and write credential;
+the handoff does not verify session delivery.
 
 ```mermaid
 flowchart LR
@@ -171,7 +180,10 @@ flowchart LR
   discovery -->|Public model IDs and aliases| grafana
   grafana --> page
   page -->|Resolved catalog and model| guide[Active agent setup guide]
-  guide -->|Copy launch when Claude Code Preview is available| terminal[Claude Code in a local shell]
+  guide -->|Copy direct launch when Claude Code Preview is available| terminal[Claude Code in a local shell]
+  guide -->|Optional Preview| capture[Agent Observability handoff]
+  capture -->|Open setup on the same stack| observability[Agent Observability setup]
+  capture -->|Copy launch for an existing trusted capture plugin| terminal
   terminal -->|Grafana bearer and POST v1/messages| grafana
 ```
 

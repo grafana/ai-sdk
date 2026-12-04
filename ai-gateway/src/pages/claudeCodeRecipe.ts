@@ -33,8 +33,15 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-export function claudeLaunchCommand(catalogURL: string, modelSelector: string): string {
+type ClaudeLaunchMode = 'direct' | 'existingCapture';
+
+export function claudeLaunchCommand(
+  catalogURL: string,
+  modelSelector: string,
+  mode: ClaudeLaunchMode = 'direct'
+): string {
   const model = shellQuote(modelSelector);
+  const options = mode === 'existingCapture' ? '--setting-sources user' : '--safe-mode';
   return `(
   set +x &&
   unset ANTHROPIC_API_KEY ANTHROPIC_CUSTOM_HEADERS &&
@@ -48,7 +55,7 @@ export function claudeLaunchCommand(catalogURL: string, modelSelector: string): 
   export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 &&
   export CLAUDE_CODE_ENABLE_TELEMETRY=0 &&
   export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=0 &&
-  command claude --safe-mode
+  command claude ${options}
 )`;
 }
 
