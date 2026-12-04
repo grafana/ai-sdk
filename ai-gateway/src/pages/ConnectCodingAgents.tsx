@@ -123,8 +123,8 @@ function CaptureOptions() {
           agent-side tooling can capture local tool activity.
         </Text>
         <Text color="secondary">
-          Both use the same saved catalog, model settings, and Grafana permissions. This page does not enable or
-          configure either option.
+          Both use the same saved catalog, model settings, and Grafana permissions. This page does not configure session
+          capture.
         </Text>
       </Stack>
     </details>
@@ -226,8 +226,8 @@ function CatalogModels({
             modelSelector={selected}
             catalogURL={catalogBaseURL(gatewayEndpoint(config.appUrl, config.namespace), catalog)}
             hasInvokeAction={hasInvokeAction}
+            afterInstructions={agent === 'claude-code' && hasInvokeAction ? <CaptureOptions /> : undefined}
           />
-          {agent === 'claude-code' && hasInvokeAction && <CaptureOptions key={selected} />}
         </div>
       )}
     </>

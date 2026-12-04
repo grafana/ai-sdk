@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert } from '@grafana/ui';
+import { ClaudeCodeSetup } from './ClaudeCodeSetup';
 
 export type CodingAgent = 'claude-code' | 'opencode' | 'pi' | 'codex';
 
@@ -9,16 +9,13 @@ export interface CodingAgentSetupProps {
   modelSelector: string;
   catalogURL: string;
   hasInvokeAction: boolean;
+  afterInstructions?: React.ReactNode;
 }
 
-export function CodingAgentSetup({ agent }: CodingAgentSetupProps) {
+export function CodingAgentSetup({ agent, ...selection }: CodingAgentSetupProps) {
   if (agent !== 'claude-code') {
     return null;
   }
 
-  return (
-    <Alert severity="info" title="Claude Code setup is not available here yet">
-      This catalog and model are selected, but no terminal setup or verification has run.
-    </Alert>
-  );
+  return <ClaudeCodeSetup {...selection} />;
 }
