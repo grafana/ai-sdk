@@ -2,6 +2,7 @@ package agentobservability
 
 import (
 	"context"
+	"errors"
 	"log"
 	"sync"
 	"time"
@@ -104,6 +105,12 @@ func wrapRecordingGenerate(ctx context.Context, opts RecordingOptions, p middlew
 
 	result, err := p.DoGenerate(ctx)
 	if err != nil {
+		if reason := cancelStopReason(ctx, opts.CancelStopReason); reason != "" && errors.Is(err, ctx.Err()) {
+			generation := mapGenerateResultWithIdentity(p.Params, nil, ctxInfo, start, opts.IdentitySource)
+			generation.StopReason = reason
+			recorder.SetResult(filterGeneration(generation, start, provider.FinishReason{}, opts.GenerationFilter), nil)
+			return nil, err
+		}
 		recorder.SetCallError(err)
 		return nil, err
 	}
@@ -138,14 +145,19 @@ func wrapRecordingStream(ctx context.Context, opts RecordingOptions, p middlewar
 	streamCtx := trace.ContextWithSpan(ctx, trace.SpanFromContext(startedCtx))
 
 	upstream, err := p.DoStream(streamCtx)
+	streamRec := NewStreamRecorder(start, p.Params)
+	streamRec.identitySource = opts.IdentitySource
 	if err != nil {
-		recorder.SetCallError(err)
+		if reason := cancelStopReason(streamCtx, opts.CancelStopReason); reason != "" && errors.Is(err, streamCtx.Err()) {
+			generation := streamRec.Generation()
+			generation.StopReason = reason
+			recorder.SetResult(filterGeneration(generation, start, provider.FinishReason{}, opts.GenerationFilter), nil)
+		} else {
+			recorder.SetCallError(err)
+		}
 		finishRecordingAndComplete(recorder, opts.OnRecordError, complete)
 		return nil, err
 	}
-
-	streamRec := NewStreamRecorder(start, p.Params)
-	streamRec.identitySource = opts.IdentitySource
 	if upstream == nil {
 		recorder.SetResult(filterGeneration(streamRec.Generation(), start, provider.FinishReason{}, opts.GenerationFilter), nil)
 		finishRecordingAndComplete(recorder, opts.OnRecordError, complete)
@@ -159,7 +171,7 @@ func wrapRecordingStream(ctx context.Context, opts RecordingOptions, p middlewar
 	}
 
 	completionTransferred = true
-	go runStreamTee(streamCtx, upstream.Stream, teeCh, streamRec, recorder, ctxInfo, opts.StreamDrainTimeout, opts.GenerationFilter, opts.OnRecordError, complete)
+	go runStreamTee(streamCtx, upstream.Stream, teeCh, streamRec, recorder, ctxInfo, opts.StreamDrainTimeout, opts.GenerationFilter, opts.CancelStopReason, opts.OnRecordError, complete)
 	return teeResult, nil
 }
 
@@ -199,12 +211,16 @@ func runStreamTee(
 	ctxInfo ContextInfo,
 	drainTimeout time.Duration,
 	generationFilter GenerationFilter,
+	classifyCancel CancelStopReason,
 	onRecordError RecordErrorHandler,
 	onRecordComplete RecordCompleteHandler,
 ) {
 	var recordErr error
 	finalized := false
 	finishSeen := false
+	// The last provider error seen before the context ended. Errors after it
+	// can come from the cancellation itself, such as a closed response body.
+	var liveCallErr error
 	var snapshot *streamState
 	captureSnapshot := func() {
 		snapshot = nil
@@ -218,10 +234,17 @@ func runStreamTee(
 		defer streamrecover.Recover(func() {})
 		var state streamState
 		var callErr error
+		stopReason := ""
 		switch {
 		case contextEnded && !finishSeen:
 			state = streamRec.currentState()
-			callErr = ctx.Err()
+			// A classified cancellation is not an error, but a provider error
+			// seen before it still is.
+			if stopReason = cancelStopReason(ctx, classifyCancel); stopReason == "" {
+				callErr = ctx.Err()
+			} else {
+				callErr = liveCallErr
+			}
 		case contextEnded && snapshot != nil:
 			state = *snapshot
 			callErr = state.callError
@@ -247,6 +270,9 @@ func runStreamTee(
 		}
 		if gen.AgentVersion == "" {
 			gen.AgentVersion = ctxInfo.AgentVersion
+		}
+		if stopReason != "" {
+			gen.StopReason = stopReason
 		}
 		recorder.SetResult(filterGeneration(gen, streamRec.seed, state.finishReasonValue(), generationFilter), nil)
 		recordErr = endRecording(recorder)
@@ -283,6 +309,9 @@ streamLoop:
 				captureSnapshot()
 			case part.Type == provider.PartError && part.APICallError != nil:
 				snapshot = nil
+				if ctx.Err() == nil {
+					liveCallErr = part.APICallError
+				}
 			}
 			if drainTimeout > 0 && ctx.Err() != nil {
 				canceled = true
@@ -306,6 +335,21 @@ streamLoop:
 		go drainStreamUntil(upstream, deadline)
 	}
 	finalize(canceled)
+}
+
+// cancelStopReason returns the consumer's stop reason for a request context
+// that has ended. It returns "" while ctx is live, without a classifier, or
+// when the classifier panics, so the cancellation stays the call error.
+func cancelStopReason(ctx context.Context, classify CancelStopReason) (reason string) {
+	if classify == nil || ctx.Err() == nil {
+		return ""
+	}
+	defer func() {
+		if recover() != nil {
+			reason = ""
+		}
+	}()
+	return classify(context.Cause(ctx))
 }
 
 func filterGeneration(generation agento11y.Generation, start agento11y.GenerationStart, finishReason provider.FinishReason, filter GenerationFilter) (filtered agento11y.Generation) {
