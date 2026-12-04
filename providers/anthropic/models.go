@@ -118,19 +118,16 @@ func DualAvailableModelIDs() []string {
 	return ids
 }
 
-// ResolveVertexModelID maps a model ID accepted by [New] to the canonical model
-// ID form expected by Vertex AI partner-channel requests through [NewVertex].
-// Known models get curated Vertex IDs, date-pinned where applicable; already
-// pinned IDs are returned unchanged; unknown unpinned models get @latest
-// appended.
+// ResolveVertexModelID returns the model ID sent by [NewVertex] and
+// [NewVertexWithCredentials]. It maps curated aliases to their Vertex IDs
+// and returns all other IDs unchanged, including explicit @version suffixes.
+// If you relied on an implicit @latest suffix for an unknown model, include
+// @latest explicitly to keep targeting the same ID.
 func ResolveVertexModelID(modelID string) string {
 	if mapped, ok := vertexModelMap[modelID]; ok {
 		return mapped
 	}
-	if strings.Contains(modelID, "@") {
-		return modelID
-	}
-	return modelID + "@latest"
+	return modelID
 }
 
 // modelCapabilities holds per-model limits and feature flags used when building
