@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -18,57 +19,27 @@ import (
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/clientagent"
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
+	logmiddleware "github.com/grafana/ai-sdk/middleware/logger"
 	"github.com/grafana/ai-sdk/provider"
 )
 
-const sessionHintSentinel = "private-session_ABC-01"
+const (
+	sessionHintSentinel = "private-session_ABC-01"
+	claudeSessionHeader = "X-Claude-Code-Session-Id"
+	claudeClassHeader   = "X-Claude-Code-Request-Class"
+)
 
-func TestClaudeCodeHint(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		headers http.Header
-		want    string
-	}{
-		{name: "missing"},
-		{name: "not user agent", headers: http.Header{"User-Agent": {"claude-code"}}},
-		{name: "canonical", headers: http.Header{claudeSessionHeader: {sessionHintSentinel}}, want: sessionHintSentinel},
-		{name: "mixed case name; same value", headers: http.Header{"x-CLAUDE-Code-session-ID": {sessionHintSentinel}}, want: sessionHintSentinel},
-		{name: "minimum", headers: http.Header{claudeSessionHeader: {"Z"}}, want: "Z"},
-		{name: "maximum", headers: http.Header{claudeSessionHeader: {strings.Repeat("z", 128)}}, want: strings.Repeat("z", 128)},
-		{name: "oversize", headers: http.Header{claudeSessionHeader: {strings.Repeat("z", 129)}}},
-		{name: "empty", headers: http.Header{claudeSessionHeader: {""}}},
-		{name: "no values", headers: http.Header{claudeSessionHeader: nil}},
-		{name: "space", headers: http.Header{claudeSessionHeader: {" a "}}},
-		{name: "control", headers: http.Header{claudeSessionHeader: {"a\tb"}}},
-		{name: "unicode", headers: http.Header{claudeSessionHeader: {"café"}}},
-		{name: "punctuation", headers: http.Header{claudeSessionHeader: {"a.b"}}},
-		{name: "coalesced", headers: http.Header{claudeSessionHeader: {"a,b"}}},
-		{name: "identical duplicate", headers: http.Header{claudeSessionHeader: {"a", "a"}}},
-		{name: "case conflict", headers: http.Header{claudeSessionHeader: {"a"}, "x-claude-code-session-id": {"b"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, ok := claudeCodeHint(tc.headers)
-			if tc.want == "" {
-				assert.False(t, ok)
-				assert.Empty(t, got)
-				return
-			}
-			require.True(t, ok)
-			assert.Equal(t, clientAgentHint{agent: clientAgentClaudeCode, sessionID: tc.want}, got)
-		})
-	}
-}
-
-func TestClaudeCodeHint_MountedBoundary(t *testing.T) {
+func TestClientAgentIngress_MountedBoundary(t *testing.T) {
 	type observation struct {
-		hint    clientAgentHint
+		hint    clientagent.Hints
 		present bool
 		caller  gatewayauth.Caller
 	}
 	seen := make(chan observation, 16)
 	probe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hint, present := r.Context().Value(clientAgentHintKey{}).(clientAgentHint)
+		hint, present := clientagent.FromContext(r.Context())
 		caller, _ := gatewayauth.CallerFromContext(r.Context())
 		seen <- observation{hint: hint, present: present, caller: caller}
 		w.WriteHeader(http.StatusNoContent)
@@ -82,24 +53,26 @@ func TestClaudeCodeHint_MountedBoundary(t *testing.T) {
 	h.createTeamCatalog(t)
 	user := session(h.host.AddSession(types.TypeUser, "hint-user", testNamespace))
 	anonymous := session(h.host.AddSession(types.TypeAnonymous, "hint-anon", testNamespace))
-	wantedHint := clientAgentHint{agent: clientAgentClaudeCode, sessionID: sessionHintSentinel}
+	sessionHint := clientagent.Hints{Agent: clientagent.ClaudeCode, SessionID: sessionHintSentinel}
+	bothHints := clientagent.Hints{Agent: clientagent.ClaudeCode, SessionID: sessionHintSentinel, Class: clientagent.Subagent}
 	for _, tc := range []struct {
 		name, route string
 		method      string
 		values      []string
+		class       string
 		auth        credential
 		status      int
 		access      gatewayauth.AccountAccess
-		hint        clientAgentHint
+		hint        clientagent.Hints
 	}{
-		{name: "authorized", route: "modelcatalogs/team/v1/messages", method: http.MethodPost, values: []string{sessionHintSentinel}, auth: user, status: 204, access: gatewayauth.CatalogAccounts, hint: wantedHint},
+		{name: "authorized", route: "modelcatalogs/team/v1/messages", method: http.MethodPost, values: []string{sessionHintSentinel}, class: "subagent", auth: user, status: 204, access: gatewayauth.CatalogAccounts, hint: bothHints},
 		{name: "duplicate", route: "modelcatalogs/team/v1/messages", method: http.MethodPost, values: []string{sessionHintSentinel, sessionHintSentinel}, auth: user, status: 204, access: gatewayauth.CatalogAccounts},
 		{name: "ordinary", route: "modelcatalogs/team/v1/messages", method: http.MethodPost, auth: user, status: 204, access: gatewayauth.CatalogAccounts},
-		{name: "namespace Messages", route: "v1/messages", method: http.MethodPost, values: []string{sessionHintSentinel}, auth: user, status: 204, access: gatewayauth.RequestBYOK},
-		{name: "catalog Chat", route: "modelcatalogs/team/v1/chat/completions", method: http.MethodPost, values: []string{sessionHintSentinel}, auth: user, status: 204, access: gatewayauth.CatalogAccounts},
-		{name: "catalog ProviderWire", route: "modelcatalogs/team/language-model", method: http.MethodPost, values: []string{sessionHintSentinel}, auth: user, status: 204, access: gatewayauth.CatalogAccounts},
-		{name: "catalog discovery", route: "modelcatalogs/team/config", method: http.MethodGet, values: []string{sessionHintSentinel}, auth: user, status: 204, access: gatewayauth.CatalogAccounts},
-		{name: "denied", route: "modelcatalogs/team/v1/messages", method: http.MethodPost, values: []string{sessionHintSentinel}, auth: anonymous, status: 403},
+		{name: "namespace Messages", route: "v1/messages", method: http.MethodPost, values: []string{sessionHintSentinel}, class: "subagent", auth: user, status: 204, access: gatewayauth.RequestBYOK},
+		{name: "catalog Chat", route: "modelcatalogs/team/v1/chat/completions", method: http.MethodPost, values: []string{sessionHintSentinel}, class: "subagent", auth: user, status: 204, access: gatewayauth.CatalogAccounts},
+		{name: "catalog ProviderWire", route: "modelcatalogs/team/language-model", method: http.MethodPost, values: []string{sessionHintSentinel}, class: "subagent", auth: user, status: 204, access: gatewayauth.CatalogAccounts},
+		{name: "catalog discovery", route: "modelcatalogs/team/config", method: http.MethodGet, values: []string{sessionHintSentinel}, class: "subagent", auth: user, status: 204, access: gatewayauth.CatalogAccounts},
+		{name: "denied", route: "modelcatalogs/team/v1/messages", method: http.MethodPost, values: []string{sessionHintSentinel}, class: "subagent", auth: anonymous, status: 403},
 		{name: "missing parent", route: "modelcatalogs/missing/v1/messages", method: http.MethodPost, values: []string{sessionHintSentinel}, auth: user, status: 404},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,6 +81,9 @@ func TestClaudeCodeHint_MountedBoundary(t *testing.T) {
 			tc.auth(request)
 			for _, value := range tc.values {
 				request.Header.Add("x-CLAUDE-Code-session-ID", value)
+			}
+			if tc.class != "" {
+				request.Header.Set(claudeClassHeader, tc.class)
 			}
 			status, body := do(t, request)
 			require.Equal(t, tc.status, status, body)
@@ -118,7 +94,7 @@ func TestClaudeCodeHint_MountedBoundary(t *testing.T) {
 			require.Len(t, seen, 1)
 			got := <-seen
 			assert.Equal(t, tc.hint, got.hint)
-			assert.Equal(t, tc.hint != (clientAgentHint{}), got.present)
+			assert.Equal(t, tc.hint != (clientagent.Hints{}), got.present)
 			assert.Equal(t, tc.access, got.caller.AccountAccess())
 			assert.Equal(t, "user:hint-user", got.caller.Identity)
 		})
@@ -160,7 +136,7 @@ func TestClaudeCodeHint_MountedBoundary(t *testing.T) {
 		response := callRPC(t, testCatalogName, headers)
 		require.EqualValues(t, http.StatusNoContent, response.GetCode())
 		require.Len(t, seen, 1)
-		assert.Equal(t, wantedHint, (<-seen).hint)
+		assert.Equal(t, sessionHint, (<-seen).hint)
 
 		headers[claudeSessionHeader] = single
 		response = callRPC(t, testCatalogName, headers)
@@ -171,8 +147,6 @@ func TestClaudeCodeHint_MountedBoundary(t *testing.T) {
 }
 
 type hintInspection struct {
-	hint    clientAgentHint
-	present bool
 	call    extension.Call
 	options provider.CallOptions
 }
@@ -182,20 +156,47 @@ type hintInspector chan hintInspection
 var _ extension.RequestInspector = hintInspector(nil)
 
 func (probe hintInspector) InspectRequest(ctx context.Context, call *extension.Call, options provider.CallOptions) error {
-	hint, present := ctx.Value(clientAgentHintKey{}).(clientAgentHint)
 	select {
-	case probe <- hintInspection{hint: hint, present: present, call: *call, options: options}:
+	case probe <- hintInspection{call: *call, options: options}:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-func TestClaudeCodeHint_MountedMessagesKeepInferenceUnchanged(t *testing.T) {
+type logicalHint struct {
+	event   logmiddleware.EventKind
+	hints   clientagent.Hints
+	present bool
+}
+
+type logicalHintProbe struct {
+	slog.Handler
+	seen chan logicalHint
+}
+
+func (p logicalHintProbe) Handle(ctx context.Context, record slog.Record) error {
+	event := logmiddleware.EventKind(record.Message)
+	if event == logmiddleware.EventGenerateStart || event == logmiddleware.EventStreamStart {
+		hints, ok := clientagent.FromContext(ctx)
+		select {
+		case p.seen <- logicalHint{event: event, hints: hints, present: ok}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return p.Handler.Handle(ctx, record)
+}
+
+func TestClientAgentIngress_LogicalMiddlewareAndWire(t *testing.T) {
 	probe := make(hintInspector, 16)
+	seen := make(chan logicalHint, 16)
 	h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{
 		routeDeadline: 5 * time.Second,
 		extensions:    []extension.Definition{gatewayDefinition("hint-test-inspector", probe)},
+		wrapLogHandler: func(handler slog.Handler) slog.Handler {
+			return logicalHintProbe{Handler: handler, seen: seen}
+		},
 	})
 	native := newFakeAnthropic(t)
 	type nativeTarget struct{ method, host, path, requestURI string }
@@ -219,18 +220,21 @@ func TestClaudeCodeHint_MountedMessagesKeepInferenceUnchanged(t *testing.T) {
 	}
 	controls := map[bool]inference{}
 	var inspectedIDs, completedIDs []string
-	for _, tc := range []struct {
-		name   string
-		values []string
-		valid  bool
+	tests := []struct {
+		name     string
+		headers  http.Header
+		expected clientagent.Hints
 	}{
 		{name: "untagged"},
-		{name: "accepted", values: []string{sessionHintSentinel}, valid: true},
-		{name: "oversized", values: []string{strings.Repeat("z", 129)}},
-		{name: "malformed", values: []string{sessionHintSentinel + ".bad"}},
-		{name: "coalesced", values: []string{sessionHintSentinel + ",other"}},
-		{name: "conflicting", values: []string{sessionHintSentinel, "other"}},
-	} {
+		{name: "accepted", headers: http.Header{claudeSessionHeader: {sessionHintSentinel}, claudeClassHeader: {"compaction"}}, expected: clientagent.Hints{Agent: clientagent.ClaudeCode, SessionID: sessionHintSentinel, Class: clientagent.Compaction}},
+		{name: "class only", headers: http.Header{claudeClassHeader: {"auxiliary"}}, expected: clientagent.Hints{Agent: clientagent.ClaudeCode, Class: clientagent.Auxiliary}},
+		{name: "ambiguous class only", headers: http.Header{claudeClassHeader: {"main", "main"}}},
+		{name: "good session unknown class", headers: http.Header{claudeSessionHeader: {sessionHintSentinel}, claudeClassHeader: {"unknown"}}, expected: clientagent.Hints{Agent: clientagent.ClaudeCode, SessionID: sessionHintSentinel}},
+		{name: "bad session good class", headers: http.Header{claudeSessionHeader: {sessionHintSentinel + ",other"}, claudeClassHeader: {"subagent"}}, expected: clientagent.Hints{Agent: clientagent.ClaudeCode, Class: clientagent.Subagent}},
+		{name: "unrecognized", headers: http.Header{"X-Unrecognized-Agent": {"unrecognized"}}},
+		{name: "conflicting sessions", headers: http.Header{claudeSessionHeader: {sessionHintSentinel, "other"}}},
+	}
+	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, streaming := range []bool{false, true} {
 				body := `{"model":"team","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`
@@ -238,8 +242,8 @@ func TestClaudeCodeHint_MountedMessagesKeepInferenceUnchanged(t *testing.T) {
 					body = strings.TrimSuffix(body, "}") + `,"stream":true}`
 				}
 				request := chatRequest(t, h.catalogURL("v1/messages"), body, user).WithContext(t.Context())
-				for _, value := range tc.values {
-					request.Header.Add(claudeSessionHeader, value)
+				for name, values := range tc.headers {
+					request.Header[name] = values
 				}
 				response, err := http.DefaultClient.Do(request)
 				require.NoError(t, err)
@@ -261,12 +265,14 @@ func TestClaudeCodeHint_MountedMessagesKeepInferenceUnchanged(t *testing.T) {
 				assert.Equal(t, http.MethodPost, target.method)
 				assert.Equal(t, "api.anthropic.com", target.host)
 				assert.Equal(t, "/v1/messages", target.path)
+				require.Len(t, seen, 1, "one logical middleware start per request")
+				event := logmiddleware.EventGenerateStart
+				if streaming {
+					event = logmiddleware.EventStreamStart
+				}
+				assert.Equal(t, logicalHint{event: event, hints: tc.expected, present: tc.expected.Agent != ""}, <-seen)
 				require.Len(t, probe, 1)
 				inspected := <-probe
-				assert.Equal(t, tc.valid, inspected.present)
-				if tc.valid {
-					assert.Equal(t, clientAgentHint{agent: clientAgentClaudeCode, sessionID: sessionHintSentinel}, inspected.hint)
-				}
 				assert.Equal(t, "user:messages-hint-user", inspected.call.CallerIdentity)
 				assert.NotEmpty(t, inspected.call.CorrelationID)
 				assert.NotContains(t, inspectedIDs, inspected.call.CorrelationID)
@@ -284,7 +290,7 @@ func TestClaudeCodeHint_MountedMessagesKeepInferenceUnchanged(t *testing.T) {
 		})
 	}
 	calls := int(native.requests.Load())
-	require.Equal(t, 12, calls)
+	require.Equal(t, 2*len(tests), calls)
 	native.mu.Lock()
 	for i, body := range native.bodies {
 		assert.Equal(t, native.bodies[i%2], body, "native body bytes for call %d", i)
@@ -292,6 +298,7 @@ func TestClaudeCodeHint_MountedMessagesKeepInferenceUnchanged(t *testing.T) {
 		assert.Equal(t, routeCatalogKey, native.headers[i].Get("X-Api-Key"))
 		assert.Contains(t, body, `"model":"claude-sonnet"`)
 		assert.NotContains(t, native.headers[i], claudeSessionHeader)
+		assert.NotContains(t, native.headers[i], claudeClassHeader)
 	}
 	native.mu.Unlock()
 	assert.Zero(t, h.anthropic.requests.Load(), "not routed to the operator catalog")
@@ -314,6 +321,9 @@ func TestClaudeCodeHint_MountedMessagesKeepInferenceUnchanged(t *testing.T) {
 	assert.Equal(t, inspectedIDs, completedIDs, "HTTP and extension correlation must match in request order")
 	for _, surface := range []string{strings.Join(native.recorded(), "\n"), h.logs.String(), h.metrics(t)} {
 		assert.NotContains(t, surface, sessionHintSentinel)
-		assert.NotContains(t, strings.ToLower(surface), string(clientAgentClaudeCode))
+		assert.NotContains(t, strings.ToLower(surface), string(clientagent.ClaudeCode))
+		for _, class := range []clientagent.RequestClass{clientagent.Compaction, clientagent.Auxiliary, clientagent.Subagent} {
+			assert.NotContains(t, surface, string(class))
+		}
 	}
 }

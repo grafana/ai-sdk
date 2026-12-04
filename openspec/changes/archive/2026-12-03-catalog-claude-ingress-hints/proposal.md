@@ -4,8 +4,8 @@ A future customer-only recorder needs to distinguish client-reported Claude Code
 
 ## What Changes
 
-- Recognize the Claude Code session header on authorized named-catalog Messages requests, in private request context only.
-- Ignore missing, malformed, oversized and ambiguous hints without affecting inference.
+- Run one protocol-based, private ingress step on authorized named-catalog inference routes.
+- Recognize only the Claude Code Messages profile. Retain its bounded session and optional class independently in private context, without affecting inference.
 - Do not change provider requests, verified caller identity or observation, or add session grouping or export.
 
 ## Capabilities

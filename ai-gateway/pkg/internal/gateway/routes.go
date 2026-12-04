@@ -9,6 +9,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/internal/host"
 	"github.com/grafana/ai-sdk/ai-gateway/openai/chatcompletions"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/clientagent"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/manifestdata"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/service"
 	providerv4 "github.com/grafana/ai-sdk/ai-gateway/providerwire/v4"
@@ -35,14 +36,15 @@ var errInvalidRoute = errors.New("gateway: invalid route table")
 // Every route gets the access decision and request telemetry under its label,
 // and refused callers get errors' permission document. A catalog route serves
 // the `ModelCatalog` its path names, after the parent check, with catalog
-// access.
+// access. Inference routes declare their inbound protocol.
 type route struct {
-	method  string
-	path    string
-	label   string
-	handler http.Handler
-	errors  host.ErrorWriter
-	catalog bool
+	method    string
+	path      string
+	label     string
+	handler   http.Handler
+	errors    host.ErrorWriter
+	catalog   bool
+	inference clientagent.Protocol
 }
 
 // RoutePrefix returns the path prefix of the plugin's namespaced routes,
@@ -59,15 +61,15 @@ func productionRoutes(discovery, language, chat, messages, health, availableMode
 	errorWriter := providerv4.NewHostErrorWriter()
 	return []route{
 		{method: http.MethodGet, path: "/config", label: routeConfig, handler: discovery, errors: errorWriter},
-		{method: http.MethodPost, path: "/language-model", label: routeLanguageModel, handler: languageModelPath(language), errors: errorWriter},
-		{method: http.MethodPost, path: chatcompletions.Path, label: routeChatCompletions, handler: chatCompletionsPath(chat), errors: chatcompletions.NewHostErrorWriter()},
-		{method: http.MethodPost, path: anthropicmessages.Path, label: routeAnthropicMessages, handler: messagesPath(messages), errors: anthropicmessages.NewHostErrorWriter()},
-		{method: http.MethodPost, path: catalogRoutePrefix + anthropicmessages.Path, label: routeCatalogAnthropicMessages, handler: withClaudeCodeHint(messagesPath(messages)), errors: anthropicmessages.NewHostErrorWriter(), catalog: true},
+		{method: http.MethodPost, path: "/language-model", label: routeLanguageModel, handler: languageModelPath(language), errors: errorWriter, inference: clientagent.ProviderWire},
+		{method: http.MethodPost, path: chatcompletions.Path, label: routeChatCompletions, handler: chatCompletionsPath(chat), errors: chatcompletions.NewHostErrorWriter(), inference: clientagent.ChatCompletions},
+		{method: http.MethodPost, path: anthropicmessages.Path, label: routeAnthropicMessages, handler: messagesPath(messages), errors: anthropicmessages.NewHostErrorWriter(), inference: clientagent.Messages},
+		{method: http.MethodPost, path: catalogRoutePrefix + anthropicmessages.Path, label: routeCatalogAnthropicMessages, handler: messagesPath(messages), errors: anthropicmessages.NewHostErrorWriter(), catalog: true, inference: clientagent.Messages},
 		{method: http.MethodGet, path: catalogRoutePrefix + "/config", label: routeCatalogConfig, handler: discovery, errors: errorWriter, catalog: true},
-		{method: http.MethodPost, path: catalogRoutePrefix + "/language-model", label: routeCatalogLanguageModel, handler: languageModelPath(language), errors: errorWriter, catalog: true},
+		{method: http.MethodPost, path: catalogRoutePrefix + "/language-model", label: routeCatalogLanguageModel, handler: languageModelPath(language), errors: errorWriter, catalog: true, inference: clientagent.ProviderWire},
 		{method: http.MethodPost, path: catalogRoutePrefix + "/health", label: routeCatalogHealth, handler: health, errors: catalogHealthErrors{}, catalog: true},
 		{method: http.MethodPost, path: catalogRoutePrefix + "/available-models", label: routeCatalogAvailableModels, handler: availableModels, errors: catalogAvailableModelsErrors{}, catalog: true},
-		{method: http.MethodPost, path: catalogRoutePrefix + chatcompletions.Path, label: routeCatalogChatCompletions, handler: chatCompletionsPath(chat), errors: chatcompletions.NewHostErrorWriter(), catalog: true},
+		{method: http.MethodPost, path: catalogRoutePrefix + chatcompletions.Path, label: routeCatalogChatCompletions, handler: chatCompletionsPath(chat), errors: chatcompletions.NewHostErrorWriter(), catalog: true, inference: clientagent.ChatCompletions},
 	}
 }
 
@@ -105,10 +107,14 @@ func registerRoutes(policy gatewayauth.AccessPolicy, telemetry *service.Telemetr
 		refuse := func(w http.ResponseWriter) { entry.errors.WriteHostError(w, host.ErrorPermission) }
 		pattern := entry.method + " " + RoutePrefix() + entry.path
 		decide := gatewayauth.Decider(policy.Decide)
+		operation := entry.handler
 		if entry.catalog {
 			decide = policy.DecideCatalog
+			if entry.inference != "" {
+				operation = clientagent.Middleware(entry.inference, operation)
+			}
 		}
-		handler := gatewayauth.AccessMiddleware(decide, refuse, telemetry.ObserveAccess, entry.handler)
+		handler := gatewayauth.AccessMiddleware(decide, refuse, telemetry.ObserveAccess, operation)
 		if entry.catalog {
 			handler = parentCatalog(entry.errors, handler)
 		}
