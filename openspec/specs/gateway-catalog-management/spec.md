@@ -29,7 +29,7 @@ A user who may create catalogs SHALL be able to create one with a name and one p
 
 #### Scenario: Admin connects the first provider
 - **WHEN** an Admin starts a new catalog, or connects another provider from its saved page
-- **THEN** the app SHALL use the same provider fields for both flows, with a required endpoint for OpenAI-compatible, an optional endpoint for native providers, and no model input on create
+- **THEN** the app SHALL use the same provider fields for both flows, with a required endpoint for OpenAI-compatible, an optional endpoint for native Anthropic and OpenAI providers, the Vertex fields when selected, and no model input on create
 
 #### Scenario: Admin changes a catalog
 - **WHEN** an Admin connects or removes a provider, replaces a key, or adds, edits or removes a model, and confirms
@@ -159,7 +159,7 @@ Jest tests SHALL cover the request bodies, the defaults, the permission matrix, 
 - **THEN** it SHALL exercise the catalog page in a browser as Admin, Editor and Viewer
 
 ### Requirement: Check the saved catalog from its page
-The saved catalog page SHALL offer an explicit **Check health** action only when the catalog has a connected provider and the caller may read the catalog and has the `modelcatalogs/health` `get` permission. After a successful create, the saved page SHALL check once if the caller has both permissions. It SHALL NOT check on refresh, ordinary arrival, other saves, or from the list or overview. It SHALL prevent duplicate submissions while checking and report route failures separately from probe results.
+The saved page SHALL offer **Check health** only with a connected provider, parent read access and `get` on `modelcatalogs/health`. Vertex SHALL only be checked on an explicit click. The page SHALL prevent duplicate submissions and separate route failures from probe results. Except for one check after creating a non-Vertex catalog with both permissions, it SHALL NOT check automatically on refresh, arrival, or save, or from the list or overview.
 
 #### Scenario: Writer checks a catalog
 - **WHEN** a caller with both permissions clicks **Check health** on a saved catalog with at least one provider
@@ -174,12 +174,16 @@ The saved catalog page SHALL offer an explicit **Check health** action only when
 - **THEN** the catalog SHALL NOT be saved and the page SHALL NOT check health
 
 #### Scenario: A writer arrives after creating a catalog
-- **WHEN** a writer with health permission arrives from a successful catalog create
+- **WHEN** a writer with health permission arrives from a successful non-Vertex catalog create
 - **THEN** the page SHALL run one check using the saved catalog and show the usual result
 - **AND** refreshing or returning to that page SHALL NOT start another check
 
+#### Scenario: Writer arrives after creating a Vertex catalog
+- **WHEN** a writer with health permission opens the page as a result of a successful Vertex catalog create
+- **THEN** the page SHALL NOT request health on arrival
+
 ### Requirement: Show results until the catalog is edited or left
-The saved catalog page SHALL show only non-`ok` outcomes as fixed warning or error badges on provider cards, model rows and fallbacks in model details. It SHALL summarize results beside **Providers** in a polite live region without adding content beside the page actions. It SHALL explain that the check uses model listings, not inference. It SHALL clear results on a new check, successful save, or navigation and disregard stale results.
+The saved page SHALL explain that health checks listings, not inference. It SHALL show fixed badges on provider cards, model rows and fallbacks, and summarize results beside **Providers** in a polite live region without adding content beside the actions. It SHALL clear results on a new check, successful save or navigation and disregard stale results.
 
 #### Scenario: Catalog is saved while the check is running
 - **WHEN** a check returns after the page saved an edit
@@ -194,8 +198,12 @@ The saved catalog page SHALL show only non-`ok` outcomes as fixed warning or err
 - **THEN** the page SHALL show one neutral **No problems found** badge beside **Providers** and no per-row success badge or tick
 
 #### Scenario: Some outcomes need attention
-- **WHEN** a check reports any outcome other than `ok`
-- **THEN** the page SHALL show a warning badge beside **Providers** counting one problem per non-`ok` provider, primary target, or fallback target
+- **WHEN** a check reports an outcome other than `ok` or an unchecked Vertex outcome
+- **THEN** the page SHALL count one problem per non-`ok` provider, primary, or fallback except unchecked Vertex outcomes, and SHALL NOT show an all-clear when Vertex outcomes are unchecked
+
+#### Scenario: Publisher listing succeeds but Vertex targets are not checked
+- **WHEN** the Vertex provider reports `ok` and its targets report `notChecked`
+- **THEN** the page SHALL label the provider outcome as a publisher listing read, and show that access to each target was not checked without treating it as unhealthy
 
 ### Requirement: Browse models when adding to a saved provider
 A writer with read, update, and `modelcatalogs/available-models:get` access SHALL be able to search a saved provider's listing and type a custom ID in the same model ID field. Opening the list SHALL fetch once or reuse a pending request for the same saved provider. Focusing alone and filtering an open list SHALL NOT request a listing. Selecting a result SHALL fill the field without saving.
@@ -206,7 +214,7 @@ A writer with read, update, and `modelcatalogs/available-models:get` access SHAL
 - **AND** **Add model** SHALL keep the existing validation, defaults and save behavior
 
 #### Scenario: Writer browses before adding the first model
-- **WHEN** a writer with listing permission connects a provider and its key is saved
+- **WHEN** a writer with listing permission connects a provider and its credential is saved
 - **THEN** the model ID field SHALL offer suggestions even if the provider has no configured models
 
 #### Scenario: Create flow or listing permission absent
@@ -215,7 +223,7 @@ A writer with read, update, and `modelcatalogs/available-models:get` access SHAL
 - **AND** the writer adding a model SHALL be able to enter its ID manually
 
 ### Requirement: The listing does not gate manual model entry
-The **Add model** form SHALL accept IDs that are absent from the list, subject to the same validation as manual entry before listing was available. It SHALL show progress, incomplete results, an empty listing, and failure as distinct states without overwriting or disabling manual entry.
+The **Add model** form SHALL accept IDs that are absent from the list, subject to the same validation as manual entry before listing was available. It SHALL show progress, an empty listing, and failure as distinct states without overwriting or disabling manual entry. It SHALL indicate incomplete results except when the Vertex picker has suggestions.
 
 #### Scenario: Writer leaves search without confirming
 - **WHEN** the writer presses Tab or Escape with a suggestion highlighted
@@ -258,7 +266,7 @@ Each saved provider card SHALL show its saved serving mode and explain the quali
 
 #### Scenario: Writer edits the blocklist in serve-every mode
 - **WHEN** a writer opens a provider card in serve-every mode
-- **THEN** the editor SHALL show the saved blocklist and accept a typed ID, with suggestions from the saved account on demand only when the writer may list provider models
+- **THEN** the editor SHALL show the saved blocklist and accept a typed ID, with suggestions only when the writer may list provider models
 
 #### Scenario: Read-only catalog
 - **WHEN** a user can read but not update the catalog
@@ -276,7 +284,7 @@ Toggling **Serve every model**, adding an ID, or removing an ID SHALL each send 
 - **THEN** the card SHALL show the returned error, retain any ID being added for correction, and leave the saved policy unchanged by this attempted edit
 
 ### Requirement: New providers connected in the app serve unlisted models
-The shared provider form SHALL disclose that a new provider serves every model and save that provider with `serveAllModels: true`. This applies on catalog creation and when connecting another provider. The form SHALL NOT change other providers or the API default for an omitted field.
+The shared provider form SHALL disclose that a new provider serves its supported unlisted models and save that provider with `serveAllModels: true`. This applies on catalog creation and when connecting another provider. The form SHALL NOT change other providers or the API default for an omitted field.
 
 #### Scenario: Create with one provider and no listed models
 - **WHEN** a writer creates a catalog in the app
@@ -285,6 +293,46 @@ The shared provider form SHALL disclose that a new provider serves every model a
 #### Scenario: Connect a provider on a saved catalog
 - **WHEN** a writer connects another provider in the app
 - **THEN** the update SHALL enable unlisted serving for that provider alone and preserve existing providers and listed models
+
+### Requirement: Manage a saved Vertex account
+The shared create and connect form SHALL support Vertex with public project and location and a write-only service-account credential. A catalog writer SHALL be able to edit the public fields or rotate the whole credential using the saved resource version without changing provider name or type. The app SHALL neither fetch nor persist stored credential material in the browser.
+
+#### Scenario: Writer connects a Vertex account
+- **WHEN** a writer connects Vertex at catalog creation or on a saved catalog
+- **THEN** the write SHALL include public destination and serving configuration in the spec and one JSON string with `clientEmail` and `privateKey` in `secure.<instance>.create`, preserving key line breaks
+- **AND** the form SHALL NOT offer an endpoint, credential source or quota override
+- **AND** it SHALL NOT start any health or listing request on save or page arrival
+- **AND** changing type before submitting SHALL discard the previous credential draft
+
+#### Scenario: Writer edits or rotates a Vertex account
+- **WHEN** a writer edits the destination or replaces the credential
+- **THEN** the destination edit SHALL omit secure values, and credential replacement SHALL write only the new secure entry for the named instance
+- **AND** neither SHALL change other providers or show the stored credential on read
+
+### Requirement: Documented Claude suggestions for a saved Vertex account
+The saved Vertex picker SHALL call the existing writer listing action only when explicitly opened. It SHALL show only returned Claude IDs and explain outside the popup that suggestions do not verify project access. It SHALL allow manual entry on every outcome and SHALL NOT issue requests on typing, save, or page arrival.
+
+#### Scenario: Picker has a documented ID at the saved location
+- **WHEN** a permitted writer opens the Vertex picker
+- **THEN** it SHALL show IDs only from the saved account's live listing, without interpreting the location as availability evidence
+- **AND** when results contain usable IDs, the popup SHALL show the normal list even when the listing is partial, without publisher or incomplete-list warnings
+- **AND** choosing a suggestion SHALL fill the field but neither save nor probe
+
+#### Scenario: An ID or location has no evidence
+- **WHEN** the listing returns no matching suggestion or the desired ID is absent
+- **THEN** the writer SHALL still be able to type and save any ID passing the existing validation
+
+### Requirement: Select an explicit publisher on Vertex model targets
+The app SHALL show Google Vertex AI as a connection, with Claude via Anthropic as the only implemented publisher. A newly selected Vertex primary or fallback MAY preselect Anthropic, but access and publisher selection SHALL be independent of the connection. Writers SHALL send the exact selected publisher and the bare Claude model ID on each Vertex target.
+
+#### Scenario: Add or change a Vertex model
+- **WHEN** a writer adds a model or selects a Vertex primary or fallback
+- **THEN** the app SHALL display Anthropic as the supported publisher and SHALL save `publisher: anthropic` and the bare `model` on that target
+- **AND** it SHALL NOT add publisher to the connection or any non-Vertex target
+
+#### Scenario: Add a blocked Vertex model
+- **WHEN** a writer enters a bare Anthropic model ID in the Vertex blocklist picker
+- **THEN** the update SHALL store `anthropic/<model>` for that instance without changing credentials or probing Google
 
 ### Requirement: Preserve API-managed candidate policies
 The catalog page SHALL leave editing `skills` and `serverFallbacks` to the API. It SHALL preserve those fields on retained targets through page saves and SHALL NOT retarget a policy-bearing entry to a different provider or backend model. Writers MAY still remove a target where the page permits it.

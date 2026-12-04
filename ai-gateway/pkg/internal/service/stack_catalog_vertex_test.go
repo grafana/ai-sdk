@@ -73,8 +73,11 @@ func TestSelectStackCatalog_VertexQualifiedSelectorAndExplicitFallback(t *testin
 	}
 }
 
-func TestCatalogVertex_ListingIsNotCheckedWithoutProbe(t *testing.T) {
+func TestCatalogVertex_DisabledDiscoveryDoesNotProbe(t *testing.T) {
 	stack := savedVertexStack(t, "unprobed-vertex@example.invalid")
+	vertex := stack.Spec.Providers["claude"]
+	vertex.ServeAllModels = new(false)
+	stack.Spec.Providers["claude"] = vertex
 	delete(stack.Spec.Providers, "gpt")
 	delete(stack.Keys, "gpt")
 	delete(stack.Spec.Models, "fast")
@@ -82,7 +85,7 @@ func TestCatalogVertex_ListingIsNotCheckedWithoutProbe(t *testing.T) {
 	balanced.Fallback = nil
 	stack.Spec.Models["balanced"] = balanced
 	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		t.Error("unsupported Vertex listing must not send a request")
+		t.Error("disabled Vertex discovery must not send a request")
 		return nil, context.Canceled
 	})
 	ctx := callerContext(t, gatewayauth.CatalogAccounts)
@@ -92,15 +95,71 @@ func TestCatalogVertex_ListingIsNotCheckedWithoutProbe(t *testing.T) {
 	require.Len(t, models, 2)
 	assert.Equal(t, "balanced", models[0].ID)
 	assert.Equal(t, "vertex", models[0].Candidates[0].Provider)
-	checker := NewCatalogHealthChecker(transport, outbound.CustomEndpoints{})
-	health, err := checker.Check(ctx, "stack", stack)
-	require.NoError(t, err)
-	assert.Equal(t, HealthNotChecked, health.Providers["claude"])
-	assert.Equal(t, HealthNotChecked, health.Models["balanced"].Primary)
-	inventory, err := checker.AvailableModels(ctx, "stack", stack, "claude")
-	require.NoError(t, err)
-	assert.Equal(t, ListingNotChecked, inventory.Status)
-	assert.Equal(t, []string{}, inventory.ModelIDs)
+}
+
+func TestCatalogVertex_WriterInventoryMatchesInvocationAndBlocklist(t *testing.T) {
+	for _, tc := range []struct {
+		name, slug, native, firstBlock string
+		firstBlockRejects              bool
+	}{
+		{name: "unfamiliar bare ID", slug: "claude-test-future", native: "claude-test-future", firstBlock: "claude-test-future@latest"},
+		{name: "known alias", slug: "claude-haiku-4-5", native: "claude-haiku-4-5@20251001", firstBlock: "claude-haiku-4-5", firstBlockRejects: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stack := savedVertexStack(t, "picker-wire@example.invalid")
+			var tokenCalls, listCalls, modelCalls int
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch {
+				case req.URL.Host == "oauth2.googleapis.com":
+					tokenCalls++
+					return listingResponse(200, `{"access_token":"test-picker-wire","token_type":"Bearer"}`), nil
+				case req.Method == http.MethodGet:
+					listCalls++
+					vertexTestListRequest(t, req, "test-picker-wire", "")
+					return listingResponse(200, `{"publisherModels":[{"name":"`+vertexPublisherPrefix+tc.slug+`","versionId":"42"}]}`), nil
+				default:
+					modelCalls++
+					assert.Equal(t, http.MethodPost, req.Method)
+					assert.Equal(t, "aiplatform.googleapis.com", req.URL.Host)
+					assert.Equal(t, "/v1/projects/saved-project/locations/global/publishers/anthropic/models/"+tc.native+":rawPredict", req.URL.Path)
+					resp := listingResponse(200, `{"id":"test","type":"message","role":"assistant","model":"`+tc.native+`","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+					resp.Header = http.Header{"Content-Type": {"application/json"}}
+					return resp, nil
+				}
+			})
+			ctx := callerContext(t, gatewayauth.CatalogAccounts)
+			out, err := NewCatalogHealthChecker(transport, outbound.CustomEndpoints{}).AvailableModels(ctx, "stack", stack, "claude")
+			require.NoError(t, err)
+			require.Equal(t, CatalogProviderModels{Status: ListingOK, ModelIDs: []string{tc.native}}, out)
+			assert.Equal(t, 1, tokenCalls)
+			assert.Equal(t, 1, listCalls)
+			assert.Zero(t, modelCalls, "listing does not invoke a model")
+
+			id := out.ModelIDs[0]
+			client := &http.Client{Transport: transport}
+			model, err := SelectStackCatalog(ctx, stack, "claude/anthropic/"+id, nil, StackCatalogOptions{Client: client})
+			require.NoError(t, err)
+			_, err = model.Model.DoGenerate(ctx, provider.CallOptions{Prompt: []provider.Message{provider.UserText("fixture")}, MaxOutputTokens: new(16)})
+			require.NoError(t, err)
+			assert.Equal(t, 1, modelCalls)
+
+			vertex := stack.Spec.Providers["claude"]
+			vertex.ModelBlocklist = []string{"anthropic/" + tc.firstBlock}
+			stack.Spec.Providers["claude"] = vertex
+			_, err = SelectStackCatalog(ctx, stack, "claude/anthropic/"+id, nil, StackCatalogOptions{Client: client})
+			if tc.firstBlockRejects {
+				assert.ErrorIs(t, err, catalog.ErrUnknownModel)
+			} else {
+				assert.NoError(t, err, "explicit latest does not block the bare ID")
+			}
+			vertex.ModelBlocklist = []string{"anthropic/" + id}
+			stack.Spec.Providers["claude"] = vertex
+			_, err = SelectStackCatalog(ctx, stack, "claude/anthropic/"+tc.slug, nil, StackCatalogOptions{Client: client})
+			assert.ErrorIs(t, err, catalog.ErrUnknownModel, "blocking an offered ID blocks the corresponding request")
+			assert.Equal(t, 2, tokenCalls)
+			assert.Equal(t, 1, modelCalls)
+		})
+	}
 }
 
 func TestSelectStackCatalog_VertexFailuresAndFallback(t *testing.T) {

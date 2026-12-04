@@ -6,7 +6,7 @@ import { config, PluginPage } from '@grafana/runtime';
 import { Alert, Button, Field, Input, LinkButton, Stack, Text, useStyles2 } from '@grafana/ui';
 import { createModelCatalog } from '../api/modelCatalogs';
 import { useWrite, WriteError } from '../components/Catalog/FormModal';
-import { catalogNameError, keyChange } from '../components/Catalog/catalogSpec';
+import { catalogNameError, keyChange, ProviderType } from '../components/Catalog/catalogSpec';
 import { useProviderFields } from '../components/Catalog/useProviderFields';
 import { NoCatalogAccess } from '../components/NoCatalogAccess/NoCatalogAccess';
 import { catalogBaseURL, catalogPageURL, gatewayEndpoint, prefixRoute, ROUTES } from '../constants';
@@ -33,7 +33,11 @@ function NewCatalog() {
         { providers: { [account.name]: account.provider }, models: {} },
         keyChange(account.name, account.key)
       );
-      navigate(catalogPageURL(name), { state: { checkHealthAfterCreate: true } });
+      if (account.provider.type === ProviderType.Vertex) {
+        navigate(catalogPageURL(name));
+      } else {
+        navigate(catalogPageURL(name), { state: { checkHealthAfterCreate: true } });
+      }
     }
   });
 

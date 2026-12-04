@@ -84,7 +84,7 @@ flowchart LR
   discovery --> inventory
   inventory -->|cache miss| listing
   health --> listing
-  listing -->|model listings only| apis
+  listing -->|model listings and saved Vertex OAuth| apis
   host --> pw
   host --> chat --> runtime
   host --> messages --> runtime
@@ -138,13 +138,15 @@ version and the keys with the call. The Gateway checks that this parent is the
 catalog the path names before anything else, then decides catalog access. Its
 selector builds that catalog's models for the call with `SelectStackCatalog`,
 and discovery lists it without building models. Discovery can add qualified
-IDs from providers that serve unlisted models. This lookup, health, and the
-provider model ID field's suggestions share the same catalog checks, saved
-keys, and bounded listing transport, outside the execution pipeline. Discovery
-has its own admission slots and caches provider inventory for up to 30 seconds
-per catalog revision. Health and suggestions use their own shared admission and
-stay uncached. Health reports provider statuses even before models are configured
-and target statuses only for configured primaries and fallbacks.
+IDs from providers that serve unlisted models. Discovery, health and live
+writer inventory share catalog checks, saved keys and bounded provider
+transport, outside the execution pipeline. Discovery has its own admission
+slots and caches safe inventory for up to 30 seconds per catalog revision.
+Health and live writer inventory use separate shared admission and stay
+uncached. The Vertex picker shows IDs from the Anthropic publisher listing,
+without a regional filter or an invocation check. It shares the model ID
+resolver used by Vertex invocation and blocklists. Explicit Vertex health reads one publisher
+page using the saved identity and reports every Vertex target as not checked.
 Without the `model_catalog`
 setting the operator catalog is empty: the namespace routes list no configured
 models and every configured model ID is not found. The `Middleware` spec has
@@ -283,17 +285,19 @@ sequenceDiagram
    one stored catalog: it checks the catalog on every request, refuses
    `gateway.byok`, and constructs only the candidates its chain attempts, with
    that catalog's keys. An unmatched ID can name an enabled instance and an
-   unblocked backend model as `instance/model` when both the full selector and
-   backend ID fit the public-ID rule. This unlisted candidate carries no
-   Anthropic policies, even if a listed candidate has the same destination.
-   Catalog discovery can add those
-   qualified IDs from bounded provider listings without constructing models.
-   For Vertex, the route target names publisher `anthropic` and an unlisted
-   selector is `instance/anthropic/model`. The native adapter receives only the
-   model ID. Saved Vertex models use a token source scoped to that call, built
-   from the named provider's decrypted service-account credential. They do not use a
+   unblocked model as `instance/model`, or `instance/anthropic/model` for Vertex,
+   within the public-ID bounds. The unlisted candidate inherits no Anthropic
+   policies, even when a listed candidate has the same destination. A Vertex
+   connection has no publisher; the target names it alongside the bare model
+   ID sent to the native adapter.
+   Discovery can add qualified IDs without constructing models. Saved Vertex
+   models use a token source scoped to the call, built from the named provider's
+   decrypted service-account credential. They do not use a
    custom endpoint, the operator account, or deployment identity. Discovery
-   returns configured Vertex rows but does not probe Vertex inventory.
+   preserves configured Vertex rows and may add opted-in hints from Anthropic
+   publisher rows that have documented Claude IDs at the saved location. It
+   skips the probe if every mapped selector is blocked or already configured.
+   The publisher listing is not checked against project inference access.
    Providers that support custom endpoints still require the endpoint in the
    operator's `custom_endpoints` list, checked before model construction.
    Every selection names its
@@ -493,7 +497,8 @@ and the verified token, not from a caller choosing a different model name:
   whatever the `access_mode`; Grafana's declared checks decide who may invoke.
   Catalog discovery keeps configured models and adds eligible qualified IDs
   from opted-in providers' listings when available. An unblocked
-  `instance/model` can be called even if discovery does not list it. The selector uses
+  `instance/model` (or `instance/anthropic/model` for Vertex) can be called
+  even if discovery does not list it. The selector uses
   only that catalog and the keys Grafana decrypted for the call. It checks the catalog again on every call, builds
   only the candidates the call's chain attempts, and refuses `gateway.byok`.
   It never reaches the configured catalog, server-held keys or request accounts.

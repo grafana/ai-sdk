@@ -97,19 +97,54 @@ test('Grafana authorizes saved Vertex routes and retains only secure names on AP
     await safeBody(await accounts.Editor.post(`${url}/health`), 403);
     const health = await safeBody(await accounts.Admin.post(`${url}/health`), 200);
     expect(health).toEqual({
-      providers: { gcp: 'notChecked' },
+      providers: { gcp: 'ok' },
       models: { team: { primary: 'notChecked', fallback: [] } },
     });
     await safeBody(await accounts.Editor.post(`${url}/available-models?provider=gcp`), 403);
     expect(await safeBody(await accounts.Admin.post(`${url}/available-models?provider=gcp`), 200)).toEqual({
-      status: 'notChecked',
-      modelIds: [],
+      status: 'ok',
+      modelIds: ['claude-sonnet-4-6'],
     });
 
-    const edit = { ...object, metadata: saved.metadata };
+    const edit = {
+      ...object,
+      metadata: saved.metadata,
+      spec: { ...object.spec, providers: { gcp: { ...object.spec.providers.gcp, serveAllModels: true } } },
+    };
     await safeBody(await accounts.Editor.put(url, { data: edit }), 403);
     const retained = await safeBody(await accounts.Admin.put(url, { data: edit }), 200);
     expect(retained.secure).toEqual(saved.secure);
+    const hinted = await safeBody(await accounts.Editor.get(`${url}/config`), 200);
+    expect(hinted.models).toEqual([
+      expect.objectContaining({
+        id: 'gcp/anthropic/claude-sonnet-4-6',
+        description: 'Anthropic publisher listing; project access not checked',
+        gateway: expect.objectContaining({
+          primary: {
+            providerInstance: 'gcp',
+            provider: 'vertex',
+            publisher: 'anthropic',
+            providerModelId: 'claude-sonnet-4-6',
+          },
+        }),
+      }),
+      expect.objectContaining({ id: 'team' }),
+    ]);
+    await safeBody(
+      await accounts.Editor.post(`${url}/language-model`, {
+        ...unknownCall,
+        headers: { ...unknownCall.headers, 'ai-language-model-id': 'gcp/claude-sonnet-4-6' },
+      }),
+      404
+    );
+    const invoked = await safeBody(
+      await accounts.Editor.post(`${url}/language-model`, {
+        ...unknownCall,
+        headers: { ...unknownCall.headers, 'ai-language-model-id': hinted.models[0].id },
+      }),
+      200
+    );
+    expect(invoked.content).toContainEqual({ type: 'text', text: 'Invoked discovered Claude Sonnet 4.6' });
     const current = { ...edit, metadata: retained.metadata };
     const refused = await safeBody(
       await accounts.Admin.put(url, { data: { ...current, secure: inline(invalidMarker) } }),
@@ -124,6 +159,15 @@ test('Grafana authorizes saved Vertex routes and retains only secure names on AP
     expect(Object.keys(rotated.secure.gcp)).toEqual(['name']);
     expect(rotated.secure.gcp.name).not.toBe(saved.secure.gcp.name);
     expect((await safeBody(await accounts.Viewer.get(url), 200)).secure).toEqual(rotated.secure);
+    const afterRotation = await safeBody(await accounts.Editor.get(`${url}/config`), 200);
+    expect(afterRotation.models.map((model: { id: string }) => model.id)).toEqual(['team']);
+    const refusedListing = await safeBody(await accounts.Admin.post(`${url}/health`), 200);
+    expect(refusedListing.providers.gcp).toBe('refused');
+    expect(refusedListing.models.team.primary).toBe('notChecked');
+    expect(await safeBody(await accounts.Admin.post(`${url}/available-models?provider=gcp`), 200)).toEqual({
+      status: 'refused',
+      modelIds: [],
+    });
     await safeBody(await accounts.Viewer.delete(url), 403);
   } finally {
     const deleted = await accounts.Admin.delete(url);
