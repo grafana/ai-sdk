@@ -101,7 +101,7 @@ for (const role of BROWSER_ROLES) {
       await expect(pluginPage.getByRole('heading', { level: 1, name: 'Connect coding agents' })).toBeVisible();
       const agent = content.getByRole('combobox', { name: 'Coding agent' });
       await expect(content.getByRole('region', { name: 'Claude Code setup' })).toBeVisible();
-      await expect(agent).toHaveValue('Claude Code');
+      await expect(agent).toHaveValue('claude-code');
       const catalogPicker = browser.getByRole('combobox', { name: 'Saved model catalog' });
       if ((await catalogPicker.inputValue()) !== name) {
         await catalogPicker.click();
@@ -131,21 +131,16 @@ for (const role of BROWSER_ROLES) {
 
         await agent.focus();
         await expect(agent).toBeFocused();
-        await agent.press('ArrowDown');
-        await expect(agent).toHaveAttribute('aria-expanded', 'true');
-        const codex = browser.getByRole('option', { name: 'Codex', exact: true });
-        await expect(codex).toBeVisible();
         await agent.press('End');
-        const codexOptionID = await codex.getAttribute('id');
-        expect(codexOptionID).toBeTruthy();
-        await expect(agent).toHaveAttribute('aria-activedescendant', codexOptionID!);
-        await agent.press('Enter');
+        await expect(agent).toHaveValue('codex');
         await expect(content.getByRole('region', { name: 'Codex setup' })).toBeVisible();
         await expect(content.getByText(/requires a Responses endpoint on saved catalogs/)).toBeVisible();
         await expect(content.getByRole('region', { name: 'Claude Code setup' })).toHaveCount(0);
+        await expect(content.getByText(/session insights/)).toHaveCount(0);
         await expect(model).toHaveValue('team-balanced (alias for balanced)');
-        await agent.click();
-        await browser.getByRole('option', { name: 'Claude Code', exact: true }).click();
+        await agent.press('Home');
+        await expect(agent).toHaveValue('claude-code');
+        await expect(content.getByRole('region', { name: 'Claude Code setup' })).toBeVisible();
         await expect(model).toHaveValue('team-balanced (alias for balanced)');
         await expect(catalogPicker).toHaveValue(name);
 

@@ -22,6 +22,18 @@ export const getStyles = (theme: GrafanaTheme2) => {
       [theme.breakpoints.down('sm')]: { padding: theme.spacing(1.5) },
     }),
     header: css({ ...header, alignItems: 'end', '& > :last-child': { flex: '0 1 14rem', minWidth: 0 } }),
+    agentSelect: css({
+      width: '100%',
+      minHeight: theme.spacing(4),
+      paddingInline: theme.spacing(1),
+      font: 'inherit',
+      color: theme.colors.text.primary,
+      colorScheme: theme.isDark ? 'dark' : 'light',
+      backgroundColor: theme.components.input.background,
+      border: `1px solid ${theme.components.input.borderColor}`,
+      borderRadius: theme.shape.radius.default,
+      '&:focus-visible': { outline: `2px solid ${theme.colors.primary.border}`, outlineOffset: 2 },
+    }),
     catalogHeader: css(header),
     fields: css({
       display: 'grid',
