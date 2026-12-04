@@ -104,17 +104,27 @@ func wrapRecordingGenerate(ctx context.Context, opts RecordingOptions, p middlew
 
 	result, err := p.DoGenerate(ctx)
 	if err != nil {
-		recorder.SetCallError(err)
+		recordImmediateError(recorder, err, p.Params, ctxInfo, start, opts)
 		return nil, err
 	}
 
 	generation := mapGenerateResultWithIdentity(p.Params, result, ctxInfo, start, opts.IdentitySource)
-	finishReason := provider.FinishReason{}
+	var finishReason provider.FinishReason
 	if result != nil {
 		finishReason = result.FinishReason
 	}
 	recorder.SetResult(filterGeneration(generation, start, finishReason, opts.GenerationFilter), nil)
 	return result, nil
+}
+
+func recordImmediateError(recorder *agento11y.GenerationRecorder, err error, params provider.CallOptions, ctxInfo ContextInfo, start agento11y.GenerationStart, opts RecordingOptions) {
+	recorder.SetCallError(err)
+	generation := mapGenerateResultWithIdentity(params, nil, ctxInfo, start, opts.IdentitySource)
+	generation.Model = start.Model
+	if agento11y.ValidateGeneration(generation) != nil {
+		generation = agento11y.Generation{Model: start.Model}
+	}
+	recorder.SetResult(filterGeneration(generation, start, provider.FinishReason{}, opts.GenerationFilter), nil)
 }
 
 func wrapRecordingStream(ctx context.Context, opts RecordingOptions, p middleware.WrapStreamParams) (*provider.StreamResult, error) {
@@ -139,7 +149,7 @@ func wrapRecordingStream(ctx context.Context, opts RecordingOptions, p middlewar
 
 	upstream, err := p.DoStream(streamCtx)
 	if err != nil {
-		recorder.SetCallError(err)
+		recordImmediateError(recorder, err, p.Params, ctxInfo, start, opts)
 		finishRecordingAndComplete(recorder, opts.OnRecordError, complete)
 		return nil, err
 	}
