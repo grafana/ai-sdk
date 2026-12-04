@@ -70,7 +70,7 @@ flowchart LR
       vertex[Claude on Vertex AI]
       openai[OpenAI Responses]
       compatible[OpenAI-compatible Chat Completions]
-      bedrock[Amazon Bedrock Converse with workload SigV4]
+      bedrock[Amazon Bedrock Converse with SigV4]
     end
   end
   apis[Upstream model APIs]
@@ -113,7 +113,7 @@ flowchart LR
   routing --> vertex --> apis
   routing --> openai --> apis
   routing --> compatible --> apis
-  routing -->|Operator catalog only| bedrock --> apis
+  routing -->|Operator workload or saved credentials| bedrock --> apis
 ```
 
 The plugin backend composes its routes from one route table. Each entry names a
@@ -289,8 +289,10 @@ sequenceDiagram
    a configured route. A stack-catalog selection follows the same rules over
    one stored catalog: it checks the catalog on every request, refuses
    `gateway.byok`, and constructs only the candidates its chain attempts, with
-   that catalog's keys. An unmatched ID can name an enabled instance and an
-   unblocked model as `instance/model`, or `instance/anthropic/model` for Vertex,
+   that catalog's credentials. Saved Bedrock uses only its own SigV4 bundle
+   and configured source region for explicitly listed targets. Its inventory
+   and health are not checked. For providers that allow unlisted targets, an
+   unmatched ID can name an enabled instance and an unblocked model as `instance/model`, or `instance/anthropic/model` for Vertex,
    within the public-ID bounds. The unlisted candidate inherits no Anthropic
    policies, even when a listed candidate has the same destination. A Vertex
    connection has no publisher; the target names it alongside the bare model

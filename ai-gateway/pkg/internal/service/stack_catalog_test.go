@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/grafana/grafana-app-sdk/resource"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,7 +56,7 @@ type stackBuilds struct {
 	keys  map[string]string
 }
 
-func (builds *stackBuilds) build(providerConfig config.ResolvedProvider, descriptor config.Primary) (provider.LanguageModel, error) {
+func (builds *stackBuilds) build(providerConfig config.ResolvedProvider, descriptor config.Primary, _ aws.Credentials) (provider.LanguageModel, error) {
 	destination := descriptor.Provider + "/" + descriptor.Model
 	builds.mu.Lock()
 	builds.built = append(builds.built, destination)

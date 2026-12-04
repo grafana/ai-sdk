@@ -51,7 +51,7 @@ func (c *CatalogHealthChecker) AvailableModels(ctx context.Context, namespace st
 	}
 	defer c.release(id)
 
-	containsKey := catalogListingKeyMatcher(stack, file, keys)
+	containsKey := catalogListingKeyMatcher(stack, file.Catalog, keys)
 	if configured.Type == "vertex" {
 		result, _ := c.vertexInventory(ctx, configured, string(stack.Keys[provider]), nil, containsKey)
 		return result, nil

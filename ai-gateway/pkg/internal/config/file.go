@@ -161,9 +161,6 @@ func (file File) validate(operator bool) error {
 		}
 		switch provider.Type {
 		case "bedrock":
-			if !operator {
-				return fmt.Errorf("config: providers.%s.type bedrock is only supported in the operator catalog", name)
-			}
 			if err := validateBedrockProvider(name, provider); err != nil {
 				return err
 			}
@@ -205,10 +202,7 @@ func (file File) validate(operator bool) error {
 			}
 			continue
 		default:
-			if operator {
-				return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, bedrock, openai, openai-compatible or vertex)", name, provider.Type)
-			}
-			return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, openai, openai-compatible or vertex)", name, provider.Type)
+			return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, bedrock, openai, openai-compatible or vertex)", name, provider.Type)
 		}
 		if provider.Project != "" || provider.Location != "" || provider.Auth != "" || provider.ServiceAccountKeyEnv != nil {
 			return fmt.Errorf("config: providers.%s sets Vertex fields on a non-Vertex provider", name)

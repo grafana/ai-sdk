@@ -6,7 +6,7 @@ Lets a stack store AI Gateway model catalogs, with provider API keys held as Gra
 ## Requirements
 
 ### Requirement: ModelCatalog resource
-The Gateway's API group SHALL serve a namespaced `ModelCatalog` kind in version `v1alpha1` that is not folder-scoped. Its `spec` SHALL describe providers, models, aliases, primaries and fallbacks with the same field names as the operator catalog document, without `apiKeyEnv`.
+The Gateway's API group SHALL serve a namespaced `ModelCatalog` kind in version `v1alpha1` that is not folder-scoped. Its `spec` SHALL describe providers, models, aliases, primaries and fallbacks with the same field names as the operator catalog document, without `apiKeyEnv`. It SHALL NOT contain Bedrock credential fields.
 
 #### Scenario: Catalog saved without a folder
 - **WHEN** a writer creates a `ModelCatalog` without a folder annotation
@@ -21,7 +21,7 @@ The Gateway's API group SHALL serve a namespaced `ModelCatalog` kind in version 
 - **THEN** the catalog SHALL be accepted
 
 ### Requirement: Stack catalog provider policy
-Admission SHALL accept only provider types `anthropic`, `openai`, `openai-compatible` and `vertex`, and provider names that are DNS labels: 1 to 63 lowercase ASCII letters, digits or `-`, starting and ending with a letter or digit.
+Admission SHALL accept only provider types `anthropic`, `bedrock`, `openai`, `openai-compatible` and `vertex`, and provider names that are DNS labels: 1 to 63 lowercase ASCII letters, digits or `-`, starting and ending with a letter or digit.
 
 #### Scenario: Compatible provider type
 - **WHEN** a catalog provider has type `openai-compatible` with a listed `baseURL`
@@ -63,7 +63,7 @@ A stack catalog SHALL require `spec.providers` and `spec.models` maps with at le
 - **THEN** the write SHALL be refused
 
 ### Requirement: One secure value per provider
-Each provider's credential SHALL be a secure value whose key is the provider name. After an operation, the resource's secure keys and its providers SHALL match one to one. In catalog responses, secure values SHALL contain only their names, never credential material.
+Each provider's credential SHALL be a secure value whose key is the provider name. For Bedrock that value is one SigV4 bundle. After an operation, the resource's secure keys and its providers SHALL match one to one. In catalog responses, secure values SHALL contain only their names, never credential material.
 
 #### Scenario: Key created inline
 - **WHEN** a writer creates a catalog with `secure.<provider>.create`
@@ -81,7 +81,7 @@ Each provider's credential SHALL be a secure value whose key is the provider nam
 On update, admission SHALL compute the resulting secure keys as the platform will store them: the stored keys, plus keys the update creates or keeps by their unchanged stored name, minus keys it removes. It SHALL check the one-to-one rule against that result.
 
 #### Scenario: Update omits secure values
-- **WHEN** a writer updates a catalog's spec without `secure`
+- **WHEN** a writer performs an otherwise valid update without `secure`, retaining each provider's credential format
 - **THEN** the stored secure values SHALL be kept and the update SHALL pass
 
 #### Scenario: Removing a key a provider uses
@@ -93,11 +93,11 @@ On update, admission SHALL compute the resulting secure keys as the platform wil
 - **THEN** the update SHALL pass
 
 #### Scenario: Replacing a key
-- **WHEN** an update sets `create` on a stored key
-- **THEN** the update SHALL pass
+- **WHEN** an otherwise valid update sets a complete `create` value for the provider's credential format on a stored key
+- **THEN** the update SHALL pass and replace that value as a whole
 
 #### Scenario: Read, modify and write
-- **WHEN** a writer sends back a catalog it read, with each stored secure value name unchanged
+- **WHEN** an otherwise valid update sends back a catalog with each stored secure value name unchanged and retains each provider's credential format
 - **THEN** the update SHALL pass
 
 ### Requirement: No shared secret references
@@ -331,3 +331,33 @@ A listed candidate SHALL NOT allow an explicit Anthropic server-fallback model w
 #### Scenario: Different provider instance
 - **WHEN** an allowed fallback model is blocked only on a different instance, or only another instance has a blocklist and the candidate allows default
 - **THEN** the blocklist check SHALL accept the policy
+
+### Requirement: Saved Bedrock provider shape
+A saved Bedrock instance SHALL have an explicit lowercase AWS source `region`. A listed primary or fallback for that provider SHALL name a Bedrock foundation model or inference profile by a supported exact ID or ARN. No custom Bedrock endpoint or provider compatibility settings SHALL be allowed. `region` SHALL be reserved for Bedrock.
+
+#### Scenario: Listed targets from a saved Bedrock instance
+- **WHEN** a writer saves a valid Bedrock region and the required secure value, with no listed models or with listed model IDs or inference profiles
+- **THEN** the write SHALL pass without a provider probe
+
+#### Scenario: Invalid Bedrock shape
+- **WHEN** the region is missing or malformed, the target shape is invalid, or the Bedrock provider specifies `baseURL`, `providerName`, `supportsStructuredOutputs` or `useMaxCompletionTokens`, even if a boolean is explicitly false
+- **THEN** admission SHALL refuse the write without a provider probe
+
+#### Scenario: Bedrock inventory-backed serving is not enabled
+- **WHEN** a saved Bedrock provider sets `serveAllModels` to true or a nonempty `modelBlocklist`
+- **THEN** admission SHALL refuse the write
+
+### Requirement: Saved Bedrock credential format
+A saved Bedrock credential SHALL be a JSON object encoded as the secure value string. It SHALL contain nonblank `accessKeyId` and `secretAccessKey` strings and MAY include a nonblank `sessionToken` for externally issued temporary credentials. The secure store's raw value limit SHALL apply. Credential strings SHALL NOT be trimmed or rewritten, and header-unsafe control characters SHALL be refused. No alternative credential source SHALL be accepted.
+
+#### Scenario: Inline credential is visible to admission
+- **WHEN** admission receives new inline plaintext for a Bedrock instance
+- **THEN** it SHALL check the complete credential format without AWS calls and refuse malformed input with a fixed field-specific reason that contains no credential bytes
+
+#### Scenario: Admission sees only a retained name
+- **WHEN** a writer omits the Bedrock secure slot or echoes its own stored name on an otherwise valid update
+- **THEN** admission SHALL NOT require plaintext or imply that it verified the kept credential's format, validity or permissions
+
+#### Scenario: Provider changes credential format
+- **WHEN** the provider at an existing name changes type into or out of Bedrock
+- **THEN** admission SHALL require fresh inline `create` for that slot and SHALL NOT accept a retained value as the new type's credential

@@ -30,6 +30,7 @@ modelCatalogKind: {
 		}
 		#Provider: {
 			type:                       string
+			region?:                    string
 			publisher?:                 string
 			project?:                   string
 			location?:                  string

@@ -139,6 +139,9 @@
                                     "quotaProject": {
                                         "type": "string"
                                     },
+                                    "region": {
+                                        "type": "string"
+                                    },
                                     "serveAllModels": {
                                         "type": "boolean"
                                     },

@@ -75,6 +75,8 @@ func (c *CatalogHealthChecker) walkListing(ctx context.Context, p config.Resolve
 	base, path, pages := p.BaseURL, "models", 1
 	custom := base != ""
 	switch p.Type {
+	case "bedrock":
+		return HealthNotChecked, false, true
 	case "anthropic":
 		path, pages = "v1/models", listingAnthropicPages
 		if !custom {
