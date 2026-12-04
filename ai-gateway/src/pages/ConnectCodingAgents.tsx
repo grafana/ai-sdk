@@ -4,6 +4,7 @@ import { Alert, Button, Combobox, Field, LinkButton, LoadingPlaceholder, Stack, 
 import { discoverCatalogModels, DiscoveredCatalogModel, listModelCatalogs } from '../api/modelCatalogs';
 import { catalogBaseURL, catalogPageURL, gatewayEndpoint, prefixRoute, ROUTES } from '../constants';
 import { CatalogActions, CatalogConnectionActions } from '../permissions';
+import { ClaudeObservabilityHandoff } from './ClaudeObservabilityHandoff';
 import { CodingAgent, CodingAgentSetup } from './CodingAgentSetup';
 import { getStyles } from './ConnectCodingAgents.styles';
 
@@ -110,27 +111,6 @@ function CatalogModelNotice({
   );
 }
 
-function CaptureOptions() {
-  return (
-    <details>
-      <summary>After you verify the connection: session insights</summary>
-      <Stack direction="column" gap={1}>
-        <Text>
-          <strong>Gateway only:</strong> No local tooling required.
-        </Text>
-        <Text>
-          <strong>Gateway + Agent Observability:</strong> Recommended for richer session insights. Sigil’s optional
-          agent-side tooling can capture local tool activity.
-        </Text>
-        <Text color="secondary">
-          Both use the same saved catalog, model settings, and Grafana permissions. This page does not configure session
-          capture.
-        </Text>
-      </Stack>
-    </details>
-  );
-}
-
 function CatalogModels({
   agent,
   catalog,
@@ -196,6 +176,7 @@ function CatalogModels({
   ]);
   const action = profiles[agent].action;
   const hasInvokeAction = action !== undefined && hasPermission(action);
+  const catalogURL = catalogBaseURL(gatewayEndpoint(config.appUrl, config.namespace), catalog);
   return (
     <>
       <Field label="Model ID or alias" noMargin>
@@ -224,9 +205,13 @@ function CatalogModels({
             agent={agent}
             catalogName={catalog}
             modelSelector={selected}
-            catalogURL={catalogBaseURL(gatewayEndpoint(config.appUrl, config.namespace), catalog)}
+            catalogURL={catalogURL}
             hasInvokeAction={hasInvokeAction}
-            afterInstructions={agent === 'claude-code' && hasInvokeAction ? <CaptureOptions /> : undefined}
+            afterInstructions={
+              agent === 'claude-code' && hasInvokeAction ? (
+                <ClaudeObservabilityHandoff catalogURL={catalogURL} modelSelector={selected} />
+              ) : undefined
+            }
           />
         </div>
       )}
