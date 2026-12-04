@@ -454,6 +454,9 @@ importers:
       '@ai-sdk/provider-utils':
         specifier: 5.0.85
         version: 5.0.85(zod@4.6.7)
+      '@smithy/eventstream-codec':
+        specifier: 4.5.2
+        version: 4.5.2
       ai:
         specifier: 7.0.184
         version: 7.0.184(zod@4.6.7)
