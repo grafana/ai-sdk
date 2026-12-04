@@ -1,6 +1,6 @@
 ## Reference and boundaries
 
-The registered baseline is Vercel commit `0411a13df36b20bf6c67c82c1056e99d0e48257b` (`ai@7.0.183`, `@ai-sdk/anthropic@4.0.110`, `@ai-sdk/openai@4.0.125`). Pinned offline replay showed that old snapshots stored parsed objects instead of outbound tool-result strings. It also exposed different ordering of test inputs. The fixture tools now build declarations in logical-name order, matching Go's ToolSet order, and order top-level fields of synthetic mock objects before execution. No request arrays or strings are rewritten by the writer.
+The generation baseline for these request expectations was Vercel commit `0411a13df36b20bf6c67c82c1056e99d0e48257b` (`ai@7.0.183`, `@ai-sdk/anthropic@4.0.110`, `@ai-sdk/openai@4.0.125`). Pinned offline replay showed that old snapshots stored parsed objects instead of outbound tool-result strings. It also exposed different ordering of test inputs. The fixture tools now build declarations in logical-name order, matching Go's ToolSet order, and order top-level fields of synthetic mock objects before execution. No request arrays or strings are rewritten by the writer.
 
 ## Comparison
 

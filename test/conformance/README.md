@@ -453,10 +453,11 @@ These tests prove harness sensitivity, not input provenance or live acceptance.
 
 Some older Anthropic and OpenAI request expectations stored a parsed object
 instead of the pinned adapter's outbound string. The corrected expectations
-come from offline `generate.mts` replay against the registered package pins,
-using the original provider inputs and configuration. Fixture tool builders
-agree on logical declaration order and top-level field order in mock tool
-results before SDK conversion. No provider responses were re-recorded.
+were generated offline with `ai@7.0.183`, using the original provider inputs
+and configuration. Later pin checks verify those expectations by replay.
+Fixture tool builders agree on logical declaration order and top-level field
+order in mock tool results before SDK conversion. No provider responses were
+re-recorded.
 
 ```bash
 cd test/conformance/tools
