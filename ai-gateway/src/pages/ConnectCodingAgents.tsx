@@ -187,6 +187,31 @@ function CatalogPicker() {
   );
 }
 
+function ConnectionOptions() {
+  return (
+    <section aria-labelledby="coding-agents-connection-options">
+      <Stack direction="column" gap={1}>
+        <Text element="h2" variant="h3" id="coding-agents-connection-options">
+          Connection options
+        </Text>
+        <Text element="h3" variant="h5">
+          Gateway only — no local tooling required
+        </Text>
+        <div>
+          <Text element="h3" variant="h5">
+            Gateway + Agent Observability — recommended for richer session insights
+          </Text>
+          <Text element="p">Sigil’s optional agent-side tooling can capture local tool activity.</Text>
+        </div>
+        <div>
+          <Text element="p">Both use the same saved catalog, model settings, and Grafana permissions.</Text>
+          <Text element="p">This page does not enable or configure either option.</Text>
+        </div>
+      </Stack>
+    </section>
+  );
+}
+
 function ConnectCodingAgents() {
   const [revision, setRevision] = useState(0);
   const canRead = hasPermission(CatalogActions.Read);
@@ -200,8 +225,7 @@ function ConnectCodingAgents() {
         <div className={page}>
           <Stack direction="column" gap={2}>
             <Text element="p">
-              This page shows catalog choices only. It does not verify provider or key health, or what a terminal
-              credential can invoke.
+              Catalog discovery does not verify provider or key health, or what a terminal credential can invoke.
             </Text>
             <AgentPicker />
             <Stack>
@@ -210,6 +234,7 @@ function ConnectCodingAgents() {
               </Button>
             </Stack>
             <CatalogPicker key={revision} />
+            <ConnectionOptions />
           </Stack>
         </div>
       ) : (

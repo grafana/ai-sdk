@@ -26,3 +26,8 @@ signed-in user's `GET /config` on that catalog as its only model source.
 - **WHEN** the user inspects the agent choices
 - **THEN** selected Claude Code, OpenCode and Pi profiles SHALL say that setup is unavailable pending saved-catalog verification, and SHALL surface missing protocol-action hints separately
 - **AND** Codex SHALL be disabled with an explanation that it needs a saved-catalog Responses endpoint
+
+#### Scenario: Reader compares connection options
+- **WHEN** the user reads below the shared catalog and model picker
+- **THEN** the page SHALL describe Gateway-only use without local tooling and explain that optional Agent Observability tooling can capture local tool activity for richer session insights
+- **AND** the page SHALL explain that both use the same catalog, model settings and Grafana permissions, without enabling or configuring either option

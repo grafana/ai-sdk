@@ -1,6 +1,6 @@
 import React from 'react';
 import { OrgRole } from '@grafana/data';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { discoverCatalogModels, DiscoveredCatalogModel, listModelCatalogs } from '../api/modelCatalogs';
 import { CatalogActions, CatalogConnectionActions } from '../permissions';
 import { signInAs } from '../testUtils';
@@ -86,11 +86,38 @@ describe('Connect coding agents', () => {
   test('shows the saved catalog list to a Viewer but does not request discovery without its separate action', async () => {
     signInAs(OrgRole.Viewer, [CatalogActions.Read]);
     render(<ConnectCodingAgents />);
+    expect(screen.getByRole('region', { name: 'Connection options' })).toBeVisible();
     await selectCatalog('first');
     expect(screen.getByText('You can read catalogs but not discover their models')).toBeInTheDocument();
     expect(discover).not.toHaveBeenCalled();
     expect(screen.queryByRole('combobox', { name: 'Model ID or alias' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /copy the url/i })).not.toBeInTheDocument();
+  });
+
+  test('describes the two connection options after the shared picker without offering setup controls', async () => {
+    render(<ConnectCodingAgents />);
+    await selectCatalog('first');
+    const model = await screen.findByRole('combobox', { name: 'Model ID or alias' });
+    const section = screen.getByRole('region', { name: 'Connection options' });
+    expect(model.compareDocumentPosition(section)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    const options = within(section);
+    expect(options.getByRole('heading', { level: 3, name: 'Gateway only — no local tooling required' })).toBeVisible();
+    expect(
+      options.getByRole('heading', {
+        level: 3,
+        name: 'Gateway + Agent Observability — recommended for richer session insights',
+      })
+    ).toBeVisible();
+    expect(options.getByText(/optional agent-side tooling can capture local tool activity/)).toBeVisible();
+    expect(
+      options.getByText('Both use the same saved catalog, model settings, and Grafana permissions.')
+    ).toBeVisible();
+    expect(options.getByText('This page does not enable or configure either option.')).toBeVisible();
+    expect(section.querySelector('a, button, input, select, textarea, [role="switch"], [role="radio"]')).toBeNull();
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(discover).toHaveBeenCalledTimes(1);
+    expect(discover).toHaveBeenCalledWith('first');
   });
 
   test('checks profile actions independently, without treating them as terminal rights or setup support', async () => {

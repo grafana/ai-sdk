@@ -149,7 +149,11 @@ explicit aliases it returns. The page shows the catalog URL, including any
 Grafana subpath, but does not show a CLI recipe. The browser checks the
 Messages and Chat Completions actions as hints only, not as proof that a
 terminal credential can invoke the catalog. The page does not call inference,
-health or provider inventory endpoints, or issue credentials.
+health or provider inventory endpoints, or issue credentials. Below the shared
+picker, the page explains that Gateway-only use requires no local tooling and
+that optional Agent Observability tooling can capture local tool activity. Both
+use the same saved catalog, model settings and Grafana permissions. The page
+does not enable or configure either option.
 
 ```mermaid
 flowchart LR
