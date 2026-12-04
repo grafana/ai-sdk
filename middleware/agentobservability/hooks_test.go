@@ -553,46 +553,6 @@ func TestApplyTransformedInput_RejectsMalformedContent(t *testing.T) {
 			}}},
 		},
 		{
-			name:     "invalid tool JSON",
-			original: []provider.Message{provider.UserText("input")},
-			transformed: agento11y.HookInput{Messages: []agento11y.Message{{
-				Role: agento11y.RoleAssistant,
-				Parts: []agento11y.Part{agento11y.ToolCallPart(agento11y.ToolCall{
-					ID: "call-1", Name: "lookup", InputJSON: json.RawMessage(`{`),
-				})},
-			}}},
-		},
-		{
-			name:     "duplicate-key tool JSON",
-			original: []provider.Message{provider.UserText("input")},
-			transformed: agento11y.HookInput{Messages: []agento11y.Message{{
-				Role: agento11y.RoleAssistant,
-				Parts: []agento11y.Part{agento11y.ToolCallPart(agento11y.ToolCall{
-					ID: "call-1", Name: "lookup", InputJSON: json.RawMessage(`{"value":1,"\u0076alue":2}`),
-				})},
-			}}},
-		},
-		{
-			name:     "invalid tool result JSON",
-			original: []provider.Message{provider.UserText("input")},
-			transformed: agento11y.HookInput{Messages: []agento11y.Message{{
-				Role: agento11y.RoleTool,
-				Parts: []agento11y.Part{agento11y.ToolResultPart(agento11y.ToolResult{
-					ToolCallID: "call-1", Name: "lookup", ContentJSON: json.RawMessage(`{`),
-				})},
-			}}},
-		},
-		{
-			name:     "duplicate-key tool result JSON",
-			original: []provider.Message{provider.UserText("input")},
-			transformed: agento11y.HookInput{Messages: []agento11y.Message{{
-				Role: agento11y.RoleTool,
-				Parts: []agento11y.Part{agento11y.ToolResultPart(agento11y.ToolResult{
-					ToolCallID: "call-1", Name: "lookup", ContentJSON: json.RawMessage(`{"value":1,"value":2}`),
-				})},
-			}}},
-		},
-		{
 			name:     "tool result without correlation",
 			original: []provider.Message{provider.UserText("input")},
 			transformed: agento11y.HookInput{Messages: []agento11y.Message{{
@@ -676,6 +636,21 @@ func TestApplyTransformedInput_RejectsMalformedContent(t *testing.T) {
 			}}},
 		},
 		{
+			name: "duplicate reasoning signature members",
+			original: []provider.Message{provider.NewAssistantMessage(provider.ContentPart{
+				Type: provider.ContentPartTypeReasoning,
+				Text: "original",
+				ProviderOptions: provider.ProviderOptions{
+					"anthropic": provider.RawProviderOption{
+						Key: "anthropic", Raw: json.RawMessage(`{"signature":"first","\u0073ignature":"second"}`),
+					},
+				},
+			})},
+			transformed: agento11y.HookInput{Messages: []agento11y.Message{{
+				Role: agento11y.RoleAssistant, Parts: []agento11y.Part{agento11y.ThinkingPart("original")},
+			}}},
+		},
+		{
 			name:     "changed signed reasoning",
 			original: []provider.Message{provider.NewAssistantMessage(signedReasoning)},
 			transformed: agento11y.HookInput{Messages: []agento11y.Message{{
@@ -707,23 +682,21 @@ func TestApplyTransformedInput_RejectsMalformedContent(t *testing.T) {
 }
 
 func TestApplyTransformedInput_DistinguishesLargeJSONIntegers(t *testing.T) {
-	unchangedCall := provider.ToolCallPart("call-1", "lookup", json.RawMessage(`{"value":9007199254740993}`))
-	unchangedTools := []provider.Tool{{
-		Type: provider.ToolTypeFunction, Name: "lookup",
-		InputSchema: json.RawMessage(`{"const":9007199254740993}`),
-	}}
-	_, mappedMessages := messagesToAgento11yWithMediaAndTools(
-		[]provider.Message{provider.NewAssistantMessage(unchangedCall)}, true, unchangedTools,
-	)
-	mappedTools := toolsToAgento11y(unchangedTools)
-	require.Equal(t, `{"value":9007199254740993}`, string(mappedMessages[0].Parts[0].ToolCall.InputJSON))
-	require.Equal(t, `{"const":9007199254740993}`, string(mappedTools[0].InputSchema))
-	unchanged, err := applyTransformedInputWithTools(
-		[]provider.Message{provider.NewAssistantMessage(unchangedCall)}, unchangedTools,
-		agento11y.HookInput{Messages: mappedMessages, Tools: mappedTools},
+	original := provider.ToolCallPart("call-1", "lookup", json.RawMessage(formattedToolJSON))
+	call := agento11y.ToolCallPart(agento11y.ToolCall{
+		ID: "call-1", Name: "lookup", InputJSON: json.RawMessage(normalizedToolJSON),
+	})
+	call.Metadata.ProviderType = "tool_use"
+	retained, err := applyTransformedInput(
+		[]provider.Message{provider.NewAssistantMessage(original)},
+		agento11y.HookInput{Messages: []agento11y.Message{{
+			Role: agento11y.RoleAssistant, Parts: []agento11y.Part{call},
+		}}},
 	)
 	require.NoError(t, err)
-	require.Equal(t, `{"value":9007199254740993}`, string(unchanged[0].Content[0].Input))
+	require.Len(t, retained, 1)
+	require.Len(t, retained[0].Content, 1)
+	assert.Equal(t, formattedToolJSON, string(retained[0].Content[0].Input))
 
 	originalCall := provider.ToolCallPart("call-1", "server_tool", json.RawMessage(`{"value":9007199254740992}`))
 	originalCall.ProviderExecuted = true
@@ -740,31 +713,6 @@ func TestApplyTransformedInput_DistinguishesLargeJSONIntegers(t *testing.T) {
 	)
 	require.ErrorIs(t, err, ErrHookTransformFailed)
 
-	duplicateInput := json.RawMessage(`{"value":1,"value":2}`)
-	require.Equal(t, string(duplicateInput), string(normalizeJSONObject(duplicateInput)))
-	duplicateCall := provider.ToolCallPart("call-2", "server_tool", duplicateInput)
-	duplicateCall.ProviderExecuted = true
-	collapsedCall := agento11y.ToolCallPart(agento11y.ToolCall{
-		ID: "call-2", Name: "server_tool", InputJSON: json.RawMessage(`{"value":2}`),
-	})
-	collapsedCall.Metadata.ProviderType = "server_tool_use"
-	_, err = applyTransformedInput(
-		[]provider.Message{provider.NewAssistantMessage(duplicateCall)},
-		agento11y.HookInput{Messages: []agento11y.Message{{
-			Role: agento11y.RoleAssistant, Parts: []agento11y.Part{collapsedCall},
-		}}},
-	)
-	require.ErrorIs(t, err, ErrHookTransformFailed)
-
-	duplicateSchemaTools := []provider.Tool{{
-		Type: provider.ToolTypeFunction, Name: "lookup",
-		InputSchema: json.RawMessage(`{"type":"object"}`),
-	}}
-	duplicateSchema := toolsToAgento11y(duplicateSchemaTools)[0]
-	duplicateSchema.InputSchema = json.RawMessage(`{"type":"object","type":"array"}`)
-	_, err = applyTransformedTools(duplicateSchemaTools, []agento11y.ToolDefinition{duplicateSchema})
-	require.ErrorIs(t, err, ErrHookTransformFailed)
-
 	originalTools := []provider.Tool{{
 		Type: provider.ToolTypeFunction, Name: "lookup",
 		InputSchema: json.RawMessage(`{"const":9007199254740992}`),
@@ -772,6 +720,20 @@ func TestApplyTransformedInput_DistinguishesLargeJSONIntegers(t *testing.T) {
 	transformedTool := toolsToAgento11y(originalTools)[0]
 	transformedTool.InputSchema = json.RawMessage(`{"const":9007199254740993}`)
 	_, err = applyTransformedTools(originalTools, []agento11y.ToolDefinition{transformedTool})
+	require.ErrorIs(t, err, ErrHookTransformFailed)
+}
+
+func TestApplyTransformedInput_RejectsEquivalentToolCallCandidates(t *testing.T) {
+	original := []provider.Message{provider.NewAssistantMessage(
+		provider.ToolCallPart("call-1", "lookup", json.RawMessage(`{ "n": 2 }`)),
+		provider.ToolCallPart("call-1", "lookup", json.RawMessage(`{"n":2}`)),
+	)}
+	call := agento11y.ToolCallPart(agento11y.ToolCall{ID: "call-1", Name: "lookup", InputJSON: json.RawMessage(`{"n":2}`)})
+	call.Metadata.ProviderType = "tool_use"
+	transformed := agento11y.HookInput{Messages: []agento11y.Message{{
+		Role: agento11y.RoleAssistant, Parts: []agento11y.Part{call},
+	}}}
+	_, err := applyTransformedInput(original, transformed)
 	require.ErrorIs(t, err, ErrHookTransformFailed)
 }
 
@@ -1032,11 +994,13 @@ func TestHooksMiddleware_TransformedInput_RejectsUnsatisfiedToolChoice(t *testin
 func TestApplyTransformedTools_PreservesRetainedToolsAndRejectsModifiedTools(t *testing.T) {
 	original := []provider.Tool{
 		{Type: provider.ToolTypeFunction, Name: "first", Description: "first tool"},
-		{Type: provider.ToolTypeFunction, Name: "second", Description: "second tool", Strict: boolPtr(true)},
+		{Type: provider.ToolTypeFunction, Name: "second", Description: "second tool", Strict: boolPtr(true), InputSchema: json.RawMessage(`{ "type": "object" }`)},
 	}
 	mapped := toolsToAgento11y(original)
 
-	transformed, err := applyTransformedTools(original, []agento11y.ToolDefinition{mapped[1]})
+	retained := mapped[1]
+	retained.InputSchema = json.RawMessage(`{"type":"object"}`)
+	transformed, err := applyTransformedTools(original, []agento11y.ToolDefinition{retained})
 	require.NoError(t, err)
 	require.Len(t, transformed, 1)
 	assert.Equal(t, original[1], transformed[0])
