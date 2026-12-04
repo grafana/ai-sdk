@@ -87,7 +87,7 @@
                                     "secure": {
                                         "type": "object",
                                         "additionalProperties": {
-                                            "description": "Provider API key, keyed by the provider name",
+                                            "description": "Provider credential, keyed by the provider name",
                                             "allOf": [
                                                 {
                                                     "$ref": "#/components/schemas/com.github.grafana.grafana-app-sdk.resource.InlineSecureValue"
@@ -106,7 +106,19 @@
                             "Provider": {
                                 "additionalProperties": false,
                                 "properties": {
+                                    "apiKeyEnv": {
+                                        "type": "string"
+                                    },
+                                    "auth": {
+                                        "type": "string"
+                                    },
                                     "baseURL": {
+                                        "type": "string"
+                                    },
+                                    "credentialFile": {
+                                        "type": "string"
+                                    },
+                                    "location": {
                                         "type": "string"
                                     },
                                     "modelBlocklist": {
@@ -115,14 +127,32 @@
                                         },
                                         "type": "array"
                                     },
+                                    "project": {
+                                        "type": "string"
+                                    },
                                     "providerName": {
+                                        "type": "string"
+                                    },
+                                    "publisher": {
+                                        "type": "string"
+                                    },
+                                    "quotaProject": {
                                         "type": "string"
                                     },
                                     "serveAllModels": {
                                         "type": "boolean"
                                     },
+                                    "serviceAccountKeyEnv": {
+                                        "type": "string"
+                                    },
                                     "supportsStructuredOutputs": {
                                         "type": "boolean"
+                                    },
+                                    "tokenURI": {
+                                        "type": "string"
+                                    },
+                                    "token_uri": {
+                                        "type": "string"
                                     },
                                     "type": {
                                         "type": "string"
@@ -173,6 +203,9 @@
                                         "type": "string"
                                     },
                                     "provider": {
+                                        "type": "string"
+                                    },
+                                    "publisher": {
                                         "type": "string"
                                     },
                                     "serverFallbacks": {
@@ -267,7 +300,7 @@
                         "secure": [
                             {
                                 "key": "*",
-                                "description": "Provider API key, keyed by the provider name"
+                                "description": "Provider credential, keyed by the provider name"
                             }
                         ],
                         "conversion": false,

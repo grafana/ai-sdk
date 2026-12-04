@@ -65,7 +65,7 @@ flowchart LR
     end
     subgraph outbound[Outbound provider adapters]
       anthropic[Anthropic Messages]
-      vertex[Claude on Vertex AI: operator catalog only]
+      vertex[Claude on Vertex AI: operator and saved catalogs]
       openai[OpenAI Responses]
       compatible[OpenAI-compatible Chat Completions]
     end
@@ -288,9 +288,15 @@ sequenceDiagram
    Anthropic policies, even if a listed candidate has the same destination.
    Catalog discovery can add those
    qualified IDs from bounded provider listings without constructing models.
-   A stack-catalog provider or request account may use a
-   custom endpoint only when the operator's `custom_endpoints` list holds it,
-   checked as a string before any model is built. Every selection names its
+   For Vertex, the route target names publisher `anthropic` and an unlisted
+   selector is `instance/anthropic/model`. The native adapter receives only the
+   model ID. Saved Vertex models use a token source scoped to that call, built
+   from the named provider's decrypted service-account credential. They do not use a
+   custom endpoint, the operator account, or deployment identity. Discovery
+   returns configured Vertex rows but does not probe Vertex inventory.
+   Providers that support custom endpoints still require the endpoint in the
+   operator's `custom_endpoints` list, checked before model construction.
+   Every selection names its
    source, `operator-catalog`,
    `stack-catalog` or `request-byok`. Invalid or unknown
    controls fail here, before any provider call. This private path refuses

@@ -46,6 +46,15 @@ func listingKeyMatcher(keys []string) func(string) bool {
 	}
 }
 
+func supportsCatalogListing(providerType string) bool {
+	switch providerType {
+	case "anthropic", "openai", "openai-compatible":
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *CatalogHealthChecker) walkListing(ctx context.Context, p config.ResolvedProvider, containsKey func(string) bool, visit func(listingPage) bool) (status HealthStatus, complete, failed bool) {
 	ctx, cancel := context.WithTimeout(ctx, listingProviderTimeout)
 	defer cancel()
@@ -66,6 +75,8 @@ func (c *CatalogHealthChecker) walkListing(ctx context.Context, p config.Resolve
 		if !custom {
 			return HealthRefused, false, true
 		}
+	case "vertex":
+		return HealthNotChecked, false, true
 	default:
 		return HealthRefused, false, true
 	}

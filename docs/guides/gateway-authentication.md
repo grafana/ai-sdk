@@ -384,6 +384,55 @@ the delegated user needs catalog invocation access (`aigateway:modelinvoker`).
 See [Call a stored catalog](../../ai-gateway/README.md#call-a-stored-catalog)
 for the platform requirements and Grafana Cloud access policy scope.
 
+#### Save a Claude on Vertex account
+
+A catalog writer can add a named `vertex` provider through the ModelCatalog
+API. Set the inference project and location on the provider. In its secure
+value, send a JSON string containing the service-account email and private
+key. For example, these are the relevant fields of a catalog write:
+
+```yaml
+spec:
+  providers:
+    team-vertex: { type: vertex, project: inference-project, location: global }
+  models:
+    assistant:
+      name: Assistant
+      primary: { provider: team-vertex, publisher: anthropic, model: claude-sonnet-4-6 }
+secure:
+  team-vertex:
+    create: '{"clientEmail":"<service-account email>","privateKey":"<PEM key>"}'
+```
+
+The example uses placeholders. Encode PEM newlines in the JSON string and
+send the actual credential only in `secure.team-vertex.create`. Do not send
+the full Google credential file or set `credentialFile`, `tokenURI`,
+`token_uri`, a custom inference endpoint, or an auth mode. The Gateway uses the named provider's explicit key and Google's
+fixed token endpoint; neither the operator account nor deployment identity
+can substitute for it. Saving checks the key locally, not Google IAM,
+entitlement, quota or billing.
+
+Reads return only the secure value's name. Omit the secure entry to retain
+it on an ordinary edit; send a new `create` value to rotate it or when
+changing the instance's type into or out of Vertex. New calls use the new
+credential. A stream already authorized can finish on the account it started
+with. A locally unusable selected credential returns the catalog's fixed
+`424`; a rejected token exchange on a single-candidate route returns a safe
+upstream `502`.
+
+Put `publisher: anthropic` on every primary or fallback that uses Vertex,
+not on the provider connection. Other publishers aren't supported. Discovery
+lists the publisher next to the bare model ID. Public IDs and aliases such as
+`assistant` still work. With `serveAllModels: true`, invoke an unlisted model
+as `team-vertex/anthropic/claude-sonnet-4-6`; the form without a publisher
+isn't accepted.
+
+Catalog health and available-models report `notChecked` for Vertex without
+calling Google. Unlisted invocation doesn't require a listing. Use
+`anthropic/claude-sonnet-4-6` as a blocklist entry on the provider instance.
+It blocks that spelling and any model ID that resolves to the same Claude
+backend in that publisher on the same instance.
+
 ## Get your service allowed in Grafana Cloud
 
 In Grafana Cloud, the Gateway gives its configured models only to the services

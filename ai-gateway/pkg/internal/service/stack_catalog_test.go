@@ -239,8 +239,8 @@ func TestSelectStackCatalog_AnthropicPolicies(t *testing.T) {
 		} {
 			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, streaming), func(t *testing.T) {
 				backend := &serverFallbackBackend{}
-				selector := func(_ context.Context, id string, _ provider.CallOptions, controls json.RawMessage) (execution.Selection, error) {
-					return SelectStackCatalog(stack, id, controls, StackCatalogOptions{Client: backend.client()})
+				selector := func(ctx context.Context, id string, _ provider.CallOptions, controls json.RawMessage) (execution.Selection, error) {
+					return SelectStackCatalog(ctx, stack, id, controls, StackCatalogOptions{Client: backend.client()})
 				}
 				body := strings.Replace(tc.body, `"prompt":[]`, `"prompt":[],"maxOutputTokens":64`, 1)
 				response, _ := serveConfigured(t, selector, tc.id, body, streaming)
@@ -288,7 +288,7 @@ func TestSelectStackCatalog_UnlistedAnthropicRejectsNativeGrants(t *testing.T) {
 		assert.Fail(t, "native policy rejection must not send any request")
 		return nil, fmt.Errorf("request not sent")
 	})}
-	selected, err := SelectStackCatalog(stack, "claude/new-model", nil, StackCatalogOptions{Client: client})
+	selected, err := SelectStackCatalog(t.Context(), stack, "claude/new-model", nil, StackCatalogOptions{Client: client})
 	require.NoError(t, err)
 	for _, raw := range []string{`{"fallbacks":[{"model":"blocked"}]}`, `{"fallbacks":"default"}`, `{"container":{"skills":[{"type":"custom","skillId":"skill_01"}]}}`} {
 		t.Run(raw, func(t *testing.T) {
@@ -412,7 +412,7 @@ func TestSelectStackCatalog_NativeEndpointsWithCatalogKeys(t *testing.T) {
 		return nil, fmt.Errorf("request not sent")
 	})}
 	for _, modelID := range []string{"same", "fast"} {
-		selected, err := SelectStackCatalog(testStackCatalog(), modelID, nil, StackCatalogOptions{Client: client})
+		selected, err := SelectStackCatalog(t.Context(), testStackCatalog(), modelID, nil, StackCatalogOptions{Client: client})
 		require.NoError(t, err)
 		_, err = selected.Model.DoGenerate(context.Background(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}, MaxOutputTokens: new(16)})
 		require.ErrorContains(t, err, "request not sent")
@@ -423,7 +423,7 @@ func TestSelectStackCatalog_NativeEndpointsWithCatalogKeys(t *testing.T) {
 	assert.Equal(t, "https://api.openai.com/v1/responses", sent[1].URL.String())
 	assert.Equal(t, "Bearer gpt-catalog-key", sent[1].Header.Get("Authorization"))
 
-	_, err := SelectStackCatalog(testStackCatalog(), "same", nil, StackCatalogOptions{})
+	_, err := SelectStackCatalog(t.Context(), testStackCatalog(), "same", nil, StackCatalogOptions{})
 	require.Error(t, err)
 }
 
@@ -442,7 +442,7 @@ func TestSelectStackCatalog_ConcurrentCatalogsKeepTheirKeys(t *testing.T) {
 		wg.Go(func() {
 			stack := testStackCatalog()
 			stack.Keys = resource.DecryptedSecureValues{"claude": resource.RawSecureValue(fmt.Sprintf("catalog-%d-key", i%2)), "gpt": "gpt-catalog-key"}
-			selected, err := SelectStackCatalog(stack, "same", nil, StackCatalogOptions{Client: client})
+			selected, err := SelectStackCatalog(t.Context(), stack, "same", nil, StackCatalogOptions{Client: client})
 			if !assert.NoError(t, err) {
 				return
 			}
@@ -540,7 +540,7 @@ func TestSelectStackCatalog_RefusesOperatorPolicedAnthropicOptions(t *testing.T)
 					sent++
 					return nil, fmt.Errorf("request not sent")
 				})}
-				selected, err := SelectStackCatalog(stack, "same", nil, StackCatalogOptions{Client: client, Endpoints: endpoints})
+				selected, err := SelectStackCatalog(t.Context(), stack, "same", nil, StackCatalogOptions{Client: client, Endpoints: endpoints})
 				require.NoError(t, err)
 				options := provider.ProviderOptions{"anthropic": provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(raw)}}
 				_, err = selected.Model.DoGenerate(context.Background(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}, MaxOutputTokens: new(16), ProviderOptions: options})
