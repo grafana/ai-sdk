@@ -3,6 +3,8 @@ package routing
 import (
 	"slices"
 
+	"github.com/grafana/ai-sdk/ai-gateway/catalog"
+
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 )
 
@@ -14,6 +16,7 @@ type Candidate struct {
 	// instance and backend model. A repeated destination is attempted once; an
 	// empty destination is never treated as repeated.
 	Destination string
+	Publisher   catalog.VertexPublisher
 }
 
 // Group is one model of the chain and its candidates in configured order.
@@ -39,7 +42,11 @@ type Placement struct {
 func Compose(groups []Group, only *[]string, order []string, bound int) ([]Placement, error) {
 	var placements []Placement
 	seenGroups := make(map[string]bool, len(groups))
-	seenDestinations := make(map[string]bool)
+	type destinationKey struct {
+		id        string
+		publisher catalog.VertexPublisher
+	}
+	seenDestinations := make(map[destinationKey]bool)
 	for g, group := range groups {
 		if seenGroups[group.Key] {
 			continue
@@ -55,8 +62,9 @@ func Compose(groups []Group, only *[]string, order []string, bound int) ([]Place
 			return preference(order, group.Candidates[a].Provider) - preference(order, group.Candidates[b].Provider)
 		})
 		for _, c := range indexes {
-			destination := group.Candidates[c].Destination
-			if destination != "" {
+			candidate := group.Candidates[c]
+			destination := destinationKey{id: candidate.Destination, publisher: candidate.Publisher}
+			if destination.id != "" {
 				if seenDestinations[destination] {
 					continue
 				}
