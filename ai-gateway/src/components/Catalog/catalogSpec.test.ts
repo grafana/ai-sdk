@@ -75,8 +75,22 @@ describe('components/Catalog/catalogSpec', () => {
   });
 
   test('round-trips a stored model through its draft, keeping fields the draft does not edit', () => {
-    const stored = { ...balanced, skills: ['search'] } as Model;
-    expect(modelFromDraft(modelDraft('balanced', stored), stored)).toEqual(stored);
+    const stored: Model = {
+      ...balanced,
+      primary: { ...balanced.primary, skills: { allow: [{ type: 'anthropic', skillId: 'pptx' }] } },
+      fallback: [
+        ...(balanced.fallback ?? []),
+        { provider: 'claude', model: 'claude-backup', serverFallbacks: { models: ['claude-extra'] } },
+      ],
+    };
+    const draft = modelDraft('balanced', stored);
+    draft.description = 'Edited';
+    draft.fallback = [...draft.fallback].reverse();
+    expect(withModel(spec, 'renamed', modelFromDraft(draft, stored), 'balanced').models.renamed).toEqual({
+      ...stored,
+      description: 'Edited',
+      fallback: [...(stored.fallback ?? [])].reverse(),
+    });
   });
 
   test('defaults the display name to the ID', () => {

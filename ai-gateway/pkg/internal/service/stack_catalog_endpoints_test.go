@@ -34,7 +34,7 @@ func customEndpointCatalog() StackCatalog {
 			Providers: map[string]v1alpha1.Provider{
 				"claude": {Type: "anthropic", BaseURL: &anthropicURL},
 				"gpt":    {Type: "openai"},
-				"local":  {Type: "openai-compatible", BaseURL: &compatibleURL, ProviderName: &name, SupportsStructuredOutputs: &structured},
+				"local":  {Type: "openai-compatible", BaseURL: &compatibleURL, ProviderName: &name, SupportsStructuredOutputs: &structured, UseMaxCompletionTokens: &structured},
 			},
 			Models: map[string]v1alpha1.Model{
 				"balanced": {
@@ -104,7 +104,7 @@ func TestSelectStackCatalog_CompatibleProviderFields(t *testing.T) {
 	selected, err := selectStackCatalog(customEndpointCatalog(), "balanced", stackGateway(`{"only":["acme"]}`), listedEndpoints(t), builds.build)
 	require.NoError(t, err)
 	assert.Equal(t, "balanced", selected.ID)
-	assert.Equal(t, []config.ResolvedProvider{{Type: "openai-compatible", APIKey: "local-catalog-key", BaseURL: "https://llm.example.com/v1", ProviderName: "acme", SupportsStructuredOutputs: true}}, builds.configs)
+	assert.Equal(t, []config.ResolvedProvider{{Type: "openai-compatible", APIKey: "local-catalog-key", BaseURL: "https://llm.example.com/v1", ProviderName: "acme", SupportsStructuredOutputs: true, UseMaxCompletionTokens: true}}, builds.configs)
 
 	_, err = selectStackCatalog(customEndpointCatalog(), "local-only", stackGateway(`{"only":["openai-compatible"]}`), listedEndpoints(t), builds.build)
 	require.ErrorIs(t, err, execution.ErrNoRoutingCandidates, "the slug of a compatible provider with a name is its name")

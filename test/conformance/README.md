@@ -67,6 +67,29 @@ fixture first, confirm the Go replay fails, and then fix the implementation.
 For new parity-sensitive features, record or import upstream behavior alongside
 the implementation so future baseline upgrades have an executable contract.
 
+## Claude on Vertex AI
+
+The required `TestVertexAnthropicDifferential` runs the Go `NewVertex` and
+TypeScript `@ai-sdk/google-vertex/anthropic` constructors against in-memory
+transports. It uses [the unary](anthropic/upstream/unary-json-tool/input.response.json)
+and [streaming](anthropic/upstream/json-tool-1/input.chunks.txt) Anthropic Messages
+responses as shared protocol input, not Vertex recordings. The test reuses the
+files in place, adds SSE framing for the stream, and never contacts either API.
+
+Each constructor must independently produce the same regional POST target and
+complete JSON body, including the dated model ID in the escaped path, the
+Vertex version in the body, and the streaming-only flags. The project name
+contains a space to exercise path escaping; it is not a live project ID.
+Only auth mode is captured. Go uses a temporary fixture ADC file with an
+in-memory token response; TypeScript supplies a fixture token generator.
+
+The unary comparison parses the JSON tool arguments because Go keeps their
+wire whitespace and TypeScript compacts them. In streams, Go-specific
+response-metadata fields (provider, headers, and start usage) are asserted
+rather than dropped, and each tool-input delta, tool call, finish and final
+usage must match. Negative controls exercise wrong targets and dropped stream
+output against the same checks. This does not establish live Vertex acceptance.
+
 ## Evidence Limits
 
 Each kind of evidence proves a specific thing. Passing one does not establish
@@ -98,7 +121,7 @@ the others, and no check claims exhaustive parity.
 ## Prerequisites
 
 - **Go 1.26+**
-- **Node.js 22+** (only for generating/recording expected output)
+- **Node.js 22+** (for the Vertex differential and generating/recording expectations)
 - **mise**
 
 ## Quick Start

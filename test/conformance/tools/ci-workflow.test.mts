@@ -12,7 +12,7 @@ assert.deepEqual(document.errors, []);
 const workflow = document.toJS() as { concurrency: { group: string; "cancel-in-progress": string }; on: { push: { branches: string[]; tags?: string[] }; pull_request: unknown }; jobs: Record<string, { name?: string; if?: string; needs?: string | string[]; permissions?: Record<string, string>; concurrency?: unknown; secrets?: unknown; uses?: string; with?: Record<string, unknown>; "continue-on-error"?: boolean; steps?: Array<{ name?: string; if?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, unknown>; "continue-on-error"?: boolean; "timeout-minutes"?: number }> }> };
 const jobs = workflow.jobs;
 const source = ["ci", "race", "docs-lint", "module-resolution", "parity-baseline", "integration-test", "conformance-test"];
-const pushGuard = "${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/ai-gateway/v')) && github.repository == 'grafana/ai-sdk' }}";
+const pushGuard = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' }}";
 const publishFile = "publish-ai-gateway-dev.yml";
 const sharedCD = /^grafana\/plugin-ci-workflows\/\.github\/workflows\/cd\.yml@ci-cd-workflows\/v\d+\.\d+\.\d+$/;
 const publishDocument = parseDocument(readFileSync(resolve(root, ".github/workflows", publishFile), "utf8"));
@@ -468,7 +468,7 @@ describe("candidate-source workflow gates", () => {
 
   it("keeps the required source checks and workers without image automation", () => {
     assert.deepEqual(Object.keys(jobs).sort(), [...source, "build-test", "lint", "plugin-validation", "plugin-build", "gateway-test", "changes"].sort());
-    assert.deepEqual(workflow.on.push, { branches: ["main"], tags: ["ai-gateway/v*"] });
+    assert.deepEqual(workflow.on.push, { branches: ["main"] });
     assert.ok(Object.hasOwn(workflow.on, "pull_request"));
     assert.deepEqual(Object.keys(workflow.on).sort(), ["pull_request", "push"]);
     for (const job of Object.keys(jobs)) {
@@ -615,28 +615,6 @@ describe("candidate-source workflow gates", () => {
     assert.match(mise.split("[deps.test]")[1]!.split(/\n\[/)[0]!, /run = "pnpm install --frozen-lockfile"/);
   });
 
-  it("does not exchange Go, mise, pnpm or browser caches on tag builds", () => {
-    const tag = "startsWith(github.ref, 'refs/tags/')";
-    const sourceWork = "github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true'";
-    const combined: string[] = [];
-    for (const job of Object.keys(jobs)) {
-      for (const step of steps(job)) {
-        if (step.uses?.startsWith("jdx/mise-action@")) {
-          assert.equal(step.with?.cache, `\${{ !${tag} }}`, job);
-        } else if (step.uses?.startsWith("actions/cache/save@")) {
-          assert.match(step.if ?? "", /github\.ref == 'refs\/heads\/main'/, job);
-        } else if (step.uses === "./.github/actions/cache-go" || step.uses === "./.github/actions/restore-pnpm-store" || /^actions\/cache(?:\/restore)?@/.test(step.uses ?? "")) {
-          assert.equal(normalize(step.if), `\${{ !${tag} && (${sourceWork}) }}`, job);
-          if (step.uses?.startsWith("actions/cache@")) {
-            combined.push(job);
-            assert.equal(step.with?.["lookup-only"], `\${{ ${tag} }}`, job);
-          }
-        }
-      }
-    }
-    assert.deepEqual(combined, ["integration-test", "plugin-build", "plugin-build", "conformance-test"]);
-  });
-
   it("runs both official Chat Completions client suites exactly once in the required race job", () => {
     const command = "mise run test-openai-chat-completions-adapter";
     const callers = Object.keys(jobs).flatMap((job) => steps(job).filter((step) => step.run === command).map((step) => ({ job, step })));
@@ -670,6 +648,32 @@ describe("candidate-source workflow gates", () => {
   });
 });
 
+
+describe("Go module release activation", () => {
+  it("allows only the all mode on canonical main pushes and passes it to the publisher", () => {
+    const releaseDocument = parseDocument(readFileSync(resolve(root, ".github/workflows/release-please.yml"), "utf8"));
+    assert.deepEqual(releaseDocument.errors, []);
+    const release = releaseDocument.toJS() as { on: unknown; jobs: typeof jobs };
+    assert.deepEqual(release.on, { push: { branches: ["main"] } });
+    assert.deepEqual(Object.keys(release.jobs), ["release-please"]);
+    const job = release.jobs["release-please"]!;
+    assert.equal(normalize(job.if),
+      "${{ github.repository == 'grafana/ai-sdk' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.RELEASE_MODE == 'all' }}");
+    const [guard, ...afterGuard] = job.steps!;
+    assert.equal(guard?.env?.RELEASE_MODE, "${{ vars.RELEASE_MODE }}");
+    const command = 'test "$RELEASE_MODE" = all';
+    assert.equal(guard?.run, command);
+    assert.notEqual(guard?.["continue-on-error"], true);
+    assert.ok(afterGuard.every(step => step.if === undefined));
+    for (const mode of ["all", "ALL", "libraries", ""]) {
+      const { status } = spawnSync("bash", ["-c", command], { env: { ...process.env, RELEASE_MODE: mode } });
+      assert.equal(status, mode === "all" ? 0 : 1, mode);
+    }
+    const publisher = afterGuard.find(step => step.run === "node release/tooling/publish.mjs");
+    assert.equal(publisher?.env?.RELEASE_MODE, "${{ vars.RELEASE_MODE }}");
+    assert.equal(publisher?.env?.RELEASE_LIBRARY_MODE, undefined);
+  });
+});
 
 describe("documentation-only CI selection", () => {
   const guard = "github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true'";
