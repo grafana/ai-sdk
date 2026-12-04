@@ -1,14 +1,28 @@
 import { randomUUID } from 'node:crypto';
+import type { Locator, TestInfo } from '@playwright/test';
 import { test, expect, BROWSER_ROLES } from './fixtures';
 import { API_GROUP, API_VERSION, prefixRoute, ROUTES } from '../src/constants';
 
 const GATEWAY = `/apis/${API_GROUP}/${API_VERSION}`;
 const CATALOGS = `${GATEWAY}/namespaces/default/modelcatalogs`;
 const SENTINEL = 'e2e-catalog-sentinel-key-coding-agents';
+const LONG_ALIAS = 'synthetic-'.repeat(17) + 'long-model-alias';
+
+async function attachCapture(content: Locator, testInfo: TestInfo, name: 'desktop-light' | 'desktop-dark' | 'narrow') {
+  await expect(content).not.toContainText(SENTINEL);
+  const data = await content.screenshot({
+    path: `test-results/connect-coding-agents-captures/${name}.png`,
+    animations: 'disabled',
+  });
+  await testInfo.attach(name, { body: data, contentType: 'image/png' });
+}
 
 for (const role of BROWSER_ROLES) {
-  test(`${role} finds Connect coding agents in app navigation and follows catalog RBAC`, async ({ page, pageAs }) => {
-    const name = `e2e-agents-${randomUUID()}`;
+  test(`${role} finds Connect coding agents in app navigation and follows catalog RBAC`, async ({
+    page,
+    pageAs,
+  }, testInfo) => {
+    const name = `e2e-agents-${randomUUID()}-synthetic-preview`;
     const catalog = `${CATALOGS}/${name}`;
     const created = await page.request.post(CATALOGS, {
       data: {
@@ -20,7 +34,7 @@ for (const role of BROWSER_ROLES) {
           models: {
             balanced: {
               name: 'Balanced',
-              aliases: ['team-balanced'],
+              aliases: ['team-balanced', LONG_ALIAS],
               primary: { provider: 'claude', model: 'native' },
             },
           },
@@ -33,7 +47,9 @@ for (const role of BROWSER_ROLES) {
     try {
       const browser = await pageAs(role);
       const requests: Array<[string, string]> = [];
-      await browser.goto(prefixRoute(ROUTES.Overview));
+      const theme = role === 'Viewer' ? 'light' : 'dark';
+      await browser.setViewportSize({ width: 1440, height: 1000 });
+      await browser.goto(`${prefixRoute(ROUTES.Overview)}?theme=${theme}`);
       await expect(browser.getByRole('heading', { name: 'Model catalogs' })).toBeVisible();
       await expect(browser.getByText(new URL(catalog, browser.url()).href, { exact: true })).toBeVisible();
       browser.on('request', (request) => {
@@ -46,6 +62,18 @@ for (const role of BROWSER_ROLES) {
       await navigation.getByRole('button', { name: 'Expand section: AI Gateway', exact: true }).click();
       await navigation.getByRole('link', { name: 'Connect coding agents', exact: true }).click();
       await expect(browser).toHaveURL(new RegExp(`${prefixRoute(ROUTES.ConnectCodingAgents)}$`));
+      await expect(browser.locator('body')).toHaveClass(new RegExp(`\\btheme-${theme}\\b`));
+      await expect(browser.getByRole('heading', { level: 1, name: 'Connect coding agents', exact: true })).toHaveCount(
+        1
+      );
+      const content = browser.getByTestId('connect-coding-agents');
+      const pluginPage = browser.locator('[data-plugin-id="grafana-aigateway-app"]').filter({ has: content });
+      await expect(pluginPage.getByRole('heading', { level: 1, name: 'Connect coding agents' })).toBeVisible();
+      await expect(content.getByRole('heading', { level: 2 })).toHaveText([
+        'Agents',
+        'Saved catalog',
+        'Connection options',
+      ]);
       const catalogPicker = browser.getByRole('combobox', { name: 'Saved model catalog' });
       await catalogPicker.fill(name);
       await browser.getByRole('option', { name, exact: true }).click();
@@ -56,6 +84,7 @@ for (const role of BROWSER_ROLES) {
         await expect(model).toHaveCount(0);
         expect(requests).toEqual([['GET', CATALOGS]]);
         expect((await browser.request.get(`${catalog}/config`)).status()).toBe(403);
+        await attachCapture(pluginPage, testInfo, 'desktop-light');
       } else {
         await model.click();
         await expect(browser.getByRole('option', { name: 'balanced (model ID)' })).toBeVisible();
@@ -70,7 +99,43 @@ for (const role of BROWSER_ROLES) {
         await expect(browser.getByText(/Chat Completions setup is not available/)).toBeVisible();
         await expect(browser.getByRole('checkbox', { name: 'Codex' })).toBeDisabled();
         await expect(browser.getByText(/requires a Responses endpoint on saved catalogs/)).toBeVisible();
-        await expect(browser.getByText(new URL(catalog, browser.url()).href, { exact: true })).toBeVisible();
+        const url = content.getByText(new URL(catalog, browser.url()).href, { exact: true });
+        await expect(url).toBeVisible();
+        await attachCapture(pluginPage, testInfo, 'desktop-dark');
+
+        const pi = agents.getByRole('checkbox', { name: 'Pi', exact: true });
+        await agents.getByRole('checkbox', { name: 'OpenCode', exact: true }).focus();
+        await browser.keyboard.press('Tab');
+        await expect(pi).toBeFocused();
+        await browser.keyboard.press('Space');
+        await expect(pi).not.toBeChecked();
+        await browser.keyboard.press('Space');
+        await expect(pi).toBeChecked();
+
+        await browser.setViewportSize({ width: 390, height: 900 });
+        await model.fill(LONG_ALIAS);
+        const longOption = browser.getByRole('option', { name: `${LONG_ALIAS} (alias for balanced)`, exact: true });
+        await expect(longOption).toBeInViewport({ ratio: 0.95 });
+        await longOption.click();
+        await expect(model).toHaveValue(`${LONG_ALIAS} (alias for balanced)`);
+        const selected = content.getByText(LONG_ALIAS, { exact: true });
+        const copyURL = content.getByRole('button', { name: `Copy the URL of ${name}` });
+        await expect(selected).toBeVisible();
+        await expect(copyURL).toBeVisible();
+        for (const target of [content, agents, catalogPicker, model, selected, url, copyURL]) {
+          expect(
+            await target.evaluate((element) => {
+              const { left, right } = element.getBoundingClientRect();
+              return left >= 0 && right <= document.documentElement.clientWidth + 1;
+            })
+          ).toBe(true);
+        }
+        for (const target of [content, agents, selected, url]) {
+          expect(await target.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+        }
+        await browser.setViewportSize({ width: 390, height: 1700 });
+        await attachCapture(pluginPage, testInfo, 'narrow');
+        await browser.setViewportSize({ width: 1440, height: 1000 });
         expect(requests).toEqual([
           ['GET', CATALOGS],
           ['GET', `${catalog}/config`],

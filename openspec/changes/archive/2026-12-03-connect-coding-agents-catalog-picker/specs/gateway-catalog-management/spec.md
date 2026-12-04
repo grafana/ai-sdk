@@ -31,3 +31,4 @@ signed-in user's `GET /config` on that catalog as its only model source.
 - **WHEN** the user reads below the shared catalog and model picker
 - **THEN** the page SHALL describe Gateway-only use without local tooling and explain that optional Agent Observability tooling can capture local tool activity for richer session insights
 - **AND** the page SHALL explain that both use the same catalog, model settings and Grafana permissions, without enabling or configuring either option
+- **AND** the comparison SHALL be separately named and noninteractive, with no selection or activation controls

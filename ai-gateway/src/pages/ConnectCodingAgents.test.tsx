@@ -100,21 +100,30 @@ describe('Connect coding agents', () => {
     const model = await screen.findByRole('combobox', { name: 'Model ID or alias' });
     const section = screen.getByRole('region', { name: 'Connection options' });
     expect(model.compareDocumentPosition(section)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    const headings = screen.getAllByRole('heading', { level: 2 });
+    expect(headings).toHaveLength(3);
+    expect(headings[0]).toHaveAccessibleName('Agents');
+    expect(headings[1]).toHaveAccessibleName('Saved catalog');
+    expect(headings[2]).toHaveAccessibleName('Connection options');
 
     const options = within(section);
-    expect(options.getByRole('heading', { level: 3, name: 'Gateway only — no local tooling required' })).toBeVisible();
+    expect(options.getByRole('heading', { level: 3, name: 'Gateway only' })).toBeVisible();
+    expect(options.getByText('No local tooling required.')).toBeVisible();
     expect(
       options.getByRole('heading', {
         level: 3,
-        name: 'Gateway + Agent Observability — recommended for richer session insights',
+        name: 'Gateway + Agent Observability',
       })
     ).toBeVisible();
+    expect(options.getByText('Recommended for richer session insights')).toBeVisible();
     expect(options.getByText(/optional agent-side tooling can capture local tool activity/)).toBeVisible();
     expect(
       options.getByText('Both use the same saved catalog, model settings, and Grafana permissions.')
     ).toBeVisible();
     expect(options.getByText('This page does not enable or configure either option.')).toBeVisible();
-    expect(section.querySelector('a, button, input, select, textarea, [role="switch"], [role="radio"]')).toBeNull();
+    expect(
+      section.querySelector('a, button, input, select, textarea, [tabindex], [role="switch"], [role="radio"]')
+    ).toBeNull();
     expect(list).toHaveBeenCalledTimes(1);
     expect(discover).toHaveBeenCalledTimes(1);
     expect(discover).toHaveBeenCalledWith('first');
@@ -132,6 +141,8 @@ describe('Connect coding agents', () => {
     const claude = screen.getByRole('checkbox', { name: 'Claude Code' });
     const opencode = screen.getByRole('checkbox', { name: 'OpenCode' });
     const pi = screen.getByRole('checkbox', { name: 'Pi' });
+    expect(claude).toHaveAccessibleDescription('Messages');
+    expect(pi).toHaveAccessibleDescription('Chat Completions');
     fireEvent.click(claude);
     fireEvent.click(opencode);
     expect(claude).toBeChecked();

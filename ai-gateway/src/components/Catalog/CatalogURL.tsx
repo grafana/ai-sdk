@@ -1,20 +1,21 @@
 import React from 'react';
-import { css } from '@emotion/css';
+import { css, cx } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { ClipboardButton, useStyles2 } from '@grafana/ui';
 
 interface Props {
   name: string;
   url: string;
+  wrap?: boolean;
 }
 
 /** CatalogURL shows a catalog's base URL with a control to copy it. */
-export function CatalogURL({ name, url }: Props) {
+export function CatalogURL({ name, url, wrap = false }: Props) {
   const s = useStyles2(getStyles);
 
   return (
-    <span className={s.container}>
-      <code className={s.url}>{url}</code>
+    <span className={cx(s.container, wrap && s.wrapContainer)}>
+      <code className={cx(s.url, wrap && s.wrapURL)}>{url}</code>
       <ClipboardButton
         icon="copy"
         variant="secondary"
@@ -34,6 +35,8 @@ const getStyles = (theme: GrafanaTheme2) => ({
     gap: theme.spacing(0.5),
     maxWidth: '100%',
   }),
+  wrapContainer: css({ display: 'flex', alignItems: 'flex-start', minWidth: 0 }),
+  wrapURL: css({ whiteSpace: 'normal', overflowWrap: 'anywhere', minWidth: 0 }),
   url: css({
     overflow: 'hidden',
     textOverflow: 'ellipsis',

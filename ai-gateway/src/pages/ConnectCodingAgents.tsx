@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { config, hasPermission, isFetchError, PluginPage } from '@grafana/runtime';
-import { Alert, Button, Checkbox, Combobox, Field, FieldSet, LoadingPlaceholder, Stack, Text } from '@grafana/ui';
-import { css } from '@emotion/css';
+import { Alert, Button, Combobox, Field, Icon, LoadingPlaceholder, Text, useStyles2 } from '@grafana/ui';
 import { discoverCatalogModels, DiscoveredCatalogModel, listModelCatalogs } from '../api/modelCatalogs';
 import { CatalogURL } from '../components/Catalog/CatalogURL';
 import { NoCatalogAccess } from '../components/NoCatalogAccess/NoCatalogAccess';
 import { catalogBaseURL, gatewayEndpoint } from '../constants';
 import { CatalogActions, CatalogConnectionActions } from '../permissions';
+import { getStyles } from './ConnectCodingAgents.styles';
 
 const profiles = [
   { name: 'Claude Code', protocol: 'Messages', action: CatalogConnectionActions.Messages },
@@ -14,7 +14,32 @@ const profiles = [
   { name: 'Pi', protocol: 'Chat Completions', action: CatalogConnectionActions.ChatCompletions },
 ] as const;
 
-const page = css({ maxWidth: 760 });
+function SectionHeader({
+  id,
+  number,
+  title,
+  action,
+}: {
+  id: string;
+  number: string;
+  title: string;
+  action?: React.ReactNode;
+}) {
+  const s = useStyles2(getStyles);
+  return (
+    <div className={s.sectionHeader}>
+      <div className={s.sectionTitle}>
+        <span className={s.number} aria-hidden="true">
+          {number}
+        </span>
+        <Text element="h2" variant="h4" id={id}>
+          {title}
+        </Text>
+      </div>
+      {action}
+    </div>
+  );
+}
 
 type Result<T> = { data: T } | { error: string };
 
@@ -38,46 +63,87 @@ function loadError(error: unknown, resource: 'catalogs' | 'models'): string {
 }
 
 function AgentPicker() {
+  const s = useStyles2(getStyles);
   const [selected, setSelected] = useState<string[]>([]);
 
   return (
-    <FieldSet label="Coding agents">
-      <Stack direction="column" gap={1}>
+    <section className={s.section} aria-labelledby="coding-agents-heading">
+      <SectionHeader id="coding-agents-heading" number="01" title="Agents" />
+      <Text color="secondary">Select one or more agents to see their setup status.</Text>
+      <div className={s.agentGrid} role="group" aria-label="Coding agents">
         {profiles.map(({ name, protocol, action }, index) => {
           const checked = selected.includes(name);
+          const labelId = `coding-agent-name-${index}`;
+          const protocolId = `coding-agent-protocol-${index}`;
           const statusId = `coding-agent-status-${index}`;
           return (
-            <div key={name}>
-              <Checkbox
-                label={name}
-                checked={checked}
-                aria-describedby={checked ? statusId : undefined}
-                onChange={(event) => {
-                  const next = event.currentTarget.checked;
-                  setSelected((previous) => (next ? [...previous, name] : previous.filter((agent) => agent !== name)));
-                }}
-              />
+            <div key={name} className={s.agentTile} data-selected={checked}>
+              <label className={s.agentLabel}>
+                <input
+                  type="checkbox"
+                  className={s.agentCheckbox}
+                  checked={checked}
+                  aria-labelledby={labelId}
+                  aria-describedby={checked ? `${protocolId} ${statusId}` : protocolId}
+                  onChange={(event) => {
+                    const next = event.currentTarget.checked;
+                    setSelected((previous) =>
+                      next ? [...previous, name] : previous.filter((agent) => agent !== name)
+                    );
+                  }}
+                />
+                <span className={s.agentDetails}>
+                  <Text id={labelId} weight="medium">
+                    {name}
+                  </Text>
+                  <Text variant="bodySmall" color="secondary" id={protocolId}>
+                    {protocol}
+                  </Text>
+                </span>
+              </label>
               {checked && (
-                <Text element="p" color="secondary" id={statusId}>
-                  {protocol} setup is not available here yet; it needs verification with a saved catalog.{' '}
-                  {!hasPermission(action) && `Your Grafana permissions do not include the catalog ${protocol} action.`}
-                </Text>
+                <div className={s.agentNote} id={statusId}>
+                  <Text variant="bodySmall" color="secondary">
+                    {protocol} setup is not available here yet; it needs verification with a saved catalog.{' '}
+                    {!hasPermission(action) &&
+                      `Your Grafana permissions do not include the catalog ${protocol} action.`}
+                  </Text>
+                </div>
               )}
             </div>
           );
         })}
-        <div>
-          <Checkbox label="Codex" checked={false} disabled aria-describedby="coding-agent-status-codex" />
-          <Text element="p" color="secondary" id="coding-agent-status-codex">
-            Codex is unavailable: it requires a Responses endpoint on saved catalogs.
-          </Text>
+        <div className={s.agentTile} data-disabled="true">
+          <label className={s.agentLabel}>
+            <input
+              type="checkbox"
+              className={s.agentCheckbox}
+              disabled
+              aria-labelledby="coding-agent-name-codex"
+              aria-describedby="coding-agent-status-codex"
+            />
+            <span className={s.agentDetails}>
+              <Text id="coding-agent-name-codex" weight="medium">
+                Codex
+              </Text>
+              <Text variant="bodySmall" color="secondary">
+                Unavailable
+              </Text>
+            </span>
+          </label>
+          <div className={s.agentNote} id="coding-agent-status-codex">
+            <Text variant="bodySmall" color="secondary">
+              Codex requires a Responses endpoint on saved catalogs.
+            </Text>
+          </div>
         </div>
-      </Stack>
-    </FieldSet>
+      </div>
+    </section>
   );
 }
 
 function CatalogDiscovery({ catalog }: { catalog: string }) {
+  const s = useStyles2(getStyles);
   const [result, setResult] = useState<Result<DiscoveredCatalogModel[]>>();
   const [model, setModel] = useState<string | null>(null);
 
@@ -93,13 +159,15 @@ function CatalogDiscovery({ catalog }: { catalog: string }) {
   }, [catalog]);
 
   if (!result) {
-    return <LoadingPlaceholder text="Discovering catalog models…" />;
+    return <LoadingPlaceholder className={s.fullRow} text="Discovering catalog models…" />;
   }
   if ('error' in result) {
     return (
-      <Alert severity="warning" title="Model discovery unavailable">
-        {result.error}
-      </Alert>
+      <div className={s.fullRow}>
+        <Alert severity="warning" title="Model discovery unavailable">
+          {result.error}
+        </Alert>
+      </div>
     );
   }
 
@@ -111,14 +179,10 @@ function CatalogDiscovery({ catalog }: { catalog: string }) {
 
   return (
     <>
-      <div>
-        <Text element="p" color="secondary">
-          Saved catalog URL
-        </Text>
-        <CatalogURL name={catalog} url={url} />
-      </div>
       {options.length === 0 ? (
-        <Text element="p">No models were returned for this catalog.</Text>
+        <div className={s.fullRow}>
+          <Text>No models were returned for this catalog.</Text>
+        </div>
       ) : (
         <Field label="Model ID or alias" noMargin>
           <Combobox
@@ -131,11 +195,28 @@ function CatalogDiscovery({ catalog }: { catalog: string }) {
           />
         </Field>
       )}
+      <div className={s.catalogSummary}>
+        {model && (
+          <div className={s.summaryRow}>
+            <Text variant="bodySmall" weight="medium">
+              Selected model
+            </Text>
+            <code className={s.modelID}>{model}</code>
+          </div>
+        )}
+        <div className={s.summaryRow}>
+          <Text variant="bodySmall" weight="medium">
+            Saved catalog URL
+          </Text>
+          <CatalogURL name={catalog} url={url} wrap />
+        </div>
+      </div>
     </>
   );
 }
 
 function CatalogPicker() {
+  const s = useStyles2(getStyles);
   const [result, setResult] = useState<Result<string[]>>();
   const [catalog, setCatalog] = useState<string | null>(null);
   const canDiscover = hasPermission(CatalogConnectionActions.Discover);
@@ -166,7 +247,7 @@ function CatalogPicker() {
   }
 
   return (
-    <>
+    <div className={s.catalogFields}>
       <Field label="Saved model catalog" noMargin>
         <Combobox
           id="coding-agent-catalog"
@@ -178,64 +259,88 @@ function CatalogPicker() {
         />
       </Field>
       {!canDiscover && (
-        <Alert severity="info" title="You can read catalogs but not discover their models">
-          Model discovery needs separate permission to read the catalog config.
-        </Alert>
+        <div className={s.fullRow}>
+          <Alert severity="info" title="You can read catalogs but not discover their models">
+            Model discovery needs separate permission to read the catalog config.
+          </Alert>
+        </div>
       )}
       {catalog && canDiscover && <CatalogDiscovery key={catalog} catalog={catalog} />}
-    </>
+    </div>
   );
 }
 
 function ConnectionOptions() {
+  const s = useStyles2(getStyles);
   return (
-    <section aria-labelledby="coding-agents-connection-options">
-      <Stack direction="column" gap={1}>
-        <Text element="h2" variant="h3" id="coding-agents-connection-options">
-          Connection options
-        </Text>
-        <Text element="h3" variant="h5">
-          Gateway only — no local tooling required
-        </Text>
-        <div>
-          <Text element="h3" variant="h5">
-            Gateway + Agent Observability — recommended for richer session insights
-          </Text>
-          <Text element="p">Sigil’s optional agent-side tooling can capture local tool activity.</Text>
+    <section className={s.section} aria-labelledby="coding-agents-connection-options">
+      <SectionHeader id="coding-agents-connection-options" number="03" title="Connection options" />
+      <div className={s.optionGrid}>
+        <div className={s.optionPanel}>
+          <div className={s.optionHeading}>
+            <Icon name="link" />
+            <Text element="h3" variant="h5">
+              Gateway only
+            </Text>
+          </div>
+          <Text color="secondary">No local tooling required.</Text>
         </div>
-        <div>
-          <Text element="p">Both use the same saved catalog, model settings, and Grafana permissions.</Text>
-          <Text element="p">This page does not enable or configure either option.</Text>
+        <div className={s.optionPanel}>
+          <div className={s.optionHeading}>
+            <Icon name="chart-line" />
+            <Text element="h3" variant="h5">
+              Gateway + Agent Observability
+            </Text>
+            <span className={s.recommended}>Recommended for richer session insights</span>
+          </div>
+          <Text color="secondary">Sigil’s optional agent-side tooling can capture local tool activity.</Text>
         </div>
-      </Stack>
+      </div>
+      <p className={s.comparisonNote}>
+        <Text color="secondary">Both use the same saved catalog, model settings, and Grafana permissions.</Text>{' '}
+        <Text color="secondary">This page does not enable or configure either option.</Text>
+      </p>
     </section>
   );
 }
 
 function ConnectCodingAgents() {
+  const s = useStyles2(getStyles);
   const [revision, setRevision] = useState(0);
   const canRead = hasPermission(CatalogActions.Read);
 
   return (
     <PluginPage
       pageNav={{ text: 'Connect coding agents' }}
-      subTitle="Choose coding agents, a saved catalog and a model."
+      subTitle="Choose agents and find the model IDs and aliases in a saved catalog."
     >
       {canRead ? (
-        <div className={page}>
-          <Stack direction="column" gap={2}>
-            <Text element="p">
-              Catalog discovery does not verify provider or key health, or what a terminal credential can invoke.
-            </Text>
-            <AgentPicker />
-            <Stack>
-              <Button variant="secondary" onClick={() => setRevision((previous) => previous + 1)}>
-                Refresh catalogs
-              </Button>
-            </Stack>
-            <CatalogPicker key={revision} />
-            <ConnectionOptions />
-          </Stack>
+        <div className={s.page} data-testid="connect-coding-agents">
+          <AgentPicker />
+          <section className={s.section} aria-labelledby="coding-agents-catalog-heading">
+            <SectionHeader
+              id="coding-agents-catalog-heading"
+              number="02"
+              title="Saved catalog"
+              action={
+                <Button
+                  icon="sync"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setRevision((previous) => previous + 1)}
+                >
+                  Refresh catalogs
+                </Button>
+              }
+            />
+            <div className={s.catalogPanel}>
+              <CatalogPicker key={revision} />
+              <Text variant="bodySmall" color="secondary">
+                Catalog discovery does not verify provider or key health, or what a terminal credential can invoke.
+              </Text>
+            </div>
+          </section>
+          <ConnectionOptions />
         </div>
       ) : (
         <NoCatalogAccess />
