@@ -37,7 +37,7 @@ func NewDelivery[T any](signal Signal, pool *Pool[T]) (*Delivery[T], error) {
 
 // Controller owns discovery and fixed typed deliveries. Publication is ordered
 // with cache updates; no exporter construction or cleanup runs under that lock.
-// There is no live Cloud adapter or production recorder in this composition.
+// The host supplies discovery and mounts any production recorders.
 type Controller struct {
 	cache      *Cache
 	deliveries []deliverySink
@@ -49,19 +49,39 @@ type Controller struct {
 // caller retains ownership; on success Close owns cache and pool shutdown. Pools
 // cannot be shared between deliveries or used for external Update after claiming.
 func NewController(destinations DestinationResolver, policies PolicyResolver, options CacheOptions, deliveries ...deliverySink) (*Controller, error) {
+	cache, err := newCache(destinations, policies, options)
+	if err != nil {
+		return nil, err
+	}
+	return attachController(cache, deliveries)
+}
+
+// NewSnapshotController uses a single source read for each destination and policy
+// pair. The controller publishes both components together under the cache lock.
+func NewSnapshotController(resolver SnapshotResolver, options CacheOptions, deliveries ...deliverySink) (*Controller, error) {
+	if resolver == nil {
+		return nil, ErrCacheOptions
+	}
+	cache, err := newDiscoveryCache(options)
+	if err != nil {
+		return nil, err
+	}
+	cache.snapshots = resolver
+	return attachController(cache, deliveries)
+}
+
+func attachController(cache *Cache, deliveries []deliverySink) (*Controller, error) {
 	if len(deliveries) == 0 {
+		cache.cancel()
 		return nil, ErrControllerOptions
 	}
 	seen := make(map[Signal]bool, len(deliveries))
 	for _, d := range deliveries {
 		if d == nil || !validSignal(d.signalValue()) || seen[d.signalValue()] {
+			cache.cancel()
 			return nil, ErrControllerOptions
 		}
 		seen[d.signalValue()] = true
-	}
-	cache, err := newCache(destinations, policies, options)
-	if err != nil {
-		return nil, err
 	}
 	c := &Controller{cache: cache, deliveries: append([]deliverySink(nil), deliveries...)}
 	for i, d := range c.deliveries {

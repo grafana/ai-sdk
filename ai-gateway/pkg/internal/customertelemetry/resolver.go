@@ -23,3 +23,10 @@ type DestinationResolver interface {
 type PolicyResolver interface {
 	ResolvePolicy(context.Context, Stack, time.Time) (Policy, error)
 }
+
+// SnapshotResolver resolves both contracts from one observation of a shared
+// authority. Use it when separate reads could combine different source states.
+// A failed read has the same classification for both components.
+type SnapshotResolver interface {
+	ResolveSnapshots(context.Context, Stack, time.Time) (Destinations, Policy, error)
+}

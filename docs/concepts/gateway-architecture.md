@@ -461,10 +461,9 @@ catalog keys, but is not a general filter for generated content or secrets.
 ## Customer telemetry contracts
 
 The internal [customer telemetry package](../../ai-gateway/pkg/internal/customertelemetry/doc.go)
-defines validation, policy, discovery and ordered delivery ownership for future delivery to a customer's own
-stack. It is not connected to request handling: changing a client's Gateway URL
-does not yet activate this delivery. Existing operator telemetry continues through
-the paths described above.
+defines validation, policy, service-authenticated settings discovery and ordered
+delivery for a customer's stack. Production routes do not instantiate this
+composition. Existing operator telemetry follows the paths described above.
 
 Stack attribution accepts authorized operator-catalog, request-BYOK and
 stack-catalog callers. It retains only their verified namespace; catalog access
@@ -510,6 +509,39 @@ refresh schedule, and shared in-flight lookup. Warm requests can reuse current
 snapshots while refresh runs. Canceling a waiting request does not cancel another
 request's lookup, and the cache does not retain caller context values or credentials.
 
+### AgentO11y settings discovery
+
+The optional AgentO11y resolver reads the App Platform settings singleton
+`/apis/grafana-agento11y-app/v0alpha1/namespaces/<namespace>/app/instance`.
+It uses the Gateway service identity and the `grafana-agento11y-app` audience
+in the authorized Cloud namespace. The signer and router use fixed,
+host-configured endpoints and refuse redirects. The router requires verified TLS.
+
+For an enabled app, `tenantId` and `grafana_instance_id` must each match
+the Cloud stack ID in the authorized namespace. Each field accepts a JSON
+number or string containing the same canonical positive decimal integer in
+the uint64 range. The direct generations API
+uses `agento11yApiURL` and `tenantId`. For the supported Cloud OTLP gateway,
+traces and metrics use `otlpGatewayUrl` and the Grafana instance ID. A host
+opts each signal in through its allowed HTTPS origins and must supply that
+stack and signal's managed write credential reference and version. An absent
+reference omits the signal. These identity conventions are specific to these
+destination types. The resolver performs no ingestion requests and does not
+derive write authority from the settings read, the caller, or catalog credentials.
+The app's eligibility applies only to signals configured for this resolver.
+
+One response yields separately versioned destination and policy snapshots
+with a common expiry. The controller accepts and publishes the pair together
+under the cache lock. Explicit disablement yields a valid non-recording pair.
+Only a structured not-found response identifying this singleton establishes
+absence. An unqualified 404 is invalid metadata. Authorization refusal and
+malformed data revoke the affected snapshots. Rate limits, server errors and
+timeouts allow a previous observation to serve only until its original expiry.
+The local refresh and upstream caching both affect how quickly a change becomes
+visible. Separate configuration sources can still use the independent resolver path.
+
+### Discovery bounds and delivery
+
 Cold lookup waits have a finite metadata timeout. A request with a deadline must
 have enough time left for that timeout plus configured inference headroom;
 otherwise missing components return a budget outcome without waiting for new
@@ -523,17 +555,16 @@ Positive snapshots refresh at the earlier of the configured refresh interval and
 half their remaining lifetime, subject to a minimum retry interval. Valid negative
 state and failures are rechecked at that retry interval. A short-lived snapshot
 can expire before the next allowed attempt; recording then stops until usable
-metadata returns. Destination and policy refresh are independent. Transient failure
-preserves each old snapshot only until its original expiry. Observed disablement,
-signal removal, authoritative denial, or invalid data is published by the controller
-to delivery gates before the cache releases waiting requests. This includes
-background observations with no subsequent request. A failed read never restores
+metadata returns. Paired reads use the earlier component refresh schedule.
+Transient failure preserves each old snapshot only until its original expiry.
+The controller publishes observed disablement, signal removal, authoritative
+denial, absence, or invalid data to delivery gates before the cache releases
+waiting requests. This includes background observations with no subsequent request. A failed read never restores
 recording defaults.
 
 Changes are observable only after refresh; this is not instantaneous revocation.
 Already-returned snapshots remain immutable; the controller independently updates
-the live gates and never republishes snapshots supplied by requests. Concrete adapters must map verified service responses to
-the cache's bounded outcomes; no Cloud response format is assumed here.
+the live gates and never republishes snapshots supplied by requests.
 
 Entry count is bounded, with at most one outstanding resolver call per component
 per entry. Background refresh does not extend idle retention. Idle entries are
@@ -571,7 +602,11 @@ without another revision or lookup. No extra per-stack publication map is retain
 flowchart LR
   request[Authorized stack demand] --> delivery[Typed delivery]
   delivery --> cache[Private discovery cache]
-  resolvers[Destination and policy resolvers] --> cache
+  resolvers[Independent destination and policy resolvers] --> cache
+  signer[Service token signer] -->|Namespace and app audience| settings[AgentO11y settings resolver]
+  api[App Platform settings singleton] -->|Enabled state and connection fields| settings
+  refs[Host write credential references] --> settings
+  settings -->|Paired observation| cache
   cache -->|Accepted update, expiry, eviction| controller[Ordered controller]
   controller -->|Publish without transport I/O| pool[Per-signal pool]
   delivery -->|Acquire current binding and policy| pool
@@ -618,9 +653,9 @@ queue on shutdown. Direct generation delivery needs a supported SDK hook or anot
 verified transport path before integration. These tests do not choose a different
 generation protocol or establish Cloud authentication.
 
-These are executable contracts, cache behavior, and client lifecycle, not production delivery
-or proof of Cloud ingestion. Discovery field mappings, transport credentials,
-export filtering, production wiring, and concrete per-signal adapters remain separate work.
+The settings adapter resolves metadata. Workload network reachability, disablement
+propagation, managed write credentials, exporter factories, export filtering and
+production recorder wiring require separate verification.
 Recorder integration must enforce trusted capture fields before recording starts,
 the fixed metric profile, and independent signal eligibility even when signals
 share a transport. Passing a policy through this controller does not filter an SDK
