@@ -662,6 +662,32 @@ The pnpm test workspace is supply-chain hardened: `blockExoticSubdeps`,
 Third-party dependency updates are otherwise automated via Renovate
 ([`renovate.json`](renovate.json)); first-party modules are excluded.
 
+### Add notices to a custom Gateway distribution
+
+After building the plugin, run the Gateway notice packager from the module or
+workspace used for the backend build, with the same `GOWORK` setting:
+
+```bash
+bash "$UPSTREAM/ai-gateway/scripts/package-licenses.sh" \
+  --dist "$DIST" --frontend-root "$FRONTEND_WORKSPACE" \
+  --upstream-revision "$UPSTREAM_SHA"
+```
+
+`$UPSTREAM` is the Gateway source checkout; use its full Git SHA for
+`$UPSTREAM_SHA`. `$DIST` contains `plugin.json`, the webpack bundles and their
+JavaScript source maps, and the Linux amd64 and arm64 binaries named after
+`plugin.json`'s `executable` field. `$FRONTEND_WORKSPACE` is the repository root
+used to build the frontend (with `ai-gateway/src` and its pnpm install intact).
+It may be a separate copy of the same source.
+
+The helper replaces `dist/licenses` with Gateway and SDK notices, per-binary Go
+inventories, and notices for bundled frontend dependencies. It attributes local
+upstream modules to `$UPSTREAM_SHA`, leaves out the custom command's main module,
+and does not write or replace the distribution's own provenance. Add any
+first-party notice and the distribution's source revision separately.
+
+Run the synthetic distribution test with `mise run test-ai-gateway-packaging`.
+
 ## Reporting security issues
 
 Do not report security vulnerabilities in public issues. Follow the
