@@ -15,6 +15,7 @@ const maxBlockedModelIDs = 128
 
 type servingPolicy struct {
 	all     bool
+	bedrock bool
 	blocked map[backendID]int
 }
 
@@ -28,6 +29,13 @@ func (id backendID) effective() backendID {
 		id.model = anthropic.ResolveVertexModelID(id.model)
 	}
 	return id
+}
+
+func (policy servingPolicy) effective(id backendID) backendID {
+	if policy.bedrock && strings.HasPrefix(id.model, "arn:") {
+		_, id.model, _ = strings.Cut(id.model, "/")
+	}
+	return id.effective()
 }
 
 func (id backendID) qualified() string {
@@ -50,14 +58,14 @@ func (c Catalog) AllowsUnlistedModel(instance string, publisher config.VertexPub
 		if config.ValidateVertexTarget(publisher, modelID) != nil {
 			return false
 		}
-	} else if publisher != "" {
+	} else if publisher != "" || (policy.bedrock && !config.ValidBedrockTarget(modelID)) {
 		return false
 	}
 	id := backendID{publisher: publisher, model: modelID}
 	if config.ValidatePublicID(instance+"/"+id.qualified()) != nil {
 		return false
 	}
-	_, blocked := policy.blocked[id.effective()]
+	_, blocked := policy.blocked[policy.effective(id)]
 	return !blocked
 }
 
@@ -72,7 +80,7 @@ func parseServingPolicies(spec v1alpha1.Spec, file config.File) (map[string]serv
 		if len(provider.ModelBlocklist) > maxBlockedModelIDs {
 			return nil, fmt.Errorf("modelcatalog: providers.%s.modelBlocklist allows at most %d entries", name, maxBlockedModelIDs)
 		}
-		policy := servingPolicy{all: all, blocked: make(map[backendID]int, len(provider.ModelBlocklist))}
+		policy := servingPolicy{all: all, bedrock: provider.Type == providerBedrock, blocked: make(map[backendID]int, len(provider.ModelBlocklist))}
 		seen := make(map[string]struct{}, len(provider.ModelBlocklist))
 		for index, id := range provider.ModelBlocklist {
 			path := blocklistPath(name, index)
@@ -91,8 +99,13 @@ func parseServingPolicies(spec v1alpha1.Spec, file config.File) (map[string]serv
 					return nil, fmt.Errorf("modelcatalog: %s must be a supported Vertex publisher and model in publisher/model form", path)
 				}
 			}
-			effective := key.effective()
-			if _, exists := policy.blocked[effective]; !exists {
+			if policy.bedrock && !config.ValidBedrockTarget(id) {
+				return nil, fmt.Errorf("modelcatalog: %s must be a Bedrock model or inference profile ID or ARN", path)
+			}
+			effective := policy.effective(key)
+			if _, exists := policy.blocked[effective]; exists && policy.bedrock {
+				return nil, fmt.Errorf("modelcatalog: %s repeats an earlier entry", path)
+			} else if !exists {
 				policy.blocked[effective] = index
 			}
 		}
@@ -114,7 +127,7 @@ func parseServingPolicies(spec v1alpha1.Spec, file config.File) (map[string]serv
 
 func (policy servingPolicy) checkTarget(target config.Primary, path string) error {
 	id := backendID{publisher: target.VertexPublisher(), model: target.Model}
-	if index, exists := policy.blocked[id.effective()]; exists {
+	if index, exists := policy.blocked[policy.effective(id)]; exists {
 		return fmt.Errorf("modelcatalog: %s conflicts with a listed target", blocklistPath(target.Provider, index))
 	}
 	fallbacks := target.ServerFallbacks

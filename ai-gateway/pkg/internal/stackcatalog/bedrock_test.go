@@ -87,6 +87,52 @@ func TestParse_Bedrock(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestParse_BedrockBlockKey(t *testing.T) {
+	const id = "amazon.nova-lite-v1:0"
+	const foundation = "arn:aws:bedrock:us-east-2::foundation-model/" + id
+	const profile = "arn:aws:bedrock:us-east-2:123456789012:inference-profile/" + id
+	const application = "arn:aws:bedrock:us-west-2:123456789012:application-inference-profile/" + id
+	spec := bedrockSpec()
+	clear(spec.Models)
+	provider := spec.Providers["aws"]
+	provider.ServeAllModels = new(true)
+	provider.ModelBlocklist = []string{id}
+	spec.Providers["aws"] = provider
+	second := provider
+	second.ModelBlocklist = nil
+	spec.Providers["other"] = second
+	keys := []string{"aws", "other"}
+	file, err := Parse(spec, keys, outbound.CustomEndpoints{})
+	require.NoError(t, err)
+	for _, v := range []string{id, foundation, profile, application} {
+		assert.False(t, file.AllowsUnlistedModel("aws", "", v))
+		assert.True(t, file.AllowsUnlistedModel("other", "", v))
+	}
+	for _, v := range []string{"Amazon.nova-lite-v1:0", id + "-plus", "us." + id} {
+		assert.True(t, file.AllowsUnlistedModel("aws", "", v))
+	}
+	provider.ModelBlocklist = []string{foundation, id}
+	spec.Providers["aws"] = provider
+	_, err = Parse(spec, keys, outbound.CustomEndpoints{})
+	require.ErrorContains(t, err, "modelBlocklist[1] repeats")
+	provider.ServeAllModels = new(false)
+	provider.ModelBlocklist = []string{application}
+	spec.Providers["aws"] = provider
+	m := v1alpha1.Model{Name: "Listed", Primary: v1alpha1.Target{Provider: "other", Model: id}, Fallback: []v1alpha1.Target{{Provider: "aws", Model: id}}}
+	spec.Models["listed"] = m
+	_, err = Parse(spec, keys, outbound.CustomEndpoints{})
+	require.ErrorContains(t, err, "modelBlocklist[0] conflicts with a listed target")
+	assert.NotContains(t, err.Error(), application)
+	m.Fallback = nil
+	spec.Models["listed"] = m
+	_, err = Parse(spec, keys, outbound.CustomEndpoints{})
+	require.NoError(t, err)
+	m.Primary.Provider = "aws"
+	spec.Models["listed"] = m
+	_, err = Parse(spec, keys, outbound.CustomEndpoints{})
+	require.ErrorContains(t, err, "modelBlocklist[0] conflicts with a listed target")
+}
+
 func TestParse_BedrockRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -101,8 +147,9 @@ func TestParse_BedrockRefusals(t *testing.T) {
 		{"compatibility flag", func(p *v1alpha1.Provider) { p.SupportsStructuredOutputs = new(false) }, "supportsStructuredOutputs"},
 		{"completion token flag true", func(p *v1alpha1.Provider) { p.UseMaxCompletionTokens = new(true) }, "useMaxCompletionTokens"},
 		{"completion token flag false", func(p *v1alpha1.Provider) { p.UseMaxCompletionTokens = new(false) }, "useMaxCompletionTokens"},
-		{"unlisted serving", func(p *v1alpha1.Provider) { p.ServeAllModels = new(true) }, "serveAllModels"},
-		{"blocklist", func(p *v1alpha1.Provider) { p.ModelBlocklist = []string{"some-model"} }, "modelBlocklist"},
+		{"invalid blocklist ARN", func(p *v1alpha1.Provider) {
+			p.ModelBlocklist = []string{"arn:aws:bedrock:us-east-2:123456789012:provisioned-model/abcd"}
+		}, "modelBlocklist"},
 		{"region on another provider", func(p *v1alpha1.Provider) { p.Type, p.Region = "openai", new("") }, "region"},
 		{"region on Vertex", func(p *v1alpha1.Provider) { p.Type = "vertex" }, "region"},
 		{"Vertex project on Bedrock", func(p *v1alpha1.Provider) { p.Project = new("saved-project") }, "project"},

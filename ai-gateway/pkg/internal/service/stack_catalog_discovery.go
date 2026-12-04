@@ -69,7 +69,7 @@ func (c *catalogDiscoveryListings) remember(key discoveryInventoryKey, modelIDs 
 	c.entries[key] = discoveryInventoryEntry{modelIDs: modelIDs, expiresAt: now.Add(discoveryInventoryTTL)}
 }
 
-func (c *catalogDiscoveryListings) inventoryIDs(ctx context.Context, key discoveryInventoryKey, stack StackCatalog, provider config.Provider, vertexIDs []string, containsKey func(string) bool) []string {
+func (c *catalogDiscoveryListings) inventoryIDs(ctx context.Context, key discoveryInventoryKey, stack StackCatalog, checked checkedStackCatalog, instance string, vertexIDs []string, containsKey func(string) bool) []string {
 	if key.revision != "" {
 		if modelIDs, ok := c.cached(key); ok {
 			return modelIDs
@@ -78,20 +78,14 @@ func (c *catalogDiscoveryListings) inventoryIDs(ctx context.Context, key discove
 	if ctx.Err() != nil {
 		return nil
 	}
-	var result CatalogProviderModels
-	var cacheable bool
-	if provider.Type == "vertex" {
-		result, cacheable = c.checker.vertexInventory(ctx, provider, string(stack.Keys[key.provider]), vertexIDs, containsKey)
-	} else {
-		result, cacheable = c.checker.inventory(ctx, resolveStackProvider(provider, stack, key.provider), containsKey)
-	}
+	result, cacheable := c.checker.inventoryFor(ctx, stack, checked, instance, vertexIDs, containsKey)
 	if key.revision != "" && cacheable {
 		c.remember(key, result.ModelIDs)
 	}
 	return result.ModelIDs
 }
 
-func (c *catalogDiscoveryListings) appendUnlistedModels(ctx context.Context, stack StackCatalog, index stackIndex, keys []string, infos []catalog.ModelInfo) []catalog.ModelInfo {
+func (c *catalogDiscoveryListings) appendUnlistedModels(ctx context.Context, stack StackCatalog, checked checkedStackCatalog, index stackIndex, keys []string, infos []catalog.ModelInfo) []catalog.ModelInfo {
 	remaining := config.MaxDiscoveryModelIDs - len(index.canonical)
 	if remaining <= 0 {
 		return infos
@@ -142,7 +136,7 @@ func (c *catalogDiscoveryListings) appendUnlistedModels(ctx context.Context, sta
 			for i := worker; i < len(probes); i += healthProviderWorkers {
 				probe := probes[i]
 				key := discoveryInventoryKey{catalog: id, revision: stack.ResourceVersion, provider: probe.name}
-				inventories[i] = c.inventoryIDs(ctx, key, stack, index.file.Providers[probe.name], probe.vertexIDs, containsKey)
+				inventories[i] = c.inventoryIDs(ctx, key, stack, checked, probe.name, probe.vertexIDs, containsKey)
 			}
 		})
 	}

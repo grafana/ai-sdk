@@ -236,7 +236,7 @@ A `ModelCatalog` provider SHALL accept optional `serveAllModels` (boolean) and `
 - **THEN** the write SHALL be accepted and a read SHALL return those IDs without enabling unlisted models
 
 ### Requirement: Validate provider blocklists
-Each `modelBlocklist` SHALL contain at most 128 distinct literal backend IDs within the public-ID bounds. For Vertex, entries SHALL use `<publisher>/<bare-model-id>` with a supported publisher. Admission SHALL reject blocked listed targets even with unlisted serving off. Compare exact IDs for other providers; for Vertex, compare within the same publisher using the resolved model ID. Refusals SHALL name the field without echoing its value or keys.
+Each `modelBlocklist` SHALL contain at most 128 distinct literal backend IDs within the public-ID bounds. For Vertex, entries SHALL use `<publisher>/<bare-model-id>` with a supported publisher. Admission SHALL reject blocked listed targets even with unlisted serving off. Bedrock SHALL use its target block key for equality and distinctness. Vertex SHALL compare within the same publisher using the resolved model ID. Other providers SHALL compare exact IDs. Refusals SHALL name the field without echoing its value or keys.
 
 #### Scenario: Wrong field type
 - **WHEN** a write supplies either setting with the wrong type
@@ -344,8 +344,12 @@ A saved Bedrock instance SHALL have an explicit lowercase AWS source `region`. A
 - **THEN** admission SHALL refuse the write without a provider probe
 
 #### Scenario: Bedrock inventory-backed serving is not enabled
-- **WHEN** a saved Bedrock provider sets `serveAllModels` to true or a nonempty `modelBlocklist`
-- **THEN** admission SHALL refuse the write
+- **WHEN** a saved Bedrock provider omits `serveAllModels` or sets it to false
+- **THEN** it SHALL serve only explicitly listed models, without depending on inventory
+
+#### Scenario: Bedrock serving settings
+- **WHEN** a saved Bedrock provider sets `serveAllModels` or a nonempty `modelBlocklist` valid for its instance
+- **THEN** admission SHALL accept those settings without a provider probe; absent or false `serveAllModels` SHALL serve only listed models
 
 ### Requirement: Saved Bedrock credential format
 A saved Bedrock credential SHALL be a JSON object encoded as the secure value string. It SHALL contain nonblank `accessKeyId` and `secretAccessKey` strings and MAY include a nonblank `sessionToken` for externally issued temporary credentials. The secure store's raw value limit SHALL apply. Credential strings SHALL NOT be trimmed or rewritten, and header-unsafe control characters SHALL be refused. No alternative credential source SHALL be accepted.
@@ -361,3 +365,18 @@ A saved Bedrock credential SHALL be a JSON object encoded as the secure value st
 #### Scenario: Provider changes credential format
 - **WHEN** the provider at an existing name changes type into or out of Bedrock
 - **THEN** admission SHALL require fresh inline `create` for that slot and SHALL NOT accept a retained value as the new type's credential
+
+### Requirement: Bedrock target block key
+A Bedrock blocklist entry SHALL be a valid saved Bedrock target spelling within the shared public-ID rule. The block key SHALL be the exact case-sensitive bare ID or the leaf of a valid foundation model, system-defined profile, or application profile ARN. Block keys are scoped to the provider instance and SHALL NOT rewrite the saved or invoked literal target.
+
+#### Scenario: Same leaf in different spellings
+- **WHEN** a blocked target appears in a bare ID or valid ARN with the same leaf, even with a different ARN kind, account or region
+- **THEN** listed conflict checks and unlisted selection SHALL treat it as blocked for that instance, without needing inventory
+
+#### Scenario: Duplicate entries or different leaf
+- **WHEN** two entries on one Bedrock provider share the same exact block key
+- **THEN** admission SHALL refuse the duplicate, but a case variant, proper prefix or different profile leaf SHALL NOT be treated as the same key
+
+#### Scenario: Profile points to a blocked foundation model
+- **WHEN** a profile has a different leaf from a blocked foundation model it can route to
+- **THEN** the blocklist SHALL NOT infer a conflict from the profile destination

@@ -164,6 +164,7 @@ export function ModelDrawer({ spec, id, fallbackHealth, readOnly, onSave, onClos
                     <>
                       <CatalogHealthBadge
                         status={status}
+                        bedrock={spec.providers[target.provider]?.type === ProviderType.Bedrock ? 'target' : undefined}
                         vertex={spec.providers[target.provider]?.type === ProviderType.Vertex ? 'target' : undefined}
                       />
                       {!readOnly && (

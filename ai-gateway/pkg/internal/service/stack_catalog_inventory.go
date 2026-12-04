@@ -5,12 +5,16 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 )
 
-const maxListedModelIDs = 512
+const (
+	maxListedModelIDs   = 512
+	bedrockPickerBudget = 30 * time.Second
+)
 
 // ErrCatalogProviderNotFound reports that the checked catalog has no provider by that name.
 var ErrCatalogProviderNotFound = errors.New("gateway service: catalog provider not found")
@@ -20,7 +24,7 @@ type ListingStatus string
 
 const (
 	ListingOK          ListingStatus = ListingStatus(HealthOK)
-	ListingPartial     ListingStatus = "partial"
+	ListingPartial     ListingStatus = ListingStatus(HealthPartial)
 	ListingInvalidKey  ListingStatus = ListingStatus(HealthInvalidKey)
 	ListingUnreachable ListingStatus = ListingStatus(HealthUnreachable)
 	ListingRefused     ListingStatus = ListingStatus(HealthRefused)
@@ -52,12 +56,24 @@ func (c *CatalogHealthChecker) AvailableModels(ctx context.Context, namespace st
 	defer c.release(id)
 
 	containsKey := catalogListingKeyMatcher(stack, file.Catalog, keys)
-	if configured.Type == "vertex" {
-		result, _ := c.vertexInventory(ctx, configured, string(stack.Keys[provider]), nil, containsKey)
-		return result, nil
+	if configured.Type == "bedrock" {
+		return c.bedrockInventory(ctx, configured.Region, file.bedrock[provider], containsKey, bedrockPickerBudget, false), nil
 	}
-	result, _ := c.inventory(ctx, resolveStackProvider(configured, stack, provider), containsKey)
+	result, _ := c.inventoryFor(ctx, stack, file, provider, nil, containsKey)
 	return result, nil
+}
+
+func (c *CatalogHealthChecker) inventoryFor(ctx context.Context, stack StackCatalog, checked checkedStackCatalog, name string, vertexIDs []string, containsKey func(string) bool) (CatalogProviderModels, bool) {
+	configured := checked.Providers[name]
+	switch configured.Type {
+	case "bedrock":
+		result := c.bedrockInventory(ctx, configured.Region, checked.bedrock[name], containsKey, listingProviderTimeout, false)
+		return result, result.Status == ListingOK && ctx.Err() == nil
+	case "vertex":
+		return c.vertexInventory(ctx, configured, string(stack.Keys[name]), vertexIDs, containsKey)
+	default:
+		return c.inventory(ctx, resolveStackProvider(configured, stack, name), containsKey)
+	}
 }
 
 func (c *CatalogHealthChecker) inventory(ctx context.Context, provider config.ResolvedProvider, containsKey func(string) bool) (result CatalogProviderModels, cacheable bool) {

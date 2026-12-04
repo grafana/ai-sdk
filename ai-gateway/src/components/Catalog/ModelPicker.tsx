@@ -1,4 +1,4 @@
-import React, { KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
+import React, { KeyboardEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { IconButton, Input, Text, useFieldContext, useStyles2 } from '@grafana/ui';
@@ -16,6 +16,15 @@ const MESSAGES: Record<ProviderModelListing['status'], string> = {
   notChecked: 'This provider listing is unavailable.',
 };
 
+const BEDROCK_MESSAGES: Record<ProviderModelListing['status'], string> = {
+  ok: 'The Bedrock inventory is empty. You can still enter an ID or ARN.',
+  partial: 'The Bedrock listing is incomplete. You can still enter an exact ID or ARN.',
+  invalidKey: 'Bedrock rejected the saved credential. You can still enter an ID or ARN.',
+  unreachable: 'Bedrock could not be reached. You can still enter an ID or ARN.',
+  refused: 'Bedrock did not return a usable listing. You can still enter an ID or ARN.',
+  notChecked: 'The Bedrock listing was not checked. You can still enter an ID or ARN.',
+};
+
 const VERTEX_EMPTY_MESSAGES: Record<ProviderModelListing['status'], string> = {
   ok: 'No models returned. Enter a model ID manually.',
   partial: 'No suggestions from this listing. Enter a model ID manually.',
@@ -27,6 +36,7 @@ const VERTEX_EMPTY_MESSAGES: Record<ProviderModelListing['status'], string> = {
 
 interface Props {
   label: string;
+  bedrock?: boolean;
   value: string;
   onChange: (id: string) => void;
   onBlur?: () => void;
@@ -36,7 +46,7 @@ interface Props {
 }
 
 /** ModelPicker accepts an exact provider model ID and suggests matches from the saved account. */
-export function ModelPicker({ label, value, onChange, onBlur, disabled, listModels, vertex }: Props) {
+export function ModelPicker({ label, value, onChange, onBlur, disabled, listModels, vertex, bedrock }: Props) {
   const s = useStyles2(getStyles);
   const listId = useId();
   const hintId = useId();
@@ -60,7 +70,7 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
       : listing?.kind === 'failed'
         ? listing.message
         : result && (ids.length === 0 || (!vertex && result.status !== 'ok'))
-          ? (vertex ? VERTEX_EMPTY_MESSAGES : MESSAGES)[result.status]
+          ? (vertex ? VERTEX_EMPTY_MESSAGES : bedrock ? BEDROCK_MESSAGES : MESSAGES)[result.status]
           : undefined;
 
   useEffect(() => {
@@ -68,6 +78,11 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
       activeOption.current?.scrollIntoView?.({ block: 'nearest' });
     }
   }, [active]);
+
+  const invalidate = useCallback(() => {
+    generation.current++;
+  }, []);
+  useEffect(() => invalidate, [invalidate]);
 
   const show = async () => {
     if (open) {
@@ -88,7 +103,7 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
   };
 
   const close = () => {
-    generation.current++;
+    invalidate();
     setListing(undefined);
     setHighlight(-1);
   };
@@ -141,7 +156,7 @@ export function ModelPicker({ label, value, onChange, onBlur, disabled, listMode
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         aria-activedescendant={active === undefined ? undefined : `${listId}-${highlight}`}
-        placeholder="Search or enter a model ID"
+        placeholder={bedrock ? 'Search or enter a Bedrock ID or ARN' : 'Search or enter a model ID'}
         autoComplete="off"
         value={value}
         disabled={disabled}

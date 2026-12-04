@@ -18,8 +18,9 @@ Gateway's catalog format, and you don't need this package to use them. See
 [Store model catalogs in Grafana](../README.md#store-model-catalogs-in-grafana).
 
 Creating a catalog in the app saves the first provider without listed models.
-Providers connected in the app start with **Serve every model** on, so apps can
-call them without listing a model first. Use `instance/model` for ordinary
+Suggestions use the saved credential on demand, never on save. Providers
+other than Bedrock start with **Serve every model** on, so apps can call them
+without listing a model first. Use `instance/model` for ordinary
 providers and `instance/anthropic/model` for Vertex. In this mode, the picker
 adds blocked IDs; Vertex stores them as `anthropic/model`. To add a listed model, turn off **Serve every model**,
 choose or type an exact provider model ID, and select **Add model**. Manual
@@ -67,12 +68,37 @@ for account scoping and blocklist rules.
 
 ### Save a Bedrock provider through the resource API
 
-Use the `ModelCatalog` resource API to connect or rotate a saved Bedrock
-provider. The app does not yet configure Bedrock credentials or unlisted
-models. Use a listed model or alias. The catalog's `config` route shows those
-configured candidates; **Check health** and provider model suggestions report
-`notChecked` for Bedrock without contacting AWS. They do not verify invocation
-access.
+To connect in the app, choose **Amazon Bedrock**, enter the AWS source region,
+access key ID, secret access key, and the session token if your credential has
+one. Grafana stores the whole credential in one secure slot. Use **Rotate
+credential** to replace all parts; leaving the token blank removes it from the
+replacement. Other edits keep the stored credential. Saving is not a connection
+test and does not call AWS. Bedrock starts in listed-only mode.
+
+Browse a saved instance or type an exact model or inference profile ID or ARN.
+Prefer the ARN for an application profile. **Check health** makes bounded
+read-only calls to the Bedrock control plane. `bedrock:ListFoundationModels`
+and `bedrock:ListInferenceProfiles` grant those separate listing operations.
+A partial result preserves the observed IDs; unobserved targets are not
+checked. Even a complete listing does not verify inference access, Converse
+compatibility, quotas, or billing. Manual IDs and aliases do not need listing
+permissions.
+
+The Bedrock picker has up to 30 seconds for both listing sources and any
+continuation pages combined. Each upstream request still has 10 seconds to
+return headers, and an earlier caller deadline or cancellation takes precedence.
+A slow browse can occupy a shared listing slot for longer; the admission and
+page limits, health checks, and discovery budgets are unchanged.
+
+If you enable **Serve every model**, use `aws/amazon.nova-lite-v1:0` (where
+`aws` is the saved instance) or `aws/<ARN>`. Listed IDs and aliases win lookup.
+On that instance, blocking `amazon.nova-lite-v1:0` also blocks
+`arn:aws:bedrock:us-east-2::foundation-model/amazon.nova-lite-v1:0`. The exact
+case-sensitive final ID is shared by the short spelling and supported ARNs;
+distinct ARNs with the same final ID also match. A profile's own ID is not its
+destination model's ID. This blocklist is not a catalog-wide policy or a
+substitute for IAM. An existing listed target must be removed or retargeted
+before a conflicting block can be saved.
 
 For example, create the following resource in your stack namespace (replace
 the dummy credentials before sending the request over HTTPS):
@@ -113,7 +139,9 @@ There is no custom Bedrock endpoint or fallback to the deployment's AWS
 identity. See [Converse permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html)
 and [cross-region profile permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html).
 
-Before rolling back to a plugin without saved Bedrock support, repoint or
+Before rolling back to a plugin with saved Bedrock but no unlisted Bedrock
+support, disable unlisted serving and clear its blocklist. Before rolling
+back to a plugin without saved Bedrock support, repoint or
 remove affected targets, then remove the provider and its secure slot in the
 same catalog update. This requires Grafana's plugin-kind secure storage;
 [the Grafana Cloud limitation](../README.md#call-a-stored-catalog) is unchanged.

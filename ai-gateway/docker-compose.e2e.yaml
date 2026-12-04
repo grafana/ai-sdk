@@ -29,6 +29,7 @@ services:
     volumes:
       - ./tests/native-proxy.mjs:/srv/native-proxy.mjs:ro
       - ./test/providerwire-v4/native-provider-proxy.ts:/srv/native-provider-proxy.ts:ro
+      - ./test/providerwire-v4/native-bedrock.ts:/srv/native-bedrock.ts:ro
       - ${E2E_NATIVE_PROXY_CERTIFICATES:?run the end-to-end tests through scripts/e2e.sh}:/etc/native-proxy:ro
     depends_on:
       - fake-anthropic

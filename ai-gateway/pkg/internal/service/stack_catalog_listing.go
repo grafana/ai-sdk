@@ -56,12 +56,17 @@ func catalogListingKeyMatcher(stack StackCatalog, file stackcatalog.Catalog, key
 			}
 		}
 	}
+	for _, provider := range file.Providers {
+		if provider.Type == "bedrock" {
+			return listingKeyMatcher(bedrockListingForms(keys))
+		}
+	}
 	return listingKeyMatcher(keys)
 }
 
 func supportsCatalogListing(providerType string) bool {
 	switch providerType {
-	case "anthropic", "openai", "openai-compatible", "vertex":
+	case "anthropic", "bedrock", "openai", "openai-compatible", "vertex":
 		return true
 	default:
 		return false
@@ -75,8 +80,6 @@ func (c *CatalogHealthChecker) walkListing(ctx context.Context, p config.Resolve
 	base, path, pages := p.BaseURL, "models", 1
 	custom := base != ""
 	switch p.Type {
-	case "bedrock":
-		return HealthNotChecked, false, true
 	case "anthropic":
 		path, pages = "v1/models", listingAnthropicPages
 		if !custom {

@@ -79,7 +79,7 @@ flowchart LR
   ts --> host
   chatclient --> host
   msgclient --> host
-  admin -->|Check health after create or on request; open model suggestions| host
+  admin -->|Request health or open model suggestions| host
   host --> health
   health -->|shared catalog checks| stack
   host --> discovery
@@ -289,10 +289,11 @@ sequenceDiagram
    a configured route. A stack-catalog selection follows the same rules over
    one stored catalog: it checks the catalog on every request, refuses
    `gateway.byok`, and constructs only the candidates its chain attempts, with
-   that catalog's credentials. Saved Bedrock uses only its own SigV4 bundle
-   and configured source region for explicitly listed targets. Its inventory
-   and health are not checked. For providers that allow unlisted targets, an
-   unmatched ID can name an enabled instance and an unblocked model as `instance/model`, or `instance/anthropic/model` for Vertex,
+   that catalog's credentials. Saved Bedrock signs Converse and bounded
+   control-plane lists with its own SigV4 bundle and configured source region.
+   Health reports listing evidence only; neither saving nor invoking runs a
+   listing. An unmatched ID can name an enabled instance and an unblocked
+   model as `instance/model`, or `instance/anthropic/model` for Vertex,
    within the public-ID bounds. The unlisted candidate inherits no Anthropic
    policies, even when a listed candidate has the same destination. A Vertex
    connection has no publisher; the target names it alongside the bare model

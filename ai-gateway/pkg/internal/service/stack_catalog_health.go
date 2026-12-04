@@ -33,6 +33,7 @@ const (
 	HealthUnreachable  HealthStatus = "unreachable"
 	HealthRefused      HealthStatus = "refused"
 	HealthNotChecked   HealthStatus = "notChecked"
+	HealthPartial      HealthStatus = "partial"
 )
 
 // ModelHealth reports listing outcomes in catalog target order.
@@ -53,6 +54,7 @@ type healthCatalogID struct{ namespace, name string }
 type CatalogHealthChecker struct {
 	transport http.RoundTripper
 	endpoints outbound.CustomEndpoints
+	now       func() time.Time
 	mu        sync.Mutex
 	active    map[healthCatalogID]struct{}
 }
@@ -61,7 +63,7 @@ type CatalogHealthChecker struct {
 // requests. A catalog whose custom endpoints aren't all in endpoints is
 // refused before any listing request.
 func NewCatalogHealthChecker(transport http.RoundTripper, endpoints outbound.CustomEndpoints) *CatalogHealthChecker {
-	return &CatalogHealthChecker{transport: transport, endpoints: endpoints, active: make(map[healthCatalogID]struct{})}
+	return &CatalogHealthChecker{transport: transport, endpoints: endpoints, now: time.Now, active: make(map[healthCatalogID]struct{})}
 }
 
 // Check uses only the checked stored catalog and its decrypted keys.
@@ -102,9 +104,12 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 			for i := worker; i < len(results) && ctx.Err() == nil; i += healthProviderWorkers {
 				name := probeNames[i]
 				configured := file.Providers[name]
-				if configured.Type == "vertex" {
+				switch configured.Type {
+				case "bedrock":
+					results[i] = c.bedrockHealth(ctx, configured.Region, file.bedrock[name], targets[name], containsKey)
+				case "vertex":
 					results[i] = c.vertexHealth(ctx, configured, string(stack.Keys[name]))
-				} else {
+				default:
 					results[i] = c.list(ctx, resolveStackProvider(configured, stack, name), targets[name], containsKey)
 				}
 			}
