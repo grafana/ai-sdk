@@ -1,7 +1,7 @@
 # Grafana AI Gateway
 
 Grafana AI Gateway is a Grafana app that gives your applications one API for
-models from Anthropic, OpenAI and OpenAI-compatible providers. You publish
+models from Anthropic, Amazon Bedrock Converse, OpenAI and OpenAI-compatible providers. You publish
 models under stable names, with aliases and fallbacks, and keep provider keys
 in Grafana's configuration. Applications call the Gateway through your Grafana
 instance with a Grafana credential, using the
@@ -91,6 +91,12 @@ Each model needs a `name` and a `primary` provider and model. Applications
 select it by its ID, such as `balanced`, or by one of its `aliases`. When the
 primary model fails before it starts answering, the Gateway tries the
 `fallback` models in order.
+
+### Configure an operator Bedrock model
+
+Bedrock Converse is available in the operator catalog only. It uses the
+deployment's AWS workload credentials. See
+[Bedrock configuration and IAM prerequisites](../docs/providers/grafana-gateway.md#configure-an-operator-bedrock-model).
 
 ### Allow Anthropic server-side fallbacks
 
@@ -419,7 +425,8 @@ format, not the Gateway's.
 | Requests running at once | Grafana |
 | Process memory | The container memory limit |
 | 8 provider attempts per request: a model's primary and fallbacks, or the provider keys a request brings for the selected provider | Gateway |
-| 16 MiB per provider response that is not streamed, after decompression | Gateway |
+| 16 MiB per decoded non-streamed provider response; for Bedrock, also applies to every error response | Gateway |
+| 16 MiB per native Bedrock ConverseStream event frame | Bedrock adapter |
 | 10 seconds for a provider to send response headers; provider redirects are not followed | Gateway |
 | 30 seconds without activity in a stream | Gateway |
 | 64 KiB model catalog; 1,024 model IDs and aliases in total, 128 aliases and 7 fallbacks per model; 320 ASCII bytes per public model ID and alias; 2,048 bytes per `name`, `description`, `providerName`, each `provider` and `model` value and each `serverFallbacks.models` entry | Gateway, at startup |

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -159,6 +160,40 @@ func TestNew_ValidatesBeforeSecrets(t *testing.T) {
 				assert.NotContains(t, logs, private)
 			}
 		})
+	}
+}
+
+func TestNew_BedrockDoesNotRetrieveWorkloadCredentials(t *testing.T) {
+	var calls atomic.Int64
+	credentials := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer credentials.Close()
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "AWS_") {
+			t.Setenv(name, "")
+		}
+	}
+	dir := t.TempDir()
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", dir+"/credentials")
+	t.Setenv("AWS_CONFIG_FILE", dir+"/config")
+	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", credentials.URL)
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", credentials.URL)
+	for _, region := range []string{"us-east-2", "invalid.region"} {
+		env := newStartupEnvironment(t, "")
+		env.values["GF_PLUGIN_MODEL_CATALOG"] = "providers:\n  aws: {type: bedrock, region: " + region + "}\nmodels:\n  assistant:\n    name: Assistant\n    primary: {provider: aws, model: 'amazon.nova-lite-v1:0'}"
+		gw, _, err := env.start(t)
+		if region == "us-east-2" {
+			require.NoError(t, err)
+			assert.False(t, gw.Idle())
+		} else {
+			require.ErrorContains(t, err, ".region")
+		}
+		assert.Empty(t, env.secrets)
+		assert.Zero(t, calls.Load())
 	}
 }
 

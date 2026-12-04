@@ -3,12 +3,14 @@
 Suppose your application asks the public model `assistant` to summarize an
 incident. The application knows the Gateway URL and its own access credentials.
 The operator decides whether `assistant` calls direct Anthropic, Claude on
-Vertex AI, OpenAI Responses, or an OpenAI-compatible service, and whether it
-has backup models. On this configured-account path, the application does not
-need the operator's provider credentials. A Vertex connection supplies the
-account and location; each model target supplies its publisher and native
-model ID. Clients can keep using the same alias. The separate Cloud path accepts caller-supplied Anthropic or OpenAI
-credentials for each request (BYOK).
+Vertex AI, Amazon Bedrock Converse, OpenAI Responses, or an OpenAI-compatible
+service, and whether it has backup models. On this configured-account path,
+the application does not need the operator's provider credentials. A Vertex
+connection supplies the account and location; each model target supplies its
+publisher and native model ID. Bedrock uses the plugin deployment's AWS
+workload credentials. Clients can keep using the same alias. The separate Cloud
+path accepts caller-supplied Anthropic, OpenAI, or Vertex credentials for each
+request (BYOK).
 
 The protocol the client speaks and the provider the Gateway calls are separate
 choices. They still need compatible capabilities: translating a request does
@@ -56,7 +58,7 @@ flowchart LR
       select[Account-access selection]
       catalog[Public model catalog]
       stack[Stack catalog from the route's ModelCatalog]
-      byok[Cloud request accounts: Anthropic or OpenAI]
+      byok[Cloud request accounts: Anthropic, OpenAI or Vertex]
       compose[Request routing: models, order, only]
       logical[Logical model observation]
       extensions[Extension pipeline]
@@ -65,9 +67,10 @@ flowchart LR
     end
     subgraph outbound[Outbound provider adapters]
       anthropic[Anthropic Messages]
-      vertex[Claude on Vertex AI: operator and saved catalogs]
+      vertex[Claude on Vertex AI]
       openai[OpenAI Responses]
       compatible[OpenAI-compatible Chat Completions]
+      bedrock[Amazon Bedrock Converse with workload SigV4]
     end
   end
   apis[Upstream model APIs]
@@ -105,10 +108,12 @@ flowchart LR
   tenantcfg -->|read as the plugin| grafanaapi
   byok --> anthropic
   byok --> openai
+  byok --> vertex
   routing --> anthropic --> apis
   routing --> vertex --> apis
   routing --> openai --> apis
   routing --> compatible --> apis
+  routing -->|Operator catalog only| bedrock --> apis
 ```
 
 The plugin backend composes its routes from one route table. Each entry names a
@@ -446,9 +451,11 @@ Each resource limit has one owner. Grafana's plugin host owns the request
 deadline, the request size, admission and, through the container, process
 memory. The Gateway keeps only what it owns: 8 provider attempts per request,
 checked when the catalog loads, when request keys are decoded and when routing
-controls compose a chain; 16 MiB per
-decompressed provider response that is not a stream, in the model transport;
-and stream idle time and cleanup in the execution runtime. No API adapter
+controls compose a chain; 16 MiB per decoded non-streamed provider response;
+and stream idle time and cleanup in the execution runtime. Bedrock unary and
+error responses keep the body limit even if they claim a streaming media type.
+Successful ConverseStream responses are decoded incrementally and bounded by
+frame size and the call lifecycle. No API adapter
 rejects or truncates output because of its size. See the
 [limits](../../ai-gateway/README.md#limits) for the full list.
 
@@ -469,8 +476,11 @@ See [execution overviews and failures](../providers/grafana-gateway.md#inspect-e
 for access and privacy boundaries, and
 [operator observability](../../ai-gateway/docs/text-observability.md) for logs,
 metrics, and exporters. Native diagnostics can contain provider-authored text;
-summary redaction protects the configured keys and a stack-catalog call's own
-catalog keys, but is not a general filter for generated content or secrets.
+summary redaction protects configured API keys, a stack-catalog call's own
+keys, and signing material for the current Bedrock attempt. It does not filter
+generated content. The pinned TypeScript Gateway client's request metadata may
+retain caller-supplied BYOK credentials; do not log the client-owned request
+body.
 
 ## Existing code versus deployed capabilities
 
