@@ -104,8 +104,8 @@ func TestValidator_AnthropicPolicies(t *testing.T) {
 		{name: "allows both policies", model: "other", allowDefault: true},
 		{name: "distinct Anthropic instance blocklist", model: blocked, blockProvider: "other-claude", allowDefault: true},
 		{name: "exact match only", model: blocked + "-new", blockProvider: "anthropic"},
-		{name: "blocked explicit model", model: blocked, blockProvider: "anthropic", want: "primary.serverFallbacks.models[0] conflicts"},
-		{name: "default with blocklist while off", allowDefault: true, blockProvider: "anthropic", want: "primary.serverFallbacks.allowDefault is incompatible"},
+		{name: "blocked explicit model", model: blocked, blockProvider: "anthropic", want: "modelcatalog: models.balanced.primary.serverFallbacks.models[0] conflicts with providers.anthropic.modelBlocklist[0]"},
+		{name: "default with blocklist while off", allowDefault: true, blockProvider: "anthropic", want: "modelcatalog: models.balanced.primary.serverFallbacks.allowDefault is incompatible with providers.anthropic.modelBlocklist"},
 		{name: "policy on another provider type", fallback: true, model: "other", want: "fallback[0].serverFallbacks is only supported for anthropic"},
 		{name: "empty versions is not omission", model: "other", versions: []string{}, want: "primary.skills.allow[0].versions must not be empty"},
 	} {
