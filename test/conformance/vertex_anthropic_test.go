@@ -104,7 +104,7 @@ func TestVertexAnthropicDifferential(t *testing.T) {
 					MaxOutputTokens: &maxTokens,
 					Tools:           []provider.Tool{{Type: provider.ToolTypeFunction, Name: "json", Description: "Return the forecast.", InputSchema: json.RawMessage(`{"type":"object","properties":{"elements":{"type":"array"}},"required":["elements"],"additionalProperties":false}`)}},
 				},
-				Stream: tc.stream, Response: vertexAnthropicResponse(fixture, tc.stream),
+				Stream: tc.stream, Response: vertexAnthropicResponse(t, fixture, tc.stream),
 			}
 			ts := runTSVertexAnthropic(t, input)
 			goReplay := runGoVertexAnthropic(t, input, nil)
@@ -129,12 +129,13 @@ func TestVertexAnthropicDifferential(t *testing.T) {
 	}
 }
 
-func vertexAnthropicResponse(fixture []byte, stream bool) []byte {
+func vertexAnthropicResponse(t *testing.T, fixture []byte, stream bool) []byte {
+	t.Helper()
 	if !stream {
 		return fixture
 	}
 	w := httptest.NewRecorder()
-	(SSEFraming{}).WriteFixture(w, fixture)
+	writeFixtureForTest(t, SSEFraming{}, w, fixture)
 	return w.Body.Bytes()
 }
 
@@ -371,7 +372,7 @@ func checkVertexAnthropicNegativeControls(t *testing.T, input vertexAnthropicInp
 	t.Run("lost-delta", func(t *testing.T) {
 		line := []byte("{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"}\"}}\n")
 		require.Equal(t, 1, bytes.Count(fixture, line))
-		input.Response = vertexAnthropicResponse(bytes.Replace(fixture, line, nil, 1), true)
+		input.Response = vertexAnthropicResponse(t, bytes.Replace(fixture, line, nil, 1), true)
 		got := runGoVertexAnthropic(t, input, nil)
 		err := compareVertexStream(t, tsOutput, got.Output)
 		require.ErrorContains(t, err, "vertex stream ordered parts")
@@ -395,7 +396,7 @@ func checkVertexAnthropicNegativeControls(t *testing.T, input vertexAnthropicInp
 			changed++
 		}
 		require.Equal(t, 1, changed)
-		input.Response = vertexAnthropicResponse(bytes.Join(lines, []byte("\n")), true)
+		input.Response = vertexAnthropicResponse(t, bytes.Join(lines, []byte("\n")), true)
 		got := runGoVertexAnthropic(t, input, nil)
 		err := compareVertexStream(t, tsOutput, got.Output)
 		require.ErrorContains(t, err, "vertex stream finish usage")

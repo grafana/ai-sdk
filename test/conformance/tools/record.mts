@@ -23,6 +23,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { convertToModelMessages, streamText, stepCountIs } from "ai";
+import { captureBedrockFixture } from "./bedrock-framing.mts";
 import {
   type RequestSnapshot,
   type TestCase,
@@ -155,13 +156,15 @@ async function startRecordingProxy(
 
 // makeBedrockFetchTap returns a fetch implementation that delegates to the
 // real fetch (so SigV4 signing stays valid against bedrock-runtime) and tees
-// the response body into a buffer that's reported to onResponse on stream
+// the response body into a capture stream reported to onResponse on stream
 // completion. Used in place of the HTTP proxy for Bedrock recording because
 // SigV4 signs the request URL — proxying through 127.0.0.1 breaks the
 // canonical request hash.
 export function makeBedrockFetchTap(
   onResponse: (index: number, body: string) => void,
-  onRequest: (index: number, request: RequestSnapshot) => void
+  onRequest: (index: number, request: RequestSnapshot) => void,
+  fixture = "Bedrock recording",
+  onCaptureError?: (error: Error) => void,
 ): { fetch: typeof fetch; waitForCaptures: () => Promise<void> } {
   let callIndex = 0;
   const capturePromises: Promise<void>[] = [];
@@ -202,21 +205,19 @@ export function makeBedrockFetchTap(
     }
 
     const realResponse = await fetch(input, init);
-    if (!realResponse.body) {
-      return realResponse;
-    }
-    const [forwardStream, captureStream] = realResponse.body.tee();
+    const [forwardStream, captureStream] = realResponse.ok && realResponse.body
+      ? realResponse.body.tee()
+      : [realResponse.body, null];
     const capturePromise = (async () => {
-      const reader = captureStream.getReader();
-      const chunks: Uint8Array[] = [];
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        if (value) chunks.push(value);
+      try {
+        if (!realResponse.ok) throw new Error(`HTTP ${realResponse.status}`);
+        if (!captureStream) throw new Error("frame 1 (byte 0): missing response body");
+        onResponse(idx, await captureBedrockFixture(captureStream));
+      } catch (cause) {
+        const error = new Error(`${fixture}, step ${idx + 1}: ${cause}`, { cause });
+        onCaptureError?.(error);
+        throw error;
       }
-      const buf = Buffer.concat(chunks.map((u) => Buffer.from(u)));
-      const lines = decodeBedrockEventStreamToJSONLines(buf);
-      onResponse(idx, lines.join("\n") + "\n");
     })();
     capturePromise.catch(() => {});
     capturePromises.push(capturePromise);
@@ -230,78 +231,6 @@ export function makeBedrockFetchTap(
     fetch: tappedFetch,
     waitForCaptures: () => Promise.all(capturePromises).then(() => undefined),
   };
-}
-
-// decodeBedrockEventStreamToJSONLines walks an AWS Smithy event-stream
-// payload and emits one JSON line per event frame, mirroring the upstream
-// __fixtures__ format `{"<eventType>": {...inner JSON...}}`.
-function decodeBedrockEventStreamToJSONLines(buf: Buffer): string[] {
-  const out: string[] = [];
-  let off = 0;
-  while (off + 12 <= buf.length) {
-    const totalLen = buf.readUInt32BE(off);
-    const headersLen = buf.readUInt32BE(off + 4);
-    if (off + totalLen > buf.length) break;
-
-    const headersStart = off + 12;
-    const payloadStart = headersStart + headersLen;
-    const payloadEnd = off + totalLen - 4;
-
-    let eventType = "unknown";
-    let i = headersStart;
-    while (i < payloadStart) {
-      const nameLen = buf[i];
-      i += 1;
-      const name = buf.subarray(i, i + nameLen).toString("ascii");
-      i += nameLen;
-      const valueType = buf[i];
-      i += 1;
-      if (valueType === 7 || valueType === 6) {
-        const valueLen = buf.readUInt16BE(i);
-        i += 2;
-        const value = buf.subarray(i, i + valueLen).toString("utf8");
-        i += valueLen;
-        if (name === ":event-type") {
-          eventType = value;
-        }
-      } else {
-        // Skip non-string typed headers by consuming the value bytes.
-        const skip = headerValueSize(valueType);
-        i += skip;
-      }
-    }
-
-    const payload = buf.subarray(payloadStart, payloadEnd).toString("utf8");
-    try {
-      const inner = JSON.parse(payload);
-      out.push(JSON.stringify({ [eventType]: inner }));
-    } catch {
-      // Skip undecodable payloads.
-    }
-    off += totalLen;
-  }
-  return out;
-}
-
-function headerValueSize(valueType: number): number {
-  switch (valueType) {
-    case 0:
-    case 1:
-      return 0;
-    case 2:
-      return 1;
-    case 3:
-      return 2;
-    case 4:
-      return 4;
-    case 5:
-    case 8:
-      return 8;
-    case 9:
-      return 16;
-    default:
-      return 0;
-  }
 }
 
 // --- Test Case Discovery (recorded/ only) ---
@@ -499,7 +428,9 @@ export async function recordTestCase(tc: TestCase, targetBase = PROVIDER_BASE_UR
   let close: () => Promise<void> = async () => {};
   let waitForCaptures: () => Promise<void> = async () => {};
   let bedrockFetch: typeof fetch | undefined;
-  if (tc.provider === "bedrock") {
+  const bedrockAbort = tc.provider === "bedrock" ? new AbortController() : undefined;
+  const captureFailure = bedrockAbort ? Promise.withResolvers<never>() : undefined;
+  if (bedrockAbort && captureFailure) {
     // Bedrock cannot use a host-changing HTTP proxy because SigV4 binds
     // the signature to the URL host. Use a fetch tap instead.
     const tap = makeBedrockFetchTap(
@@ -511,7 +442,12 @@ export async function recordTestCase(tc: TestCase, targetBase = PROVIDER_BASE_UR
           index,
           normalizeRecordingSnapshot(request, resolved.replacements),
         );
-      }
+      },
+      tc.dir,
+      error => {
+        captureFailure.reject(error);
+        bedrockAbort.abort(error);
+      },
     );
     bedrockFetch = tap.fetch;
     waitForCaptures = tap.waitForCaptures;
@@ -554,7 +490,7 @@ export async function recordTestCase(tc: TestCase, targetBase = PROVIDER_BASE_UR
         // Bedrock SigV4 binds signatures to the URL host. Instead of
         // routing through a local proxy, we use a custom fetch that
         // delegates to the real Bedrock endpoint and tees the response
-        // body into our fixture buffer.
+        // body for fixture capture.
         const provider = createAmazonBedrock({
           region: process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION ?? "us-east-1",
           fetch: bedrockFetch,
@@ -585,15 +521,18 @@ export async function recordTestCase(tc: TestCase, targetBase = PROVIDER_BASE_UR
 
     const output = buildOutput(cfg);
 
-    const result = streamText(buildStreamTextOptions(cfg, {
-      model,
-      messages,
-      prompt: cfg.prompt,
-      tools,
-      output,
-      stopWhen: stepCountIs(stopWhenStepCount),
-      generateId: mockId("id"),
-    }) as Parameters<typeof streamText>[0]);
+    const result = streamText({
+      ...buildStreamTextOptions(cfg, {
+        model,
+        messages,
+        prompt: cfg.prompt,
+        tools,
+        output,
+        stopWhen: stepCountIs(stopWhenStepCount),
+        generateId: mockId("id"),
+      }),
+      abortSignal: bedrockAbort?.signal,
+    } as Parameters<typeof streamText>[0]);
 
     const uiStream = result.toUIMessageStream(cfg.streamOptions ?? {});
 
@@ -601,11 +540,15 @@ export async function recordTestCase(tc: TestCase, targetBase = PROVIDER_BASE_UR
     const normalizeSourceId =
       tc.provider === "openai" ? createSourceIdNormalizer() : (chunk: unknown) => chunk;
     let streamFailed = false;
-    for await (const chunk of uiStream) {
-      streamFailed ||= chunk.type === "error" || chunk.type === "abort";
-      chunks.push(normalizeSourceId(chunk));
-    }
-    await waitForCaptures();
+    const collect = async () => {
+      for await (const chunk of uiStream) {
+        streamFailed ||= chunk.type === "error" || chunk.type === "abort";
+        chunks.push(normalizeSourceId(chunk));
+      }
+      await waitForCaptures();
+    };
+    if (captureFailure) await Promise.race([collect(), captureFailure.promise]);
+    else await collect();
 
     if (tc.provider !== "bedrock" &&
         (streamFailed || (await result.steps).some(step => step.finishReason === "error"))) {
@@ -657,6 +600,7 @@ export async function recordTestCase(tc: TestCase, targetBase = PROVIDER_BASE_UR
       `  OK: ${sortedKeys.length} fixture(s), ${requestSnapshots.size} request(s), ${chunks.length} chunks`
     );
   } finally {
+    bedrockAbort?.abort();
     await close();
   }
 }
