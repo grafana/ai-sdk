@@ -69,7 +69,7 @@ test('Claude Code hero copies the selected catalog launch and admin request with
       await browser.goto(prefixRoute(ROUTES.ConnectCodingAgents));
       const hero = browser.getByRole('region', title);
       const models = hero.getByRole('combobox', { name: 'Model ID or alias' });
-      await expect(hero.getByRole('combobox', { name: 'Coding agent' })).toHaveValue('Claude Code');
+      await expect(hero.getByRole('combobox', { name: 'Coding agent' })).toHaveValue('claude-code');
       await chooseCatalog(browser, first);
       await expect(hero.getByText(/Preview: stock Claude Code/)).toBeVisible();
       await expect(models).toHaveValue(`${firstModel.id} (model ID)`);

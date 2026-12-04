@@ -360,12 +360,23 @@ function ConnectCodingAgents() {
               {profiles[agent].name} setup
             </Text>
             <Field label="Coding agent" noMargin>
-              <Combobox
+              <select
                 id="coding-agent-profile"
-                options={agents}
+                className={s.agentSelect}
                 value={agent}
-                onChange={(option) => setAgent(option.value)}
-              />
+                onChange={(event) => {
+                  const selected = agents.find(({ value }) => value === event.currentTarget.value);
+                  if (selected) {
+                    setAgent(selected.value);
+                  }
+                }}
+              >
+                {agents.map(({ value, label }) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
             </Field>
           </div>
           {agent !== 'claude-code' && (
