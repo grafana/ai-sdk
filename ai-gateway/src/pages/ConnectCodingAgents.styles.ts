@@ -72,6 +72,10 @@ export const getStyles = (theme: GrafanaTheme2) => {
       [theme.breakpoints.down('sm')]: { gridTemplateColumns: 'minmax(0, 1fr)' },
     }),
     modelID: css({
+      display: 'block',
+      minWidth: 0,
+      margin: 0,
+      whiteSpace: 'normal',
       overflowWrap: 'anywhere',
       fontFamily: theme.typography.fontFamilyMonospace,
       fontSize: theme.typography.sm.fontSize,

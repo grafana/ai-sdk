@@ -6,7 +6,30 @@ import { API_GROUP, API_VERSION, prefixRoute, ROUTES } from '../src/constants';
 const GATEWAY = `/apis/${API_GROUP}/${API_VERSION}`;
 const CATALOGS = `${GATEWAY}/namespaces/default/modelcatalogs`;
 const SENTINEL = 'e2e-catalog-sentinel-key-coding-agents';
-const LONG_ALIAS = 'synthetic-'.repeat(17) + 'long-model-alias';
+const LONG_ALIAS_SUFFIX = 'long-model-alias';
+const LONG_ALIAS = 'synthetic-'.repeat(17) + LONG_ALIAS_SUFFIX;
+
+async function expectHorizontalFit(target: Locator, label: string, checkContents = false) {
+  const bounds = await target.evaluate((element) => {
+    const { left, right } = element.getBoundingClientRect();
+    return {
+      left,
+      right,
+      viewportWidth: document.documentElement.clientWidth,
+      clientWidth: element.clientWidth,
+      scrollWidth: element.scrollWidth,
+      whiteSpace: getComputedStyle(element).whiteSpace,
+      display: getComputedStyle(element).display,
+    };
+  });
+  const geometry = `${label}: ${JSON.stringify(bounds)}`;
+  expect(bounds.left, geometry).toBeGreaterThanOrEqual(0);
+  expect(bounds.right, geometry).toBeLessThanOrEqual(bounds.viewportWidth + 1);
+  if (checkContents) {
+    expect(bounds.clientWidth, geometry).toBeGreaterThan(0);
+    expect(bounds.scrollWidth, geometry).toBeLessThanOrEqual(bounds.clientWidth + 1);
+  }
+}
 
 async function attachCapture(content: Locator, testInfo: TestInfo, name: 'desktop-light' | 'desktop-dark' | 'narrow') {
   await expect(content).not.toContainText(SENTINEL);
@@ -113,26 +136,29 @@ for (const role of BROWSER_ROLES) {
         await expect(pi).toBeChecked();
 
         await browser.setViewportSize({ width: 390, height: 900 });
-        await model.fill(LONG_ALIAS);
+        await model.scrollIntoViewIfNeeded();
+        await model.click();
+        await expect(model).toHaveAttribute('aria-expanded', 'true');
+        await model.fill(LONG_ALIAS_SUFFIX);
         const longOption = browser.getByRole('option', { name: `${LONG_ALIAS} (alias for balanced)`, exact: true });
-        await expect(longOption).toBeInViewport({ ratio: 0.95 });
+        await longOption.scrollIntoViewIfNeeded();
+        await expect(longOption, 'long alias popup option is visible after scrolling').toBeInViewport({ ratio: 0.95 });
+        await expectHorizontalFit(longOption, 'long alias option');
         await longOption.click();
         await expect(model).toHaveValue(`${LONG_ALIAS} (alias for balanced)`);
         const selected = content.getByText(LONG_ALIAS, { exact: true });
         const copyURL = content.getByRole('button', { name: `Copy the URL of ${name}` });
         await expect(selected).toBeVisible();
         await expect(copyURL).toBeVisible();
-        for (const target of [content, agents, catalogPicker, model, selected, url, copyURL]) {
-          expect(
-            await target.evaluate((element) => {
-              const { left, right } = element.getBoundingClientRect();
-              return left >= 0 && right <= document.documentElement.clientWidth + 1;
-            })
-          ).toBe(true);
-        }
-        for (const target of [content, agents, selected, url]) {
-          expect(await target.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
-        }
+        await expect(selected).toHaveCSS('white-space', 'normal');
+        await expect(url).toHaveCSS('white-space', 'normal');
+        await expectHorizontalFit(content, 'page content', true);
+        await expectHorizontalFit(agents, 'agent tiles', true);
+        await expectHorizontalFit(catalogPicker, 'saved catalog picker');
+        await expectHorizontalFit(model, 'model picker');
+        await expectHorizontalFit(selected, 'selected model summary', true);
+        await expectHorizontalFit(url, 'catalog URL', true);
+        await expectHorizontalFit(copyURL, 'copy URL button');
         await browser.setViewportSize({ width: 390, height: 1700 });
         await attachCapture(pluginPage, testInfo, 'narrow');
         await browser.setViewportSize({ width: 1440, height: 1000 });
