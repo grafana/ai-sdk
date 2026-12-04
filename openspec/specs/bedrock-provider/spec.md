@@ -330,12 +330,17 @@ When a non-streaming Converse response reports `stopReason: guardrail_intervened
 
 ### Requirement: Top-level Converse provider option pass-through
 
-The provider SHALL pass additional raw `amazonBedrock` properties to the Converse request top level. Absent/null `amazonBedrock` SHALL fall back to legacy `bedrock`; non-null modern options SHALL take complete precedence without merging. `reasoningConfig`, `additionalModelRequestFields`, `serviceTier`, `structuredOutputMode`, and `requestMetadata` SHALL be excluded from direct pass-through so specialized conversion remains authoritative.
+The provider SHALL pass unmatched `amazonBedrock` properties to the Converse request top level without changing their names or interpreting their values. Absent/null `amazonBedrock` SHALL fall back to legacy `bedrock`; non-null modern options SHALL take complete precedence without merging. `reasoningConfig`, `additionalModelRequestFields`, `serviceTier`, `structuredOutputMode`, and `requestMetadata` SHALL be excluded from direct pass-through so specialized conversion remains authoritative.
 
 #### Scenario: Guardrail configuration pass-through
 
 - **WHEN** raw `amazonBedrock` provider options include `guardrailConfig` with identifier, version, trace, and stream processing mode fields
 - **THEN** the request body includes the unchanged `guardrailConfig` object at the top level
+
+#### Scenario: Forwarded known options
+
+- **WHEN** a caller supplies supported call-level `anthropicBeta` or `cachePoint` options
+- **THEN** the request includes their typed values under their canonical top-level names
 
 #### Scenario: Legacy namespace pass-through
 
@@ -1180,7 +1185,7 @@ Bedrock Converse prompt-conversion errors whose registered upstream counterpart 
 
 ### Requirement: Converse request metadata
 
-The provider SHALL expose optional string-to-string request metadata as `BedrockOptions.RequestMetadata` and accept equivalent raw options. Both Converse APIs SHALL send it at the request top level, with nil omitted and empty maps retained. Selected raw metadata SHALL be validated before HTTP without exposing its contents in errors. Existing namespace precedence and duplicate raw member last-value semantics SHALL be preserved.
+The provider SHALL expose optional string-to-string request metadata as `BedrockOptions.RequestMetadata` and accept equivalent raw options. Both Converse APIs SHALL send it at the request top level as `requestMetadata`, with nil omitted and empty maps retained. Selected raw metadata SHALL be validated before HTTP without exposing its contents in errors. Application metadata keys SHALL be preserved as supplied.
 
 #### Scenario: Typed and raw string metadata
 
@@ -1207,9 +1212,8 @@ The provider SHALL expose optional string-to-string request metadata as `Bedrock
 
 #### Scenario: Ordinary JSON member matching
 
-- **WHEN** raw metadata uses a case-insensitive struct-field spelling or duplicate members
-- **THEN** decoding follows ordinary encoding/json struct-field matching, and the last duplicate field or record entry wins
-- **AND** valid typed metadata uses canonical requestMetadata spelling when emitted
+- **WHEN** a caller supplies a canonical raw `requestMetadata` object or serializes typed options with metadata
+- **THEN** the option field is named `requestMetadata`, and ordinary JSON decoding preserves the application keys inside the map
 
 #### Scenario: SDK does not add service limits
 
