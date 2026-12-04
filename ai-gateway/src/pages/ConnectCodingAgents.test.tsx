@@ -82,7 +82,8 @@ function serverError(status: number) {
 
 function expectNoSetup() {
   expect(setup).not.toHaveBeenCalled();
-  expect(screen.queryByRole('button', { name: /copy the url/i })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /copy claude code launch/i })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /copy access request/i })).not.toBeInTheDocument();
   expect(screen.queryByText(/session insights/i)).not.toBeInTheDocument();
 }
 
@@ -124,7 +125,7 @@ describe('Connect coding agents', () => {
     expect(screen.queryByRole('option', { name: /stored-not-discovered|native/ })).not.toBeInTheDocument();
     expect(discover).toHaveBeenCalledTimes(1);
     expect(discover).toHaveBeenCalledWith('first');
-    expect(setup.mock.calls.at(-1)?.[0]).toEqual({
+    expect(setup.mock.calls.at(-1)?.[0]).toMatchObject({
       agent: 'claude-code',
       catalogName: 'first',
       modelSelector: 'balanced',
@@ -154,7 +155,7 @@ describe('Connect coding agents', () => {
     expect(await screen.findByRole('combobox', { name: 'Model ID or alias' })).toHaveValue('');
     expectNoSetup();
     await choose('Model ID or alias', 'team');
-    expect(setup.mock.calls.at(-1)?.[0]).toEqual({
+    expect(setup.mock.calls.at(-1)?.[0]).toMatchObject({
       agent: 'claude-code',
       catalogName: 'first',
       modelSelector: 'team',
@@ -162,6 +163,8 @@ describe('Connect coding agents', () => {
         'https://grafana.example/nested/grafana/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/stacks%2Ftest%3F%23/modelcatalogs/first',
       hasInvokeAction: false,
     });
+    expect(screen.getByRole('button', { name: 'Copy access request for your admin' })).toBeVisible();
+    expect(screen.getByText(/Your terminal token is checked separately/)).toBeVisible();
     await choose('Coding agent', 'pi');
     expect(screen.getByRole('region', { name: 'Pi setup' })).toBeVisible();
     expect(screen.queryByRole('region', { name: 'Claude Code setup' })).not.toBeInTheDocument();
@@ -174,6 +177,16 @@ describe('Connect coding agents', () => {
     expect(screen.getByRole('combobox', { name: 'Model ID or alias' })).toHaveValue('team');
     expect(discover).toHaveBeenCalledTimes(1);
     expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  test('does not offer the session insights comparison if the Claude selector cannot be used', async () => {
+    list.mockResolvedValueOnce([catalogs[0]]);
+    discover.mockResolvedValueOnce([{ id: 'sonnet' }]);
+    render(<ConnectCodingAgents />);
+    expect(await screen.findByText('Choose a different model ID or alias')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Copy access request for your admin' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Copy Claude Code launch' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/session insights/i)).not.toBeInTheDocument();
   });
 
   test('catalog changes invalidate previous selections and ignore a superseded response', async () => {
@@ -217,7 +230,7 @@ describe('Connect coding agents', () => {
   test('refresh removes a deleted catalog without resetting the active agent', async () => {
     list.mockResolvedValueOnce([catalogs[0]]).mockResolvedValueOnce([]);
     render(<ConnectCodingAgents />);
-    await screen.findByText('Claude Code setup is not available here yet');
+    await screen.findByRole('button', { name: 'Copy Claude Code launch' });
     await choose('Coding agent', 'pi');
     fireEvent.click(screen.getByRole('button', { name: 'Refresh catalogs' }));
     expect(await screen.findByText('No saved model catalogs in this namespace.')).toBeVisible();

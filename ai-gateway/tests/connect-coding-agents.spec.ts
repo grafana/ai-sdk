@@ -168,6 +168,15 @@ for (const role of BROWSER_ROLES) {
         await expectHorizontalFit(catalogPicker, 'saved catalog picker');
         await expectHorizontalFit(model, 'model picker');
         await expectHorizontalFit(selected, 'selected model summary', true);
+        const launch = content.getByTestId('claude-code-launch-command');
+        await expectHorizontalFit(launch, 'Claude launch snippet');
+        await expectHorizontalFit(
+          content.getByRole('button', { name: 'Copy Claude Code launch' }),
+          'Claude copy button'
+        );
+        expect(await launch.evaluate((element) => element.scrollWidth)).toBeGreaterThan(
+          await launch.evaluate((element) => element.clientWidth)
+        );
         await browser.setViewportSize({ width: 390, height: 1700 });
         await attachCapture(pluginPage, testInfo, 'narrow');
         await browser.setViewportSize({ width: 1440, height: 1000 });

@@ -152,7 +152,14 @@ than showing setup settings. A guide receives the selected ID or alias and
 the catalog URL, including any Grafana subpath. Messages and Chat Completions
 action checks are browser hints, not terminal authentication or authorization.
 Opening a guide or changing selections does not invoke models, check provider
-health, call writer-only inventory, or issue credentials. Optional Agent
+health, call writer-only inventory, or issue credentials. The Claude Code guide
+offers a **Preview** shell launch and an admin access request. Inference needs
+working saved catalog keys, which the page cannot verify. For Cloud-style
+namespaces the guide withholds launch instructions and keeps the admin request
+to confirm deployment support. The launch uses a local Grafana bearer and the
+named catalog's prefix. Only the terminal client sends the
+bearer and invokes `v1/messages`. The user checks inference from that session;
+this is separate from a verified stock-client profile. Optional Agent
 Observability does not change the selected catalog or permissions.
 
 ```mermaid
@@ -164,6 +171,8 @@ flowchart LR
   discovery -->|Public model IDs and aliases| grafana
   grafana --> page
   page -->|Resolved catalog and model| guide[Active agent setup guide]
+  guide -->|Copy launch when Claude Code Preview is available| terminal[Claude Code in a local shell]
+  terminal -->|Grafana bearer and POST v1/messages| grafana
 ```
 
 Without the `model_catalog`
