@@ -7,7 +7,7 @@ Define provider conformance fixture formats, provider-independent core UI lifecy
 ## Requirements
 
 ### Requirement: Fixture format
-Streaming provider response fixtures SHALL use `.chunks.txt` files with one JSON object per provider event, without SSE framing (`data:`, `event:`, blank lines). The replay server SHALL add transport framing at serve time. The same streaming fixture format SHALL be used for both upstream and recorded fixtures.
+Streaming provider response fixtures SHALL use `.chunks.txt` files with one JSON object per provider event, without SSE framing (`data:`, `event:`, blank lines). The replay server SHALL add transport framing without altering the fixture files. The same streaming fixture format SHALL be used for both upstream and recorded fixtures.
 
 #### Scenario: Single-step fixture
 - **WHEN** a streaming test case has one provider response
@@ -512,6 +512,12 @@ The replay server SHALL support a Bedrock framing mode that serves fixture lines
 - **WHEN** the replay server is in Bedrock mode for a multi-step case with `input-1.chunks.txt` and `input-2.chunks.txt`
 - **THEN** sequential requests receive the corresponding fixture as separate event-stream binary responses
 
+#### Scenario: Malformed Bedrock fixture fails before replay
+
+- **WHEN** a Bedrock streaming fixture contains an invalid, truncated, oversized, or unrepresentable fixture line
+- **THEN** the replay reader SHALL report the fixture path and line before serving any response for the case, without skipping or repairing the input
+- **AND** Go replay SHALL reject lines exceeding its JSON decoder's nesting limit; the TypeScript reader and recorder do not duplicate that limit
+
 #### Scenario: Anthropic replay unaffected
 
 - **WHEN** the replay server is in Anthropic SSE mode
@@ -549,6 +555,12 @@ The TypeScript tools (`record.mts`, `generate.mts`) SHALL operate on Bedrock fix
 
 - **WHEN** the recorder runs with `--provider bedrock --scenario simple-text`
 - **THEN** it captures the raw event-stream JSON chunks as `input.chunks.txt` and the UIMessageChunk output as `expected.jsonl` under `test/conformance/bedrock/recorded/simple-text/`
+
+#### Scenario: Invalid or unrepresentable Bedrock capture
+
+- **WHEN** a Bedrock response includes a malformed or truncated binary frame, a bad CRC, or a frame that cannot be represented by the event-only JSONL format
+- **THEN** the recorder SHALL report the scenario, response step and frame location, and SHALL NOT replace any recording files for the case
+- **AND** it SHALL validate lines with the TypeScript replay reader before replacing recording files, preserving valid payload text except for insignificant line-break whitespace needed to fit JSONL
 
 #### Scenario: Generate Bedrock expected output
 
