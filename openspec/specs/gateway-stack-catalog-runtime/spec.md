@@ -240,7 +240,7 @@ Inventory and health SHALL share endpoint validation and the bounded listing ope
 For a provider with a supported listing adapter, each admitted, valid request SHALL query the provider using the current checked parent. The Gateway SHALL NOT cache inventory, and Gateway-produced action responses SHALL use `Cache-Control: no-store`.
 
 #### Scenario: A writer replaces a provider key
-- **WHEN** an authorized caller requests a listing after key replacement
+- **WHEN** an authorized and admitted listing request follows key replacement for a provider with a supported listing adapter
 - **THEN** the action SHALL query the provider using the newly saved key rather than reuse the earlier listing
 
 ### Requirement: Qualified unlisted stack-catalog selectors

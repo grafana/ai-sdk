@@ -427,9 +427,10 @@ lists the publisher next to the bare model ID. Public IDs and aliases such as
 as `team-vertex/anthropic/claude-sonnet-4-6`; the form without a publisher
 isn't accepted.
 
-Catalog health and available-models report `notChecked` for Vertex without
-calling Google. Unlisted invocation doesn't require a listing. Use
-`anthropic/claude-sonnet-4-6` as a blocklist entry on the provider instance.
+Admitted catalog health and available-models actions report `notChecked` for
+Vertex without calling Google. When admission is busy, the action returns
+`429` without provider requests. Unlisted invocation doesn't require a listing.
+Use `anthropic/claude-sonnet-4-6` as a blocklist entry on the provider instance.
 It blocks that spelling and any model ID that resolves to the same Claude
 backend in that publisher on the same instance.
 
