@@ -2,10 +2,12 @@ package grafanaapi_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/grafana/authlib/authn"
 	"github.com/stretchr/testify/assert"
@@ -23,7 +25,7 @@ func TestManagedAccount_ServesOnlyItsOrganization(t *testing.T) {
 		_, _ = w.Write([]byte(`{"orgId":1,"uid":"service-account:managed"}`))
 	}))
 	defer server.Close()
-	credentials, err := grafanaapi.NewManagedAccount(server.URL, managedToken, nil)
+	credentials, err := grafanaapi.NewManagedAccount(server.URL, managedToken)
 	require.NoError(t, err)
 
 	for namespace, served := range map[string]bool{
@@ -64,7 +66,7 @@ func TestManagedAccount_RetriesTheOrganizationLookupAfterAFailure(t *testing.T) 
 		_, _ = w.Write([]byte(`{"orgId":1}`))
 	}))
 	defer server.Close()
-	credentials, err := grafanaapi.NewManagedAccount(server.URL, managedToken, nil)
+	credentials, err := grafanaapi.NewManagedAccount(server.URL, managedToken)
 	require.NoError(t, err)
 	request := httptest.NewRequest(http.MethodGet, "/", nil)
 	err = credentials.Authenticate(t.Context(), "default", request)
@@ -75,10 +77,46 @@ func TestManagedAccount_RetriesTheOrganizationLookupAfterAFailure(t *testing.T) 
 	require.NoError(t, credentials.Authenticate(t.Context(), "default", request))
 }
 
+func TestManagedAccount_ASlowLookupDoesNotBlockOtherRequests(t *testing.T) {
+	release := make(chan struct{})
+	var started atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started.Add(1)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write([]byte(`{"orgId":1}`))
+	}))
+	defer server.Close()
+	defer close(release)
+	credentials, err := grafanaapi.NewManagedAccount(server.URL, managedToken)
+	require.NoError(t, err)
+
+	done := make(chan error, 2)
+	for range 2 {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		go func() {
+			done <- credentials.Authenticate(ctx, "default", httptest.NewRequest(http.MethodGet, "/", nil))
+		}()
+	}
+	for range 2 {
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		case <-time.After(5 * time.Second):
+			t.Fatal("a request waited on another's lookup past its own deadline")
+		}
+	}
+	assert.EqualValues(t, 2, started.Load(), "each waiting request runs its own bounded lookup")
+}
+
 func TestManagedAccount_RejectsAnOrganizationlessAnswer(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"uid":"x"}`)) }))
 	defer server.Close()
-	credentials, err := grafanaapi.NewManagedAccount(server.URL, managedToken, nil)
+	credentials, err := grafanaapi.NewManagedAccount(server.URL, managedToken)
 	require.NoError(t, err)
 	require.Error(t, credentials.Authenticate(t.Context(), "default", httptest.NewRequest(http.MethodGet, "/", nil)))
 }
@@ -88,11 +126,13 @@ func TestNewManagedAccount_ValidatesItsInputs(t *testing.T) {
 		{"", managedToken}, {"nope", managedToken},
 		{"https://grafana.example.com", ""}, {"https://grafana.example.com", " "}, {"https://grafana.example.com", " private-secret"}, {"https://grafana.example.com", "private-secret\n"},
 	} {
-		_, err := grafanaapi.NewManagedAccount(tc.url, tc.token, nil)
+		_, err := grafanaapi.NewManagedAccount(tc.url, tc.token)
 		require.Error(t, err, tc)
 		assert.NotContains(t, err.Error(), "private-secret")
 	}
 }
+
+var errExchange = errors.New("exchange refused")
 
 type fakeExchanger struct {
 	requests []authn.TokenExchangeRequest

@@ -1,10 +1,10 @@
 package gateway
 
 import (
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/grafana/authlib/authn"
 	"github.com/grafana/grafana-app-sdk/plugin"
@@ -26,19 +26,17 @@ const cloudTokenAudience = "grafana"
 // credentials for the access mode, the handlers answer that keys are
 // unsupported and create nothing.
 func newCodingAgentKeys(settings config.Settings, lookupEnv config.LookupEnv, logger *slog.Logger) (codingagentkeys.Handlers, error) {
-	issuer, reason := newKeyIssuer(settings, lookupEnv)
-	if issuer == nil {
-		logger.Info("coding agent keys are unsupported", "reason", reason)
-	}
-	config := codingagentkeys.Config{
+	cfg := codingagentkeys.Config{
 		Roles:  codingagentkeys.NewRoles(PluginID, manifestdata.LocalManifest().ManifestData.Group),
 		Limits: codingagentkeys.DefaultLimits,
 		Logger: logger,
 	}
-	if issuer != nil {
-		config.Grafana = issuer
+	if issuer, reason := newKeyIssuer(settings, lookupEnv); issuer != nil {
+		cfg.Grafana = issuer
+	} else {
+		logger.Info("coding agent keys are unsupported", "reason", reason)
 	}
-	service, err := codingagentkeys.NewService(config)
+	service, err := codingagentkeys.NewService(cfg)
 	if err != nil {
 		return codingagentkeys.Handlers{}, err
 	}
@@ -70,7 +68,7 @@ func selfHostedKeyIssuer(settings config.Settings, lookupEnv config.LookupEnv) (
 	if baseURL == "" {
 		baseURL, _ = lookupEnv(sdkconfig.AppURL)
 	}
-	credentials, err := grafanaapi.NewManagedAccount(baseURL, secret, nil)
+	credentials, err := grafanaapi.NewManagedAccount(baseURL, secret)
 	if err != nil {
 		return nil, "the Grafana URL or managed service account token is invalid"
 	}
@@ -90,12 +88,13 @@ func cloudKeyIssuer(settings config.Settings, lookupEnv config.LookupEnv) (*graf
 	if capToken == "" || exchangeURL == "" {
 		return nil, "the plugin host provides no access policy token exchange"
 	}
-	if parsed, err := url.Parse(exchangeURL); err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+	if parsed, err := url.Parse(exchangeURL); err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		parsed.User != nil || strings.ContainsAny(exchangeURL, "?#") {
 		return nil, "the token exchange URL is invalid"
 	}
 	caFile, _ := lookupEnv(plugin.EnvVarAPIAccessCAFile)
-	httpClient, err := trustedHTTPClient(caFile)
-	if err != nil {
+	httpClient, ok := trustedHTTPClient(caFile)
+	if !ok {
 		return nil, "the certificate authority file is invalid"
 	}
 	exchanger, err := authn.NewTokenExchangeClient(authn.TokenExchangeConfig{Token: capToken, TokenExchangeURL: exchangeURL}, authn.WithHTTPClient(httpClient))
@@ -115,17 +114,18 @@ func cloudKeyIssuer(settings config.Settings, lookupEnv config.LookupEnv) (*graf
 
 // trustedHTTPClient returns an HTTP client that verifies certificates against
 // the certificate authority file, when there is one, and the system roots
-// otherwise. It never skips verification and never follows a redirect, so a
-// credential goes only where it was configured to go.
-func trustedHTTPClient(caFile string) (*http.Client, error) {
+// otherwise, and reports whether the file could be read. It never skips
+// verification and never follows a redirect, so a credential goes only where it
+// was configured to go.
+func trustedHTTPClient(caFile string) (*http.Client, bool) {
 	client := &http.Client{Timeout: grafanaapi.RequestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if caFile == "" {
-		return client, nil
+		return client, true
 	}
 	tlsConfig, err := rest.TLSConfigFor(&rest.Config{TLSClientConfig: rest.TLSClientConfig{CAFile: caFile}})
 	if err != nil {
-		return nil, errors.New("gateway: reading the certificate authority file")
+		return nil, false
 	}
 	client.Transport = &http.Transport{TLSClientConfig: tlsConfig}
-	return client, nil
+	return client, true
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 
@@ -30,8 +29,8 @@ type ManagedAccount struct {
 }
 
 // NewManagedAccount returns credentials for the managed account's token. The
-// base URL and HTTP client are only used to learn the account's organization.
-func NewManagedAccount(baseURL, token string, httpClient *http.Client) (*ManagedAccount, error) {
+// base URL is only used to learn the account's organization.
+func NewManagedAccount(baseURL, token string) (*ManagedAccount, error) {
 	canonical, err := ValidateBaseURL(baseURL)
 	if err != nil {
 		return nil, err
@@ -39,7 +38,7 @@ func NewManagedAccount(baseURL, token string, httpClient *http.Client) (*Managed
 	if strings.TrimSpace(token) == "" || strings.TrimSpace(token) != token {
 		return nil, errors.New("grafanaapi: the managed account token is invalid")
 	}
-	return &ManagedAccount{token: token, base: canonical, lookup: noRedirects(httpClient)}, nil
+	return &ManagedAccount{token: token, base: canonical, lookup: noRedirects(nil)}, nil
 }
 
 // Authenticate sends the token when the route namespace is the managed
@@ -57,17 +56,17 @@ func (m *ManagedAccount) Authenticate(ctx context.Context, namespace string, req
 	return nil
 }
 
+// organization returns the managed account's organization, which it reads
+// once. The lookup runs outside the lock, so a slow Grafana holds up only the
+// requests that wait on it, each bounded by its own context.
 func (m *ManagedAccount) organization(ctx context.Context) (int64, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.orgID != 0 {
-		return m.orgID, nil
+	orgID := m.orgID
+	m.mu.Unlock()
+	if orgID != 0 {
+		return orgID, nil
 	}
-	endpoint, err := url.Parse(m.base + "/api/user")
-	if err != nil {
-		return 0, fmt.Errorf("grafanaapi: building the request URL: %w", err)
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, m.base+"/api/user", nil)
 	if err != nil {
 		return 0, fmt.Errorf("grafanaapi: building the request: %w", err)
 	}
@@ -82,8 +81,10 @@ func (m *ManagedAccount) organization(ctx context.Context) (int64, error) {
 	if profile.OrgID < 1 {
 		return 0, errors.New("grafanaapi: Grafana returned no organization for the managed account")
 	}
+	m.mu.Lock()
 	m.orgID = profile.OrgID
-	return m.orgID, nil
+	m.mu.Unlock()
+	return profile.OrgID, nil
 }
 
 // TokenExchange authenticates with an access token that the plugin's access

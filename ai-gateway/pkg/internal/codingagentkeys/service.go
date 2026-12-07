@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/grafanaapi"
@@ -26,9 +27,6 @@ var (
 	// ErrNoRoleAssignment is [ErrUnsupported] on a Grafana without the role
 	// assignment API, such as Grafana OSS.
 	ErrNoRoleAssignment = fmt.Errorf("%w: this Grafana cannot assign roles to service accounts", ErrUnsupported)
-	// ErrNamespaceNotServed reports a namespace the Gateway's Grafana
-	// credentials do not serve.
-	ErrNamespaceNotServed = errors.New("codingagentkeys: the namespace is not served by the Gateway's Grafana credentials")
 	// ErrInvalidUser reports a user UID Grafana cannot have issued.
 	ErrInvalidUser = errors.New("codingagentkeys: the user UID is invalid")
 	// ErrInvalidAgent reports an agent outside the closed set.
@@ -39,9 +37,11 @@ var (
 	ErrKeyLimit = errors.New("codingagentkeys: too many live keys for the agent")
 	// ErrKeyNotFound reports that the user has no such key.
 	ErrKeyNotFound = errors.New("codingagentkeys: key not found")
-	// ErrAccountUnusable reports a service account that fails verification,
-	// for example because an administrator changed its roles or disabled it.
-	ErrAccountUnusable = errors.New("codingagentkeys: the service account for the agent was changed and cannot be used")
+	// ErrAccountUnusable reports a service account that cannot be used for
+	// keys: one that fails verification, for example because an administrator
+	// changed its basic role or disabled it, or one whose name Grafana
+	// refuses because another account has the same login.
+	ErrAccountUnusable = errors.New("codingagentkeys: the service account for the agent cannot be used")
 )
 
 // RateLimitedError reports that the user created too many keys recently.
@@ -149,8 +149,8 @@ type Created struct {
 
 // Creation says whether keys can be created and, if not, why.
 type Creation struct {
-	Available bool
-	Reason    CreationReason
+	Available bool           `json:"available"`
+	Reason    CreationReason `json:"reason,omitempty"`
 }
 
 // CreationReason is why keys cannot be created.
@@ -201,7 +201,7 @@ func (s *Service) Create(ctx context.Context, owner Owner, agent Agent, expiresI
 
 	available, err := s.grafana.RoleAssignmentAvailable(ctx, owner.Namespace)
 	if err != nil {
-		return Created{}, classify(err)
+		return Created{}, err
 	}
 	if !available {
 		return Created{}, ErrNoRoleAssignment
@@ -209,22 +209,25 @@ func (s *Service) Create(ctx context.Context, owner Owner, agent Agent, expiresI
 	name := AccountName(agent, owner.UID)
 	account, newAccount, err := s.findOrCreate(ctx, owner.Namespace, name)
 	if err != nil {
-		return Created{}, classify(err)
+		return Created{}, err
 	}
 	defer func() {
 		if err != nil && newAccount {
 			s.removeAccount(ctx, owner.Namespace, account.ID)
 		}
 	}()
+	if !newAccount && !usable(account, name) {
+		return Created{}, ErrAccountUnusable
+	}
 	if err := s.ensureRoles(ctx, owner.Namespace, account.ID); err != nil {
-		return Created{}, classify(err)
+		return Created{}, err
 	}
 	if err := s.verify(ctx, owner.Namespace, account.ID, name); err != nil {
 		return Created{}, err
 	}
 	tokens, err := s.grafana.ListTokens(ctx, owner.Namespace, account.ID)
 	if err != nil {
-		return Created{}, classify(err)
+		return Created{}, err
 	}
 	if liveKeys(tokens) >= s.limits.MaxKeysPerAgent {
 		return Created{}, ErrKeyLimit
@@ -266,13 +269,13 @@ func (s *Service) List(ctx context.Context, owner Owner) (Listing, error) {
 	}
 	owned, err := s.ownedAccounts(ctx, owner)
 	if err != nil {
-		return Listing{}, classify(err)
+		return Listing{}, err
 	}
 	listing := Listing{Keys: []Key{}, Creation: Creation{Available: true}}
 	for _, account := range owned {
 		tokens, err := s.grafana.ListTokens(ctx, owner.Namespace, account.account.ID)
 		if err != nil {
-			return Listing{}, classify(err)
+			return Listing{}, err
 		}
 		for _, token := range tokens {
 			if token.Revoked {
@@ -305,18 +308,18 @@ func (s *Service) Revoke(ctx context.Context, owner Owner, tokenID int64) (err e
 	}
 	owned, err := s.ownedAccounts(ctx, owner)
 	if err != nil {
-		return classify(err)
+		return err
 	}
 	for _, account := range owned {
 		tokens, err := s.grafana.ListTokens(ctx, owner.Namespace, account.account.ID)
 		if err != nil {
-			return classify(err)
+			return err
 		}
 		if !slices.ContainsFunc(tokens, func(token grafanaapi.Token) bool { return token.ID == tokenID }) {
 			continue
 		}
 		if err := s.grafana.DeleteToken(ctx, owner.Namespace, account.account.ID, tokenID); err != nil {
-			return classify(err)
+			return err
 		}
 		s.logger.InfoContext(ctx, "coding agent key revoked", "event", "coding_agent_key_revoked",
 			"actor", actorOf(owner), "namespace", owner.Namespace, "agent", string(account.agent),
@@ -375,6 +378,10 @@ func (s *Service) findOrCreate(ctx context.Context, namespace, name string) (acc
 	if again, found, searchErr := s.findAccount(ctx, namespace, name); searchErr == nil && found {
 		return again, false, nil
 	}
+	var status *grafanaapi.StatusError
+	if errors.As(err, &status) && status.Status == http.StatusConflict {
+		return grafanaapi.Account{}, false, ErrAccountUnusable
+	}
 	return grafanaapi.Account{}, false, err
 }
 
@@ -397,17 +404,23 @@ func (s *Service) ensureRoles(ctx context.Context, namespace string, id int64) e
 func (s *Service) verify(ctx context.Context, namespace string, id int64, name string) error {
 	account, err := s.grafana.GetServiceAccount(ctx, namespace, id)
 	if err != nil {
-		return classify(err)
+		return err
 	}
 	roles, err := s.grafana.ServiceAccountRoles(ctx, namespace, id)
 	if err != nil {
-		return classify(err)
+		return err
 	}
-	if account.ID != id || account.Name != name || account.Role != basicRoleNone || account.Disabled || account.External ||
-		!slices.Equal(roleNames(roles), s.roles.Names()) {
+	if account.ID != id || !usable(account, name) || !slices.Equal(roleNames(roles), s.roles.Names()) {
 		return ErrAccountUnusable
 	}
 	return nil
+}
+
+// usable reports whether an account has the derived name, the basic role None,
+// and is enabled and not managed for an app. The Gateway checks it before it
+// changes the account's roles, so an account that fails is left as it is.
+func usable(account grafanaapi.Account, name string) bool {
+	return account.Name == name && account.Role == basicRoleNone && !account.Disabled && !account.External
 }
 
 const basicRoleNone = "None"
@@ -440,7 +453,7 @@ func (s *Service) removeAccount(ctx context.Context, namespace string, id int64)
 	defer cancel()
 	if err := s.grafana.DeleteServiceAccount(cleanup, namespace, id); err != nil {
 		s.logger.WarnContext(ctx, "coding agent service account cleanup failed", "event", "coding_agent_key_cleanup_failed",
-			"namespace", namespace, "service_account_id", id, "class", failureClass(classify(err)))
+			"namespace", namespace, "service_account_id", id, "class", failureClass(err))
 	}
 }
 
@@ -452,23 +465,14 @@ func (s *Service) tokenName() string {
 
 func actorOf(owner Owner) string { return "user:" + owner.UID }
 
-// classify maps a credentials refusal to [ErrNamespaceNotServed]; every other
-// error passes through.
-func classify(err error) error {
-	if errors.Is(err, grafanaapi.ErrNamespace) {
-		return ErrNamespaceNotServed
-	}
-	return err
-}
-
-// classifyToken also maps Grafana's 400 on a token request, which is its
-// refusal of the expiry, to [ExpiryRefusedError].
+// classifyToken maps Grafana's 400 on a token request that names the token's
+// expiration, which is its refusal of the expiry, to [ExpiryRefusedError].
 func classifyToken(err error) error {
 	var status *grafanaapi.StatusError
-	if errors.As(err, &status) && status.Status == http.StatusBadRequest {
+	if errors.As(err, &status) && status.Status == http.StatusBadRequest && strings.Contains(strings.ToLower(status.Message), "expiration") {
 		return &ExpiryRefusedError{Message: status.Message}
 	}
-	return classify(err)
+	return err
 }
 
 // failureClass names a failure without any of its detail, for logs.
@@ -479,7 +483,7 @@ func failureClass(err error) string {
 	switch {
 	case errors.Is(err, ErrUnsupported):
 		return "unsupported"
-	case errors.Is(err, ErrNamespaceNotServed):
+	case errors.Is(err, grafanaapi.ErrNamespace):
 		return "namespace"
 	case errors.Is(err, ErrInvalidUser), errors.Is(err, ErrInvalidAgent), errors.Is(err, ErrInvalidExpiry):
 		return "invalid"

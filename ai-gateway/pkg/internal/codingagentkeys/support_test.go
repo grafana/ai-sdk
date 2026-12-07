@@ -3,7 +3,6 @@ package codingagentkeys
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -20,5 +19,3 @@ func logEntries(t *testing.T, logs *bytes.Buffer) []map[string]any {
 	}
 	return entries
 }
-
-func formatForSearch(value any) string { return fmt.Sprintf("%+v", value) }

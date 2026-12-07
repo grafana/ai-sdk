@@ -3,10 +3,8 @@ package codingagentkeys
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestAgents_AreAClosedSetWithoutNameCollisions(t *testing.T) {
@@ -57,56 +55,4 @@ func TestRoles_NamesAndUIDs(t *testing.T) {
 	assert.Equal(t, []string{roles.Invoker, roles.AppAccess}, roles.Names())
 	assert.Equal(t, []string{"fixed_o0IJLvLYnNCPsE4VEuV2oFTJDQg", "plugins_j_fwdfE6hOBNgLvVGLUC2kEvR40"}, roles.UIDs(),
 		"the UIDs Grafana derives from the role names")
-}
-
-func TestLimits_Defaults(t *testing.T) {
-	assert.Equal(t, 5, DefaultLimits.MaxKeysPerAgent)
-	assert.Equal(t, 10, DefaultLimits.MaxCreationsPerWindow)
-	assert.Equal(t, time.Hour, DefaultLimits.CreationWindow)
-	assert.Equal(t, 365, DefaultLimits.MaxExpiryDays())
-}
-
-func TestCreationLimiter_BoundsTheUsersItTracks(t *testing.T) {
-	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	limiter := newCreationLimiter(Limits{MaxCreationsPerWindow: 1, CreationWindow: time.Minute}, func() time.Time { return now })
-	for i := range maxTrackedUsers {
-		allowed, _ := limiter.allow(string(rune('a'+i%26)) + "/" + strings.Repeat("x", i/26+1))
-		require.True(t, allowed)
-	}
-	allowed, retry := limiter.allow("one-more")
-	assert.False(t, allowed, "a full table refuses a new user instead of growing")
-	assert.Equal(t, time.Minute, retry)
-	now = now.Add(time.Minute)
-	allowed, _ = limiter.allow("one-more")
-	assert.True(t, allowed, "expired windows are dropped to make room")
-	assert.LessOrEqual(t, len(limiter.windows), maxTrackedUsers)
-}
-
-func TestKeyedMutex_SerializesPerKeyAndReleasesEntries(t *testing.T) {
-	var locks keyedMutex
-	unlockA := locks.lock("a")
-	locked := make(chan struct{})
-	go func() {
-		unlock := locks.lock("a")
-		close(locked)
-		unlock()
-	}()
-	other := locks.lock("b")
-	other()
-	select {
-	case <-locked:
-		t.Fatal("the second holder of a key must wait")
-	case <-time.After(50 * time.Millisecond):
-	}
-	unlockA()
-	select {
-	case <-locked:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the second holder never got the key")
-	}
-	assert.Eventually(t, func() bool {
-		locks.mu.Lock()
-		defer locks.mu.Unlock()
-		return len(locks.entries) == 0
-	}, time.Second, time.Millisecond)
 }

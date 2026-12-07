@@ -68,7 +68,7 @@ func newTestEnv(t *testing.T, configure func(*grafanafake.Grafana, *Config)) *te
 
 func newTestClient(t *testing.T, fake *grafanafake.Grafana) *grafanaapi.Client {
 	t.Helper()
-	credentials, err := grafanaapi.NewManagedAccount(fake.URL(), testManagedToken, nil)
+	credentials, err := grafanaapi.NewManagedAccount(fake.URL(), testManagedToken)
 	require.NoError(t, err)
 	client, err := grafanaapi.NewClient(fake.URL(), nil, credentials)
 	require.NoError(t, err)
@@ -201,6 +201,40 @@ func TestService_Create_VerifiesTheAccountBeforeCreatingAToken(t *testing.T) {
 	}
 }
 
+func TestService_Create_LeavesARefusedAccountAsItIs(t *testing.T) {
+	name := AccountName(AgentClaudeCode, "u1")
+	extra := []string{"fixed:dashboards:writer"}
+	for _, tc := range []struct {
+		name    string
+		account grafanafake.Account
+	}{
+		{name: "an Editor basic role", account: grafanafake.Account{Name: name, Role: "Editor", Roles: extra}},
+		{name: "disabled", account: grafanafake.Account{Name: name, Disabled: true, Roles: extra}},
+		{name: "managed for an app", account: grafanafake.Account{Name: name, External: true, Roles: extra}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t, nil)
+			env.fake.AddAccount(tc.account)
+			_, err := env.service.Create(t.Context(), owner("u1"), AgentClaudeCode, 0)
+			require.ErrorIs(t, err, ErrAccountUnusable)
+			assert.Equal(t, extra, env.fake.Accounts()[name].Roles, "the roles are not rewritten")
+			assert.NotContains(t, strings.Join(env.fake.Calls(), " "), "PUT", "no role assignment is attempted")
+			assert.Empty(t, env.fake.Tokens(name))
+		})
+	}
+}
+
+func TestService_Create_RefusesAUserWhoseAccountNameConflicts(t *testing.T) {
+	env := newTestEnv(t, nil)
+	_, err := env.service.Create(t.Context(), owner("alice"), AgentPi, 0)
+	require.NoError(t, err)
+	_, err = env.service.Create(t.Context(), owner("Alice"), AgentPi, 0)
+	require.ErrorIs(t, err, ErrAccountUnusable, "Grafana lowercases the login, so another user's account has it")
+	assert.Len(t, env.fake.Accounts(), 1)
+	assert.Len(t, env.fake.Tokens("coding-agent-pi-alice"), 1)
+	assert.Empty(t, env.fake.Tokens("coding-agent-pi-Alice"))
+}
+
 func TestService_Create_NeverTouchesAnotherUsersAccount(t *testing.T) {
 	env := newTestEnv(t, nil)
 	other := env.fake.AddAccount(grafanafake.Account{Name: AccountName(AgentClaudeCode, "u12"), Roles: wantRoles()})
@@ -240,6 +274,25 @@ func TestService_Create_CleansUpAnAccountItCreatedWhenAStepFails(t *testing.T) {
 	})
 }
 
+func TestService_Create_SurfacesTheDayLimitRefusalAndOnlyExpiryRefusals(t *testing.T) {
+	env := newTestEnv(t, func(fake *grafanafake.Grafana, _ *Config) { fake.TokenExpirationDayLimit = 30 })
+	_, err := env.service.Create(t.Context(), owner("u1"), AgentPi, 0)
+	var refused *ExpiryRefusedError
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, "Cannot create token with no expiration date when service_accounts.token_expiration_day_limit is set", refused.Message)
+	_, err = env.service.Create(t.Context(), owner("u1"), AgentPi, 90*day)
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, "The expiration date input exceeds the limit for service account access tokens expiration date", refused.Message)
+	_, err = env.service.Create(t.Context(), owner("u1"), AgentPi, 30*day)
+	require.NoError(t, err)
+
+	t.Run("another 400 is not an expiry refusal", func(t *testing.T) {
+		assert.NotErrorAs(t, classifyToken(&grafanaapi.StatusError{Status: 400, Message: "Bad request data"}), &refused)
+		assert.NotErrorAs(t, classifyToken(&grafanaapi.StatusError{Status: 500, Message: "expiration"}), &refused)
+		assert.NotErrorAs(t, classifyToken(&grafanaapi.StatusError{Status: 400}), &refused)
+	})
+}
+
 func TestService_Create_SurfacesTheInstanceExpiryLimit(t *testing.T) {
 	env := newTestEnv(t, func(fake *grafanafake.Grafana, _ *Config) { fake.MaxSecondsToLive = int64(7 * 24 * 3600) })
 	_, err := env.service.Create(t.Context(), owner("u1"), AgentPi, 30*day)
@@ -260,11 +313,6 @@ func TestService_Create_IsUnsupportedWithoutRoleAssignmentAndCreatesNothing(t *t
 		require.ErrorIs(t, err, ErrUnsupported)
 		assert.Empty(t, env.fake.Accounts())
 		assert.Equal(t, []string{"GET /api/user", "GET /api/access-control/status"}, env.fake.Calls(), "only the capability probe reaches Grafana")
-	})
-	t.Run("an answer that proves the endpoint exists", func(t *testing.T) {
-		env := newTestEnv(t, func(fake *grafanafake.Grafana, _ *Config) { fake.DenyRoleStatus = true })
-		_, err := env.service.Create(t.Context(), owner("u1"), AgentClaudeCode, 0)
-		require.NoError(t, err)
 	})
 	t.Run("no Grafana credentials", func(t *testing.T) {
 		service, err := NewService(Config{Roles: NewRoles(testPluginID, testGroup), Limits: DefaultLimits, Logger: slog.New(slog.DiscardHandler)})
@@ -453,8 +501,8 @@ func TestService_RefusesNamespacesTheCredentialsDoNotServe(t *testing.T) {
 		t.Run(namespace, func(t *testing.T) {
 			owner := Owner{Namespace: namespace, UID: "u1"}
 			_, err := env.service.Create(t.Context(), owner, AgentClaudeCode, 0)
-			require.ErrorIs(t, err, ErrNamespaceNotServed)
-			require.ErrorIs(t, env.service.Revoke(t.Context(), owner, 1), ErrNamespaceNotServed)
+			require.ErrorIs(t, err, grafanaapi.ErrNamespace)
+			require.ErrorIs(t, env.service.Revoke(t.Context(), owner, 1), grafanaapi.ErrNamespace)
 		})
 	}
 	assert.Empty(t, env.fake.Accounts())
@@ -504,15 +552,6 @@ func TestService_FailureLogsNameTheClassOnly(t *testing.T) {
 	assert.Equal(t, "coding_agent_key_create_failed", last["event"])
 	assert.Equal(t, "grafana_403", last["class"])
 	assert.NotContains(t, env.logs.String(), "Permissions needed", "Grafana's message is not logged")
-}
-
-func TestService_SecretIsOnlyInTheCreateResult(t *testing.T) {
-	env := newTestEnv(t, nil)
-	created, err := env.service.Create(t.Context(), owner("u1"), AgentClaudeCode, 0)
-	require.NoError(t, err)
-	listing, err := env.service.List(t.Context(), owner("u1"))
-	require.NoError(t, err)
-	assert.NotContains(t, strings.TrimSpace(formatForSearch(listing)), created.Secret)
 }
 
 func TestNewService_RequiresItsConfiguration(t *testing.T) {

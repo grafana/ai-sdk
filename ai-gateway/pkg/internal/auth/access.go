@@ -163,13 +163,10 @@ func (policy AccessPolicy) DecideUser(info types.AuthInfo, namespace string) Cal
 	if info == nil || namespace == "" || !types.NamespaceMatches(info.GetNamespace(), namespace) {
 		return refused
 	}
-	if !types.IsIdentityType(info.GetIdentityType(), types.TypeUser) || info.GetIdentifier() == "" {
+	if identityActorType(info) != extension.CallerUser || slices.Contains(policy.InternalServices, single(info.GetExtra()[DirectCallerServiceKey])) {
 		return refused
 	}
-	if slices.Contains(policy.InternalServices, single(info.GetExtra()[DirectCallerServiceKey])) {
-		return refused
-	}
-	return Caller{Namespace: namespace, Identity: info.GetUID(), callerType: extension.CallerUser, access: KeyManagement}
+	return Caller{Namespace: namespace, Identity: identityActor(info), callerType: extension.CallerUser, access: KeyManagement}
 }
 
 // identityActor returns the typed UID of the innermost actor when it is a

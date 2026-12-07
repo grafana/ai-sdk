@@ -6,8 +6,6 @@ package grafanafake
 
 import (
 	"crypto/rand"
-	"crypto/sha1"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -18,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/grafanaapi"
 )
 
 // KnownRoles are the role names the fake registers, with the UIDs Grafana
@@ -27,15 +27,6 @@ var KnownRoles = []string{
 	"plugins:grafana-aigateway-app:coding-agent-access",
 	"fixed:aigateway.ext.grafana.app:aigateway:catalogwriter",
 	"fixed:dashboards:writer",
-}
-
-// RoleUID is the UID Grafana gives a registered role: the name's first
-// segment, an underscore and the unpadded URL-safe base64 of the SHA-1 of the
-// name.
-func RoleUID(name string) string {
-	prefix, _, _ := strings.Cut(name, ":")
-	digest := sha1.Sum([]byte(name))
-	return prefix + "_" + base64.RawURLEncoding.EncodeToString(digest[:])
 }
 
 // Account is a service account in the fake.
@@ -78,6 +69,10 @@ type Grafana struct {
 	// MaxSecondsToLive, when positive, is the longest token life the fake
 	// accepts, and a token without a life is refused.
 	MaxSecondsToLive int64
+	// TokenExpirationDayLimit, when positive, is the instance's token
+	// expiration day limit: a token without a life, or with a longer one, is
+	// refused with the plain-text body Grafana answers with.
+	TokenExpirationDayLimit int
 	// Now returns the time; nil means time.Now.
 	Now func() time.Time
 
@@ -181,17 +176,6 @@ func (g *Grafana) AddAccount(account Account) Account {
 	return account
 }
 
-// Update changes the account with this name.
-func (g *Grafana) Update(name string, change func(*Account)) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for _, account := range g.accounts {
-		if account.Name == name {
-			change(account)
-		}
-	}
-}
-
 // AddToken adds a token to the account with this name and returns its secret.
 func (g *Grafana) AddToken(name string, change func(*Token)) Token {
 	g.mu.Lock()
@@ -256,6 +240,18 @@ func message(w http.ResponseWriter, status int, text string) {
 	respond(w, status, map[string]string{"message": text})
 }
 
+func plain(w http.ResponseWriter, status int, text string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(text))
+}
+
+// login is how Grafana derives a service account's login from its name, which
+// must be unique: lowercased, with the first double dash made single.
+func login(name string) string {
+	return strings.Replace(strings.ToLower(name), "--", "-", 1)
+}
+
 func (g *Grafana) user(w http.ResponseWriter, _ *http.Request) {
 	respond(w, http.StatusOK, map[string]any{"orgId": g.OrgID, "uid": "service-account:managed"})
 }
@@ -303,7 +299,7 @@ func (g *Grafana) createAccount(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for _, account := range g.accounts {
-		if account.Name == body.Name {
+		if login(account.Name) == login(body.Name) {
 			message(w, http.StatusConflict, "service account already exists")
 			return
 		}
@@ -357,7 +353,7 @@ func (g *Grafana) getRoles(w http.ResponseWriter, r *http.Request) {
 	}
 	roles := []map[string]string{}
 	for _, name := range account.Roles {
-		roles = append(roles, map[string]string{"uid": RoleUID(name), "name": name})
+		roles = append(roles, map[string]string{"uid": grafanaapi.RoleUID(name), "name": name})
 	}
 	respond(w, http.StatusOK, roles)
 }
@@ -382,7 +378,7 @@ func (g *Grafana) putRoles(w http.ResponseWriter, r *http.Request) {
 	}
 	var names []string
 	for _, uid := range body.RoleUIDs {
-		index := slices.IndexFunc(KnownRoles, func(name string) bool { return RoleUID(name) == uid })
+		index := slices.IndexFunc(KnownRoles, func(name string) bool { return grafanaapi.RoleUID(name) == uid })
 		if index < 0 {
 			message(w, http.StatusNotFound, "Role not found")
 			return
@@ -436,6 +432,16 @@ func (g *Grafana) createToken(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.SecondsToLive > g.MaxSecondsToLive {
 			message(w, http.StatusBadRequest, "Number of seconds before expiration is greater than the global limit")
+			return
+		}
+	}
+	if g.TokenExpirationDayLimit > 0 {
+		if body.SecondsToLive == 0 {
+			plain(w, http.StatusBadRequest, "Cannot create token with no expiration date when service_accounts.token_expiration_day_limit is set")
+			return
+		}
+		if body.SecondsToLive > int64(g.TokenExpirationDayLimit)*24*3600 {
+			plain(w, http.StatusBadRequest, "The expiration date input exceeds the limit for service account access tokens expiration date")
 			return
 		}
 	}

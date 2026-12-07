@@ -15,6 +15,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/grafanaapi/grafanafake"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/manifestdata"
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
 )
 
@@ -67,7 +68,7 @@ func selfHostedKeys(t *testing.T, configure func(*grafanafake.Grafana)) (*harnes
 
 func keyRoles() []string { return codingagentkeys.NewRoles(PluginID, manifestGroup()).Names() }
 
-func manifestGroup() string { return "aigateway.ext.grafana.app" }
+func manifestGroup() string { return manifestdata.LocalManifest().ManifestData.Group }
 
 func TestCodingAgentKeys_UserCreatesListsAndRevokesOwnKeys(t *testing.T) {
 	h, fake, client := selfHostedKeys(t, nil)
@@ -164,6 +165,34 @@ func TestCodingAgentKeys_ExpiryChoice(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, status, "a body past the bound is refused")
 	assert.Equal(t, "invalid_request", document["type"])
 	assert.Len(t, fake.Tokens("coding-agent-pi-alice"), 1, "no refused request creates a key")
+}
+
+func TestCodingAgentKeys_CreateRequiresAJSONBody(t *testing.T) {
+	h, fake, _ := selfHostedKeys(t, nil)
+	alice := session(h.host.AddSession(types.TypeUser, "alice", testNamespace))
+	for _, contentType := range []string{"", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data", "application/jsonp"} {
+		t.Run(contentType, func(t *testing.T) {
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.url("coding-agent-keys"), strings.NewReader(`{"agent":"pi"}`))
+			require.NoError(t, err)
+			if contentType != "" {
+				request.Header.Set("Content-Type", contentType)
+			}
+			alice(request)
+			response, err := http.DefaultClient.Do(request)
+			require.NoError(t, err)
+			_ = response.Body.Close()
+			assert.Equal(t, http.StatusUnsupportedMediaType, response.StatusCode, "a cross-site form post cannot create a key")
+		})
+	}
+	assert.Empty(t, fake.Accounts())
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.url("coding-agent-keys"), strings.NewReader(`{"agent":"pi"}`))
+	require.NoError(t, err)
+	request.Header.Set("Content-Type", "application/json; charset=utf-8")
+	alice(request)
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	_ = response.Body.Close()
+	assert.Equal(t, http.StatusCreated, response.StatusCode, "a charset parameter is fine")
 }
 
 func TestCodingAgentKeys_RefuseEveryCallerThatIsNotAUser(t *testing.T) {

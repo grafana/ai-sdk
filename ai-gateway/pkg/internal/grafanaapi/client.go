@@ -3,6 +3,8 @@ package grafanaapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -98,29 +102,33 @@ type Client struct {
 // absolute http or https URL without credentials, query or fragment, and
 // without a trailing slash.
 func ValidateBaseURL(raw string) (string, error) {
+	parsed, err := parseBaseURL(raw)
+	if err != nil {
+		return "", err
+	}
+	return parsed.String(), nil
+}
+
+func parseBaseURL(raw string) (*url.URL, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
-		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || strings.Contains(raw, "#") || strings.Contains(raw, "?") {
-		return "", errors.New("grafanaapi: the base URL must be an absolute http or https URL without credentials, query or fragment")
+		parsed.User != nil || strings.ContainsAny(raw, "?#") {
+		return nil, errors.New("grafanaapi: the base URL must be an absolute http or https URL without credentials, query or fragment")
 	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/")
 	parsed.RawPath = ""
-	return parsed.String(), nil
+	return parsed, nil
 }
 
 // NewClient returns a client for the Grafana API at baseURL. The HTTP client
 // must not follow redirects; a nil client gets one with the request timeout.
 func NewClient(baseURL string, httpClient *http.Client, credentials Credentials) (*Client, error) {
-	canonical, err := ValidateBaseURL(baseURL)
+	base, err := parseBaseURL(baseURL)
 	if err != nil {
 		return nil, err
 	}
 	if credentials == nil {
 		return nil, errors.New("grafanaapi: credentials are required")
-	}
-	base, err := url.Parse(canonical)
-	if err != nil {
-		return nil, fmt.Errorf("grafanaapi: parsing the base URL: %w", err)
 	}
 	return &Client{base: base, http: noRedirects(httpClient), credentials: credentials}, nil
 }
@@ -294,10 +302,6 @@ func (c *Client) DeleteToken(ctx context.Context, namespace string, id, tokenID 
 }
 
 func (c *Client) do(ctx context.Context, namespace, method, path string, body, out any) error {
-	endpoint, err := url.Parse(c.base.String() + path)
-	if err != nil {
-		return fmt.Errorf("grafanaapi: building the request URL: %w", err)
-	}
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -306,7 +310,7 @@ func (c *Client) do(ctx context.Context, namespace, method, path string, body, o
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	request, err := http.NewRequestWithContext(ctx, method, endpoint.String(), reader)
+	request, err := http.NewRequestWithContext(ctx, method, c.base.String()+path, reader)
 	if err != nil {
 		return fmt.Errorf("grafanaapi: building the request: %w", err)
 	}
@@ -354,18 +358,39 @@ func doJSON(client *http.Client, request *http.Request, out any) error {
 	return nil
 }
 
+// statusError describes a refusal by its status and Grafana's short message:
+// the message of a JSON error document, or a short plain-text body, which is
+// how Grafana words some refusals. Markup and control characters are never a
+// message.
 func statusError(status int, raw []byte) error {
 	var parsed struct {
 		Message string `json:"message"`
 	}
-	_ = json.Unmarshal(raw, &parsed)
-	message := strings.TrimSpace(parsed.Message)
+	message := ""
+	if json.Unmarshal(raw, &parsed) == nil {
+		message = strings.TrimSpace(parsed.Message)
+	} else if text := strings.TrimSpace(string(raw)); isPlainText(text) {
+		message = text
+	}
 	if len(message) > maxErrorMessageBytes {
-		message = message[:maxErrorMessageBytes]
+		message = strings.ToValidUTF8(message[:maxErrorMessageBytes], "")
 	}
 	err := &StatusError{Status: status, Message: message}
 	if status == http.StatusNotFound {
 		return fmt.Errorf("%w: %w", ErrNotFound, err)
 	}
 	return err
+}
+
+func isPlainText(text string) bool {
+	return utf8.ValidString(text) && !strings.ContainsFunc(text, func(r rune) bool { return r == '<' || unicode.IsControl(r) })
+}
+
+// RoleUID is the UID Grafana gives a registered role: the name's first
+// segment, an underscore and the unpadded URL-safe base64 of the SHA-1 of the
+// name. The hash derives an identifier; it protects nothing.
+func RoleUID(name string) string {
+	prefix, _, _ := strings.Cut(name, ":")
+	digest := sha1.Sum([]byte(name))
+	return prefix + "_" + base64.RawURLEncoding.EncodeToString(digest[:])
 }

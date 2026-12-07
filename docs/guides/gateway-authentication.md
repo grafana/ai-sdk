@@ -390,7 +390,8 @@ for the platform requirements and Grafana Cloud access policy scope.
 A coding agent, such as Claude Code, sends a static bearer token to a stored
 catalog. A coding-agent key is a Grafana service account token that a
 signed-in user creates for themselves, with no administrator involved. The
-Gateway issues it, and the key reaches the catalogs and nothing else.
+Gateway issues it, and the key holds no Grafana permission beyond calling
+catalogs and opening the Gateway app.
 
 Who can create keys: a signed-in user who can already call stored catalogs,
 which means the `aigateway:modelinvoker` role, bound to Editor and Admin.
@@ -409,9 +410,16 @@ Before it creates a token, the Gateway checks the account's name, basic role,
 enabled state and roles, and refuses one an administrator changed.
 
 A key can call the catalogs that the invoker role covers, and read the catalog
-objects themselves, without their provider keys. Grafana refuses it on every
-other API and on catalog writes. Each token is a separate key, so a user can
-tell their machines apart and revoke one. Usage shows under the account's name.
+objects themselves, without their provider keys. Grafana refuses it on catalog
+writes and on every API that needs a permission it does not hold. Because the
+app access permission opens the whole Gateway app, a key can also reach what any
+caller with app access reaches: the [namespace routes](#use-the-configured-models-in-self-hosted-grafana),
+which in `self-hosted` mode use the configured models, the app's settings
+reads, and the endpoints open to every signed-in identity, such as reading its
+own profile. An Editor reaches the same. If you removed app access from the
+Editor role to restrict the Gateway, a key reaches it the same way. Each token
+is a separate key, so a user can tell their machines apart and revoke one.
+Usage shows under the account's name.
 
 ### Create, list and revoke keys
 
@@ -422,11 +430,13 @@ response `no-store`.
 |---|---|
 | `POST .../coding-agent-keys` | Create a key. The body has an `agent` and an optional `expiresInDays`, a whole number from 1 to 365. Without it the key does not expire. The `201` response carries the token in `key`, once. |
 | `GET .../coding-agent-keys` | List your own keys, newest first: `id`, `agent`, `createdAt`, `lastUsedAt` where Grafana reports it, `expiresAt` and `expired`. The response also lists the `agents` and the `limits`, and says in `creation` whether keys can be created and, if not, `reason`. |
-| `DELETE .../coding-agent-keys/{id}` | Revoke one of your keys, by the `id` from the list. `204` on success, `404` for any other ID. |
+| `DELETE .../coding-agent-keys/{id}` | Revoke one of your keys, by the `id` from the list. `204` on success, `404` for any other ID, `400` for an ID that is not a positive number. |
 
 ```json
 { "agent": "claude-code", "expiresInDays": 90 }
 ```
+
+Send the create body as `application/json`; any other content type gets `415`.
 
 Grafana updates a token's last use at most every five minutes. The Gateway
 never stores a token, so a lost key cannot be shown again: revoke it and create
@@ -437,8 +447,11 @@ Limits, which the Gateway enforces for each user:
 | Limit | Value | Answer when exceeded |
 |---|---|---|
 | Live keys for one agent | 5; expired and revoked keys do not count | `409` `key_limit` |
-| Creations | 10 an hour per Gateway process, failed attempts included | `429` `rate_limited` with `Retry-After` |
+| Creations | 10 an hour per user and Gateway process, failed attempts included | `429` `rate_limited` with `Retry-After` |
 | Expiry | 1 to 365 days, or none | `400` `invalid_request` |
+
+The creation limit and the key cap are per Gateway process and best effort:
+with several replicas, concurrent creations can exceed them by a few.
 
 If your Grafana limits how long tokens may live (`api_key_max_seconds_to_live`
 or `[service_accounts] token_expiration_day_limit`), Grafana may refuse a key
@@ -475,13 +488,26 @@ its `root_url`, set `grafana_api_url` in `[plugin.grafana-aigateway-app]` to a
 URL it can reach.
 
 Grafana Cloud issues keys only after an operator turns them on, because the
-Gateway there needs an access policy, and the key routes need a stack API URL
-that the Gateway can call. Set `grafana_api_url` to that URL, and give the
-Gateway's access policy these permissions: `serviceaccounts:create`,
-`serviceaccounts:read`, `serviceaccounts:write`, `serviceaccounts:delete`,
-`users.roles:read`, `users.roles:add`, `users.roles:remove` and
-`plugins.app:access`. The Gateway exchanges the policy's token for each stack,
-for the `grafana` audience. Key issuance on Grafana Cloud is in preview.
+Gateway there is one shared process and needs an access policy, and the key
+routes need an API URL that reaches each stack's Grafana. Set
+`grafana_api_url` to that URL, which must route by stack, and give the
+Gateway's access policy the permissions below. The Gateway exchanges the
+policy's token for each stack, for the `grafana` audience, and sends it in the
+`X-Access-Token` header.
+
+| Action | Scope |
+|---|---|
+| `serviceaccounts:create` | |
+| `serviceaccounts:read`, `serviceaccounts:write`, `serviceaccounts:delete` | `serviceaccounts:*` |
+| `users.roles:read` | `users:*` |
+| `users.roles:add`, `users.roles:remove` | `permissions:type:delegate` |
+| `plugins.app:access` | `plugins:id:grafana-aigateway-app` |
+| `aigateway.ext.grafana.app/modelcatalogs:get`, and the same action on `modelcatalogs/chat-completions`, `modelcatalogs/config`, `modelcatalogs/language-model` and `modelcatalogs/messages` | |
+
+These are the permissions the plugin declares for its managed service account
+in `plugin.json`. Key issuance on Grafana Cloud is in preview: how Grafana Cloud
+carries these scoped permissions in an exchanged token, whether the URL routes
+by stack, and the UIDs of the two roles there have not been verified yet.
 
 Where keys are unsupported, the create route answers `501` with the type
 `unsupported` and a `reason`, the list route reports `creation` as unavailable
@@ -490,7 +516,7 @@ for that reason, and nothing is created:
 | Reason | Meaning |
 |---|---|
 | `not_configured` | The Gateway has no Grafana credentials for keys: the managed service account is not enabled, or Cloud issuance is not configured. |
-| `no_role_assignment` | Grafana has no API to assign roles to service accounts, as in Grafana OSS. |
+| `no_role_assignment` | Grafana answered that it has no API to assign roles to service accounts, as in Grafana OSS. A wrong `grafana_api_url` that answers `404` shows the same reason. |
 | `namespace_not_served` | The credentials serve another organization or stack. |
 
 Create a service account with the Editor role and a token in Grafana by hand,
@@ -531,8 +557,8 @@ that discovery is unsupported with your own key.
 | Request ends after 60 seconds | Grafana limits how long a request can run, including a streamed response. |
 | `501` `unsupported` on a key route | Keys cannot be created here; see the [reasons](#set-it-up). |
 | `403` `forbidden` on a key route | The caller is not a signed-in user, or the namespace is not the organization or stack the Gateway's credentials serve. |
-| `409` `key_limit` or `account_unusable` | The user holds the most live keys for the agent, or an administrator changed or disabled the agent's service account. |
-| `502` `grafana_denied` on a key route | Grafana refused the Gateway's own service account. Check the permissions its plugin declares. |
+| `409` `key_limit` or `account_unusable` | The user holds the most live keys for the agent, or the agent's service account cannot be used: an administrator changed or disabled it, or Grafana refused its name because another account has the same login once lowercased. The Gateway does not touch such an account. |
+| `502` `grafana_denied` on a key route | Grafana refused the Gateway's own service account. Check the permissions its plugin declares, and whether an administrator gave the agent's service account a role beyond the two that the Gateway assigns. |
 
 Grafana answers some of these before the request reaches the Gateway, in its own
 error format rather than a Gateway error. The Go client reports them as

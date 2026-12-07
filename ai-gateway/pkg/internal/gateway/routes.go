@@ -77,9 +77,9 @@ func productionRoutes(discovery, language, chat, messages, health, availableMode
 		{method: http.MethodPost, path: catalogRoutePrefix + "/health", label: routeCatalogHealth, handler: health, errors: catalogHealthErrors{}, catalog: true},
 		{method: http.MethodPost, path: catalogRoutePrefix + "/available-models", label: routeCatalogAvailableModels, handler: availableModels, errors: catalogAvailableModelsErrors{}, catalog: true},
 		{method: http.MethodPost, path: catalogRoutePrefix + chatcompletions.Path, label: routeCatalogChatCompletions, handler: chatCompletionsPath(chat), errors: chatcompletions.NewHostErrorWriter(), catalog: true, inference: clientagent.ChatCompletions},
-		{method: http.MethodGet, path: codingAgentKeysPath, label: routeCodingAgentKeysList, handler: keys.List(), errors: codingagentkeys.Errors{}, user: true},
-		{method: http.MethodPost, path: codingAgentKeysPath, label: routeCodingAgentKeysCreate, handler: keys.Create(), errors: codingagentkeys.Errors{}, user: true},
-		{method: http.MethodDelete, path: codingAgentKeysPath + "/{" + codingagentkeys.KeyIDValue + "}", label: routeCodingAgentKeysRevoke, handler: keys.Revoke(), errors: codingagentkeys.Errors{}, user: true},
+		{method: http.MethodGet, path: codingAgentKeysPath, label: routeCodingAgentKeysList, handler: keys.List(), errors: codingagentkeys.HostErrors{}, user: true},
+		{method: http.MethodPost, path: codingAgentKeysPath, label: routeCodingAgentKeysCreate, handler: keys.Create(), errors: codingagentkeys.HostErrors{}, user: true},
+		{method: http.MethodDelete, path: codingAgentKeysPath + "/{" + codingagentkeys.KeyIDValue + "}", label: routeCodingAgentKeysRevoke, handler: keys.Revoke(), errors: codingagentkeys.HostErrors{}, user: true},
 	}
 }
 

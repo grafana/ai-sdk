@@ -35,7 +35,7 @@ func (l Limits) MaxExpiryDays() int { return int(l.MaxExpiry / day) }
 const day = 24 * time.Hour
 
 // maxTrackedUsers bounds the users a rate limiter remembers; expired windows
-// are dropped first.
+// are dropped first, then the oldest.
 const maxTrackedUsers = 10000
 
 type creationWindow struct {
@@ -69,7 +69,7 @@ func (l *creationLimiter) allow(key string) (bool, time.Duration) {
 			l.dropExpired(now)
 		}
 		if !tracked && len(l.windows) >= maxTrackedUsers {
-			return false, l.window
+			l.dropOldest()
 		}
 		l.windows[key] = creationWindow{start: now, count: 1}
 		return true, 0
@@ -80,6 +80,19 @@ func (l *creationLimiter) allow(key string) (bool, time.Duration) {
 	current.count++
 	l.windows[key] = current
 	return true, 0
+}
+
+// dropOldest forgets the user whose window started first, so that a full table
+// never refuses another user's creation.
+func (l *creationLimiter) dropOldest() {
+	var oldest string
+	var started time.Time
+	for key, window := range l.windows {
+		if oldest == "" || window.start.Before(started) {
+			oldest, started = key, window.start
+		}
+	}
+	delete(l.windows, oldest)
 }
 
 func (l *creationLimiter) dropExpired(now time.Time) {

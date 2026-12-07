@@ -1,12 +1,10 @@
 package codingagentkeys
 
 import (
-	"crypto/sha1"
-	"encoding/base64"
-	"fmt"
 	"regexp"
 	"slices"
-	"strings"
+
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/grafanaapi"
 )
 
 // Agent is a coding agent a key can be issued for.
@@ -83,16 +81,7 @@ func (r Roles) UIDs() []string {
 	names := r.Names()
 	uids := make([]string, len(names))
 	for i, name := range names {
-		uids[i] = RoleUID(name)
+		uids[i] = grafanaapi.RoleUID(name)
 	}
 	return uids
-}
-
-// RoleUID returns the UID Grafana gives a registered role: the name's first
-// segment, an underscore, and the unpadded URL-safe base64 of the SHA-1 of
-// the name. The hash derives an identifier; it protects nothing.
-func RoleUID(name string) string {
-	prefix, _, _ := strings.Cut(name, ":")
-	digest := sha1.Sum([]byte(name))
-	return fmt.Sprintf("%s_%s", prefix, base64.RawURLEncoding.EncodeToString(digest[:]))
 }

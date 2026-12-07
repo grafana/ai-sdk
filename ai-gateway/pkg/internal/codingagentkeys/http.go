@@ -3,6 +3,7 @@ package codingagentkeys
 import (
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"strconv"
 	"time"
@@ -25,17 +26,17 @@ const (
 type errorType string
 
 const (
-	errorInvalidRequest errorType = "invalid_request"
-	errorForbidden      errorType = "forbidden"
-	errorNotFound       errorType = "not_found"
-	errorUnsupported    errorType = "unsupported"
-	errorKeyLimit       errorType = "key_limit"
-	errorRateLimited    errorType = "rate_limited"
-	errorExpiryRefused  errorType = "expiry_refused"
-	errorAccountChanged errorType = "account_unusable"
-	errorGrafanaDenied  errorType = "grafana_denied"
-	errorGrafana        errorType = "grafana_unavailable"
-	errorInternal       errorType = "internal"
+	errorInvalidRequest  errorType = "invalid_request"
+	errorForbidden       errorType = "forbidden"
+	errorNotFound        errorType = "not_found"
+	errorUnsupported     errorType = "unsupported"
+	errorKeyLimit        errorType = "key_limit"
+	errorRateLimited     errorType = "rate_limited"
+	errorExpiryRefused   errorType = "expiry_refused"
+	errorAccountUnusable errorType = "account_unusable"
+	errorGrafanaDenied   errorType = "grafana_denied"
+	errorGrafana         errorType = "grafana_unavailable"
+	errorInternal        errorType = "internal"
 )
 
 type errorDocument struct {
@@ -73,16 +74,11 @@ type limitsDocument struct {
 	CreationWindowMinutes int `json:"creationWindowMinutes"`
 }
 
-type creationDocument struct {
-	Available bool           `json:"available"`
-	Reason    CreationReason `json:"reason,omitempty"`
-}
-
 type listDocument struct {
-	Keys     []keyDocument    `json:"keys"`
-	Agents   []Agent          `json:"agents"`
-	Limits   limitsDocument   `json:"limits"`
-	Creation creationDocument `json:"creation"`
+	Keys     []keyDocument  `json:"keys"`
+	Agents   []Agent        `json:"agents"`
+	Limits   limitsDocument `json:"limits"`
+	Creation Creation       `json:"creation"`
 }
 
 type createRequest struct {
@@ -123,7 +119,7 @@ func (h Handlers) List() http.Handler {
 				MaxKeysPerAgent: limits.MaxKeysPerAgent, MaxExpiryDays: limits.MaxExpiryDays(),
 				MaxCreationsPerWindow: limits.MaxCreationsPerWindow, CreationWindowMinutes: int(limits.CreationWindow / time.Minute),
 			},
-			Creation: creationDocument{Available: listing.Creation.Available, Reason: listing.Creation.Reason},
+			Creation: listing.Creation,
 		})
 	})
 }
@@ -135,9 +131,13 @@ func (h Handlers) Create() http.Handler {
 		if !ok {
 			return
 		}
+		if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
+			writeJSON(w, http.StatusUnsupportedMediaType, errorDocument{Type: errorInvalidRequest, Message: "the request body must be application/json"})
+			return
+		}
 		var body createRequest
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCreateBodyBytes)).Decode(&body); err != nil {
-			writeDocument(w, http.StatusBadRequest, errorDocument{Type: errorInvalidRequest, Message: "the request body must be a JSON object with an agent and an optional expiresInDays"})
+			writeJSON(w, http.StatusBadRequest, errorDocument{Type: errorInvalidRequest, Message: "the request body must be a JSON object with an agent and an optional expiresInDays"})
 			return
 		}
 		agent, known := ParseAgent(body.Agent)
@@ -171,7 +171,7 @@ func (h Handlers) Revoke() http.Handler {
 		}
 		id, err := strconv.ParseInt(r.PathValue(KeyIDValue), 10, 64)
 		if err != nil || id < 1 {
-			writeDocument(w, http.StatusBadRequest, errorDocument{Type: errorInvalidRequest, Message: "the key ID must be a positive integer"})
+			writeJSON(w, http.StatusBadRequest, errorDocument{Type: errorInvalidRequest, Message: "the key ID must be a positive integer"})
 			return
 		}
 		if err := h.service.Revoke(r.Context(), owner, id); err != nil {
@@ -192,7 +192,7 @@ func ownerOf(w http.ResponseWriter, r *http.Request) (Owner, bool) {
 			return Owner{Namespace: caller.Namespace, UID: uid}, true
 		}
 	}
-	writeDocument(w, http.StatusInternalServerError, errorDocument{Type: errorInternal, Message: "the caller could not be determined"})
+	writeJSON(w, http.StatusInternalServerError, errorDocument{Type: errorInternal, Message: "the caller could not be determined"})
 	return Owner{}, false
 }
 
@@ -202,51 +202,46 @@ func writeError(w http.ResponseWriter, err error) {
 	var status *grafanaapi.StatusError
 	switch {
 	case errors.Is(err, ErrNotConfigured):
-		writeDocument(w, http.StatusNotImplemented, errorDocument{Type: errorUnsupported, Reason: ReasonNotConfigured, Message: "coding-agent keys are not enabled on this Gateway; create a service account token manually"})
+		writeJSON(w, http.StatusNotImplemented, errorDocument{Type: errorUnsupported, Reason: ReasonNotConfigured, Message: "coding-agent keys are not enabled on this Gateway; create a service account token manually"})
 	case errors.Is(err, ErrNoRoleAssignment):
-		writeDocument(w, http.StatusNotImplemented, errorDocument{Type: errorUnsupported, Reason: ReasonNoRoleAssignment, Message: "this Grafana cannot assign roles to service accounts; create a service account token manually"})
-	case errors.Is(err, ErrUnsupported):
-		writeDocument(w, http.StatusNotImplemented, errorDocument{Type: errorUnsupported, Message: "coding-agent keys are unsupported; create a service account token manually"})
-	case errors.Is(err, ErrNamespaceNotServed), errors.Is(err, ErrInvalidUser):
-		writeDocument(w, http.StatusForbidden, errorDocument{Type: errorForbidden, Message: "coding-agent keys are not available to this caller in this namespace"})
+		writeJSON(w, http.StatusNotImplemented, errorDocument{Type: errorUnsupported, Reason: ReasonNoRoleAssignment, Message: "this Grafana cannot assign roles to service accounts; create a service account token manually"})
+	case errors.Is(err, grafanaapi.ErrNamespace), errors.Is(err, ErrInvalidUser):
+		writeJSON(w, http.StatusForbidden, errorDocument{Type: errorForbidden, Message: "coding-agent keys are not available to this caller in this namespace"})
 	case errors.Is(err, ErrInvalidAgent):
-		writeDocument(w, http.StatusBadRequest, errorDocument{Type: errorInvalidRequest, Message: "unknown coding agent"})
+		writeJSON(w, http.StatusBadRequest, errorDocument{Type: errorInvalidRequest, Message: "unknown coding agent"})
 	case errors.Is(err, ErrInvalidExpiry):
-		writeDocument(w, http.StatusBadRequest, errorDocument{Type: errorInvalidRequest, Message: "expiresInDays must be a whole number of days within the maximum"})
+		writeJSON(w, http.StatusBadRequest, errorDocument{Type: errorInvalidRequest, Message: "expiresInDays must be a whole number of days within the maximum"})
 	case errors.Is(err, ErrKeyLimit):
-		writeDocument(w, http.StatusConflict, errorDocument{Type: errorKeyLimit, Message: "too many live keys for this agent; revoke one first"})
+		writeJSON(w, http.StatusConflict, errorDocument{Type: errorKeyLimit, Message: "too many live keys for this agent; revoke one first"})
 	case errors.Is(err, ErrKeyNotFound):
-		writeDocument(w, http.StatusNotFound, errorDocument{Type: errorNotFound, Message: "no such key"})
+		writeJSON(w, http.StatusNotFound, errorDocument{Type: errorNotFound, Message: "no such key"})
 	case errors.Is(err, ErrAccountUnusable):
-		writeDocument(w, http.StatusConflict, errorDocument{Type: errorAccountChanged, Message: "the service account for this agent was changed or disabled; ask an administrator to delete it"})
+		writeJSON(w, http.StatusConflict, errorDocument{Type: errorAccountUnusable, Message: "the service account for this agent cannot be used because an administrator changed or disabled it, or another account conflicts with its name; ask an administrator to check it"})
 	case errors.As(err, &rate):
 		w.Header().Set("Retry-After", strconv.Itoa(int(rate.RetryAfter.Seconds())+1))
-		writeDocument(w, http.StatusTooManyRequests, errorDocument{Type: errorRateLimited, Message: "too many keys were created recently; try again later"})
+		writeJSON(w, http.StatusTooManyRequests, errorDocument{Type: errorRateLimited, Message: "too many keys were created recently; try again later"})
 	case errors.As(err, &expiry):
-		writeDocument(w, http.StatusBadRequest, errorDocument{Type: errorExpiryRefused, Message: "Grafana refused the key's expiry: " + expiry.Message})
+		writeJSON(w, http.StatusBadRequest, errorDocument{Type: errorExpiryRefused, Message: "Grafana refused the key's expiry: " + expiry.Message})
 	case errors.As(err, &status) && (status.Status == http.StatusUnauthorized || status.Status == http.StatusForbidden):
-		writeDocument(w, http.StatusBadGateway, errorDocument{Type: errorGrafanaDenied, Message: "Grafana refused the Gateway's own account; ask an administrator to check its permissions"})
+		writeJSON(w, http.StatusBadGateway, errorDocument{Type: errorGrafanaDenied, Message: "Grafana refused the Gateway's own account; ask an administrator to check its permissions"})
 	default:
-		writeDocument(w, http.StatusBadGateway, errorDocument{Type: errorGrafana, Message: "Grafana could not complete the request"})
+		writeJSON(w, http.StatusBadGateway, errorDocument{Type: errorGrafana, Message: "Grafana could not complete the request"})
 	}
 }
 
-// Errors writes the refusal of a caller who is not a user.
-type Errors struct{}
+// HostErrors writes the key routes' fixed documents for host failures: the
+// refusal of a caller who is not a user, and an internal failure.
+type HostErrors struct{}
 
-var _ host.ErrorWriter = Errors{}
+var _ host.ErrorWriter = HostErrors{}
 
-// WriteHostError writes the key routes' fixed document for a host failure.
-func (Errors) WriteHostError(w http.ResponseWriter, category host.ErrorCategory) {
+// WriteHostError writes the fixed document for a host failure.
+func (HostErrors) WriteHostError(w http.ResponseWriter, category host.ErrorCategory) {
 	if category == host.ErrorPermission {
-		writeDocument(w, http.StatusForbidden, errorDocument{Type: errorForbidden, Message: "coding-agent keys are available to signed-in users only"})
+		writeJSON(w, http.StatusForbidden, errorDocument{Type: errorForbidden, Message: "coding-agent keys are available to signed-in users only"})
 		return
 	}
-	writeDocument(w, http.StatusInternalServerError, errorDocument{Type: errorInternal, Message: "the request could not be completed"})
-}
-
-func writeDocument(w http.ResponseWriter, status int, document errorDocument) {
-	writeJSON(w, status, document)
+	writeJSON(w, http.StatusInternalServerError, errorDocument{Type: errorInternal, Message: "the request could not be completed"})
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

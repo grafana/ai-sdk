@@ -39,7 +39,7 @@ A key SHALL be a token of a service account that the Gateway names `coding-agent
 - **THEN** it SHALL be refused as invalid before any Grafana call
 
 ### Requirement: Account shape and verification before each token
-The Gateway SHALL create the service account with the basic role `None`, and SHALL hold it to exactly two directly assigned roles: the model invoker role and a Gateway-only role that holds only the app access permission for the Gateway plugin. It SHALL set the roles with one assignment that replaces the account's role set. Immediately before it creates a token, it SHALL verify that the account has exactly the derived name, the basic role `None`, no disabled state, no app-managed state and exactly those two roles. It SHALL refuse an account that fails, without changing its basic role or enabled state. A key SHALL therefore reach the catalogs the model invoker role covers and nothing else.
+The Gateway SHALL create the service account with the basic role `None`, and SHALL hold it to exactly two directly assigned roles: the model invoker role and a Gateway-only role that holds only the app access permission for the Gateway plugin. It SHALL set the roles with one assignment that replaces the account's role set. Immediately before it creates a token, it SHALL verify that the account has exactly the derived name, the basic role `None`, no disabled state, no app-managed state and exactly those two roles. It SHALL refuse an account that fails, and SHALL check the name, the basic role, the enabled state and the app-managed state before it changes the account's roles, so that a refused account is left exactly as it is. A key SHALL therefore hold no basic role and no permission beyond the model invoker permissions and app access to the Gateway plugin. App access opens the whole plugin API, so a key can also reach the plugin's namespace routes and the settings reads that any caller with app access reaches.
 
 #### Scenario: New account
 - **WHEN** a user creates the first key for an agent
@@ -47,18 +47,22 @@ The Gateway SHALL create the service account with the basic role `None`, and SHA
 
 #### Scenario: Account changed by an administrator
 - **WHEN** the account has a basic role other than `None`, is disabled, or is managed for an app
-- **THEN** no token SHALL be created, the account SHALL be left as it is, and the user SHALL get a `409` `account_unusable` document
+- **THEN** no token SHALL be created, the account and its roles SHALL be left as they are, no role assignment SHALL be attempted, and the user SHALL get a `409` `account_unusable` document
+
+#### Scenario: Name conflict
+- **WHEN** Grafana refuses to create the account because another account has the same login
+- **THEN** the user SHALL get the same `409` `account_unusable` document and nothing SHALL be created
 
 #### Scenario: Extra or missing roles
 - **WHEN** the account holds other roles, or lacks one of the two
 - **THEN** the Gateway SHALL restore exactly the two roles before it creates a token, and SHALL refuse the request if it cannot
 
-#### Scenario: Catalog writes and other APIs
-- **WHEN** a key is used for a catalog write or a Grafana API other than catalog inference and discovery
+#### Scenario: Catalog writes and other permissions
+- **WHEN** a key is used for a catalog write or for an API that needs a permission outside the invoker permissions and app access
 - **THEN** Grafana SHALL refuse it
 
 ### Requirement: Tokens are returned once and never stored
-The create response SHALL carry the token once. The Gateway SHALL NOT store it, log it, put it in an audit record, a metric or an error, and SHALL NOT return it from the list route. Responses of the key routes SHALL be marked `Cache-Control: no-store`.
+The create request SHALL have the media type `application/json`, or the Gateway SHALL answer `415` before any Grafana call. The create response SHALL carry the token once. The Gateway SHALL NOT store it, log it, put it in an audit record, a metric or an error, and SHALL NOT return it from the list route. Responses of the key routes SHALL be marked `Cache-Control: no-store`.
 
 #### Scenario: Token handling
 - **WHEN** a key is created, listed and revoked
@@ -87,7 +91,7 @@ The Gateway SHALL issue keys only in the organization of the Grafana credentials
 - **THEN** no service account SHALL be created or read, and no credential SHALL be sent for it
 
 ### Requirement: Named limits
-The Gateway SHALL cap live keys at five per user and agent, counting tokens that have neither expired nor been revoked, and SHALL answer the next creation with `409` `key_limit`. It SHALL allow each user ten creation attempts per hour in one Gateway process, counting failed attempts, and SHALL answer more with `429` `rate_limited` and `Retry-After`. It SHALL serialize creations for one user and agent, so that concurrent requests stay within the cap. A key SHALL not expire unless the user chooses an expiry of 1 to 365 whole days.
+The Gateway SHALL cap live keys at five per user and agent, counting tokens that have neither expired nor been revoked, and SHALL answer the next creation with `409` `key_limit`. It SHALL allow each user ten creation attempts per hour in one Gateway process, counting failed attempts, and SHALL answer more with `429` `rate_limited` and `Retry-After`. It SHALL serialize creations for one user and agent within a process, so that concurrent requests stay within the cap. The cap, the serialization and the creation limit SHALL be per Gateway process and best effort, and the documentation SHALL say so. A full table of tracked users SHALL forget the oldest user rather than refuse another. A key SHALL not expire unless the user chooses an expiry of 1 to 365 whole days.
 
 #### Scenario: Key cap
 - **WHEN** a user holds five live keys for an agent and creates another
@@ -102,7 +106,7 @@ The Gateway SHALL cap live keys at five per user and agent, counting tokens that
 - **THEN** the request SHALL be refused as invalid before any Grafana call
 
 ### Requirement: Grafana's expiry limits are surfaced
-When Grafana refuses a token because of its instance limits on token lifetime, the Gateway SHALL answer `400` `expiry_refused` with Grafana's own message, SHALL create no token, and SHALL remove a service account that the request created.
+When Grafana refuses a token with a `400` whose message names the token's expiration, because of its instance limits on token lifetime, the Gateway SHALL answer `400` `expiry_refused` with Grafana's own message, whether Grafana words it as JSON or as short plain text. Any other Grafana refusal of a token SHALL NOT be reported as an expiry refusal. The Gateway SHALL create no token, and SHALL remove a service account that the request created.
 
 #### Scenario: Instance requires an expiry
 - **WHEN** Grafana requires an expiry that the request did not set, or caps it below the request's
