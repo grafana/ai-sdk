@@ -433,6 +433,42 @@ A custom skill uses the candidate's saved provider key and is available to
 everyone who can call that candidate, subject to the key's Anthropic workspace
 permissions. Caller-supplied container IDs remain refused.
 
+## Issue keys for coding agents
+
+A signed-in user who can call stored catalogs can create, list and revoke their
+own keys for coding agents, without an administrator. A key is a Grafana
+service account token, held by an account named
+`coding-agent-<agent>-<user UID>` with the basic role None, the
+`aigateway:modelinvoker` role and a Gateway-only role that grants app access to
+this plugin. The routes are `POST`, `GET` and `DELETE`
+`.../namespaces/{namespace}/coding-agent-keys`. The
+[authentication guide](../docs/guides/gateway-authentication.md#issue-a-key-for-a-coding-agent)
+describes them, the limits and the offboarding step.
+
+- Grafana checks the catalog invoke permission, and the Gateway then accepts
+  users only: not service accounts, anonymous viewers or services.
+- A key is returned once and never stored or logged. Creations and revocations
+  are logged as audit events.
+- A key outlives its owner's access. Revoke it, set an expiry when you create
+  it, or delete the user's `coding-agent-*` service accounts to offboard them.
+- Self-hosted Grafana needs Grafana Enterprise, and these settings, so that
+  Grafana gives the plugin its own service account:
+
+  ```ini
+  [feature_toggles]
+  externalServiceAccounts = true
+
+  [auth]
+  managed_service_accounts_enabled = true
+  ```
+
+  Grafana OSS has no API to assign roles to service accounts. There the create
+  route answers `501` `unsupported`, and you create a service account token by
+  hand.
+- Grafana Cloud issues no keys until the operator sets `grafana_api_url` and
+  gives the Gateway's access policy the permissions that the guide lists. This
+  is in preview.
+
 ## Settings
 
 | Setting | Description |
@@ -441,6 +477,7 @@ permissions. Caller-supplied container IDs remain refused.
 | `access_mode` | `self-hosted` or `cloud`. Required. |
 | `access_internal_services` | Comma-separated service identities of the Grafana services and plugins that get the configured models, in either mode; see [Choose who can use it](#choose-who-can-use-it). |
 | `custom_endpoints` | Comma-separated base URLs that catalogs and BYOK accounts may use; see [Custom endpoints](#custom-endpoints). |
+| `grafana_api_url` | Base URL of the Grafana API that [key issuance](#issue-keys-for-coding-agents) calls. Required in `cloud` mode, where without it no keys are issued. In `self-hosted` mode it overrides the `root_url` that Grafana provides, for a plugin that cannot reach Grafana there. |
 | `agento11y_*` | Optional export to Agent Observability; see [Monitor the Gateway](docs/text-observability.md#export-to-agent-observability). |
 | `extensions` | Optional YAML configuration of a distribution's operator extensions; see [Extend Grafana AI Gateway](../docs/guides/gateway-extensions.md). |
 
@@ -456,6 +493,7 @@ format, not the Gateway's.
 | Request size: 16 MiB | Grafana's plugin message size |
 | Requests running at once | Grafana |
 | Process memory | The container memory limit |
+| 5 live coding-agent keys per user and agent; 10 key creations an hour per user and Gateway process; key expiry up to 365 days | Gateway |
 | 8 provider attempts per request: a model's primary and fallbacks, or the provider keys a request brings for the selected provider | Gateway |
 | 16 MiB per provider response that is not streamed, after decompression | Gateway |
 | 10 seconds for a provider to send response headers; provider redirects are not followed | Gateway |

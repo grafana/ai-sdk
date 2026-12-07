@@ -127,7 +127,7 @@ Every served request SHALL carry a private verified caller: access class, route 
 - **THEN** observations SHALL carry its service identity, namespace and catalog name, the user's typed UID when it acts for one, and no other user claim
 
 ### Requirement: No Gateway-specific role
-Access to the namespace routes SHALL NOT require a Gateway-specific Grafana role or route access check beyond platform authentication, plugin app access and namespace authorization. Gateway manifest roles SHALL grant permissions on Gateway kinds and their catalog routes only, never on the namespace routes.
+Access to the namespace inference and discovery routes SHALL NOT require a Gateway-specific Grafana role or route access check beyond platform authentication, plugin app access and namespace authorization. Gateway manifest roles SHALL grant permissions on Gateway kinds and their catalog routes only, never on those namespace routes. The coding-agent key routes are the exception: they declare the catalog invoke check and are decided for users only, as `gateway-coding-agent-keys` specifies.
 
 #### Scenario: Viewer calls with own keys in cloud mode
 - **WHEN** an authenticated stack user with no Gateway-specific role sends a BYOK request in `cloud` mode
@@ -155,6 +155,17 @@ The identity actor's typed UID SHALL be available to every extension, operator a
 #### Scenario: Internal service without a user
 - **WHEN** an allowlisted service calls for itself
 - **THEN** no caller identity SHALL be emitted
+
+### Requirement: Key route access
+On a coding-agent key route, the Gateway SHALL grant `key-management` access to a verified caller whose token namespace covers the route namespace and whose identity actor is a user, unless the direct caller's service identity is on the internal allowlist. It SHALL refuse every other caller with the fixed permission error. `access_mode` SHALL NOT apply.
+
+#### Scenario: User
+- **WHEN** a user calls a key route in either access mode
+- **THEN** the request SHALL receive `key-management` access with the user's typed UID as the caller identity
+
+#### Scenario: Non-user
+- **WHEN** a service account, an anonymous viewer or a service acting alone calls a key route
+- **THEN** the request SHALL be refused before any Grafana call
 
 ### Requirement: Catalog route access
 On a catalog route, the Gateway SHALL grant `catalog` access to a verified caller whose token namespace covers the route namespace, when its identity actor is a user or service account, or when it is a service acting alone: its actor chain holds only services. It SHALL refuse every other caller with the fixed permission error. `access_mode` and the internal allowlist SHALL NOT apply, and Grafana's declared checks SHALL decide who may invoke.

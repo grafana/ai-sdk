@@ -40,6 +40,7 @@ flowchart LR
     msgclient[Anthropic clients and Claude Code]
   end
   admin[Grafana catalog page]
+  developer[Signed-in user]
   subgraph gateway[Grafana AI Gateway plugin backend]
     host[HTTP routing and authentication]
     health[Health and model picker admission]
@@ -47,6 +48,7 @@ flowchart LR
     catalogIngress[Catalog inference ingress: optional private client hints]
     inventory[Discovery inventory cache]
     probeAdmission[Separate operator and stack probe admission]
+    keys[Coding-agent key issuance: users only]
     listing[Bounded provider listing transport]
     subgraph ingress[Inbound protocol]
       pw[ProviderWire V4 decoder and response encoder]
@@ -73,12 +75,15 @@ flowchart LR
     end
   end
   apis[Upstream model APIs]
-  grafanaapi[Grafana API: Middleware resources]
+  grafanaapi[Grafana API: Middleware resources, service accounts and tokens]
   go --> host
   ts --> host
   chatclient --> host
   msgclient --> host
   admin -->|Check health after create or on request; open model suggestions| host
+  developer -->|Create, list and revoke own keys| host
+  host -->|key routes after the invoke check| keys
+  keys -->|as the plugin: service accounts, roles, tokens| grafanaapi
   host --> health
   health -->|shared catalog checks| stack
   host --> discovery
@@ -126,8 +131,9 @@ separate namespace and catalog access decisions. A refused caller gets that
 adapter's permission document without its body being read. The
 production table matches the committed manifest: `GET {prefix}/config` and
 `POST {prefix}/language-model`, `POST {prefix}/v1/chat/completions` and
-`POST {prefix}/v1/messages`. A request that matches no entry does no access,
-selection or provider work, and is labeled `unmatched`.
+`POST {prefix}/v1/messages`, the catalog routes, and the
+[coding-agent key routes](#issue-a-coding-agent-key). A request that matches no
+entry does no access, selection or provider work, and is labeled `unmatched`.
 
 The manifest also declares two kinds, `ModelCatalog` and `Middleware`. Grafana
 stores their objects, and catalog provider keys, itself, and asks the plugin's
@@ -788,6 +794,52 @@ inference. Managed write authorization, disable propagation, restart rotation
 and queries for stored generations, traces and metrics require development
 acceptance.
 
+## Issue a coding-agent key
+
+A coding agent needs a static bearer token for a catalog. A signed-in user
+creates one for themselves, with no administrator, through three routes under
+the Gateway API: create, list and revoke. A key is a Grafana service account
+token, issued by the plugin through the credentials Grafana gives it.
+
+```mermaid
+sequenceDiagram
+  actor U as Signed-in user
+  participant G as Grafana
+  participant P as Gateway key routes
+  participant A as Grafana API as the plugin
+  U->>G: POST coding-agent-keys (agent, optional expiry)
+  G->>G: Declared check: modelcatalogs messages get
+  G->>P: Delegated token for the user
+  P->>P: DecideUser: users only, namespace covered
+  P->>P: Limits: creation rate, live keys
+  P->>A: Find or create coding-agent-AGENT-UID, basic role None
+  P->>A: Set exactly the invoker role and the app access role
+  P->>A: Verify name, role None, enabled, not app-managed, two roles
+  P->>A: Create token, optional expiry
+  P-->>U: Token, once. Audit event without it
+```
+
+Grafana runs the same declared check that catalog inference uses, so the user
+needs the model invoker permission; with no parent object the check is a
+question about the user's stack role. The Gateway then accepts only a user: a
+service account, which includes every key it issues, an anonymous viewer and a
+service are refused before any Grafana call. The account name comes from the
+closed agent set and the verified UID, never from the request, and the Gateway
+takes no service account or token ID from a caller without finding it under
+that user's own accounts. The Gateway alone is the boundary: Grafana lets the
+plugin's account mint tokens on any service account in its organization, and
+the plugin can delegate only the actions its `plugin.json` lists.
+
+The credential the plugin calls Grafana with depends on the access mode. In
+`self-hosted` mode it is the plugin's managed service account, in the default
+organization, and the Gateway sends it only for that organization's namespace.
+In `cloud` mode it is an access token that the plugin's access policy exchanges
+for the route's stack, and only when `grafana_api_url` is set. Without
+credentials, or on a Grafana without the role assignment API, creation is
+unsupported and creates nothing. See the
+[key issuance code](../../ai-gateway/pkg/internal/codingagentkeys/service.go)
+and [the guide](../guides/gateway-authentication.md#issue-a-key-for-a-coding-agent).
+
 ## Existing code versus deployed capabilities
 
 The plugin backend serves three account paths through one selector and one
@@ -817,11 +869,14 @@ and the verified token, not from a caller choosing a different model name:
   only that catalog and the keys Grafana decrypted for the call. It checks the catalog again on every call, builds
   only the candidates the call's chain attempts, and refuses `gateway.byok`.
   It never reaches the configured catalog, server-held keys or request accounts.
+- **Key management:** the coding-agent key routes use no provider account. Only
+  a verified user gets this access, whatever the `access_mode`; Grafana's
+  declared invoke check runs first.
 
 See [service selection](../../ai-gateway/pkg/internal/service/selection.go)
 and [authentication configuration](../guides/gateway-authentication.md).
-`Decide` and `DecideCatalog` refuse a token whose namespace does not cover the
-route namespace, so a caller cannot reach another namespace's account path. Source and synthetic
+`Decide`, `DecideCatalog` and `DecideUser` refuse a token whose namespace does
+not cover the route namespace, so a caller cannot reach another namespace's account path. Source and synthetic
 tests establish service wiring, not production network isolation or live-provider
 acceptance.
 Reusable middleware supports policy hooks, but this plugin backend does not install
