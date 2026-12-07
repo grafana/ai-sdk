@@ -115,14 +115,17 @@ func cloudKeyIssuer(settings config.Settings, lookupEnv config.LookupEnv) (*graf
 
 // trustedHTTPClient returns an HTTP client that verifies certificates against
 // the certificate authority file, when there is one, and the system roots
-// otherwise. It never skips verification.
+// otherwise. It never skips verification and never follows a redirect, so a
+// credential goes only where it was configured to go.
 func trustedHTTPClient(caFile string) (*http.Client, error) {
+	client := &http.Client{Timeout: grafanaapi.RequestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if caFile == "" {
-		return &http.Client{Timeout: grafanaapi.RequestTimeout}, nil
+		return client, nil
 	}
 	tlsConfig, err := rest.TLSConfigFor(&rest.Config{TLSClientConfig: rest.TLSClientConfig{CAFile: caFile}})
 	if err != nil {
 		return nil, errors.New("gateway: reading the certificate authority file")
 	}
-	return &http.Client{Timeout: grafanaapi.RequestTimeout, Transport: &http.Transport{TLSClientConfig: tlsConfig}}, nil
+	client.Transport = &http.Transport{TLSClientConfig: tlsConfig}
+	return client, nil
 }
