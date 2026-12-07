@@ -235,6 +235,25 @@ func TestService_Create_RefusesAUserWhoseAccountNameConflicts(t *testing.T) {
 	assert.Empty(t, env.fake.Tokens("coding-agent-pi-Alice"))
 }
 
+func TestRefusedAsExisting(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "Grafana's refusal of a login that exists", err: &grafanaapi.StatusError{Status: 400, Message: "service account already exists"}, want: true},
+		{name: "a conflict", err: &grafanaapi.StatusError{Status: 409}, want: true},
+		{name: "another bad request", err: &grafanaapi.StatusError{Status: 400, Message: "Bad request data"}},
+		{name: "a bad request without a message", err: &grafanaapi.StatusError{Status: 400}},
+		{name: "a server error that says it", err: &grafanaapi.StatusError{Status: 500, Message: "already exists"}},
+		{name: "not a status", err: assert.AnError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, refusedAsExisting(tc.err))
+		})
+	}
+}
+
 func TestService_Create_NeverTouchesAnotherUsersAccount(t *testing.T) {
 	env := newTestEnv(t, nil)
 	other := env.fake.AddAccount(grafanafake.Account{Name: AccountName(AgentClaudeCode, "u12"), Roles: wantRoles()})

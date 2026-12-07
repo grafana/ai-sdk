@@ -219,6 +219,13 @@ func TestClient_BoundsAndDescribesFailures(t *testing.T) {
 		require.ErrorAs(t, err, &status)
 		assert.Equal(t, "Cannot create token with no expiration date when service_accounts.token_expiration_day_limit is set", status.Message)
 	})
+	t.Run("markup in a JSON message is never a message", func(t *testing.T) {
+		client := respond(http.StatusBadRequest, `{"message":"<img src=x> expiration"}`)
+		_, err := client.CreateToken(t.Context(), namespace, 1, "key", 0)
+		var status *grafanaapi.StatusError
+		require.ErrorAs(t, err, &status)
+		assert.Empty(t, status.Message)
+	})
 	t.Run("control characters are never a message", func(t *testing.T) {
 		client := respond(http.StatusBadRequest, "bad\x00request")
 		_, err := client.CreateToken(t.Context(), namespace, 1, "key", 0)

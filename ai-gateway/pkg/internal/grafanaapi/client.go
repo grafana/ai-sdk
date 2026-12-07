@@ -361,16 +361,17 @@ func doJSON(client *http.Client, request *http.Request, out any) error {
 // statusError describes a refusal by its status and Grafana's short message:
 // the message of a JSON error document, or a short plain-text body, which is
 // how Grafana words some refusals. Markup and control characters are never a
-// message.
+// message, whichever way Grafana words it.
 func statusError(status int, raw []byte) error {
 	var parsed struct {
 		Message string `json:"message"`
 	}
-	message := ""
+	message := strings.TrimSpace(string(raw))
 	if json.Unmarshal(raw, &parsed) == nil {
 		message = strings.TrimSpace(parsed.Message)
-	} else if text := strings.TrimSpace(string(raw)); isPlainText(text) {
-		message = text
+	}
+	if !isPlainText(message) {
+		message = ""
 	}
 	if len(message) > maxErrorMessageBytes {
 		message = strings.ToValidUTF8(message[:maxErrorMessageBytes], "")

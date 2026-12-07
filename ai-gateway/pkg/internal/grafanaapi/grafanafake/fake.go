@@ -62,8 +62,6 @@ type Grafana struct {
 	OrgID int64
 	// NoRoleAssignment makes the fake behave as Grafana OSS.
 	NoRoleAssignment bool
-	// DenyRoleStatus makes the status endpoint answer 403 instead of 200.
-	DenyRoleStatus bool
 	// RefuseRoleChanges makes role assignment answer 403.
 	RefuseRoleChanges bool
 	// MaxSecondsToLive, when positive, is the longest token life the fake
@@ -260,8 +258,6 @@ func (g *Grafana) status(w http.ResponseWriter, _ *http.Request) {
 	switch {
 	case g.NoRoleAssignment:
 		message(w, http.StatusNotFound, "Not found")
-	case g.DenyRoleStatus:
-		message(w, http.StatusForbidden, "Permissions needed: status:accesscontrol")
 	default:
 		respond(w, http.StatusOK, map[string]bool{"enabled": true})
 	}
@@ -300,7 +296,7 @@ func (g *Grafana) createAccount(w http.ResponseWriter, r *http.Request) {
 	defer g.mu.Unlock()
 	for _, account := range g.accounts {
 		if login(account.Name) == login(body.Name) {
-			message(w, http.StatusConflict, "service account already exists")
+			message(w, http.StatusBadRequest, "service account already exists")
 			return
 		}
 	}

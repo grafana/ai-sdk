@@ -365,7 +365,8 @@ func (s *Service) findAccount(ctx context.Context, namespace, name string) (graf
 
 // findOrCreate returns the account named name, creating it when it does not
 // exist. An account another Gateway process created between the search and the
-// creation is found by a second search.
+// creation is found by a second search. When Grafana refuses the name because
+// another account has the same login, the account cannot be used.
 func (s *Service) findOrCreate(ctx context.Context, namespace, name string) (account grafanaapi.Account, created bool, err error) {
 	account, found, err := s.findAccount(ctx, namespace, name)
 	if err != nil || found {
@@ -375,14 +376,27 @@ func (s *Service) findOrCreate(ctx context.Context, namespace, name string) (acc
 	if err == nil {
 		return account, true, nil
 	}
-	if again, found, searchErr := s.findAccount(ctx, namespace, name); searchErr == nil && found {
+	again, found, searchErr := s.findAccount(ctx, namespace, name)
+	switch {
+	case searchErr != nil:
+		return grafanaapi.Account{}, false, searchErr
+	case found:
 		return again, false, nil
-	}
-	var status *grafanaapi.StatusError
-	if errors.As(err, &status) && status.Status == http.StatusConflict {
+	case refusedAsExisting(err):
 		return grafanaapi.Account{}, false, ErrAccountUnusable
 	}
 	return grafanaapi.Account{}, false, err
+}
+
+// refusedAsExisting reports whether Grafana refused to create an account
+// because one with the same login exists. It answers 400 with that message;
+// a 409 means the same.
+func refusedAsExisting(err error) bool {
+	var status *grafanaapi.StatusError
+	if !errors.As(err, &status) {
+		return false
+	}
+	return status.Status == http.StatusConflict || (status.Status == http.StatusBadRequest && strings.Contains(status.Message, "already exists"))
 }
 
 // ensureRoles sets the account's roles to exactly the expected two when they
