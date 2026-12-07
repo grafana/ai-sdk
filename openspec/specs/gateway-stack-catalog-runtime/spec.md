@@ -237,7 +237,7 @@ Inventory and health SHALL share endpoint validation and the bounded listing ope
 - **AND** the key SHALL NOT appear in logs, metrics or traces
 
 ### Requirement: Do not cache provider inventory
-Each admitted, valid request SHALL query the provider using the current checked parent. The Gateway SHALL NOT cache inventory, and Gateway-produced action responses SHALL use `Cache-Control: no-store`.
+For a provider with a supported listing adapter, each admitted, valid request SHALL query the provider using the current checked parent. The Gateway SHALL NOT cache inventory, and Gateway-produced action responses SHALL use `Cache-Control: no-store`.
 
 #### Scenario: A writer replaces a provider key
 - **WHEN** an authorized caller requests a listing after key replacement
@@ -341,16 +341,20 @@ Vertex token exchange SHALL be lazy, bounded and nonredirecting. A rejected exch
 Without an implemented Vertex listing adapter, the existing health and available-models actions SHALL NOT contact Google for Vertex, whether to exchange a token, list, or run inference. They SHALL preserve their existing authorization, preflight and response contracts for other providers.
 
 #### Scenario: Authorized writer requests health
-- **WHEN** health is run on a valid saved catalog that includes Vertex
+- **WHEN** an admitted health action checks a valid saved catalog that includes Vertex
 - **THEN** the Vertex provider and its individual primary or fallback targets SHALL report `notChecked` and any other providers SHALL retain their existing behavior
 
-#### Scenario: Unsupported providers do not consume probe slots
-- **WHEN** unsupported providers sort before providers with a listing adapter
+#### Scenario: Unsupported providers do not count against the provider probe cap
+- **WHEN** unsupported providers sort before providers with a listing adapter in an admitted health action
 - **THEN** health SHALL count only supported providers against the provider probe cap and retain all unsupported providers and targets as `notChecked`
 
 #### Scenario: Authorized writer lists one Vertex provider
-- **WHEN** an authorized available-models request selects a saved Vertex provider
+- **WHEN** an authorized and admitted available-models request selects a saved Vertex provider
 - **THEN** it SHALL return `notChecked` and an empty `modelIds` array with no Vertex provider requests
+
+#### Scenario: Saved Vertex admin action is refused by admission
+- **WHEN** a health or available-models request cannot acquire its existing action admission slot, even if it would not probe any provider
+- **THEN** it SHALL return the existing `429` document with no provider requests
 
 ### Requirement: Listed stack candidates enforce Anthropic policies
 The Gateway SHALL recheck both policies on every use of the stored catalog. Each listed Anthropic candidate SHALL apply its own policies after translation and before unary or streaming native I/O, using only its instance's saved key and checked destination. Caller container IDs SHALL stay refused, and nothing SHALL change fallback ordering or expose policy values in discovery or refusals.
