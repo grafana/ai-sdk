@@ -117,6 +117,18 @@ func (a *attemptCapture) project(entered bool, attempts []fallback.Attempt, err 
 			overview = nil
 		}
 	}()
+	attempts = a.candidateDecisions(entered, attempts, err)
+	overview = projectExpected(a.requested, a.canonical, attempts, a.attribution, a.expected)
+	if overview != nil {
+		for i := range overview.Attempts {
+			attempt := &overview.Attempts[i]
+			attempt.Error = a.redactor.Redact(attempt.Error)
+		}
+	}
+	return overview
+}
+
+func (a *attemptCapture) candidateDecisions(entered bool, attempts []fallback.Attempt, err error) []fallback.Attempt {
 	if len(attempts) == 0 && a.attribution == attributionConfigured && len(a.expected) == 1 && entered {
 		outcome, source := fallback.AttemptSelected, error(nil)
 		if err != nil && !errors.Is(err, ErrInvalidOutput) && !isExtensionOutcome(err) {
@@ -127,14 +139,7 @@ func (a *attemptCapture) project(entered bool, attempts []fallback.Attempt, err 
 		}
 		attempts = []fallback.Attempt{{Index: 1, Outcome: outcome, SourceErr: source}}
 	}
-	overview = projectExpected(a.requested, a.canonical, attempts, a.attribution, a.expected)
-	if overview != nil {
-		for i := range overview.Attempts {
-			attempt := &overview.Attempts[i]
-			attempt.Error = a.redactor.Redact(attempt.Error)
-		}
-	}
-	return overview
+	return attempts
 }
 
 // serve records the model that served the selected output. It updates the
