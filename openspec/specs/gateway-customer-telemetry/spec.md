@@ -197,8 +197,9 @@ The cache SHALL bound retained entries and outstanding resolver calls, reclaim i
 #### Scenario: Capacity and reclamation
 
 - **WHEN** the cache reaches capacity and another stack requests resolution
-- **THEN** it reclaims eligible idle entries or returns a capacity outcome
-- **AND** later requests can admit new stacks after capacity is reclaimed
+- **THEN** it first reclaims eligible idle entries, then if still full replaces the least recently used entry whose destination and policy lookups have both completed as absent or not ready
+- **AND** a later call from the displaced stack can start fresh discovery before its former retry interval elapses
+- **AND** when no such entry exists it returns a capacity outcome, preserving outstanding work, usable components and retry suppression for errors
 
 #### Scenario: Resolver ignores cancellation
 

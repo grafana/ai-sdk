@@ -600,7 +600,12 @@ Entry count is bounded, with at most one outstanding resolver call per component
 per entry. Background refresh does not extend idle retention. Idle entries are
 reclaimed once their actual resolver calls return and their minimum retry
 spacing has elapsed. Idle entries retained for that cooldown do not refresh and
-still count toward capacity. Eviction revokes delivery authority even for a held
+still count toward capacity. On a cold lookup at capacity, the cache first
+reclaims idle entries. If still full, it replaces the least recently used stack
+whose destination and policy lookups both completed as absent or not ready. An
+evicted stack may need a fresh settings read before its original retry interval
+elapses. Partially ready entries, in-flight lookups and failed reads retain
+their slots and retry spacing. Eviction revokes delivery authority even for a held
 lease: a recording longer than idle retention can lose telemetry while inference
 continues independently. Expiry is published even when refresh is pending or an
 idle entry cannot yet be removed. A timed-out call that ignores
