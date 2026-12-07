@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
+	authlib "github.com/grafana/authlib/types"
 	"github.com/grafana/grafana-app-sdk/app"
 	"github.com/grafana/grafana-app-sdk/routes"
 	"github.com/stretchr/testify/assert"
@@ -44,6 +46,8 @@ func TestManifest_DeclaresGatewayRoutesAndKinds(t *testing.T) {
 		"/namespaces/{namespace}/modelcatalogs/{name}/health":              {http.MethodPost},
 		"/namespaces/{namespace}/modelcatalogs/{name}/available-models":    {http.MethodPost},
 		"/namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions": {http.MethodPost},
+		"/namespaces/{namespace}/coding-agent-keys":                        {http.MethodGet, http.MethodPost},
+		"/namespaces/{namespace}/coding-agent-keys/{id}":                   {http.MethodDelete},
 	}, operations(version.OpenAPI.Paths))
 	require.Len(t, version.Kinds, 2)
 	for _, tc := range []struct {
@@ -314,6 +318,30 @@ func TestManifest_DeclaredAccessChecks(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestManifest_CodingAgentKeyRoutes(t *testing.T) {
+	parsed, problems := routes.Parse(LocalManifest().ManifestData.Versions[0], routes.Options{})
+	require.Empty(t, problems)
+	seen := map[string][]string{}
+	for _, route := range parsed {
+		if !strings.HasPrefix(route.Declared, "/namespaces/{namespace}/coding-agent-keys") {
+			continue
+		}
+		assert.Nil(t, route.Kind, route.Declared, "a key route has no parent object, so the check names no catalog")
+		assert.True(t, route.Namespaced, route.Declared)
+		for method, check := range route.Authz {
+			seen[route.Declared] = append(seen[route.Declared], method)
+			assert.Equal(t, authlib.CheckRequest{Verb: "get", Resource: "modelcatalogs", Subresource: "messages"}, check, route.Declared+" "+method)
+		}
+	}
+	for declared := range seen {
+		slices.Sort(seen[declared])
+	}
+	assert.Equal(t, map[string][]string{
+		"/namespaces/{namespace}/coding-agent-keys":      {http.MethodGet, http.MethodPost},
+		"/namespaces/{namespace}/coding-agent-keys/{id}": {http.MethodDelete},
+	}, seen, "every key operation declares the catalog invoke check, which the model invoker role grants")
 }
 
 func TestManifest_CatalogChatKindRoute(t *testing.T) {

@@ -94,6 +94,8 @@ func TestProductionRoutes_MatchTheManifest(t *testing.T) {
 		routed[entry.method+" /namespaces/{namespace}"+entry.path] = struct{}{}
 		labels[entry.method+" "+entry.path] = entry.label
 		assert.Equal(t, strings.HasPrefix(entry.path, "/modelcatalogs/"), entry.catalog, entry.path)
+		assert.Equal(t, strings.HasPrefix(entry.path, "/coding-agent-keys"), entry.user, entry.path)
+		assert.False(t, entry.catalog && entry.user, entry.path)
 	}
 	assert.Equal(t, declared, routed)
 	assert.Equal(t, map[string]struct{}{
@@ -107,6 +109,9 @@ func TestProductionRoutes_MatchTheManifest(t *testing.T) {
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/health":              {},
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/available-models":    {},
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions": {},
+		"GET /namespaces/{namespace}/coding-agent-keys":                         {},
+		"POST /namespaces/{namespace}/coding-agent-keys":                        {},
+		"DELETE /namespaces/{namespace}/coding-agent-keys/{id}":                 {},
 	}, routed)
 	assert.Equal(t, map[string]string{
 		"GET /config":                                    "config",
@@ -119,5 +124,8 @@ func TestProductionRoutes_MatchTheManifest(t *testing.T) {
 		"POST /modelcatalogs/{name}/health":              "catalog_health",
 		"POST /modelcatalogs/{name}/available-models":    "catalog_available_models",
 		"POST /modelcatalogs/{name}/v1/chat/completions": "catalog_chat_completions",
+		"GET /coding-agent-keys":                         "coding_agent_keys_list",
+		"POST /coding-agent-keys":                        "coding_agent_keys_create",
+		"DELETE /coding-agent-keys/{id}":                 "coding_agent_keys_revoke",
 	}, labels)
 }
