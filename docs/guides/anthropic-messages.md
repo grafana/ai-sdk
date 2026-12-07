@@ -39,13 +39,21 @@ canonical ID.
 ## Claude Code
 
 On a Grafana deployment with usable saved catalog keys, open **AI Gateway →
-Connect coding agents**. Choose Claude Code, a saved catalog and a public model
-ID or alias. The **Preview** generates a temporary Bash or Zsh launch using the
-selected catalog prefix (without `/v1`) and the same model selector for
-`ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL`. Choose an exact catalog
-selector that Claude Code does not rewrite, rather than a built-in alias such as
-`sonnet`. For now, the app withholds launch instructions in namespaces that
-follow Grafana Cloud's `stacks-<stack ID>` convention. The name alone does not
+Connect coding agents**. Choose Claude Code and a saved catalog, then continue
+to **Launch Claude Code** to copy the temporary Bash or Zsh command. **Show
+command** reveals exactly what the button copies. The command uses the selected
+catalog prefix (without `/v1`) and normally leaves Claude Code's model settings
+unchanged. That does not guarantee the catalog serves the client's usual model;
+the catalog does not serve `/v1/models` for the native Claude Code picker.
+
+If Claude Code reports an unknown model, go **Back** or **Change**, open
+**Override model**, and select a catalog ID or alias Claude can send unchanged
+(not a built-in alias such as `sonnet`). Copy and run the updated command. An
+override sets `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL` to the
+selected catalog ID or alias.
+
+For now, the app withholds launch instructions in namespaces that follow
+Grafana Cloud's `stacks-<stack ID>` convention. The name alone does not
 identify the deployment or prove that saved catalog keys work. Ask your admin
 to confirm support for storing and decrypting the keys. There is no fallback
 to another catalog or a caller-supplied provider key.
@@ -54,20 +62,21 @@ Load your approved Grafana service account token into
 `GRAFANA_SERVICE_ACCOUNT_TOKEN` using your local credential workflow. Keep it
 out of shell history, browser forms, and settings files. The launch passes it
 as `ANTHROPIC_AUTH_TOKEN` only in its temporary shell. If you need access,
-copy the admin request. A catalog URL restricts which catalog the route can
-serve; it does not restrict the token's other permissions. Exiting undoes the
-launch settings; closing the terminal or unsetting the local variable does not
-revoke the token at its issuer.
+open **Need a token?** to copy the admin request. A catalog URL restricts which
+catalog the route can serve; it does not restrict the token's other permissions.
+Exiting undoes the launch settings; closing the terminal or unsetting the local
+variable does not revoke the token at its issuer.
 
 The temporary launch uses [`--safe-mode`, introduced in
 v2.1.169](https://code.claude.com/docs/en/whats-new/2026-w24#troubleshoot-with-safe-mode),
 to skip local hooks and customizations; managed settings can still apply. This
 is the minimum version for the flag, not a verified Gateway profile.
 
-Before sending a prompt, check `/status` for the intended Grafana base URL and
-`ANTHROPIC_AUTH_TOKEN` as the credential source. In a trusted empty directory,
-send a small, tool-free prompt. A normal reply confirms basic inference for that
-session and may incur charges. It does not verify tool use, background calls,
+Go to **Check connection** for a small, tool-free prompt to send in the
+terminal session. Before sending it, you can check `/status` for the intended
+Grafana base URL and `ANTHROPIC_AUTH_TOKEN` as the credential source. A normal
+reply confirms basic inference for that session and may incur charges. It does
+not verify tool use, background calls,
 or the provider that served the request. See [Claude Code's gateway
 instructions](https://code.claude.com/docs/en/llm-gateway-connect) for the client
 settings. Claude Code appends `?beta=true` and sends `anthropic-beta` headers;
