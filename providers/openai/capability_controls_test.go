@@ -96,7 +96,7 @@ func TestBuildParams_ConfigurationUpdateAndCompactionTrigger(t *testing.T) {
 		wantWarning bool
 	}{
 		{name: "supported update and trigger", model: "gpt-6-astra", options: OpenAIResponsesOptions{ReasoningEffort: "low", ReasoningEffortUpdate: OpenAIReasoningEffortUpdateHigh, CompactionTrigger: &truth, PreviousResponseID: "resp_1"}, wantUpdate: true, wantTrigger: true},
-		{name: "old model still triggers", model: "gpt-5.6", options: OpenAIResponsesOptions{ReasoningEffortUpdate: OpenAIReasoningEffortUpdateHigh, CompactionTrigger: &truth}, wantTrigger: true, wantWarning: true},
+		{name: "old model still triggers", model: "gpt-5.5", options: OpenAIResponsesOptions{ReasoningEffortUpdate: OpenAIReasoningEffortUpdateHigh, CompactionTrigger: &truth}, wantTrigger: true, wantWarning: true},
 		{name: "pro rejects update", model: "gpt-6", options: OpenAIResponsesOptions{ReasoningEffortUpdate: OpenAIReasoningEffortUpdateHigh, ReasoningMode: "pro"}, wantWarning: true},
 		{name: "empty context management rejects update", model: "gpt-6", options: OpenAIResponsesOptions{ReasoningEffortUpdate: OpenAIReasoningEffortUpdateHigh, ContextManagement: []ContextManagementEntry{}}, wantWarning: true},
 		{name: "auto truncation rejects update", model: "gpt-6", options: OpenAIResponsesOptions{ReasoningEffortUpdate: OpenAIReasoningEffortUpdateHigh, Truncation: "auto"}, wantWarning: true},
@@ -205,7 +205,7 @@ func TestResponsesCapabilityControls_GenerateAndStreamRequests(t *testing.T) {
 		wantWarning              string
 	}{
 		{name: "supported", model: "gpt-6-astra", options: OpenAIResponsesOptions{ReasoningEffort: "high", ReasoningEffortUpdate: OpenAIReasoningEffortUpdateLow, CompactionTrigger: &trigger}, wantUpdate: true},
-		{name: "unsupported update", model: "gpt-5.6", options: OpenAIResponsesOptions{ReasoningEffortUpdate: OpenAIReasoningEffortUpdateLow}, wantWarning: "reasoningEffortUpdate"},
+		{name: "unsupported update", model: "gpt-5.5", options: OpenAIResponsesOptions{ReasoningEffortUpdate: OpenAIReasoningEffortUpdateLow}, wantWarning: "reasoningEffortUpdate"},
 		{name: "provider effort bypasses portable rounding", model: "gpt-6-astra", options: OpenAIResponsesOptions{ReasoningEffort: "none"}, reasoning: provider.ReasoningMinimal, wantEffort: "none"},
 		{name: "gpt6 omits logprobs", model: "gpt-6-astra", options: OpenAIResponsesOptions{ReasoningEffort: "low", Logprobs: &LogprobsOption{Int: &logprobs}, Include: []string{"message.output_text.logprobs"}}, wantNoLogprobs: true, wantWarning: "logprobs"},
 		{name: "gpt6 omits legacy prompt cache retention", model: "gpt-6-astra", options: OpenAIResponsesOptions{PromptCacheRetention: "24h"}, wantWarning: "promptCacheRetention"},

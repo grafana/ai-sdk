@@ -1490,12 +1490,15 @@ func TestBuildParams_TopLevelReasoning(t *testing.T) {
 				Reasoning: effort,
 			})
 			reasoning := body["reasoning"].(map[string]any)
-			assert.Equal(t, string(effort), reasoning["effort"])
-			if effort == provider.ReasoningNone {
-				assert.NotContains(t, reasoning, "summary")
-			} else {
-				assert.Equal(t, "detailed", reasoning["summary"])
+			want := string(effort)
+			switch effort {
+			case provider.ReasoningNone, provider.ReasoningMinimal:
+				want = "low"
+			case provider.ReasoningXHigh:
+				want = "high"
 			}
+			assert.Equal(t, want, reasoning["effort"])
+			assert.Equal(t, "detailed", reasoning["summary"])
 		})
 	}
 

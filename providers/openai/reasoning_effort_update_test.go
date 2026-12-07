@@ -195,7 +195,7 @@ func TestBuildParams_RejectedReasoningEffortUpdates(t *testing.T) {
 		options OpenAIResponsesOptions
 		reason  string
 	}{
-		{name: "gpt-5.6", model: "gpt-5.6", reason: configurationUpdateModelUnsupported},
+		{name: "gpt-5.5", model: "gpt-5.5", reason: configurationUpdateModelUnsupported},
 		{name: "forced custom model", model: "custom-model", options: OpenAIResponsesOptions{ForceReasoning: &force}, reason: configurationUpdateModelUnsupported},
 		{name: "pro mode", model: "gpt-6-astra", options: OpenAIResponsesOptions{ReasoningMode: "pro"}, reason: configurationUpdateConfigurationUnsupported},
 		{name: "auto truncation", model: "gpt-6-astra", options: OpenAIResponsesOptions{Truncation: "auto"}, reason: configurationUpdateConfigurationUnsupported},

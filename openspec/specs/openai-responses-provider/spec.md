@@ -269,36 +269,52 @@ The provider SHALL preserve a supported portable effort. Otherwise it SHALL sele
 #### Scenario: No declared effort list
 - **WHEN** a reasoning model with no declared effort list receives a portable level
 - **THEN** the portable level passes without rounding
-- **AND** an unrecognized ID only emits reasoning settings when reasoning is explicitly forced
+- **AND** an unlisted non-reasoning ID only emits reasoning settings when reasoning is explicitly forced
 
 ### Requirement: Responses catalog effort levels
 
-The catalog SHALL declare portable effort levels by model family. Mantle SHALL retain its endpoint-specific overrides; forced reasoning alone SHALL NOT enable GPT-6 capabilities.
+Native Responses SHALL use the registered upstream per-ID language catalog: exact ID, then the same ID with one trailing YYYY-MM-DD suffix removed, then the generic reasoning or non-reasoning row. Every consumed capability SHALL match that row independently. Mantle SHALL retain its endpoint-specific classification and overrides; forced reasoning alone SHALL NOT enable native catalog capabilities.
 
-#### Scenario: Standard GPT-5 models
-- **WHEN** the catalog resolves a base GPT-5 family ID or a `mini`, `nano`, `sol`, `luna`, or `terra` variant, with or without a date suffix
-- **THEN** it declares the GPT-5 levels `minimal`, `low`, `medium`, `high`
-- **AND** GPT-5.1 replaces `minimal` with `none`, GPT-5.2 through GPT-5.5 add `xhigh` to the GPT-5.1 levels, and GPT-5.6 and later GPT-5 minors also add `max`
-- **AND** the standard GPT-5 rules do not match `pro`, `codex`, `chat`, or other variants
+#### Scenario: Listed model efforts
+- **WHEN** a listed model or its dated snapshot resolves capabilities
+- **THEN** it SHALL use that model's declared effort list, including o-series low/medium/high, GPT-5-pro high, GPT-5.2-pro and GPT-5.4-pro medium/high/xhigh, and chat-latest medium where declared
 
-#### Scenario: GPT-6 and later models
-- **WHEN** the catalog resolves an anchored GPT-6 or later model ID
-- **THEN** it declares `low`, `medium`, `high`, `xhigh`, and `max`, and supports configuration updates and async calling
-- **AND** exact IDs `gpt-6-sol`, `gpt-6-luna`, and `gpt-6.1-terra` also declare `none` and appear in `ModelIDs()`
+#### Scenario: Unlisted model fallback
+- **WHEN** the model is an anchored o-series or GPT-5+ ID other than a major-only GPT chat variant
+- **THEN** it SHALL use generic reasoning efforts low/medium/high/xhigh/max, configuration updates, async tools, flex and priority, with no sampling at none or legacy cache retention
+- **AND** other unlisted IDs, including fine-tunes and proxy names, SHALL use the generic non-reasoning row
 
-#### Scenario: Only exact GPT-6 catalog exceptions support portable none
-- **WHEN** a direct GPT-6 or later reasoning model outside the exact catalog exceptions, such as `gpt-6.1-sol` or `gpt-6-luna-fast`, receives portable `none`
-- **THEN** it sends `low` and emits the compatibility warning
-- **AND** a Mantle-prefixed ID such as `openai.gpt-6.1-terra` sends `none` without rounding but still omits `temperature` and `top_p` with unsupported warnings
+#### Scenario: Portable none maps to a supported effort
+- **WHEN** o3-mini or o4-mini receives portable reasoning none
+- **THEN** the request SHALL send low with the canonical compatibility warning
 
 #### Scenario: Sol, Luna, and Terra retain non-reasoning controls
-- **WHEN** a `gpt-6-sol`, `gpt-6-luna`, or `gpt-6.1-terra` request under the `openai` or `azure` namespace has effective effort `none` and sets temperature, topP, and logprobs
-- **THEN** it retains `temperature`, `top_p`, `top_logprobs`, and the `message.output_text.logprobs` include without warnings
-- **AND** at effective effort `low` it omits those fields with unsupported warnings
+- **WHEN** gpt-6-sol, gpt-6-luna, or gpt-6.1-terra, including dated snapshots, receives effective effort none
+- **THEN** it SHALL retain temperature, topP and logprobs without warnings
+- **AND** at positive effort it SHALL omit those fields with unsupported warnings
+
+#### Scenario: Mantle retains its endpoint behavior
+- **WHEN** openai.gpt-6.1-terra receives portable none and sampling settings
+- **THEN** it SHALL send none without rounding and omit temperature and topP with unsupported warnings
+
+#### Scenario: Standard GPT-5 models
+- **WHEN** a listed standard GPT-5 model or its dated snapshot resolves capabilities
+- **THEN** it SHALL declare the row's efforts: GPT-5 minimal/low/medium/high, GPT-5.1 none/low/medium/high, GPT-5.2 through GPT-5.5 additionally xhigh, and GPT-5.6 additionally max
+- **AND** unlisted GPT-5 minors SHALL use the generic reasoning row rather than extrapolating these lists
+
+#### Scenario: GPT-6 and later models
+- **WHEN** a listed GPT-6 model or an unlisted GPT-6+ reasoning model resolves capabilities
+- **THEN** it SHALL support configuration updates and async calling, with the row's declared efforts
+- **AND** gpt-6-sol, gpt-6-luna and gpt-6.1-terra and their dated snapshots SHALL additionally support none
+
+#### Scenario: Only exact GPT-6 catalog exceptions support portable none
+- **WHEN** a GPT-6+ reasoning model outside the listed none-capable rows and their dated snapshots, such as gpt-6.1-sol or gpt-6-luna-fast, receives portable none
+- **THEN** it SHALL send low with the compatibility warning
+- **AND** a Mantle-prefixed model SHALL retain its endpoint-specific effort and sampling behavior
 
 ### Requirement: OpenAI reasoning configuration update and explicit compaction trigger
 
-The provider SHALL accept reasoningEffortUpdate none/low/medium/high/xhigh/max (others invalid) and optional compactionTrigger. Eligible GPT-6+ standard-mode updates without automatic context management/truncation and with a model-supported effort SHALL prepend {"type":"configuration_update","reasoning":{"effort":<update>}} before converted prompt items. Request-level controls SHALL NOT mutate caller messages, change request effort, persist as conversation content or alter defaults.
+The provider SHALL accept reasoningEffortUpdate none/low/medium/high/xhigh/max (others invalid) and optional compactionTrigger. Eligible catalog-supported standard-mode updates without automatic context management/truncation and with a model-supported effort SHALL prepend {"type":"configuration_update","reasoning":{"effort":<update>}} before converted prompt items. Request-level controls SHALL NOT mutate caller messages, change request effort, persist as conversation content or alter defaults.
 
 #### Scenario: Independent update with previous response
 - **WHEN** a `gpt-6-astra` request has `reasoningEffort: low`, `reasoningEffortUpdate: high`, `previousResponseId`, and a user prompt
@@ -405,8 +421,8 @@ Capabilities SHALL follow upstream getOpenAILanguageModelCapabilities model-ID m
 - **THEN** the request omits `temperature` and emits an `unsupported` warning
 
 #### Scenario: Non-reasoning parameter support
-- **WHEN** capabilities are resolved for `gpt-5.1` and later GPT-5 minors, exact `gpt-6-sol`/`gpt-6-luna`/`gpt-6.1-terra`, other GPT-6 IDs, `gpt-5`, and Mantle-prefixed IDs
-- **THEN** only the GPT-5.1+ and exact Sol, Luna, and Terra IDs support non-reasoning parameters
+- **WHEN** capabilities are resolved for listed models, dated snapshots, unlisted IDs, and Mantle-prefixed IDs
+- **THEN** only models whose catalog row explicitly enables sampling at reasoning effort none SHALL support non-reasoning parameters; GPT-5.2-pro, GPT-5.4-pro, chat-latest and generic reasoning rows SHALL NOT infer this capability from a version number
 
 #### Scenario: Positive configuration update restricts sampling
 - **WHEN** a `gpt-6-sol` request sets reasoning effort `none`, a positive `reasoningEffortUpdate`, temperature and topP
@@ -885,13 +901,25 @@ Selected scalar child output/result-part breakpoints SHALL produce ordered input
 
 ### Requirement: OpenAI GPT-6 unsupported request fields
 
-GPT-6+ reasoning models SHALL omit requested logprobs and the `message.output_text.logprobs` include with an unsupported warning, unless effective effort is `none` and the model supports non-reasoning sampling. This restriction SHALL NOT apply to GPT-5 models solely because the catalog declares an effort list. GPT-6+ models SHALL omit legacy `promptCacheRetention` with an unsupported warning directing callers to `promptCacheOptions`.
+Models whose catalog row requires non-reasoning for logprobs SHALL omit requested logprobs and the message.output_text.logprobs include with the canonical unsupported warning unless effective effort is none and the row supports non-reasoning sampling. Legacy promptCacheRetention SHALL be controlled independently by the row's retention capability, with the canonical unsupported warning when omitted.
+
+#### Scenario: Independent configuration and retention support
+- **WHEN** gpt-5.6 receives reasoningEffortUpdate high and promptCacheRetention 24h
+- **THEN** it SHALL retain both the configuration update and cache retention
+- **AND** gpt-6-sol and unlisted reasoning IDs SHALL omit legacy retention with the canonical unsupported warning
+
+#### Scenario: Generic reasoning logprobs restriction
+- **WHEN** gpt-5.99 or o99 receives logprobs and its include at positive effort
+- **THEN** both SHALL be omitted with the canonical unsupported logprobs warning
+
+#### Scenario: Mantle retention remains accepted
+- **WHEN** a Mantle-prefixed model requests legacy prompt cache retention
+- **THEN** it SHALL retain the existing endpoint behavior independently of native catalog rows
 
 #### Scenario: OpenAI GPT-6 unsupported request fields
-
-- **WHEN** a GPT-6 reasoning model with effective effort `low` requests logprobs, its include, and legacy `promptCacheRetention`
-- **THEN** all three SHALL be omitted with their specified warnings rather than sent
-- **AND** pre-GPT-6 and Mantle-prefixed models retain their existing cache retention behavior
+- **WHEN** a GPT-6 reasoning model at effective effort low requests logprobs, its include and legacy promptCacheRetention
+- **THEN** it SHALL omit all three with canonical unsupported warnings
+- **AND** listed GPT-5 models and Mantle-prefixed models SHALL retain their existing legacy retention behavior
 
 ### Requirement: OpenAI Mantle capability ownership
 
@@ -1232,3 +1260,19 @@ The provider SHALL validate known optional arguments for `openai.web_search` and
 
 - **WHEN** a declaration supplies null or a wrong type for a known argument, including a domain list, its elements, or a user location member, or supplies an unrecognized search context size or location type
 - **THEN** request preparation SHALL fail without invoking the transport
+
+### Requirement: Responses advisory catalog IDs
+
+ModelIDs SHALL return a sorted defensive copy of IDs advertised for Responses by the registered upstream language catalog. Constructors SHALL continue accepting arbitrary IDs.
+
+#### Scenario: Chat-only preview IDs are not advertised
+- **WHEN** ModelIDs is called
+- **THEN** it SHALL omit the six gpt-4o audio/search preview IDs that upstream advertises only for Chat
+
+### Requirement: Independent Responses service tiers
+
+The provider SHALL gate service tiers using the resolved row's explicit flex and priority capabilities, preserving canonical warnings for unsupported tiers.
+
+#### Scenario: Nano priority is supported
+- **WHEN** gpt-5-nano or gpt-5.4-nano requests priority processing
+- **THEN** the serialized request SHALL retain service_tier priority without warning
