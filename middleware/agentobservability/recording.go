@@ -119,12 +119,17 @@ func wrapRecordingGenerate(ctx context.Context, opts RecordingOptions, p middlew
 
 func recordImmediateError(recorder *agento11y.GenerationRecorder, err error, params provider.CallOptions, ctxInfo ContextInfo, start agento11y.GenerationStart, opts RecordingOptions) {
 	recorder.SetCallError(err)
-	generation := mapGenerateResultWithIdentity(params, nil, ctxInfo, start, opts.IdentitySource)
-	generation.Model = start.Model
-	if agento11y.ValidateGeneration(generation) != nil {
-		generation = agento11y.Generation{Model: start.Model}
+	generation := agento11y.Generation{Model: start.Model}
+	defer func() {
+		_ = recover()
+		recorder.SetResult(filterGeneration(generation, start, provider.FinishReason{}, opts.GenerationFilter), nil)
+	}()
+
+	mapped := mapGenerateResultWithIdentity(params, nil, ctxInfo, start, opts.IdentitySource)
+	mapped.Model = start.Model
+	if agento11y.ValidateGeneration(mapped) == nil {
+		generation = mapped
 	}
-	recorder.SetResult(filterGeneration(generation, start, provider.FinishReason{}, opts.GenerationFilter), nil)
 }
 
 func wrapRecordingStream(ctx context.Context, opts RecordingOptions, p middleware.WrapStreamParams) (*provider.StreamResult, error) {
