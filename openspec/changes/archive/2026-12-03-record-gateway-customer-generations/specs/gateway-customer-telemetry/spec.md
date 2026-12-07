@@ -21,3 +21,32 @@ The Gateway SHALL acquire authorized customer signal bindings only for request B
 #### Scenario: Metadata-only capture
 - **WHEN** a native request, response or error includes content, credentials or arbitrary metadata
 - **THEN** customer signals contain only the reviewed generation fields and metric dimensions
+
+## MODIFIED Requirements
+
+### Requirement: Bounded cache ownership and shutdown
+
+The cache SHALL bound retained entries and outstanding resolver calls, reclaim idle entries, and stop accepting work when closed. Capacity exhaustion SHALL omit affected telemetry. Close SHALL cancel owned work and honor its supplied deadline. Late completions SHALL NOT resurrect evicted entries or publish after closure.
+
+#### Scenario: Capacity and reclamation
+
+- **WHEN** the cache reaches capacity and another stack requests resolution
+- **THEN** it first reclaims eligible idle entries, then if still full replaces the least recently used entry whose destination and policy lookups have both completed as absent or not ready
+- **AND** a later call from the displaced stack can start fresh discovery before its former retry interval elapses
+- **AND** when no such entry exists it returns a capacity outcome, preserving outstanding work, usable components and retry suppression for errors
+
+#### Scenario: Resolver ignores cancellation
+
+- **WHEN** a resolver does not return after cancellation
+- **THEN** waiters and close remain bounded
+- **AND** its outstanding work remains charged to capacity rather than allowing unbounded replacement calls
+
+#### Scenario: Close races with completion
+
+- **WHEN** close begins while requests and resolver completions are in flight
+- **THEN** new work is refused, waiters are released, and late results are ignored
+
+#### Scenario: Repeated close after completed shutdown
+
+- **WHEN** all cache workers have exited and close is called again with a canceled or expired context
+- **THEN** close succeeds because no shutdown work remains

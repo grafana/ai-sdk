@@ -122,6 +122,11 @@ func (r *recordingReceiver) receiver(t *testing.T, user string) *httptest.Server
 
 func newRecordingHarness(t *testing.T, operatorEnabled bool) (*harness, *recordingReceiver) {
 	t.Helper()
+	return newRecordingHarnessWithOtherStacks(t, operatorEnabled, http.StatusNotFound)
+}
+
+func newRecordingHarnessWithOtherStacks(t *testing.T, operatorEnabled bool, settingsStatus int) (*harness, *recordingReceiver) {
+	t.Helper()
 	r := &recordingReceiver{spans: map[string][]*tracepb.Span{}, metrics: map[string][]string{}, durations: map[string]map[string]uint64{}, reads: map[string]int{}}
 	origins := map[string]string{}
 	var allowed []string
@@ -142,8 +147,13 @@ func newRecordingHarness(t *testing.T, operatorEnabled bool) (*harness, *recordi
 		}
 		id := strings.TrimPrefix(ns, "stacks-")
 		if _, exists := origins[id]; !exists && id != "3" {
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = io.WriteString(w, `{"kind":"Status","code":404,"reason":"NotFound","details":{"group":"grafana-agento11y-app","kind":"app","name":"instance"}}`)
+			w.WriteHeader(settingsStatus)
+			switch settingsStatus {
+			case http.StatusNotFound:
+				_, _ = io.WriteString(w, `{"kind":"Status","code":404,"reason":"NotFound","details":{"group":"grafana-agento11y-app","kind":"app","name":"instance"}}`)
+			case http.StatusOK:
+				_, _ = io.WriteString(w, `{"kind":"Settings","spec":{"enabled":false}}`)
+			}
 			return
 		}
 		_, _ = fmt.Fprintf(w, `{"kind":"Settings","metadata":{"namespace":%q,"name":"instance"},"spec":{"enabled":%t,"jsonData":{"tenantId":%q,"grafana_instance_id":%s,"otlpGatewayUrl":%q}}}`, ns, id != "3", id, id, origins[id])
@@ -514,20 +524,51 @@ func TestGateway_CustomerStreamCancellationClasses(t *testing.T) {
 	assert.Equal(t, map[string]uint64{"canceled": 1, "timeout": 1}, receiver.durations["1"])
 }
 
-func TestGateway_CustomerCacheCapacityOmission(t *testing.T) {
-	h, recv := newRecordingHarness(t, false)
-	for i := 0; i < 64; i++ {
-		ns := fmt.Sprintf("stacks-%d", 100+i)
-		status, body := do(t, recordingBYOKRequest(t, h, ns, false))
-		require.Equal(t, http.StatusOK, status, body)
+func TestGateway_CustomerRecordingAtCacheCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		settingsStatus int
+		canAdmit       bool
+	}{
+		{"settings absent", http.StatusNotFound, true},
+		{"settings disabled", http.StatusOK, true},
+		{"settings unavailable", http.StatusServiceUnavailable, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, recv := newRecordingHarnessWithOtherStacks(t, false, tc.settingsStatus)
+			for i := range 64 {
+				ns := fmt.Sprintf("stacks-%d", 100+i)
+				status, body := do(t, recordingBYOKRequest(t, h, ns, false))
+				require.Equal(t, http.StatusOK, status, body)
+			}
+			status, body := do(t, recordingBYOKRequest(t, h, testNamespace, false))
+			require.Equal(t, http.StatusOK, status, body)
+			assert.Contains(t, body, "hello")
+			metrics := h.metrics(t)
+			const omitted = `grafana_ai_gateway_customer_recording_omissions_total{reason="cache_capacity",signal="all"}`
+			recv.mu.Lock()
+			reads := recv.reads[testNamespace]
+			recv.mu.Unlock()
+			if !tc.canAdmit {
+				assert.Contains(t, metrics, omitted+" 1")
+				assert.Zero(t, reads)
+				return
+			}
+			require.Equal(t, 1, reads, "first call must discover settings")
+			assert.NotContains(t, metrics, omitted)
+			flushRecording(t, h, "1")
+			recv.mu.Lock()
+			defer recv.mu.Unlock()
+			require.Len(t, recv.spans["1"], 1)
+			spanAttrs := map[string]string{}
+			for _, attr := range recv.spans["1"][0].Attributes {
+				spanAttrs[attr.Key] = attr.Value.GetStringValue()
+			}
+			assert.Equal(t, "true", spanAttrs["agento11y.record"])
+			assert.NotEmpty(t, spanAttrs["agento11y.generation.id"])
+			assert.Equal(t, map[string]uint64{"": 1}, recv.durations["1"])
+		})
 	}
-	status, body := do(t, recordingBYOKRequest(t, h, testNamespace, false))
-	require.Equal(t, http.StatusOK, status, body)
-	assert.Contains(t, body, "hello")
-	assert.Contains(t, h.metrics(t), `grafana_ai_gateway_customer_recording_omissions_total{reason="cache_capacity",signal="all"} 1`)
-	recv.mu.Lock()
-	defer recv.mu.Unlock()
-	assert.Zero(t, recv.reads[testNamespace])
 }
 
 func TestGateway_CustomerImmediateErrorClasses(t *testing.T) {

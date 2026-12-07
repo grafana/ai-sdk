@@ -217,7 +217,7 @@ func (c *Cache) Lookup(ctx context.Context, stack Stack) CacheResult {
 	}
 	if entry == nil {
 		c.prune(now)
-		if len(c.entries) >= c.options.MaxEntries {
+		if len(c.entries) >= c.options.MaxEntries && !c.evictNegative() {
 			c.mu.Unlock()
 			return cacheOutcome(LookupCapacity)
 		}
@@ -457,15 +457,40 @@ func (c *Cache) publish(entry *cacheEntry, now time.Time) {
 	}
 }
 
+// evictNegative makes room for a cold lookup under pressure. A completed,
+// authoritative negative for both components cannot authorize any delivery.
+func (c *Cache) evictNegative() bool {
+	var oldest *cacheEntry
+	for _, entry := range c.entries {
+		if entry.slots[destinationComponent].negative() && entry.slots[policyComponent].negative() &&
+			(oldest == nil || entry.lastUsed.Before(oldest.lastUsed)) {
+			oldest = entry
+		}
+	}
+	if oldest == nil {
+		return false
+	}
+	c.forget(oldest.stack)
+	return true
+}
+
+func (s *cacheSlot) negative() bool {
+	return s.pending == nil && (s.outcome == LookupAbsent || s.outcome == LookupNotReady)
+}
+
+func (c *Cache) forget(stack Stack) {
+	if c.publisher != nil {
+		c.publisher.forget(stack)
+	}
+	delete(c.entries, stack)
+}
+
 func (c *Cache) prune(now time.Time) {
 	for stack, entry := range c.entries {
 		if !now.Before(entry.lastUsed.Add(c.options.IdleRetention)) &&
 			entry.slots[0].pending == nil && entry.slots[1].pending == nil &&
 			!now.Before(entry.slots[0].retryUntil) && !now.Before(entry.slots[1].retryUntil) {
-			if c.publisher != nil {
-				c.publisher.forget(stack)
-			}
-			delete(c.entries, stack)
+			c.forget(stack)
 		}
 	}
 }

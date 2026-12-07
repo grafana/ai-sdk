@@ -33,6 +33,69 @@ func TestCache_CapacityAndIdleCleanup(t *testing.T) {
 	})
 }
 
+func TestCache_CapacityReclaimsLeastRecentlyUsedNegative(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &cacheTestResolver{
+			destination: func(context.Context, Stack, time.Time) (Destinations, error) {
+				return Destinations{}, ErrResolutionAbsent
+			},
+			policy: func(context.Context, Stack, time.Time) (Policy, error) { return Policy{}, ErrResolutionAbsent },
+		}
+		c := newTestCache(t, r, cacheTestOptions())
+		a, b, next := testStack(t, "A"), testStack(t, "B"), testStack(t, "C")
+		for _, stack := range []Stack{a, b, a, next} {
+			require.Equal(t, LookupAbsent, c.Lookup(t.Context(), stack).DestinationOutcome)
+			time.Sleep(time.Millisecond)
+		}
+		assert.EqualValues(t, 3, r.destinationCalls.Load())
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		assert.Len(t, c.entries, c.options.MaxEntries)
+		assert.Contains(t, c.entries, a)
+		assert.NotContains(t, c.entries, b)
+		assert.Contains(t, c.entries, next)
+	})
+}
+
+func TestCache_CapacityProtectsPartialAndRefreshingEntries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, b, next := testStack(t, "A"), testStack(t, "B"), testStack(t, "C")
+		release := make(chan struct{})
+		var bPolicyCalls int
+		r := &cacheTestResolver{
+			destination: func(_ context.Context, stack Stack, now time.Time) (Destinations, error) {
+				if stack == a {
+					return cacheDestinations(stack, now, time.Minute)
+				}
+				return Destinations{}, ErrResolutionAbsent
+			},
+			policy: func(_ context.Context, stack Stack, _ time.Time) (Policy, error) {
+				if stack == b {
+					bPolicyCalls++
+					if bPolicyCalls == 2 {
+						<-release
+					}
+				}
+				return Policy{}, ErrResolutionAbsent
+			},
+		}
+		c := newTestCache(t, r, cacheTestOptions())
+		require.Equal(t, LookupReady, c.Lookup(t.Context(), a).DestinationOutcome)
+		require.Equal(t, LookupAbsent, c.Lookup(t.Context(), b).PolicyOutcome)
+		time.Sleep(c.options.RetryInterval)
+		synctest.Wait()
+		blocked := c.Lookup(t.Context(), next)
+		close(release)
+		synctest.Wait()
+		require.Equal(t, LookupCapacity, blocked.DestinationOutcome)
+		require.Equal(t, LookupAbsent, c.Lookup(t.Context(), next).DestinationOutcome)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		assert.Contains(t, c.entries, a)
+		assert.NotContains(t, c.entries, b)
+	})
+}
+
 func TestCache_NonCooperativeResolverRemainsCharged(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
