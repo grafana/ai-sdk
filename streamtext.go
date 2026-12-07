@@ -453,6 +453,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		defer totalCancel()
 	}
 
+	callerContext := ctx
 	var opCancel context.CancelFunc
 	ctx, opCancel = context.WithCancel(ctx)
 	defer opCancel()
@@ -560,6 +561,10 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 			if err != nil {
 				if ctx.Err() != nil {
 					r.abort(ctx, cfg, err)
+					return
+				}
+				if callerContext.Err() != nil {
+					r.abort(callerContext, cfg, err)
 					return
 				}
 				r.emitError(err, cfg.onError)
