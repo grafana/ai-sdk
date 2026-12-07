@@ -186,6 +186,6 @@ func TestGateway_CatalogCustomerRecording(t *testing.T) {
 		{"catalog-a", 1, "primary", "native-primary"}: 2,
 		{"catalog-a", 2, "backup", "native-backup"}:   3,
 		{"catalog-b", 1, "primary", "native-primary"}: 1,
-		{}: 3,
+		{}: 2, // Only the two exhausted catalog calls have no selected candidate.
 	}, seen)
 }

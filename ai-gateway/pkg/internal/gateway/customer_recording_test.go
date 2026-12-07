@@ -227,14 +227,56 @@ func flushRecording(t *testing.T, h *harness, id string) {
 	require.NoError(t, ml.Value().ForceFlush(ctx))
 }
 
+const recordingBYOKBody = `{"prompt":[{"role":"user","content":[{"type":"text","text":"prompt-canary"}]}],"maxOutputTokens":16,"providerOptions":{"gateway":{"byok":{"anthropic":[{"apiKey":"` + endpointCatalogKey + `"}]}}}}`
+
+func recordingBYOKRequest(t *testing.T, h *harness, ns string, stream bool) *http.Request {
+	t.Helper()
+	route := strings.Replace(h.url("language-model"), testNamespace, ns, 1)
+	user := bearer(h.host.AddServiceAccount("identity-canary", ns))
+	return catalogLanguageRequest(t, route, "anthropic/claude-request", recordingBYOKBody, stream, user)
+}
+
+func TestGateway_ConfiguredCallsSkipCustomerRecording(t *testing.T) {
+	h, recv := newRecordingHarness(t, true)
+	internal := accessToken(h.serviceToken(t, testInternalService))
+	configured := func() {
+		for _, stream := range []bool{false, true} {
+			req := languageRequest(t, t.Context(), h.url("language-model"), unaryBody, stream, internal)
+			status, body := do(t, req)
+			require.Equal(t, http.StatusOK, status, body)
+			if stream {
+				assert.Contains(t, body, "second")
+			} else {
+				assert.Contains(t, body, "hello")
+			}
+		}
+	}
+	configured()
+	recv.mu.Lock()
+	assert.Empty(t, recv.reads, "configured calls must not trigger discovery")
+	recv.mu.Unlock()
+
+	status, body := do(t, recordingBYOKRequest(t, h, testNamespace, false))
+	require.Equal(t, http.StatusOK, status, body)
+	configured()
+	flushRecording(t, h, "1")
+	require.Eventually(t, func() bool {
+		recv.mu.Lock()
+		defer recv.mu.Unlock()
+		return len(recv.operatorIDs) == 5
+	}, 8*time.Second, 10*time.Millisecond)
+	recv.mu.Lock()
+	defer recv.mu.Unlock()
+	assert.Equal(t, 1, recv.reads[testNamespace])
+	assert.Equal(t, 1, len(recv.spans["1"]), "only the BYOK call emits a customer generation")
+	assert.NotContains(t, recv.metrics["1"], "gen_ai.client.time_to_first_token")
+	assert.Equal(t, map[string]uint64{"": 1}, recv.durations["1"])
+}
+
 func TestGateway_CustomerRecording(t *testing.T) {
 	h, recv := newRecordingHarness(t, true)
 	request := func(ctx context.Context, id string, stream bool) *http.Request {
-		ns := "stacks-" + id
-		route := strings.Replace(h.url("language-model"), testNamespace, ns, 1)
-		token, err := h.host.ServiceToken(testInternalService, ns)
-		require.NoError(t, err)
-		req := languageRequest(t, ctx, route, strings.Replace(unaryBody, `"hi"`, `"prompt-canary"`, 1), stream, accessToken(token))
+		req := recordingBYOKRequest(t, h, "stacks-"+id, stream).WithContext(ctx)
 		req.Header.Set("traceparent", "00-0123456789abcdef0123456789abcdef-0123456789abcdef-00")
 		return req
 	}
@@ -277,7 +319,7 @@ func TestGateway_CustomerRecording(t *testing.T) {
 	status, body = do(t, request(t.Context(), "5", false))
 	require.Equal(t, http.StatusOK, status, body)
 
-	h.anthropic.failModel.Store("backend-private")
+	h.anthropic.failModel.Store("claude-request")
 	h.anthropic.failMessage.Store("failure-canary")
 	for _, streaming := range []bool{false, true} {
 		status, body = do(t, request(t.Context(), "1", streaming))
@@ -326,7 +368,7 @@ func TestGateway_CustomerRecording(t *testing.T) {
 	assert.Empty(t, recv.spans["4"])
 	seen := map[string]bool{}
 	correlation := map[string]bool{}
-	var failures, configured, catalogs int
+	var failures, byok, catalogs int
 	for _, id := range []string{"1", "2"} {
 		assert.Equal(t, 1, recv.reads["stacks-"+id])
 		assert.Contains(t, recv.metrics[id], "gen_ai.client.token.usage")
@@ -368,8 +410,8 @@ func TestGateway_CustomerRecording(t *testing.T) {
 				switch attrs["gen_ai.request.model"].GetStringValue() {
 				case "catalog":
 					catalogs++
-				case "public":
-					configured++
+				case "byok":
+					byok++
 				default:
 					t.Error("unexpected customer model")
 				}
@@ -384,17 +426,18 @@ func TestGateway_CustomerRecording(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 3, failures)
-	assert.Equal(t, 4, configured)
+	assert.Equal(t, 4, byok)
 	assert.Equal(t, 1, catalogs)
 	assert.Contains(t, recv.metrics["2"], "gen_ai.client.time_to_first_token")
 }
 
 func TestGateway_CustomerRecordingWithOperatorDisabled(t *testing.T) {
 	h, recv := newRecordingHarness(t, false)
-	body := `{"model":"public","messages":[{"role":"user","content":"prompt-canary"}],"stream":true,"max_completion_tokens":16}`
+	body := `{"model":"team","messages":[{"role":"user","content":"prompt-canary"}],"stream":true,"max_completion_tokens":16}`
 	wrong, err := h.host.ServiceToken(testInternalService, "stacks-2")
 	require.NoError(t, err)
-	route := h.url("v1/chat/completions")
+	h.createTeamCatalog(t)
+	route := h.catalogURL("v1/chat/completions")
 	status, _ := do(t, chatRequest(t, route, body, accessToken(wrong)))
 	assert.GreaterOrEqual(t, status, 400)
 	recv.mu.Lock()
@@ -430,7 +473,8 @@ func TestGateway_CustomerStreamCancellationClasses(t *testing.T) {
 	release := h.anthropic.hold()
 	defer close(release)
 	start := func(deadline bool) (*recordingStreamResponse, context.CancelFunc, <-chan struct{}) {
-		req := bodyLanguageRequest(bodyConfiguredCaller, strings.NewReader(unaryBody))
+		req := bodyLanguageRequest(bodyBYOKCaller, strings.NewReader(recordingBYOKBody))
+		req.Header.Set(providerv4.HeaderModelID, "anthropic/claude-request")
 		req.Header.Set(providerv4.HeaderStreaming, "true")
 		var ctx context.Context
 		var cancel context.CancelFunc
@@ -483,13 +527,10 @@ func TestGateway_CustomerCacheCapacityOmission(t *testing.T) {
 	h, recv := newRecordingHarness(t, false)
 	for i := 0; i < 64; i++ {
 		ns := fmt.Sprintf("stacks-%d", 100+i)
-		token, err := h.host.ServiceToken(testInternalService, ns)
-		require.NoError(t, err)
-		route := strings.Replace(h.url("language-model"), testNamespace, ns, 1)
-		status, body := do(t, languageRequest(t, t.Context(), route, unaryBody, false, accessToken(token)))
+		status, body := do(t, recordingBYOKRequest(t, h, ns, false))
 		require.Equal(t, http.StatusOK, status, body)
 	}
-	status, body := do(t, languageRequest(t, t.Context(), h.url("language-model"), unaryBody, false, accessToken(h.serviceToken(t, testInternalService))))
+	status, body := do(t, recordingBYOKRequest(t, h, testNamespace, false))
 	require.Equal(t, http.StatusOK, status, body)
 	assert.Contains(t, body, "hello")
 	assert.Contains(t, h.metrics(t), `grafana_ai_gateway_customer_recording_omissions_total{reason="cache_capacity",signal="all"} 1`)

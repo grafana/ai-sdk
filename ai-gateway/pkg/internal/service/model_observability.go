@@ -307,7 +307,7 @@ func (o *ModelObservers) Compose(selected execution.Selection) (provider.Languag
 		return nil, errUnobservedSource
 	}
 	observed := chain.observe(selected.Model)
-	if o.customer != nil {
+	if o.customer != nil && (selected.Source == execution.SourceRequestBYOK || selected.Source == execution.SourceStackCatalog) {
 		observed = middleware.Wrap(middleware.WrapOptions{Model: observed, Middleware: []middleware.Middleware{customerObserver(o.customer.RecordingClient, selected, chain.metricModel, o.drain)}})
 	}
 	if selected.Catalog == "" {

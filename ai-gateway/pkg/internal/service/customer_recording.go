@@ -18,12 +18,6 @@ type recordingClientResolver func(context.Context, customertelemetry.Stack) *cus
 
 func customerObserver(acquire recordingClientResolver, selected execution.Selection, label string, drain time.Duration) middleware.Middleware {
 	model := selected.Model
-	if label == "" {
-		label = boundedObservationValue(model.ModelID())
-		if label == "" {
-			label = "catalog"
-		}
-	}
 	identity := middleware.Wrap(middleware.WrapOptions{Model: model, ProviderID: "gateway", ModelID: label})
 	recording := func(ctx context.Context) (middleware.Middleware, *customertelemetry.Recording) {
 		caller, _ := auth.CallerFromContext(ctx)
