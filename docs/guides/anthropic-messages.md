@@ -220,7 +220,7 @@ last entry of the page, and `has_more` says whether entries remain in the
 direction asked for, so the official Anthropic clients page through the list
 unchanged. Each alias is an entry of its own. An invalid `limit`, both cursors
 together, or an unparsable query returns a fixed `invalid_request_error`. A
-stored catalog that fails its checks returns `424`, as a message call does. An
+stored catalog that fails its checks returns `424`, as `config` does. An
 empty catalog returns an empty `data` array. Errors use the fixed Anthropic error
 document, with no `request_id`. Grafana answers for a missing catalog or a caller
 without access in its own format, before the plugin runs.

@@ -76,7 +76,7 @@ listed.
 - **THEN** the response is `200` with `{"data":[],"first_id":null,"has_more":false,"last_id":null}`
 
 #### Scenario: Refused caller, missing parent or failed catalog
-- **WHEN** the caller is refused, the parent catalog is missing or mismatched, or the stored catalog fails its checks or lacks a provider key
+- **WHEN** the caller is refused, the parent catalog is missing or mismatched, or the stored catalog fails its checks or lacks a provider credential
 - **THEN** the response is a fixed Anthropic error document with status 403, 500 or 424 respectively, naming no provider and echoing no key, and nothing is listed for a refused caller
 
 #### Scenario: Wrong method
