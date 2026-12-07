@@ -44,6 +44,7 @@ flowchart LR
     host[HTTP routing and authentication]
     health[Health and model picker admission]
     discovery[Authorized catalog discovery]
+    catalogIngress[Catalog inference ingress: optional private client hints]
     inventory[Discovery inventory cache]
     probeAdmission[Separate operator and stack probe admission]
     listing[Bounded provider listing transport]
@@ -87,9 +88,13 @@ flowchart LR
   inventory -->|cache miss| probeAdmission --> listing
   health --> listing
   listing -->|model listings only| apis
-  host --> pw
-  host --> chat --> runtime
-  host --> messages --> runtime
+  host -->|namespace inference| pw
+  host -->|namespace inference| chat --> runtime
+  host -->|namespace inference| messages --> runtime
+  host -->|catalog inference after parent and access checks| catalogIngress
+  catalogIngress --> pw
+  catalogIngress --> chat
+  catalogIngress --> messages
   pw --> runtime -->|first selects| select
   select -->|private| catalog
   catalog -->|no routing controls| routing
@@ -261,6 +266,19 @@ sequenceDiagram
    credentials authorize the later native API call. See
    [authentication](../guides/gateway-authentication.md) and the
    [access decision](../../ai-gateway/pkg/internal/auth/access.go).
+
+   Catalog inference routes declare their inbound protocol. After the parent
+   and access checks, a shared ingress step looks for a recognized client
+   profile before decoding the body. The only profile today is Claude Code
+   over Messages: `x-claude-code-session-id` and the optional
+   `x-claude-code-request-class` are validated independently. A recognized class
+   without a usable session does not enable grouping. An absent class is not
+   `main`, and no class identifies a user turn. The immutable hint snapshot is
+   available in private Go context to logical model middleware for unary and
+   streaming calls. It does not identify the caller, replace server correlation,
+   change inference, or enter provider requests, public extension data, or
+   telemetry. The local app-SDK mount does not enforce Grafana's catalog RBAC or
+   prove deployed header forwarding or stock-client emission.
 2. **ProviderWire translates the request.** The handler validates protocol
    headers and reads the whole UTF-8 JSON body within the host's route bound.
    The request schema checks required members, nullability and tagged shapes;
@@ -665,7 +683,7 @@ flowchart LR
   resolvers[Independent destination and policy resolvers] --> cache
   signer[Service token signer] -->|Namespace and app audience| settings[AgentO11y settings resolver]
   api[App Platform settings singleton] -->|Enabled state and connection fields| settings
-  token[Dedicated write credential file] --> startup[Cloud Gateway startup snapshot]
+  token[Host-supplied write credential] --> startup[Cloud Gateway startup snapshot]
   startup -->|Per-signal references| settings
   settings -->|Paired observation| cache
   cache -->|Accepted update, expiry, eviction| controller[Ordered controller]
@@ -706,22 +724,22 @@ The pool owns no additional payload queue or export retry loop.
 
 ### Cloud OTLP host configuration
 
-Cloud deployments set `GF_PLUGIN_CUSTOMER_TELEMETRY_TOKEN_FILE` to a
-read-only Secret mount containing the dedicated credential with trace and
-metric write scopes. The process reads a single token at startup. One final
-line break is permitted. The host supplies a comma-separated list of trusted
+The host supplies the dedicated trace and metric write credential in
+`GF_PLUGIN_CUSTOMER_TELEMETRY_TOKEN`. For a mounted Secret, configure
+the plugin environment in Grafana with
+`gf_plugin_customer_telemetry_token = $__file{/path/to/token}`.
+Grafana resolves the file before launching the plugin. The host supplies a comma-separated list of trusted
 HTTPS OTLP gateway origins in `GF_PLUGIN_CUSTOMER_TELEMETRY_OTLP_ORIGINS`.
 The settings reader uses the App Platform router and API-access token
 exchange settings. That service authority is used only to read settings.
 
 The process assigns separate names to its generation, trace and metric credential references
-and a random version shared by these references for this startup. The file is
-read once. Restart or roll the workload to load a replacement and keep the
+and a random version shared by these references for this startup. Restart the host to load a replacement and keep the
 previous credential valid for the intended rollback window. Running processes
-keep their original token. A mount enforced by the platform can prevent a new
-process from starting if the Secret is missing. A running Gateway that cannot
-read the file disables customer delivery with a diagnostic and still serves
-inference. An unset file setting leaves customer delivery off. Customer delivery
+retain their original token. A required Secret mount can prevent a new host
+from starting if it is missing. An unset or invalid token leaves customer
+delivery off while the running Gateway continues serving inference.
+Customer delivery
 also stays off if OpenTelemetry SDK self-observability is enabled, because it
 would report customer pipeline activity to the global meter. The first non-empty
 value of `OTEL_GO_X_OBSERVABILITY` and `OTEL_GO_X_SELF_OBSERVABILITY` controls
