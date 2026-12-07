@@ -21,7 +21,7 @@ The `custom_endpoints` setting SHALL accept comma-separated base URLs, each abso
 - **THEN** every custom endpoint SHALL be refused, and native endpoints SHALL keep working
 
 ### Requirement: Custom endpoint matching
-A custom endpoint SHALL be allowed when it matches an entry. Its scheme and host SHALL equal the entry's, case-insensitively. Its port SHALL equal the entry's as written, so an omitted port matches only an omitted one. Its path, ignoring one trailing `/`, SHALL equal the entry's path or continue it after a `/`. Matching SHALL be a string comparison with no DNS lookup or connection.
+For providers and accounts that support custom endpoints, a custom endpoint SHALL be allowed when it matches an entry. Its scheme and host SHALL equal the entry's, case-insensitively. Its port SHALL equal the entry's as written, so an omitted port matches only an omitted one. Its path, ignoring one trailing `/`, SHALL equal the entry's path or continue it after a `/`. Matching SHALL be a string comparison with no DNS lookup or connection.
 
 #### Scenario: Path prefix on a segment boundary
 - **WHEN** the list holds `https://llm.corp.example/v1`
@@ -81,7 +81,7 @@ The list SHALL be checked at stack-catalog admission, on every stack-catalog req
 A listed custom endpoint SHALL be reached through the shared model HTTP client, with its proxy settings, response bounds and redirect refusal. The operator catalog SHALL keep its own endpoint rules and SHALL NOT be checked against the list.
 
 #### Scenario: Listed endpoint
-- **WHEN** a stack-catalog provider or request account uses a listed `baseURL`
+- **WHEN** a stack-catalog provider or request account that supports custom endpoints uses a listed `baseURL`
 - **THEN** its requests SHALL go to that endpoint with only its own key, through the shared model client
 
 #### Scenario: Operator catalog endpoint
