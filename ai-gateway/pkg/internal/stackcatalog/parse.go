@@ -20,37 +20,27 @@ const (
 	providerCompatible = "openai-compatible"
 )
 
-// Catalog is a checked stack catalog without provider keys.
-type Catalog struct {
-	config.File
-	serving map[string]servingPolicy
-}
-
 // Parse validates a stack catalog spec whose providers have the secure keys
 // in keys. A baseURL equal to its type's native endpoint counts as unset;
 // any other must match one of endpoints, without a DNS lookup.
-func Parse(spec v1alpha1.Spec, keys []string, endpoints outbound.CustomEndpoints) (Catalog, error) {
+func Parse(spec v1alpha1.Spec, keys []string, endpoints outbound.CustomEndpoints) (config.File, error) {
 	if err := checkPolicy(spec); err != nil {
-		return Catalog{}, err
+		return config.File{}, err
 	}
 	file := convert(spec)
 	if err := file.ValidateShape(); err != nil {
-		return Catalog{}, err
+		return config.File{}, err
 	}
 	if spec.Models == nil {
-		return Catalog{}, fmt.Errorf("modelcatalog: spec.models must be a map")
-	}
-	serving, err := parseServingPolicies(spec, file)
-	if err != nil {
-		return Catalog{}, err
+		return config.File{}, fmt.Errorf("modelcatalog: spec.models must be a map")
 	}
 	if err := checkEndpoints(file, endpoints); err != nil {
-		return Catalog{}, err
+		return config.File{}, err
 	}
 	if err := checkKeys(file, keys); err != nil {
-		return Catalog{}, err
+		return config.File{}, err
 	}
-	return Catalog{File: file, serving: serving}, nil
+	return file, nil
 }
 
 func checkPolicy(spec v1alpha1.Spec) error {
@@ -97,6 +87,8 @@ func convert(spec v1alpha1.Spec) config.File {
 			ProviderName:              deref(provider.ProviderName),
 			SupportsStructuredOutputs: deref(provider.SupportsStructuredOutputs),
 			UseMaxCompletionTokens:    deref(provider.UseMaxCompletionTokens),
+			ServeAllModels:            deref(provider.ServeAllModels),
+			ModelBlocklist:            slices.Clone(provider.ModelBlocklist),
 		}
 	}
 	for id, model := range spec.Models {
@@ -121,7 +113,18 @@ func deref[T any](pointer *T) T {
 }
 
 func target(value v1alpha1.Target) config.Primary {
-	return config.Primary{Provider: value.Provider, Model: value.Model}
+	target := config.Primary{Provider: value.Provider, Model: value.Model}
+	if skills := value.Skills; skills != nil {
+		allow := make([]config.AllowedSkill, len(skills.Allow))
+		for i, entry := range skills.Allow {
+			allow[i] = config.AllowedSkill{Type: config.SkillType(entry.Type), SkillID: entry.SkillId, Versions: slices.Clone(entry.Versions)}
+		}
+		target.Skills = &config.SkillsPolicy{Allow: allow}
+	}
+	if fallbacks := value.ServerFallbacks; fallbacks != nil {
+		target.ServerFallbacks = &config.ServerFallbacks{Models: slices.Clone(fallbacks.Models), AllowDefault: deref(fallbacks.AllowDefault)}
+	}
+	return target
 }
 
 func checkKeys(file config.File, keys []string) error {

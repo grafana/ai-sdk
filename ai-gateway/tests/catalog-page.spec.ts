@@ -389,6 +389,73 @@ test.describe('model catalog page', () => {
     expect((await accounts.Admin.get(`${CATALOGS}/${name}`)).status()).toBe(404);
   });
 
+  test('the page preserves API-set Anthropic policies and does not retarget their entries', async ({
+    gotoPage,
+    page,
+    accounts,
+  }) => {
+    const name = uniqueName();
+    const seed = catalog(name, sentinelKey('policies'));
+    const primary = {
+      ...seed.spec.models.balanced.primary,
+      skills: { allow: [{ type: 'custom', skillId: 'skill_test', versions: ['1'] }] },
+    };
+    const fallback = [
+      { provider: 'claude', model: 'claude-backup', serverFallbacks: { models: ['claude-extra'], allowDefault: true } },
+    ];
+    const model = { ...seed.spec.models.balanced, primary, fallback };
+    const created = await accounts.Admin.post(CATALOGS, {
+      data: { ...seed, spec: { ...seed.spec, models: { balanced: model } } },
+    });
+    expect(created.status(), await created.text()).toBe(201);
+    expect((await created.json()).spec.models.balanced).toEqual(model);
+
+    await gotoPage(`/${ROUTES.EditCatalog}/${name}`);
+    await card(page, 'claude').getByRole('button', { name: 'balanced', exact: true }).click();
+    const drawer = page.getByRole('dialog');
+    for (const target of ['Primary', 'Fallback 1']) {
+      await expect(drawer.getByRole('combobox', { name: `${target} provider` })).toBeDisabled();
+      await expect(drawer.getByRole('textbox', { name: `${target} model` })).toBeDisabled();
+    }
+    await drawer.getByRole('textbox', { name: /^Display name/ }).fill('Renamed');
+    const saved = page.waitForResponse((response) => isCatalogWrite('PUT', name)(response.request()));
+    await drawer.getByRole('button', { name: 'Save model' }).click();
+    const response = await saved;
+    expect(response.status(), await response.text()).toBe(200);
+    const stored = await accounts.Admin.get(`${CATALOGS}/${name}`);
+    expect(stored.status(), await stored.text()).toBe(200);
+    const savedModel = (await stored.json()).spec.models.balanced;
+    expect(savedModel.name).toBe('Renamed');
+    expect(savedModel.primary).toEqual(primary);
+    expect(savedModel.fallback).toEqual(fallback);
+  });
+
+  test('Grafana admission rejects invalid Anthropic policies without echoing values', async ({ accounts }) => {
+    const { name, object } = await createStored(accounts.Admin);
+    const key = sentinelKey('refused-policy');
+    const skillId = 'sentinel-invalid-custom-skill';
+    const model = object.spec.models.balanced;
+    const primary = { ...model.primary, skills: { allow: [{ type: 'custom', skillId, versions: [] }] } };
+    const spec = { ...object.spec, models: { balanced: { ...model, primary } } };
+    const secure = { claude: { create: key } };
+    const endpoint = `${CATALOGS}/${name}`;
+    for (const response of [
+      await accounts.Admin.post(CATALOGS, { data: { ...catalog(uniqueName(), key), spec, secure } }),
+      await accounts.Admin.put(endpoint, { data: { ...object, spec, secure } }),
+    ]) {
+      const body = await response.text();
+      expect(response.status(), body).toBe(400);
+      expect(body).toContain('primary.skills.allow[0].versions must not be empty');
+      expect(body).not.toContain(key);
+      expect(body).not.toContain(skillId);
+    }
+    const stored = await accounts.Admin.get(endpoint);
+    expect(stored.status(), await stored.text()).toBe(200);
+    const current = await stored.json();
+    expect(current.spec).toEqual(object.spec);
+    expect(current.secure).toEqual(object.secure);
+  });
+
   test('an admission refusal is shown as returned', async ({ gotoPage, page, accounts }) => {
     const { name, key } = await createStored(accounts.Admin);
     await gotoPage(`/${ROUTES.EditCatalog}/${name}`);

@@ -44,7 +44,7 @@ func TestNativeOptions_SharedHandlerIsolation(t *testing.T) {
 				model.Primary.Provider = "primary"
 				model.Fallback = []config.Primary{{Provider: "native", Model: "backend"}}
 			}
-			created, err := BuildCatalog(config.File{Models: map[string]config.Model{"public": model}}, map[string]config.ResolvedProvider{
+			created, err := BuildCatalog(t.Context(), config.File{Models: map[string]config.Model{"public": model}}, map[string]config.ResolvedProvider{
 				"native":  {Type: "openai-compatible", APIKey: "native-key", BaseURL: server.URL, ProviderName: "my-vllm.chat"},
 				"primary": {Type: "openai-compatible", APIKey: "native-key", BaseURL: server.URL + "/primary", ProviderName: "my-vllm.chat"},
 			}, server.Client(), identityModelFactory)
