@@ -6,7 +6,7 @@ After connecting Claude Code to a saved catalog, developers can benefit from see
 
 ## What Changes
 
-- Keep the direct Claude Code instructions complete and add an optional Agent Observability setup preview after them.
+- Keep the direct Claude Code instructions complete and offer one collapsed Agent Observability preview on Check, with or without a model override.
 - Link to Agent Observability setup on the current Grafana stack, recommend metadata-only capture, and explain how to continue with an existing setup or skip the handoff.
 - Leave installation, capture, destinations and write credentials with Agent Observability. Do not infer installation, successful inference, or session delivery from an open setup page.
 
@@ -14,7 +14,7 @@ After connecting Claude Code to a saved catalog, developers can benefit from see
 
 ### Modified Capabilities
 
-- `gateway-catalog-management`: offer a stack-local, optional Agent Observability handoff after the direct Claude Code instructions.
+- `gateway-catalog-management`: offer a stack-local, optional Agent Observability handoff after the manual Check instructions.
 
 ## Impact
 

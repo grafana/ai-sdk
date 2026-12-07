@@ -7,11 +7,11 @@ successful inference.
 
 ## What changes
 
-Show a source-backed Claude Code setup preview for one selected saved catalog
-and model. Provide a copyable access request, a temporary shell launch and a
-small, manual inference check. Keep the bearer local and explain the limited
-proof a successful reply provides. Keep setup unavailable on Grafana Cloud
-until saved catalog keys are usable there.
+Show a source-backed Claude Code preview for one saved catalog with an optional
+model override. Put a copyable access request and a temporary shell launch on
+one step, and a small manual inference check on the next. Keep the bearer
+local and explain the limited proof a successful reply provides. Hold back
+launch in Cloud-style namespaces pending support for saved catalog keys.
 
 ## Capabilities
 

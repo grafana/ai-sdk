@@ -10,6 +10,7 @@ jest.mock('@grafana/runtime', () => ({
 }));
 
 const setupLinkName = 'Open Agent Observability setup';
+const disclosureName = 'See tool calls and timing in Agent Observability';
 const selection = { catalogURL: 'https://grafana.example/apis/catalogs/team', modelSelector: 'team-model' };
 const launchCommand = /command claude --setting-sources user/;
 
@@ -29,6 +30,7 @@ describe('Claude Agent Observability handoff', () => {
   ])('uses a fixed same-stack setup destination under %j', (subpath, expected) => {
     config.appSubUrl = subpath;
     render(<ClaudeObservabilityHandoff {...selection} />);
+    fireEvent.click(screen.getByRole('button', { name: disclosureName }));
 
     const link = screen.getByRole('link', { name: setupLinkName });
     expect(link).toHaveAttribute('href', expected);
@@ -57,8 +59,22 @@ describe('Claude Agent Observability handoff', () => {
   ])('does not offer setup for an ambiguous Grafana subpath %j', (subpath) => {
     config.appSubUrl = subpath;
     render(<ClaudeObservabilityHandoff {...selection} />);
+    fireEvent.click(screen.getByRole('button', { name: disclosureName }));
     expect(screen.queryByRole('link', { name: setupLinkName })).not.toBeInTheDocument();
-    expect(screen.getByText(/direct Claude instructions above work without local capture tooling/)).toBeVisible();
+    expect(screen.getByText(/check the Gateway connection without Agent Observability/)).toBeVisible();
+    expect(getBackendSrv).not.toHaveBeenCalled();
+  });
+
+  test('presents only a preview disclosure until optional capture is selected', () => {
+    render(<ClaudeObservabilityHandoff {...selection} />);
+
+    const disclosure = screen.getByRole('button', { name: disclosureName });
+    expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText('Preview')).toBeVisible();
+    expect(screen.queryByRole('link', { name: setupLinkName })).not.toBeInTheDocument();
+    expect(screen.queryByText('Already configured')).not.toBeInTheDocument();
+    expect(screen.queryByText(launchCommand)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Skip' })).not.toBeInTheDocument();
     expect(getBackendSrv).not.toHaveBeenCalled();
   });
 
@@ -68,7 +84,7 @@ describe('Claude Agent Observability handoff', () => {
     expect(screen.getByRole('region', { name: 'Agent Observability (optional)' })).toBeVisible();
     expect(screen.getByText('Preview')).toBeVisible();
     expect(container).not.toHaveTextContent(/verified|codex|opencode/i);
-    expect(screen.getByText(/see which tools Claude runs locally and how long they take/i)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: disclosureName }));
     const privacy = screen.getByText(/recommend metadata-only: model and token usage, tool names, and timing/i);
     expect(privacy).toHaveTextContent('without prompt, response, or tool payloads in session exports');
     expect(privacy).toHaveTextContent('Enabled guards can send content separately');
@@ -76,9 +92,7 @@ describe('Claude Agent Observability handoff', () => {
       privacy.compareDocumentPosition(screen.getByRole('link', { name: setupLinkName })) &
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
-    expect(screen.getByText(/isn't available on this stack/)).toHaveTextContent(
-      'The direct Claude instructions above work without local capture tooling'
-    );
+    expect(screen.getByText(/check the Gateway connection without Agent Observability/)).toBeVisible();
     expect(screen.getByRole('link', { name: 'Setup and capture settings' })).toHaveAttribute(
       'href',
       'https://grafana.com/docs/grafana-cloud/observe-and-act/agent-observability/get-started/instrument-coding-agents/'
@@ -92,6 +106,8 @@ describe('Claude Agent Observability handoff', () => {
   test('uses local disclosure and skip controls without changing capture settings', () => {
     render(<ClaudeObservabilityHandoff {...selection} />);
 
+    const disclosure = screen.getByRole('button', { name: disclosureName });
+    fireEvent.click(disclosure);
     const snippet = screen.getByText(launchCommand);
     expect(snippet).not.toBeVisible();
     const existingSetup = screen.getByText('Already configured');
@@ -109,41 +125,47 @@ describe('Claude Agent Observability handoff', () => {
     );
     expect(trust).toHaveTextContent('Hooks can run at startup and read the Grafana token before you can check /status');
     expect(trust.compareDocumentPosition(snippet) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByText(/before sending a prompt/i)).toHaveTextContent('repeat the /status checks');
+    const check = screen.getByText(/before prompting/i);
+    expect(check).toHaveTextContent('use /status to check the Gateway URL');
+    expect(check).toHaveTextContent('It applies your model override only if you chose one.');
+    expect(snippet).toHaveAttribute('tabindex', '0');
 
     const skip = screen.getByRole('button', { name: 'Skip' });
+    expect(screen.getByText(/skipping doesn't disable any existing hooks/i)).toBeVisible();
     skip.focus();
     fireEvent.click(skip);
     expect(screen.queryByRole('link', { name: setupLinkName })).not.toBeInTheDocument();
-    expect(snippet).not.toBeVisible();
-    expect(screen.getByText(/skipping doesn't disable any existing hooks/i)).toBeVisible();
+    expect(snippet).not.toBeInTheDocument();
+    expect(disclosure).toHaveFocus();
+    expect(disclosure).toHaveAttribute('aria-expanded', 'false');
 
-    const show = screen.getByRole('button', { name: 'Show Agent Observability setup' });
-    expect(show).toHaveFocus();
-    expect(show).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(show);
+    fireEvent.click(disclosure);
     const setupLink = screen.getByRole('link', { name: setupLinkName });
     expect(setupLink).toBeVisible();
-    expect(show).toHaveAccessibleName('Skip');
-    expect(show).toHaveAttribute('aria-expanded', 'true');
-    expect(show.compareDocumentPosition(setupLink) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+    expect(disclosure.compareDocumentPosition(setupLink) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText(launchCommand)).not.toBeVisible();
     expect(getBackendSrv).not.toHaveBeenCalled();
   });
 
   test('reports copy failure and leaves the launch text available to select', async () => {
-    const original = Object.getOwnPropertyDescriptor(window, 'isSecureContext');
-    Object.defineProperty(window, 'isSecureContext', { configurable: true, value: false });
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const writeText = jest.fn().mockRejectedValue(new Error('Clipboard denied'));
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     try {
       render(<ClaudeObservabilityHandoff {...selection} />);
+      fireEvent.click(screen.getByRole('button', { name: disclosureName }));
       fireEvent.click(screen.getByText('Already configured'));
       fireEvent.click(screen.getByRole('button', { name: 'Copy Claude launch with existing capture' }));
       expect(await screen.findByText('Could not copy. Select and copy the text manually.')).toBeVisible();
-      expect(screen.getByText(launchCommand)).toBeVisible();
+      const snippet = screen.getByText(launchCommand);
+      expect(snippet).toBeVisible();
+      expect(writeText).toHaveBeenCalledWith(snippet.textContent);
     } finally {
       if (original) {
-        Object.defineProperty(window, 'isSecureContext', original);
+        Object.defineProperty(navigator, 'clipboard', original);
       } else {
-        Reflect.deleteProperty(window, 'isSecureContext');
+        Reflect.deleteProperty(navigator, 'clipboard');
       }
     }
   });

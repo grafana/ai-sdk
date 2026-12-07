@@ -3,19 +3,21 @@
 A named catalog exposes `GET /config` and `POST /v1/messages` under the same
 prefix. Grafana authorizes discovery and Messages separately. The Messages
 request uses a Grafana bearer, not an Anthropic API key. The UI only holds the
-catalog prefix and the selected public model name.
+catalog prefix and an optional public model override.
 
 ## Decisions
 
-- Generate a Bash/Zsh subshell using documented Claude Code settings. Set the
-  main and Haiku/background selectors to the same selected public ID or alias.
-  Pass the prefix as-is; the client adds `/v1/messages`. Refuse known Claude
-  selector shortcuts because the client may substitute another model name.
+- Put one Bash/Zsh launch on the Launch step and a manual prompt on the Check
+  step. Pass the prefix as-is; the client adds `/v1/messages`. Do not set or
+  clear model variables without an override. An explicit public ID or alias
+  sets the main model and Haiku default; refuse Claude selector shortcuts that
+  the client may rewrite. If a 404 persists at the right URL, return to the
+  optional override and rerun the launch. Do not imply `/v1/models` support.
 - Keep the terminal bearer in the user's credential workflow. Read its local
   environment variable only when launching, stop if it is absent, and clear
   conflicting client keys and provider selection variables in the subshell.
   Use safe mode for the first trusted terminal session and disable nonessential
-  client traffic and client telemetry in this profile.
+  client traffic, client telemetry, and the client's `/v1/models` discovery.
 - Require a trusted HTTPS URL (except local loopback) and hold back Grafana
   style `stacks-<stack ID>` namespaces conservatively. That name does not
   identify the deployment or its secure-value support, and a successful

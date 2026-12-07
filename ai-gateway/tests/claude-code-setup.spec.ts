@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import type { APIRequestContext, Page } from '@playwright/test';
+import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { API_GROUP, API_VERSION, prefixRoute, ROUTES } from '../src/constants';
 import { expect, test } from './fixtures';
 
 const catalogs = `/apis/${API_GROUP}/${API_VERSION}/namespaces/default/modelcatalogs`;
 const providerKeySentinel = 'synthetic-claude-preview-provider-key';
-const title = { name: 'Claude Code setup' };
-const launcher = { name: 'Copy Claude Code launch' };
-const access = { name: 'Copy access request for your admin' };
+const launchCopy = { name: 'Copy Claude Code launch', exact: true };
+const accessCopy = { name: 'Copy access request for your admin', exact: true };
+const continueToSetup = { name: 'Continue to setup', exact: true };
+const checkConnection = { name: 'Check connection', exact: true };
+const checkPrompt = 'Reply with OK only. Do not use tools.';
 
 async function createCatalog(request: APIRequestContext, stem: string, selectors?: { id: string; alias: string }) {
   const name = `e2e-claude-${stem}-${randomUUID()}`;
@@ -35,8 +37,8 @@ async function createCatalog(request: APIRequestContext, stem: string, selectors
   return name;
 }
 
-async function chooseCatalog(browser: Page, name: string) {
-  const picker = browser.getByRole('region', title).getByRole('combobox', { name: 'Saved model catalog' });
+async function chooseCatalog(browser: Page, wizard: Locator, name: string) {
+  const picker = wizard.getByRole('combobox', { name: 'Saved model catalog' });
   await picker.click();
   await picker.fill(name);
   await browser.getByRole('option', { name, exact: true }).click();
@@ -47,7 +49,51 @@ async function readClipboard(browser: Page) {
   return browser.evaluate(() => navigator.clipboard.readText());
 }
 
-test('Claude Code hero copies the selected catalog launch and admin request without an inference request', async ({
+async function copyLaunch(browser: Page, wizard: Locator, catalogURL: string, model: string | null) {
+  await expect(wizard.getByRole('heading', { name: 'Launch Claude Code' })).toBeVisible();
+  await expect(wizard.getByText(checkPrompt, { exact: true })).toHaveCount(0);
+  const command = wizard.getByTestId('claude-code-launch-command');
+  await expect(command).toBeHidden();
+  await wizard.getByRole('button', launchCopy).click();
+  await wizard.getByText('Show command', { exact: true }).click();
+  await expect(command).toBeVisible();
+  const exact = await command.textContent();
+  await expect.poll(() => readClipboard(browser)).toBe(exact);
+  expect(exact).toContain(`ANTHROPIC_BASE_URL='${catalogURL}'`);
+  if (model === null) {
+    expect(exact).not.toMatch(/ANTHROPIC_(MODEL|DEFAULT_HAIKU_MODEL)/);
+  } else {
+    expect(exact).toContain(`ANTHROPIC_MODEL='${model}'`);
+    expect(exact).toContain('ANTHROPIC_DEFAULT_HAIKU_MODEL="$ANTHROPIC_MODEL"');
+  }
+  expect(exact).toContain('ANTHROPIC_AUTH_TOKEN="${GRAFANA_SERVICE_ACCOUNT_TOKEN:?');
+  expect(exact).toContain('command claude --safe-mode');
+  expect(exact).not.toContain(providerKeySentinel);
+}
+
+async function expectNarrowLaunchFits(browser: Page, wizard: Locator) {
+  await browser.setViewportSize({ width: 390, height: 900 });
+  for (const target of [
+    wizard,
+    wizard.getByTestId('claude-code-launch-command'),
+    wizard.getByRole('button', launchCopy),
+  ]) {
+    const bounds = await target.evaluate((element) => ({
+      left: element.getBoundingClientRect().left,
+      right: element.getBoundingClientRect().right,
+      screenWidth: document.documentElement.clientWidth,
+    }));
+    expect(bounds.left).toBeGreaterThanOrEqual(0);
+    expect(bounds.right).toBeLessThanOrEqual(bounds.screenWidth + 1);
+  }
+  expect(
+    await wizard
+      .getByTestId('claude-code-launch-command')
+      .evaluate((element) => element.scrollWidth > element.clientWidth)
+  ).toBe(true);
+}
+
+test('Claude Code wizard copies and shows one current launch, then guides a manual check without making inference requests', async ({
   page,
   pageAs,
 }) => {
@@ -67,49 +113,62 @@ test('Claude Code hero copies the selected catalog launch and admin request with
         }
       });
       await browser.goto(prefixRoute(ROUTES.ConnectCodingAgents));
-      const hero = browser.getByRole('region', title);
-      const models = hero.getByRole('combobox', { name: 'Model ID or alias' });
-      await expect(hero.getByRole('combobox', { name: 'Coding agent' })).toHaveValue('claude-code');
-      await chooseCatalog(browser, first);
-      await expect(hero.getByText(/Preview: stock Claude Code/)).toBeVisible();
-      await expect(models).toHaveValue(`${firstModel.id} (model ID)`);
-      await hero.getByRole('button', launcher).click();
+      const wizard = browser.getByTestId('connect-coding-agents');
+      const models = wizard.getByRole('combobox', { name: 'Model ID or alias' });
+      await expect(wizard.getByRole('heading', { name: 'Choose agent and catalog' })).toBeVisible();
+      await expect(wizard.getByRole('combobox', { name: 'Coding agent' })).toHaveValue('claude-code');
+      await chooseCatalog(browser, wizard, first);
+      await expect(models).toHaveCount(0);
+      await wizard.getByRole('button', continueToSetup).click();
       const firstURL = new URL(`${catalogs}/${first}`, browser.url()).href;
-      await expect.poll(() => readClipboard(browser)).toContain(`ANTHROPIC_BASE_URL='${firstURL}'`);
-      const firstLaunch = await readClipboard(browser);
-      expect(firstLaunch).toContain(`ANTHROPIC_MODEL='${firstModel.id}'`);
-      expect(firstLaunch).toContain(`ANTHROPIC_DEFAULT_HAIKU_MODEL='${firstModel.id}'`);
-      expect(firstLaunch).toContain('ANTHROPIC_AUTH_TOKEN="${GRAFANA_SERVICE_ACCOUNT_TOKEN:?');
-      expect(firstLaunch).toContain('command claude --safe-mode');
-      expect(firstLaunch).not.toContain(providerKeySentinel);
-      await models.click();
-      const alias = `${firstModel.alias} (alias for ${firstModel.id})`;
-      await browser.getByRole('option', { name: alias, exact: true }).click();
-      await expect(models).toHaveValue(alias);
-      await hero.getByRole('button', launcher).click();
-      await expect.poll(() => readClipboard(browser)).toContain(`ANTHROPIC_MODEL='${firstModel.alias}'`);
-      expect(await readClipboard(browser)).toContain(`ANTHROPIC_DEFAULT_HAIKU_MODEL='${firstModel.alias}'`);
-      await hero.getByRole('button', access).click();
+      await copyLaunch(browser, wizard, firstURL, null);
+      expect(requests).toEqual([['GET', catalogs]]);
+      await expectNarrowLaunchFits(browser, wizard);
+      await browser.setViewportSize({ width: 1440, height: 1000 });
+      await expect(wizard.getByRole('button', accessCopy)).toHaveCount(0);
+      await wizard.getByText('Need a token?', { exact: true }).click();
+      await wizard.getByRole('button', accessCopy).click();
       await expect.poll(() => readClipboard(browser)).toContain(`Catalog URL: ${firstURL}`);
       const adminRequest = await readClipboard(browser);
       expect(adminRequest).toContain('Grafana namespace: default');
+      expect(adminRequest).toContain('modelcatalogs and modelcatalogs/messages (invoke Messages)');
       expect(adminRequest).toContain(
-        'modelcatalogs/config (model discovery), and modelcatalogs/messages (invoke Messages)'
+        'For an optional model override, I also need signed-in get access to modelcatalogs/config'
       );
       expect(adminRequest).not.toContain(providerKeySentinel);
-      await hero.getByText('Troubleshoot, revoke access, or undo').click();
-      await expect(hero.getByText(/424 — Dependency failed/)).toBeVisible();
-      await chooseCatalog(browser, second);
-      await expect(models).toHaveValue(`${secondModel.id} (model ID)`);
-      await hero.getByRole('button', launcher).click();
-      const secondURL = new URL(`${catalogs}/${second}`, browser.url()).href;
-      await expect.poll(() => readClipboard(browser)).toContain(`ANTHROPIC_BASE_URL='${secondURL}'`);
-      expect(await readClipboard(browser)).toContain(`ANTHROPIC_MODEL='${secondModel.id}'`);
+      await wizard.getByRole('button', checkConnection).click();
+      await expect(wizard.getByRole('heading', checkConnection)).toBeVisible();
+      await expect(wizard.getByText(checkPrompt, { exact: true })).toBeVisible();
+      await expect(wizard.getByText(/may incur charges/)).toBeVisible();
+      await expect(wizard.getByRole('button', launchCopy)).toHaveCount(0);
+      await expect(wizard.getByText('Connected', { exact: true })).toHaveCount(0);
+      await wizard.getByText('Troubleshoot, revoke access, or undo').click();
+      await expect(wizard.getByText('424 — Dependency failed')).toBeVisible();
+      await expect(wizard.getByText(/open Override model, choose a catalog ID or alias/)).toBeVisible();
+      await expect(wizard.getByText(firstURL, { exact: true })).toBeVisible();
+      await expect(wizard.getByText(/matches your override/)).toHaveCount(0);
+      await wizard.getByRole('button', { name: 'Back', exact: true }).click();
+      await expect(wizard.getByRole('button', launchCopy)).toBeVisible();
+      await wizard.getByRole('button', { name: 'Change', exact: true }).click();
+      await wizard.getByRole('button', { name: 'Override model', exact: true }).click();
+      const alias = `${firstModel.alias} (alias for ${firstModel.id})`;
+      await models.click();
+      await browser.getByRole('option', { name: alias, exact: true }).click();
+      await expect(models).toHaveValue(alias);
+      await wizard.getByRole('button', continueToSetup).click();
+      await copyLaunch(browser, wizard, firstURL, firstModel.alias);
+      await wizard.getByRole('button', { name: 'Change', exact: true }).click();
+      await wizard.getByRole('button', { name: 'Use agent defaults', exact: true }).click();
+      await wizard.getByRole('button', continueToSetup).click();
+      await copyLaunch(browser, wizard, firstURL, null);
+      await wizard.getByRole('button', { name: 'Change', exact: true }).click();
+      await chooseCatalog(browser, wizard, second);
+      await wizard.getByRole('button', continueToSetup).click();
+      await copyLaunch(browser, wizard, new URL(`${catalogs}/${second}`, browser.url()).href, null);
       expect(await readClipboard(browser)).not.toContain(firstModel.alias);
       expect(requests).toEqual([
         ['GET', catalogs],
         ['GET', `${catalogs}/${first}/config`],
-        ['GET', `${catalogs}/${second}/config`],
       ]);
     } finally {
       await page.request.delete(`${catalogs}/${second}`);
@@ -119,7 +178,10 @@ test('Claude Code hero copies the selected catalog launch and admin request with
   }
 });
 
-test('Claude Code hero with denied discovery or no models never offers a launch', async ({ page, pageAs }) => {
+test('Claude Code wizard keeps catalog-only setup usable with denied or empty optional model discovery', async ({
+  page,
+  pageAs,
+}) => {
   const denied = await createCatalog(page.request, 'denied', { id: 'unavailable', alias: 'hidden' });
   try {
     const empty = await createCatalog(page.request, 'empty');
@@ -127,15 +189,29 @@ test('Claude Code hero with denied discovery or no models never offers a launch'
       const browser = await pageAs('Editor');
       await browser.route(`**${catalogs}/${denied}/config`, (route) => route.fulfill({ status: 403 }));
       await browser.goto(prefixRoute(ROUTES.ConnectCodingAgents));
-      const hero = browser.getByRole('region', title);
-      await chooseCatalog(browser, denied);
-      await expect(hero.getByText('Model discovery access needed')).toBeVisible();
-      await expect(hero.getByRole('button', launcher)).toHaveCount(0);
-      await expect(hero.getByRole('button', access)).toHaveCount(0);
-      await chooseCatalog(browser, empty);
-      await expect(hero.getByText(/No models were returned/)).toBeVisible();
-      await expect(hero.getByRole('button', launcher)).toHaveCount(0);
-      await expect(hero.getByRole('button', access)).toHaveCount(0);
+      const wizard = browser.getByTestId('connect-coding-agents');
+      const override = wizard.getByRole('button', { name: 'Override model', exact: true });
+      const capture = wizard.getByRole('button', { name: 'See tool calls and timing in Agent Observability' });
+      await chooseCatalog(browser, wizard, denied);
+      await override.click();
+      await expect(wizard.getByText('Model discovery access needed')).toBeVisible();
+      await expect(wizard.getByRole('button', continueToSetup)).toBeEnabled();
+      await wizard.getByRole('button', continueToSetup).click();
+      await expect(wizard.getByRole('button', launchCopy)).toBeVisible();
+      await wizard.getByRole('button', checkConnection).click();
+      await expect(wizard.getByText(checkPrompt, { exact: true })).toBeVisible();
+      await expect(capture).toHaveAttribute('aria-expanded', 'false');
+      await wizard.getByRole('button', { name: 'Change', exact: true }).click();
+      await chooseCatalog(browser, wizard, empty);
+      await expect(override).toHaveAttribute('aria-expanded', 'false');
+      await override.click();
+      await expect(wizard.getByText('No model overrides are listed for this catalog')).toBeVisible();
+      await expect(wizard.getByRole('combobox', { name: 'Model ID or alias' })).toHaveCount(0);
+      await wizard.getByRole('button', continueToSetup).click();
+      await expect(wizard.getByRole('button', launchCopy)).toBeVisible();
+      await wizard.getByRole('button', checkConnection).click();
+      await expect(wizard.getByText(checkPrompt, { exact: true })).toBeVisible();
+      await expect(capture).toHaveAttribute('aria-expanded', 'false');
     } finally {
       await page.request.delete(`${catalogs}/${empty}`);
     }
