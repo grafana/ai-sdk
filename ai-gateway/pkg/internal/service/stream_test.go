@@ -65,7 +65,7 @@ func TestGatewayAnthropicStream_FinishOnMessageStop(t *testing.T) {
 			}))
 			defer backend.Close()
 
-			catalog, err := BuildCatalog(config.File{Models: map[string]config.Model{"public": {Name: "Public", Primary: config.Primary{Provider: "native", Model: "backend"}}}},
+			catalog, err := BuildCatalog(t.Context(), config.File{Models: map[string]config.Model{"public": {Name: "Public", Primary: config.Primary{Provider: "native", Model: "backend"}}}},
 				map[string]config.ResolvedProvider{"native": {Type: "anthropic", APIKey: "native-key", BaseURL: backend.URL, ProviderName: "anthropic"}},
 				backend.Client(), identityModelFactory)
 			require.NoError(t, err)

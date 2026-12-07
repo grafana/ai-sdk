@@ -19,6 +19,7 @@ import (
 var nativeTarget struct {
 	mu     sync.Mutex
 	target http.Handler
+	vertex http.Handler
 }
 
 func useNativeAnthropic(t *testing.T, fake *fakeAnthropic) {
@@ -49,12 +50,28 @@ func useNativeAnthropicHandler(t *testing.T, target http.Handler) {
 	})
 }
 
+func useNativeVertexHandler(t *testing.T, target http.Handler) {
+	t.Helper()
+	nativeTarget.mu.Lock()
+	nativeTarget.vertex = target
+	nativeTarget.mu.Unlock()
+	t.Cleanup(func() {
+		nativeTarget.mu.Lock()
+		nativeTarget.vertex = nil
+		nativeTarget.mu.Unlock()
+	})
+}
+
 var endpointCertificate tls.Certificate
 
 func TestMain(m *testing.M) {
-	proxy, err := nativeproxy.Start("api.anthropic.com:443", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	authorities := []string{"api.anthropic.com:443", "oauth2.googleapis.com:443", "us-east5-aiplatform.googleapis.com:443", "aiplatform.googleapis.com:443"}
+	proxy, err := nativeproxy.StartAuthorities(authorities, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		nativeTarget.mu.Lock()
 		target := nativeTarget.target
+		if r.Host != "api.anthropic.com" {
+			target = nativeTarget.vertex
+		}
 		nativeTarget.mu.Unlock()
 		if target == nil {
 			http.Error(w, "test provider is not configured", http.StatusBadGateway)

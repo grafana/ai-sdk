@@ -1,3 +1,21 @@
+## MODIFIED Requirements
+
+### Requirement: Publication from a paired observation
+
+For a paired source, the cache SHALL deduplicate lookups per authorized stack and publish both components under its existing update lock before releasing waiters. It SHALL retain timeout, expiry and idle eviction behavior. An older, timed-out completion SHALL NOT restore previously superseded authority.
+
+#### Scenario: Settings change while requests share discovery
+
+- **WHEN** concurrent requests or background maintenance trigger a due paired lookup
+- **THEN** one lookup supplies destination and policy values for their shared observation
+- **AND** the controller applies the pair in acceptance order without an intermediate publication that mixes observations
+
+#### Scenario: Cloud startup composes customer delivery
+
+- **WHEN** the Cloud Gateway starts with a valid dedicated write credential file, approved OTLP origins, settings read authority, and SDK self-observability disabled
+- **THEN** it SHALL compose the discovery adapter and delivery controller at startup
+- **AND** discovery and exporter construction SHALL wait for an authorized signal acquisition
+
 ## ADDED Requirements
 
 ### Requirement: File-backed OTLP delivery

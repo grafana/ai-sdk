@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -30,6 +29,7 @@ const (
 	otlpRetryInterval = 200 * time.Millisecond
 	otlpRetryMaximum  = time.Second
 	otlpRetryBudget   = 2 * time.Second
+	otlpAuthBackoff   = time.Minute
 	otlpMaxRequest    = 1 << 20
 	otlpMaxResponse   = 64 << 10
 	traceQueueSize    = 256
@@ -77,6 +77,7 @@ type otlpFactories struct {
 	roots      *x509.CertPool
 	allowed    map[Signal]map[string]bool
 	logger     *slog.Logger
+	now        func() time.Time
 }
 
 func otlpPath(signal Signal) string {
@@ -93,10 +94,6 @@ func otlpPath(signal Signal) string {
 func (f otlpFactories) client(ctx context.Context, signal Signal, target ExportTarget, gate *ExportGate) (*http.Client, *http.Transport, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
-	}
-	// The pinned SDK's experimental exporter instrumentation uses global meters.
-	if strings.EqualFold(os.Getenv("OTEL_GO_X_OBSERVABILITY"), "true") {
-		return nil, nil, ErrOTLPOptions
 	}
 	destination := target.Destination
 	path := otlpPath(signal)
@@ -121,7 +118,7 @@ func (f otlpFactories) client(ctx context.Context, signal Signal, target ExportT
 		MaxIdleConns:        1,
 		IdleConnTimeout:     30 * time.Second,
 	}
-	client, err := gate.HTTPClient(&otlpAuthTransport{next: transport, username: instance, credential: f.credential, signal: signal, logger: f.logger})
+	client, err := gate.HTTPClient(&otlpAuthTransport{next: transport, username: instance, credential: f.credential, signal: signal, logger: f.logger, now: f.now})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -135,11 +132,13 @@ type otlpAuthTransport struct {
 	credential *WriteCredential
 	signal     Signal
 	logger     *slog.Logger
-	rejected   atomic.Bool
+	now        func() time.Time
+	retryAt    atomic.Int64
 }
 
 func (t *otlpAuthTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	if t.rejected.Load() {
+	retryAt := t.retryAt.Load()
+	if t.now().UnixNano() < retryAt {
 		return nil, errOTLPRejected
 	}
 	req := request.Clone(request.Context())
@@ -150,8 +149,8 @@ func (t *otlpAuthTransport) RoundTrip(request *http.Request) (*http.Response, er
 		return nil, err
 	}
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-		if t.rejected.CompareAndSwap(false, true) {
-			t.logger.Warn("customer telemetry write rejected", "signal", t.signal, "status", response.StatusCode)
+		if t.retryAt.CompareAndSwap(retryAt, t.now().Add(otlpAuthBackoff).UnixNano()) {
+			t.logger.Warn("customer telemetry write rejected", "stack_id", t.username, "signal", t.signal, "status", response.StatusCode)
 		}
 		_ = response.Body.Close()
 		return nil, errOTLPRejected
@@ -258,7 +257,12 @@ func (f otlpFactories) metrics(ctx context.Context, target ExportTarget, gate *E
 		Value: MetricPipeline{MeterProvider: customerMeterProvider{provider}, flush: provider.ForceFlush},
 		Shutdown: func(ctx context.Context) error {
 			defer transport.CloseIdleConnections()
-			return provider.Shutdown(ctx)
+			err := provider.Shutdown(ctx)
+			if errors.Is(err, errOTLPExport) || errors.Is(err, context.DeadlineExceeded) ||
+				errors.Is(err, context.Canceled) || errors.Is(err, sdkmetric.ErrReaderShutdown) {
+				return nil
+			}
+			return err
 		},
 	}, ctx.Err()
 }

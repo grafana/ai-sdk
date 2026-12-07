@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Define the Gateway's customer telemetry resolution boundary so destinations, recording policy, and ingestion authority can evolve independently without mixing customer stacks or operator telemetry. This initial contract does not activate delivery.
+Define the Gateway's customer telemetry resolution boundary so destinations, recording policy, and ingestion authority can evolve independently without mixing customer stacks or operator telemetry. Cloud startup composes trace and metric delivery when the dedicated write credential file, approved OTLP origins, and settings read authority are configured and SDK self-observability is disabled. Stack discovery and exporter construction occur on demand.
 ## Requirements
 ### Requirement: Authorized stack attribution
 Customer telemetry resolution SHALL be scoped to the stack established by Gateway authorization. Missing or refused attribution SHALL yield no customer recording plan. Resolved state belonging to a different stack SHALL be rejected without substituting an operator or default stack.
@@ -381,10 +381,11 @@ For a paired source, the cache SHALL deduplicate lookups per authorized stack an
 - **THEN** one lookup supplies destination and policy values for their shared observation
 - **AND** the controller applies the pair in acceptance order without an intermediate publication that mixes observations
 
-#### Scenario: Discovery adapter is available for composition
+#### Scenario: Cloud startup composes customer delivery
 
-- **WHEN** the Gateway runs its current production routes
-- **THEN** those routes do not instantiate customer delivery merely because the resolver exists
+- **WHEN** the Cloud Gateway starts with a valid dedicated write credential file, approved OTLP origins, settings read authority, and SDK self-observability disabled
+- **THEN** it SHALL compose the discovery adapter and delivery controller at startup
+- **AND** discovery and exporter construction SHALL wait for an authorized signal acquisition
 
 ### Requirement: File-backed OTLP delivery
 

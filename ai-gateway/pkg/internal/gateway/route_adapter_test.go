@@ -68,7 +68,7 @@ func newAdapterHarness(t *testing.T) *adapterHarness {
 		"openai-backup":     {Type: "openai", APIKey: "configured-openai", BaseURL: "https://" + openAIHost + "/v1"},
 	}
 	unwrapped := func(_ string, lower provider.LanguageModel) (provider.LanguageModel, error) { return lower, nil }
-	models, err := service.BuildCatalog(file, providers, client, unwrapped)
+	models, err := service.BuildCatalog(t.Context(), file, providers, client, unwrapped)
 	require.NoError(t, err)
 	runtime, err := execution.New(execution.Config{Selector: service.NewSelector(models, &service.BYOKOptions{Client: client, Factory: unwrapped}, nil), Limits: execution.DefaultLimits})
 	require.NoError(t, err)

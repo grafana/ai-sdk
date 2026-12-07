@@ -783,7 +783,7 @@ type ReplayServer struct {
 	Server           *httptest.Server
 	providerName     string
 	counter          atomic.Int32
-	fixtures         [][]byte
+	fixtures         []func(http.ResponseWriter)
 	generateResponse []byte
 	framing          Framing
 	requestsMu       sync.Mutex
@@ -856,17 +856,25 @@ func NewReplayServerWithFraming(fixtureDir string, providerName string, framing 
 	if err != nil {
 		return nil, err
 	}
+	if framing == nil {
+		framing = SSEFraming{}
+	}
 	rs := &ReplayServer{providerName: providerName, framing: framing}
 	for _, name := range names {
-		data, err := os.ReadFile(filepath.Join(fixtureDir, name))
+		path := filepath.Join(fixtureDir, name)
+		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("reading replay input: %w", err)
 		}
 		if name == replayUnaryInput {
 			rs.generateResponse = data
-		} else {
-			rs.fixtures = append(rs.fixtures, data)
+			continue
 		}
+		writeFixture, err := framing.PrepareFixture(data)
+		if err != nil {
+			return nil, fmt.Errorf("%s:%w", path, err)
+		}
+		rs.fixtures = append(rs.fixtures, writeFixture)
 	}
 	rs.Server = httptest.NewServer(http.HandlerFunc(rs.handler))
 	return rs, nil
@@ -901,19 +909,12 @@ func (rs *ReplayServer) handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("no more fixtures (request %d, have %d)", idx+1, len(rs.fixtures)), http.StatusInternalServerError)
 		return
 	}
-	fixture := rs.fixtures[idx]
-
-	framing := rs.framing
-	if framing == nil {
-		framing = SSEFraming{}
-	}
-
-	w.Header().Set("Content-Type", framing.ContentType())
+	w.Header().Set("Content-Type", rs.framing.ContentType())
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 
-	framing.WriteFixture(w, fixture)
+	rs.fixtures[idx](w)
 }
 
 func (rs *ReplayServer) Close() {
