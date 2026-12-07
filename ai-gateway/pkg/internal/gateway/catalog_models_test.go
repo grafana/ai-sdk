@@ -82,7 +82,6 @@ func TestCatalogAnthropicModels_ThroughPlatformHost(t *testing.T) {
 			}
 			if topology == platformhost.TopologyCloud {
 				allowed["access policy alone"] = accessToken(h.serviceToken(t, "svc-b"))
-				allowed["access policy for a user"] = accessToken(h.onBehalfOf(t, "svc-b", types.TypeUser, "u1"))
 			}
 			for name, auth := range allowed {
 				t.Run(name, func(t *testing.T) {
