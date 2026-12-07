@@ -34,6 +34,7 @@ type Telemetry struct {
 	accessDecisions       *prometheus.CounterVec
 	agentExportFailures   *prometheus.CounterVec
 	physicalDrops         *prometheus.CounterVec
+	customerOmissions     *prometheus.CounterVec
 	generateCorrelationID func() string
 }
 
@@ -61,6 +62,10 @@ func NewTelemetry(logger *slog.Logger, options ...TelemetryOptions) (*Telemetry,
 			Name:      "agento11y_export_failures_total",
 			Help:      "Agent Observability export failures by fixed class.",
 		}, []string{"class"}),
+		customerOmissions: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "grafana_ai_gateway", Name: "customer_recording_omissions_total",
+			Help: "Customer recordings omitted at lookup or signal acquisition by fixed reason.",
+		}, []string{"signal", "reason"}),
 		physicalDrops: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "grafana_ai_gateway", Name: "physical_attempt_dropped_total",
 			Help: "Dropped private physical attempt records by fixed class.",
@@ -70,12 +75,18 @@ func NewTelemetry(logger *slog.Logger, options ...TelemetryOptions) (*Telemetry,
 		telemetry.accessDecisions,
 		telemetry.agentExportFailures,
 		telemetry.physicalDrops,
+		telemetry.customerOmissions,
 	} {
 		if err := registerer.Register(collector); err != nil {
 			return nil, fmt.Errorf("gateway service: registering metrics: %w", err)
 		}
 	}
 	return telemetry, nil
+}
+
+// ObserveCustomerOmission counts the recording controller's bounded signal and reason.
+func (telemetry *Telemetry) ObserveCustomerOmission(signal, reason string) {
+	telemetry.customerOmissions.WithLabelValues(signal, reason).Inc()
 }
 
 func (telemetry *Telemetry) observePhysicalDrop(class physicalDropClass) {

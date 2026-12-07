@@ -24,11 +24,12 @@ type Selection struct {
 	Source Source
 	// Catalog is the stack catalog's name for [SourceStackCatalog], and empty
 	// for every other source.
-	Catalog     string
-	attribution attribution
-	expected    []ExpectedAttempt
-	keys        []string
-	capture     *attemptCapture
+	Catalog                        string
+	attribution                    attribution
+	expected                       []ExpectedAttempt
+	keys                           []string
+	capture                        *attemptCapture
+	omitCustomerCatalogIdentifiers bool
 }
 
 // RequestedID returns the model ID the call requested, as sent. Only the
@@ -104,6 +105,8 @@ type ExpectedAttempt struct {
 	// Destination is the expected destination. A request-account destination
 	// has only a provider and model.
 	Destination catalog.ConfiguredCandidate
+	// ListedStackModel identifies destinations declared in the stored stack catalog.
+	ListedStackModel bool
 }
 
 // ConfiguredSelection returns the [SourceOperatorCatalog] selection for model,
