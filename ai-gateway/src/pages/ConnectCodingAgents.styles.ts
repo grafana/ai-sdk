@@ -10,7 +10,18 @@ export const getStyles = (theme: GrafanaTheme2) => {
     gap: theme.spacing(1.5),
   };
   return {
-    page: css({ maxWidth: 880, minWidth: 0 }),
+    page: css({ maxWidth: '46rem', minWidth: 0, display: 'grid', gap: theme.spacing(1.5) }),
+    steps: css({
+      display: 'flex',
+      flexWrap: 'wrap',
+      gap: theme.spacing(0.5, 2),
+      listStyle: 'none',
+      margin: 0,
+      padding: 0,
+      fontSize: theme.typography.sm.fontSize,
+      color: theme.colors.text.secondary,
+      '& [aria-current="step"]': { color: theme.colors.text.primary, fontWeight: theme.typography.fontWeightBold },
+    }),
     guide: css({
       display: 'grid',
       gap: theme.spacing(2),
@@ -21,7 +32,12 @@ export const getStyles = (theme: GrafanaTheme2) => {
       minWidth: 0,
       [theme.breakpoints.down('sm')]: { padding: theme.spacing(1.5) },
     }),
-    header: css({ ...header, alignItems: 'end', '& > :last-child': { flex: '0 1 14rem', minWidth: 0 } }),
+    choose: css({ display: 'grid', gap: theme.spacing(1.5), minWidth: 0 }),
+    stepHeading: css({
+      margin: 0,
+      fontSize: theme.typography.h3.fontSize,
+      '&:focus-visible': { outline: `2px solid ${theme.colors.primary.border}`, outlineOffset: 2 },
+    }),
     agentSelect: css({
       width: '100%',
       minHeight: theme.spacing(4),
@@ -34,7 +50,7 @@ export const getStyles = (theme: GrafanaTheme2) => {
       borderRadius: theme.shape.radius.default,
       '&:focus-visible': { outline: `2px solid ${theme.colors.primary.border}`, outlineOffset: 2 },
     }),
-    catalogHeader: css(header),
+    catalogHeader: css({ ...header, justifyContent: 'flex-end' }),
     fields: css({
       display: 'grid',
       minWidth: 0,
@@ -43,15 +59,25 @@ export const getStyles = (theme: GrafanaTheme2) => {
       alignItems: 'start',
     }),
     fullRow: css({ gridColumn: '1 / -1', minWidth: 0, overflowWrap: 'anywhere' }),
-    result: css({
-      gridColumn: '1 / -1',
+    override: css({ width: '100%', minWidth: 0 }),
+    actions: css({ ...header, gridColumn: '1 / -1', justifyContent: 'flex-end' }),
+    selection: css({
+      ...header,
+      alignItems: 'flex-start',
+      paddingBottom: theme.spacing(1.5),
+      borderBottom: `1px solid ${theme.colors.border.weak}`,
+    }),
+    summary: css({
+      flex: '1 1 16rem',
       minWidth: 0,
       display: 'grid',
-      gap: theme.spacing(2),
-      borderTop: `1px solid ${theme.colors.border.weak}`,
-      paddingTop: theme.spacing(2),
+      gridTemplateColumns: 'auto minmax(0, 1fr)',
+      gap: theme.spacing(0.5, 1),
+      margin: 0,
+      fontSize: theme.typography.sm.fontSize,
+      '& dt': { color: theme.colors.text.secondary },
+      '& dd': { margin: 0, overflowWrap: 'anywhere' },
     }),
-    modelSummary: css({ display: 'grid', minWidth: 0, gap: theme.spacing(0.5) }),
     modelID: css({
       display: 'block',
       minWidth: 0,

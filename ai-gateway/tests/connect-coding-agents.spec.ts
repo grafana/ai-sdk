@@ -59,7 +59,7 @@ for (const role of BROWSER_ROLES) {
             models: {
               balanced: {
                 name: 'Balanced',
-                aliases: ['team-balanced', LONG_ALIAS],
+                aliases: name === survivor ? ['replacement-balanced'] : ['team-balanced', LONG_ALIAS],
                 primary: { provider: 'claude', model: 'native' },
               },
             },
@@ -100,7 +100,10 @@ for (const role of BROWSER_ROLES) {
       const pluginPage = browser.locator('[data-plugin-id="grafana-aigateway-app"]').filter({ has: content });
       await expect(pluginPage.getByRole('heading', { level: 1, name: 'Connect coding agents' })).toBeVisible();
       const agent = content.getByRole('combobox', { name: 'Coding agent' });
-      await expect(content.getByRole('region', { name: 'Claude Code setup' })).toBeVisible();
+      const chooseHeading = content.getByRole('heading', { name: 'Choose agent and catalog' });
+      const continueToSetup = content.getByRole('button', { name: 'Continue to setup' });
+      await expect(chooseHeading).toBeVisible();
+      await expect(content.getByText('1. Choose')).toHaveAttribute('aria-current', 'step');
       await expect(agent).toHaveValue('claude-code');
       const catalogPicker = browser.getByRole('combobox', { name: 'Saved model catalog' });
       if ((await catalogPicker.inputValue()) !== name) {
@@ -109,38 +112,64 @@ for (const role of BROWSER_ROLES) {
         await browser.getByRole('option', { name, exact: true }).click();
       }
       const model = browser.getByRole('combobox', { name: 'Model ID or alias' });
+      const override = content.getByRole('button', { name: 'Override model' });
+      const launch = content.getByRole('heading', { name: 'Launch Claude Code' });
+      const setupResult = content.getByTestId('coding-agent-setup-result');
+      await expect(override).toHaveAttribute('aria-expanded', 'false');
+      await expect(model).toHaveCount(0);
+      expect(requests).toEqual([['GET', CATALOGS]]);
 
       if (role === 'Viewer') {
-        await expect(browser.getByText('You can read catalogs but not discover their models')).toBeVisible();
+        await override.click();
+        await expect(browser.getByText('Model override access needed')).toBeVisible();
         await expect(model).toHaveCount(0);
         await expect(content.getByText(/permission to read the config for/)).toContainText(name);
-        await expect(content.getByText(/session insights/)).toHaveCount(0);
         await expect(content.getByRole('button', { name: /copy the url/i })).toHaveCount(0);
-        expect(requests).toEqual([['GET', CATALOGS]]);
         expect((await browser.request.get(`${catalog}/config`)).status()).toBe(403);
+        await continueToSetup.click();
+        await expect(launch).toBeFocused();
+        await expect(content.getByText('Agent defaults', { exact: true })).toBeVisible();
+        expect(requests).toEqual([['GET', CATALOGS]]);
+        await content.getByRole('button', { name: 'Back' }).click();
+        await expect(chooseHeading).toBeFocused();
+        await expect(setupResult).toHaveCount(0);
+        await expect(browser.getByText('Model override access needed')).toBeVisible();
+        expect(requests).toEqual([['GET', CATALOGS]]);
         await attachCapture(pluginPage, testInfo, 'desktop-light');
       } else {
-        await expect(model).toHaveValue('balanced (model ID)');
+        await continueToSetup.click();
+        const checkConnection = content.getByRole('button', { name: 'Check connection' });
+        await expect(launch).toBeFocused();
+        await expect(content.getByText('2. Launch')).toHaveAttribute('aria-current', 'step');
+        await expect(chooseHeading).toHaveCount(0);
+        await expect(catalogPicker).toBeHidden();
+        await expect(setupResult).toBeVisible();
+        await expect(content.getByText('Agent defaults', { exact: true })).toBeVisible();
+        await expect(checkConnection).toBeDisabled();
+        await attachCapture(pluginPage, testInfo, 'desktop-dark');
+        expect(requests).toEqual([['GET', CATALOGS]]);
+        await content.getByRole('button', { name: 'Change' }).click();
+        await expect(chooseHeading).toBeFocused();
+        await expect(catalogPicker).toHaveValue(name);
+
+        await override.click();
+        await expect(model).toHaveValue('');
         await model.click();
         await expect(browser.getByRole('option', { name: 'balanced (model ID)' })).toBeVisible();
         await browser.getByRole('option', { name: 'team-balanced (alias for balanced)' }).click();
         await expect(model).toHaveValue('team-balanced (alias for balanced)');
-        const setupResult = content.getByTestId('coding-agent-setup-result');
-        await expect(setupResult).toBeVisible();
-        await attachCapture(pluginPage, testInfo, 'desktop-dark');
 
         await agent.focus();
         await expect(agent).toBeFocused();
         await agent.press('End');
         await expect(agent).toHaveValue('codex');
-        await expect(content.getByRole('region', { name: 'Codex setup' })).toBeVisible();
+        await expect(chooseHeading).toBeVisible();
         await expect(content.getByText(/requires a Responses endpoint on saved catalogs/)).toBeVisible();
-        await expect(content.getByRole('region', { name: 'Claude Code setup' })).toHaveCount(0);
-        await expect(content.getByText(/session insights/)).toHaveCount(0);
+        await expect(continueToSetup).toBeDisabled();
+        await expect(setupResult).toHaveCount(0);
         await expect(model).toHaveValue('team-balanced (alias for balanced)');
         await agent.press('Home');
         await expect(agent).toHaveValue('claude-code');
-        await expect(content.getByRole('region', { name: 'Claude Code setup' })).toBeVisible();
         await expect(model).toHaveValue('team-balanced (alias for balanced)');
         await expect(catalogPicker).toHaveValue(name);
 
@@ -155,16 +184,27 @@ for (const role of BROWSER_ROLES) {
         await expectHorizontalFit(longOption, 'long alias option');
         await longOption.click();
         await expect(model).toHaveValue(`${LONG_ALIAS} (alias for balanced)`);
-        const selected = content.getByText(LONG_ALIAS, { exact: true });
-        await expect(selected).toBeVisible();
-        await expect(selected).toHaveCSS('white-space', 'normal');
         await expectHorizontalFit(content, 'page content', true);
         await expectHorizontalFit(agent, 'active agent picker');
         await expectHorizontalFit(catalogPicker, 'saved catalog picker');
         await expectHorizontalFit(model, 'model picker');
+        await continueToSetup.click();
+        await expect(launch).toBeFocused();
+        const selected = content.getByText(LONG_ALIAS, { exact: true });
+        await expect(selected).toBeVisible();
+        await expect(selected).toHaveCSS('white-space', 'normal');
         await expectHorizontalFit(selected, 'selected model summary', true);
-        await browser.setViewportSize({ width: 390, height: 1700 });
-        await attachCapture(pluginPage, testInfo, 'narrow');
+        await expectHorizontalFit(content, 'launch page content', true);
+        await content.getByRole('button', { name: 'Back' }).click();
+        await expect(chooseHeading).toBeFocused();
+        await expect(model).toHaveValue(`${LONG_ALIAS} (alias for balanced)`);
+        await content.getByRole('button', { name: 'Use agent defaults' }).click();
+        await expect(override).toBeFocused();
+        await expect(model).toHaveValue('');
+        await model.click();
+        await model.fill(LONG_ALIAS_SUFFIX);
+        await longOption.click();
+        await expect(model).toHaveValue(`${LONG_ALIAS} (alias for balanced)`);
         await browser.setViewportSize({ width: 1440, height: 1000 });
         expect(requests).toEqual([
           ['GET', CATALOGS],
@@ -183,7 +223,7 @@ for (const role of BROWSER_ROLES) {
         await expect(browser.getByRole('option', { name, exact: true })).toHaveCount(0);
         await expect(model).toHaveCount(0);
         await expect(setupResult).toHaveCount(0);
-        await expect(content.getByText(/session insights/)).toHaveCount(0);
+        await expect(continueToSetup).toBeDisabled();
         await expect(content.getByText(LONG_ALIAS, { exact: true })).toHaveCount(0);
         expect(requests).toEqual([
           ['GET', CATALOGS],
@@ -191,11 +231,22 @@ for (const role of BROWSER_ROLES) {
           ['GET', CATALOGS],
         ]);
         await expect(browser.getByRole('button', { name: `Copy the URL of ${name}` })).toHaveCount(0);
-        await expect(content.getByRole('region', { name: 'Claude Code setup' })).toBeVisible();
+        await expect(chooseHeading).toBeVisible();
         await catalogPicker.fill(survivor);
         await browser.getByRole('option', { name: survivor, exact: true }).click();
-        await expect(setupResult).toBeVisible();
-        await expect(model).toHaveValue('balanced (model ID)');
+        await expect(continueToSetup).toBeEnabled();
+        await expect(setupResult).toHaveCount(0);
+        await expect(model).toHaveCount(0);
+        expect(requests).toEqual([
+          ['GET', CATALOGS],
+          ['GET', `${catalog}/config`],
+          ['GET', CATALOGS],
+        ]);
+        await override.click();
+        await expect(model).toHaveValue('');
+        await model.click();
+        await expect(browser.getByRole('option', { name: 'replacement-balanced (alias for balanced)' })).toBeVisible();
+        await expect(longOption).toHaveCount(0);
         expect(requests).toEqual([
           ['GET', CATALOGS],
           ['GET', `${catalog}/config`],

@@ -142,28 +142,35 @@ per catalog revision. Health and suggestions use their own shared admission and
 stay uncached. Health reports provider statuses even before models are configured
 and target statuses only for configured primaries and fallbacks.
 
-In the Grafana app, **AI Gateway → Connect coding agents** shows one agent
-setup guide at a time. The browser lists saved catalogs as the signed-in user
-and reads only the selected catalog's `/config` to get public IDs and aliases.
-It preselects a catalog or canonical model only when there is one choice of
-that kind. Switching guides keeps the selected catalog and model. When a
-catalog cannot be used, the page gives permission-appropriate guidance rather
-than showing setup settings. A guide receives the selected ID or alias and
-the catalog URL, including any Grafana subpath. Messages and Chat Completions
-action checks are browser hints, not terminal authentication or authorization.
-Opening a guide or changing selections does not invoke models, check provider
-health, call writer-only inventory, or issue credentials. Optional Agent
+In the Grafana app, **AI Gateway → Connect coding agents** has three steps:
+**Choose agent and catalog**, **Launch**, and **Check connection**. The
+browser lists saved catalogs as the signed-in user and preselects a sole
+catalog when no prior choice was removed. A model override is optional:
+opening it reads the selected catalog's `/config` for public IDs and aliases
+if authorized, without picking an override. Returning to the first step
+keeps valid choices, and a catalog that cannot be used shows
+permission-appropriate guidance.
+
+The Launch and Check steps pass the exact selection and subpath-preserving
+catalog URL to the active agent guide. Without an override, the guide does
+not set a catalog default or guarantee that the client's choice is served.
+A signed-in user's action hints do
+not establish terminal authorization. Moving between steps does not invoke
+a model, check provider health, call writer-only inventory, issue
+credentials, or verify a terminal connection. Check remains unavailable until
+the active guide supplies manual verification instructions. Optional Agent
 Observability does not change the selected catalog or permissions.
 
 ```mermaid
 flowchart LR
   user[Signed-in Grafana user] --> page[Connect coding agents]
   page -->|List saved catalogs| grafana[Grafana ModelCatalog API]
-  page -->|GET selected catalog config| grafana
+  page -->|GET selected catalog config for optional override| grafana
   grafana -->|Authorize config subresource| discovery[Gateway catalog discovery]
   discovery -->|Public model IDs and aliases| grafana
   grafana --> page
-  page -->|Resolved catalog and model| guide[Active agent setup guide]
+  page -->|Continue with resolved selection| launch[Launch guide]
+  launch -->|Guide supplies verification instructions| check[Manual verification guide]
 ```
 
 Without the `model_catalog`
