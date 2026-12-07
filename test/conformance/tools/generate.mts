@@ -26,6 +26,7 @@ import {
   stepCountIs,
   type LanguageModelUsage,
 } from "ai";
+import { replayBedrockFixture } from "./bedrock-framing.mts";
 import { generateAnthropicStreamParts } from "./anthropic-stream-parts.mts";
 import { generateAnthropicUnary } from "./anthropic-unary.mts";
 import { generateOpenAICompatibleToolArguments } from "./openai-compatible-tool-arguments.mts";
@@ -56,17 +57,17 @@ const CONFORMANCE_ROOT = resolve(__dirname, "..");
 
 // --- Fixtures ---
 
-function loadFixtures(dir: string): string[] {
+function loadFixturePaths(dir: string): string[] {
   const singlePath = join(dir, "input.chunks.txt");
   if (existsSync(singlePath)) {
-    return [readFileSync(singlePath, "utf8")];
+    return [singlePath];
   }
 
   const fixtures: string[] = [];
   for (let i = 1; ; i++) {
     const path = join(dir, `input-${i}.chunks.txt`);
     if (!existsSync(path)) break;
-    fixtures.push(readFileSync(path, "utf8"));
+    fixtures.push(path);
   }
   return fixtures;
 }
@@ -88,72 +89,6 @@ function fixtureToSSE(fixture: string): string {
     .join("");
 }
 
-// --- Bedrock binary event-stream framing ---
-
-const CRC_TABLE = (() => {
-  const t = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let j = 0; j < 8; j++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    t[i] = c >>> 0;
-  }
-  return t;
-})();
-
-function crc32(buf: Uint8Array): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function encodeBedrockHeader(name: string, value: string): Buffer {
-  const nameBytes = Buffer.from(name, "ascii");
-  const valueBytes = Buffer.from(value, "utf8");
-  const len = Buffer.alloc(2);
-  len.writeUInt16BE(valueBytes.length, 0);
-  return Buffer.concat([Buffer.from([nameBytes.length]), nameBytes, Buffer.from([7]), len, valueBytes]);
-}
-
-function encodeBedrockFrame(eventType: string, payload: Buffer): Buffer {
-  const headers = Buffer.concat([
-    encodeBedrockHeader(":message-type", "event"),
-    encodeBedrockHeader(":event-type", eventType),
-    encodeBedrockHeader(":content-type", "application/json"),
-  ]);
-  const headersLen = headers.length;
-  const totalLen = 8 + 4 + headersLen + payload.length + 4;
-
-  const prelude = Buffer.alloc(8);
-  prelude.writeUInt32BE(totalLen, 0);
-  prelude.writeUInt32BE(headersLen, 4);
-  const preludeCRC = Buffer.alloc(4);
-  preludeCRC.writeUInt32BE(crc32(new Uint8Array(prelude)), 0);
-
-  const upToMsgCRC = Buffer.concat([prelude, preludeCRC, headers, payload]);
-  const msgCRC = Buffer.alloc(4);
-  msgCRC.writeUInt32BE(crc32(new Uint8Array(upToMsgCRC)), 0);
-
-  return Buffer.concat([upToMsgCRC, msgCRC]);
-}
-
-function fixtureToBedrockEventStream(fixture: string): Buffer {
-  const frames: Buffer[] = [];
-  for (const line of fixture.split("\n").filter(Boolean)) {
-    let wrapper: Record<string, unknown>;
-    try {
-      wrapper = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const keys = Object.keys(wrapper);
-    if (keys.length !== 1) continue;
-    const eventType = keys[0];
-    const payload = Buffer.from(JSON.stringify(wrapper[eventType]), "utf8");
-    frames.push(encodeBedrockFrame(eventType, payload));
-  }
-  return Buffer.concat(frames);
-}
-
 // --- Replay Server ---
 
 type Framing = "sse" | "bedrock";
@@ -164,14 +99,14 @@ function framingFor(provider: string): Framing {
 
 async function startReplayServer(
   providerName: string,
-  fixtures: string[],
+  fixturePaths: string[],
   framing: Framing
 ): Promise<{ port: number; close: () => Promise<void>; requests: RequestSnapshot[] }> {
   let callIndex = 0;
   const responses: (string | Buffer)[] =
     framing === "bedrock"
-      ? fixtures.map(fixtureToBedrockEventStream)
-      : fixtures.map(fixtureToSSE);
+      ? fixturePaths.map(path => replayBedrockFixture(readFileSync(path), path))
+      : fixturePaths.map(path => fixtureToSSE(readFileSync(path, "utf8")));
   const contentType =
     framing === "bedrock" ? "application/vnd.amazon.eventstream" : "text/event-stream";
   const requests: RequestSnapshot[] = [];
@@ -493,16 +428,16 @@ async function generateExpected(tc: TestCase): Promise<void> {
     await generateExpectedResponse(tc);
     return;
   }
-  const fixtures = loadFixtures(tc.dir);
+  const fixturePaths = loadFixturePaths(tc.dir);
 
-  if (fixtures.length === 0) {
+  if (fixturePaths.length === 0) {
     console.error(`  SKIP: no fixture files found`);
     return;
   }
 
   const { port, close, requests } = await startReplayServer(
     tc.provider,
-    fixtures,
+    fixturePaths,
     framingFor(tc.provider)
   );
 

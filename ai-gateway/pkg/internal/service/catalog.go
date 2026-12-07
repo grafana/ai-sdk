@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 )
 
 type modelConstructor func(config nativemodel.Config, modelID string, client *http.Client) provider.LanguageModel
+type vertexConstructor func(instance string, account config.ResolvedVertex, publisher catalog.VertexPublisher, modelID string) (provider.LanguageModel, error)
 
 // ModelFactory gives one lower model its logical identity, without changing it.
 // The lower model may be a fallback chain. Logical observers are not applied
@@ -42,11 +44,18 @@ type physicalRoute struct {
 }
 
 // BuildCatalog constructs every configured model exactly once.
-func BuildCatalog(file config.File, providers map[string]config.ResolvedProvider, client *http.Client, factory ModelFactory, physical ...*PhysicalAttemptSink) (*Catalog, error) {
-	return buildCatalog(file, providers, client, nativemodel.NewAnthropic, factory, physical...)
+func BuildCatalog(ctx context.Context, file config.File, providers map[string]config.ResolvedProvider, client *http.Client, factory ModelFactory, physical ...*PhysicalAttemptSink) (*Catalog, error) {
+	vertex := func(_ string, account config.ResolvedVertex, publisher catalog.VertexPublisher, modelID string) (provider.LanguageModel, error) {
+		return nativemodel.NewVertex(ctx, account, publisher, modelID, client)
+	}
+	return buildOperatorCatalog(file, providers, client, nativemodel.NewAnthropic, vertex, factory, physical...)
 }
 
 func buildCatalog(file config.File, providers map[string]config.ResolvedProvider, client *http.Client, construct modelConstructor, factory ModelFactory, physical ...*PhysicalAttemptSink) (*Catalog, error) {
+	return buildOperatorCatalog(file, providers, client, construct, nil, factory, physical...)
+}
+
+func buildOperatorCatalog(file config.File, providers map[string]config.ResolvedProvider, client *http.Client, construct modelConstructor, vertex vertexConstructor, factory ModelFactory, physical ...*PhysicalAttemptSink) (*Catalog, error) {
 	if factory == nil {
 		return nil, fmt.Errorf("gateway service: model factory is required")
 	}
@@ -74,7 +83,14 @@ func buildCatalog(file config.File, providers map[string]config.ResolvedProvider
 			if descriptor.ServerFallbacks != nil && providerConfig.Type != "anthropic" {
 				return nil, fmt.Errorf("gateway service: model %q sets server fallbacks on a provider that is not anthropic", id)
 			}
-			candidate, identity, err := newCandidate(providerConfig, descriptor, anthropicPolicy(descriptor), client, construct)
+			var candidate provider.LanguageModel
+			var identity catalog.ConfiguredCandidate
+			var err error
+			if providerConfig.Type == "vertex" {
+				candidate, identity, err = newVertexCandidate(providerConfig.Vertex, descriptor, vertex)
+			} else {
+				candidate, identity, err = newCandidate(providerConfig, descriptor, anthropicPolicy(descriptor), client, construct)
+			}
 			if errors.Is(err, errNilCandidate) {
 				return nil, fmt.Errorf("gateway service: constructing model %q returned nil", id)
 			}
@@ -116,11 +132,34 @@ func buildCatalog(file config.File, providers map[string]config.ResolvedProvider
 
 var errNilCandidate = errors.New("gateway service: constructing a candidate returned nil")
 
+func newVertexCandidate(account *config.ResolvedVertex, descriptor config.Primary, construct vertexConstructor) (provider.LanguageModel, catalog.ConfiguredCandidate, error) {
+	authConfigured := account != nil &&
+		(account.Auth == config.VertexServiceAccount && account.ServiceAccountKey != "" ||
+			account.Auth == config.VertexDeploymentIdentity && account.ServiceAccountKey == "")
+	if !authConfigured || construct == nil || descriptor.Skills != nil || descriptor.ServerFallbacks != nil {
+		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: Vertex provider %q is invalid", descriptor.Provider)
+	}
+	publisher := descriptor.VertexPublisher()
+	if err := config.ValidateVertexTarget(publisher, descriptor.Model); err != nil {
+		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: Vertex provider %q: %w", descriptor.Provider, err)
+	}
+	candidate, err := construct(descriptor.Provider, *account, publisher, descriptor.Model)
+	if err != nil {
+		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: constructing Vertex provider %q failed", descriptor.Provider)
+	}
+	if candidate == nil {
+		return nil, catalog.ConfiguredCandidate{}, errNilCandidate
+	}
+	guarded := nativeoptions.Model{LanguageModel: vertexModel{LanguageModel: candidate}, Validate: nativeoptions.Vertex}
+	model := execution.Translate(guarded, execution.Target{Type: execution.TargetAnthropic, ModelID: descriptor.Model})
+	return model, catalog.ConfiguredCandidate{ProviderInstance: descriptor.Provider, Provider: "vertex", ModelID: descriptor.Model, Publisher: publisher}, nil
+}
+
 // newCandidate constructs the physical model of one configured candidate and
 // returns it with its configured identity. An anthropic candidate validates
 // its call options under policy.
 func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Primary, policy nativeoptions.AnthropicPolicy, client *http.Client, construct modelConstructor) (provider.LanguageModel, catalog.ConfiguredCandidate, error) {
-	if providerConfig.APIKey == "" {
+	if providerConfig.APIKey == "" || descriptor.Publisher != nil {
 		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: provider %q is invalid", descriptor.Provider)
 	}
 	var candidate provider.LanguageModel
@@ -135,7 +174,7 @@ func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Prim
 		if providerConfig.BaseURL == "" {
 			return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: provider %q is invalid", descriptor.Provider)
 		}
-		candidate = openaicompatible.New(descriptor.Model,
+		options := []openaicompatible.Option{
 			openaicompatible.WithAPIKey(providerConfig.APIKey),
 			openaicompatible.WithBaseURL(providerConfig.BaseURL),
 			openaicompatible.WithHTTPClient(client),
@@ -143,7 +182,11 @@ func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Prim
 			openaicompatible.WithStructuredOutputs(providerConfig.SupportsStructuredOutputs),
 			// ProviderWire finish parts carry usage, so streams must request it.
 			openaicompatible.WithIncludeUsage(true),
-		)
+		}
+		if providerConfig.UseMaxCompletionTokens {
+			options = append(options, openaicompatible.WithRequestTransform(useMaxCompletionTokens))
+		}
+		candidate = openaicompatible.New(descriptor.Model, options...)
 		providerName := candidate.Provider()
 		validateOptions = func(options provider.CallOptions) error {
 			return nativeoptions.Compatible(options, providerName)
@@ -163,6 +206,16 @@ func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Prim
 	}
 	identity := catalog.ConfiguredCandidate{ProviderInstance: descriptor.Provider, Provider: providerSlug(providerConfig.Type, providerConfig.ProviderName), ModelID: descriptor.Model}
 	return execution.Translate(candidate, target), identity, nil
+}
+
+func useMaxCompletionTokens(body map[string]any) (map[string]any, error) {
+	if limit, ok := body["max_tokens"]; ok {
+		if _, explicit := body["max_completion_tokens"]; !explicit {
+			body["max_completion_tokens"] = limit
+		}
+		delete(body, "max_tokens")
+	}
+	return body, nil
 }
 
 // providerSlug returns a configured provider's slug in discovery and routing:

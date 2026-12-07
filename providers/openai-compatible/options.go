@@ -1,6 +1,7 @@
 package openaicompatible
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -118,9 +119,8 @@ func WithGenerateID(gen func() string) Option {
 type OpenAIOptions struct {
 	// User is forwarded as the OpenAI-compatible `user` request field.
 	User string `json:"user,omitempty"`
-	// ReasoningEffort overrides CallOptions.Reasoning and is sent as
-	// `reasoning_effort`.
-	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+	// ReasoningEffort overrides CallOptions.Reasoning when set.
+	ReasoningEffort Effort `json:"reasoningEffort,omitzero"`
 	// TextVerbosity is forwarded as the OpenAI-compatible `verbosity` request
 	// field.
 	TextVerbosity string `json:"textVerbosity,omitempty"`
@@ -138,4 +138,51 @@ func (OpenAIOptions) ProviderKey() string { return "openaiCompatible" }
 // metadata namespace, accumulated at stream finish. It does not alter request options.
 func WithChatCompletionMetadata() Option {
 	return func(m *model) { m.preserveChatCompletionMetadata = true }
+}
+
+// Effort is an optional, nullable reasoning effort. Its zero value leaves the
+// provider option unset. Use EffortNull or EffortValue to set it explicitly.
+type Effort struct {
+	kind effortKind
+	text string
+}
+
+type effortKind uint8
+
+const (
+	effortUnset effortKind = iota
+	effortNull
+	effortString
+)
+
+// EffortNull sets reasoning_effort to JSON null.
+func EffortNull() Effort { return Effort{kind: effortNull} }
+
+// EffortValue sets reasoning_effort to value, including an empty string.
+func EffortValue(value string) Effort { return Effort{kind: effortString, text: value} }
+
+// Value returns the supplied string and whether the effort is a string.
+// Compare with EffortNull() to distinguish explicit null from an unset effort.
+func (e Effort) Value() (string, bool) { return e.text, e.kind == effortString }
+
+// MarshalJSON encodes a string effort or null.
+func (e Effort) MarshalJSON() ([]byte, error) {
+	if value, ok := e.Value(); ok {
+		return json.Marshal(value)
+	}
+	return []byte("null"), nil
+}
+
+// UnmarshalJSON accepts a string or an explicit null.
+func (e *Effort) UnmarshalJSON(data []byte) error {
+	var value *string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	if value == nil {
+		*e = EffortNull()
+	} else {
+		*e = EffortValue(*value)
+	}
+	return nil
 }

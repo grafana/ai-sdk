@@ -2,10 +2,12 @@
 
 Suppose your application asks the public model `assistant` to summarize an
 incident. The application knows the Gateway URL and its own access credentials.
-The operator decides whether `assistant` calls Anthropic, OpenAI Responses, or
-an OpenAI-compatible service, and whether it has backup models. On this private,
-configured-account path, the application does not need the operator's provider
-API keys. The separate Cloud path accepts caller-supplied Anthropic or OpenAI
+The operator decides whether `assistant` calls direct Anthropic, Claude on
+Vertex AI, OpenAI Responses, or an OpenAI-compatible service, and whether it
+has backup models. On this configured-account path, the application does not
+need the operator's provider credentials. A Vertex connection supplies the
+account and location; each model target supplies its publisher and native
+model ID. Clients can keep using the same alias. The separate Cloud path accepts caller-supplied Anthropic or OpenAI
 credentials for each request (BYOK).
 
 The protocol the client speaks and the provider the Gateway calls are separate
@@ -63,6 +65,7 @@ flowchart LR
     end
     subgraph outbound[Outbound provider adapters]
       anthropic[Anthropic Messages]
+      vertex[Claude on Vertex AI: operator catalog only]
       openai[OpenAI Responses]
       compatible[OpenAI-compatible Chat Completions]
     end
@@ -103,6 +106,7 @@ flowchart LR
   byok --> anthropic
   byok --> openai
   routing --> anthropic --> apis
+  routing --> vertex --> apis
   routing --> openai --> apis
   routing --> compatible --> apis
 ```
@@ -280,7 +284,9 @@ sequenceDiagram
    `gateway.byok`, and constructs only the candidates its chain attempts, with
    that catalog's keys. An unmatched ID can name an enabled instance and an
    unblocked backend model as `instance/model` when both the full selector and
-   backend ID fit the public-ID rule. Catalog discovery can add those
+   backend ID fit the public-ID rule. This unlisted candidate carries no
+   Anthropic policies, even if a listed candidate has the same destination.
+   Catalog discovery can add those
    qualified IDs from bounded provider listings without constructing models.
    A stack-catalog provider or request account may use a
    custom endpoint only when the operator's `custom_endpoints` list holds it,

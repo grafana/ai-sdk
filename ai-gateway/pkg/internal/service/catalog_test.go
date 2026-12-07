@@ -32,7 +32,7 @@ func TestBuildCatalog_ConfiguredCandidateFacts(t *testing.T) {
 			route := file.Models["grafana/assistant"]
 			route.Fallback = []config.Primary{{Provider: "backup", Model: "native-backup"}}
 			file.Models["grafana/assistant"] = route
-			created, err := BuildCatalog(file, map[string]config.ResolvedProvider{
+			created, err := BuildCatalog(t.Context(), file, map[string]config.ResolvedProvider{
 				"anthropic-primary": {Type: "anthropic", APIKey: "secret-primary"},
 				"backup":            {Type: tc.providerType, ProviderName: tc.providerName, APIKey: "secret-backup", BaseURL: "https://backend.invalid/v1"},
 				"unrelated-account": {Type: "anthropic", APIKey: "unrelated-secret", BaseURL: "https://unrelated.invalid"},
@@ -57,7 +57,7 @@ func TestBuildCatalog_ListingExcludesSkillsPolicy(t *testing.T) {
 	route := file.Models["grafana/assistant"]
 	route.Primary.Skills = &config.SkillsPolicy{Allow: []config.AllowedSkill{{Type: config.SkillCustom, SkillID: "skill_policy_secret", Versions: []string{"policy-version"}}}}
 	file.Models["grafana/assistant"] = route
-	created, err := BuildCatalog(file, map[string]config.ResolvedProvider{"anthropic-primary": {Type: "anthropic", APIKey: "secret"}}, http.DefaultClient, identityModelFactory)
+	created, err := BuildCatalog(t.Context(), file, map[string]config.ResolvedProvider{"anthropic-primary": {Type: "anthropic", APIKey: "secret"}}, http.DefaultClient, identityModelFactory)
 	require.NoError(t, err)
 	rows, err := created.ListModels(context.Background())
 	require.NoError(t, err)
@@ -175,7 +175,7 @@ func TestBuildCatalog_ContainerMetadataIsReturned(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 	})}
 	file := testCatalogFile()
-	created, err := BuildCatalog(file, map[string]config.ResolvedProvider{"anthropic-primary": {Type: "anthropic", APIKey: "secret", BaseURL: "https://anthropic.invalid"}}, client, identityModelFactory)
+	created, err := BuildCatalog(t.Context(), file, map[string]config.ResolvedProvider{"anthropic-primary": {Type: "anthropic", APIKey: "secret", BaseURL: "https://anthropic.invalid"}}, client, identityModelFactory)
 	require.NoError(t, err)
 	resolved, err := created.ResolveModel(context.Background(), "grafana/assistant")
 	require.NoError(t, err)
@@ -302,7 +302,7 @@ func TestBuildCatalog_InjectsExplicitClientBaseURLAndBackendModel(t *testing.T) 
 		Providers: map[string]config.Provider{"anthropic-primary": {Type: "anthropic", APIKeyEnv: "KEY", BaseURL: server.URL}},
 		Models:    map[string]config.Model{"public": {Name: "Public", Primary: config.Primary{Provider: "anthropic-primary", Model: "backend-private"}}},
 	}
-	created, err := BuildCatalog(file, map[string]config.ResolvedProvider{
+	created, err := BuildCatalog(t.Context(), file, map[string]config.ResolvedProvider{
 		"anthropic-primary": {Type: "anthropic", APIKey: "explicit-key", BaseURL: server.URL},
 	}, server.Client(), identityModelFactory)
 	require.NoError(t, err)
@@ -331,7 +331,7 @@ func TestBuildCatalog_RejectsMissingOrInvalidReferences(t *testing.T) {
 		{providers: map[string]config.ResolvedProvider{"anthropic-primary": {Type: "anthropic"}}, message: `gateway service: provider "anthropic-primary" is invalid`},
 		{providers: map[string]config.ResolvedProvider{"anthropic-primary": {Type: "openai-compatible", APIKey: "secret"}}, message: `gateway service: provider "anthropic-primary" is invalid`},
 	} {
-		created, err := BuildCatalog(file, tc.providers, http.DefaultClient, identityModelFactory)
+		created, err := BuildCatalog(t.Context(), file, tc.providers, http.DefaultClient, identityModelFactory)
 		require.EqualError(t, err, tc.message)
 		assert.Nil(t, created)
 	}
@@ -375,7 +375,7 @@ func TestBuildCatalog_OpenAIUsesExplicitTransportAndIgnoresEnvironment(t *testin
 	file := config.File{
 		Models: map[string]config.Model{"public": {Name: "Public", Primary: config.Primary{Provider: "openai-primary", Model: "backend-private"}}},
 	}
-	created, err := BuildCatalog(file, map[string]config.ResolvedProvider{
+	created, err := BuildCatalog(t.Context(), file, map[string]config.ResolvedProvider{
 		"openai-primary": {Type: "openai", APIKey: "explicit-key"},
 	}, client, identityModelFactory)
 	require.NoError(t, err)
@@ -488,7 +488,7 @@ func TestBuildCatalog_RejectsServerFallbacksOnNonAnthropic(t *testing.T) {
 				providers["anthropic-primary"] = config.ResolvedProvider{Type: tc.providerType, APIKey: "secret-primary", BaseURL: "https://backend.invalid/v1"}
 			}
 			file.Models["grafana/assistant"] = route
-			created, err := BuildCatalog(file, providers, http.DefaultClient, identityModelFactory)
+			created, err := BuildCatalog(t.Context(), file, providers, http.DefaultClient, identityModelFactory)
 			require.Error(t, err)
 			assert.Nil(t, created)
 			for _, value := range []string{policyModel, "secret-primary", "secret-backup", "backend.invalid"} {
@@ -509,7 +509,7 @@ func TestBuildCatalog_ServerFallbacksLeaveDiscoveryUnchanged(t *testing.T) {
 		route.Primary.ServerFallbacks = policy
 		route.Fallback = []config.Primary{{Provider: "backup", Model: "native-backup", ServerFallbacks: policy}}
 		file.Models["grafana/assistant"] = route
-		created, err := BuildCatalog(file, providers, http.DefaultClient, identityModelFactory)
+		created, err := BuildCatalog(t.Context(), file, providers, http.DefaultClient, identityModelFactory)
 		require.NoError(t, err)
 		listed, err := created.ListModels(context.Background())
 		require.NoError(t, err)
@@ -526,4 +526,22 @@ func TestBuildCatalog_ServerFallbacksLeaveDiscoveryUnchanged(t *testing.T) {
 	raw, err := json.Marshal(with)
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "claude-b")
+}
+
+func TestUseMaxCompletionTokens_PreservesRawOption(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+		want map[string]any
+	}{
+		{"no limit", map[string]any{}, map[string]any{}},
+		{"raw only", map[string]any{"max_completion_tokens": 29}, map[string]any{"max_completion_tokens": 29}},
+		{"raw and common", map[string]any{"max_tokens": 64, "max_completion_tokens": 29}, map[string]any{"max_completion_tokens": 29}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := useMaxCompletionTokens(tc.body)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, body)
+		})
+	}
 }
