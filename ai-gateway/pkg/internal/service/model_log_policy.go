@@ -99,7 +99,7 @@ func allowModelLogAttr(attr slog.Attr, source execution.Source) bool {
 		return stringIn(attr, "generate", "stream")
 	case "ai_sdk.provider", "gen_ai.system":
 		if source == execution.SourceRequestBYOK {
-			return stringIn(attr, "anthropic", "openai")
+			return stringIn(attr, "anthropic", "openai", "vertex", "bedrock")
 		}
 		return stringIn(attr, "grafana")
 	case "ai_sdk.outcome":

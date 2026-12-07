@@ -1,7 +1,7 @@
 # Grafana AI Gateway
 
 Grafana AI Gateway is a Grafana app that gives your applications one API for
-models from Anthropic, OpenAI and OpenAI-compatible providers. You publish
+models from Anthropic, Amazon Bedrock Converse, OpenAI and OpenAI-compatible providers. You publish
 models under stable names, with aliases and fallbacks, and keep provider keys
 in Grafana's configuration. Applications call the Gateway through your Grafana
 instance with a Grafana credential, using the
@@ -97,7 +97,8 @@ primary model fails before it starts answering, the Gateway tries the
 Set `serveAllModels: true` on an `anthropic`, `openai`, or
 `openai-compatible` provider to serve its unlisted models. Vertex providers
 remain listed-only: startup rejects the opt-in, but still checks their
-blocklists against listed targets. For example:
+blocklists against listed targets. Bedrock is also listed-only and rejects both
+serving settings. For example:
 
 ```yaml
 providers:
@@ -136,6 +137,12 @@ covered by the blocklist.
 Authorized `/config` requests return listed models and any eligible IDs from a
 bounded provider inventory. Inventory is best effort and cached for 30 seconds;
 a model does not have to appear in discovery to be callable.
+
+### Configure an operator Bedrock model
+
+Operator Bedrock Converse routes use the deployment's AWS workload credentials.
+See [Bedrock configuration and IAM prerequisites](../docs/providers/grafana-gateway.md#configure-an-operator-bedrock-model).
+Saved stack catalogs instead use their own [saved Bedrock credentials](docs/model-catalog.md#save-a-bedrock-provider-through-the-resource-api).
 
 ### Allow Anthropic server-side fallbacks
 
@@ -301,6 +308,10 @@ deletes the old secret, and deleting the catalog deletes its secrets.
 - Each provider needs exactly one secure value with the provider's name. Reads
   return secret names, never keys. Updates can omit `secure` to keep the stored
   keys, and `remove` a key only together with its provider.
+  See [Save a Claude on Vertex account](../docs/guides/gateway-authentication.md#save-a-claude-on-vertex-account)
+  for the Vertex API fields and write-only credential, or
+  [Save a Bedrock provider](docs/model-catalog.md#save-a-bedrock-provider-through-the-resource-api)
+  for Bedrock's region and credential bundle.
 - Catalogs aren't in folders. Viewers and Editors can read them (`aigateway:catalogreader`)
   and Admins can write them (`aigateway:catalogwriter`).
 - The Gateway validates every create and update, so writes fail while the
@@ -320,14 +331,17 @@ enable serving in one API update, set `serveAllModels: true` and optionally `mod
 on that provider in `spec.providers`.
 The blocklist applies to language-model routing and matches exact,
 case-sensitive backend IDs on that provider instance, not prefixes or other
-accounts. It does not cover provider-hosted tool options that name their own
+accounts. On Vertex, entries use `anthropic/<model-id>` and also match IDs
+that resolve to the same backend within that publisher.
+The blocklist does not cover provider-hosted tool options that name their own
 model. The blocklist stays saved when you turn unlisted serving off. A listed
 model's primary or fallback cannot use a blocked target. Removing a listed
 model does not block its backend ID; add the ID to the blocklist to stop
 serving it through that instance.
 
 Call an unlisted model as `<provider-instance>/<model-id>`, for example
-`team-openai/gpt-5` for the instance named `team-openai`. Catalog Chat
+`team-openai/gpt-5` for the instance named `team-openai`. Vertex requires
+`<provider-instance>/anthropic/<model-id>`. Catalog Chat
 Completions accepts the same selector in its `model` field. A listed ID or
 alias wins if it matches the full selector. If no listed ID or alias matches,
 a blocked selector returns `404 model_not_found`. Unlisted models have no
@@ -341,14 +355,18 @@ and best-effort, and provider failures do not hide configured models. An ID
 can be callable even if discovery omits it, as long as both the full selector
 and its backend ID fit the model ID format. Discovery reuses provider inventory
 for up to 30 seconds per catalog revision. The next admitted discovery after
-saving the catalog fetches fresh inventory. Health and the model picker query
-providers live and use separate
-admission from discovery.
+saving the catalog fetches fresh inventory. Discovery checks cached rows
+before admitting missing inventories. Health and model-picker actions are
+live and share admission separate from discovery: busy actions return `429`
+without provider requests, and unsupported listings return `notChecked`.
+Opening the saved Vertex picker reads the Anthropic publisher listing. It
+does not check project access or call a model.
 
 ### Custom endpoints
 
-Stored catalogs, and in `cloud` mode the accounts a caller brings, can set a
-`baseURL` other than the provider's own endpoint. The Gateway accepts only the
+Supported providers in stored catalogs and, in `cloud` mode, in the accounts
+a caller brings can set a `baseURL` other than the provider's own endpoint.
+Saved Vertex providers do not accept `baseURL`. The Gateway accepts only the
 endpoints the operator lists:
 
 ```ini
@@ -363,7 +381,9 @@ custom_endpoints = https://llm.corp.example/v1, https://eu.anthropic-proxy.examp
 - Paths with `.` or `..` segments, a backslash, a `;`, or an encoded `/`, `\`,
   `%` or `;` are refused.
 - The provider's own endpoint needs no entry. Without the setting, only those
-  endpoints work.
+  endpoints work. Bedrock request accounts accept only a `baseURL` equivalent
+  to their derived regional HTTPS Runtime endpoint, which counts as unset;
+  listed alternatives are refused.
 - The list is checked when a catalog is saved (`400`), on every call to a
   stored catalog (`424`) and on the accounts a call brings (`400`), without
   resolving or connecting to anything. Errors don't name the endpoint.
@@ -461,7 +481,8 @@ format, not the Gateway's.
 | Requests running at once | Grafana |
 | Process memory | The container memory limit |
 | 8 provider attempts per request: a model's primary and fallbacks, or the provider keys a request brings for the selected provider | Gateway |
-| 16 MiB per provider response that is not streamed, after decompression | Gateway |
+| 16 MiB per decoded non-streamed provider response; for Bedrock, also applies to every error response | Gateway |
+| 16 MiB per native Bedrock ConverseStream event frame | Bedrock adapter |
 | 10 seconds for a provider to send response headers; provider redirects are not followed | Gateway |
 | 30 seconds without activity in a stream | Gateway |
 | 64 KiB model catalog; 1,024 model IDs and aliases in total, 128 aliases and 7 fallbacks per model; 320 ASCII bytes per public model ID and alias; 2,048 bytes per `name`, `description`, `providerName`, each `provider` and `model` value and each `serverFallbacks.models` entry | Gateway, at startup |

@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/grafana/grafana-app-sdk/resource"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -82,7 +84,7 @@ func TestSelectStackCatalog_ListedEndpointsUseTheSharedClient(t *testing.T) {
 	shared := &recordingClient{}
 	options := StackCatalogOptions{Client: shared.client(), Endpoints: listedEndpoints(t)}
 	for _, id := range []string{"balanced", "local-only"} {
-		selected, err := SelectStackCatalog(customEndpointCatalog(), id, nil, options)
+		selected, err := SelectStackCatalog(t.Context(), customEndpointCatalog(), id, nil, options)
 		require.NoError(t, err)
 		_, err = selected.Model.DoGenerate(context.Background(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}, MaxOutputTokens: new(16)})
 		require.Error(t, err)
@@ -114,6 +116,52 @@ func TestSelectStackCatalog_CompatibleProviderFields(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, builds.configs, 3)
 	assert.Equal(t, "openai-compatible", builds.configs[0].Type)
+}
+
+func TestSelectStackCatalog_CompatibleTokenLimitField(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		setting *bool
+		want    string
+	}{
+		{name: "enabled", setting: new(true), want: "max_completion_tokens"},
+		{name: "disabled", setting: new(false), want: "max_tokens"},
+		{name: "omitted", want: "max_tokens"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stack := customEndpointCatalog()
+			compatible := stack.Spec.Providers["local"]
+			compatible.UseMaxCompletionTokens = tc.setting
+			stack.Spec.Providers["local"] = compatible
+			calls := 0
+			client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				defer func() { assert.NoError(t, request.Body.Close()) }()
+				calls++
+				assert.Equal(t, "https://llm.example.com/v1/chat/completions", request.URL.String())
+				assert.Equal(t, "Bearer local-catalog-key", request.Header.Get("Authorization"))
+				var body map[string]json.RawMessage
+				require.NoError(t, json.NewDecoder(request.Body).Decode(&body))
+				assert.JSONEq(t, "16", string(body[tc.want]))
+				for _, field := range []string{"max_tokens", "max_completion_tokens"} {
+					if field != tc.want {
+						assert.NotContains(t, body, field)
+					}
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)),
+				}, nil
+			})}
+			selected, err := SelectStackCatalog(t.Context(), stack, "local-only", nil, StackCatalogOptions{Client: client, Endpoints: listedEndpoints(t)})
+			require.NoError(t, err)
+			_, err = selected.Model.DoGenerate(t.Context(), provider.CallOptions{
+				Prompt: []provider.Message{provider.UserText("hello")}, MaxOutputTokens: new(16),
+			})
+			require.NoError(t, err)
+			assert.Equal(t, 1, calls)
+		})
+	}
 }
 
 func TestSelectStackCatalog_EndpointNoLongerListed(t *testing.T) {
@@ -152,7 +200,7 @@ type recordedConfigs struct {
 	configs []config.ResolvedProvider
 }
 
-func (builds *recordedConfigs) build(providerConfig config.ResolvedProvider, _ config.Primary) (provider.LanguageModel, error) {
+func (builds *recordedConfigs) build(providerConfig config.ResolvedProvider, _ config.Primary, _ aws.Credentials) (provider.LanguageModel, error) {
 	builds.configs = append(builds.configs, providerConfig)
 	return &observabilityTestModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
 		return &provider.GenerateResult{FinishReason: provider.FinishReason{Unified: provider.FinishReasonStop}}, nil

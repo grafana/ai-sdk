@@ -2,12 +2,14 @@ package bedrock
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/grafana/ai-sdk/provider"
 )
 
 // Option configures a Bedrock model instance.
@@ -52,11 +54,32 @@ func WithCredentials(cp aws.CredentialsProvider) Option {
 }
 
 // WithBearerToken authenticates with `Authorization: Bearer <token>` and
-// skips SigV4. Takes precedence over any credentials provider. When unset,
-// the constructor falls back to the AWS_BEARER_TOKEN_BEDROCK environment
-// variable.
+// skips SigV4 unless [WithSigV4Only] is used. When unset, the constructor
+// falls back to the AWS_BEARER_TOKEN_BEDROCK environment variable.
 func WithBearerToken(token string) Option {
 	return func(m *model) { m.bearerToken = token }
+}
+
+// WithSigV4Only requires SigV4 even when bearer credentials are provided by
+// the environment or by [WithBearerToken], regardless of option order.
+func WithSigV4Only() Option {
+	return func(m *model) { m.sigV4Only = true }
+}
+
+// WithMappedRequestProtection refuses effective native overrides of mapped
+// Converse messages, inference settings, tools, structured output, or the
+// selected project. It does not change native option precedence.
+func WithMappedRequestProtection() Option {
+	return func(m *model) { m.protectMappedRequest = true }
+}
+
+type streamExceptionTransform func(context.Context, string, *provider.APICallError, json.RawMessage) (*provider.APICallError, json.RawMessage)
+
+// WithStreamExceptionTransform transforms a native exception's typed error
+// and optional raw chunk before delivery. The exception type comes from the
+// Smithy frame header, not the payload. Ordinary event chunks are unaffected.
+func WithStreamExceptionTransform(transform func(context.Context, string, *provider.APICallError, json.RawMessage) (*provider.APICallError, json.RawMessage)) Option {
+	return func(m *model) { m.streamException = transform }
 }
 
 // WithHTTPClient sets the HTTP client used for outbound requests. Defaults

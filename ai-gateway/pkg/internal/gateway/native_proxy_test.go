@@ -16,10 +16,13 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/test/nativeproxy"
 )
 
+const testBedrockHost = "bedrock-runtime.us-east-2.amazonaws.com"
+
 var nativeTarget struct {
-	mu     sync.Mutex
-	target http.Handler
-	vertex http.Handler
+	mu      sync.Mutex
+	target  http.Handler
+	vertex  http.Handler
+	bedrock http.Handler
 }
 
 func useNativeAnthropic(t *testing.T, fake *fakeAnthropic) {
@@ -62,14 +65,31 @@ func useNativeVertexHandler(t *testing.T, target http.Handler) {
 	})
 }
 
+func useNativeBedrockHandler(t *testing.T, target http.Handler) {
+	t.Helper()
+	nativeTarget.mu.Lock()
+	nativeTarget.bedrock = target
+	nativeTarget.mu.Unlock()
+	t.Cleanup(func() {
+		nativeTarget.mu.Lock()
+		nativeTarget.bedrock = nil
+		nativeTarget.mu.Unlock()
+	})
+}
+
 var endpointCertificate tls.Certificate
 
 func TestMain(m *testing.M) {
-	authorities := []string{"api.anthropic.com:443", "oauth2.googleapis.com:443", "us-east5-aiplatform.googleapis.com:443", "aiplatform.googleapis.com:443"}
+	authorities := []string{"api.anthropic.com:443", "oauth2.googleapis.com:443", "us-east5-aiplatform.googleapis.com:443", "aiplatform.googleapis.com:443", testBedrockHost + ":443"}
 	proxy, err := nativeproxy.StartAuthorities(authorities, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		nativeTarget.mu.Lock()
-		target := nativeTarget.target
-		if r.Host != "api.anthropic.com" {
+		var target http.Handler
+		switch r.Host {
+		case "api.anthropic.com":
+			target = nativeTarget.target
+		case testBedrockHost:
+			target = nativeTarget.bedrock
+		default:
 			target = nativeTarget.vertex
 		}
 		nativeTarget.mu.Unlock()

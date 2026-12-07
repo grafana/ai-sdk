@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,8 +65,8 @@ func stackAnthropicClient(failPrimary bool) *http.Client {
 }
 
 func stackSelector(stack StackCatalog, client *http.Client) execution.RequestSelector {
-	return func(_ context.Context, id string, _ provider.CallOptions, gateway json.RawMessage) (execution.Selection, error) {
-		return SelectStackCatalog(stack, id, gateway, StackCatalogOptions{Client: client})
+	return func(ctx context.Context, id string, _ provider.CallOptions, gateway json.RawMessage) (execution.Selection, error) {
+		return SelectStackCatalog(ctx, stack, id, gateway, StackCatalogOptions{Client: client})
 	}
 }
 
@@ -180,7 +182,7 @@ func TestStackCatalogSelection_WritesNoPhysicalAttemptRecords(t *testing.T) {
 	stack := stackObservedCatalog("team-catalog", "stack-model")
 	runtime, err := execution.New(execution.Config{Limits: serviceTestLimits(), Selector: func(ctx context.Context, id string, options provider.CallOptions, gateway json.RawMessage) (execution.Selection, error) {
 		if id == "stack-model" {
-			return SelectStackCatalog(stack, id, gateway, StackCatalogOptions{Client: stackAnthropicClient(true)})
+			return SelectStackCatalog(ctx, stack, id, gateway, StackCatalogOptions{Client: stackAnthropicClient(true)})
 		}
 		return NewSelector(operator, nil, nil)(ctx, id, options, gateway)
 	}})
@@ -207,6 +209,98 @@ func TestStackCatalogSelection_WritesNoPhysicalAttemptRecords(t *testing.T) {
 		assert.Contains(t, []string{"primary-instance", "secondary-instance"}, record.ProviderInstance)
 	}
 	assert.NotContains(t, output.String(), "claude")
+}
+
+func TestStackCatalogSelection_VertexCustomerOutcome(t *testing.T) {
+	const credentialValue = "vertex-observer-canary@example.invalid"
+	const benignModel = "direct-safe-native"
+	const model = "claude-sonnet-4-6"
+	stack := savedVertexStack(t, credentialValue)
+	listed := stack.Spec.Models["balanced"]
+	listed.Primary, listed.Fallback = listed.Fallback[0], []v1alpha1.Target{{Provider: "claude", Publisher: new("anthropic"), Model: model}}
+	stack.Spec.Models["balanced"] = listed
+	credentialID := stack.Spec.Models["same"]
+	credentialID.Primary.Model = credentialValue
+	stack.Spec.Models["same"] = credentialID
+	filtered := listed
+	filtered.Aliases = nil
+	filtered.Primary.Model = credentialValue
+	stack.Spec.Models["filtered"] = filtered
+	filtered.Primary.Model = benignModel
+	stack.Spec.Models["filtered-unreadable"] = filtered
+
+	var vertexRequests atomic.Int32
+	client := &http.Client{Transport: selectionTransport(func(r *http.Request) (*http.Response, error) {
+		status, body := http.StatusOK, translationAnthropicBody
+		switch r.URL.Host {
+		case "oauth2.googleapis.com":
+			vertexRequests.Add(1)
+			body = `{"access_token":"fixture-token","token_type":"Bearer","expires_in":3600}`
+		case "aiplatform.googleapis.com":
+			vertexRequests.Add(1)
+			assert.Equal(t, "Bearer fixture-token", r.Header.Get("Authorization"))
+		case "api.anthropic.com":
+			assert.Equal(t, "gpt-catalog-key", r.Header.Get("X-Api-Key"))
+			var req struct{ Model string }
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				return nil, err
+			}
+			if req.Model != credentialValue && req.Model != benignModel {
+				status, body = http.StatusServiceUnavailable, `{"type":"error","error":{"type":"overloaded_error","message":"fixture failure"}}`
+			}
+		default:
+			t.Errorf("unexpected provider %s", r.URL.Host)
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	for _, tc := range []struct {
+		name, id, providerInstance, model string
+		decisions                         []fallback.AttemptOutcome
+		filter, malformed                 bool
+	}{
+		{name: "listed fallback", id: "default", providerInstance: "claude", model: model, decisions: []fallback.AttemptOutcome{fallback.AttemptFailed, fallback.AttemptSelected}},
+		{name: "unlisted model omitted", id: "claude/anthropic/" + model, providerInstance: "claude", decisions: []fallback.AttemptOutcome{fallback.AttemptSelected}},
+		{name: "selected credential overlap", id: "same", providerInstance: "claude", decisions: []fallback.AttemptOutcome{fallback.AttemptSelected}},
+		{name: "filtered credential overlap", id: "filtered", providerInstance: "gpt", decisions: []fallback.AttemptOutcome{fallback.AttemptSelected}, filter: true},
+		{name: "unreadable filtered slot omits benign identifiers", id: "filtered-unreadable", decisions: []fallback.AttemptOutcome{fallback.AttemptSelected}, filter: true, malformed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vertexRequests.Store(0)
+			selectedStack := stack
+			if tc.malformed {
+				selectedStack.Keys = maps.Clone(stack.Keys)
+				selectedStack.Keys["claude"] = resource.RawSecureValue(`{"clientEmail":"` + credentialValue + `","privateKey":true}`)
+			}
+			var selected execution.Selection
+			runtime, err := execution.New(execution.Config{
+				Selector: stackSelector(selectedStack, client), Limits: execution.DefaultLimits,
+				Compose: func(s execution.Selection) (provider.LanguageModel, error) {
+					selected = s
+					return s.Model, nil
+				},
+			})
+			require.NoError(t, err)
+			options := provider.CallOptions{MaxOutputTokens: new(16)}
+			if tc.filter {
+				options.ProviderOptions = provider.ProviderOptions{"gateway": provider.RawProviderOption{Key: "gateway", Raw: json.RawMessage(`{"only":["anthropic"]}`)}}
+			}
+			call, err := runtime.Call(t.Context(), tc.id, options)
+			require.NoError(t, err)
+			defer call.Close()
+			_, err = call.Generate()
+			require.NoError(t, err)
+			if tc.filter {
+				assert.Zero(t, vertexRequests.Load())
+			}
+			want := execution.CatalogOutcome{
+				Catalog: stack.Name, Decisions: tc.decisions, ProviderInstance: tc.providerInstance, Model: tc.model,
+			}
+			if tc.malformed {
+				want.Catalog = ""
+			}
+			assert.Equal(t, want, selected.CatalogOutcome(nil))
+		})
+	}
 }
 
 func TestStackCatalogSelection_RetryInsideCandidate(t *testing.T) {

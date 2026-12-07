@@ -128,13 +128,15 @@ configured fallback attempts.
   newlines.
 - Client function tools, `tool_choice` (`auto`, `any`, `tool`, `none`),
   `stop_sequences`, `temperature`, `top_p`, `top_k` and `stream`.
-- `disable_parallel_tool_use`, applied per target: Anthropic's own option, and the
-  inverse of `parallelToolCalls` or `parallel_tool_calls` for OpenAI and
-  OpenAI-compatible targets.
+- `disable_parallel_tool_use`, applied per target: Anthropic's own option,
+  the supported Claude mapping on Bedrock, and the inverse of
+  `parallelToolCalls` or `parallel_tool_calls` for OpenAI and OpenAI-compatible
+  targets.
 - `output_config.effort` (`low`, `medium`, `high`, `xhigh`, `max`), forwarded
-  unchanged only to Anthropic targets. It does not enable thinking. OpenAI
-  Responses and OpenAI-compatible targets ignore this inbound field and retain
-  any existing provider effort option, including on fallback attempts.
+  unchanged only to Anthropic Messages targets. It does not enable thinking.
+  Bedrock Converse, OpenAI Responses and OpenAI-compatible targets ignore this
+  inbound field and retain any existing provider effort option, including on
+  fallback attempts.
   Anthropic models can reject unsupported effort levels with HTTP 400; that
   non-retryable error stops fallback. Choose a model that supports the requested
   level. Cross-provider effort handling is deferred to
@@ -154,6 +156,10 @@ them. On a completed unary tool call, a blank provider argument string becomes
 backend arguments as an empty string, so those calls can return `input: {}` too.
 Missing input at the provider-result boundary, malformed nonblank input, and
 blank input on a partial result are not repaired.
+
+[Operator Bedrock routes](../../ai-gateway/README.md#configure-an-operator-bedrock-model)
+support this same mapped subset in unary and streaming mode. Messages does not
+send or replay Bedrock reasoning signatures; use ProviderWire V4 for those.
 
 ## What is accepted and not applied
 

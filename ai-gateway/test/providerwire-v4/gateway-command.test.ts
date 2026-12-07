@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, verify as verifySignature } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createNetServer } from "node:net";
@@ -19,6 +19,8 @@ import { fetchConfiguredModels } from "../../examples/configured-discovery";
 import { nativeApprovalReply } from "./native-approvals";
 import { nativeMetadataReply } from "./native-metadata";
 import { nativeProxyEnvironment, nativeVertexProxyCertificate, startNativeProviderProxy } from "./native-provider-proxy";
+import { registerBedrockCommandTests } from "./bedrock-command";
+import { bedrockAuthority, bedrockControlAuthority, bedrockProfile, bedrockTestCredentials, startBedrock, verifiesConverseSignature } from "./native-bedrock";
 import { loadConfig, mockId, normalizeRequestSnapshot, writeRequestSnapshots } from "../../../test/conformance/tools/common.mts";
 
 const BYOK_MODEL = "anthropic/request-only-native";
@@ -64,6 +66,51 @@ before(() => {
 
 after(() => {
   rmSync(buildDirectory, { recursive: true, force: true });
+});
+
+registerBedrockCommandTests({
+  token: TEST_TOKEN,
+  internalService: INTERNAL_SERVICE,
+  namespace: TEST_NAMESPACE,
+  audience: GATEWAY_AUDIENCE,
+  capturePath: () => goClientBinaryPath,
+  observe: () => FakeAgentObservability.start(),
+  async start(extraArgs, extraEnv, mode = "access-token") {
+    const fake = await startBedrock();
+    const fallback = await FakeAnthropic.start();
+    let proxy: Awaited<ReturnType<typeof startNativeProviderProxy>> | undefined;
+    let host: GatewayProcess | undefined;
+    const close = () => settleCleanup(...(host ? [() => host!.stop()] : proxy ? [() => proxy!.stop()] : []), () => fake.stop(), () => fallback.stop());
+    try {
+      const cert = join(buildDirectory, "bedrock-proxy.pem");
+      const key = join(buildDirectory, "bedrock-proxy.key");
+      if (!existsSync(cert)) {
+        execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=Bedrock test proxy", "-addext", "subjectAltName=DNS:bedrock.us-east-2.amazonaws.com,DNS:bedrock-runtime.us-east-2.amazonaws.com", "-keyout", key, "-out", cert], { stdio: "pipe" });
+      }
+      proxy = await startNativeProviderProxy({ [bedrockAuthority]: fake.url, [bedrockControlAuthority]: fake.url }, {
+        cert: readFileSync(cert), key: readFileSync(key), host: "127.0.0.1", port: 0,
+      });
+      const providers = {
+        "aws-east": { type: "bedrock", region: "us-east-2" },
+        "direct": { type: "anthropic", apiKeyEnv: "GATEWAY_TEST_ANTHROPIC_KEY", baseURL: fallback.url },
+      };
+      const bedrock = { provider: "aws-east", model: bedrockProfile };
+      const anthropic = { provider: "direct", model: "backend-private" };
+      const models = {
+        "balanced": { name: "Balanced", aliases: ["assistant"], primary: bedrock },
+        "bedrock-first": { name: "Bedrock first", aliases: ["primary-alias"], primary: bedrock, fallback: [anthropic] },
+        "bedrock-second": { name: "Bedrock second", primary: anthropic, fallback: [bedrock] },
+      };
+      host = await GatewayProcess.start(nativeProxyBinaryPath, "", extraArgs, {
+        ...nativeProxyEnvironment(proxy.url, cert), ...bedrockTestCredentials, ...extraEnv,
+      }, mode, JSON.stringify({ providers, models }), undefined, undefined, undefined, true);
+      host.nativeProxy = proxy;
+      return { host, fake, fallback, close };
+    } catch (error) {
+      await close();
+      throw error;
+    }
+  },
 });
 
 describe("Operator Vertex catalog", () => {
@@ -565,6 +612,299 @@ describe("metadata observation policies", () => {
 });
 
 describe("stack-catalog routes through the authenticated command", () => {
+  it("isolates and rotates saved Vertex signing identities across clients", async () => {
+    const catalogAccounts = ["first", "other", "rotated", "rejected", "operator", "ambient"].map(label => {
+      const key = generateKeyPairSync("rsa", { modulusLength: 2048 });
+      const email = `${label}-account@example.invalid`;
+      const privateKey = key.privateKey.export({ type: "pkcs1", format: "pem" });
+      const bearer = `synthetic-vertex-bearer-${label}`;
+      return { label, email, privateKey, publicKey: key.publicKey, bearer };
+    });
+    const [first, other, rotated, rejected, operator, ambient] = catalogAccounts;
+    const serviceAccountDocument = (account: typeof first) => JSON.stringify({
+      type: "service_account", client_email: account.email, private_key: account.privateKey,
+    });
+    const adcFile = join(buildDirectory, "saved-vertex-synthetic-adc.json");
+    writeFileSync(adcFile, serviceAccountDocument(ambient), { mode: 0o600 });
+    const modelID = "claude-sonnet-4-5";
+    const effectiveID = "claude-sonnet-4-5@20250929";
+    const rotatedID = "claude-fixture-future";
+    const rotatedLatestID = `${rotatedID}@latest`;
+    const discoveredID = "claude-sonnet-4-6";
+    const endpoint = (model: string, stream: boolean) =>
+      `/v1/projects/saved-project/locations/global/publishers/anthropic/models/${model}:${stream ? "streamRawPredict" : "rawPredict"}`;
+    const exchanges: string[] = [];
+    const publisherReads: string[] = [];
+    const inference: Array<{ label: string; target: string | undefined; stream: boolean }> = [];
+    const violations: string[] = [];
+    const rejectionSentinel = "vertex-saved-oauth-response-marker";
+    const heldPrompt = "hold-saved-vertex-sse";
+    let closeHeld!: () => void;
+    const heldClosed = new Promise<void>(resolve => { closeHeld = resolve; });
+    const fake = createServer(async (request, response) => {
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of request) chunks.push(chunk as Uint8Array);
+      const payload = Buffer.concat(chunks).toString();
+      try {
+        if (request.headers.host === "oauth2.googleapis.com") {
+          assert.equal(request.method, "POST");
+          assert.equal(request.url, "/token");
+          const form = new URLSearchParams(payload);
+          assert.equal(form.get("grant_type"), "urn:ietf:params:oauth:grant-type:jwt-bearer");
+          const [header, claims, signature] = (form.get("assertion") ?? "").split(".");
+          const jwt = JSON.parse(Buffer.from(claims, "base64url").toString());
+          const account = catalogAccounts.find(item => item.email === jwt.iss);
+          assert.ok(account && account !== ambient && account !== operator);
+          assert.equal(jwt.aud, "https://oauth2.googleapis.com/token");
+          assert.ok(verifySignature("RSA-SHA256", Buffer.from(`${header}.${claims}`), account.publicKey, Buffer.from(signature, "base64url")));
+          exchanges.push(account.label);
+          if (account === rejected) {
+            response.writeHead(401, { "Content-Type": "application/json" }).end(JSON.stringify({
+              error: "invalid_grant", error_description: `${rejectionSentinel} ${account.email} ${account.bearer}`,
+            }));
+            return;
+          }
+          response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+            access_token: account.bearer, token_type: "Bearer", expires_in: 3600,
+          }));
+          return;
+        }
+        if (request.method === "GET") {
+          assert.equal(request.headers.host, "aiplatform.googleapis.com");
+          assert.equal(request.url, "/v1beta1/publishers/anthropic/models?pageSize=100");
+          assert.equal(request.headers["x-goog-user-project"], undefined);
+          assert.equal(payload, "");
+          assert.equal(request.headers.authorization, `Bearer ${rotated.bearer}`);
+          publisherReads.push(rotated.label);
+          response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+            publisherModels: [
+              { name: `publishers/anthropic/models/${discoveredID}`, versionId: "1" },
+              { name: `publishers/anthropic/models/${rotatedID}`, versionId: "2" },
+            ],
+          }));
+          return;
+        }
+        assert.equal(request.method, "POST");
+        assert.equal(request.headers.host, "aiplatform.googleapis.com");
+        assert.equal(request.headers["x-api-key"], undefined);
+        assert.equal(request.headers["x-goog-user-project"], undefined);
+        const body = JSON.parse(payload);
+        assert.equal(body.anthropic_version, "vertex-2023-10-16");
+        assert.equal(body.model, undefined);
+        const account = catalogAccounts.find(item => request.headers.authorization === `Bearer ${item.bearer}`);
+        assert.ok(account && account !== ambient && account !== operator && account !== rejected);
+        const stream = body.stream === true;
+        inference.push({ label: account.label, target: request.url, stream });
+        const expectedID = account === rotated
+          ? payload.includes("from-discovery") ? discoveredID : stream && !payload.includes(heldPrompt) ? rotatedLatestID : rotatedID
+          : effectiveID;
+        assert.equal(request.url, endpoint(expectedID, stream));
+        const message = { id: "msg_saved_vertex", type: "message", role: "assistant", model: "actual-saved-vertex", content: [], usage: { input_tokens: 2, output_tokens: 0 } };
+        const answer = `saved ${account.label}`;
+        if (!stream) {
+          response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+            ...message, content: [{ type: "text", text: answer }], stop_reason: "end_turn", usage: { input_tokens: 2, output_tokens: 1 },
+          }));
+          return;
+        }
+        const events = [
+          { type: "message_start", message },
+          { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+          { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: answer } },
+          { type: "content_block_stop", index: 0 },
+          { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+          { type: "message_stop" },
+        ];
+        const frame = (event: typeof events[number]) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+        response.writeHead(200, { "Content-Type": "text/event-stream" });
+        if (payload.includes(heldPrompt)) {
+          response.once("close", closeHeld);
+          response.write(events.slice(0, 3).map(frame).join(""));
+          return;
+        }
+        response.end(events.map(frame).join(""));
+      } catch {
+        violations.push("unexpected saved Vertex request");
+        response.writeHead(500).end();
+      }
+    });
+    await new Promise<void>(resolve => fake.listen(0, "127.0.0.1", resolve));
+    const address = fake.address();
+    assert.ok(address && typeof address !== "string");
+    const fakeURL = `http://127.0.0.1:${address.port}`;
+    const proxy = await startNativeProviderProxy({ "oauth2.googleapis.com:443": fakeURL, "aiplatform.googleapis.com:443": fakeURL }, { cert: readFileSync(nativeVertexProxyCertificate) });
+    let gateway: GatewayProcess | undefined;
+    try {
+      const operatorCatalog = `providers:
+  gcp:
+    type: vertex
+    project: operator-project
+    location: global
+    auth: service-account
+    serviceAccountKeyEnv: SAVED_VERTEX_TEST_OPERATOR
+models:
+  balanced:
+    name: Operator collision
+    aliases: [assistant]
+    primary: {provider: gcp, publisher: anthropic, model: ${modelID}}
+`;
+      gateway = await GatewayProcess.start(nativeProxyBinaryPath, fakeURL, [], {
+        ...nativeProxyEnvironment(proxy.url, nativeVertexProxyCertificate),
+        SAVED_VERTEX_TEST_OPERATOR: serviceAccountDocument(operator),
+        GOOGLE_APPLICATION_CREDENTIALS: adcFile,
+        GOOGLE_CLOUD_QUOTA_PROJECT: "ambient-quota",
+      }, "access-token", operatorCatalog);
+      const baseURL = gateway.baseURL;
+      const safe = (body: string) => {
+        for (const item of catalogAccounts) {
+          assert.equal(body.includes(item.email) || body.includes(item.bearer), false, "credential marker must not escape");
+        }
+        assert.equal(body.includes("PRIVATE KEY") || body.includes(rejectionSentinel), false, "OAuth response detail must not escape");
+      };
+      const headers = { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" };
+      const catalogURL = (name: string) => `${baseURL}/modelcatalogs/${name}`;
+      const save = async (name: string, account: typeof first, model: string, method: "POST" | "PUT" = "POST", serveAllModels = false) => {
+        const response = await fetch(method === "POST" ? `${baseURL}/modelcatalogs` : catalogURL(name), {
+          method, headers, signal: AbortSignal.timeout(5_000),
+          body: JSON.stringify({
+            apiVersion: "aigateway.ext.grafana.app/v1alpha1", kind: "ModelCatalog", metadata: { name },
+            spec: {
+              providers: { gcp: { type: "vertex", project: "saved-project", location: "global", serveAllModels, modelBlocklist: ["anthropic/claude-sonnet-4@20250514"] } },
+              models: { balanced: { name: "Saved", aliases: ["assistant", "gcp/google/literal-alias"], primary: { provider: "gcp", publisher: "anthropic", model } } },
+            },
+            secure: { gcp: { create: JSON.stringify({ clientEmail: account.email, privateKey: account.privateKey }) } },
+          }),
+        });
+        const body = await response.text();
+        safe(body);
+        assert.equal(response.status, method === "POST" ? 201 : 200, body);
+        const secure = JSON.parse(body).secure.gcp;
+        assert.deepEqual(Object.keys(secure), ["name"]);
+      };
+      await save("team-a", first, modelID);
+      await save("team-b", other, modelID);
+      await save("team-rejected", rejected, modelID);
+      const rows = await fetchConfiguredModels({ baseURL: catalogURL("team-a"), headers });
+      assert.deepEqual(rows.models.map(row => row.gateway?.primary), [{ providerInstance: "gcp", provider: "vertex", providerModelId: modelID, publisher: "anthropic" }]);
+      assert.equal(exchanges.length, 0);
+      assert.equal(inference.length, 0);
+
+      const options = { prompt: [{ role: "user" as const, content: [{ type: "text" as const, text: "fixture" }] }], maxOutputTokens: 32 };
+      const goCall = (name: string, mode: "generate" | "stream", selector = "assistant") =>
+        captureGoClient(goClientBinaryPath, { baseURL: catalogURL(name), serviceAccountToken: TEST_TOKEN, modelID: selector, mode, options });
+      const tsModel = (name: string, selector = "assistant") => createGateway({ baseURL: catalogURL(name), apiKey: TEST_TOKEN })(selector);
+      const assertAttempt = (metadata: unknown, requestedModelId: string, canonicalModelId: string, nativeModelId: string) => {
+        const execution = (metadata as { gateway?: { execution?: Record<string, unknown> } } | undefined)?.gateway?.execution;
+        assert.ok(execution, "missing saved Vertex execution overview");
+        assert.equal(execution.requestedModelId, requestedModelId);
+        assert.equal(execution.canonicalModelId, canonicalModelId);
+        assert.deepEqual(execution.attempts, [{ providerInstance: "gcp", provider: "vertex", publisher: "anthropic", modelId: nativeModelId, outcome: "selected" }]);
+      };
+      for (const id of [`gcp/${modelID}`, `gcp/google/${modelID}`, "gcp/google/gemini-3", "gcp/anthropic/", "gcp/anthropic/claude-sonnet-4"]) {
+        const refused = await goCall("team-a", "generate", id);
+        assert.equal(refused.error?.statusCode, 404, id);
+        assert.match(JSON.stringify(refused.error), /model_not_found/);
+      }
+      assert.equal(exchanges.length, 0);
+      assert.equal(inference.length, 0);
+      const [a, b] = await Promise.all([
+        generateText({ model: tsModel("team-a", "gcp/google/literal-alias"), prompt: "first", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) }),
+        goCall("team-b", "stream"),
+      ]);
+      assert.equal(a.text, "saved first");
+      assertAttempt(a.providerMetadata, "gcp/google/literal-alias", "balanced", modelID);
+      assert.equal(b.error, undefined, JSON.stringify(b.error));
+      assert.match(JSON.stringify(b), /saved other/);
+      assertAttempt(b.partMetadata.at(-1), "assistant", "balanced", modelID);
+      await save("team-a", rotated, rotatedID, "PUT", true);
+      const ordinaryClient = createGateway({ baseURL: catalogURL("team-a"), apiKey: TEST_TOKEN, fetch: async (input, init) => {
+        const response = await fetch(input, init);
+        if (new URL(input instanceof Request ? input.url : String(input)).pathname.endsWith("/config")) safe(await response.clone().text());
+        return response;
+      } });
+      const qualified = `gcp/anthropic/${discoveredID}`;
+      const discovered = await ordinaryClient.getAvailableModels();
+      assert.deepEqual(discovered.models.map(model => model.id), ["balanced", qualified]);
+      assert.match(discovered.models[1].description ?? "", /project access not checked/);
+      const companion = await fetchConfiguredModels({ baseURL: catalogURL("team-a"), headers });
+      const hinted = companion.models.find(row => row.id === qualified);
+      assert.deepEqual(hinted?.gateway?.primary, { providerInstance: "gcp", provider: "vertex", publisher: "anthropic", providerModelId: discoveredID });
+      const goDiscovered = await captureGoClient(goClientBinaryPath, { baseURL: catalogURL("team-a"), serviceAccountToken: TEST_TOKEN, mode: "discovery" });
+      assert.equal(goDiscovered.error, undefined);
+      assert.deepEqual(goDiscovered.models, companion.models);
+      const legacy = await goCall("team-a", "generate", `gcp/${rotatedID}`);
+      assert.equal(legacy.error?.statusCode, 404);
+      const qualifiedLatest = `gcp/anthropic/${rotatedLatestID}`;
+      const streamed = streamText({ model: ordinaryClient(qualifiedLatest), prompt: "after rotation", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) });
+      const [newUnary, newSSE] = await Promise.all([goCall("team-a", "generate"), streamed.text]);
+      assert.equal(newUnary.error, undefined, JSON.stringify(newUnary.error));
+      assert.match(JSON.stringify(newUnary), /saved rotated/);
+      assertAttempt(newUnary.result.providerMetadata, "assistant", "balanced", rotatedID);
+      assert.equal(newSSE, "saved rotated");
+      assertAttempt(await streamed.providerMetadata, qualifiedLatest, qualifiedLatest, rotatedLatestID);
+      const discoveredCall = await generateText({ model: ordinaryClient(qualified), prompt: "from-discovery", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) });
+      assert.equal(discoveredCall.text, "saved rotated");
+      assertAttempt(discoveredCall.providerMetadata, qualified, qualified, discoveredID);
+
+      const abort = new AbortController();
+      const deadline = AbortSignal.timeout(10_000);
+      try {
+        const response = await fetch(`${catalogURL("team-a")}/language-model`, {
+          method: "POST",
+          headers: { ...headers, "ai-language-model-id": "assistant", "ai-language-model-specification-version": "4", "ai-language-model-streaming": "true" },
+          signal: AbortSignal.any([abort.signal, deadline]),
+          body: JSON.stringify({ ...options, prompt: [{ role: "user", content: [{ type: "text", text: heldPrompt }] }] }),
+        });
+        assert.equal(response.status, 200);
+        const reader = response.body!.getReader();
+        const decoder = new TextDecoder();
+        let seen = "";
+        while (!seen.includes("saved rotated")) {
+          const part = await reader.read();
+          assert.equal(part.done, false, "the native stream must remain open until the caller cancels");
+          seen += decoder.decode(part.value, { stream: true });
+        }
+        safe(seen);
+      } finally {
+        abort.abort();
+      }
+      const tooSlow = new Promise<never>((_, reject) => {
+        if (deadline.aborted) reject(deadline.reason);
+        else deadline.addEventListener("abort", () => reject(deadline.reason), { once: true });
+      });
+      await Promise.race([heldClosed, tooSlow]);
+
+      const failed = await goCall("team-rejected", "generate");
+      assert.equal(failed.error?.statusCode, 502);
+      safe(JSON.stringify(failed));
+      assert.match(JSON.stringify(failed), /upstream token exchange failed/);
+      for (const path of [`${baseURL}/modelcatalogs`, catalogURL("team-a")]) {
+        const response = await fetch(path, { headers, signal: AbortSignal.timeout(5_000) });
+        assert.equal(response.status, 200);
+        safe(await response.text());
+      }
+      assert.deepEqual(publisherReads, ["rotated"]);
+      assert.deepEqual(exchanges.sort(), ["first", "other", "rejected", "rotated", "rotated", "rotated", "rotated", "rotated"]);
+      assert.deepEqual(inference.sort((x, y) => x.label.localeCompare(y.label) || Number(x.stream) - Number(y.stream)), [
+        { label: "first", target: endpoint(effectiveID, false), stream: false },
+        { label: "other", target: endpoint(effectiveID, true), stream: true },
+        { label: "rotated", target: endpoint(rotatedID, false), stream: false },
+        { label: "rotated", target: endpoint(discoveredID, false), stream: false },
+        { label: "rotated", target: endpoint(rotatedLatestID, true), stream: true },
+        { label: "rotated", target: endpoint(rotatedID, true), stream: true },
+      ]);
+      assert.deepEqual(violations, []);
+      const metrics = await gateway.metrics();
+      await gateway.stop();
+      safe(gateway.stderr + metrics);
+    } finally {
+      await settleCleanup(() => gateway?.stop() ?? Promise.resolve(), () => proxy.stop(), () => {
+        fake.closeAllConnections();
+        return new Promise<void>(resolve => fake.close(() => resolve()));
+      });
+    }
+  });
+
   const CATALOG_KEY = "integration-stack-catalog-key";
   const CATALOG_NAME = "team";
 
@@ -612,18 +952,28 @@ describe("stack-catalog routes through the authenticated command", () => {
       const streamed = streamText({ model, prompt: "normal-stream", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) });
       assert.equal(await streamed.text, "hello from fake Anthropic stream");
       assert.equal(await streamed.finishReason, "stop");
-      const options = { prompt: [{ role: "user", content: [{ type: "text", text: "normal-stream" }] }], maxOutputTokens: 32 };
+      const options: LanguageModelV4CallOptions = { prompt: [{ role: "user", content: [{ type: "text", text: "normal-stream" }] }], maxOutputTokens: 32 };
       for (const mode of ["generate", "stream"] as const) {
         const go = await captureGoClient(goClientBinaryPath, { baseURL, serviceAccountToken: TEST_TOKEN, modelID: "team-model", mode, options });
         assert.equal(go.error, undefined, JSON.stringify(go.error));
         assert.ok(JSON.stringify(go).includes(mode === "stream" ? "hello from fake Anthropic stream" : "hello from fake Anthropic"));
       }
 
+      const refused = { ...options, providerOptions: { gateway: { byok: { bedrock: [{ accessKeyId: "dummy-request-id", secretAccessKey: "dummy-request-secret" }] } } } };
+      for (const mode of ["generate", "stream"] as const) {
+        await assert.rejects(async () => mode === "generate" ? await model.doGenerate(refused) : await model.doStream(refused), (error: any) => {
+          assert.equal(error.statusCode, 400);
+          assert.doesNotMatch(String(error.message), /dummy-request/);
+          return true;
+        });
+        const go = await captureGoClient(goClientBinaryPath, { baseURL, serviceAccountToken: TEST_TOKEN, modelID: "team-model", mode, options: refused });
+        assert.equal(go.error?.statusCode, 400);
+      }
       assert.equal(native.requests.length, 4);
       assert.ok(native.requests.every(request => request.apiKey === CATALOG_KEY));
       assert.deepEqual(native.violations, []);
       const metrics = await gateway.metrics();
-      assert.match(metrics, /grafana_ai_gateway_access_decisions_total\{decision="catalog"\} 7$/m);
+      assert.match(metrics, /grafana_ai_gateway_access_decisions_total\{decision="catalog"\} 11$/m);
       assert.match(metrics, /model="catalog"/);
       await gateway.stop();
       assert.equal((gateway.stderr + metrics).includes(CATALOG_KEY), false);
@@ -2553,6 +2903,194 @@ describe("Cloud BYOK attempt overviews (test-signed identities, dummy keys, fake
   });
 });
 
+describe("Cloud BYOK Vertex through the authenticated command", () => {
+  it("uses ordered request accounts in both clients without borrowing the configured identity", async () => {
+    const nativeModel = "claude-sonnet-4-6";
+    const selector = `vertex/anthropic/${nativeModel}`;
+    const responseModel = "actual-vertex-response";
+    const accounts = ["first", "second", "operator"].map(name => ({
+      project: `${name}-project`, location: "global",
+      googleCredentials: {
+        clientEmail: `${name}@example.test`,
+        privateKey: generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString(),
+      },
+    }));
+    const [first, second, operator] = accounts as [typeof accounts[number], typeof accounts[number], typeof accounts[number]];
+    const rejected = new Set([first.googleCredentials.clientEmail]);
+    const observed: string[] = [];
+    const violations: string[] = [];
+    const fake = createServer(async (req, res) => {
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of req) chunks.push(chunk as Uint8Array);
+      const raw = Buffer.concat(chunks).toString();
+      res.setHeader("Content-Type", "application/json");
+      if (req.headers.host === "oauth2.googleapis.com" && req.url === "/token") {
+        const form = new URLSearchParams(raw);
+        const claim = (form.get("assertion") ?? "").split(".")[1];
+        const { iss, aud } = claim ? JSON.parse(Buffer.from(claim, "base64url").toString()) : {};
+        if (aud !== "https://oauth2.googleapis.com/token" || ![first, second].some(account => account.googleCredentials.clientEmail === iss)) {
+          violations.push("unexpected token account or audience");
+          res.writeHead(400).end();
+          return;
+        }
+        observed.push(`token:${iss}`);
+        if (rejected.has(iss)) {
+          res.writeHead(400).end('{"error":"invalid_grant","error_description":"oauth-only-marker"}');
+          return;
+        }
+        res.end(JSON.stringify({ access_token: `bearer-${iss}`, token_type: "Bearer", expires_in: 3600 }));
+        return;
+      }
+      const body = JSON.parse(raw);
+      const stream = body.stream === true;
+      const method = stream ? "streamRawPredict" : "rawPredict";
+      if (req.headers.host !== "aiplatform.googleapis.com" || req.headers.authorization !== `Bearer bearer-${second.googleCredentials.clientEmail}` ||
+          req.url !== `/v1/projects/${second.project}/locations/global/publishers/anthropic/models/${nativeModel}:${method}` ||
+          body.anthropic_version !== "vertex-2023-10-16" || body.model !== undefined || raw.includes("googleCredentials")) {
+        violations.push("unexpected inference target, authentication or body");
+        res.writeHead(400).end();
+        return;
+      }
+      observed.push(method);
+      const message = { id: "msg_vertex_byok", type: "message", role: "assistant", model: responseModel, content: [], usage: { input_tokens: 2, output_tokens: 0 } };
+      if (!stream) {
+        res.end(JSON.stringify({ ...message, content: [{ type: "text", text: "vertex BYOK answer" }], stop_reason: "end_turn", usage: { input_tokens: 2, output_tokens: 1 } }));
+        return;
+      }
+      const events = [
+        { type: "message_start", message },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "vertex BYOK answer" } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+        { type: "message_stop" },
+      ];
+      res.writeHead(200, { "Content-Type": "text/event-stream" }).end(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
+    });
+    await new Promise<void>(resolve => fake.listen(0, "127.0.0.1", resolve));
+    const address = fake.address();
+    assert.ok(address && typeof address !== "string");
+    const nativeURL = `http://127.0.0.1:${address.port}`;
+    const bedrock = await startBedrock();
+    let proxy: Awaited<ReturnType<typeof startNativeProviderProxy>> | undefined;
+    let gateway: GatewayProcess | undefined;
+    try {
+      const cert = join(buildDirectory, "mixed-byok-proxy.pem");
+      const key = join(buildDirectory, "mixed-byok-proxy.key");
+      execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=Mixed BYOK test proxy", "-addext", "subjectAltName=DNS:oauth2.googleapis.com,DNS:aiplatform.googleapis.com,DNS:bedrock-runtime.us-east-2.amazonaws.com", "-keyout", key, "-out", cert], { stdio: "pipe" });
+      proxy = await startNativeProviderProxy({ "oauth2.googleapis.com:443": nativeURL, "aiplatform.googleapis.com:443": nativeURL, [bedrockAuthority]: bedrock.url }, { cert: readFileSync(cert), key: readFileSync(key) });
+      const catalog = `providers:
+  operator-vertex:
+    type: vertex
+    auth: service-account
+    serviceAccountKeyEnv: VERTEX_BYOK_OPERATOR_KEY
+    project: ${operator.project}
+    location: global
+models:
+  operator-model:
+    name: Operator Vertex
+    primary: {provider: operator-vertex, publisher: anthropic, model: ${nativeModel}}
+`;
+      gateway = await GatewayProcess.start(nativeProxyBinaryPath, nativeURL, [], {
+        ...nativeProxyEnvironment(proxy.url, cert),
+        VERTEX_BYOK_OPERATOR_KEY: JSON.stringify({ type: "service_account", client_email: operator.googleCredentials.clientEmail, private_key: operator.googleCredentials.privateKey }),
+      }, "cloud-gateway", catalog);
+      const host = gateway;
+      await assert.rejects(() => host.client().getAvailableModels(), /catalog discovery is unsupported for BYOK/);
+      assert.deepEqual(observed, []);
+      const call = cloudCall("fixture");
+      const options = { ...call, providerOptions: { gateway: { byok: { vertex: [first, second] } } } };
+      for (const invalid of [`vertex/${nativeModel}`, `vertex/google/${nativeModel}`, `vertex/Anthropic/${nativeModel}`, "vertex/anthropic/"]) {
+        for (const mode of ["generate", "stream"] as const) {
+          for (const language of ["go", "typescript"] as const) {
+            assert.equal(await byokMetadata(host, language, mode, invalid, options, 400), undefined);
+            const fallbackOptions = { ...call, providerOptions: { gateway: { byok: { vertex: [first, second] }, models: [invalid] } } };
+            assert.equal(await byokMetadata(host, language, mode, selector, fallbackOptions, 400), undefined);
+          }
+        }
+        assert.deepEqual(observed, []);
+      }
+      const attempted = { provider: "vertex", publisher: "anthropic", modelId: nativeModel };
+      const failed = { ...attempted, outcome: "failed", error: { message: "upstream token exchange failed" } };
+      for (const exhausted of [false, true]) {
+        if (exhausted) rejected.add(second.googleCredentials.clientEmail);
+        for (const mode of ["generate", "stream"] as const) {
+          for (const language of ["go", "typescript"] as const) {
+            observed.length = 0;
+            const metadata = await byokMetadata(host, language, mode, selector, options, exhausted ? 502 : undefined);
+            assert.deepEqual(metadata.gateway.execution, { requestedModelId: selector, attempts: [failed, exhausted ? failed : { ...attempted, outcome: "selected" }] });
+            assert.equal(metadata.gateway.routing.totalProviderAttemptCount, 2);
+            assert.equal(metadata.gateway.routing.finalProvider, exhausted ? undefined : "vertex");
+            assert.deepEqual(observed, [`token:${first.googleCredentials.clientEmail}`, `token:${second.googleCredentials.clientEmail}`, ...(exhausted ? [] : [mode === "stream" ? "streamRawPredict" : "rawPredict"])]);
+          }
+        }
+      }
+      const primary = "anthropic/direct/model";
+      const routed = { ...call, providerOptions: { gateway: {
+        byok: { anthropic: [{ apiKey: "unused-direct" }], vertex: [first, second] },
+        models: [selector], only: ["vertex"], order: ["anthropic", "vertex"],
+      } } };
+      rejected.delete(second.googleCredentials.clientEmail);
+      for (const mode of ["generate", "stream"] as const) {
+        for (const language of ["go", "typescript"] as const) {
+          observed.length = 0;
+          const metadata = await byokMetadata(host, language, mode, primary, routed);
+          assert.deepEqual(metadata.gateway.execution, { requestedModelId: primary, attempts: [failed, { ...attempted, outcome: "selected" }] });
+          assert.equal(metadata.gateway.routing.originalModelId, primary);
+          assert.equal(metadata.gateway.routing.finalProvider, "vertex");
+          assert.deepEqual(metadata.gateway.routing.modelAttempts.map((entry: { modelId: string }) => entry.modelId), [selector]);
+          assert.deepEqual(observed, [`token:${first.googleCredentials.clientEmail}`, `token:${second.googleCredentials.clientEmail}`, mode === "stream" ? "streamRawPredict" : "rawPredict"]);
+        }
+      }
+      const aws = { accessKeyId: "DUMMYMIXEDBEDROCK", secretAccessKey: "dummy-mixed-signing-secret", region: "us-east-2" };
+      const bedrockSelector = `bedrock/${bedrockProfile}`;
+      const bedrockAttempt = { provider: "bedrock", modelId: bedrockProfile };
+      for (const vertexFirst of [true, false]) {
+        const primary = vertexFirst ? selector : bedrockSelector;
+        const secondary = vertexFirst ? bedrockSelector : selector;
+        const byok = { vertex: [vertexFirst ? first : second], bedrock: [aws] };
+        for (const mode of ["generate", "stream"] as const) {
+          for (const language of ["go", "typescript"] as const) {
+            observed.length = 0;
+            const before = bedrock.requests.length;
+            bedrock.state.byokFailures.clear();
+            if (!vertexFirst) bedrock.state.byokFailures.set(aws.accessKeyId, { status: 503, secret: aws.secretAccessKey });
+            const metadata = await byokMetadata(host, language, mode, primary, {
+              ...call, providerOptions: { gateway: { byok, models: [secondary], only: ["vertex", "bedrock"], order: ["bedrock", "vertex"] } },
+            });
+            const attempts = metadata.gateway.execution.attempts;
+            assert.deepEqual(attempts.map(({ error: _error, ...attempt }: any) => attempt), [
+              { ...(vertexFirst ? attempted : bedrockAttempt), outcome: "failed" },
+              { ...(vertexFirst ? bedrockAttempt : attempted), outcome: "selected" },
+            ]);
+            assert.equal(metadata.gateway.execution.requestedModelId, primary);
+            assert.equal(metadata.gateway.execution.canonicalModelId, undefined);
+            assert.deepEqual(metadata.gateway.routing.modelAttempts.map((entry: { modelId: string }) => entry.modelId), [primary, secondary]);
+            assert.deepEqual(observed, vertexFirst ? [`token:${first.googleCredentials.clientEmail}`] : [
+              `token:${second.googleCredentials.clientEmail}`, mode === "stream" ? "streamRawPredict" : "rawPredict",
+            ]);
+            assert.equal(bedrock.requests.length, before + 1);
+            const native = bedrock.requests.at(-1)!;
+            assert.equal(native.path, `/model/${encodeURIComponent(bedrockProfile)}/converse${mode === "stream" ? "-stream" : ""}`);
+            assert.match(String(native.headers.authorization), /^AWS4-HMAC-SHA256 Credential=DUMMYMIXEDBEDROCK\/\d{8}\/us-east-2\/bedrock\/aws4_request,/);
+            assert.equal(native.headers["x-amz-security-token"], undefined);
+            assert.ok(verifiesConverseSignature(native, aws.secretAccessKey));
+            assertCloudPrivateValuesAbsent(JSON.stringify([metadata, native.body]), [aws.accessKeyId, aws.secretAccessKey, "PRIVATE KEY", "googleCredentials"]);
+          }
+        }
+      }
+      assert.deepEqual(violations, []);
+      await host.stop();
+      assertCloudPrivateValuesAbsent(host.stderr, [aws.accessKeyId, aws.secretAccessKey, "oauth-only-marker", "PRIVATE KEY", "unused-direct", ...accounts.map(account => account.googleCredentials.clientEmail)]);
+    } finally {
+      await settleCleanup(() => gateway?.stop() ?? Promise.resolve(), () => proxy?.stop() ?? Promise.resolve(), () => bedrock.stop(), () => {
+        fake.closeAllConnections();
+        return new Promise<void>(resolve => fake.close(() => resolve()));
+      });
+    }
+  });
+});
+
 describe("Cloud BYOK through the platform host (test-signed identities, dummy native trust)", () => {
   it("rejects the native proxy certificate without explicit test trust", async () => {
     const [native, gateway] = await startCloudGateway([], undefined, { GATEWAY_TEST_CA_FILE: "" });
@@ -4334,7 +4872,7 @@ class GatewayProcess {
     return this.output.stderr;
   }
 
-  static async start(binary: string, anthropicURL: string, extraArgs: string[] = [], extraEnv: Record<string, string> = {}, mode: "access-token" | "cloud-gateway" = "access-token", configYAML?: string, fallbackURL?: string, backendModel = "backend-private", namespace = TEST_NAMESPACE): Promise<GatewayProcess> {
+  static async start(binary: string, anthropicURL: string, extraArgs: string[] = [], extraEnv: Record<string, string> = {}, mode: "access-token" | "cloud-gateway" = "access-token", configYAML?: string, fallbackURL?: string, backendModel = "backend-private", namespace = TEST_NAMESPACE, isolateAWS = false): Promise<GatewayProcess> {
     const directory = mkdtempSync(join(tmpdir(), "grafana-ai-gateway-process-"));
     this.lastFailedDirectory = undefined;
     const topology: Topology = mode === "cloud-gateway" ? "cloud" : "self-hosted";
@@ -4349,7 +4887,8 @@ class GatewayProcess {
         cwd: directory,
         stdio: ["ignore", "pipe", "pipe"],
         env: {
-          ...Object.fromEntries(Object.entries(nodeProcess.env).filter(([name]) => !name.startsWith("AGENTO11Y_") && !name.startsWith("SIGIL_") && !name.startsWith("GRAFANA_JWKS") && !name.startsWith("GF_"))),
+          ...Object.fromEntries(Object.entries(nodeProcess.env).filter(([name]) => !name.startsWith("AGENTO11Y_") && !name.startsWith("SIGIL_") && !name.startsWith("GRAFANA_JWKS") && !name.startsWith("GF_") && !(isolateAWS && name.startsWith("AWS_")))),
+          ...(isolateAWS ? { AWS_CONFIG_FILE: join(directory, "aws-config"), AWS_SHARED_CREDENTIALS_FILE: join(directory, "aws-credentials") } : {}),
           GF_PLUGIN_MODEL_CATALOG: modelCatalog,
           GF_PLUGIN_ACCESS_MODE: topology,
           ...(topology === "cloud" ? { GF_PLUGIN_ACCESS_INTERNAL_SERVICES: INTERNAL_SERVICE } : {}),
