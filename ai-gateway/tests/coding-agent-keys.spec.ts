@@ -18,6 +18,13 @@ async function json(response: APIResponse): Promise<Document> {
   return response.json();
 }
 
+async function expectPlatformRefusal(response: APIResponse) {
+  expect(response.status()).toBe(403);
+  const status = await response.json();
+  expect(status).toEqual(expect.objectContaining({ status: 'Failure', reason: 'Forbidden', code: 403 }));
+  expect(status.type).toBeUndefined();
+}
+
 async function keyAccounts(admin: APIRequestContext): Promise<unknown[]> {
   const search = await admin.get(`/api/serviceaccounts/search?query=${KEY_ACCOUNT_PREFIX}`);
   expect(search.status(), await search.text()).toBe(200);
@@ -83,9 +90,7 @@ test.describe('coding-agent keys', () => {
   }
 
   test('a Viewer service account is refused by the platform', async ({ accounts }) => {
-    const response = await accounts.Viewer.get(KEYS);
-    expect(response.status(), await response.text()).toBe(403);
-    expect((await response.json()).kind).toBe('Status');
+    await expectPlatformRefusal(await accounts.Viewer.get(KEYS));
   });
 
   test('an anonymous caller is refused by the Gateway', async ({ playwright, baseURL }) => {
