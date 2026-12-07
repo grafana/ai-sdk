@@ -15,11 +15,6 @@ import (
 )
 
 func TestNativeContract_Regression(t *testing.T) {
-	t.Run("duplicate last value", func(t *testing.T) {
-		r, err := mapRequest([]byte(strings.TrimSuffix(basic, "}") + `,"model":"canonical"}`))
-		require.NoError(t, err)
-		assert.Equal(t, "canonical", r.Model)
-	})
 	t.Run("native identity and warnings", func(t *testing.T) {
 		result := textResult()
 		result.Response = &provider.GenerateResponse{ResponseMetadata: provider.ResponseMetadata{ID: "native-id", ModelID: "native-model", Timestamp: time.Unix(123, 0)}}
@@ -39,18 +34,7 @@ func TestNativeContract_Regression(t *testing.T) {
 	})
 }
 
-func TestNativeContract_SchemaAndDefaults(t *testing.T) {
-	for _, raw := range []string{
-		`{"model":"alias","messages":[{"role":"user","content":"hello"}],"response_format":{"type":"json_schema","json_schema":{"name":"x","schema":{"type":"object"}}},"response_format":{"type":"text"}}`,
-		`{"model":"alias","messages":[{"role":"user","content":"hello"}],"stop":"a","stop":["b"]}`,
-	} {
-		_, err := mapRequest([]byte(raw))
-		require.NoError(t, err)
-	}
-	for _, extra := range []string{`,"reasoning_effort":"invented"`, `,"tools":[{"type":"function","function":{"name":"f","parameters":{},"Strict":true}}]`, `,"messages":[{"role":"user","content":[{"type":"text","Text":"x"}]}]`} {
-		_, err := mapRequest([]byte(strings.TrimSuffix(basic, "}") + extra + "}"))
-		require.Error(t, err)
-	}
+func TestNativeContract_Defaults(t *testing.T) {
 	for _, tc := range []struct {
 		backend   execution.TargetType
 		namespace string

@@ -13,10 +13,10 @@ import (
 
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
+	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativemodel"
-	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativeoptions"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/routing"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/stackcatalog"
@@ -27,6 +27,8 @@ import (
 type StackCatalog struct {
 	// Name is the catalog's object name.
 	Name string
+	// ResourceVersion is the verified route parent's revision, if supplied.
+	ResourceVersion string
 	// Spec is the stored spec, checked again on every selection.
 	Spec v1alpha1.Spec
 	// Keys are the catalog's decrypted secure values. Each key is a provider
@@ -71,7 +73,7 @@ func SelectStackCatalog(stack StackCatalog, modelID string, gateway json.RawMess
 		return execution.Selection{}, fmt.Errorf("gateway service: model HTTP client is required")
 	}
 	return selectStackCatalog(stack, modelID, gateway, options.Endpoints, func(providerConfig config.ResolvedProvider, descriptor config.Primary) (provider.LanguageModel, error) {
-		candidate, _, err := newCandidate(providerConfig, descriptor, nativeoptions.AnthropicPolicy{}, options.Client, nativemodel.NewAnthropic)
+		candidate, _, err := newCandidate(providerConfig, descriptor, anthropicPolicy(descriptor), options.Client, nativemodel.NewAnthropic)
 		return candidate, err
 	})
 }
@@ -126,8 +128,12 @@ func parseStackCatalog(stack StackCatalog, endpoints outbound.CustomEndpoints) (
 
 func resolveStackProvider(configured config.Provider, stack StackCatalog, name string) config.ResolvedProvider {
 	return config.ResolvedProvider{
-		Type: configured.Type, APIKey: string(stack.Keys[name]), BaseURL: configured.BaseURL,
-		ProviderName: configured.ProviderName, SupportsStructuredOutputs: configured.SupportsStructuredOutputs,
+		Type:                      configured.Type,
+		APIKey:                    string(stack.Keys[name]),
+		BaseURL:                   configured.BaseURL,
+		ProviderName:              configured.ProviderName,
+		SupportsStructuredOutputs: configured.SupportsStructuredOutputs,
+		UseMaxCompletionTokens:    configured.UseMaxCompletionTokens,
 	}
 }
 
@@ -138,6 +144,15 @@ var errNoStackCatalog = errors.New("gateway service: the request carries no stac
 type StackCatalogLister struct {
 	// Endpoints are the custom endpoints a catalog may use.
 	Endpoints outbound.CustomEndpoints
+	listings  *catalogDiscoveryListings
+}
+
+// NewStackCatalogLister creates a lister with its own provider inventory admission and cache.
+func NewStackCatalogLister(transport http.RoundTripper, endpoints outbound.CustomEndpoints) StackCatalogLister {
+	return StackCatalogLister{
+		Endpoints: endpoints,
+		listings:  newCatalogDiscoveryListings(transport),
+	}
 }
 
 // ListModels implements [catalog.ModelLister]. A catalog that fails its checks
@@ -147,19 +162,21 @@ func (lister StackCatalogLister) ListModels(ctx context.Context) ([]catalog.Mode
 	if !ok {
 		return nil, errNoStackCatalog
 	}
-	file, _, err := parseStackCatalog(stack, lister.Endpoints)
+	file, keys, err := parseStackCatalog(stack, lister.Endpoints)
 	if err != nil {
 		return nil, err
 	}
-	index := newStackIndex(file)
 	infos := make([]catalog.ModelInfo, 0, len(file.Models))
 	for _, id := range slices.Sorted(maps.Keys(file.Models)) {
 		model := file.Models[id]
-		group, err := index.resolve(id)
-		if err != nil {
-			return nil, err
-		}
+		group := listedStackGroup(file, id, id)
 		infos = append(infos, catalog.ModelInfo{ID: id, Name: model.Name, Description: model.Description, Aliases: slices.Clone(model.Aliases), Candidates: group.candidates})
+	}
+	if caller, verified := gatewayauth.CallerFromContext(ctx); verified && lister.listings != nil {
+		key := discoveryInventoryKey{catalog: healthCatalogID{caller.Namespace, stack.Name}, revision: stack.ResourceVersion}
+		infos = lister.listings.appendUnlistedModels(ctx, key, file, keys, func(name string) config.ResolvedProvider {
+			return resolveStackProvider(file.Providers[name], stack, name)
+		}, infos)
 	}
 	return infos, nil
 }
@@ -183,16 +200,20 @@ func newStackIndex(file config.File) stackIndex {
 }
 
 func (index stackIndex) resolve(name string) (routedGroup, error) {
-	id, ok := index.canonical[name]
-	if !ok {
-		return routedGroup{}, &catalog.UnknownModelError{ModelID: name}
+	id, listed := index.canonical[name]
+	if !listed {
+		return unlistedGroup(index.file, name)
 	}
-	model := index.file.Models[id]
+	return listedStackGroup(index.file, name, id), nil
+}
+
+func listedStackGroup(file config.File, name, id string) routedGroup {
+	model := file.Models[id]
 	descriptors := append([]config.Primary{model.Primary}, model.Fallback...)
 	candidates := make([]catalog.ConfiguredCandidate, len(descriptors))
 	for i, descriptor := range descriptors {
-		configured := index.file.Providers[descriptor.Provider]
+		configured := file.Providers[descriptor.Provider]
 		candidates[i] = catalog.ConfiguredCandidate{ProviderInstance: descriptor.Provider, Provider: providerSlug(configured.Type, configured.ProviderName), ModelID: descriptor.Model}
 	}
-	return routedGroup{name: name, canonical: id, candidates: candidates, descriptors: descriptors}, nil
+	return routedGroup{name: name, canonical: id, candidates: candidates, descriptors: descriptors, listedStackModel: true}
 }

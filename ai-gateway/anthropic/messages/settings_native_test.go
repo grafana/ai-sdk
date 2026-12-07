@@ -2,11 +2,13 @@ package messages
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
-	anthropicoption "github.com/anthropics/anthropic-sdk-go/option"
+	anthropicoption "github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/grafana/ai-sdk/providers/anthropic"
@@ -91,6 +93,57 @@ func TestHandler_SettingsNativeRequests(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHandler_CompatibleUnaryToolArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name, args, finish string
+		wantInput          string
+	}{
+		{name: "empty", finish: "tool_calls", wantInput: `{}`},
+		{name: "blank", args: " \t", finish: "tool_calls", wantInput: `{}`},
+		{name: "valid", args: ` {"city":"Oslo"} `, finish: "tool_calls", wantInput: `{"city":"Oslo"}`},
+		{name: "malformed", args: "not-json", finish: "tool_calls"},
+		{name: "partial blank", args: " \t", finish: "length"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args, err := json.Marshal(tc.args)
+			require.NoError(t, err)
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"lookup","arguments":%s}}]},"finish_reason":%q}]}`, args, tc.finish)
+			}))
+			t.Cleanup(backend.Close)
+			model := openaicompatible.New("model", openaicompatible.WithBaseURL(backend.URL))
+			h := settingsHandler(t, execution.Translate(model, execution.Target{Type: execution.TargetOpenAICompatible}))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, Path, strings.NewReader(`{"model":"alias","max_tokens":100,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"lookup","input_schema":{"type":"object"}}]}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if tc.wantInput == "" {
+				assert.Equal(t, http.StatusBadGateway, w.Code, w.Body.String())
+				return
+			}
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var result messageResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+			require.NotNil(t, result.StopReason)
+			assert.Equal(t, stopReasonToolUse, *result.StopReason)
+			require.Len(t, result.Content, 1)
+			block, err := json.Marshal(result.Content[0])
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"type":"tool_use","id":"call","name":"lookup","input":`+tc.wantInput+`}`, string(block))
+		})
+	}
+}
+
+func TestMapGenerate_AbsentToolArguments(t *testing.T) {
+	result := &provider.GenerateResult{
+		Content:      []provider.GenerateContentPart{{Type: provider.ContentToolCall, ToolCallID: "call", ToolName: "lookup"}},
+		FinishReason: provider.FinishReason{Unified: provider.FinishReasonToolCalls},
+	}
+	_, ok := mapGenerate(result, "alias")
+	assert.False(t, ok)
 }
 
 func TestMessagesTranslator_PreservesOptions(t *testing.T) {

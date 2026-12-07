@@ -31,6 +31,7 @@ const (
 type serverFallbackRequest struct {
 	host string
 	beta string
+	key  string
 	body map[string]any
 }
 
@@ -53,7 +54,7 @@ func (b *serverFallbackBackend) client() *http.Client {
 			return nil, err
 		}
 		b.mu.Lock()
-		b.seen = append(b.seen, serverFallbackRequest{host: r.URL.Host, beta: r.Header.Get("Anthropic-Beta"), body: body})
+		b.seen = append(b.seen, serverFallbackRequest{host: r.URL.Host, beta: r.Header.Get("Anthropic-Beta"), key: r.Header.Get("X-Api-Key"), body: body})
 		b.mu.Unlock()
 		streaming, _ := body["stream"].(bool)
 		contentType, response := "application/json", anthropicFallbackResponse(b.marker, streaming)
@@ -122,7 +123,7 @@ func serverFallbackCatalog(t *testing.T, client *http.Client, primary, backup *c
 	if withBackup {
 		route.Fallback = []config.Primary{{Provider: "backup", Model: "backend", ServerFallbacks: backup}}
 	}
-	created, err := BuildCatalog(config.File{Models: map[string]config.Model{"public": route}}, map[string]config.ResolvedProvider{
+	created, err := BuildCatalog(t.Context(), config.File{Models: map[string]config.Model{"public": route}}, map[string]config.ResolvedProvider{
 		"primary": {Type: "anthropic", APIKey: "primary-key", BaseURL: "https://primary.anthropic.test"},
 		"backup":  {Type: "anthropic", APIKey: "backup-key", BaseURL: "https://backup.anthropic.test"},
 	}, client, identityModelFactory)

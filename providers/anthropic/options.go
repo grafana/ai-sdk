@@ -5,10 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -20,6 +21,15 @@ func WithRequestOptions(opts ...option.RequestOption) Option {
 	return func(m *model) {
 		m.requestOpts = append(m.requestOpts, opts...)
 	}
+}
+
+// WithHTTPClient sets the HTTP client for model requests and, on Vertex, for
+// the OAuth token requests of key-based credentials. Metadata-server
+// credentials use their own client. On Vertex, authorization is layered onto
+// the client; passing a raw SDK client option through [WithRequestOptions]
+// instead can replace the authorized client.
+func WithHTTPClient(client *http.Client) Option {
+	return func(m *model) { m.httpClient = client }
 }
 
 // StructuredOutputMode controls how Anthropic JSON response formats are requested.
@@ -51,11 +61,25 @@ type AnthropicOptions struct {
 	// is treated as true, matching upstream's `?? true` semantics.
 	// Per-tool AnthropicToolOptions.EagerInputStreaming always wins over
 	// this model-level default.
-	ToolStreaming *bool           `json:"toolStreaming,omitempty"`
-	Fallbacks     *FallbackConfig `json:"fallbacks,omitempty"`
+	ToolStreaming *bool             `json:"toolStreaming,omitempty"`
+	Fallbacks     *FallbackConfig   `json:"fallbacks,omitempty"`
+	Compaction    *CompactionConfig `json:"compaction,omitempty"`
 }
 
 func (AnthropicOptions) ProviderKey() string { return "anthropic" }
+
+// CompactionType identifies an on-demand compaction operation.
+type CompactionType string
+
+// CompactionSummarize requests an authenticated conversation summary.
+const CompactionSummarize CompactionType = "summarize"
+
+// CompactionConfig requests on-demand compaction and adds the compact-2026-09-04
+// beta. It cannot be combined with the raw contextManagement call option.
+type CompactionConfig struct {
+	Type         CompactionType `json:"type"`
+	Instructions *string        `json:"instructions,omitempty"`
+}
 
 // AnthropicSafeguardType identifies an Anthropic safeguard classifier.
 type AnthropicSafeguardType string

@@ -200,6 +200,8 @@ func (StreamToolCall) textStreamPart() {}
 
 // StreamToolApprovalRequest carries a request for user approval before tool execution.
 type StreamToolApprovalRequest struct {
+	// Reason explains why user approval is requested.
+	Reason           string
 	ApprovalID       string
 	ToolCallID       string
 	ToolName         string

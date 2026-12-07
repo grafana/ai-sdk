@@ -1,18 +1,19 @@
 upstream:
   repository: https://github.com/vercel/ai
-  commit: 0e8e0543aeda7d4dd4ce6eade0d5b7d5a43644c1
+  commit: 71aa4dd03a840c9a98bc7426402a96fb9fe147c2
   packageSource: npm
-  verifiedAt: 2026-11-17
+  verifiedAt: 2026-12-02
 packages:
-  ai: 7.0.173
-  "@ai-sdk/anthropic": 4.0.105
-  "@ai-sdk/amazon-bedrock": 5.0.142
-  "@ai-sdk/gateway": 4.0.146
-  "@ai-sdk/openai": 4.0.118
-  "@ai-sdk/openai-compatible": 3.0.92
-  "@ai-sdk/provider": 4.0.38
-  "@ai-sdk/provider-utils": 5.0.81
-  "@ai-sdk/react": 4.0.177
+  ai: 7.0.184
+  "@ai-sdk/anthropic": 4.0.111
+  "@ai-sdk/amazon-bedrock": 5.0.150
+  "@ai-sdk/gateway": 4.0.157
+  "@ai-sdk/google-vertex": 5.0.149
+  "@ai-sdk/openai": 4.0.125
+  "@ai-sdk/openai-compatible": 3.0.96
+  "@ai-sdk/provider": 4.0.39
+  "@ai-sdk/provider-utils": 5.0.85
+  "@ai-sdk/react": 4.0.189
 verification:
   status: enforced
   conformanceScope: full
@@ -112,6 +113,22 @@ knownGaps:
       tests cover supported models, streaming and non-streaming requests, and
       the absence of forced tool choice and synthetic tools. Organization policy
       must enable structured outputs; no live Vertex recording is claimed.
+  - id: anthropic-vertex-live-acceptance
+    surface: provider-anthropic
+    status: gap
+    description: The required offline differential exercises the public Go and
+      TypeScript Vertex Anthropic routes with shared Anthropic Messages input.
+      It has no Vertex recording and does not establish live Google auth,
+      model availability, or Vertex acceptance of requests and options.
+  - id: anthropic-vertex-service-account-key
+    surface: provider-anthropic
+    status: intentional-deviation
+    description: The pinned Vertex Anthropic Node adapter delegates token
+      creation to google-auth-library with GoogleAuthOptions or a custom token
+      generator. Go separates ADC in NewVertex from NewVertexWithCredentials,
+      which validates a trusted service_account key at setup, never falls back
+      to ambient credentials or quota configuration, and uses the configured
+      HTTP client for lazy token exchange. Synthetic tests cover these boundaries.
   - id: array-element-stream-overflow
     surface: core-streamtext
     status: documented-deviation
@@ -349,13 +366,21 @@ knownGaps:
       finish, preserving Go's incomplete-stream distinction, where the registered
       upstream reference emits finish with interrupted; complete upstream EOF
       parity is not claimed.
+  - id: pre-model-approval-tool-step-attribution
+    surface: core-streamtext
+    status: documented-deviation
+    description: Pinned upstream tool execution callbacks have no step number
+      or model. Go reports the originating model step for in-loop tool execution
+      and -1 with an empty model when executing approved tools from input history
+      before the first model call. The resume execution is not a recorded step
+      in either implementation.
   - id: provider-stream-ping
     surface: provider-contract
     status: gap
     description: Go does not yet expose upstream's opt-in provider stream keep-alive
       part. Tracked by grafana/ai-sdk#810.
     providerShapeException:
-      version: 4.0.38
+      version: 4.0.39
       check: stream part
       direction: upstream-only
       value: ping
@@ -402,11 +427,11 @@ knownGaps:
   - id: step-tool-results-call-order
     surface: core-streamtext
     status: documented-deviation
-    description: Upstream step.toolResults lists results in arrival order. Go
-      orders StepResult.ToolResults by the step's tool calls for every mix of
-      provider-executed, rejected, denied and executed calls, so the field is
-      deterministic across runs. UI chunks, step content and the next provider
-      request keep their existing order.
+    description: Upstream step.toolResults lists final tool-result outcomes in
+      arrival order. Go orders the same included outcomes by the step's tool
+      calls when completing the step. This is an order deviation only. UI
+      chunks, step content and the next provider request keep their existing
+      order.
   - id: telemetry-integration-surface
     surface: core-streamtext
     status: gap

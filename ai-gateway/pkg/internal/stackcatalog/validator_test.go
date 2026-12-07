@@ -53,6 +53,124 @@ func openAIAt(endpoint string) *v1alpha1.ModelCatalog {
 	return catalog(spec, resource.InlineSecureValues{"anthropic": created(), "openai": created()})
 }
 
+func TestValidator_Blocklist(t *testing.T) {
+	tests := []struct {
+		name     string
+		action   resource.AdmissionAction
+		provider string
+		id       string
+		enabled  bool
+		conflict bool
+	}{
+		{name: "create with primary conflict", action: resource.AdmissionActionCreate, provider: "anthropic", id: "claude-sonnet-4-6", enabled: true, conflict: true},
+		{name: "update with fallback conflict while off", action: resource.AdmissionActionUpdate, provider: "openai", id: "gpt-5", conflict: true},
+		{name: "create with future blocklist while off", action: resource.AdmissionActionCreate, provider: "openai", id: "unlisted"},
+		{name: "update with saved key", action: resource.AdmissionActionUpdate, provider: "openai", id: "unlisted", enabled: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := testSpec()
+			provider := spec.Providers[tc.provider]
+			provider.ServeAllModels = new(tc.enabled)
+			provider.ModelBlocklist = []string{tc.id}
+			spec.Providers[tc.provider] = provider
+			var keys resource.InlineSecureValues
+			if tc.action == resource.AdmissionActionCreate {
+				keys = resource.InlineSecureValues{"anthropic": created(), "openai": created()}
+			}
+			err := Validator{}.Validate(t.Context(), &app.AdmissionRequest{Action: tc.action, Object: catalog(spec, keys), OldObject: storedCatalog()})
+			if !tc.conflict {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, "modelcatalog: providers."+tc.provider+".modelBlocklist[0] conflicts with a listed target")
+			assert.True(t, apierrors.IsBadRequest(err))
+		})
+	}
+}
+
+func TestValidator_AnthropicPolicies(t *testing.T) {
+	const blocked = "sentinel-blocked-backend"
+	const skillID = "sentinel-custom-skill"
+	for _, tc := range []struct {
+		name          string
+		fallback      bool
+		blockProvider string
+		model         string
+		allowDefault  bool
+		versions      []string
+		want          string
+	}{
+		{name: "allows both policies", model: "other", allowDefault: true},
+		{name: "distinct Anthropic instance blocklist", model: blocked, blockProvider: "other-claude", allowDefault: true},
+		{name: "exact match only", model: blocked + "-new", blockProvider: "anthropic"},
+		{name: "blocked explicit model", model: blocked, blockProvider: "anthropic", want: "modelcatalog: models.balanced.primary.serverFallbacks.models[0] conflicts with providers.anthropic.modelBlocklist[0]"},
+		{name: "default with blocklist while off", allowDefault: true, blockProvider: "anthropic", want: "modelcatalog: models.balanced.primary.serverFallbacks.allowDefault is incompatible with providers.anthropic.modelBlocklist"},
+		{name: "policy on another provider type", fallback: true, model: "other", want: "fallback[0].serverFallbacks is only supported for anthropic"},
+		{name: "empty versions is not omission", model: "other", versions: []string{}, want: "primary.skills.allow[0].versions must not be empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := testSpec()
+			spec.Providers["other-claude"] = v1alpha1.Provider{Type: "anthropic"}
+			model := spec.Models["balanced"]
+			target := &model.Primary
+			if tc.fallback {
+				target = &model.Fallback[0]
+			}
+			target.Skills = &v1alpha1.SkillsPolicy{Allow: []v1alpha1.AllowedSkill{{Type: "custom", SkillId: skillID, Versions: tc.versions}}}
+			target.ServerFallbacks = &v1alpha1.ServerFallbacks{AllowDefault: new(tc.allowDefault)}
+			if tc.model != "" {
+				target.ServerFallbacks.Models = []string{tc.model}
+			}
+			spec.Models["balanced"] = model
+			if tc.blockProvider != "" {
+				p := spec.Providers[tc.blockProvider]
+				p.ModelBlocklist = []string{blocked}
+				spec.Providers[tc.blockProvider] = p
+			}
+
+			for _, action := range []resource.AdmissionAction{resource.AdmissionActionCreate, resource.AdmissionActionUpdate} {
+				keys := resource.InlineSecureValues{"other-claude": created()}
+				if action == resource.AdmissionActionCreate {
+					keys["anthropic"], keys["openai"] = created(), created()
+				}
+				err := Validator{}.Validate(t.Context(), &app.AdmissionRequest{Action: action, Object: catalog(spec, keys), OldObject: storedCatalog()})
+				if tc.want == "" {
+					require.NoError(t, err)
+				} else {
+					require.ErrorContains(t, err, tc.want)
+					assert.True(t, apierrors.IsBadRequest(err))
+					for _, value := range []string{blocked, skillID, sentinel} {
+						assert.NotContains(t, err.Error(), value)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestValidator_AnthropicPoliciesPerDestination(t *testing.T) {
+	for _, field := range []string{"skills", "serverFallbacks"} {
+		t.Run(field, func(t *testing.T) {
+			spec := testSpec()
+			model := spec.Models["balanced"]
+			other := v1alpha1.Model{Name: "Other", Primary: model.Fallback[0], Fallback: []v1alpha1.Target{model.Primary}}
+			if field == "skills" {
+				other.Fallback[0].Skills = &v1alpha1.SkillsPolicy{Allow: []v1alpha1.AllowedSkill{{Type: "anthropic", SkillId: "pptx"}}}
+			} else {
+				other.Fallback[0].ServerFallbacks = &v1alpha1.ServerFallbacks{AllowDefault: new(true)}
+			}
+			spec.Models["other"] = other
+
+			err := Validator{}.Validate(t.Context(), &app.AdmissionRequest{
+				Action: resource.AdmissionActionUpdate, Object: catalog(spec, nil), OldObject: storedCatalog(),
+			})
+			require.ErrorContains(t, err, "models.other.fallback[0]."+field+" differs from models.balanced.primary."+field)
+			assert.True(t, apierrors.IsBadRequest(err))
+		})
+	}
+}
+
 func TestValidator_Validate(t *testing.T) {
 	spec := testSpec()
 	empty := *v1alpha1.NewSpec()

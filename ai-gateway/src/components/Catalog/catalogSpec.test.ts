@@ -75,8 +75,22 @@ describe('components/Catalog/catalogSpec', () => {
   });
 
   test('round-trips a stored model through its draft, keeping fields the draft does not edit', () => {
-    const stored = { ...balanced, skills: ['search'] } as Model;
-    expect(modelFromDraft(modelDraft('balanced', stored), stored)).toEqual(stored);
+    const stored: Model = {
+      ...balanced,
+      primary: { ...balanced.primary, skills: { allow: [{ type: 'anthropic', skillId: 'pptx' }] } },
+      fallback: [
+        ...(balanced.fallback ?? []),
+        { provider: 'claude', model: 'claude-backup', serverFallbacks: { models: ['claude-extra'] } },
+      ],
+    };
+    const draft = modelDraft('balanced', stored);
+    draft.description = 'Edited';
+    draft.fallback = [...draft.fallback].reverse();
+    expect(withModel(spec, 'renamed', modelFromDraft(draft, stored), 'balanced').models.renamed).toEqual({
+      ...stored,
+      description: 'Edited',
+      fallback: [...(stored.fallback ?? [])].reverse(),
+    });
   });
 
   test('defaults the display name to the ID', () => {
@@ -134,7 +148,13 @@ describe('components/Catalog/catalogSpec', () => {
     ['anthropic/claude:latest', true],
     ['bad id', false],
     ['-leading', false],
-    ['x'.repeat(129), false],
+    ['claude-sonnet-4@20250514', true],
+    ['model+version', true],
+    ['x'.repeat(320), true],
+    ['x'.repeat(321), false],
+    ['/model', false],
+    ['modèle', false],
+    ['line\n', false],
   ])('checks the public ID %p as the Gateway does', (id, valid) => {
     expect(publicIDError(id) === undefined).toBe(valid);
   });

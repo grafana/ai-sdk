@@ -37,8 +37,10 @@ Other records have their own homes:
 | SDK provider transport context | Provider contract | mixed | Anthropic/OpenAI HTTP tests, `mantle_transport_test.go` |
 | ProviderWire request projection | Provider contract | automated | `ai-gateway/test/providerwire-v4` (`mise run test-providerwire-v4`) |
 | Provider stream parts | Provider implementation | automated | `expected-parts.jsonl` for streaming `recorded/` and `upstream/` cases, `testdata/anthropic-*` |
+| Unary provider results | Provider implementation | mixed | `<provider>/upstream/*/expected-generate.json`, `testdata/anthropic-unary/` |
 | Provider adapters | Provider implementation | mixed | `<provider>/recorded/`, `<provider>/upstream/`, `testdata/anthropic-prompt-conversion`, provider module tests |
 | Bedrock Mantle Responses | Provider implementation | mixed | `providers/bedrock/mantle` request tests |
+| Anthropic on Google Vertex AI | Provider implementation | mixed | `vertex_anthropic_test.go` (required offline differential); no live Vertex acceptance |
 | Anthropic on Microsoft Foundry | Provider implementation | mixed | `providers/azure` HTTP tests |
 | Buffered model fallback | Go extension | mixed | `fallback/` tests, `test/integration` |
 | Fallback observation | Go extension | mixed | `fallback/` and root tests |

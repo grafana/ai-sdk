@@ -337,7 +337,7 @@ func (p *pipeline) DoStream(ctx context.Context, options provider.CallOptions) (
 	established = true
 	history, _ := execution.RebuildToolHistory(options.Prompt)
 	out := make(chan provider.StreamPart, streamBuffer)
-	go p.forward(ctx, cancel, c, execution.NewStreamValidator(history), result.Stream, out)
+	go p.forward(ctx, cancel, c, execution.NewStreamValidator(ctx, history), result.Stream, out)
 	return &provider.StreamResult{Stream: out, Request: result.Request, Response: result.Response}, nil
 }
 
@@ -360,6 +360,8 @@ loop:
 				closed = true
 				if validator.SegmentFinished() {
 					outcome = extension.OutcomeSuccess
+				} else if ctx.Err() != nil {
+					outcome = extension.OutcomeCancelled
 				}
 				break loop
 			}
@@ -445,7 +447,7 @@ func physicalAttempts(projected []execution.Attempt) []extension.Attempt {
 	}
 	attempts := make([]extension.Attempt, len(projected))
 	for i, attempt := range projected {
-		attempts[i] = extension.Attempt{Provider: attempt.Provider, ProviderInstance: attempt.ProviderInstance, ProviderModel: attempt.ModelID, Outcome: attemptOutcomes[attempt.Outcome]}
+		attempts[i] = extension.Attempt{Provider: attempt.Provider, ProviderInstance: attempt.ProviderInstance, ProviderModel: attempt.ModelID, Publisher: string(attempt.Publisher), Outcome: attemptOutcomes[attempt.Outcome]}
 		if attempt.Error != nil {
 			attempts[i].StatusCode = attempt.Error.StatusCode
 		}

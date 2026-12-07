@@ -13,7 +13,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/grafana/ai-sdk/provider"
 	anthropicProvider "github.com/grafana/ai-sdk/providers/anthropic"
 	"github.com/stretchr/testify/assert"
@@ -67,7 +67,6 @@ func decodeExpectedRequest(t *testing.T, raw json.RawMessage) RequestSnapshot {
 	dec.UseNumber()
 	var snapshot RequestSnapshot
 	require.NoError(t, dec.Decode(&snapshot))
-	snapshot.Body = normalizeJSONValue("", snapshot.Body)
 	return snapshot
 }
 

@@ -237,7 +237,15 @@ func (settings AgentObservabilitySettings) ResolveAuthSecret(lookupEnv LookupEnv
 // source; this prevents NewClient from importing ambient identity, tags,
 // headers, endpoints, auth, or capture policy behind the validated settings.
 func (settings AgentObservabilitySettings) ValidateAmbientEnvironment(lookupEnv LookupEnv) error {
-	if !settings.Enabled || lookupEnv == nil {
+	if !settings.Enabled {
+		return nil
+	}
+	return ValidateAgentSDKEnvironment(lookupEnv)
+}
+
+// ValidateAgentSDKEnvironment rejects ambient capture and transport overrides.
+func ValidateAgentSDKEnvironment(lookupEnv LookupEnv) error {
+	if lookupEnv == nil {
 		return nil
 	}
 	for _, name := range ambientAgentObservabilityEnvironment {

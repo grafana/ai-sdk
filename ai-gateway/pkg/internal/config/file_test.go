@@ -105,19 +105,21 @@ func TestValidatePublicID(t *testing.T) {
 	}{
 		{name: "simple", value: "assistant", valid: true},
 		{name: "planned", value: "grafana/assistant:model-v1.2", valid: true},
-		{name: "maximum", value: "a" + strings.Repeat("-", 127), valid: true},
+		{name: "maximum", value: "a" + strings.Repeat("-", MaxPublicIDBytes-1), valid: true},
 		{name: "empty", value: ""},
-		{name: "too long", value: "a" + strings.Repeat("-", 128)},
+		{name: "too long", value: "a" + strings.Repeat("-", MaxPublicIDBytes)},
 		{name: "leading punctuation", value: "/assistant"},
 		{name: "space", value: "grafana assistant"},
 		{name: "control", value: "grafana\nassistant"},
 		{name: "comma", value: "grafana,assistant"},
 		{name: "non ascii", value: "grafaná"},
-		{name: "invalid punctuation", value: "grafana@assistant"},
+		{name: "version", value: "claude-sonnet-4@20250514", valid: true},
+		{name: "literal plus", value: "model+version", valid: true},
+		{name: "invalid punctuation", value: "grafana!assistant"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validatePublicID(tc.value)
+			err := ValidatePublicID(tc.value)
 			if tc.valid {
 				require.NoError(t, err)
 			} else {
@@ -270,8 +272,9 @@ func TestParseModelCatalog_ProviderErrorsNameTheField(t *testing.T) {
 		{name: "missing base URL", yaml: strings.Replace(minimalConfigYAML, "type: anthropic", "type: openai-compatible", 1), want: "providers.anthropic-primary.baseURL"},
 		{name: "provider name on anthropic", yaml: strings.Replace(minimalConfigYAML, "    apiKeyEnv: ANTHROPIC_API_KEY\n", "    apiKeyEnv: ANTHROPIC_API_KEY\n    providerName: other\n", 1), want: "providers.anthropic-primary.providerName"},
 		{name: "structured outputs on anthropic", yaml: strings.Replace(minimalConfigYAML, "    apiKeyEnv: ANTHROPIC_API_KEY\n", "    apiKeyEnv: ANTHROPIC_API_KEY\n    supportsStructuredOutputs: true\n", 1), want: "providers.anthropic-primary.supportsStructuredOutputs is only supported for openai-compatible providers"},
+		{name: "completion token field on anthropic", yaml: strings.Replace(minimalConfigYAML, "    apiKeyEnv: ANTHROPIC_API_KEY\n", "    apiKeyEnv: ANTHROPIC_API_KEY\n    useMaxCompletionTokens: true\n", 1), want: "providers.anthropic-primary.useMaxCompletionTokens is only supported for openai-compatible providers"},
 		{name: "structured outputs on openai", yaml: strings.Replace(strings.Replace(minimalConfigYAML, "type: anthropic", "type: openai", 1), "    apiKeyEnv: ANTHROPIC_API_KEY\n", "    apiKeyEnv: ANTHROPIC_API_KEY\n    supportsStructuredOutputs: true\n", 1), want: "providers.anthropic-primary.supportsStructuredOutputs is only supported for openai-compatible providers"},
-		{name: "unsupported type", yaml: strings.Replace(minimalConfigYAML, "type: anthropic", "type: unsupported", 1), want: `providers.anthropic-primary.type "unsupported" is unsupported (want anthropic, openai or openai-compatible)`},
+		{name: "unsupported type", yaml: strings.Replace(minimalConfigYAML, "type: anthropic", "type: unsupported", 1), want: `providers.anthropic-primary.type "unsupported" is unsupported (want anthropic, openai, openai-compatible or vertex)`},
 		{name: "reserved provider name", yaml: fmt.Sprintf(strings.Replace(minimalConfigYAML, "    type: anthropic\n", "    type: openai-compatible\n    baseURL: http://127.0.0.1:11434/v1\n    providerName: %s\n", 1), "gateway"), want: "providers.anthropic-primary.providerName"},
 		{name: "reserved provider name with a suffix", yaml: fmt.Sprintf(strings.Replace(minimalConfigYAML, "    type: anthropic\n", "    type: openai-compatible\n    baseURL: http://127.0.0.1:11434/v1\n    providerName: %s\n", 1), "gateway.chat"), want: "providers.anthropic-primary.providerName"},
 		{name: "reserved provider name with padding", yaml: fmt.Sprintf(strings.Replace(minimalConfigYAML, "    type: anthropic\n", "    type: openai-compatible\n    baseURL: http://127.0.0.1:11434/v1\n    providerName: %s\n", 1), `" gateway"`), want: "providers.anthropic-primary.providerName"},
@@ -301,7 +304,7 @@ func TestFile_ConfiguredDiscoveryLimits(t *testing.T) {
 				switch field {
 				case "rows":
 					file.Models = map[string]Model{}
-					for i := range maxModelRows + extra {
+					for i := range MaxDiscoveryModelIDs + extra {
 						file.Models[fmt.Sprintf("model-%d", i)] = model
 					}
 				case "public IDs":
@@ -362,7 +365,7 @@ func TestParseModelCatalog_RequiresProvidersAndModels(t *testing.T) {
 	_, err := ParseModelCatalog("providers: {}\nmodels: {}\n")
 	assert.EqualError(t, err, "config: at least one provider is required")
 	_, err = ParseModelCatalog("providers:\n  claude: {type: anthropic, apiKeyEnv: EXAMPLE_KEY}\nmodels: {}\n")
-	assert.EqualError(t, err, "config: at least one model is required")
+	assert.ErrorContains(t, err, "at least one model is required unless a provider sets serveAllModels")
 }
 
 func TestFileValidateShape(t *testing.T) {

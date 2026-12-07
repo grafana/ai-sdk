@@ -9,18 +9,27 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"k8s.io/apimachinery/pkg/util/validation"
+
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 
 	"go.yaml.in/yaml/v4"
 )
 
 const (
-	maxModelRows   = 1024
-	maxAliases     = 128
-	maxStringBytes = 2048
+	// MaxDiscoveryModelIDs bounds discovery IDs, including aliases.
+	MaxDiscoveryModelIDs = 1024
+	maxAliases           = 128
+	maxStringBytes       = 2048
 )
 
-var publicIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+// MaxListedModelIDBytes is the inventory limit for a provider model ID.
+const MaxListedModelIDBytes = 256
+
+// MaxPublicIDBytes fits a qualified selector from the largest supported inventory ID.
+const MaxPublicIDBytes = validation.DNS1123LabelMaxLength + len("/") + MaxListedModelIDBytes
+
+var publicIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$`)
 
 // File contains strict named provider and model configuration.
 type File struct {
@@ -38,6 +47,14 @@ type Provider struct {
 	// SupportsStructuredOutputs enables JSON-schema response formats for an
 	// openai-compatible provider.
 	SupportsStructuredOutputs bool `yaml:"supportsStructuredOutputs,omitempty"`
+	// UseMaxCompletionTokens sends the common output limit as max_completion_tokens.
+	UseMaxCompletionTokens bool       `yaml:"useMaxCompletionTokens,omitempty"`
+	Project                string     `yaml:"project,omitempty"`
+	Location               string     `yaml:"location,omitempty"`
+	Auth                   VertexAuth `yaml:"auth,omitempty"`
+	ServiceAccountKeyEnv   *string    `yaml:"serviceAccountKeyEnv,omitempty"`
+	ServeAllModels         bool       `yaml:"serveAllModels,omitempty"`
+	ModelBlocklist         []string   `yaml:"modelBlocklist,omitempty"`
 }
 
 // Model configures one canonical public model and its aliases.
@@ -51,8 +68,9 @@ type Model struct {
 
 // Primary maps one public model to a named provider and backend model ID.
 type Primary struct {
-	Provider string `yaml:"provider"`
-	Model    string `yaml:"model"`
+	Provider  string           `yaml:"provider"`
+	Model     string           `yaml:"model"`
+	Publisher *VertexPublisher `yaml:"publisher,omitempty"`
 	// ServerFallbacks allows Anthropic server-side fallback for this
 	// candidate. Without it, the candidate refuses server-side fallback.
 	ServerFallbacks *ServerFallbacks `yaml:"serverFallbacks,omitempty"`
@@ -72,13 +90,15 @@ type ServerFallbacks struct {
 	AllowDefault bool     `yaml:"allowDefault,omitempty"`
 }
 
-// ResolvedProvider contains one startup-resolved provider secret.
+// ResolvedProvider contains startup-resolved provider settings and credentials.
 type ResolvedProvider struct {
 	Type                      string
 	APIKey                    string
 	BaseURL                   string
 	ProviderName              string
 	SupportsStructuredOutputs bool
+	UseMaxCompletionTokens    bool
+	Vertex                    *ResolvedVertex
 }
 
 // ParseModelCatalog validates exactly one bounded strict YAML model catalog
@@ -92,6 +112,9 @@ func ParseModelCatalog(document string) (File, error) {
 		return File{}, fmt.Errorf("config: invalid YAML document")
 	}
 	if err := validateDocumentShape(&node); err != nil {
+		return File{}, err
+	}
+	if err := validatePublisherYAML(node.Content[0]); err != nil {
 		return File{}, err
 	}
 	decoder := yaml.NewDecoder(strings.NewReader(document))
@@ -113,8 +136,7 @@ func ParseModelCatalog(document string) (File, error) {
 	return result, nil
 }
 
-// Validate validates an operator catalog: its shape and each provider's
-// apiKeyEnv reference.
+// Validate validates an operator catalog, including its credential references.
 func (file File) Validate() error { return file.validate(true) }
 
 // ValidateShape validates provider types and fields, provider references,
@@ -127,7 +149,9 @@ func (file File) validate(operator bool) error {
 	if len(file.Providers) == 0 {
 		return fmt.Errorf("config: at least one provider is required")
 	}
+	var servesUnlisted bool
 	for name, provider := range file.Providers {
+		servesUnlisted = servesUnlisted || provider.ServeAllModels
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("config: provider name must not be empty")
 		}
@@ -138,6 +162,9 @@ func (file File) validate(operator bool) error {
 			}
 			if provider.SupportsStructuredOutputs {
 				return fmt.Errorf("config: providers.%s.supportsStructuredOutputs is only supported for openai-compatible providers", name)
+			}
+			if provider.UseMaxCompletionTokens {
+				return fmt.Errorf("config: providers.%s.useMaxCompletionTokens is only supported for openai-compatible providers", name)
 			}
 		case "openai-compatible":
 			if provider.ProviderName != "" && strings.TrimSpace(provider.ProviderName) == "" {
@@ -156,19 +183,40 @@ func (file File) validate(operator bool) error {
 			if strings.TrimSpace(namespace) == execution.ControlNamespace {
 				return fmt.Errorf("config: providers.%s.providerName %q is reserved by the runtime as the host provider-option namespace; rename the provider", name, execution.ControlNamespace)
 			}
+		case "vertex":
+			if !operator {
+				return fmt.Errorf("config: providers.%s.type vertex is only supported in the operator catalog", name)
+			}
+			if provider.ServeAllModels {
+				return fmt.Errorf("config: providers.%s.serveAllModels is not supported for Vertex; list model targets instead", name)
+			}
+			if err := provider.validateVertex(name); err != nil {
+				return err
+			}
+			continue
 		default:
-			return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, openai or openai-compatible)", name, provider.Type)
+			supported := "anthropic, openai or openai-compatible"
+			if operator {
+				supported = "anthropic, openai, openai-compatible or vertex"
+			}
+			return fmt.Errorf("config: providers.%s.type %q is unsupported (want %s)", name, provider.Type, supported)
+		}
+		if provider.Project != "" || provider.Location != "" || provider.Auth != "" || provider.ServiceAccountKeyEnv != nil {
+			return fmt.Errorf("config: providers.%s sets Vertex fields on a non-Vertex provider", name)
 		}
 		if operator && strings.TrimSpace(provider.APIKeyEnv) == "" {
 			return fmt.Errorf("config: providers.%s.apiKeyEnv is required", name)
 		}
 	}
-	if operator && len(file.Models) == 0 {
-		return fmt.Errorf("config: at least one model is required")
+	if operator && file.Models == nil {
+		return fmt.Errorf("config: models must be a map")
+	}
+	if operator && len(file.Models) == 0 && !servesUnlisted {
+		return fmt.Errorf("config: at least one model is required unless a provider sets serveAllModels")
 	}
 	rowCount := 0
 	for _, model := range file.Models {
-		if len(model.Aliases) > maxAliases || len(model.Fallback)+1 > MaxProviderAttempts || len(model.Aliases)+1 > maxModelRows-rowCount {
+		if len(model.Aliases) > maxAliases || len(model.Fallback)+1 > MaxProviderAttempts || len(model.Aliases)+1 > MaxDiscoveryModelIDs-rowCount {
 			return fmt.Errorf("config: configured discovery cardinality exceeds limit")
 		}
 		rowCount += len(model.Aliases) + 1
@@ -183,7 +231,7 @@ func (file File) validate(operator bool) error {
 	}
 	publicIDs := make(map[string]string, len(file.Models))
 	for id, model := range file.Models {
-		if err := validatePublicID(id); err != nil {
+		if err := ValidatePublicID(id); err != nil {
 			return fmt.Errorf("config: model %q: %w", id, err)
 		}
 		if strings.TrimSpace(model.Name) == "" {
@@ -200,6 +248,9 @@ func (file File) validate(operator bool) error {
 		}
 		path := fmt.Sprintf("models.%s.primary", id)
 		providerType := file.Providers[model.Primary.Provider].Type
+		if err := validateTarget(path, providerType, model.Primary); err != nil {
+			return err
+		}
 		if err := validateServerFallbacks(path, model.Primary.ServerFallbacks, providerType); err != nil {
 			return err
 		}
@@ -220,6 +271,9 @@ func (file File) validate(operator bool) error {
 			seenCandidates[keyOf(candidate)] = struct{}{}
 			path := fmt.Sprintf("models.%s.fallback[%d]", id, index)
 			providerType := file.Providers[candidate.Provider].Type
+			if err := validateTarget(path, providerType, candidate); err != nil {
+				return err
+			}
 			if err := validateServerFallbacks(path, candidate.ServerFallbacks, providerType); err != nil {
 				return err
 			}
@@ -238,7 +292,7 @@ func (file File) validate(operator bool) error {
 	for id, model := range file.Models {
 		seenAliases := make(map[string]struct{}, len(model.Aliases))
 		for _, alias := range model.Aliases {
-			if err := validatePublicID(alias); err != nil {
+			if err := ValidatePublicID(alias); err != nil {
 				return fmt.Errorf("config: model %q alias %q: %w", id, alias, err)
 			}
 			if _, exists := seenAliases[alias]; exists {
@@ -251,7 +305,7 @@ func (file File) validate(operator bool) error {
 			publicIDs[alias] = "alias"
 		}
 	}
-	return nil
+	return file.validateServing(operator)
 }
 
 // ResolveProviderSecrets resolves each unique referenced environment variable once.
@@ -260,18 +314,44 @@ func (file File) ResolveProviderSecrets(lookupEnv LookupEnv) (map[string]Resolve
 		return nil, fmt.Errorf("config: environment lookup is nil")
 	}
 	values := make(map[string]string)
+	lookup := func(name string) string {
+		value, exists := values[name]
+		if !exists {
+			if found, ok := lookupEnv(name); ok {
+				value = found
+			}
+			values[name] = value
+		}
+		return value
+	}
 	resolved := make(map[string]ResolvedProvider, len(file.Providers))
 	for name, provider := range file.Providers {
-		value, exists := values[provider.APIKeyEnv]
-		if !exists {
-			var ok bool
-			value, ok = lookupEnv(provider.APIKeyEnv)
-			if !ok || value == "" {
+		switch provider.Type {
+		case "anthropic", "openai", "openai-compatible":
+			if strings.TrimSpace(provider.APIKeyEnv) == "" {
+				return nil, fmt.Errorf("config: providers.%s.apiKeyEnv is required", name)
+			}
+			value := lookup(provider.APIKeyEnv)
+			if value == "" {
 				return nil, fmt.Errorf("config: providers.%s.apiKeyEnv %q is unset or empty", name, provider.APIKeyEnv)
 			}
-			values[provider.APIKeyEnv] = value
+			resolved[name] = ResolvedProvider{
+				Type:                      provider.Type,
+				APIKey:                    value,
+				BaseURL:                   provider.BaseURL,
+				ProviderName:              provider.ProviderName,
+				SupportsStructuredOutputs: provider.SupportsStructuredOutputs,
+				UseMaxCompletionTokens:    provider.UseMaxCompletionTokens,
+			}
+		case "vertex":
+			vertex, err := provider.resolveVertex(name, lookup)
+			if err != nil {
+				return nil, err
+			}
+			resolved[name] = ResolvedProvider{Type: provider.Type, Vertex: &vertex}
+		default:
+			return nil, fmt.Errorf("config: providers.%s.type is unsupported", name)
 		}
-		resolved[name] = ResolvedProvider{Type: provider.Type, APIKey: value, BaseURL: provider.BaseURL, ProviderName: provider.ProviderName, SupportsStructuredOutputs: provider.SupportsStructuredOutputs}
 	}
 	return resolved, nil
 }
@@ -357,9 +437,10 @@ func validDiscoveryText(value string) bool {
 	return len(value) <= maxStringBytes && utf8.ValidString(value)
 }
 
-func validatePublicID(value string) error {
-	if len(value) < 1 || len(value) > 128 || !publicIDPattern.MatchString(value) {
-		return fmt.Errorf("public ID must be 1-128 ASCII bytes matching %s", publicIDPattern.String())
+// ValidatePublicID checks the public model ID or alias against the discovery contract.
+func ValidatePublicID(value string) error {
+	if len(value) < 1 || len(value) > MaxPublicIDBytes || !publicIDPattern.MatchString(value) {
+		return fmt.Errorf("public ID must be 1-%d ASCII bytes matching %s", MaxPublicIDBytes, publicIDPattern.String())
 	}
 	return nil
 }
@@ -375,6 +456,11 @@ func validateDocumentShape(document *yaml.Node) error {
 	for i := 0; i < len(root.Content); i += 2 {
 		if root.Content[i].Kind != yaml.ScalarNode || root.Content[i].Tag != "!!str" {
 			return fmt.Errorf("config: YAML root mapping keys must be strings")
+		}
+		if root.Content[i].Value == "providers" {
+			if err := validateServingYAML(root.Content[i+1]); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

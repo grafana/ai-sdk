@@ -7,10 +7,10 @@ Define provider conformance fixture formats, provider-independent core UI lifecy
 ## Requirements
 
 ### Requirement: Fixture format
-The system SHALL use `.chunks.txt` files as provider response fixtures, where each file contains one JSON object per line representing a single provider streaming event. The fixture files SHALL NOT contain SSE framing (`data:`, `event:`, blank lines) -- framing SHALL be added by the replay server at serve time. The same fixture format SHALL be used for both upstream and recorded fixtures.
+Streaming provider response fixtures SHALL use `.chunks.txt` files with one JSON object per provider event, without SSE framing (`data:`, `event:`, blank lines). The replay server SHALL add transport framing without altering the fixture files. The same streaming fixture format SHALL be used for both upstream and recorded fixtures.
 
 #### Scenario: Single-step fixture
-- **WHEN** a test case has one provider response
+- **WHEN** a streaming test case has one provider response
 - **THEN** the fixture is stored as `input.chunks.txt` in the test case directory
 
 #### Scenario: Multi-step fixture
@@ -18,7 +18,7 @@ The system SHALL use `.chunks.txt` files as provider response fixtures, where ea
 - **THEN** each step's provider response is stored as `input-1.chunks.txt`, `input-2.chunks.txt`, etc. in the test case directory
 
 #### Scenario: Fixture line format
-- **WHEN** a fixture file is read
+- **WHEN** a `.chunks.txt` fixture is read
 - **THEN** each non-empty line parses as a valid JSON object representing a provider streaming event (e.g., Anthropic's `message_start`, `content_block_delta`, etc.)
 
 ### Requirement: Fixture categories
@@ -68,7 +68,7 @@ Each provider-backed test case SHALL contain `config.yaml` declaring replay conf
 - `stopWhenStepCount` (integer, default 1)
 - `providerOptions` (nested map)
 - `tools` (map of tool name to definition with `description`, `inputSchema` JSON schema, `mockResults` list, optional declarative `modelOutput`, and optional approval configuration)
-- `providerTools`, `responseFormat`, `assertOutputValue`
+- `providerTools`, `responseFormat`, `assertOutputValue`, `expectOutputValidationError`
 - approval-resumption setup for scenarios replaying a second approval call
 - `expectStreamError` (boolean, default false)
 
@@ -117,10 +117,9 @@ Each provider-backed test case SHALL contain `config.yaml` declaring replay conf
 - **WHEN** a config sets `expectStreamError: true`
 - **THEN** the Go runner SHALL require `StreamTextResult.Err()` to be non-nil while still comparing every emitted UI chunk against `expected.jsonl`
 
-#### Scenario: Parsed output assertion config
-- **WHEN** a config sets `assertOutputValue: true` and the test case contains `expected-object.json`
-- **THEN** the Go runner SHALL compare `expected-object.json` directly with `StreamTextResult.OutputValue()`
-- **AND** it SHALL NOT reconstruct a missing output value from text chunks
+#### Scenario: Conflicting structured output expectations
+- **WHEN** a config sets both `assertOutputValue: true` and `expectOutputValidationError: true`
+- **THEN** the Go runner and the TypeScript tools SHALL reject the config
 
 ### Requirement: Configured message content shapes
 
@@ -139,7 +138,7 @@ Both Go and TypeScript SHALL support conformance YAML tool approval for upstream
 - **THEN** both paths SHALL seed the assistant call/request and tool response and replay the denied flow without manual code changes
 
 ### Requirement: Expected output format
-Each test case directory SHALL contain an `expected.jsonl` file with the expected UIMessageChunk sequence. The file SHALL contain one JSON object per line, each representing a single UIMessageChunk as produced by the upstream TypeScript SDK's `toUIMessageStream()`. For multi-step test cases, the file SHALL contain the full chunk sequence across all steps in a single file.
+Each streaming test case directory SHALL contain an `expected.jsonl` file with the expected UIMessageChunk sequence. The file SHALL contain one JSON object per line, each representing a single UIMessageChunk as produced by the upstream TypeScript SDK's `toUIMessageStream()`. For multi-step test cases, the file SHALL contain the full chunk sequence across all steps in a single file.
 
 #### Scenario: Expected output is complete
 - **WHEN** a multi-step test case produces chunks across 3 steps
@@ -155,9 +154,17 @@ A conformance test case MAY contain `expected-object.json` with the complete str
 
 #### Scenario: Parsed output matches upstream
 
-- **WHEN** a test case contains `expected-object.json` and sets `assertOutputValue: true`
-- **THEN** the Go test SHALL compare the decoded expected value with `StreamTextResult.OutputValue()`
-- **AND** the test SHALL fail when `OutputValue()` is nil but the expected value is non-nil
+- **WHEN** a test case sets `assertOutputValue: true`
+- **THEN** the Go test SHALL require a non-null `expected-object.json` and compare its decoded value directly with `StreamTextResult.OutputValue()`
+- **AND** the test SHALL fail if parsing fails or produces no value, without reconstructing it from text chunks
+- **AND** regeneration SHALL fail and remove any stale object golden if upstream produces no parsed output
+
+#### Scenario: Adapter output fails schema validation
+
+- **WHEN** a test case sets `expectOutputValidationError: true`
+- **THEN** the Go runner SHALL require a nil `StreamTextResult.OutputValue()` and a schema validation error from `StreamTextResult.OutputError()`
+- **AND** the TypeScript generator SHALL omit or remove `expected-object.json` without claiming upstream schema validation
+- **AND** the Go runner SHALL reject an object golden for the case and continue to compare the request and stream snapshots as usual
 
 #### Scenario: Legacy response-format fixture has no OutputValue
 
@@ -209,19 +216,19 @@ The system SHALL provide `test/conformance/tools/record.mts` to capture real API
 - **THEN** only the named test case is recorded
 
 ### Requirement: TypeScript generation tool
-The system SHALL provide a TypeScript script (`test/conformance/tools/generate.mts`) that regenerates expected output from existing fixture files without making real API calls. The script SHALL operate on both `upstream/` and `recorded/` directories. It SHALL read `config.yaml` and `input-*.chunks.txt` files, serve them through a local test server, run the upstream TypeScript SDK's full pipeline against the test server, and write the resulting UIMessageChunk sequence to `expected.jsonl`.
+`test/conformance/tools/generate.mts` SHALL regenerate expectations from existing `upstream/` and `recorded/` fixtures without live API calls. For streaming cases it SHALL read `config.yaml` and `input-*.chunks.txt`, serve the input through a local test server, run the upstream TypeScript SDK pipeline, and write the resulting UIMessageChunk sequence to `expected.jsonl`.
 
 #### Scenario: Regenerating expected output
-- **WHEN** the generation tool runs for a test case with existing fixtures
+- **WHEN** the generation tool runs for a streaming test case with existing fixtures
 - **THEN** it produces `expected.jsonl` by piping the fixtures through the upstream TypeScript SDK with a deterministic ID generator
 
 #### Scenario: Regenerating all test cases
 - **WHEN** the generation tool is invoked without a `--scenario` flag
-- **THEN** it regenerates `expected.jsonl` for all test case directories across all providers
+- **THEN** it regenerates `expected.jsonl` for streaming cases and `expected-generate.json` for supported unary cases
 
 #### Scenario: Selective regeneration
 - **WHEN** the generation tool is invoked with `--scenario <name>`
-- **THEN** only the named test case's `expected.jsonl` is regenerated
+- **THEN** only matching test cases' expected outputs are regenerated
 
 ### Requirement: TypeScript request input capture
 The TypeScript conformance generation and recording tools SHALL capture provider request inputs while producing fixture output. The generation tool SHALL capture requests sent to its replay server. The recording tool SHALL capture requests sent through its provider proxy and SHALL redact secrets before writing request snapshots.
@@ -237,10 +244,10 @@ The TypeScript conformance generation and recording tools SHALL capture provider
 
 ### Requirement: Go replay server
 
-The system SHALL provide `test/conformance/runner.go` using `httptest.Server` to serve `input.chunks.txt` or `input-N.chunks.txt` as SSE with `Content-Type: text/event-stream`. Each line SHALL use framing `event: <type>\ndata: <json>\n\n`, taking event type from its JSON `type`. Go and TypeScript replay SHALL use the same SSE format as real Anthropic.
+The Go replay server in `test/conformance/runner.go` SHALL use `httptest.Server` to serve the fixture in the provider's transport format. For SSE streams, Go and TypeScript replay SHALL use `Content-Type: text/event-stream` and frame each event as `event: <type>\ndata: <json>\n\n`, taking the event type from its JSON `type`.
 
-#### Scenario: Single-step replay
-- **WHEN** the replay server receives a request for a single-step test case
+#### Scenario: Single-step SSE replay
+- **WHEN** the replay server receives a request for a single-step SSE streaming test case
 - **THEN** it serves `input.chunks.txt` with SSE framing and `Content-Type: text/event-stream`
 
 #### Scenario: Multi-step replay
@@ -262,13 +269,30 @@ For multi-step cases, the replay server SHALL be stateful: serve `input-1.chunks
 #### Scenario: Replay request sequencing
 - **WHEN** a third request arrives when a case contains only two numbered input files
 - **THEN** the server SHALL return an HTTP error after serving those files in request order
+- **AND** the runner SHALL reject the extra request attempt
+
+### Requirement: Complete replay evidence
+
+The Go runner SHALL validate the complete input layout for each discovered provider case and require one HTTP request attempt, one captured Go request, and one upstream request snapshot per input response. The provider-parts comparison is separate: an HTTP response may cause an error before a provider stream is returned.
+
+#### Scenario: Valid input layout
+- **WHEN** a case declares its replay operation
+- **THEN** unary replay SHALL use only `input.response.json` and streaming replay SHALL use `input.chunks.txt` alone or a contiguous numbered sequence starting at 1
+
+#### Scenario: Unserved response
+- **WHEN** replay uses only the first two responses of a three-input fixture
+- **THEN** the runner SHALL identify the first unserved input and fail even if the requests and output so far match upstream
+
+#### Scenario: Ambiguous or incomplete input layout
+- **WHEN** a fixture mixes input layouts or leaves a gap in its numbered inputs
+- **THEN** the runner SHALL reject the fixture before replay
 
 ### Requirement: Go conformance test runner
 
-The system SHALL provide per-provider Go tests (e.g. `test/conformance/anthropic/conformance_test.go`) auto-discovering cases in provider `upstream/` and `recorded/`. Each SHALL compare deterministic Go `StreamText` -> `ToUIMessageStream` output with `expected.jsonl`. Shared replay, comparison and helpers SHALL live in `test/conformance/runner.go`.
+The system SHALL provide per-provider Go tests (e.g. `test/conformance/anthropic/conformance_test.go`) auto-discovering cases in provider `upstream/` and `recorded/`. For streaming cases the runner SHALL compare deterministic Go `StreamText` -> `ToUIMessageStream` output with `expected.jsonl`. Shared replay, comparison and helpers SHALL live in `test/conformance/runner.go`.
 
 #### Scenario: Discovered provider case execution
-- **WHEN** a provider test discovers a test case directory
+- **WHEN** a provider test discovers a streaming test case directory
 - **THEN** it SHALL parse `config.yaml`, infer provider from directories, start fixture replay, instantiate the provider pointing at replay, configure mock execute functions for defined tools, run `StreamText` -> `ToUIMessageStream` with a deterministic ID generator, collect chunks and compare them with `expected.jsonl`
 
 #### Scenario: Conformance test passes for matching output
@@ -324,19 +348,19 @@ The Go conformance runner SHALL capture actual Go provider requests during repla
 - **THEN** the request comparison fails with a path mismatch and the request index
 
 ### Requirement: Order-insensitive JSON object comparison
-Request body comparison SHALL ignore JSON object field ordering by comparing decoded JSON values instead of raw request body bytes. The comparison SHALL preserve exact ordering for JSON arrays and for the sequence of request snapshots in `expected-requests.jsonl`, except tool declaration arrays SHALL be normalized by tool identity before comparison.
+Body comparison SHALL ignore JSON object field ordering and otherwise preserve fields, wire value types, array ordering and request sequence. Only declared provider request comparison rules may relax this equality.
 
 #### Scenario: Same object fields in different order
 - **WHEN** the expected and actual request bodies contain the same JSON object fields with the same values but in different serialized order
 - **THEN** the request input assertion passes
 
 #### Scenario: Ordered array differs
-- **WHEN** the expected and actual request bodies contain an array with the same elements in different order
+- **WHEN** the expected and actual request bodies differ only in the order of an application array, even one named `tools`
 - **THEN** the request input assertion fails
 
 #### Scenario: Tool declaration array differs only by order
-- **WHEN** the expected and actual request bodies contain a `tools` array with the same tool declarations in different order
-- **THEN** the request input assertion passes
+- **WHEN** the expected and actual provider request envelopes contain the same tool declarations in different order
+- **THEN** the request input assertion fails
 
 #### Scenario: Multi-step request order differs
 - **WHEN** the Go provider sends semantically matching requests in a different step order than the expected request snapshots
@@ -488,6 +512,12 @@ The replay server SHALL support a Bedrock framing mode that serves fixture lines
 - **WHEN** the replay server is in Bedrock mode for a multi-step case with `input-1.chunks.txt` and `input-2.chunks.txt`
 - **THEN** sequential requests receive the corresponding fixture as separate event-stream binary responses
 
+#### Scenario: Malformed Bedrock fixture fails before replay
+
+- **WHEN** a Bedrock streaming fixture contains an invalid, truncated, oversized, or unrepresentable fixture line
+- **THEN** the replay reader SHALL report the fixture path and line before serving any response for the case, without skipping or repairing the input
+- **AND** Go replay SHALL reject lines exceeding its JSON decoder's nesting limit; the TypeScript reader and recorder do not duplicate that limit
+
 #### Scenario: Anthropic replay unaffected
 
 - **WHEN** the replay server is in Anthropic SSE mode
@@ -495,7 +525,7 @@ The replay server SHALL support a Bedrock framing mode that serves fixture lines
 
 ### Requirement: Bedrock conformance Go test runner
 
-The system SHALL provide `test/conformance/bedrock/conformance_test.go` that discovers test cases under `test/conformance/bedrock/{upstream,recorded}/`, instantiates `bedrock.New(modelID, bedrock.WithBaseURL(replay.BaseURL))`, runs `StreamText` -> `ToUIMessageStream` with a deterministic ID generator, and compares the resulting UIMessageChunk sequence against `expected.jsonl`.
+The system SHALL provide `test/conformance/bedrock/conformance_test.go` that discovers test cases under `test/conformance/bedrock/{upstream,recorded}/`, instantiates `bedrock.New(modelID, bedrock.WithBaseURL(replay.BaseURL))`, and, for streaming cases, runs `StreamText` -> `ToUIMessageStream` with a deterministic ID generator and compares the resulting UIMessageChunk sequence against `expected.jsonl`.
 
 #### Scenario: Bedrock conformance pass
 
@@ -519,17 +549,23 @@ The system SHALL provide `test/conformance/bedrock/conformance_test.go` that dis
 
 ### Requirement: TypeScript recording and generation support Bedrock
 
-The TypeScript tools (`record.mts`, `generate.mts`) SHALL operate on Bedrock fixture directories. `record.mts` SHALL capture fixtures from real Bedrock APIs into `test/conformance/bedrock/recorded/`. `generate.mts` SHALL pipe fixtures from `test/conformance/bedrock/{upstream,recorded}/` through the upstream `@ai-sdk/amazon-bedrock` SDK to regenerate `expected.jsonl`.
+The TypeScript tools (`record.mts`, `generate.mts`) SHALL operate on Bedrock fixture directories. `record.mts` SHALL capture fixtures from real Bedrock APIs into `test/conformance/bedrock/recorded/`. `generate.mts` SHALL pipe fixtures from `test/conformance/bedrock/{upstream,recorded}/` through the upstream `@ai-sdk/amazon-bedrock` SDK to regenerate the expected output for each fixture's operation.
 
 #### Scenario: Record against Bedrock
 
 - **WHEN** the recorder runs with `--provider bedrock --scenario simple-text`
 - **THEN** it captures the raw event-stream JSON chunks as `input.chunks.txt` and the UIMessageChunk output as `expected.jsonl` under `test/conformance/bedrock/recorded/simple-text/`
 
+#### Scenario: Invalid or unrepresentable Bedrock capture
+
+- **WHEN** a Bedrock response includes a malformed or truncated binary frame, a bad CRC, or a frame that cannot be represented by the event-only JSONL format
+- **THEN** the recorder SHALL report the scenario, response step and frame location, and SHALL NOT replace any recording files for the case
+- **AND** it SHALL validate lines with the TypeScript replay reader before replacing recording files, preserving valid payload text except for insignificant line-break whitespace needed to fit JSONL
+
 #### Scenario: Generate Bedrock expected output
 
-- **WHEN** the generator runs with `--provider bedrock`
-- **THEN** it regenerates `expected.jsonl` for each test case under `test/conformance/bedrock/{upstream,recorded}/` using the upstream `@ai-sdk/amazon-bedrock` SDK with a deterministic ID generator
+- **WHEN** the generator runs with `--scenario bedrock/`
+- **THEN** it regenerates `expected.jsonl` for streaming cases and `expected-generate.json` for unary cases under `test/conformance/bedrock/{upstream,recorded}/` using the registered `@ai-sdk/amazon-bedrock` SDK
 
 ### Requirement: Bedrock recorded coverage of core paths
 
@@ -544,6 +580,12 @@ The recorded Bedrock fixtures SHALL cover at minimum: simple text generation, si
 
 - **WHEN** `mise run test-conformance` runs the `bedrock/recorded/tool-call` case
 - **THEN** the Go UIMessageChunk sequence exactly matches the upstream TypeScript `expected.jsonl` and includes a tool call chunk
+
+#### Scenario: Recorded ConverseStream tool result continuation
+
+- **WHEN** the replay runs a recorded two-step scenario in which ConverseStream first returns a function tool call and the SDK executes the fixture's deterministic tool
+- **THEN** the replay compares both requests, including the matching assistant `toolUse` and user `toolResult` with the same tool use ID in the second request
+- **AND** provider stream parts and UI chunks are compared against the pinned upstream, covering the tool input, UI tool output, and final text response
 
 #### Scenario: Parallel tool calls recorded fixture
 
@@ -679,14 +721,14 @@ The suite SHALL support deterministic provider-independent core orchestration/UI
 
 ### Requirement: OpenAI conformance provider directory
 
-The suite SHALL include `test/conformance/openai/` with `upstream/`, `recorded/` and conformance-build-tagged `conformance_test.go` auto-discovering cases through the shared runner. Tests SHALL instantiate OpenAI Responses pointed at replay via a base-URL request option with a deterministic ID generator, compare UIMessageChunk output with `expected.jsonl` and captured requests with `expected-requests.jsonl`.
+The suite SHALL include `test/conformance/openai/` with `upstream/`, `recorded/` and conformance-build-tagged `conformance_test.go` auto-discovering cases through the shared runner. Tests SHALL instantiate OpenAI Responses pointed at replay via a base-URL request option with a deterministic ID generator, compare the output against the golden for the fixture's operation and captured requests with `expected-requests.jsonl`.
 
 #### Scenario: OpenAI case auto-discovery
 - **WHEN** a new test case directory is added under `test/conformance/openai/upstream/` or `test/conformance/openai/recorded/`
 - **THEN** the OpenAI conformance test discovers and runs it without Go code changes
 
 #### Scenario: OpenAI conformance passes for matching output
-- **WHEN** the Go OpenAI provider produces a UIMessageChunk sequence identical to `expected.jsonl` and requests matching `expected-requests.jsonl`
+- **WHEN** the Go OpenAI provider produces output matching `expected.jsonl` for streaming or `expected-generate.json` for unary, and requests matching `expected-requests.jsonl`
 - **THEN** the OpenAI conformance test passes
 
 #### Scenario: Build tag gating for OpenAI cases
@@ -726,12 +768,13 @@ semantic equivalences SHALL be narrow and documented.
 The TypeScript recording and generation tools SHALL support the OpenAI provider:
 `createModel` SHALL construct an `@ai-sdk/openai` Responses model, the recording
 tool SHALL define the OpenAI base URL and require `OPENAI_API_KEY`, and the
-generation tool SHALL regenerate `expected.jsonl` and `expected-requests.jsonl`
-for OpenAI fixtures from committed inputs without API keys.
+generation tool SHALL regenerate `expected.jsonl` for streaming cases or
+`expected-generate.json` for unary cases, plus `expected-requests.jsonl`, from
+committed inputs without API keys.
 
 #### Scenario: Generate OpenAI goldens offline
 - **WHEN** `mise run generate-conformance` runs against committed OpenAI fixtures
-- **THEN** OpenAI `expected.jsonl` and `expected-requests.jsonl` are regenerated without any API key
+- **THEN** the request and operation-specific output goldens are regenerated without any API key
 
 #### Scenario: Record OpenAI fixtures requires key
 - **WHEN** the recording tool runs an OpenAI scenario without `OPENAI_API_KEY`
@@ -967,7 +1010,7 @@ Every streaming case of an enabled provider SHALL contain `expected-provider-par
 
 ### Requirement: Provider-parts golden scope
 
-Anthropic, Bedrock, OpenAI and OpenAI-compatible SHALL be enabled. Fixture inputs SHALL remain unmodified, and non-streaming operations SHALL NOT have a golden because they produce no stream parts.
+Anthropic, Bedrock, OpenAI and OpenAI-compatible SHALL be enabled. Fixture inputs SHALL remain unmodified, and non-streaming operations SHALL NOT have a provider-parts golden because they produce no stream parts.
 
 #### Scenario: Generate operation
 - **WHEN** a Bedrock case uses the non-streaming generate operation
@@ -996,3 +1039,75 @@ Scenarios that no recorded or upstream fixture exhibits MAY be covered by synthe
 #### Scenario: Expectations are regenerated on baseline upgrade
 - **WHEN** the generation workflow runs against a new registered baseline
 - **THEN** synthetic case expectations SHALL be regenerated from the upstream packages declared by that baseline
+
+### Requirement: Unary provider-result golden
+
+For Anthropic, Bedrock, OpenAI Responses and OpenAI-compatible Chat Completions, unary replay SHALL serve unchanged `input.response.json` as `application/json`. The registered `doGenerate` SHALL produce `expected-generate.json` offline. Go `DoGenerate` SHALL match ordered content, finish reason, usage, all provider metadata namespaces and warnings. The runner SHALL compare the single captured request with `expected-requests.jsonl`.
+
+#### Scenario: Unary result matches upstream
+- **WHEN** a unary fixture replays successfully
+- **THEN** the Go provider result matches the upstream golden, including both metadata namespaces when the provider emits both
+- **AND** the single captured provider request matches the pinned request snapshot
+
+#### Scenario: Unary input is missing
+- **WHEN** a unary fixture has no `input.response.json`
+- **THEN** replay fails instead of falling back to stream input
+
+#### Scenario: Unary golden is missing or unreadable
+- **WHEN** replay discovers a unary fixture without a readable result golden
+- **THEN** the test fails before calling the provider and identifies the expected file and regeneration command instead of skipping the fixture
+
+#### Scenario: Unary golden differs from the result
+- **WHEN** the fixture's golden is invalid or differs from the Go provider result
+- **THEN** the test fails even if the request snapshot matches
+
+#### Scenario: Unary request differs from its snapshot
+- **WHEN** the actual provider request differs from the snapshot or the request count is not one
+- **THEN** the test fails even if the result matches
+
+#### Scenario: Unary behavior is not representable
+- **WHEN** the registered upstream adapter returns a structured-output text selection not represented by the golden projection
+- **THEN** generation fails and identifies the unsupported result field
+
+#### Scenario: Live recorder refuses unary cases
+- **WHEN** the recorder is pointed at a fixture with `operation: generate`
+- **THEN** it rejects the operation without making a live request
+
+### Requirement: Complete request JSON
+The harness SHALL decode exactly one JSON value from each nonempty request body and each saved snapshot line.
+
+#### Scenario: Trailing content is not a request
+- **WHEN** otherwise valid JSON is followed by non-whitespace bytes or a second JSON value in the request body or snapshot line
+- **THEN** decoding fails
+
+### Requirement: Provider request comparison rules
+Tool results SHALL retain their wire shapes in captured and stored snapshots. Comparison MAY relax equality only for the two specified Anthropic Messages fields on POST requests. It SHALL NOT parse JSON encoded inside strings.
+
+#### Scenario: Missing hosted web search result age
+- **WHEN** the only difference is null versus absent `page_age` inside an Anthropic Messages assistant hosted web search result
+- **THEN** the request input assertion passes
+
+#### Scenario: Tool result shape or metadata differs
+- **WHEN** a tool-result string is replaced by a JSON value or a text block loses metadata
+- **THEN** the request input assertion fails
+
+#### Scenario: Bare Anthropic text block and shorthand
+- **WHEN** an Anthropic Messages user `tool_result` has either a scalar string or exactly one block with only `type: text` and the identical `text`
+- **THEN** the request input assertion passes without changing either stored representation
+
+#### Scenario: JSON-looking text is opaque
+- **WHEN** a tool-result string changes even if the old and new strings encode the same JSON object
+- **THEN** the request input assertion fails
+
+### Requirement: Offline Claude on Vertex differential
+
+Required conformance tests SHALL run the public Go and pinned TypeScript Claude on Vertex constructors with no network inference or external credentials. The outbound capture SHALL preserve the SDKs' actual route construction and compare the HTTP method, regional origin, escaped path, query, auth mode without credential values, and complete JSON request. A reused Anthropic Messages response SHALL be identified as shared protocol input, not as a Vertex recording or proof of live acceptance.
+
+#### Scenario: Unary and streaming managed requests
+- **WHEN** each SDK replays unary and streaming Anthropic Messages input through its Vertex constructor
+- **THEN** the differential verifies the distinct predict actions, the model in the path and not the body, Vertex version, messages and stream fields
+- **AND** it compares meaningful unary output, ordered stream parts, finish reason and final usage
+
+#### Scenario: Negative controls
+- **WHEN** the captured target falls back to direct Anthropic or selects the wrong predict action, or one replay loses a stream delta or final usage
+- **THEN** the same comparisons reject the corresponding route or output mismatch

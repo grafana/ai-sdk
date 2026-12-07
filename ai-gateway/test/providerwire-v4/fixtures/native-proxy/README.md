@@ -2,8 +2,10 @@
 
 The public certificate in `cert.pem` and public test key embedded in
 `native-provider-proxy.ts` let command integration tests reach local synthetic
-adapters while the BYOK implementation retains its fixed native HTTPS
-destinations. They are not provider credentials and must never be used outside tests.
+adapters while Gateway retains its fixed native HTTPS destinations. The
+`vertex-cert.pem` fixture reuses that public test key and names the Google
+OAuth and global Vertex hosts used by the operator-catalog test. These files
+are not provider credentials and must never be used outside tests.
 The embedded key uses the scanner's inline `trufflehog:ignore` tag; adding that
 comment inside a PEM file would break TLS parsing. The certificate has a test-only
 preamble outside its PEM block.

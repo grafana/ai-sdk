@@ -51,6 +51,7 @@ func (handler *handler) ServeHTTP(w http.ResponseWriter, request *http.Request) 
 		handler.errors.WriteHostError(w, host.ErrorPermission)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	models, err := safeList(request.Context(), lister)
 	if errors.Is(err, execution.ErrCatalogConfiguration) {
 		handler.errors.WriteHostError(w, host.ErrorCatalogConfiguration)

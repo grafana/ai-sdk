@@ -15,14 +15,21 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import type {
+  LanguageModelV4CallOptions,
+  LanguageModelV4GenerateResult,
+  LanguageModelV4Prompt,
+} from "@ai-sdk/provider";
 import {
   convertToModelMessages,
   streamText,
   stepCountIs,
   type LanguageModelUsage,
 } from "ai";
+import { replayBedrockFixture } from "./bedrock-framing.mts";
 import { generateAnthropicStreamParts } from "./anthropic-stream-parts.mts";
 import { generateAnthropicUnary } from "./anthropic-unary.mts";
+import { generateOpenAICompatibleToolArguments } from "./openai-compatible-tool-arguments.mts";
 import { generateAnthropicPromptConversion } from "./anthropic-prompt-conversion.mts";
 import {
   PROVIDER_PARTS_FILE,
@@ -50,17 +57,17 @@ const CONFORMANCE_ROOT = resolve(__dirname, "..");
 
 // --- Fixtures ---
 
-function loadFixtures(dir: string): string[] {
+function loadFixturePaths(dir: string): string[] {
   const singlePath = join(dir, "input.chunks.txt");
   if (existsSync(singlePath)) {
-    return [readFileSync(singlePath, "utf8")];
+    return [singlePath];
   }
 
   const fixtures: string[] = [];
   for (let i = 1; ; i++) {
     const path = join(dir, `input-${i}.chunks.txt`);
     if (!existsSync(path)) break;
-    fixtures.push(readFileSync(path, "utf8"));
+    fixtures.push(path);
   }
   return fixtures;
 }
@@ -74,82 +81,12 @@ function extractEventType(json: string): string {
   }
 }
 
-function loadGenerateFixture(dir: string): string {
-  return readFileSync(join(dir, "input.response.json"), "utf8");
-}
-
 function fixtureToSSE(fixture: string): string {
   return fixture
     .split("\n")
     .filter(Boolean)
     .map((line) => `event: ${extractEventType(line)}\ndata: ${line}\n\n`)
     .join("");
-}
-
-// --- Bedrock binary event-stream framing ---
-
-const CRC_TABLE = (() => {
-  const t = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let j = 0; j < 8; j++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    t[i] = c >>> 0;
-  }
-  return t;
-})();
-
-function crc32(buf: Uint8Array): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function encodeBedrockHeader(name: string, value: string): Buffer {
-  const nameBytes = Buffer.from(name, "ascii");
-  const valueBytes = Buffer.from(value, "utf8");
-  const len = Buffer.alloc(2);
-  len.writeUInt16BE(valueBytes.length, 0);
-  return Buffer.concat([Buffer.from([nameBytes.length]), nameBytes, Buffer.from([7]), len, valueBytes]);
-}
-
-function encodeBedrockFrame(eventType: string, payload: Buffer): Buffer {
-  const headers = Buffer.concat([
-    encodeBedrockHeader(":message-type", "event"),
-    encodeBedrockHeader(":event-type", eventType),
-    encodeBedrockHeader(":content-type", "application/json"),
-  ]);
-  const headersLen = headers.length;
-  const totalLen = 8 + 4 + headersLen + payload.length + 4;
-
-  const prelude = Buffer.alloc(8);
-  prelude.writeUInt32BE(totalLen, 0);
-  prelude.writeUInt32BE(headersLen, 4);
-  const preludeCRC = Buffer.alloc(4);
-  preludeCRC.writeUInt32BE(crc32(new Uint8Array(prelude)), 0);
-
-  const upToMsgCRC = Buffer.concat([prelude, preludeCRC, headers, payload]);
-  const msgCRC = Buffer.alloc(4);
-  msgCRC.writeUInt32BE(crc32(new Uint8Array(upToMsgCRC)), 0);
-
-  return Buffer.concat([upToMsgCRC, msgCRC]);
-}
-
-function fixtureToBedrockEventStream(fixture: string): Buffer {
-  const frames: Buffer[] = [];
-  for (const line of fixture.split("\n").filter(Boolean)) {
-    let wrapper: Record<string, unknown>;
-    try {
-      wrapper = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const keys = Object.keys(wrapper);
-    if (keys.length !== 1) continue;
-    const eventType = keys[0];
-    const payload = Buffer.from(JSON.stringify(wrapper[eventType]), "utf8");
-    frames.push(encodeBedrockFrame(eventType, payload));
-  }
-  return Buffer.concat(frames);
 }
 
 // --- Replay Server ---
@@ -162,14 +99,14 @@ function framingFor(provider: string): Framing {
 
 async function startReplayServer(
   providerName: string,
-  fixtures: string[],
+  fixturePaths: string[],
   framing: Framing
 ): Promise<{ port: number; close: () => Promise<void>; requests: RequestSnapshot[] }> {
   let callIndex = 0;
   const responses: (string | Buffer)[] =
     framing === "bedrock"
-      ? fixtures.map(fixtureToBedrockEventStream)
-      : fixtures.map(fixtureToSSE);
+      ? fixturePaths.map(path => replayBedrockFixture(readFileSync(path), path))
+      : fixturePaths.map(path => fixtureToSSE(readFileSync(path, "utf8")));
   const contentType =
     framing === "bedrock" ? "application/vnd.amazon.eventstream" : "text/event-stream";
   const requests: RequestSnapshot[] = [];
@@ -220,7 +157,7 @@ async function startReplayServer(
 
 async function startGenerateReplayServer(
   providerName: string,
-  fixture: string,
+  fixture: Buffer,
 ): Promise<{ port: number; close: () => Promise<void>; requests: RequestSnapshot[] }> {
   const requests: RequestSnapshot[] = [];
   let served = false;
@@ -345,31 +282,28 @@ function createModel(
 
 // --- Generate Expected Output ---
 
-function generateResultSnapshot(result: any): Record<string, unknown> {
-  const bedrockMetadata = result.providerMetadata?.bedrock;
+function generateResultSnapshot(result: LanguageModelV4GenerateResult): Record<string, unknown> {
+  const { content, finishReason, usage, providerMetadata, warnings } = result;
   return {
-    content: result.content,
-    finishReason: result.finishReason,
-    usage: result.usage,
-    ...(bedrockMetadata ? { providerMetadata: { bedrock: bedrockMetadata } } : {}),
-    ...(result.warnings?.length ? { warnings: result.warnings } : {}),
+    content,
+    finishReason,
+    usage,
+    ...(providerMetadata && Object.keys(providerMetadata).length ? { providerMetadata } : {}),
+    ...(warnings.length ? { warnings } : {}),
   };
 }
 
 async function generateExpectedResponse(tc: TestCase): Promise<void> {
   const cfg = loadConfig(tc.dir);
-  if (tc.provider !== "bedrock") {
-    throw new Error("operation: generate is currently supported only for Bedrock");
-  }
   const unsupported = unsupportedGenerateFields(cfg);
   if (unsupported.length > 0) {
     throw new Error(`operation: generate does not support: ${unsupported.join(", ")}`);
   }
-  const fixture = loadGenerateFixture(tc.dir);
+  const fixture = readFileSync(join(tc.dir, "input.response.json"));
   const { port, close, requests } = await startGenerateReplayServer(tc.provider, fixture);
 
   try {
-    const model = createModel(tc.provider, cfg.model, port) as any;
+    const model = createModel(tc.provider, cfg.model, port);
     const prompt = cfg.messages
       ? [
           ...(cfg.system ? [{ role: "system", content: cfg.system }] : []),
@@ -382,7 +316,7 @@ async function generateExpectedResponse(tc: TestCase): Promise<void> {
             content: [{ type: "text", text: cfg.prompt ?? "test" }],
           },
         ];
-    const responseFormat = cfg.responseFormat
+    const responseFormat: LanguageModelV4CallOptions["responseFormat"] = cfg.responseFormat
       ? {
           type: "json",
           schema: cfg.responseFormat.schema,
@@ -394,12 +328,20 @@ async function generateExpectedResponse(tc: TestCase): Promise<void> {
       : undefined;
 
     const result = await model.doGenerate({
-      prompt,
+      prompt: prompt as LanguageModelV4Prompt,
       ...(responseFormat ? { responseFormat } : {}),
-      ...(cfg.providerOptions ? { providerOptions: cfg.providerOptions } : {}),
+      ...(cfg.providerOptions
+        ? { providerOptions: cfg.providerOptions as LanguageModelV4CallOptions["providerOptions"] }
+        : {}),
       ...(cfg.headers ? { headers: cfg.headers } : {}),
     });
 
+    if (requests.length !== 1) {
+      throw new Error(`expected one unary request, got ${requests.length}`);
+    }
+    if (result.structuredOutputText !== undefined) {
+      throw new Error("unary result field structuredOutputText is not supported by the golden projection");
+    }
     writeFileSync(
       join(tc.dir, "expected-generate.json"),
       JSON.stringify(generateResultSnapshot(result), null, 2) + "\n",
@@ -486,16 +428,16 @@ async function generateExpected(tc: TestCase): Promise<void> {
     await generateExpectedResponse(tc);
     return;
   }
-  const fixtures = loadFixtures(tc.dir);
+  const fixturePaths = loadFixturePaths(tc.dir);
 
-  if (fixtures.length === 0) {
+  if (fixturePaths.length === 0) {
     console.error(`  SKIP: no fixture files found`);
     return;
   }
 
   const { port, close, requests } = await startReplayServer(
     tc.provider,
-    fixtures,
+    fixturePaths,
     framingFor(tc.provider)
   );
 
@@ -535,8 +477,11 @@ async function generateExpected(tc: TestCase): Promise<void> {
     const chunks: unknown[] = [];
     const normalizeSourceId =
       tc.provider === "openai" ? createSourceIdNormalizer() : (chunk: unknown) => chunk;
-    const objectPromise = output
-      ? Promise.resolve(result.output).catch((err: unknown) => ({ __error: String(err) }))
+    const objectPromise = output && !cfg.expectOutputValidationError
+      ? Promise.resolve(result.output).then(
+          value => ({ value }),
+          (err: unknown) => ({ error: String(err) }),
+        )
       : undefined;
     const usagePath = join(tc.dir, "expected-usage.json");
     const usagePromise = existsSync(usagePath)
@@ -559,18 +504,25 @@ async function generateExpected(tc: TestCase): Promise<void> {
       writeFileSync(usagePath, JSON.stringify(await usagePromise, null, 2) + "\n");
     }
 
-    if (objectPromise) {
-      const obj = await objectPromise;
-      const objectPath = join(tc.dir, "expected-object.json");
-      if (obj && typeof obj === "object" && "__error" in obj) {
-        rmSync(objectPath, { force: true });
-        console.log(`  OK: ${chunks.length} chunks, ${requests.length} request(s) -> expected.jsonl + expected-requests.jsonl (output validation failed: ${obj.__error})`);
-      } else {
-        writeFileSync(objectPath, JSON.stringify(obj, null, 2) + "\n");
-        console.log(`  OK: ${chunks.length} chunks, ${requests.length} request(s) -> expected.jsonl + expected-requests.jsonl + expected-object.json`);
-      }
+    const objectPath = join(tc.dir, "expected-object.json");
+    const objectResult = await objectPromise;
+    const outputError = objectResult && "error" in objectResult ? objectResult.error : undefined;
+    const obj = objectResult && "value" in objectResult ? objectResult.value : undefined;
+    const snapshots = `  OK: ${chunks.length} chunks, ${requests.length} request(s) -> expected.jsonl + expected-requests.jsonl`;
+    if (cfg.expectOutputValidationError) {
+      rmSync(objectPath, { force: true });
+      console.log(`${snapshots} (no parsed output golden; Go asserts schema rejection)`);
+    } else if (cfg.assertOutputValue && (obj == null || outputError !== undefined)) {
+      rmSync(objectPath, { force: true });
+      throw new Error(`assertOutputValue requires non-null parsed output: ${outputError ?? "none produced"}`);
+    } else if (outputError !== undefined) {
+      rmSync(objectPath, { force: true });
+      console.log(`${snapshots} (output validation failed: ${outputError})`);
+    } else if (objectPromise) {
+      writeFileSync(objectPath, JSON.stringify(obj, null, 2) + "\n");
+      console.log(`${snapshots} + expected-object.json`);
     } else {
-      console.log(`  OK: ${chunks.length} chunks, ${requests.length} request(s) -> expected.jsonl + expected-requests.jsonl`);
+      console.log(snapshots);
     }
   } finally {
     await close();
@@ -588,7 +540,8 @@ async function main() {
   const includeStreamParts = matchesFilter("anthropic-stream-parts");
   const includeUnary = matchesFilter("anthropic-unary");
   const includePromptConversion = matchesFilter("anthropic-prompt-conversion");
-  const includeSynthetic = includeStreamParts || includeUnary || includePromptConversion;
+  const includeCompatibleToolArguments = matchesFilter("openai-compatible-tool-arguments");
+  const includeSynthetic = includeStreamParts || includeUnary || includePromptConversion || includeCompatibleToolArguments;
 
   if (scenarioFilter) {
     cases = cases.filter((tc) => tc.name.includes(scenarioFilter));
@@ -620,6 +573,7 @@ async function main() {
     if (includeStreamParts) await generateAnthropicStreamParts();
     if (includeUnary) await generateAnthropicUnary();
     if (includePromptConversion) await generateAnthropicPromptConversion();
+    if (includeCompatibleToolArguments) await generateOpenAICompatibleToolArguments();
   } catch (err) {
     console.error(`  ERROR: ${err}`);
     errors++;

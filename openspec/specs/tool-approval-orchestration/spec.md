@@ -3,9 +3,7 @@
 ## Purpose
 
 Define local and provider-executed tool approval orchestration for streaming and generate flows, including approval configuration, pending approval emission, resumed approval responses, provider prompt validation, UI message chunks, and multi-step behavior.
-
 ## Requirements
-
 ### Requirement: Tool approval configuration
 
 Tool.NeedsApproval SHALL configure local approval: unset requires none; static always requires it; dynamic receives json.RawMessage input and ToolExecutionOptions and returns whether user approval is needed. Dynamic errors SHALL surface via normal stream error and SHALL prevent execution.
@@ -46,7 +44,7 @@ Tool.NeedsApproval SHALL configure local approval: unset requires none; static a
 - **WHEN** call-level approval policy returns denied for a local tool call
 - **THEN** `StreamText` SHALL emit automatic approval request and approval response events
 - **AND** it SHALL NOT execute the tool
-- **AND** the synthetic execution-denied result SHALL preserve the denial reason
+- **AND** the synthetic execution-denied result SHALL preserve the denial reason in model history without adding a public StepResult.ToolResults entry
 
 ### Requirement: Call-level approval policy overrides tool approval
 
@@ -310,3 +308,27 @@ Provider calls/results/approval events SHALL retain existing handling except tha
 - **THEN** no tool or approval event from that response SHALL reach consumers
 - **AND** no local approval or execution effect SHALL run for that response
 - **AND** withholding SHALL NOT imply undoing work already performed by the provider
+
+### Requirement: User approval request reasons survive public projections
+
+A user-approval policy's nonempty Reason SHALL be preserved verbatim on ToolApprovalRequest, StreamToolApprovalRequest, the tool-approval-request UI chunk, collected content and response-message approval parts in StreamText and GenerateText. Frontend assembly SHALL expose it as approval.requestReason, and conversion back to model history SHALL preserve it as reason. The reason SHALL NOT participate in approval signing. Automatic approved and denied decisions SHALL keep their reason on the response rather than the request.
+
+The existing Go policy string treats an absent and explicitly empty reason as the same zero value and SHALL omit both. This is an existing representation boundary relative to upstream's optional string, which can retain a supplied empty string; this change does not redesign policy inputs.
+
+#### Scenario: A policy explains why review is needed
+- **WHEN** a policy returns user-approval with Reason `over budget`
+- **THEN** all request projections SHALL contain `over budget`
+- **AND** the tool SHALL remain pending without executing
+
+#### Scenario: No request explanation
+- **WHEN** a user-approval policy has a zero-value Reason
+- **THEN** serialized request projections SHALL omit reason
+
+#### Scenario: Request reason does not alter signatures
+- **WHEN** the same signed call and approval identifiers are used with different request reasons
+- **THEN** the signatures SHALL be equal and remain valid
+
+#### Scenario: Automatic decision reasons stay on responses
+- **WHEN** a policy automatically approves or denies with a reason
+- **THEN** the approval request SHALL omit reason
+- **AND** the approval response SHALL preserve that reason

@@ -29,6 +29,7 @@ export function TargetFields({ title, field, target, providers, errors, onChange
   }
   const providerError = errors[`${field}.provider`];
   const modelError = errors[`${field}.model`];
+  const hasPolicies = target.skills != null || target.serverFallbacks != null;
 
   return (
     <div className={s.row}>
@@ -45,7 +46,7 @@ export function TargetFields({ title, field, target, providers, errors, onChange
           value={target.provider || null}
           placeholder="Choose a provider"
           invalid={providerError !== undefined}
-          disabled={disabled}
+          disabled={disabled || hasPolicies}
           onChange={(option) => onChange({ ...target, provider: option.value })}
           onBlur={() => onLeave?.(`${field}.provider`)}
         />
@@ -53,6 +54,7 @@ export function TargetFields({ title, field, target, providers, errors, onChange
       <Field
         className={s.model}
         label={`${title} model`}
+        description={hasPolicies ? 'Use the ModelCatalog API to change a target with Anthropic policies.' : undefined}
         invalid={modelError !== undefined}
         error={modelError}
         noMargin
@@ -62,7 +64,7 @@ export function TargetFields({ title, field, target, providers, errors, onChange
           value={target.model}
           placeholder="The provider's model ID"
           invalid={modelError !== undefined}
-          disabled={disabled}
+          disabled={disabled || hasPolicies}
           onChange={(event) => onChange({ ...target, model: event.currentTarget.value })}
           onBlur={() => onLeave?.(`${field}.model`)}
         />

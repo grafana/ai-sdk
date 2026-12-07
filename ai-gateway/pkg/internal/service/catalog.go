@@ -1,9 +1,11 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"
@@ -19,6 +21,7 @@ import (
 )
 
 type modelConstructor func(config nativemodel.Config, modelID string, client *http.Client) provider.LanguageModel
+type vertexConstructor func(instance string, account config.ResolvedVertex, publisher catalog.VertexPublisher, modelID string) (provider.LanguageModel, error)
 
 // ModelFactory gives one lower model its logical identity, without changing it.
 // The lower model may be a fallback chain. Logical observers are not applied
@@ -30,9 +33,13 @@ type ModelFactory func(canonicalID string, lower provider.LanguageModel) (provid
 // request's routing controls can compose them.
 type Catalog struct {
 	catalog.Catalog
-	routes   map[string]physicalRoute
-	factory  ModelFactory
-	physical *PhysicalAttemptSink
+	routes        map[string]physicalRoute
+	factory       ModelFactory
+	physical      *PhysicalAttemptSink
+	unlisted      config.File
+	accounts      map[string]config.ResolvedProvider
+	keys          []string
+	buildUnlisted func(config.Primary) (provider.LanguageModel, error)
 }
 
 // physicalRoute is one configured route's candidates in configured order.
@@ -42,11 +49,18 @@ type physicalRoute struct {
 }
 
 // BuildCatalog constructs every configured model exactly once.
-func BuildCatalog(file config.File, providers map[string]config.ResolvedProvider, client *http.Client, factory ModelFactory, physical ...*PhysicalAttemptSink) (*Catalog, error) {
-	return buildCatalog(file, providers, client, nativemodel.NewAnthropic, factory, physical...)
+func BuildCatalog(ctx context.Context, file config.File, providers map[string]config.ResolvedProvider, client *http.Client, factory ModelFactory, physical ...*PhysicalAttemptSink) (*Catalog, error) {
+	vertex := func(_ string, account config.ResolvedVertex, publisher catalog.VertexPublisher, modelID string) (provider.LanguageModel, error) {
+		return nativemodel.NewVertex(ctx, account, publisher, modelID, client)
+	}
+	return buildOperatorCatalog(file, providers, client, nativemodel.NewAnthropic, vertex, factory, physical...)
 }
 
 func buildCatalog(file config.File, providers map[string]config.ResolvedProvider, client *http.Client, construct modelConstructor, factory ModelFactory, physical ...*PhysicalAttemptSink) (*Catalog, error) {
+	return buildOperatorCatalog(file, providers, client, construct, nil, factory, physical...)
+}
+
+func buildOperatorCatalog(file config.File, providers map[string]config.ResolvedProvider, client *http.Client, construct modelConstructor, vertex vertexConstructor, factory ModelFactory, physical ...*PhysicalAttemptSink) (*Catalog, error) {
 	if factory == nil {
 		return nil, fmt.Errorf("gateway service: model factory is required")
 	}
@@ -74,7 +88,14 @@ func buildCatalog(file config.File, providers map[string]config.ResolvedProvider
 			if descriptor.ServerFallbacks != nil && providerConfig.Type != "anthropic" {
 				return nil, fmt.Errorf("gateway service: model %q sets server fallbacks on a provider that is not anthropic", id)
 			}
-			candidate, identity, err := newCandidate(providerConfig, descriptor, anthropicPolicy(descriptor), client, construct)
+			var candidate provider.LanguageModel
+			var identity catalog.ConfiguredCandidate
+			var err error
+			if providerConfig.Type == "vertex" {
+				candidate, identity, err = newVertexCandidate(providerConfig.Vertex, descriptor, vertex)
+			} else {
+				candidate, identity, err = newCandidate(providerConfig, descriptor, anthropicPolicy(descriptor), client, construct)
+			}
 			if errors.Is(err, errNilCandidate) {
 				return nil, fmt.Errorf("gateway service: constructing model %q returned nil", id)
 			}
@@ -111,16 +132,95 @@ func buildCatalog(file config.File, providers map[string]config.ResolvedProvider
 	if err != nil {
 		return nil, err
 	}
-	return &Catalog{Catalog: static, routes: routes, factory: factory, physical: sink}, nil
+	c := &Catalog{Catalog: static, routes: routes, factory: factory, physical: sink}
+	for name, configured := range file.Providers {
+		if !configured.ServeAllModels {
+			continue
+		}
+		account, ok := providers[name]
+		if !ok || account.APIKey == "" {
+			return nil, fmt.Errorf("gateway service: provider %q is unresolved", name)
+		}
+		if c.accounts == nil {
+			c.accounts = make(map[string]config.ResolvedProvider)
+			c.unlisted.Providers = make(map[string]config.Provider)
+		}
+		c.accounts[name] = account
+		configured.ModelBlocklist = slices.Clone(configured.ModelBlocklist)
+		c.unlisted.Providers[name] = configured
+	}
+	if len(c.accounts) != 0 {
+		for _, account := range providers {
+			c.keys = append(c.keys, account.APIKey)
+		}
+		c.buildUnlisted = func(descriptor config.Primary) (provider.LanguageModel, error) {
+			candidate, _, err := newCandidate(c.accounts[descriptor.Provider], descriptor, nativeoptions.AnthropicPolicy{}, client, construct)
+			return candidate, err
+		}
+	}
+	return c, nil
+}
+
+// IsListed reports whether id is a listed canonical ID.
+func (c *Catalog) IsListed(id string) bool {
+	_, listed := c.routes[id]
+	return listed
+}
+
+// ResolveModel returns a prebuilt listed model or constructs one eligible unlisted candidate.
+func (c *Catalog) ResolveModel(ctx context.Context, id string) (catalog.ResolvedModel, error) {
+	listed, err := c.Catalog.ResolveModel(ctx, id)
+	if !errors.Is(err, catalog.ErrUnknownModel) {
+		return listed, err
+	}
+	group, err := unlistedGroup(c.unlisted, id)
+	if err != nil {
+		return catalog.ResolvedModel{}, err
+	}
+	lower, err := c.buildUnlisted(group.descriptors[0])
+	if err != nil {
+		return catalog.ResolvedModel{}, err
+	}
+	model, err := c.factory(id, lower)
+	if err != nil {
+		return catalog.ResolvedModel{}, err
+	}
+	if model == nil {
+		return catalog.ResolvedModel{}, fmt.Errorf("gateway service: composing model %q returned nil", id)
+	}
+	return catalog.ResolvedModel{ID: id, Model: model, Candidates: group.candidates}, nil
 }
 
 var errNilCandidate = errors.New("gateway service: constructing a candidate returned nil")
+
+func newVertexCandidate(account *config.ResolvedVertex, descriptor config.Primary, construct vertexConstructor) (provider.LanguageModel, catalog.ConfiguredCandidate, error) {
+	authConfigured := account != nil &&
+		(account.Auth == config.VertexServiceAccount && account.ServiceAccountKey != "" ||
+			account.Auth == config.VertexDeploymentIdentity && account.ServiceAccountKey == "")
+	if !authConfigured || construct == nil || descriptor.Skills != nil || descriptor.ServerFallbacks != nil {
+		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: Vertex provider %q is invalid", descriptor.Provider)
+	}
+	publisher := descriptor.VertexPublisher()
+	if err := config.ValidateVertexTarget(publisher, descriptor.Model); err != nil {
+		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: Vertex provider %q: %w", descriptor.Provider, err)
+	}
+	candidate, err := construct(descriptor.Provider, *account, publisher, descriptor.Model)
+	if err != nil {
+		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: constructing Vertex provider %q failed", descriptor.Provider)
+	}
+	if candidate == nil {
+		return nil, catalog.ConfiguredCandidate{}, errNilCandidate
+	}
+	guarded := nativeoptions.Model{LanguageModel: vertexModel{LanguageModel: candidate}, Validate: nativeoptions.Vertex}
+	model := execution.Translate(guarded, execution.Target{Type: execution.TargetAnthropic, ModelID: descriptor.Model})
+	return model, catalog.ConfiguredCandidate{ProviderInstance: descriptor.Provider, Provider: "vertex", ModelID: descriptor.Model, Publisher: publisher}, nil
+}
 
 // newCandidate constructs the physical model of one configured candidate and
 // returns it with its configured identity. An anthropic candidate validates
 // its call options under policy.
 func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Primary, policy nativeoptions.AnthropicPolicy, client *http.Client, construct modelConstructor) (provider.LanguageModel, catalog.ConfiguredCandidate, error) {
-	if providerConfig.APIKey == "" {
+	if providerConfig.APIKey == "" || descriptor.Publisher != nil {
 		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: provider %q is invalid", descriptor.Provider)
 	}
 	var candidate provider.LanguageModel
@@ -135,7 +235,7 @@ func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Prim
 		if providerConfig.BaseURL == "" {
 			return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: provider %q is invalid", descriptor.Provider)
 		}
-		candidate = openaicompatible.New(descriptor.Model,
+		options := []openaicompatible.Option{
 			openaicompatible.WithAPIKey(providerConfig.APIKey),
 			openaicompatible.WithBaseURL(providerConfig.BaseURL),
 			openaicompatible.WithHTTPClient(client),
@@ -143,7 +243,11 @@ func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Prim
 			openaicompatible.WithStructuredOutputs(providerConfig.SupportsStructuredOutputs),
 			// ProviderWire finish parts carry usage, so streams must request it.
 			openaicompatible.WithIncludeUsage(true),
-		)
+		}
+		if providerConfig.UseMaxCompletionTokens {
+			options = append(options, openaicompatible.WithRequestTransform(useMaxCompletionTokens))
+		}
+		candidate = openaicompatible.New(descriptor.Model, options...)
 		providerName := candidate.Provider()
 		validateOptions = func(options provider.CallOptions) error {
 			return nativeoptions.Compatible(options, providerName)
@@ -163,6 +267,16 @@ func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Prim
 	}
 	identity := catalog.ConfiguredCandidate{ProviderInstance: descriptor.Provider, Provider: providerSlug(providerConfig.Type, providerConfig.ProviderName), ModelID: descriptor.Model}
 	return execution.Translate(candidate, target), identity, nil
+}
+
+func useMaxCompletionTokens(body map[string]any) (map[string]any, error) {
+	if limit, ok := body["max_tokens"]; ok {
+		if _, explicit := body["max_completion_tokens"]; !explicit {
+			body["max_completion_tokens"] = limit
+		}
+		delete(body, "max_tokens")
+	}
+	return body, nil
 }
 
 // providerSlug returns a configured provider's slug in discovery and routing:

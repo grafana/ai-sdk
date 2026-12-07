@@ -74,12 +74,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.writeFailure(w, failure)
 		return
 	}
-	var wire wireRequest
-	if err := json.Unmarshal(validated.body, &wire); err != nil {
-		h.writeFailure(w, invalidMappingFailure())
-		return
-	}
-	options, failure := mapRequest(wire)
+	options, failure := mapWireRequest(validated.body)
 	if failure != nil {
 		h.writeFailure(w, failure)
 		return

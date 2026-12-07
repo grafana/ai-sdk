@@ -16,9 +16,9 @@ import { parseJsonEventStream, safeValidateTypes } from "@ai-sdk/provider-utils"
 import { buildGoClientCapture, captureGoClient } from "./go-client-capture";
 import { fileInputGoldenCase } from "./request-cases";
 import { validateStreamEvent, validateUnarySuccess } from "./schema";
-import { generateText, Output, jsonSchema, stepCountIs, streamText, tool, uiMessageChunkSchema, wrapLanguageModel } from "ai";
+import { generateText, Output, isToolUIPart, jsonSchema, readUIMessageStream, simulateReadableStream, stepCountIs, streamText, tool, uiMessageChunkSchema, wrapLanguageModel, type UIMessage } from "ai";
 import packageManifest from "./package.json" with { type: "json" };
-import { buildTools, loadConfig, mockId, normalizeRequestSnapshot, writeRequestSnapshots } from "../../../test/conformance/tools/common.mts";
+import { buildTools, loadConfig, mockId, normalizeRequestSnapshot, orderFixtureMockResult, parseRequestSnapshots, requestSnapshotForComparison } from "../../../test/conformance/tools/common.mts";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = resolve(TEST_DIR, "testserver");
@@ -778,7 +778,7 @@ describe("authentic metadata replay with unchanged direct expectations", () => {
       const prompt = cfg.prompt ?? CONFORMANCE_DEFAULT_PROMPT;
       const lines = (name: string) => readFileSync(join(dir, name), "utf8").trim().split("\n").map(line => JSON.parse(line));
       const expectedChunks = lines("expected.jsonl");
-      const expectedRequests = lines("expected-requests.jsonl");
+      const expectedRequests = parseRequestSnapshots(readFileSync(join(dir, "expected-requests.jsonl"), "utf8"));
       const captured = async () => await (await fetch(`${baseURL}/recorded-usage/${fixture.id}/requests`)).json() as { count: number; requests: Array<{ method: string; url: string; headers: Record<string, string[]>; body: string }> };
       const before = (await captured()).count;
       const result = streamText({ model: createGateway({ apiKey: "runtime-test-key", baseURL: `${baseURL}/recorded-usage` })(fixture.id), prompt, ...(cfg.system ? { instructions: cfg.system } : {}), tools: buildTools(cfg.tools, cfg.providerTools), providerOptions: cfg.providerOptions as LanguageModelV4CallOptions["providerOptions"], stopWhen: stepCountIs(cfg.stopWhenStepCount ?? 1), maxRetries: 0, _internal: { generateId: mockId("id") } });
@@ -787,28 +787,98 @@ describe("authentic metadata replay with unchanged direct expectations", () => {
       assert.deepEqual(actualChunks, expectedChunks);
       const definitions = Object.entries(cfg.tools ?? {}).map(([name, definition]) => ({ type: "function", name, description: definition.description, inputSchema: definition.inputSchema, ...(definition.strict != null ? { strict: definition.strict } : {}), ...(definition.providerOptions ? { providerOptions: definition.providerOptions } : {}) }));
       const providerDefinitions = Object.entries(cfg.providerTools ?? {}).map(([name, definition]) => ({ type: "provider", name, id: definition.id, ...(definition.args ? { args: definition.args } : {}) }));
-      const go = await captureGoClient(goClientBinary, { baseURL: `${baseURL}/recorded-usage`, accessToken: "runtime-test-key", modelID: fixture.id, mode: "recorded-ui", instructions: cfg.system ?? "", steps: cfg.stopWhenStepCount ?? 1, toolResults: Object.fromEntries(Object.entries(cfg.tools ?? {}).map(([name, definition]) => [name, definition.mockResults ?? []])), options: { prompt: [{ role: "user", content: [{ type: "text", text: prompt }] }], providerOptions: cfg.providerOptions, tools: [...definitions, ...providerDefinitions] } });
+      const go = await captureGoClient(goClientBinary, { baseURL: `${baseURL}/recorded-usage`, accessToken: "runtime-test-key", modelID: fixture.id, mode: "recorded-ui", instructions: cfg.system ?? "", steps: cfg.stopWhenStepCount ?? 1, toolResults: Object.fromEntries(Object.entries(cfg.tools ?? {}).map(([name, definition]) => [name, (definition.mockResults ?? []).map(orderFixtureMockResult)])), options: { prompt: [{ role: "user", content: [{ type: "text", text: prompt }] }], providerOptions: cfg.providerOptions, tools: [...definitions, ...providerDefinitions] } });
       assert.equal(go.error, undefined);
       assert.deepEqual(go.chunks, expectedChunks);
       const requests = (await captured()).requests.slice(before);
       assert.equal(requests.length, expectedRequests.length * 2);
       const normalized = requests.map(request => normalizeRequestSnapshot(fixture.family, request, request.body));
-      const snapshotDir = mkdtempSync(join(tmpdir(), "gateway-metadata-replay-"));
-      try {
-        const expected = readFileSync(join(dir, "expected-requests.jsonl"), "utf8");
-        for (const [client, snapshots] of [
-          ["typescript", normalized.slice(0, expectedRequests.length)],
-          ["go", normalized.slice(expectedRequests.length)],
-        ] as const) {
-          const path = join(snapshotDir, `${client}.jsonl`);
-          writeRequestSnapshots(path, snapshots);
-          assert.equal(readFileSync(path, "utf8"), expected, `${client} native request snapshots`);
-        }
-      } finally {
-        rmSync(snapshotDir, { recursive: true, force: true });
+      const project = (snapshot: (typeof normalized)[number]) => requestSnapshotForComparison(fixture.family, snapshot);
+      for (const [client, snapshots] of [
+        ["typescript", normalized.slice(0, expectedRequests.length)],
+        ["go", normalized.slice(expectedRequests.length)],
+      ] as const) {
+        assert.deepEqual(snapshots.map(project), expectedRequests.map(project), `${client} native request snapshots`);
       }
     });
   }
+});
+
+describe("synthetic interrupted stream through the real handler", () => {
+  const modelID = "stream-interrupted";
+
+  it("preserves partial blocks and the interrupted finish in SSE and both Gateway clients", async () => {
+    const response = await fetch(`${baseURL}/providerwire-v4/language-model`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "ai-language-model-specification-version": "4",
+        "ai-language-model-id": modelID,
+        "ai-language-model-streaming": "true",
+      },
+      body: JSON.stringify({ prompt: [] }),
+    });
+    assert.equal(response.status, 200);
+    const frames = (await response.text()).trimEnd().split("\n\n").map(frame => {
+      assert.ok(frame.startsWith("data: "));
+      return JSON.parse(frame.slice("data: ".length));
+    });
+    for (const frame of frames) assert.equal(validateStreamEvent(frame), true, JSON.stringify(validateStreamEvent.errors));
+    assert.deepEqual(frames, [
+      { type: "stream-start", warnings: [] },
+      { type: "text-start", id: "text" },
+      { type: "text-delta", id: "text", delta: "Partial answer" },
+      { type: "reasoning-start", id: "reasoning" },
+      { type: "reasoning-delta", id: "reasoning", delta: "Thinking" },
+      { type: "tool-input-start", id: "call", toolName: "lookup" },
+      { type: "tool-input-delta", id: "call", delta: "{" },
+      { type: "finish", finishReason: { unified: "interrupted" }, usage: { inputTokens: {}, outputTokens: {} } },
+    ]);
+
+    const tsParts = await collect((await model(modelID).doStream({ prompt: [] })).stream);
+    const go = await captureGoClient(goClientBinary, {
+      baseURL: `${baseURL}/providerwire-v4`, accessToken: "runtime-test-key", modelID, mode: "stream", options: { prompt: [] },
+    });
+    assert.equal(go.error, undefined);
+    assert.deepEqual(tsParts, frames);
+    assert.deepEqual(go.parts, frames);
+  });
+
+  it("retains the partial answer and interrupted UI finish in both SDKs", async () => {
+    const result = streamText({ model: model(modelID), prompt: "test", maxRetries: 0, _internal: { generateId: mockId("id") } });
+    const tsChunks = [];
+    for await (const parsed of parseJsonEventStream({ stream: result.toUIMessageStreamResponse().body!, schema: uiMessageChunkSchema })) {
+      if (!parsed.success) throw parsed.error;
+      tsChunks.push(parsed.value);
+    }
+    assert.equal(await result.text, "Partial answer");
+    assert.equal(await result.finishReason, "interrupted");
+
+    const go = await captureGoClient(goClientBinary, {
+      baseURL: `${baseURL}/providerwire-v4`, accessToken: "runtime-test-key", modelID, mode: "recorded-ui", steps: 1,
+      options: { prompt: [{ role: "user", content: [{ type: "text", text: "test" }] }] },
+    });
+    assert.equal(go.error, undefined);
+    for (const chunk of go.chunks) assert.equal((await safeValidateTypes({ value: chunk, schema: uiMessageChunkSchema })).success, true, JSON.stringify(chunk));
+    for (const chunks of [tsChunks, go.chunks]) {
+      assert.deepEqual(chunks.filter((chunk: { type: string }) => chunk.type === "text-delta"), [
+        { type: "text-delta", id: "text", delta: "Partial answer" },
+      ]);
+      assert.deepEqual(chunks.at(-1), { type: "finish", finishReason: "interrupted" });
+      assert.equal(chunks.some((chunk: { type: string }) => chunk.type === "error"), false);
+      let assembled: UIMessage | undefined;
+      for await (const message of readUIMessageStream({ stream: simulateReadableStream({ chunks }), terminateOnError: true })) {
+        assembled = message;
+      }
+      assert.ok(assembled);
+      const text = assembled.parts.filter(part => part.type === "text").map(part => part.text);
+      const reasoning = assembled.parts.filter(part => part.type === "reasoning").map(part => part.text);
+      const tools = assembled.parts.filter(isToolUIPart);
+      assert.deepEqual(text, ["Partial answer"]);
+      assert.deepEqual(reasoning, ["Thinking"]);
+      assert.deepEqual(tools.map(({ toolCallId, state }) => ({ toolCallId, state })), [{ toolCallId: "call", state: "input-streaming" }]);
+    }
+  });
 });
 
 describe("sequential response segments through the real handler", () => {

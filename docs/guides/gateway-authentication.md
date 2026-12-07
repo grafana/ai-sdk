@@ -77,6 +77,68 @@ In self-hosted Grafana, the Gateway uses only the provider accounts your
 administrator configured, and refuses requests that bring their own provider
 keys.
 
+## Use Claude on Vertex AI in the operator catalog
+
+Keep the same public model ID or alias when switching from a direct Anthropic
+account to Vertex. For example, add this to the operator model catalog:
+
+```yaml
+providers:
+  claude-vertex:
+    type: vertex
+    project: example-inference-project
+    location: us-east5
+    auth: service-account
+    serviceAccountKeyEnv: GF_PLUGIN_VERTEX_KEY
+models:
+  assistant-main:
+    name: Assistant
+    aliases: [assistant]
+    primary: {provider: claude-vertex, publisher: anthropic, model: claude-sonnet-4-6}
+```
+
+Every primary or fallback that names a Vertex connection must set
+`publisher: anthropic` and a bare Claude model ID. Set the publisher on the
+model target, not the connection. No other publisher is supported. The
+routing slug remains `vertex` for `gateway.order` and `gateway.only`.
+
+Load the Google service-account key JSON into the named environment variable
+from your deployment's secret store. Do not put the JSON in the catalog.
+The key's token URI must be absent or `https://oauth2.googleapis.com/token`.
+A missing or invalid key fails startup; it never switches accounts.
+
+To use the deployment's Google Application Default Credentials (ADC), set
+`auth: deployment-identity` and remove `serviceAccountKeyEnv`. Configure ADC
+on the plugin deployment, for example via workload identity, and grant that
+identity the required access to the project and model. An explicitly configured
+deployment quota project is part of that deployment configuration; callers
+cannot choose it. Choose a location where your model is available. Vertex uses
+built-in Google HTTPS endpoints; there is no `baseURL` override. Local startup
+validation does not prove that the account can invoke the model.
+
+An authorized configured-account client can discover and invoke `assistant`
+without Google credentials. Discovery identifies the route and its configured
+candidates, not the account settings or which candidate answered. Each Vertex
+candidate includes a separate publisher field; its provider model ID remains
+the bare model ID. Vertex can
+be a primary or a Gateway fallback. The ProviderWire, Anthropic Messages and
+OpenAI Chat Completions routes retain their existing subsets. With ProviderWire,
+send supported Anthropic options under `providerOptions.anthropic`; the Go
+adapter does not consume the TypeScript Vertex overrides or `vertex.labels`.
+Anthropic server-side fallbacks and skills policies cannot be enabled on the
+Vertex candidate. Native JSON output still depends on the model and Google
+Cloud organization policy. The SDK caches Google tokens per constructed
+model; an alias reuses its model, but different models under the same named
+instance need not share a token exchange. A caller stops waiting for a token
+at cancellation or its deadline. If a deployment credential source takes
+longer to return, that model keeps its single refresh in flight and can
+remain unavailable until the source returns. The caller leaving does not
+cancel token retrieval for other callers.
+
+This is operator-catalog configuration, not a saved catalog provider or a
+request-scoped BYOK account. Neither of those account sources can borrow the
+operator's Vertex credentials or deployment identity.
+
 ## Bring your own provider key in Grafana Cloud
 
 Any user of your stack can call the Gateway with a service account token, and
@@ -256,12 +318,30 @@ see [Call a stored stack catalog](#call-a-stored-stack-catalog).
 
 | Call | Self-hosted Grafana | Grafana Cloud |
 |---|---|---|
-| As the app | Refused, because the Gateway needs a user or service account | The configured models once your app is [allowed](#get-your-service-allowed-in-grafana-cloud); refused before |
+| As the app | The configured models once your app is [allowed](#allow-your-app-in-self-hosted-grafana); refused before | The configured models once your app is [allowed](#get-your-service-allowed-in-grafana-cloud); refused before |
 | On behalf of a user | The configured models | The configured models once your app is allowed; before that, your own provider key |
 
 In both environments, a namespace-route call on behalf of a user also needs
 the user to have `plugins.app:access` on `plugins:id:grafana-aigateway-app`.
 Grafana's Viewer role has it by default.
+
+### Allow your app in self-hosted Grafana
+
+An app calling as itself, such as from a background job, has no user, so the
+Gateway refuses it in self-hosted Grafana until the operator allows it. Grafana
+signs each plugin's tokens with the service identity `plugin:<plugin ID>`;
+the operator adds that value to `access_internal_services`:
+
+```ini
+[plugin.grafana-aigateway-app]
+access_mode = self-hosted
+access_internal_services = plugin:my-app
+```
+
+The allowed app gets the configured models as itself and on behalf of a user.
+This needs a Grafana version that signs plugin service identities
+([grafana/grafana#139015](https://github.com/grafana/grafana/pull/139015)); with
+an older Grafana the entry matches nothing and the app's own calls stay refused.
 
 ### Call a stored stack catalog
 

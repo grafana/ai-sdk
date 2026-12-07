@@ -29,7 +29,7 @@ The repository SHALL NOT publish, build, test, document as available, or claim c
 
 #### Scenario: Provider JSON behavior remains local
 - **WHEN** provider-domain values are marshaled or unmarshaled after retirement
-- **THEN** their existing JSON behavior SHALL remain unchanged
+- **THEN** the local codecs SHALL follow the current provider-domain representation
 - **AND** that behavior SHALL NOT define ProviderWire HTTP bytes, validation, or compatibility
 
 #### Scenario: Legacy compatibility is not advertised
@@ -44,11 +44,11 @@ The repository SHALL NOT publish, build, test, document as available, or claim c
 
 ### Requirement: Independent strict client and local provider JSON boundary
 
-The `providers/grafana` import path MAY be published only as an independently implemented strict ProviderWire V4 client whose request codecs, response codecs, error decoders, and SSE readers remain private. Provider-domain JSON marshal and unmarshal behavior SHALL remain unchanged as local representation behavior, but provider structs and marshalers SHALL NOT define ProviderWire HTTP bytes, validation, or compatibility.
+The `providers/grafana` import path MAY be published only as an independently implemented strict ProviderWire V4 client whose request codecs, response codecs, error decoders, and SSE readers remain private. Provider-domain JSON codecs SHALL remain local representations; they SHALL NOT define ProviderWire HTTP bytes, validation, or compatibility.
 
 #### Scenario: Independent strict client and local provider JSON boundary
 - **WHEN** provider-domain values are marshaled alongside a current grafana client build
-- **THEN** local JSON SHALL remain unchanged without defining HTTP bytes, and the client SHALL use only independent private strict V4 codecs
+- **THEN** the client SHALL use only independent private strict V4 codecs to define HTTP bytes
 
 ### Requirement: Versioned independent server protocol boundary
 
