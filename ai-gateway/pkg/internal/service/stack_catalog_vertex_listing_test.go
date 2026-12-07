@@ -340,6 +340,16 @@ func TestCatalogVertexDiscoveryEvidenceAndCache(t *testing.T) {
 	assert.EqualValues(t, 1, exchanges.Load())
 	assert.EqualValues(t, 2, listings.Load())
 
+	caller, verified := gatewayauth.CallerFromContext(ctx)
+	require.True(t, verified)
+	slot := healthCatalogID{namespace: caller.Namespace, name: first.Name}
+	require.True(t, lister.listings.checker.admit(slot))
+	assert.Equal(t, models, list(first), "warm Vertex rows survive admission refusal")
+	assert.Len(t, list(second), len(second.Spec.Models), "another revision cannot reuse rows even while admission is busy")
+	assert.EqualValues(t, 1, exchanges.Load())
+	assert.EqualValues(t, 2, listings.Load())
+	lister.listings.checker.release(slot)
+
 	assert.Len(t, list(second), len(second.Spec.Models), "rotated failures preserve all configured rows without reusing old evidence")
 	assert.EqualValues(t, 2, exchanges.Load())
 	assert.EqualValues(t, 3, listings.Load())
