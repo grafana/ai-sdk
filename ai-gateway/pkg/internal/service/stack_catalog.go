@@ -103,17 +103,24 @@ func selectStackCatalog(stack StackCatalog, modelID string, gateway json.RawMess
 	if err != nil {
 		return execution.Selection{}, err
 	}
+	completeRedactions := true
+	for name, configured := range file.Providers {
+		if configured.Type == "vertex" {
+			fields, complete := stackcatalog.VertexCredentialRedactions(string(stack.Keys[name]))
+			keys = append(keys, fields...)
+			completeRedactions = completeRedactions && complete
+		}
+	}
 	lower, expected, err := composeRoute(groups, controls, func(group routedGroup, candidate int) (provider.LanguageModel, error) {
 		descriptor := group.descriptors[candidate]
 		configured := file.Providers[descriptor.Provider]
 		resolved := resolveStackProvider(configured, stack, descriptor.Provider)
 		if configured.Type == "vertex" {
-			account, fields, err := stackcatalog.ResolveVertex(configured, string(stack.Keys[descriptor.Provider]))
+			account, _, err := stackcatalog.ResolveVertex(configured, string(stack.Keys[descriptor.Provider]))
 			if err != nil {
 				return nil, execution.ErrCatalogConfiguration
 			}
 			resolved.Vertex = &account
-			keys = append(keys, fields...)
 		}
 		return build(resolved, descriptor)
 	}, nil)
@@ -124,7 +131,11 @@ func selectStackCatalog(stack StackCatalog, modelID string, gateway json.RawMess
 	if err != nil {
 		return execution.Selection{}, err
 	}
-	return execution.StackCatalogSelection(groups[0].canonical, stack.Name, model, expected, keys), nil
+	selected := execution.StackCatalogSelection(groups[0].canonical, stack.Name, model, expected, keys)
+	if !completeRedactions {
+		selected = selected.WithoutCustomerCatalogIdentifiers()
+	}
+	return selected, nil
 }
 
 // parseStackCatalog checks a stack catalog with the keys that have values, and

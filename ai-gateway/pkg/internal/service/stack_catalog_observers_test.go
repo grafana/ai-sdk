@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -219,49 +221,81 @@ func TestStackCatalogSelection_VertexCustomerOutcome(t *testing.T) {
 	credentialID := stack.Spec.Models["same"]
 	credentialID.Primary.Model = credentialValue
 	stack.Spec.Models["same"] = credentialID
+	filtered := listed
+	filtered.Aliases = nil
+	filtered.Primary.Model = credentialValue
+	stack.Spec.Models["filtered"] = filtered
 
+	var vertexRequests atomic.Int32
 	client := &http.Client{Transport: selectionTransport(func(r *http.Request) (*http.Response, error) {
 		status, body := http.StatusOK, translationAnthropicBody
 		switch r.URL.Host {
 		case "oauth2.googleapis.com":
+			vertexRequests.Add(1)
 			body = `{"access_token":"fixture-token","token_type":"Bearer","expires_in":3600}`
 		case "aiplatform.googleapis.com":
+			vertexRequests.Add(1)
 			assert.Equal(t, "Bearer fixture-token", r.Header.Get("Authorization"))
 		case "api.anthropic.com":
 			assert.Equal(t, "gpt-catalog-key", r.Header.Get("X-Api-Key"))
-			status, body = http.StatusServiceUnavailable, `{"type":"error","error":{"type":"overloaded_error","message":"fixture failure"}}`
+			var req struct{ Model string }
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				return nil, err
+			}
+			if req.Model != credentialValue {
+				status, body = http.StatusServiceUnavailable, `{"type":"error","error":{"type":"overloaded_error","message":"fixture failure"}}`
+			}
 		default:
 			t.Errorf("unexpected provider %s", r.URL.Host)
 		}
 		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 	})}
 	for _, tc := range []struct {
-		id        string
-		decisions []fallback.AttemptOutcome
-		model     string
+		name, id, providerInstance, model string
+		decisions                         []fallback.AttemptOutcome
+		filter, malformed                 bool
 	}{
-		{"default", []fallback.AttemptOutcome{fallback.AttemptFailed, fallback.AttemptSelected}, model},
-		{"claude/anthropic/" + model, []fallback.AttemptOutcome{fallback.AttemptSelected}, ""},
-		{"same", []fallback.AttemptOutcome{fallback.AttemptSelected}, ""},
+		{name: "listed fallback", id: "default", providerInstance: "claude", model: model, decisions: []fallback.AttemptOutcome{fallback.AttemptFailed, fallback.AttemptSelected}},
+		{name: "unlisted model omitted", id: "claude/anthropic/" + model, providerInstance: "claude", decisions: []fallback.AttemptOutcome{fallback.AttemptSelected}},
+		{name: "selected credential overlap", id: "same", providerInstance: "claude", decisions: []fallback.AttemptOutcome{fallback.AttemptSelected}},
+		{name: "filtered credential overlap", id: "filtered", providerInstance: "gpt", decisions: []fallback.AttemptOutcome{fallback.AttemptSelected}, filter: true},
+		{name: "filtered malformed credential overlap", id: "filtered", providerInstance: "gpt", decisions: []fallback.AttemptOutcome{fallback.AttemptSelected}, filter: true, malformed: true},
 	} {
-		t.Run(tc.id, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			vertexRequests.Store(0)
+			selectedStack := stack
+			if tc.malformed {
+				selectedStack.Keys = maps.Clone(stack.Keys)
+				selectedStack.Keys["claude"] = resource.RawSecureValue(`{"clientEmail":"` + credentialValue + `","privateKey":true}`)
+			}
 			var selected execution.Selection
 			runtime, err := execution.New(execution.Config{
-				Selector: stackSelector(stack, client), Limits: execution.DefaultLimits,
+				Selector: stackSelector(selectedStack, client), Limits: execution.DefaultLimits,
 				Compose: func(s execution.Selection) (provider.LanguageModel, error) {
 					selected = s
 					return s.Model, nil
 				},
 			})
 			require.NoError(t, err)
-			call, err := runtime.Call(t.Context(), tc.id, provider.CallOptions{MaxOutputTokens: new(16)})
+			options := provider.CallOptions{MaxOutputTokens: new(16)}
+			if tc.filter {
+				options.ProviderOptions = provider.ProviderOptions{"gateway": provider.RawProviderOption{Key: "gateway", Raw: json.RawMessage(`{"only":["anthropic"]}`)}}
+			}
+			call, err := runtime.Call(t.Context(), tc.id, options)
 			require.NoError(t, err)
 			defer call.Close()
 			_, err = call.Generate()
 			require.NoError(t, err)
-			assert.Equal(t, execution.CatalogOutcome{
-				Catalog: stack.Name, Decisions: tc.decisions, ProviderInstance: "claude", Model: tc.model,
-			}, selected.CatalogOutcome(nil))
+			if tc.filter {
+				assert.Zero(t, vertexRequests.Load())
+			}
+			want := execution.CatalogOutcome{
+				Catalog: stack.Name, Decisions: tc.decisions, ProviderInstance: tc.providerInstance, Model: tc.model,
+			}
+			if tc.malformed {
+				want.Catalog, want.ProviderInstance = "", ""
+			}
+			assert.Equal(t, want, selected.CatalogOutcome(nil))
 		})
 	}
 }

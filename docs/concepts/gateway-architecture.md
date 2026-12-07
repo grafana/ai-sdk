@@ -544,9 +544,16 @@ On a selected catalog generation, metadata records the position, catalog
 name, configured provider instance and, for a listed model, the configured
 backend model ID. Names use a bounded DNS identifier. Model IDs allow up to
 96 ASCII identifier characters. Unsafe or credential-bearing identifiers
-are omitted. Unlisted request model IDs, raw provider responses and error
-text supply no identifiers. Provider and model IDs are excluded from metric
-dimensions. Usage and first-token measurements depend on available observations.
+are omitted. For saved Vertex, this check includes the stored value and its
+readable `clientEmail` and `privateKey` fields from every Vertex account in the
+selected catalog, even those not used in the call. If a slot does not decode
+both nonblank fields, catalog, provider-instance and model identifiers are
+omitted from customer catalog outcomes; routing decisions are still recorded.
+Only accounts retained by routing are validated for auth, and only those
+actually attempted exchange tokens.
+Unlisted request model IDs, raw provider responses and error text supply no
+identifiers. Provider and model IDs are excluded from metric dimensions.
+Usage and first-token measurements depend on available observations.
 
 The internal cache starts empty and resolves an authorized stack on demand through
 supplied destination and policy resolvers. Each component has its own validity,
