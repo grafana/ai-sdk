@@ -255,5 +255,5 @@ func listedStackGroup(file config.File, name, id string) routedGroup {
 			ModelID: descriptor.Model, Publisher: descriptor.VertexPublisher(),
 		}
 	}
-	return routedGroup{name: name, canonical: id, candidates: candidates, descriptors: descriptors}
+	return routedGroup{name: name, canonical: id, candidates: candidates, descriptors: descriptors, listedStackModel: true}
 }

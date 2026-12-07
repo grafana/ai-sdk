@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -206,4 +207,99 @@ func TestStackCatalogSelection_WritesNoPhysicalAttemptRecords(t *testing.T) {
 		assert.Contains(t, []string{"primary-instance", "secondary-instance"}, record.ProviderInstance)
 	}
 	assert.NotContains(t, output.String(), "claude")
+}
+
+func TestStackCatalogSelection_VertexCustomerOutcome(t *testing.T) {
+	const credentialValue = "vertex-observer-canary@example.invalid"
+	const model = "claude-sonnet-4-6"
+	stack := savedVertexStack(t, credentialValue)
+	listed := stack.Spec.Models["balanced"]
+	listed.Primary, listed.Fallback = listed.Fallback[0], []v1alpha1.Target{{Provider: "claude", Publisher: new("anthropic"), Model: model}}
+	stack.Spec.Models["balanced"] = listed
+	credentialID := stack.Spec.Models["same"]
+	credentialID.Primary.Model = credentialValue
+	stack.Spec.Models["same"] = credentialID
+
+	client := &http.Client{Transport: selectionTransport(func(r *http.Request) (*http.Response, error) {
+		status, body := http.StatusOK, translationAnthropicBody
+		switch r.URL.Host {
+		case "oauth2.googleapis.com":
+			body = `{"access_token":"fixture-token","token_type":"Bearer","expires_in":3600}`
+		case "aiplatform.googleapis.com":
+			assert.Equal(t, "Bearer fixture-token", r.Header.Get("Authorization"))
+		case "api.anthropic.com":
+			assert.Equal(t, "gpt-catalog-key", r.Header.Get("X-Api-Key"))
+			status, body = http.StatusServiceUnavailable, `{"type":"error","error":{"type":"overloaded_error","message":"fixture failure"}}`
+		default:
+			t.Errorf("unexpected provider %s", r.URL.Host)
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	for _, tc := range []struct {
+		id        string
+		decisions []fallback.AttemptOutcome
+		model     string
+	}{
+		{"default", []fallback.AttemptOutcome{fallback.AttemptFailed, fallback.AttemptSelected}, model},
+		{"claude/anthropic/" + model, []fallback.AttemptOutcome{fallback.AttemptSelected}, ""},
+		{"same", []fallback.AttemptOutcome{fallback.AttemptSelected}, ""},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			var selected execution.Selection
+			runtime, err := execution.New(execution.Config{
+				Selector: stackSelector(stack, client), Limits: execution.DefaultLimits,
+				Compose: func(s execution.Selection) (provider.LanguageModel, error) {
+					selected = s
+					return s.Model, nil
+				},
+			})
+			require.NoError(t, err)
+			call, err := runtime.Call(t.Context(), tc.id, provider.CallOptions{MaxOutputTokens: new(16)})
+			require.NoError(t, err)
+			defer call.Close()
+			_, err = call.Generate()
+			require.NoError(t, err)
+			assert.Equal(t, execution.CatalogOutcome{
+				Catalog: stack.Name, Decisions: tc.decisions, ProviderInstance: "claude", Model: tc.model,
+			}, selected.CatalogOutcome(nil))
+		})
+	}
+}
+
+func TestStackCatalogSelection_RetryInsideCandidate(t *testing.T) {
+	stack := stackObservedCatalog("team", "configured")
+	first, retry := stackAnthropicClient(true).Transport, stackAnthropicClient(false).Transport
+	requests := 0
+	client := &http.Client{Transport: selectionTransport(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		requests++
+		response, err := first.RoundTrip(r)
+		if err != nil || response.StatusCode != http.StatusServiceUnavailable {
+			return response, err
+		}
+		_ = response.Body.Close()
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		requests++
+		return retry.RoundTrip(r)
+	})}
+	var selected execution.Selection
+	runtime, err := execution.New(execution.Config{
+		Selector: stackSelector(stack, client), Limits: execution.DefaultLimits,
+		Compose: func(s execution.Selection) (provider.LanguageModel, error) {
+			selected = s
+			return s.Model, nil
+		},
+	})
+	require.NoError(t, err)
+	call, err := runtime.Call(t.Context(), "configured", provider.CallOptions{MaxOutputTokens: new(16)})
+	require.NoError(t, err)
+	defer call.Close()
+	_, err = call.Generate()
+	require.NoError(t, err)
+	assert.Equal(t, 2, requests)
+	assert.Equal(t, execution.CatalogOutcome{Catalog: "team", Decisions: []fallback.AttemptOutcome{fallback.AttemptSelected}, ProviderInstance: "claude", Model: "claude-primary"}, selected.CatalogOutcome(nil))
 }
