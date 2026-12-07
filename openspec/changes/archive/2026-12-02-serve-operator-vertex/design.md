@@ -2,10 +2,11 @@
 
 The registered Vercel reference is
 `71aa4dd03a840c9a98bc7426402a96fb9fe147c2` (Gateway `4.0.157`, Anthropic
-`4.0.111`). The
+`4.0.111`, Google Vertex `5.0.149`). The
 [Vertex adapter at that commit](https://github.com/vercel/ai/blob/71aa4dd03a840c9a98bc7426402a96fb9fe147c2/packages/google-vertex/src/anthropic/google-vertex-anthropic-provider.ts)
-is supporting source evidence, not a separately registered package. It uses
-Anthropic Messages semantics but rewrites the host, model path and version.
+uses Anthropic Messages semantics but rewrites the host, model path and
+version. The offline Go/TypeScript Vertex differential is provider-level
+evidence; it does not test Gateway routing or live Google acceptance.
 The checked-in Go provider uses
 [anthropic-sdk-go v2.15.0](https://github.com/anthropics/anthropic-sdk-go/blob/v2.15.0/vertex/vertex.go)
 for the same transport shape.
