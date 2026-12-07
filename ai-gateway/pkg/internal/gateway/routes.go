@@ -26,6 +26,7 @@ const (
 	routeCatalogLanguageModel     = "catalog_language_model"
 	routeCatalogChatCompletions   = "catalog_chat_completions"
 	routeCatalogAnthropicMessages = "catalog_anthropic_messages"
+	routeCatalogAnthropicModels   = "catalog_anthropic_models"
 	routeUnmatched                = "unmatched"
 	catalogRoutePrefix            = "/modelcatalogs/{" + catalogNameValue + "}"
 )
@@ -57,7 +58,7 @@ func RoutePrefix() string {
 // productionRoutes is the route table the committed manifest declares. The
 // namespace and catalog routes share the discovery and language handlers,
 // which serve each caller by its account access.
-func productionRoutes(discovery, language, chat, messages, health, availableModels http.Handler) []route {
+func productionRoutes(discovery, language, chat, messages, health, availableModels, anthropicModels http.Handler) []route {
 	errorWriter := providerv4.NewHostErrorWriter()
 	return []route{
 		{method: http.MethodGet, path: "/config", label: routeConfig, handler: discovery, errors: errorWriter},
@@ -65,6 +66,7 @@ func productionRoutes(discovery, language, chat, messages, health, availableMode
 		{method: http.MethodPost, path: chatcompletions.Path, label: routeChatCompletions, handler: chatCompletionsPath(chat), errors: chatcompletions.NewHostErrorWriter(), inference: clientagent.ChatCompletions},
 		{method: http.MethodPost, path: anthropicmessages.Path, label: routeAnthropicMessages, handler: messagesPath(messages), errors: anthropicmessages.NewHostErrorWriter(), inference: clientagent.Messages},
 		{method: http.MethodPost, path: catalogRoutePrefix + anthropicmessages.Path, label: routeCatalogAnthropicMessages, handler: messagesPath(messages), errors: anthropicmessages.NewHostErrorWriter(), catalog: true, inference: clientagent.Messages},
+		{method: http.MethodGet, path: catalogRoutePrefix + anthropicmessages.ModelsPath, label: routeCatalogAnthropicModels, handler: anthropicModels, errors: anthropicmessages.NewHostErrorWriter(), catalog: true},
 		{method: http.MethodGet, path: catalogRoutePrefix + "/config", label: routeCatalogConfig, handler: discovery, errors: errorWriter, catalog: true},
 		{method: http.MethodPost, path: catalogRoutePrefix + "/language-model", label: routeCatalogLanguageModel, handler: languageModelPath(language), errors: errorWriter, catalog: true, inference: clientagent.ProviderWire},
 		{method: http.MethodPost, path: catalogRoutePrefix + "/health", label: routeCatalogHealth, handler: health, errors: catalogHealthErrors{}, catalog: true},
