@@ -4,19 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"io"
-	"os"
 	"strings"
 )
 
 const maxWriteCredentialBytes = 16 << 10
 
-var (
-	// ErrWriteCredentialUnavailable indicates the configured file could not be read.
-	ErrWriteCredentialUnavailable = errors.New("customertelemetry: write credential file unavailable")
-	// ErrWriteCredentialInvalid indicates the file did not contain a single bounded token.
-	ErrWriteCredentialInvalid = errors.New("customertelemetry: invalid write credential file")
-)
+// ErrWriteCredentialInvalid indicates the host supplied an invalid write token.
+var ErrWriteCredentialInvalid = errors.New("customertelemetry: invalid write credential")
 
 // WriteCredential holds the startup snapshot of a deployment-managed write token.
 type WriteCredential struct {
@@ -24,27 +18,16 @@ type WriteCredential struct {
 	version string
 }
 
-// LoadWriteCredential reads a regular file, including a mounted Secret symlink.
-// One trailing LF or CRLF is accepted. Other whitespace and control bytes are invalid.
-func LoadWriteCredential(path string) (*WriteCredential, error) {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, ErrWriteCredentialUnavailable
+// NewWriteCredential snapshots the bounded write token supplied by the host.
+func NewWriteCredential(value string) (*WriteCredential, error) {
+	if len(value) > maxWriteCredentialBytes {
+		return nil, ErrWriteCredentialInvalid
 	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, ErrWriteCredentialUnavailable
-	}
-	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, maxWriteCredentialBytes+1))
-	if err != nil {
-		return nil, ErrWriteCredentialUnavailable
-	}
-	token := strings.TrimSuffix(string(data), "\n")
-	if len(token) != len(data) {
+	token, hasLF := strings.CutSuffix(value, "\n")
+	if hasLF {
 		token = strings.TrimSuffix(token, "\r")
 	}
-	if len(data) > maxWriteCredentialBytes || len(token) == 0 {
+	if token == "" {
 		return nil, ErrWriteCredentialInvalid
 	}
 	for i := range len(token) {
