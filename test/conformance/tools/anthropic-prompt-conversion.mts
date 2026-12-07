@@ -19,7 +19,7 @@ const RESPONSE = {
   usage: { input_tokens: 1, output_tokens: 1 },
 };
 
-type SyntheticCase = { name: string; description: string; prompt: unknown[] };
+type SyntheticCase = { name: string; description: string; prompt: unknown[]; providerOptions?: Record<string, unknown> };
 
 async function generateCase(tc: SyntheticCase): Promise<Record<string, unknown>> {
   let request: RequestSnapshot | undefined;
@@ -28,7 +28,7 @@ async function generateCase(tc: SyntheticCase): Promise<Record<string, unknown>>
     { "Content-Type": "application/json" },
     async port => {
       const model = createAnthropic({ baseURL: `http://127.0.0.1:${port}/v1`, apiKey: "test-api-key" })(MODEL_ID) as any;
-      const result = await model.doGenerate({ prompt: tc.prompt, maxOutputTokens: MAX_OUTPUT_TOKENS });
+      const result = await model.doGenerate({ prompt: tc.prompt, providerOptions: tc.providerOptions, maxOutputTokens: MAX_OUTPUT_TOKENS });
       if (!request) throw new Error(`no request captured for ${tc.name}`);
       return { name: tc.name, request, warnings: result.warnings };
     },

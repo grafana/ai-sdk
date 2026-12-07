@@ -44,6 +44,11 @@ const (
 // AnthropicOptions carries Anthropic-specific configuration from
 // CallOptions.ProviderOptions["anthropic"].
 type AnthropicOptions struct {
+	// MidConversationSystemMessages keeps late system messages in conversation order.
+	// Enable only for models supporting mid-conversation system messages.
+	// Nil or false preserves the default first-system-message hoisting.
+	MidConversationSystemMessages *bool `json:"midConversationSystemMessages,omitempty"`
+
 	Thinking               *ThinkingConfig      `json:"thinking,omitempty"`
 	StructuredOutputMode   StructuredOutputMode `json:"structuredOutputMode,omitempty"`
 	DisableParallelToolUse *bool                `json:"disableParallelToolUse,omitempty"`
