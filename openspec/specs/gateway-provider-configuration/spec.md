@@ -304,7 +304,7 @@ The operator catalog SHALL accept named `type: bedrock` instances with an explic
 - **THEN** Bedrock's workload credential path SHALL NOT make that provider valid or available
 
 ### Requirement: Operator-only Bedrock account access
-Bedrock workload credentials SHALL be available only to authorized invocations of listed operator-catalog routes. Discovery SHALL retain its existing authorized route and candidate projection without probing AWS or exposing credential sources or signing material. This capability SHALL NOT enable request BYOK or unlisted operator Bedrock selectors. Saved catalog routes SHALL NOT access operator credentials.
+Bedrock workload credentials SHALL be available only to authorized invocations of listed operator-catalog routes. Discovery SHALL retain its existing authorized route and candidate projection without probing AWS or exposing credential sources or signing material. Request BYOK SHALL use only its own accounts under gateway-request-byok. Unlisted operator Bedrock selectors SHALL NOT be enabled. Saved catalog routes SHALL NOT access operator credentials.
 
 #### Scenario: Authenticated aliases discover and invoke configured Bedrock
 - **WHEN** an authorized caller discovers then invokes a listed route by public ID or alias
@@ -322,6 +322,10 @@ Bedrock workload credentials SHALL be available only to authorized invocations o
 #### Scenario: Saved catalog credentials cannot affect the operator catalog
 - **WHEN** a saved Bedrock instance shares a name with an operator Bedrock instance
 - **THEN** an authorized listed operator invocation SHALL still use only the workload credential chain specified for that operator instance, never the saved bundle
+
+#### Scenario: Bedrock BYOK is separate from operator settings
+- **WHEN** an authorized Cloud BYOK caller requests the same native model as a configured operator route
+- **THEN** the Gateway SHALL use only the request's eligible accounts and SHALL NOT retrieve workload credentials or consult the configured route
 
 ### Requirement: Bedrock follows configured fallback and safe evidence
 

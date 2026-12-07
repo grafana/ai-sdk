@@ -16,8 +16,9 @@ import (
 )
 
 var (
-	ErrInvalidRequest  = errors.New("gateway byok: invalid request")
-	ErrInvalidSelector = fmt.Errorf("%w: invalid provider/model selector", ErrInvalidRequest)
+	ErrInvalidRequest      = errors.New("gateway byok: invalid request")
+	ErrInvalidSelector     = fmt.Errorf("%w: invalid provider/model selector", ErrInvalidRequest)
+	ErrBedrockSessionToken = fmt.Errorf("%w: bedrock sessionToken is not supported", ErrInvalidRequest)
 )
 
 type Provider string
@@ -26,6 +27,7 @@ const (
 	Anthropic Provider = "anthropic"
 	OpenAI    Provider = "openai"
 	Vertex    Provider = "vertex"
+	Bedrock   Provider = "bedrock"
 )
 
 // Destination is one request selector with its native model and ordered accounts.
@@ -52,7 +54,8 @@ type Request struct {
 
 type account struct {
 	nativemodel.Config
-	vertex config.ResolvedVertex
+	vertex  config.ResolvedVertex
+	bedrock bedrockAccount
 }
 
 type requestAccount struct {
@@ -125,7 +128,7 @@ func parseSelector(selector string) (Destination, bool) {
 }
 
 func supportedProvider(name Provider) bool {
-	return name == Anthropic || name == OpenAI || name == Vertex
+	return name == Anthropic || name == OpenAI || name == Vertex || name == Bedrock
 }
 
 func decodeAccounts(ctx context.Context, selected Provider, raw json.RawMessage, endpoints outbound.CustomEndpoints, validateVertexKey func(project, location, document string) error) (map[Provider][]account, error) {
@@ -147,6 +150,8 @@ func decodeAccounts(ctx context.Context, selected Provider, raw json.RawMessage,
 	direct := make(map[Provider][]requestAccount)
 	var vertex []vertexRequestAccount
 	var hasVertex bool
+	var bedrock []bedrockRequestAccount
+	var hasBedrock, hasSessionToken bool
 	for decoder.More() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -170,6 +175,18 @@ func decodeAccounts(ctx context.Context, selected Provider, raw json.RawMessage,
 				return nil, invalidFields
 			}
 			vertex, hasVertex = values, true
+		case Bedrock:
+			var values []bedrockRequestAccount
+			if err := decoder.Decode(&values); err != nil {
+				return nil, invalidFields
+			}
+			for _, value := range values {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				hasSessionToken = hasSessionToken || value.SessionToken != nil
+			}
+			bedrock, hasBedrock = values, true
 		default:
 			return nil, fmt.Errorf("%w: unsupported gateway.byok provider", ErrInvalidRequest)
 		}
@@ -177,9 +194,15 @@ func decodeAccounts(ctx context.Context, selected Provider, raw json.RawMessage,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if hasSessionToken {
+		return nil, ErrBedrockSessionToken
+	}
 	count := len(direct[selected])
-	if selected == Vertex {
+	switch selected {
+	case Vertex:
 		count = len(vertex)
+	case Bedrock:
+		count = len(bedrock)
 	}
 	if count == 0 {
 		return nil, fmt.Errorf("%w: gateway.byok requires accounts for each named provider", ErrInvalidRequest)
@@ -187,7 +210,7 @@ func decodeAccounts(ctx context.Context, selected Provider, raw json.RawMessage,
 	if count > config.MaxProviderAttempts {
 		return nil, fmt.Errorf("%w: gateway.byok allows at most %d accounts for the selected provider", ErrInvalidRequest, config.MaxProviderAttempts)
 	}
-	configs := make(map[Provider][]account, len(direct)+1)
+	configs := make(map[Provider][]account, len(direct)+2)
 	for name, accounts := range direct {
 		if err := validateAccounts(ctx, name, accounts, endpoints); err != nil {
 			return nil, err
@@ -203,6 +226,13 @@ func decodeAccounts(ctx context.Context, selected Provider, raw json.RawMessage,
 			return nil, err
 		}
 		configs[Vertex] = accounts
+	}
+	if hasBedrock {
+		accounts, err := validateBedrockAccounts(ctx, bedrock)
+		if err != nil {
+			return nil, err
+		}
+		configs[Bedrock] = accounts
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

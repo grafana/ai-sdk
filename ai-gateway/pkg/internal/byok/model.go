@@ -81,6 +81,13 @@ func newCandidate(destination Destination, account account, client *http.Client)
 		target = execution.TargetAnthropic
 	case OpenAI:
 		candidate, target = nativemodel.NewOpenAI(account.Config, destination.Model, client), execution.TargetOpenAI
+	case Bedrock:
+		var err error
+		candidate, err = newBedrockCandidate(account.bedrock, destination.Model, client)
+		if err != nil {
+			return nil, err
+		}
+		target = execution.TargetBedrock
 	case Vertex:
 		if config.ValidateVertexPublisher(destination.Publisher) != nil {
 			return nil, ErrInvalidSelector

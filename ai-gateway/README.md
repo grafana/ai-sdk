@@ -381,7 +381,9 @@ custom_endpoints = https://llm.corp.example/v1, https://eu.anthropic-proxy.examp
 - Paths with `.` or `..` segments, a backslash, a `;`, or an encoded `/`, `\`,
   `%` or `;` are refused.
 - The provider's own endpoint needs no entry. Without the setting, only those
-  endpoints work.
+  endpoints work. Bedrock request accounts accept only a `baseURL` equivalent
+  to their derived regional HTTPS Runtime endpoint, which counts as unset;
+  listed alternatives are refused.
 - The list is checked when a catalog is saved (`400`), on every call to a
   stored catalog (`424`) and on the accounts a call brings (`400`), without
   resolving or connecting to anything. Errors don't name the endpoint.

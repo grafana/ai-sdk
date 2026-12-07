@@ -5,7 +5,7 @@ import { createGateway } from "@ai-sdk/gateway";
 import type { LanguageModelV4CallOptions, LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { streamText } from "ai";
 import { fetchConfiguredModels } from "../../examples/configured-discovery";
-import { bedrockFoundation, bedrockFoundationARN, bedrockListedProfileID, bedrockProfile, bedrockSignature, bedrockTestCredentials, bedrockThought } from "./native-bedrock";
+import { bedrockFoundation, bedrockFoundationARN, bedrockListedProfileID, bedrockProfile, bedrockSignature, bedrockTestCredentials, bedrockThought, verifiesConverseSignature } from "./native-bedrock";
 import type { startBedrock } from "./native-bedrock";
 import { captureGoClient } from "./go-client-capture";
 
@@ -17,7 +17,7 @@ type Host = {
   stderr: string;
   stop(): Promise<void>;
   metrics(): Promise<string>;
-  credential(request: { kind: "access-policy" | "service"; service: string; namespace?: string }): Promise<string>;
+  credential(request: { kind: "access-policy" | "service"; service: string; namespace?: string } | { kind: "delegated"; service: string; identityType: "user"; uid: string; namespace: string }): Promise<string>;
 };
 type Harness = {
   token: string;
@@ -56,6 +56,297 @@ export function registerBedrockCommandTests(harness: Harness) {
   const request = (host: Host, model: string, streaming: boolean, body: unknown) => fetch(`${host.baseURL}/language-model`, {
     method: "POST", headers: { ...headers, "ai-language-model-specification-version": "4", "ai-language-model-id": model, "ai-language-model-streaming": String(streaming) },
     body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
+  });
+
+  const byokModel = `bedrock/${bedrockProfile}`;
+  const byokFirst = { accessKeyId: "DUMMYBYOKFIRST", secretAccessKey: "dummy-first-bedrock-secret", region: "us-east-2" };
+  const byokSecond = { accessKeyId: "DUMMYBYOKSECOND", secretAccessKey: "dummy-second-bedrock-secret", region: "us-east-2" };
+  const byokCall = (text: string, accounts = [byokFirst, byokSecond]): LanguageModelV4CallOptions => ({
+    ...options,
+    prompt: [{ role: "user", content: [{ type: "text", text }] }],
+    providerOptions: { gateway: { byok: { bedrock: accounts } }, amazonBedrock: { requestMetadata: { accessKeyId: "ordinary-app-value" } } },
+  });
+  const callKey = (call: Fake["requests"][number]) => String(call.headers.authorization).match(/Credential=([^/]+)\//)?.[1];
+  const assertBYOKCalls = (calls: Fake["requests"], keys: string[], stream: boolean) => {
+    assert.deepEqual(calls.map(callKey), keys);
+    for (const call of calls) {
+      assert.equal(call.path, `/model/${encodeURIComponent(bedrockProfile)}/converse${stream ? "-stream" : ""}`);
+      assert.equal(call.headers.host, "bedrock-runtime.us-east-2.amazonaws.com");
+      assert.match(String(call.headers.authorization), /\/us-east-2\/bedrock\/aws4_request,/);
+      assert.equal(call.headers["x-amz-security-token"], undefined);
+      assert.deepEqual(call.body.requestMetadata, { accessKeyId: "ordinary-app-value" });
+      assert.doesNotMatch(JSON.stringify(call.body), /DUMMYBYOK|dummy-(first|second)-bedrock-secret|gateway/);
+    }
+  };
+
+  describe("Cloud Bedrock request accounts through the authenticated plugin", () => {
+    it("preserves selected native output, accounting and matching attempts for both clients", async () => {
+      const { host, fake, close } = await harness.start([], {}, "cloud-gateway");
+      try {
+        const credentials = [byokFirst.accessKeyId, byokFirst.secretAccessKey, byokSecond.accessKeyId, byokSecond.secretAccessKey];
+        for (const streaming of [false, true]) {
+          for (const language of ["ts", "go"] as const) {
+            for (const status of [429, 503]) {
+              fake.state.byokFailures.set(byokFirst.accessKeyId, { status, secret: byokFirst.secretAccessKey });
+              const before = fake.requests.length;
+              const accounts = [{ ...byokFirst, baseURL: "https://BEDROCK-RUNTIME.us-east-2.amazonaws.com/" }, byokSecond];
+              const opts = byokCall(`${language}-success`, accounts);
+              const model = client(host)(byokModel);
+              const go = language === "go" ? await captureGoClient(harness.capturePath(), {
+                baseURL: host.baseURL, serviceAccountToken: harness.token, modelID: byokModel, mode: streaming ? "stream" : "generate",
+                options: { ...opts, providerOptions: { amazonBedrock: opts.providerOptions!.amazonBedrock } },
+                gatewayOptions: { byok: { bedrock: accounts } },
+              }) : undefined;
+              if (go) assert.equal(go.error, undefined);
+              const generated = !streaming ? (go?.result ?? await model.doGenerate(opts)) : undefined;
+              const parts = streaming ? (go?.parts ?? await collect((await model.doStream(opts)).stream)) : undefined;
+              const output = generated ?? parts;
+              assert.match(JSON.stringify(output), /bedrock ok/);
+              const done = generated ?? parts.at(-1);
+              if (streaming) assert.equal(done.type, "finish");
+              assert.equal(done.usage.raw.inputTokens, 8);
+              assert.equal(done.usage.raw.cacheReadInputTokens, 2);
+              assert.equal(done.usage.outputTokens.total, 4);
+              if (streaming) assert.match(JSON.stringify(parts), /bedrock-native-id/);
+              else assert.equal(done.providerMetadata.amazonBedrock.stopSequence, "synthetic-stop");
+              const overview = done.providerMetadata.gateway.execution;
+              assert.equal(overview.requestedModelId, byokModel);
+              assert.equal(overview.canonicalModelId, undefined);
+              assert.deepEqual(overview.attempts.map((attempt: any) => [attempt.provider, attempt.modelId, attempt.outcome, attempt.providerInstance]), [
+                ["bedrock", bedrockProfile, "failed", undefined], ["bedrock", bedrockProfile, "selected", undefined],
+              ]);
+              assert.equal(overview.attempts[0].error.statusCode, status);
+              assert.match(overview.attempts[0].error.message, /Bedrock capacity is busy/);
+              assertBYOKCalls(fake.requests.slice(before), [byokFirst.accessKeyId, byokSecond.accessKeyId], streaming);
+              for (const value of credentials) assert.ok(!JSON.stringify(overview).includes(value));
+              if (generated) assert.match(JSON.stringify(generated.request), /DUMMYBYOKFIRST/);
+            }
+          }
+        }
+        const metrics = await host.metrics();
+        assert.match(metrics, /model="byok"/);
+        for (const value of credentials) {
+          assert.ok(!metrics.includes(value));
+          assert.ok(!host.stderr.includes(value));
+        }
+      } finally { await close(); }
+    });
+
+    it("isolates concurrent Cloud tenants and configured workload on the same model", async () => {
+      const { host, fake, close } = await harness.start([], {}, "cloud-gateway");
+      try {
+        const otherNamespace = "stacks-41557";
+        const user = await host.credential({ kind: "delegated", service: "other-app", identityType: "user", uid: "bedrock-test-user", namespace: otherNamespace });
+        const otherURL = `${host.apiRoot}/namespaces/${otherNamespace}`;
+        assert.notEqual(otherURL, host.baseURL);
+        const userModel = createGateway({ baseURL: otherURL, apiKey: user, headers: { "x-access-token": user } })(byokModel);
+        const cap = await host.credential({ kind: "access-policy", service: harness.internalService });
+        const tokenExchange = { CAPToken: cap, Namespace: harness.namespace, Audience: harness.audience, BaseURL: host.apiRoot, TokenExchangeURL: `${host.url}/platformhost/exchange` };
+        const configured = (opts: unknown) => captureGoClient(harness.capturePath(), { mode: "generate", modelID: "assistant", tokenExchange, options: opts });
+        const [serviceAccount, tenantUser, workload] = await Promise.all([
+          capture(host, "stream", byokModel, byokCall("service-account-tenant", [byokFirst])),
+          userModel.doGenerate(byokCall("user-tenant", [byokSecond])),
+          configured(options),
+        ]);
+        assert.equal(serviceAccount.error, undefined);
+        assert.equal(serviceAccount.parts.at(-1).type, "finish");
+        assert.ok(tenantUser.content.some(part => part.type === "text" && part.text === "bedrock ok"));
+        assert.equal(workload.error, undefined);
+        const byText = new Map(fake.requests.map(call => [call.body.messages[0].content[0].text, call]));
+        assert.equal(fake.requests.length, 3);
+        const serviceCall = byText.get("service-account-tenant")!;
+        const userCall = byText.get("user-tenant")!;
+        const configuredCall = byText.get("bedrock question")!;
+        assertBYOKCalls([serviceCall], [byokFirst.accessKeyId], true);
+        assertBYOKCalls([userCall], [byokSecond.accessKeyId], false);
+        assert.equal(callKey(configuredCall), bedrockTestCredentials.AWS_ACCESS_KEY_ID);
+        assert.equal(configuredCall.headers["x-amz-security-token"], bedrockTestCredentials.AWS_SESSION_TOKEN);
+        assert.ok((await configured(byokCall("configured-must-refuse"))).error);
+        assert.equal((await fetch(`${host.baseURL}/config`, { headers })).status, 400);
+        assert.equal(fake.requests.length, 3);
+        const next = await userModel.doGenerate(byokCall("new-request", [byokFirst]));
+        assert.ok(next.content.length);
+        assertBYOKCalls(fake.requests.slice(3), [byokFirst.accessKeyId], false);
+        assert.match(host.stderr, /user:bedrock-test-user/);
+        assert.match(host.stderr, /service-account:/);
+        assert.doesNotMatch(host.stderr, /DUMMYBYOK|dummy-(first|second)-bedrock-secret/);
+      } finally { await close(); }
+    });
+
+    it("fails closed for missing, mismatched, and token-bearing accounts", async () => {
+      const { host, fake, close } = await harness.start([], {}, "cloud-gateway");
+      try {
+        for (const streaming of [false, true]) {
+          for (const account of [
+            undefined,
+            { ...byokFirst, secretAccessKey: "" },
+            { ...byokFirst, sessionToken: "dummy-rejected-token" },
+            { ...byokFirst, baseURL: "https://bedrock-runtime.us-east-1.amazonaws.com" },
+          ]) {
+            const opts = account ? byokCall("must not send", [account]) : options;
+            const res = await request(host, byokModel, streaming, opts);
+            const body = await res.text();
+            assert.equal(res.status, 400, body);
+            assert.doesNotMatch(body, /dummy-rejected-token|DUMMYBYOK|dummy-first-bedrock-secret|amazonaws\.com|providerMetadata/);
+            if (account && "sessionToken" in account) assert.match(body, /does not support sessionToken/);
+          }
+        }
+        assert.equal(fake.requests.length, 0);
+        const service = await host.credential({ kind: "service", service: harness.internalService, namespace: harness.namespace });
+        const configuredHeaders = { ...headers, Authorization: `Bearer ${service}`, "X-Access-Token": service };
+        for (const path of ["/v1/chat/completions", "/v1/messages"]) {
+          const valid = { model: "assistant", messages: [{ role: "user", content: "route witness" }], max_tokens: 64 };
+          const send = (value: unknown, requestHeaders: Record<string, string>) => fetch(`${host.baseURL}${path}`, { method: "POST", headers: requestHeaders, body: JSON.stringify(value) });
+          const response = await send(valid, configuredHeaders);
+          assert.equal(response.status, 200, await response.text());
+          const before: number = fake.requests.length;
+          for (const extra of [{}, { providerOptions: byokCall("no native call").providerOptions }]) {
+            const result = await send({ ...valid, model: byokModel, ...extra }, headers);
+            assert.equal(result.status, 400);
+            const body = await result.json();
+            assert.match(body.error.message, /invalid or unsupported request|invalid request|unsupported request/);
+            assert.doesNotMatch(JSON.stringify(body), /DUMMYBYOK|dummy-first-bedrock-secret/);
+            assert.equal(fake.requests.length, before);
+          }
+        }
+        assert.equal(fake.requests.length, 2);
+      } finally { await close(); }
+    });
+
+    it("replays signed reasoning with a new request account and refuses custom tool results before I/O", async () => {
+      const { host, fake, close } = await harness.start([], {}, "cloud-gateway");
+      try {
+        fake.state.scenario = "reasoning";
+        const model = client(host)(byokModel);
+        const first = streamText({ model, prompt: "remember", providerOptions: byokCall("remember", [byokFirst]).providerOptions });
+        const response = await first.response;
+        assert.equal(await first.reasoningText, bedrockThought);
+        const second = streamText({
+          model, messages: [{ role: "user", content: "remember" }, ...response.messages],
+          providerOptions: byokCall("continue", [byokSecond]).providerOptions,
+        });
+        assert.equal(await second.text, "bedrock ok");
+        assert.equal(await second.finishReason, "stop");
+        assertBYOKCalls(fake.requests, [byokFirst.accessKeyId, byokSecond.accessKeyId], true);
+        const assistant = fake.requests[1]!.body.messages.find((message: { role: string }) => message.role === "assistant");
+        assert.deepEqual(assistant?.content.find((part: Record<string, unknown>) => part.reasoningContent), {
+          reasoningContent: { reasoningText: { text: bedrockThought, signature: bedrockSignature } },
+        });
+        const withToolResult = (part: object) => ({
+          ...byokCall("tool history", [byokSecond]), tools: [tool], prompt: [
+            ...prompt,
+            { role: "assistant", content: [{ type: "tool-call", toolCallId: "tool-1", toolName: "weather", input: {} }] },
+            { role: "tool", content: [{ type: "tool-result", toolCallId: "tool-1", toolName: "weather", output: { type: "content", value: [part] } }] },
+          ],
+        });
+        for (const streaming of [false, true]) {
+          const before = fake.requests.length;
+          const res = await request(host, byokModel, streaming, withToolResult({ type: "custom", providerOptions: { example: { secret: "custom-private-value" } } }));
+          assert.equal(res.status, 400);
+          assert.doesNotMatch(await res.text(), /custom-private-value/);
+          assert.equal(fake.requests.length, before);
+          const supported = await request(host, byokModel, streaming, withToolResult({ type: "text", text: "supported-tool-value" }));
+          assert.equal(supported.status, 200);
+          assert.match(await supported.text(), /bedrock ok/);
+          assertBYOKCalls(fake.requests.slice(before), [byokSecond.accessKeyId], streaming);
+          assert.match(JSON.stringify(fake.requests.at(-1)!.body.messages), /supported-tool-value/);
+        }
+      } finally { await close(); }
+    });
+
+    it("reports exhaustion in account order through both clients", async () => {
+      const { host, fake, close } = await harness.start([], {}, "cloud-gateway");
+      try {
+        fake.state.byokFailures.set(byokFirst.accessKeyId, { status: 429, secret: byokFirst.secretAccessKey });
+        fake.state.byokFailures.set(byokSecond.accessKeyId, { status: 503, secret: byokSecond.secretAccessKey });
+        const opts = byokCall("exhausted");
+        const model = client(host)(byokModel);
+        for (const streaming of [false, true]) {
+          const before = fake.requests.length;
+          let tsOverview: unknown;
+          await assert.rejects(() => Promise.resolve(streaming ? model.doStream(opts) : model.doGenerate(opts)), (error: any) => {
+            assert.equal(error.statusCode, 503);
+            tsOverview = error.cause.data.providerMetadata.gateway.execution;
+            return true;
+          });
+          const go = await capture(host, streaming ? "stream" : "generate", byokModel, opts);
+          assert.equal(go.error.statusCode, 503);
+          const overview = go.error.apiError.data.providerMetadata.gateway.execution;
+          assert.deepEqual(overview.attempts.map((attempt: any) => [attempt.provider, attempt.outcome, attempt.error.statusCode]), [
+            ["bedrock", "failed", 429], ["bedrock", "failed", 503],
+          ]);
+          assert.deepEqual(overview, tsOverview);
+          assertBYOKCalls(fake.requests.slice(before), [byokFirst.accessKeyId, byokSecond.accessKeyId, byokFirst.accessKeyId, byokSecond.accessKeyId], streaming);
+        }
+      } finally { await close(); }
+    });
+
+    it("keeps request credentials out of capture and native diagnostics independently of capture policy", async () => {
+      const observer = await harness.observe();
+      try {
+        const evidence: unknown[] = [];
+        const signatures = new Set<string>();
+        for (const captureEnabled of [false, true]) {
+          const args = captureEnabled ? ["--agento11y.enabled", "--agento11y.protocol=http", `--agento11y.endpoint=${observer.url}`, "--no-agento11y.tls"] : [];
+          const { host, fake, close } = await harness.start(args, { GF_PLUGIN_AGENTO11Y_TOKEN: "dummy-exporter-key" }, "cloud-gateway");
+          try {
+            fake.state.byokFailures.set(byokFirst.accessKeyId, { status: 503, secret: byokFirst.secretAccessKey });
+            for (const streaming of [false, true]) {
+              fake.state.scenario = streaming ? "byok-late" : "early";
+              const caller = await request(host, byokModel, streaming, { ...byokCall("private-request-text", [byokFirst]), includeRawChunks: true });
+              const body = await caller.text();
+              assert.equal(caller.status, streaming ? 200 : 503);
+              const document = streaming ? ssePayloads(body).find(part => part.error?.data?.nativeError) : JSON.parse(body);
+              assert.ok(document);
+              const native = streaming ? document.error.data.nativeError : document.providerMetadata.gateway.execution.attempts[0].error;
+              assert.equal(native.message, `${streaming ? "Capacity" : "Bedrock capacity"} is busy: [REDACTED] [REDACTED] [REDACTED]`);
+              const signature = String(fake.requests.at(-1)?.headers.authorization).split("Signature=")[1]!;
+              assert.ok(signature);
+              signatures.add(signature);
+              for (const secret of [byokFirst.accessKeyId, byokFirst.secretAccessKey, signature]) {
+                assert.ok(!body.includes(secret));
+                assert.ok(!(host.stderr + await host.metrics()).includes(secret));
+              }
+              evidence.push(native);
+            }
+          } finally { await close(); }
+        }
+        assert.deepEqual(evidence.slice(0, 2), evidence.slice(2));
+        await observer.waitForGenerations(2);
+        assert.equal(observer.generations.length, 2);
+        const exported = JSON.stringify(observer.generations);
+        assert.doesNotMatch(exported, /private-request-text|DUMMYBYOK|dummy-first-bedrock-secret|Capacity is busy/);
+        for (const signature of signatures) assert.ok(!exported.includes(signature));
+      } finally { await observer.stop(); }
+    });
+
+    it("does not advance on native nonretryable auth, committed failure, or cancellation", async () => {
+      const { host, fake, close } = await harness.start([], {}, "cloud-gateway");
+      try {
+        fake.state.byokFailures.set(byokFirst.accessKeyId, { status: 403, secret: byokFirst.secretAccessKey });
+        const opts = byokCall("nonretryable");
+        const go = await capture(host, "generate", byokModel, opts);
+        assert.equal(go.error?.statusCode, 424);
+        assertBYOKCalls(fake.requests, [byokFirst.accessKeyId], false);
+        fake.state.byokFailures.clear();
+        fake.state.scenario = "late";
+        const model = client(host)(byokModel);
+        const late = await collect((await model.doStream(byokCall("committed"))).stream);
+        assert.ok(late.some(part => part.type === "text-delta"));
+        assert.ok(late.some(part => part.type === "error"));
+        assertBYOKCalls(fake.requests.slice(1), [byokFirst.accessKeyId], true);
+        fake.state.scenario = "cancel-setup";
+        const abort = new AbortController();
+        const pending = model.doStream({ ...byokCall("canceled"), abortSignal: abort.signal });
+        const aborted = assert.rejects(Promise.resolve(pending));
+        for (let i = 0; i < 100 && fake.requests.length < 3; i++) await delay(20);
+        abort.abort();
+        await aborted;
+        for (let i = 0; i < 100 && !fake.state.canceled; i++) await delay(20);
+        assert.ok(fake.state.canceled);
+        assertBYOKCalls(fake.requests.slice(2), [byokFirst.accessKeyId], true);
+      } finally { await close(); }
+    });
   });
 
   describe("saved Bedrock through the authenticated plugin", () => {
@@ -166,6 +457,48 @@ export function registerBedrockCommandTests(harness: Harness) {
         assert.ok(parts.some(part => part.type === "text-delta"));
         assert.equal(keyOf(fake.requests[2]), "saved-access-rotated");
         assert.equal(fake.requests[2].headers["x-amz-security-token"], undefined);
+      } finally { await close(); }
+    });
+
+    it("keeps three credential sources separate for one native model", async () => {
+      const { host, fake, close } = await harness.start([], {}, "cloud-gateway");
+      try {
+        const service = await host.credential({ kind: "service", service: harness.internalService, namespace: harness.namespace });
+        const savedURL = await save(host.baseURL, service, pair("isolated", "saved-session-isolated"), "POST", false, true);
+        const configured = createGateway({ baseURL: host.baseURL, apiKey: service, headers: { "x-access-token": service } })("assistant");
+        const saved = createGateway({ baseURL: savedURL, apiKey: service, headers: { "x-access-token": service } })("assistant");
+        const byok = client(host)(byokModel);
+        const marker = (text: string) => ({ ...options, prompt: [{ role: "user", content: [{ type: "text", text }] }] } satisfies LanguageModelV4CallOptions);
+        await Promise.all([
+          configured.doGenerate(marker("configured")),
+          saved.doGenerate(marker("saved")),
+          byok.doGenerate(byokCall("request", [byokFirst])),
+        ]);
+        const actual = new Map(fake.requests.map(call => [call.body.messages[0].content[0].text, [keyOf(call), call.headers["x-amz-security-token"]]]));
+        assert.deepEqual(actual, new Map([
+          ["configured", [bedrockTestCredentials.AWS_ACCESS_KEY_ID, bedrockTestCredentials.AWS_SESSION_TOKEN]],
+          ["saved", ["saved-access-isolated", "saved-session-isolated"]],
+          ["request", [byokFirst.accessKeyId, undefined]],
+        ]));
+        assert.equal(fake.requests.length, 3);
+        const secrets = new Map([
+          ["configured", bedrockTestCredentials.AWS_SECRET_ACCESS_KEY],
+          ["saved", "saved-secret-isolated"],
+          ["request", byokFirst.secretAccessKey],
+        ]);
+        for (const call of fake.requests) {
+          const label = call.body.messages[0].content[0].text;
+          const secret = secrets.get(label);
+          assert.ok(secret, "every fixture call must identify its expected credential source");
+          assert.equal(call.path, `/model/${encodeURIComponent(bedrockProfile)}/converse`);
+          assert.ok(verifiesConverseSignature(call, secret), `${label} must sign with its own secret`);
+          assert.ok(!verifiesConverseSignature(call, "mismatched-test-secret"));
+        }
+        for (const model of [configured, saved]) {
+          await assert.rejects(() => Promise.resolve(model.doGenerate(byokCall("wrong source", [byokFirst]))), { statusCode: 400 });
+        }
+        await assert.rejects(() => Promise.resolve(byok.doGenerate(options)), { statusCode: 400 });
+        assert.equal(fake.requests.length, 3);
       } finally { await close(); }
     });
 
@@ -349,11 +682,13 @@ export function registerBedrockCommandTests(harness: Harness) {
           ...options, providerOptions: { gateway: { byok: { anthropic: [{ apiKey: "dummy-request" }] } } },
         } })).error);
         const byok = await request(host, "bedrock/amazon.nova-lite-v1:0", false, {
-          ...options, providerOptions: { gateway: { byok: { bedrock: [{ accessKeyId: "dummy-tenant", secretAccessKey: "dummy-request" }] } } },
+          ...options, providerOptions: { gateway: { byok: { bedrock: [{ accessKeyId: "dummy-tenant", secretAccessKey: "dummy-request", region: "us-east-2" }] } } },
         });
-        assert.equal(byok.ok, false);
-        assert.equal(fake.requests.length, 1);
-        assert.doesNotMatch(JSON.stringify(fake.requests), /dummy-request|dummy-tenant/);
+        assert.equal(byok.ok, true);
+        assert.equal(fake.requests.length, 2);
+        assert.equal(callKey(fake.requests[1]!), "dummy-tenant");
+        assert.equal(fake.requests[1]!.headers["x-amz-security-token"], undefined);
+        assert.doesNotMatch(JSON.stringify(fake.requests), /dummy-request/);
       } finally { await close(); }
     });
 

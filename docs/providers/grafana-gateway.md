@@ -404,6 +404,27 @@ unary and streaming calls. Do not log that object directly. Omit credentials
 from any copy you capture, or use credential-aware Go logger redaction.
 This local metadata is not a reflection from the Gateway.
 
+### Bring a Bedrock account
+
+On the Cloud ProviderWire route, select `bedrock/<model-id>` or
+`bedrock/<inference-profile-id-or-ARN>` and send `accessKeyId` and
+`secretAccessKey` under `providerOptions.gateway.byok.bedrock`. With the Go
+client, use the corresponding fields of `grafana.BYOKAccount`. In TypeScript,
+put the account in the array as `{ accessKeyId, secretAccessKey, region }`.
+
+`region` is optional: Grafana defaults it to `us-east-1`. The region determines
+both the HTTPS Bedrock Runtime endpoint and the SigV4 signing region. An
+explicit `baseURL` equal to that native endpoint counts as unset; another
+region, path, port or proxy is refused even if the operator lists it. AWS may
+route a cross-region inference profile beyond the endpoint's region.
+
+This Grafana request contract rejects a submitted `sessionToken`, including an
+empty or null value. This is not a statement about AWS STS or Vercel's service.
+The Gateway never substitutes ambient credentials or an operator or saved
+account. The request options and local request metadata or errors returned by
+either client may still contain the submitted credentials. Don't log those
+objects directly; use credential-aware capture.
+
 ## Route a call to other models and providers
 
 For one call, you can name fallback models and prefer or restrict providers.
@@ -535,7 +556,7 @@ Startup checks the catalog without contacting AWS or checking invocation
 permissions. Only callers authorized for the operator catalog can discover
 and invoke these IDs and aliases with the operator's workload identity. A
 [saved stack catalog](../../ai-gateway/docs/model-catalog.md#save-a-bedrock-provider-through-the-resource-api)
-uses its own credentials instead. This setup does not enable Bedrock BYOK.
+uses its own credentials instead. [Bedrock BYOK](#bring-a-bedrock-account) uses only the request credentials.
 To roll back, restore the previous target for the alias and remove the operator
 Bedrock instance when no routes use it.
 

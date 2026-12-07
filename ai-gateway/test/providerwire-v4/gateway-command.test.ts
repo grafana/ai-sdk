@@ -20,7 +20,7 @@ import { nativeApprovalReply } from "./native-approvals";
 import { nativeMetadataReply } from "./native-metadata";
 import { nativeProxyEnvironment, nativeVertexProxyCertificate, startNativeProviderProxy } from "./native-provider-proxy";
 import { registerBedrockCommandTests } from "./bedrock-command";
-import { bedrockAuthority, bedrockControlAuthority, bedrockProfile, bedrockTestCredentials, startBedrock } from "./native-bedrock";
+import { bedrockAuthority, bedrockControlAuthority, bedrockProfile, bedrockTestCredentials, startBedrock, verifiesConverseSignature } from "./native-bedrock";
 import { loadConfig, mockId, normalizeRequestSnapshot, writeRequestSnapshots } from "../../../test/conformance/tools/common.mts";
 
 const BYOK_MODEL = "anthropic/request-only-native";
@@ -952,18 +952,28 @@ models:
       const streamed = streamText({ model, prompt: "normal-stream", maxRetries: 0, abortSignal: AbortSignal.timeout(10_000) });
       assert.equal(await streamed.text, "hello from fake Anthropic stream");
       assert.equal(await streamed.finishReason, "stop");
-      const options = { prompt: [{ role: "user", content: [{ type: "text", text: "normal-stream" }] }], maxOutputTokens: 32 };
+      const options: LanguageModelV4CallOptions = { prompt: [{ role: "user", content: [{ type: "text", text: "normal-stream" }] }], maxOutputTokens: 32 };
       for (const mode of ["generate", "stream"] as const) {
         const go = await captureGoClient(goClientBinaryPath, { baseURL, serviceAccountToken: TEST_TOKEN, modelID: "team-model", mode, options });
         assert.equal(go.error, undefined, JSON.stringify(go.error));
         assert.ok(JSON.stringify(go).includes(mode === "stream" ? "hello from fake Anthropic stream" : "hello from fake Anthropic"));
       }
 
+      const refused = { ...options, providerOptions: { gateway: { byok: { bedrock: [{ accessKeyId: "dummy-request-id", secretAccessKey: "dummy-request-secret" }] } } } };
+      for (const mode of ["generate", "stream"] as const) {
+        await assert.rejects(async () => mode === "generate" ? await model.doGenerate(refused) : await model.doStream(refused), (error: any) => {
+          assert.equal(error.statusCode, 400);
+          assert.doesNotMatch(String(error.message), /dummy-request/);
+          return true;
+        });
+        const go = await captureGoClient(goClientBinaryPath, { baseURL, serviceAccountToken: TEST_TOKEN, modelID: "team-model", mode, options: refused });
+        assert.equal(go.error?.statusCode, 400);
+      }
       assert.equal(native.requests.length, 4);
       assert.ok(native.requests.every(request => request.apiKey === CATALOG_KEY));
       assert.deepEqual(native.violations, []);
       const metrics = await gateway.metrics();
-      assert.match(metrics, /grafana_ai_gateway_access_decisions_total\{decision="catalog"\} 7$/m);
+      assert.match(metrics, /grafana_ai_gateway_access_decisions_total\{decision="catalog"\} 11$/m);
       assert.match(metrics, /model="catalog"/);
       await gateway.stop();
       assert.equal((gateway.stderr + metrics).includes(CATALOG_KEY), false);
@@ -2961,9 +2971,14 @@ describe("Cloud BYOK Vertex through the authenticated command", () => {
     const address = fake.address();
     assert.ok(address && typeof address !== "string");
     const nativeURL = `http://127.0.0.1:${address.port}`;
-    const proxy = await startNativeProviderProxy({ "oauth2.googleapis.com:443": nativeURL, "aiplatform.googleapis.com:443": nativeURL }, { cert: readFileSync(nativeVertexProxyCertificate) });
+    const bedrock = await startBedrock();
+    let proxy: Awaited<ReturnType<typeof startNativeProviderProxy>> | undefined;
     let gateway: GatewayProcess | undefined;
     try {
+      const cert = join(buildDirectory, "mixed-byok-proxy.pem");
+      const key = join(buildDirectory, "mixed-byok-proxy.key");
+      execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=Mixed BYOK test proxy", "-addext", "subjectAltName=DNS:oauth2.googleapis.com,DNS:aiplatform.googleapis.com,DNS:bedrock-runtime.us-east-2.amazonaws.com", "-keyout", key, "-out", cert], { stdio: "pipe" });
+      proxy = await startNativeProviderProxy({ "oauth2.googleapis.com:443": nativeURL, "aiplatform.googleapis.com:443": nativeURL, [bedrockAuthority]: bedrock.url }, { cert: readFileSync(cert), key: readFileSync(key) });
       const catalog = `providers:
   operator-vertex:
     type: vertex
@@ -2977,7 +2992,7 @@ models:
     primary: {provider: operator-vertex, publisher: anthropic, model: ${nativeModel}}
 `;
       gateway = await GatewayProcess.start(nativeProxyBinaryPath, nativeURL, [], {
-        ...nativeProxyEnvironment(proxy.url, nativeVertexProxyCertificate),
+        ...nativeProxyEnvironment(proxy.url, cert),
         VERTEX_BYOK_OPERATOR_KEY: JSON.stringify({ type: "service_account", client_email: operator.googleCredentials.clientEmail, private_key: operator.googleCredentials.privateKey }),
       }, "cloud-gateway", catalog);
       const host = gateway;
@@ -3027,11 +3042,48 @@ models:
           assert.deepEqual(observed, [`token:${first.googleCredentials.clientEmail}`, `token:${second.googleCredentials.clientEmail}`, mode === "stream" ? "streamRawPredict" : "rawPredict"]);
         }
       }
+      const aws = { accessKeyId: "DUMMYMIXEDBEDROCK", secretAccessKey: "dummy-mixed-signing-secret", region: "us-east-2" };
+      const bedrockSelector = `bedrock/${bedrockProfile}`;
+      const bedrockAttempt = { provider: "bedrock", modelId: bedrockProfile };
+      for (const vertexFirst of [true, false]) {
+        const primary = vertexFirst ? selector : bedrockSelector;
+        const secondary = vertexFirst ? bedrockSelector : selector;
+        const byok = { vertex: [vertexFirst ? first : second], bedrock: [aws] };
+        for (const mode of ["generate", "stream"] as const) {
+          for (const language of ["go", "typescript"] as const) {
+            observed.length = 0;
+            const before = bedrock.requests.length;
+            bedrock.state.byokFailures.clear();
+            if (!vertexFirst) bedrock.state.byokFailures.set(aws.accessKeyId, { status: 503, secret: aws.secretAccessKey });
+            const metadata = await byokMetadata(host, language, mode, primary, {
+              ...call, providerOptions: { gateway: { byok, models: [secondary], only: ["vertex", "bedrock"], order: ["bedrock", "vertex"] } },
+            });
+            const attempts = metadata.gateway.execution.attempts;
+            assert.deepEqual(attempts.map(({ error: _error, ...attempt }: any) => attempt), [
+              { ...(vertexFirst ? attempted : bedrockAttempt), outcome: "failed" },
+              { ...(vertexFirst ? bedrockAttempt : attempted), outcome: "selected" },
+            ]);
+            assert.equal(metadata.gateway.execution.requestedModelId, primary);
+            assert.equal(metadata.gateway.execution.canonicalModelId, undefined);
+            assert.deepEqual(metadata.gateway.routing.modelAttempts.map((entry: { modelId: string }) => entry.modelId), [primary, secondary]);
+            assert.deepEqual(observed, vertexFirst ? [`token:${first.googleCredentials.clientEmail}`] : [
+              `token:${second.googleCredentials.clientEmail}`, mode === "stream" ? "streamRawPredict" : "rawPredict",
+            ]);
+            assert.equal(bedrock.requests.length, before + 1);
+            const native = bedrock.requests.at(-1)!;
+            assert.equal(native.path, `/model/${encodeURIComponent(bedrockProfile)}/converse${mode === "stream" ? "-stream" : ""}`);
+            assert.match(String(native.headers.authorization), /^AWS4-HMAC-SHA256 Credential=DUMMYMIXEDBEDROCK\/\d{8}\/us-east-2\/bedrock\/aws4_request,/);
+            assert.equal(native.headers["x-amz-security-token"], undefined);
+            assert.ok(verifiesConverseSignature(native, aws.secretAccessKey));
+            assertCloudPrivateValuesAbsent(JSON.stringify([metadata, native.body]), [aws.accessKeyId, aws.secretAccessKey, "PRIVATE KEY", "googleCredentials"]);
+          }
+        }
+      }
       assert.deepEqual(violations, []);
       await host.stop();
-      assertCloudPrivateValuesAbsent(host.stderr, ["oauth-only-marker", "PRIVATE KEY", "unused-direct", ...accounts.map(account => account.googleCredentials.clientEmail)]);
+      assertCloudPrivateValuesAbsent(host.stderr, [aws.accessKeyId, aws.secretAccessKey, "oauth-only-marker", "PRIVATE KEY", "unused-direct", ...accounts.map(account => account.googleCredentials.clientEmail)]);
     } finally {
-      await settleCleanup(() => gateway?.stop() ?? Promise.resolve(), () => proxy.stop(), () => {
+      await settleCleanup(() => gateway?.stop() ?? Promise.resolve(), () => proxy?.stop() ?? Promise.resolve(), () => bedrock.stop(), () => {
         fake.closeAllConnections();
         return new Promise<void>(resolve => fake.close(() => resolve()));
       });

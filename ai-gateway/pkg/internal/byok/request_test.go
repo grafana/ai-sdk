@@ -166,9 +166,10 @@ func TestDecodeRequest_RoutingRefusals(t *testing.T) {
 	}{
 		{name: "fallback provider without accounts", raw: `{` + accounts + `,"models":["openai/y"]}`, want: ErrInvalidRequest},
 		{name: "fallback without split", raw: `{` + accounts + `,"models":["configured-alias"]}`, want: ErrInvalidSelector},
-		{name: "fallback with unsupported provider", raw: `{` + accounts + `,"models":["bedrock/y"]}`, want: ErrInvalidSelector},
+		{name: "fallback with unsupported provider", raw: `{` + accounts + `,"models":["unsupported/y"]}`, want: ErrInvalidSelector},
+		{name: "bedrock fallback without accounts", raw: `{` + accounts + `,"models":["bedrock/y"]}`, want: ErrInvalidRequest},
 		{name: "fallback with empty model", raw: `{` + accounts + `,"models":["anthropic/"]}`, want: ErrInvalidSelector},
-		{name: "fallback selector precedes credentials", raw: `{"byok":{"openai":[{"apiKey":"o"}]},"models":["bedrock/y"]}`, want: ErrInvalidSelector},
+		{name: "fallback selector precedes credentials", raw: `{"byok":{"openai":[{"apiKey":"o"}]},"models":["vertex/google/y"]}`, want: ErrInvalidSelector},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := decodeGateway("anthropic/x", json.RawMessage(tc.raw))
@@ -183,9 +184,9 @@ func TestDecodeRequest_RoutingRefusals(t *testing.T) {
 }
 
 func TestDecodeRequest_DoesNotEnableBedrockWorkload(t *testing.T) {
-	const accounts = `{"byok":{"bedrock":[{"accessKeyId":"dummy-key","secretAccessKey":"dummy-secret","region":"us-east-2"}]}}`
+	const accounts = `{"byok":{"bedrock":[{"apiKey":"dummy-secret","region":"us-east-2"}]}}`
 	result, err := decodeGateway("bedrock/amazon.nova-lite-v1:0", json.RawMessage(accounts))
-	require.ErrorIs(t, err, ErrInvalidSelector)
+	require.ErrorIs(t, err, ErrInvalidRequest)
 	assert.Zero(t, result)
 	assert.NotContains(t, err.Error(), "dummy-secret")
 }
