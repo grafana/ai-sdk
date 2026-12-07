@@ -75,9 +75,10 @@ models:
         model: gpt-5
 ```
 
-Each provider needs a `type` (`anthropic`, `openai` or `openai-compatible`)
-and an `apiKeyEnv`. An `openai-compatible` provider also needs a `baseURL`;
-the other types use it to replace the provider's default endpoint. Set
+`anthropic`, `openai` and `openai-compatible` providers require `apiKeyEnv`.
+An `openai-compatible` provider also needs `baseURL`; the other API-key types
+use it to replace the provider's default endpoint. For a `vertex` provider, see
+[Use Claude on Vertex AI in the operator catalog](../docs/guides/gateway-authentication.md#use-claude-on-vertex-ai-in-the-operator-catalog). Set
 `supportsStructuredOutputs: true` on an `openai-compatible` provider to send
 schema requests as JSON-schema response formats instead of JSON mode. It
 defaults to `false`, and setting it to `true` on other types fails at startup.
@@ -90,6 +91,51 @@ Each model needs a `name` and a `primary` provider and model. Applications
 select it by its ID, such as `balanced`, or by one of its `aliases`. When the
 primary model fails before it starts answering, the Gateway tries the
 `fallback` models in order.
+
+### Serve every model of an operator provider
+
+Set `serveAllModels: true` on an `anthropic`, `openai`, or
+`openai-compatible` provider to serve its unlisted models. Vertex providers
+remain listed-only: startup rejects the opt-in, but still checks their
+blocklists against listed targets. For example:
+
+```yaml
+providers:
+  team-openai:
+    type: openai
+    apiKeyEnv: GF_PLUGIN_OPENAI_API_KEY
+    serveAllModels: true
+    modelBlocklist: [gpt-example]
+models: {}
+```
+
+The Gateway checks listed IDs and aliases first. On a miss it splits
+`<provider-instance>/<model-id>` at the first slash, so a call to
+`team-openai/org/new-model` uses the server-held account for `team-openai` and
+sends `org/new-model` to that provider as-is. Instance names for opted-in
+providers cannot contain slashes. Unlisted models do not inherit fallbacks or
+Anthropic skills and server fallback permissions from listed models; callers
+can still add eligible models explicitly with `gateway.models`.
+
+Without the switch, a provider serves only its listed models. Omitting
+`modelBlocklist` or setting it to `[]` blocks nothing. List up to 128 distinct,
+case-sensitive backend IDs, not aliases or globs. Listed IDs, aliases,
+blocklist entries, and both parts of unlisted lookup (the full selector and
+its backend ID) use the same format: 1–320 ASCII bytes, starting with a letter
+or digit, then letters, digits, `.`, `_`, `:`, `/`, `@`, `+`, or `-`.
+A blocked or invalid unlisted selector returns model not found without a
+provider call.
+
+Include a `models` map; it can be empty only when at least one provider opts
+in. Even when the switch is off, startup refuses a blocked ID used by a
+primary, Gateway fallback, or `serverFallbacks.models` on the same instance.
+With a nonempty blocklist, it also refuses `serverFallbacks.allowDefault: true`
+because Anthropic chooses the model. Provider-hosted tool options are not
+covered by the blocklist.
+
+Authorized `/config` requests return listed models and any eligible IDs from a
+bounded provider inventory. Inventory is best effort and cached for 30 seconds;
+a model does not have to appear in discovery to be callable.
 
 ### Allow Anthropic server-side fallbacks
 
@@ -249,8 +295,8 @@ deletes the old secret, and deleting the catalog deletes its secrets.
 - `spec.providers` must contain at least one provider. `spec.models` can be an
   empty map. Without an eligible provider listing, discovery then returns
   `{"models":[]}`. Calls return the unknown-model error unless a provider
-  serves unlisted models. The operator
-  `model_catalog` setting still requires at least one provider and one model
+  serves unlisted models. The [operator catalog](#serve-every-model-of-an-operator-provider)
+  also allows an empty model map if a provider opts in
   when set.
 - Each provider needs exactly one secure value with the provider's name. Reads
   return secret names, never keys. Updates can omit `secure` to keep the stored

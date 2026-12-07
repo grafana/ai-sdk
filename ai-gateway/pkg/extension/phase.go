@@ -83,6 +83,8 @@ type Candidate struct {
 	ProviderInstance string
 	// ProviderModel is the model ID the provider receives.
 	ProviderModel string
+	// Publisher identifies the Vertex model publisher; empty for other providers.
+	Publisher string
 }
 
 // AttemptOutcome is the selection decision for one physical attempt.
@@ -105,7 +107,9 @@ type Attempt struct {
 	// BYOK.
 	ProviderInstance string
 	ProviderModel    string
-	Outcome          AttemptOutcome
+	// Publisher identifies the Vertex model publisher; empty for other providers.
+	Publisher string
+	Outcome   AttemptOutcome
 	// StatusCode is the provider's HTTP status for a failed or canceled
 	// attempt, or zero when unknown.
 	StatusCode int

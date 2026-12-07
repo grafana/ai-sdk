@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Proxy terminates CONNECT for one native authority and serves a local handler.
+// Proxy terminates CONNECT for allowlisted native authorities and serves a local handler.
 // It never dials the original authority.
 type Proxy struct {
 	URL         string
@@ -25,16 +25,27 @@ type Proxy struct {
 
 // Start serves a synthetic native provider at authority with a fresh test CA.
 func Start(authority string, handler http.Handler, additionalHosts ...string) (*Proxy, error) {
-	host, _, err := net.SplitHostPort(authority)
-	if err != nil {
-		return nil, err
+	return StartAuthorities([]string{authority}, handler, additionalHosts...)
+}
+
+// StartAuthorities serves synthetic native providers with one test CA.
+func StartAuthorities(authorities []string, handler http.Handler, additionalHosts ...string) (*Proxy, error) {
+	hosts := make([]string, 0, len(authorities)+len(additionalHosts))
+	allowed := make(map[string]bool, len(authorities))
+	for _, authority := range authorities {
+		host, _, err := net.SplitHostPort(authority)
+		if err != nil {
+			return nil, err
+		}
+		hosts = append(hosts, host)
+		allowed[authority] = true
 	}
+	hosts = append(hosts, additionalHosts...)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
 	}
 	template := &x509.Certificate{
-		DNSNames:              []string{host},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(24 * time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
@@ -42,7 +53,7 @@ func Start(authority string, handler http.Handler, additionalHosts ...string) (*
 		IsCA:                  true,
 		BasicConstraintsValid: true,
 	}
-	for _, host := range additionalHosts {
+	for _, host := range hosts {
 		if ip := net.ParseIP(host); ip != nil {
 			template.IPAddresses = append(template.IPAddresses, ip)
 		} else {
@@ -63,7 +74,7 @@ func Start(authority string, handler http.Handler, additionalHosts ...string) (*
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = server.Serve(connections) }()
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect || r.Host != authority {
+		if r.Method != http.MethodConnect || !allowed[r.Host] {
 			http.Error(w, "refused", http.StatusForbidden)
 			return
 		}

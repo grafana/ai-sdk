@@ -75,7 +75,7 @@ func TestToolApproval_RequestReasonResponseProjection(t *testing.T) {
 			if recorded {
 				step.responseContent = []provider.ContentPart{provider.ToolCallPart("call-1", "transfer", json.RawMessage(`{}`))}
 			}
-			parts := buildResponseContent(step)
+			parts := buildResponseContent(step, nil)
 			require.Len(t, parts, 2)
 			assert.Equal(t, request.Reason, parts[1].Reason)
 			messages := ToResponseMessages(parts)
