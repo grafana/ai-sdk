@@ -909,9 +909,10 @@ and the verified token, not from a caller choosing a different model name:
   for the call. It checks the catalog again on every call, builds
   only the candidates the call's chain attempts, and refuses `gateway.byok`.
   It never reaches the configured catalog, server-held keys or request accounts.
-- **Key management:** the coding-agent key routes use no provider account. Only
-  a verified user gets this access, whatever the `access_mode`; Grafana's
-  declared invoke check runs first.
+- **Key management, which is not an account path:** the coding-agent key routes
+  use no provider account and never reach the selector. Only a verified user
+  gets this access, whatever the `access_mode`; Grafana's declared invoke check
+  runs first.
 
 See [service selection](../../ai-gateway/pkg/internal/service/selection.go)
 and [authentication configuration](../guides/gateway-authentication.md).
