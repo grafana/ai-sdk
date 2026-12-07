@@ -25,17 +25,18 @@ import (
 )
 
 const (
-	otlpExportTimeout = 3 * time.Second
-	otlpRetryInterval = 200 * time.Millisecond
-	otlpRetryMaximum  = time.Second
-	otlpRetryBudget   = 2 * time.Second
-	otlpAuthBackoff   = time.Minute
-	otlpMaxRequest    = 1 << 20
-	otlpMaxResponse   = 64 << 10
-	traceQueueSize    = 256
-	traceBatchSize    = 64
-	traceBatchDelay   = 2 * time.Second
-	metricInterval    = 30 * time.Second
+	otlpExportTimeout         = 3 * time.Second
+	otlpRetryInterval         = 200 * time.Millisecond
+	otlpRetryMaximum          = time.Second
+	otlpRetryBudget           = 2 * time.Second
+	otlpAuthBackoff           = time.Minute
+	otlpMaxRequest            = 1 << 20
+	otlpMaxResponse           = 64 << 10
+	customerMetricCardinality = 32
+	traceQueueSize            = 256
+	traceBatchSize            = 64
+	traceBatchDelay           = 2 * time.Second
+	metricInterval            = 30 * time.Second
 )
 
 // ErrOTLPOptions indicates invalid delivery configuration.
@@ -61,6 +62,7 @@ func (p TracePipeline) ForceFlush(ctx context.Context) error {
 
 // MetricPipeline exposes an owned pipeline for recording and bounded flushing.
 type MetricPipeline struct {
+	catalog catalogCounters
 	metric.MeterProvider
 	flush func(context.Context) error
 }
@@ -251,10 +253,16 @@ func (f otlpFactories) metrics(ctx context.Context, target ExportTarget, gate *E
 		sdkmetric.WithInterval(metricInterval), sdkmetric.WithTimeout(otlpExportTimeout))
 	provider := sdkmetric.NewMeterProvider(
 		sdkmetric.WithResource(resource.Empty()), sdkmetric.WithReader(reader),
-		sdkmetric.WithView(customerMetricView), sdkmetric.WithCardinalityLimit(32),
+		sdkmetric.WithView(customerMetricView), sdkmetric.WithCardinalityLimit(customerMetricCardinality),
 		sdkmetric.WithExemplarFilter(exemplar.AlwaysOffFilter))
+	counters, err := newCatalogCounters(provider.Meter(CustomerTraceScope))
+	if err != nil {
+		_ = provider.Shutdown(ctx)
+		transport.CloseIdleConnections()
+		return Resource[MetricPipeline]{}, ErrBuild
+	}
 	return Resource[MetricPipeline]{
-		Value: MetricPipeline{MeterProvider: customerMeterProvider{provider}, flush: provider.ForceFlush},
+		Value: MetricPipeline{catalog: counters, MeterProvider: customerMeterProvider{provider}, flush: provider.ForceFlush},
 		Shutdown: func(ctx context.Context) error {
 			defer transport.CloseIdleConnections()
 			err := provider.Shutdown(ctx)

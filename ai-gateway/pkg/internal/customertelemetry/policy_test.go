@@ -96,11 +96,11 @@ func TestPolicy_ProfileAndImmutableSnapshots(t *testing.T) {
 	clear(input.Eligibility)
 	clear(input.ServiceAllowed)
 	input.Preference = PreferenceDisabled
-	assert.Equal(t, "metadata-only-v1", DefaultProfileVersion)
+	assert.Equal(t, "metadata-only-v2", DefaultProfileVersion)
 	assert.Equal(t, CaptureMetadataOnly, policy.Capture(stack, SignalGenerations, testNow))
 	assert.Equal(t, CaptureMetadataOnly, policy.Capture(stack, SignalTraces, testNow))
 	assert.Equal(t, CaptureNone, policy.Capture(stack, SignalLogs, testNow))
-	want := []string{"gen_ai.client.operation.duration", "gen_ai.client.token.usage", "gen_ai.client.time_to_first_token"}
+	want := []string{"gen_ai.client.operation.duration", "gen_ai.client.token.usage", "gen_ai.client.time_to_first_token", "grafana.gateway.catalog.call.count", "grafana.gateway.catalog.attempt.count", "grafana.gateway.catalog.fallback.count"}
 	assert.Equal(t, want, policy.MetricNames(stack, testNow))
 	var viewNames, attributeNames []string
 	for _, name := range append(slices.Clone(want), "gen_ai.client.tool_calls_per_operation", "arbitrary") {
@@ -129,6 +129,7 @@ func TestPolicy_ProfileAndImmutableSnapshots(t *testing.T) {
 		{instrument: want[2], attributes: []string{"gen_ai.operation.name"}},
 		{instrument: "gen_ai.client.tool_calls_per_operation"},
 		{instrument: "arbitrary"},
+		{instrument: want[3], attributes: []string{"gateway.catalog", "gateway.candidate.position", "gateway.candidate.outcome"}},
 	} {
 		attributes := policy.MetricAttributes(stack, tc.instrument, testNow)
 		assert.Equal(t, tc.attributes, attributes)

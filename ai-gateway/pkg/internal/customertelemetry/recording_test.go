@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/grafana/agento11y/go/agento11y"
+	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
+	"github.com/grafana/ai-sdk/fallback"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	collectormetric "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
@@ -36,12 +38,15 @@ func TestRecordingClient_IndependentSignals(t *testing.T) {
 						return
 					}
 					assert.Len(t, p.GetResourceSpans(), 1)
+					assert.Contains(t, string(raw), `"gateway.candidate.provider_instance":"secondary"`)
 				} else {
 					var p collectormetric.ExportMetricsServiceRequest
 					if !assert.NoError(t, proto.Unmarshal(raw, &p)) {
 						return
 					}
 					foundTokens := false
+					assert.Contains(t, string(raw), catalogFallbacks)
+					assert.NotContains(t, string(raw), "secondary")
 					for _, res := range p.ResourceMetrics {
 						for _, s := range res.ScopeMetrics {
 							for _, m := range s.Metrics {
@@ -71,12 +76,13 @@ func TestRecordingClient_IndependentSignals(t *testing.T) {
 			require.NoError(t, err)
 			defer func() { assert.NoError(t, d.Close(context.Background())) }()
 			stack := testStack(t, "stacks-101")
-			rec := d.RecordingClient(t.Context(), stack)
-			require.NotNil(t, rec)
-			_, r := rec.Client.StartGeneration(t.Context(), agento11y.GenerationStart{Model: agento11y.ModelRef{Provider: "gateway", Name: "public"}})
+			record := d.RecordingClient(t.Context(), stack)
+			require.NotNil(t, record)
+			generationCtx, r := record.Client.StartGeneration(t.Context(), agento11y.GenerationStart{Model: agento11y.ModelRef{Provider: "gateway", Name: "public"}})
+			record.RecordCatalog(generationCtx, execution.CatalogOutcome{Catalog: "team", Decisions: []fallback.AttemptOutcome{fallback.AttemptFailed, fallback.AttemptSelected}, ProviderInstance: "secondary"})
 			r.SetResult(agento11y.Generation{Usage: agento11y.TokenUsage{InputTokens: 8, OutputTokens: 4, CacheReadInputTokens: 2, ReasoningTokens: 1}}, nil)
 			r.End()
-			rec.Complete()
+			record.Complete()
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			if signal == SignalMetrics {

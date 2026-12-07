@@ -31,6 +31,7 @@ import (
 	collectormetric "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	collectortrace "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"google.golang.org/protobuf/proto"
 )
@@ -38,12 +39,13 @@ import (
 const recordingWriteToken = "dummy-recording-write-canary"
 
 type recordingReceiver struct {
-	mu          sync.Mutex
-	spans       map[string][]*tracepb.Span
-	metrics     map[string][]string
-	durations   map[string]map[string]uint64
-	reads       map[string]int
-	operatorIDs []string
+	mu             sync.Mutex
+	spans          map[string][]*tracepb.Span
+	metrics        map[string][]string
+	durations      map[string]map[string]uint64
+	catalogMetrics map[string][]*metricspb.Metric
+	reads          map[string]int
+	operatorIDs    []string
 }
 
 func recordingTLS(t *testing.T, handler http.HandlerFunc) *httptest.Server {
@@ -65,7 +67,7 @@ func (r *recordingReceiver) receiver(t *testing.T, user string) *httptest.Server
 		if !assert.NoError(t, err) {
 			return
 		}
-		for _, private := range []string{"canary", "hello", "firstsecond", routeCatalogKey, "backend-private", providerSecret, "claude-request", endpointCatalogKey} {
+		for _, private := range []string{"canary", "hello", "firstsecond", routeCatalogKey, "backend-private", providerSecret, "claude-request", endpointCatalogKey, routeCatalogKey} {
 			assert.NotContains(t, string(body), private)
 		}
 		r.mu.Lock()
@@ -91,6 +93,9 @@ func (r *recordingReceiver) receiver(t *testing.T, user string) *httptest.Server
 				for _, scope := range resource.ScopeMetrics {
 					for _, m := range scope.Metrics {
 						r.metrics[user] = append(r.metrics[user], m.Name)
+						if strings.HasPrefix(m.Name, "grafana.gateway.catalog.") {
+							r.catalogMetrics[user] = append(r.catalogMetrics[user], m)
+						}
 						for _, point := range m.GetHistogram().GetDataPoints() {
 							class := ""
 							for _, attr := range point.Attributes {
@@ -127,7 +132,7 @@ func newRecordingHarness(t *testing.T, operatorEnabled bool) (*harness, *recordi
 
 func newRecordingHarnessWithOtherStacks(t *testing.T, operatorEnabled bool, settingsStatus int) (*harness, *recordingReceiver) {
 	t.Helper()
-	r := &recordingReceiver{spans: map[string][]*tracepb.Span{}, metrics: map[string][]string{}, durations: map[string]map[string]uint64{}, reads: map[string]int{}}
+	r := &recordingReceiver{spans: map[string][]*tracepb.Span{}, metrics: map[string][]string{}, durations: map[string]map[string]uint64{}, catalogMetrics: map[string][]*metricspb.Metric{}, reads: map[string]int{}}
 	origins := map[string]string{}
 	var allowed []string
 	for _, user := range []string{"1", "2", "5"} {
@@ -384,7 +389,11 @@ func TestGateway_CustomerRecording(t *testing.T) {
 				attrs[attr.Key] = attr.Value
 			}
 			assert.Equal(t, "true", attrs["agento11y.record"].GetStringValue())
-			assert.JSONEq(t, `{"agento11y.sdk.content_capture_mode":"metadata_only"}`, attrs["agento11y.generation.metadata"].GetStringValue())
+			wantMetadata := `{"agento11y.sdk.content_capture_mode":"metadata_only"}`
+			if attrs["gen_ai.request.model"].GetStringValue() == "catalog" {
+				wantMetadata = `{"agento11y.sdk.content_capture_mode":"metadata_only","gateway.catalog":"team","gateway.candidate.position":1,"gateway.candidate.provider_instance":"claude","gateway.candidate.model":"claude-sonnet"}`
+			}
+			assert.JSONEq(t, wantMetadata, attrs["agento11y.generation.metadata"].GetStringValue())
 			gen := attrs["agento11y.generation.id"].GetStringValue()
 			assert.NotEmpty(t, gen)
 			assert.False(t, seen[gen])

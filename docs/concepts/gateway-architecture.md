@@ -488,7 +488,7 @@ The contracts separate three decisions:
 | Which ingestion authority will it use? | A deployment-owned credential reference and rotation version are independent of recording policy. The contract carries no secret and does not reuse caller authentication or provider keys. |
 
 An eligible signal with no customer preference receives the fixed
-`metadata-only-v1` profile. Unknown eligibility, an explicit disablement, and
+`metadata-only-v2` profile. Unknown eligibility, an explicit disablement, and
 failed policy reads cannot enable recording. Expired policies and destinations
 cannot be used for new recording; snapshots from another namespace cannot be
 combined into a delivery target. Future policy resources can supply preferences
@@ -496,7 +496,8 @@ through this boundary without requiring a resource for customers using defaults.
 
 The profile permits metadata-only generations and correlated model spans. It
 excludes prompt, output, reasoning and tool content, raw errors, arbitrary
-attributes, raw request/response data, and private provider/backend details.
+attributes, raw request/response data, and provider response identifiers. A stack
+catalog generation can identify its selected configured destination.
 Customer log recording is disabled even if a log destination is available.
 
 The default metric profile is fixed:
@@ -506,12 +507,40 @@ The default metric profile is fixed:
 | `gen_ai.client.operation.duration` | Operation name, closed error classification |
 | `gen_ai.client.token.usage` | Operation name, token type |
 | `gen_ai.client.time_to_first_token` | Operation name |
+| `grafana.gateway.catalog.call.count` | Catalog name, terminal candidate position and outcome |
+| `grafana.gateway.catalog.attempt.count` | Catalog name, attempted candidate position and outcome |
+| `grafana.gateway.catalog.fallback.count` | Catalog name, terminal fallback position and outcome |
 
-Dimension values must be normalized classifications, not arbitrary client or
-provider text. No model or customer identity dimension is enabled. Usage and
-first-token measurements depend on available observations; the profile does not
-invent missing values. Expanding captured content, instruments, or dimensions
-requires explicit compatibility review.
+For a stack catalog, the denominator is the number of invocations with an
+observed routing decision. To measure fallback rate, divide the increase in
+fallback calls by the increase in all catalog calls over the same interval.
+Each invocation that reaches a second candidate adds one fallback call, even
+when all candidates fail. Filter fallback calls to `selected` to count invocations that selected
+a backup. The two call counters use the unit `{call}`. The attempt
+counter uses `{attempt}` and counts one routing decision per candidate.
+A transport retry inside a candidate stays in that decision. A new client
+request starts a new invocation.
+
+The dimensions are `gateway.catalog` (verified catalog name, up to 63 bytes),
+`gateway.candidate.position` (1–8 in the routed, deduplicated order) and
+`gateway.candidate.outcome` (`selected`, `failed` or `canceled`). Primary
+failure is visible at position one. A stream commits when the adapter exposes its first part, which can
+be a stream start. A retryable setup error before handoff can advance the
+chain. For example, Anthropic can reject an initial native SSE error during
+preflight. An error after the adapter exposes stream start retains the selected
+candidate. Canceling before
+any candidate decision produces no catalog measurements. Ordinary model calls
+also omit these measurements.
+Each stack meter aggregates at most 32 series per instrument, including its
+overflow series. Overflow retains totals and loses the original dimensions.
+
+On a selected catalog generation, metadata records the position, catalog
+name, configured provider instance and, for a listed model, the configured
+backend model ID. Names use a bounded DNS identifier. Model IDs allow up to
+96 ASCII identifier characters. Unsafe or credential-bearing identifiers
+are omitted. Unlisted request model IDs, raw provider responses and error
+text supply no identifiers. Provider and model IDs are excluded from metric
+dimensions. Usage and first-token measurements depend on available observations.
 
 The internal cache starts empty and resolves an authorized stack on demand through
 supplied destination and policy resolvers. Each component has its own validity,
@@ -714,7 +743,8 @@ selection. The provider call and operator observers receive their original conte
 The SDK receives the explicit conversation seed and logical identity at start.
 At completion it receives normalized usage, finish reason and completion time.
 The OTLP projection admits the generation marker and IDs, logical model, stream
-flag, usage, finish reason and classified error. Content, provider credentials,
+flag, usage, finish reason, classified error and selected stack catalog candidate.
+Content, provider credentials,
 raw errors, arbitrary context attributes, events and links are excluded. The
 one span represents the whole model stream. The final reported response supplies
 usage. EOF, errors and cancellation follow the middleware's completion rules,
@@ -738,8 +768,7 @@ Controller shutdown stops publication and drains pools within their shutdown
 budget. Local tests decode OTLP and exercise namespace isolation and fail-open
 inference. Managed write authorization, disable propagation, restart rotation
 and queries for stored generations, traces and metrics require development
-acceptance. Catalog-attempt metrics and serving-candidate attribution have
-their own implementation scope.
+acceptance.
 
 ## Existing code versus deployed capabilities
 

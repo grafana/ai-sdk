@@ -215,5 +215,5 @@ func listedStackGroup(file config.File, name, id string) routedGroup {
 		configured := file.Providers[descriptor.Provider]
 		candidates[i] = catalog.ConfiguredCandidate{ProviderInstance: descriptor.Provider, Provider: providerSlug(configured.Type, configured.ProviderName), ModelID: descriptor.Model}
 	}
-	return routedGroup{name: name, canonical: id, candidates: candidates, descriptors: descriptors}
+	return routedGroup{name: name, canonical: id, candidates: candidates, descriptors: descriptors, listedStackModel: true}
 }

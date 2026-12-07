@@ -9,15 +9,29 @@ import (
 	"time"
 
 	"github.com/grafana/agento11y/go/agento11y"
+	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
+	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
 
-// Recording owns the client and its leases for one model call.
+// Recording owns one call's independently authorized customer signals.
 type Recording struct {
 	Client   *agento11y.Client
 	Complete func()
+	counters *catalogCounters
 	canceled atomic.Bool
+}
+
+// RecordCatalog observes the completed selection under the active generation.
+func (r *Recording) RecordCatalog(ctx context.Context, outcome execution.CatalogOutcome) {
+	if len(outcome.Decisions) == 0 {
+		return
+	}
+	if r.counters != nil {
+		r.counters.record(ctx, outcome)
+	}
+	markCatalogWinner(trace.SpanFromContext(ctx), outcome)
 }
 
 // MarkCanceled preserves the terminal cancellation decision for the duration histogram.
@@ -91,7 +105,9 @@ func (d *OTLPDelivery) RecordingClient(ctx context.Context, stack Stack) *Record
 	}
 	out := &Recording{}
 	if meters != nil {
-		cfg.MeterProvider = generationMeters{meters.Value(), &out.canceled}
+		pipeline := meters.Value()
+		cfg.MeterProvider = generationMeters{pipeline, &out.canceled}
+		out.counters = &pipeline.catalog
 	}
 	out.Client = agento11y.NewClient(cfg)
 	out.Complete = func() {
