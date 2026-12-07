@@ -492,9 +492,12 @@ and the verified token, not from a caller choosing a different model name:
   or service acting alone whose token covers the namespace gets catalog access,
   whatever the `access_mode`; Grafana's declared checks decide who may invoke.
   Catalog discovery keeps configured models and adds eligible qualified IDs
-  from opted-in providers' listings when available. An unblocked
-  `instance/model` can be called even if discovery does not list it. The selector uses
-  only that catalog and the keys Grafana decrypted for the call. It checks the catalog again on every call, builds
+  from opted-in providers' listings when available. Listed IDs and aliases take
+  precedence. Otherwise, use `instance/model` for direct providers or
+  `instance/anthropic/model` for Vertex. An opted-in instance can serve an
+  unblocked selector within the public ID bounds even when discovery does not
+  list it. The selector uses only that catalog and the keys Grafana decrypted
+  for the call. It checks the catalog again on every call, builds
   only the candidates the call's chain attempts, and refuses `gateway.byok`.
   It never reaches the configured catalog, server-held keys or request accounts.
 
