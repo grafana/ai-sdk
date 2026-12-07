@@ -2,6 +2,7 @@ export interface ConfiguredCandidate {
   providerInstance: string;
   provider: string;
   providerModelId: string;
+  publisher?: string;
 }
 
 export interface ConfiguredRoute {
@@ -42,7 +43,8 @@ function collection(value: unknown): unknown[] {
 
 function candidate(value: unknown): ConfiguredCandidate {
   const source = object(value);
-  return { providerInstance: text(source.providerInstance), provider: text(source.provider), providerModelId: text(source.providerModelId) };
+  const result = { providerInstance: text(source.providerInstance), provider: text(source.provider), providerModelId: text(source.providerModelId) };
+  return Object.hasOwn(source, "publisher") ? { ...result, publisher: text(source.publisher) } : result;
 }
 
 function route(value: unknown): ConfiguredRoute {

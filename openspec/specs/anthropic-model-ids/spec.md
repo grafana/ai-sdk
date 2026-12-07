@@ -49,9 +49,10 @@ The returned IDs SHALL be in the direct `New` form. The returned slice SHALL be 
 - **THEN** a later call to `DualAvailableModelIDs` SHALL return the original curated values unaffected by the mutation
 
 ### Requirement: Public Vertex model ID resolution
-The `providers/anthropic` module's `anthropic` package SHALL export `ResolveVertexModelID(modelID string) string`, mapping model IDs accepted by `New` to the canonical model ID form expected by Vertex AI partner-channel requests.
 
-Known curated direct model IDs SHALL resolve to their curated Vertex IDs. Already `@`-pinned IDs SHALL be returned unchanged. Unknown unpinned IDs SHALL be returned with `@latest` appended.
+The `anthropic` package SHALL export `ResolveVertexModelID(modelID string) string`. Both Vertex constructors SHALL use it for generation and streaming.
+
+Known aliases SHALL resolve to their curated Vertex IDs. This is an intentional Go extension to upstream's literal resolution. All other IDs SHALL pass through unchanged, so callers relying on the previous implicit `@latest` fallback must now supply the suffix explicitly. Direct Anthropic requests SHALL remain unchanged.
 
 #### Scenario: Resolve known direct model ID
 - **WHEN** `ResolveVertexModelID` is called with `claude-sonnet-4-5`
@@ -67,7 +68,11 @@ Known curated direct model IDs SHALL resolve to their curated Vertex IDs. Alread
 
 #### Scenario: Resolve unknown unpinned model ID
 - **WHEN** `ResolveVertexModelID` is called with `some-future-model`
-- **THEN** it SHALL return `some-future-model@latest`
+- **THEN** it SHALL return `some-future-model` unchanged
+
+#### Scenario: Preserve explicitly requested latest version
+- **WHEN** `ResolveVertexModelID` is called with `some-future-model@latest`
+- **THEN** it SHALL return `some-future-model@latest` unchanged
 
 ### Requirement: Model lists are advisory
 The exported model ID list helpers SHALL NOT restrict the model IDs accepted by `New` or `NewVertex`; those constructors SHALL continue to accept arbitrary model ID strings.

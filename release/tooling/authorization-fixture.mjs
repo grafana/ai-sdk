@@ -13,7 +13,7 @@ export const body = `Header\n---\n\n${notes}\n\n---\nFooter`;
 export const branch = 'release-please--branches--main';
 setLogger(Object.fromEntries(['debug', 'info', 'warn', 'error', 'trace'].map(key => [key, () => {}])));
 
-export function fixture() {
+export function fixture({ sourceJobs = SOURCE_JOBS } = {}) {
   const repo = { id: REPOSITORY_ID, full_name: 'grafana/ai-sdk' };
   const pr = { number: 10, title, body, state: 'closed', merged: true, draft: false,
     merge_commit_sha: mergeSha, labels: [{ name: 'autorelease: pending' }], user: { id: BOT_ID, login: 'grafana-ai-sdk-release[bot]', type: 'Bot' },
@@ -53,7 +53,7 @@ export function fixture() {
             workflow_run: { id: 200, head_sha: headSha, repository_id: REPOSITORY_ID, head_repository_id: REPOSITORY_ID } }];
         }
         assert.match(route, /attempts/);
-        return (params.run_id === 100 ? SOURCE_JOBS : ['release-readiness']).map(name => ({ name,
+        return (params.run_id === 100 ? sourceJobs : ['release-readiness']).map(name => ({ name,
           run_id: params.run_id, head_sha: params.run_id === 100 ? mergeSha : headSha,
           status: 'completed', conclusion: 'success' }));
       },

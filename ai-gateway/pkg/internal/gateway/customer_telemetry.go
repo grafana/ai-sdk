@@ -29,6 +29,14 @@ func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *sl
 		logger.Warn("customer telemetry delivery unavailable", "reason", "ambient SDK configuration")
 		return nil
 	}
+	observability, _ := env("OTEL_GO_X_OBSERVABILITY")
+	if observability == "" {
+		observability, _ = env("OTEL_GO_X_SELF_OBSERVABILITY")
+	}
+	if strings.EqualFold(observability, "true") {
+		logger.Warn("customer telemetry delivery unavailable", "reason", "OpenTelemetry SDK self-observability is enabled")
+		return nil
+	}
 	credential, err := customertelemetry.LoadWriteCredential(path)
 	if err != nil {
 		logger.Warn("customer telemetry delivery unavailable", "reason", err.Error())

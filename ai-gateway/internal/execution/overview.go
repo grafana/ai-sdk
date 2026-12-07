@@ -25,6 +25,7 @@ type Attempt struct {
 	ModelID          string                  `json:"modelId"`
 	ServedModelID    string                  `json:"servedModelId,omitempty"`
 	ProviderInstance string                  `json:"providerInstance,omitempty"`
+	Publisher        catalog.VertexPublisher `json:"publisher,omitempty"`
 	Outcome          fallback.AttemptOutcome `json:"outcome"`
 	Error            *Failure                `json:"error,omitempty"`
 
@@ -86,6 +87,7 @@ func projectExpected(requested, canonical string, decisions []fallback.Attempt, 
 		} else {
 			attempt.Provider, attempt.ModelID, attempt.ProviderInstance = want.Destination.Provider, want.Destination.ModelID, want.Destination.ProviderInstance
 		}
+		attempt.Publisher = want.Destination.Publisher
 		if want.ModelID != requested {
 			attempt.fallbackModel, attempt.fallbackCanonical = want.ModelID, want.CanonicalID
 		}

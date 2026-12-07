@@ -24,7 +24,7 @@ func testOTLPFactories(t *testing.T, server *httptest.Server, logger *slog.Logge
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
 	return otlpFactories{
-		credential: testWriteCredential(t), roots: roots, logger: logger,
+		credential: testWriteCredential(t), roots: roots, logger: logger, now: time.Now,
 		allowed: map[Signal]map[string]bool{SignalTraces: {server.URL: true}, SignalMetrics: {server.URL: true}},
 	}
 }
@@ -72,9 +72,6 @@ func TestOTLPFactory_RejectsUnboundConfiguration(t *testing.T) {
 	res, err := f.traces(ctx, target, gate)
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.Nil(t, res.Shutdown)
-	t.Setenv("OTEL_GO_X_OBSERVABILITY", "TRUE")
-	_, err = f.traces(t.Context(), target, gate)
-	assert.ErrorIs(t, err, ErrOTLPOptions)
 }
 
 func TestOTLPFactory_TransportFailureAndRejection(t *testing.T) {
@@ -150,6 +147,7 @@ func TestOTLPFactory_TransportFailureAndRejection(t *testing.T) {
 			assert.Equal(t, tc.hits, primary.Load())
 			if tc.status == 401 || tc.status == 403 {
 				assert.Contains(t, logs.String(), "customer telemetry write rejected")
+				assert.Contains(t, logs.String(), `"stack_id":"101"`)
 			}
 			assert.NotContains(t, logs.String(), testWriteToken)
 			assert.NotContains(t, logs.String(), "collector-private-body")
@@ -305,14 +303,7 @@ func TestOTLPFactory_PoolCleansPartialMetricBuild(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, pool.Close(context.Background())) })
 	target := testExportTarget(t, f, server.URL, SignalMetrics)
-	now := time.Now()
-	destinations, err := NewDestinations(target.Stack, DestinationInput{
-		Namespace: target.Stack.Namespace(), Revision: "test", ValidUntil: now.Add(time.Minute),
-		Signals: map[Signal]Destination{SignalMetrics: target.Destination},
-	}, now)
-	require.NoError(t, err)
-	policy, err := cachePolicy(target.Stack, now, time.Minute, PreferenceAbsent)
-	require.NoError(t, err)
+	destinations, policy := otlpMetricSnapshots(t, target)
 	binding, err := pool.Update(target.Stack, SignalMetrics, destinations, policy)
 	require.NoError(t, err)
 	_, err = binding.Acquire(t.Context())
@@ -323,4 +314,92 @@ func TestOTLPFactory_PoolCleansPartialMetricBuild(t *testing.T) {
 		defer cancel()
 		return errors.Is(pipeline.ForceFlush(ctx), sdkmetric.ErrReaderShutdown)
 	}, time.Second, time.Millisecond)
+}
+
+func otlpMetricSnapshots(t *testing.T, target ExportTarget) (Destinations, Policy) {
+	t.Helper()
+	now := time.Now()
+	destinations, err := NewDestinations(target.Stack, DestinationInput{
+		Namespace: target.Stack.Namespace(), Revision: "test", ValidUntil: now.Add(time.Minute),
+		Signals: map[Signal]Destination{SignalMetrics: target.Destination},
+	}, now)
+	require.NoError(t, err)
+	policy, err := cachePolicy(target.Stack, now, time.Minute, PreferenceAbsent)
+	require.NoError(t, err)
+	return destinations, policy
+}
+
+func TestOTLPFactory_MetricPoolReusesCapacityAfterFailedFinalExport(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+	f := testOTLPFactories(t, server, slog.New(slog.DiscardHandler))
+	opts := poolTestOptions()
+	opts.MaxResources = 1
+	opts.IdleRetention = 50 * time.Millisecond
+	opts.MaintenanceInterval = 10 * time.Millisecond
+	pool, err := NewPool(f.metrics, opts)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, pool.Close(context.Background())) })
+
+	target := testExportTarget(t, f, server.URL, SignalMetrics)
+	d, p := otlpMetricSnapshots(t, target)
+	binding, err := pool.Update(target.Stack, SignalMetrics, d, p)
+	require.NoError(t, err)
+	lease, err := binding.Acquire(t.Context())
+	require.NoError(t, err)
+	histogram, err := lease.Value().Meter(CustomerTraceScope).Int64Histogram(tokenUsage)
+	require.NoError(t, err)
+	histogram.Record(t.Context(), 1)
+	lease.Release()
+	require.Eventually(t, func() bool { return hits.Load() > 0 }, 2*time.Second, time.Millisecond)
+
+	var replacement *Binding[MetricPipeline]
+	require.Eventually(t, func() bool {
+		replacement, err = pool.Update(target.Stack, SignalMetrics, d, p)
+		return err == nil
+	}, 3*time.Second, time.Millisecond)
+	require.NotSame(t, binding, replacement)
+	lease, err = replacement.Acquire(t.Context())
+	require.NoError(t, err)
+	lease.Release()
+}
+
+func TestOTLPFactory_BusyStackRecoversAfterRejection(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(server.Close)
+	f := testOTLPFactories(t, server, slog.New(slog.DiscardHandler))
+	var elapsed atomic.Int64
+	start := time.Now()
+	f.now = func() time.Time { return start.Add(time.Duration(elapsed.Load())) }
+	pool, err := NewPool(f.metrics, poolTestOptions())
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, pool.Close(context.Background())) })
+	target := testExportTarget(t, f, server.URL, SignalMetrics)
+	d, p := otlpMetricSnapshots(t, target)
+	binding, err := pool.Update(target.Stack, SignalMetrics, d, p)
+	require.NoError(t, err)
+
+	for i, offset := range []time.Duration{0, otlpAuthBackoff - time.Nanosecond, otlpAuthBackoff} {
+		elapsed.Store(int64(offset))
+		lease, err := binding.Acquire(t.Context())
+		require.NoError(t, err)
+		histogram, err := lease.Value().Meter(CustomerTraceScope).Int64Histogram(tokenUsage)
+		require.NoError(t, err)
+		histogram.Record(t.Context(), 1)
+		require.NoError(t, lease.Value().ForceFlush(t.Context()))
+		lease.Release()
+		if i < 2 {
+			require.EqualValues(t, 1, hits.Load())
+		}
+	}
+	require.EqualValues(t, 2, hits.Load())
 }
