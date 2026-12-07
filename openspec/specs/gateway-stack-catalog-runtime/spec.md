@@ -218,7 +218,7 @@ The `available-models` action SHALL accept exactly one `provider` query paramete
 - **THEN** the action SHALL return a fixed `424` without contacting the provider
 
 ### Requirement: Return bounded listing outcomes
-An accepted listing request SHALL return `200` JSON with `status` and `modelIds`. Status SHALL be one of `ok`, `partial`, `invalidKey`, `unreachable`, `refused`, or `notChecked`. `modelIds` SHALL be a bounded, sorted array of exact, distinct IDs from valid pages, with no upstream metadata. `ok` and `partial` describe the listing only and SHALL NOT attest to inference. Other statuses SHALL return an empty array.
+An accepted listing request SHALL return `200` JSON with `status` and `modelIds`. Status SHALL be one of `ok`, `partial`, `invalidKey`, `unreachable`, `refused`, or `notChecked`. `modelIds` SHALL be a bounded, sorted array of distinct IDs from valid pages, with no upstream metadata. Direct IDs stay literal; Vertex IDs follow the shared resolver. `ok` and `partial` describe the listing only and SHALL NOT attest to inference. Other statuses SHALL return an empty array.
 
 #### Scenario: Complete empty listing
 - **WHEN** a provider returns a valid empty list and no further page is indicated
@@ -241,10 +241,10 @@ Inventory and health SHALL share endpoint validation and the bounded listing ope
 - **AND** the key SHALL NOT appear in logs, metrics or traces
 
 ### Requirement: Do not cache provider inventory
-Each admitted, valid request for a provider with supported writer inventory SHALL query the provider using the current checked parent. The Gateway SHALL NOT cache inventory, and Gateway-produced action responses SHALL use `Cache-Control: no-store`.
+For a provider with a supported listing adapter, each admitted, valid request SHALL query the provider using the current checked parent. The Gateway SHALL NOT cache inventory, and Gateway-produced action responses SHALL use `Cache-Control: no-store`.
 
 #### Scenario: A writer replaces a provider key
-- **WHEN** an authorized caller requests a listing after key replacement
+- **WHEN** an authorized and admitted listing request follows key replacement for a provider with a supported listing adapter
 - **THEN** the action SHALL query the provider using the newly saved key rather than reuse the earlier listing
 
 ### Requirement: Qualified unlisted stack-catalog selectors
@@ -377,12 +377,12 @@ An explicit health check SHALL validate and use only the checked parent's saved 
 - **WHEN** the first publisher page is a valid ProtoJSON object with no publisher rows
 - **THEN** the provider SHALL report `ok` for the listing and SHALL NOT follow a cursor
 
-#### Scenario: Unsupported providers do not consume probe slots
-- **WHEN** unsupported providers sort before providers with a listing adapter
+#### Scenario: Unsupported providers do not count against the provider probe cap
+- **WHEN** unsupported providers sort before providers with a listing adapter in an admitted health action
 - **THEN** health SHALL count only supported providers against the provider probe cap and retain all unsupported providers and targets as `notChecked`
 
 #### Scenario: Authorized writer requests Vertex inventory
-- **WHEN** `available-models` selects a saved Vertex provider
+- **WHEN** an authorized and admitted `available-models` request selects a saved Vertex provider
 - **THEN** it SHALL use the named account to read a bounded live publisher listing, without consulting the latest health or discovery result
 
 ### Requirement: Vertex writer inventory uses observed Claude identifiers
@@ -406,6 +406,10 @@ The named writer inventory action SHALL use only the checked parent's saved cred
 - **THEN** writer inventory SHALL offer its ID even if the Gateway has no model or location mapping
 - **AND** it SHALL use the shared Vertex ID resolver, canonicalizing known aliases and preserving other IDs literally
 - **AND** the result SHALL NOT imply regional availability or project entitlement
+
+#### Scenario: Saved Vertex admin action is refused by admission
+- **WHEN** a health or available-models request cannot acquire its existing action admission slot, even if it would not probe any provider
+- **THEN** it SHALL return the existing `429` document with no provider requests
 
 ### Requirement: Listed stack candidates enforce Anthropic policies
 The Gateway SHALL recheck both policies on every use of the stored catalog. Each listed Anthropic candidate SHALL apply its own policies after translation and before unary or streaming native I/O, using only its instance's saved key and checked destination. Caller container IDs SHALL stay refused, and nothing SHALL change fallback ordering or expose policy values in discovery or refusals.

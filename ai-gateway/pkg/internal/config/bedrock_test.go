@@ -26,6 +26,10 @@ func TestBedrockOperatorConfig(t *testing.T) {
 		{"forbidden false flag", "    region: us-east-2\n    supportsStructuredOutputs: false\n", "amazon.nova-lite-v1:0", "only accept type and region"},
 		{"foreign completion token setting", "    region: us-east-2\n    useMaxCompletionTokens: true\n", "amazon.nova-lite-v1:0", "only accept type and region"},
 		{"foreign completion token setting false", "    region: us-east-2\n    useMaxCompletionTokens: false\n", "amazon.nova-lite-v1:0", "only accept type and region"},
+		{"unlisted opt-in refused", "    region: us-east-2\n    serveAllModels: true\n", "amazon.nova-lite-v1:0", "only accept type and region"},
+		{"explicit serving false refused", "    region: us-east-2\n    serveAllModels: false\n", "amazon.nova-lite-v1:0", "only accept type and region"},
+		{"blocklist refused", "    region: us-east-2\n    modelBlocklist: ['amazon.nova-lite-v1:0']\n", "amazon.nova-lite-v1:0", "only accept type and region"},
+		{"empty blocklist refused", "    region: us-east-2\n    modelBlocklist: []\n", "amazon.nova-lite-v1:0", "only accept type and region"},
 		{"prompt ARN refused", "    region: us-east-2\n", "arn:aws:bedrock:us-east-2:123456789012:prompt/ABCDEFGHIJ:1", ".model"},
 		{"path refused", "    region: us-east-2\n", "amazon.nova-lite-v1:0/converse", ".model"},
 	} {
@@ -50,12 +54,48 @@ func TestBedrockOperatorConfig(t *testing.T) {
 	}
 }
 
+func TestBedrockOperatorConfig_RejectsServingFieldsForYAMLDiscriminators(t *testing.T) {
+	for _, fields := range []string{
+		"type: !!binary YmVkcm9jaw==, serveAllModels: false",
+		"!!binary dHlwZQ==: bedrock, modelBlocklist: []",
+	} {
+		_, err := ParseModelCatalog("providers:\n  aws: {" + fields + ", region: us-east-2}\nmodels:\n  assistant:\n    name: Assistant\n    primary: {provider: aws, model: 'amazon.nova-lite-v1:0'}")
+		require.ErrorContains(t, err, "only accept type and region")
+	}
+}
+
 func TestBedrockOperatorConfig_RejectsCompatibleTokenFieldInTypedCatalog(t *testing.T) {
 	file := File{
 		Providers: map[string]Provider{"aws": {Type: "bedrock", Region: "us-east-2", UseMaxCompletionTokens: true}},
 		Models:    map[string]Model{"assistant": {Name: "Assistant", Primary: Primary{Provider: "aws", Model: "amazon.nova-lite-v1:0"}}},
 	}
 	require.ErrorContains(t, file.Validate(), "providers.aws bedrock only accepts type and region")
+}
+
+func TestBedrockOperatorConfig_RejectsTypedServingPolicyBeforeCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		serve     bool
+		blocklist []string
+	}{
+		{name: "unlisted", serve: true},
+		{name: "blocked", blocklist: []string{"amazon.nova-lite-v1:0"}},
+		{name: "empty blocklist", blocklist: []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := File{
+				Providers: map[string]Provider{"aws": {Type: "bedrock", Region: "us-east-2", ServeAllModels: tc.serve, ModelBlocklist: tc.blocklist}},
+				Models:    map[string]Model{"assistant": {Name: "Assistant", Primary: Primary{Provider: "aws", Model: "amazon.nova-lite-v1:0"}}},
+			}
+			require.ErrorContains(t, file.Validate(), "only accepts type and region")
+			_, err := file.ResolveProviderSecrets(func(name string) (string, bool) {
+				assert.Fail(t, "must not look up credentials", "%q", name)
+				return "", false
+			})
+			require.ErrorContains(t, err, "only accepts type and region")
+			assert.False(t, file.AllowsUnlistedModel("aws", "amazon.nova-micro-v1:0"))
+		})
+	}
 }
 
 func TestBedrockOperatorConfig_DoesNotValidateExtensionSettings(t *testing.T) {

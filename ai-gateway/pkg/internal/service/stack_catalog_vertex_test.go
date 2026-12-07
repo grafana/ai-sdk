@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 	providerv4 "github.com/grafana/ai-sdk/ai-gateway/providerwire/v4"
@@ -160,6 +162,86 @@ func TestCatalogVertex_WriterInventoryMatchesInvocationAndBlocklist(t *testing.T
 			assert.Equal(t, 1, modelCalls)
 		})
 	}
+}
+
+func TestCatalogVertex_WriterActionsShareAdmission(t *testing.T) {
+	stack := savedVertexStack(t, "busy-vertex@example.invalid")
+	ctx := callerContext(t, gatewayauth.CatalogAccounts)
+	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("busy writer action made a provider request")
+		return nil, context.Canceled
+	})
+	checker := NewCatalogHealthChecker(transport, outbound.CustomEndpoints{})
+	id := healthCatalogID{namespace: "stack", name: stack.Name}
+	require.True(t, checker.admit(id))
+	defer checker.release(id)
+	_, err := checker.Check(ctx, "stack", stack)
+	require.ErrorIs(t, err, ErrCatalogHealthBusy)
+	_, err = checker.AvailableModels(ctx, "stack", stack, "claude")
+	require.ErrorIs(t, err, ErrCatalogHealthBusy)
+}
+
+func TestCatalogVertex_DiscoveryLeavesSlotsForSupportedProviders(t *testing.T) {
+	stack := savedVertexStack(t, "unprobed-vertex@example.invalid")
+	vertex := stack.Spec.Providers["claude"]
+	vertex.Location = new("unmapped-region")
+	stack.Spec.Providers["claude"] = vertex
+	direct := stack.Spec.Providers["gpt"]
+	direct.ServeAllModels = new(true)
+	stack.Spec.Providers["gpt"] = direct
+	for i := range healthMaxProviders {
+		name := fmt.Sprintf("a-vertex-%02d", i)
+		stack.Spec.Providers[name] = stack.Spec.Providers["claude"]
+		stack.Keys[name] = stack.Keys["claude"]
+	}
+	const operatorKey = "operator-gpt-key"
+	var savedCalls, operatorCalls atomic.Int32
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		assert.Equal(t, "api.anthropic.com", r.URL.Host)
+		switch r.Header.Get("X-Api-Key") {
+		case "gpt-catalog-key":
+			savedCalls.Add(1)
+			return discoveryListingResponse(`{"data":[{"id":"org/saved"}],"has_more":false}`), nil
+		case operatorKey:
+			operatorCalls.Add(1)
+			return discoveryListingResponse(`{"data":[{"id":"org/operator"}],"has_more":false}`), nil
+		default:
+			t.Error("unexpected discovery credential")
+			return nil, context.Canceled
+		}
+	})
+	lister := NewStackCatalogLister(transport, outbound.CustomEndpoints{})
+	stack.ResourceVersion = "startup"
+	ctx := callerContext(t, gatewayauth.CatalogAccounts)
+	configured, err := lister.ListModels(WithStackCatalog(ctx, stack))
+	require.NoError(t, err)
+	require.Len(t, configured, 4)
+	assert.Equal(t, "gpt/org/saved", configured[3].ID)
+	assert.Equal(t, catalog.VertexPublisherAnthropic, configured[0].Candidates[0].Publisher)
+
+	caller, ok := gatewayauth.CallerFromContext(ctx)
+	require.True(t, ok)
+	id := healthCatalogID{namespace: caller.Namespace, name: stack.Name}
+	require.True(t, lister.listings.checker.admit(id))
+	defer lister.listings.checker.release(id)
+	for i := 1; i < healthMaxRuns; i++ {
+		held := healthCatalogID{namespace: caller.Namespace, name: fmt.Sprintf("held-%d", i)}
+		require.True(t, lister.listings.checker.admit(held))
+		defer lister.listings.checker.release(held)
+	}
+	operator, err := BuildCatalog(ctx, config.File{Providers: map[string]config.Provider{"gpt": {Type: "anthropic", ServeAllModels: true}}},
+		map[string]config.ResolvedProvider{"gpt": {Type: "anthropic", APIKey: operatorKey}}, nil, ConfiguredIdentity)
+	require.NoError(t, err)
+	operatorModels, err := operator.DiscoveryLister(transport).ListModels(ctx)
+	require.NoError(t, err)
+	require.Len(t, operatorModels, 1)
+	assert.Equal(t, "gpt/org/operator", operatorModels[0].ID)
+
+	cached, err := lister.ListModels(WithStackCatalog(ctx, stack))
+	require.NoError(t, err)
+	assert.Equal(t, configured, cached)
+	assert.EqualValues(t, 1, savedCalls.Load())
+	assert.EqualValues(t, 1, operatorCalls.Load())
 }
 
 func TestSelectStackCatalog_VertexFailuresAndFallback(t *testing.T) {

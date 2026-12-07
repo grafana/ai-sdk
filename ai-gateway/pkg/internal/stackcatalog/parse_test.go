@@ -49,8 +49,8 @@ func TestParse_ConvertsTheSpec(t *testing.T) {
 				Fallback:    []config.Primary{{Provider: "openai", Model: "gpt-5"}},
 			},
 		},
-	}, file.File)
-	assert.False(t, file.AllowsUnlistedModel("openai", "", "unlisted"))
+	}, file)
+	assert.False(t, file.AllowsStackUnlistedModel("openai", "", "unlisted"))
 }
 
 func TestParse_NativeDefaultCountsAsUnset(t *testing.T) {

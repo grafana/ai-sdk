@@ -3,6 +3,7 @@ package bedrock
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"hash/crc32"
 	"io"
@@ -206,23 +207,39 @@ func TestParseHeaders_TruncatedReturnsError(t *testing.T) {
 	assert.True(t, strings.Contains(err.Error(), "truncated"), "got: %v", err)
 }
 
-func TestEncodeFrame_KnownGoodFrame(t *testing.T) {
-	// Construct a known-good frame manually and verify our decoder reads it.
-	headers := []byte{}
-	add := func(name, value string) {
-		headers = append(headers, byte(len(name)))
-		headers = append(headers, name...)
-		headers = append(headers, 7)
-		lenBytes := []byte{0, 0}
-		binary.BigEndian.PutUint16(lenBytes, uint16(len(value)))
-		headers = append(headers, lenBytes...)
-		headers = append(headers, value...)
-	}
-	add(":event-type", "messageStart")
-	payload := []byte(`{"role":"assistant"}`)
+func TestDecodeEventStream_IndependentFrame(t *testing.T) {
+	// Encoded independently with Python struct/zlib.crc32, including an int32 vendor header.
+	frame, err := hex.DecodeString("0000007a0000003cf92f5b800d3a6d6573736167652d747970650700056576656e740676656e646f7204000000070b3a6576656e742d7479706507000b6d65737361676553746f707b2273746f70526561736f6e223a22656e645f7475726e222c226e223a393030373139393235343734303939337df42b9115")
+	require.NoError(t, err)
+	var decoded int
+	require.NoError(t, decodeEventStream(&slowReader{buf: frame}, func(h frameHeader, p []byte) error {
+		decoded++
+		assert.Equal(t, "event", h.MessageType)
+		assert.Equal(t, "messageStop", h.EventType)
+		assert.NotContains(t, h.Other, "vendor")
+		assert.Equal(t, `{"stopReason":"end_turn","n":9007199254740993}`, string(p))
+		return nil
+	}))
+	assert.Equal(t, 1, decoded)
+}
 
-	totalLen := 12 + len(headers) + len(payload) + 4
-	headersLen := len(headers)
+func TestDecodeEventStream_FrameLengthBounds(t *testing.T) {
+	for _, n := range []uint32{0, minFrameLen - 1, maxFrameLength + 1, ^uint32(0)} {
+		var prefix [4]byte
+		binary.BigEndian.PutUint32(prefix[:], n)
+		err := decodeEventStream(&slowReader{buf: prefix[:]}, func(frameHeader, []byte) error {
+			t.Fatal("out-of-bounds frame was delivered")
+			return nil
+		})
+		require.ErrorContains(t, err, "frame length")
+		assert.NotErrorIs(t, err, io.ErrUnexpectedEOF)
+	}
+}
+
+func encodeFrame(hdr frameHeader, payload []byte) []byte {
+	headerBytes := encodeHeaders(hdr)
+	headersLen := len(headerBytes)
+	totalLen := preludeSize + 4 + headersLen + len(payload) + 4
 
 	frame := make([]byte, 0, totalLen)
 	prelude := make([]byte, 8)
@@ -230,20 +247,39 @@ func TestEncodeFrame_KnownGoodFrame(t *testing.T) {
 	binary.BigEndian.PutUint32(prelude[4:], uint32(headersLen))
 	frame = append(frame, prelude...)
 	preludeCRC := crc32.ChecksumIEEE(prelude)
-	preludeCRCBytes := []byte{0, 0, 0, 0}
+	preludeCRCBytes := make([]byte, 4)
 	binary.BigEndian.PutUint32(preludeCRCBytes, preludeCRC)
 	frame = append(frame, preludeCRCBytes...)
-	frame = append(frame, headers...)
+	frame = append(frame, headerBytes...)
 	frame = append(frame, payload...)
-	msgCRC := crc32.ChecksumIEEE(frame)
-	msgCRCBytes := []byte{0, 0, 0, 0}
-	binary.BigEndian.PutUint32(msgCRCBytes, msgCRC)
-	frame = append(frame, msgCRCBytes...)
+	messageCRC := crc32.ChecksumIEEE(frame)
+	messageCRCBytes := make([]byte, 4)
+	binary.BigEndian.PutUint32(messageCRCBytes, messageCRC)
+	frame = append(frame, messageCRCBytes...)
+	return frame
+}
 
-	err := decodeEventStream(bytes.NewReader(frame), func(h frameHeader, p []byte) error {
-		assert.Equal(t, "messageStart", h.EventType)
-		assert.Equal(t, payload, p)
-		return nil
-	})
-	require.NoError(t, err)
+func encodeHeaders(hdr frameHeader) []byte {
+	var buf []byte
+	add := func(name, value string) {
+		if name == "" || value == "" {
+			return
+		}
+		buf = append(buf, byte(len(name)))
+		buf = append(buf, name...)
+		buf = append(buf, 7) // string type
+		lenBytes := make([]byte, 2)
+		binary.BigEndian.PutUint16(lenBytes, uint16(len(value)))
+		buf = append(buf, lenBytes...)
+		buf = append(buf, value...)
+	}
+	// Known headers first for deterministic ordering.
+	add(":message-type", hdr.MessageType)
+	add(":event-type", hdr.EventType)
+	add(":exception-type", hdr.ExceptionType)
+	add(":content-type", hdr.ContentType)
+	for k, v := range hdr.Other {
+		add(k, v)
+	}
+	return buf
 }

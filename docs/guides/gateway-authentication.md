@@ -440,7 +440,8 @@ also matches other spellings that resolve to the same model for that publisher.
 **Check health** uses the saved service account to read one Anthropic Model
 Garden publisher listing page. This doesn't verify project entitlement,
 regional access, quota, or billing. Vertex targets remain `notChecked`.
-Saving never exchanges a token. The picker uses `available-models` to read
+Saving never exchanges a token. Busy health and inventory requests return
+`429` without contacting Google. The picker uses `available-models` to read
 the listing within its page and time limits; it does not call a model or
 check entitlement.
 
