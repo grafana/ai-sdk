@@ -374,6 +374,21 @@ export function buildToolChoice(cfg: Config): unknown {
   return cfg.toolChoice.type;
 }
 
+type ParsedOutput = { value: unknown; error?: string };
+
+export async function readParsedOutput(result: { readonly output: PromiseLike<unknown> }): Promise<ParsedOutput> {
+  try {
+    return { value: await result.output };
+  } catch (err) {
+    return { value: undefined, error: String(err) };
+  }
+}
+
+export function requiredOutputError(parsed?: ParsedOutput): Error | undefined {
+  if (parsed?.value != null) return undefined;
+  return new Error(`assertOutputValue requires non-null parsed output: ${parsed?.error ?? "none produced"}`);
+}
+
 export function buildOutput(cfg: Config): unknown {
   if (!cfg.responseFormat) return undefined;
 

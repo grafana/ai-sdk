@@ -47,6 +47,8 @@ import {
   loadConfig,
   mockId,
   normalizeRequestSnapshot,
+  readParsedOutput,
+  requiredOutputError,
   unsupportedGenerateFields,
   writeRequestSnapshots,
 } from "./common.mts";
@@ -487,10 +489,7 @@ export async function generateExpected(tc: TestCase): Promise<void> {
     const normalizeSourceId =
       tc.provider === "openai" ? createSourceIdNormalizer() : (chunk: unknown) => chunk;
     const objectPromise = output && !cfg.expectOutputValidationError
-      ? Promise.resolve(result.output).then(
-          value => ({ value }),
-          (err: unknown) => ({ error: String(err) }),
-        )
+      ? readParsedOutput(result)
       : undefined;
     const usagePath = join(tc.dir, "expected-usage.json");
     const usagePromise = existsSync(usagePath)
@@ -518,20 +517,20 @@ export async function generateExpected(tc: TestCase): Promise<void> {
 
     const objectPath = join(tc.dir, "expected-object.json");
     const objectResult = await objectPromise;
-    const outputError = objectResult && "error" in objectResult ? objectResult.error : undefined;
-    const obj = objectResult && "value" in objectResult ? objectResult.value : undefined;
+    const assertionError = cfg.assertOutputValue ? requiredOutputError(objectResult) : undefined;
+    const outputError = objectResult?.error;
     const snapshots = `  OK: ${chunks.length} chunks, ${requests.length} request(s) -> expected.jsonl + expected-requests.jsonl`;
     if (cfg.expectOutputValidationError) {
       rmSync(objectPath, { force: true });
       console.log(`${snapshots} (no parsed output golden; Go asserts schema rejection)`);
-    } else if (cfg.assertOutputValue && (obj == null || outputError !== undefined)) {
+    } else if (assertionError) {
       rmSync(objectPath, { force: true });
-      throw new Error(`assertOutputValue requires non-null parsed output: ${outputError ?? "none produced"}`);
+      throw assertionError;
     } else if (outputError !== undefined) {
       rmSync(objectPath, { force: true });
       console.log(`${snapshots} (output validation failed: ${outputError})`);
     } else if (objectPromise) {
-      writeFileSync(objectPath, JSON.stringify(obj, null, 2) + "\n");
+      writeFileSync(objectPath, JSON.stringify(objectResult?.value, null, 2) + "\n");
       console.log(`${snapshots} + expected-object.json`);
     } else {
       console.log(snapshots);

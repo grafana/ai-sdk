@@ -35,6 +35,8 @@ import {
   loadConfig,
   mockId,
   normalizeRequestSnapshot,
+  readParsedOutput,
+  requiredOutputError,
   writeRequestSnapshots,
 } from "./common.mts";
 import { isStreamingInput } from "./fixture-inventory.mts";
@@ -550,8 +552,9 @@ export async function recordTestCase(tc: TestCase, targetBase = PROVIDER_BASE_UR
     if (captureFailure) await Promise.race([collect(), captureFailure.promise]);
     else await collect();
 
-    if (tc.provider !== "bedrock" &&
-        (streamFailed || (await result.steps).some(step => step.finishReason === "error"))) {
+    if (tc.provider !== "bedrock" && (streamFailed || (await result.steps).some(
+      step => step.finishReason === "error" || step.finishReason === "interrupted",
+    ))) {
       throw new Error(`${tc.dir}: provider stream failed; no fixtures replaced`);
     }
     if (fixtures.size !== requestSnapshots.size) {
@@ -585,6 +588,11 @@ export async function recordTestCase(tc: TestCase, targetBase = PROVIDER_BASE_UR
       return request;
     });
     const jsonl = chunks.map((c) => JSON.stringify(c)).join("\n") + "\n";
+
+    if (cfg.assertOutputValue) {
+      const assertionError = requiredOutputError(output ? await readParsedOutput(result) : undefined);
+      if (assertionError) throw assertionError;
+    }
 
     commitRecording(tc.dir, stageDir => {
       const suffix = tc.provider === "bedrock" ? ".chunks.txt" : ".sse";

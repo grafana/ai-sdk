@@ -161,3 +161,64 @@ test("records and replays SSE bytes without replacing evidence after failure", a
   await writeFile(join(dir, "input.response.json"), "{}\n");
   await assert.rejects(generateExpected(scenario), /unary replay requires only input.response.json/);
 });
+
+test("rejects unusable Responses captures before replacing evidence", async t => {
+  const item = { type: "message", id: "msg_test" };
+  const completed = (delta: string) => [
+    { type: "response.output_item.added", output_index: 0, item },
+    { type: "response.output_text.delta", output_index: 0, item_id: item.id, delta },
+    { type: "response.output_item.done", output_index: 0, item },
+    { type: "response.completed", response: {} },
+  ].map(event => `data:${JSON.stringify(event)}\n\n`).join("");
+  let wire: string;
+  const server = createServer((_, response) => {
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.end(wire);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise<void>((resolve, reject) => {
+    server.close(err => err ? reject(err) : resolve());
+  }));
+  const listening = server.address();
+  assert(listening && typeof listening !== "string");
+  const target = `http://127.0.0.1:${listening.port}`;
+  const key = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = "synthetic-key";
+  t.after(() => {
+    if (key === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = key;
+  });
+
+  const { recordTestCase } = await import("./record.mts");
+  const { generateExpected } = await import("./generate-fixtures.mts");
+  for (const [name, capture, structured, message] of [
+    ["interrupted finish", "\n\n", false, /provider stream failed/],
+    ["malformed output", completed("broken"), true, /assertOutputValue requires non-null parsed output: .*could not parse/],
+    ["null output", completed("null"), true, /assertOutputValue requires non-null parsed output/],
+  ] as const) {
+    await t.test(name, async t => {
+      const dir = await mkdtemp(join(tmpdir(), "responses-recording-"));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      const config = "model: locally-mocked\nprompt: hi\nstreamOptions:\n  sendFinish: false\n";
+      await writeFile(join(dir, "config.yaml"), config + (structured
+        ? "assertOutputValue: true\nresponseFormat:\n  type: json\n  outputMode: json\n"
+        : ""));
+      const scenario = { name, dir, provider: "openai" };
+      wire = completed("false");
+      await recordTestCase(scenario, target);
+      assert.deepEqual(await readFile(join(dir, "input.sse")), Buffer.from(wire));
+      await generateExpected(scenario);
+      if (structured) {
+        assert.equal(JSON.parse(await readFile(join(dir, "expected-object.json"), "utf8")), false);
+      }
+      const entries = (await readdir(dir)).sort();
+      const snapshot = () => Promise.all(entries.map(file => readFile(join(dir, file))));
+      const before = await snapshot();
+      wire = capture;
+      await assert.rejects(recordTestCase(scenario, target), message);
+      assert.deepEqual((await readdir(dir)).sort(), entries);
+      assert.deepEqual(await snapshot(), before);
+    });
+  }
+});

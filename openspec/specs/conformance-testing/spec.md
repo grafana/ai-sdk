@@ -1092,6 +1092,7 @@ New HTTP SSE recordings SHALL save the original response body in `input.sse` or 
 
 #### Scenario: Recording eligibility
 
-- **WHEN** an identity SSE HTTP response completes, the pinned SDK run succeeds, and the body ends with an LF-terminated blank line
+- **WHEN** an identity SSE HTTP response completes, no SDK step fails or is interrupted, and the body ends with an LF-terminated blank line
+- **AND** when `assertOutputValue` is enabled, the pinned SDK produces a non-null parsed output
 - **THEN** the recorder stores the response bytes without rewriting event names, data, or delimiters
 - **ELSE** the recorder reports failure without replacing existing fixtures
