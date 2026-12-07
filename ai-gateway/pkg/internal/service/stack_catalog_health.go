@@ -83,7 +83,8 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 	probeNames := make([]string, 0, min(len(names), healthMaxProviders))
 	for _, name := range names {
 		targets[name] = make(map[string]struct{})
-		if len(probeNames) < healthMaxProviders && supportsCatalogListing(file.Providers[name].Type) {
+		providerType := file.Providers[name].Type
+		if len(probeNames) < healthMaxProviders && (supportsCatalogListing(providerType) || providerType == "vertex") {
 			probeNames = append(probeNames, name)
 		}
 	}

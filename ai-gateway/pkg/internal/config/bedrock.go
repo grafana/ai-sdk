@@ -24,6 +24,7 @@ func validateBedrockProvider(name string, provider Provider) error {
 		return fmt.Errorf("config: providers.%s.region must be an explicit lowercase AWS region", name)
 	}
 	if provider.APIKeyEnv != "" || provider.BaseURL != "" || provider.ProviderName != "" || provider.SupportsStructuredOutputs || provider.UseMaxCompletionTokens ||
+		provider.ServeAllModels || provider.ModelBlocklist != nil ||
 		provider.Project != "" || provider.Location != "" || provider.Auth != "" || provider.ServiceAccountKeyEnv != nil {
 		return fmt.Errorf("config: providers.%s bedrock only accepts type and region", name)
 	}
@@ -62,16 +63,16 @@ func validateBedrockEntries(providers *yaml.Node) error {
 		if fields.Kind != yaml.MappingNode {
 			continue
 		}
+		var discriminator struct {
+			Type string `yaml:"type"`
+		}
+		if err := fields.Decode(&discriminator); err != nil || discriminator.Type != "bedrock" {
+			continue
+		}
 		for j := 0; j+1 < len(fields.Content); j += 2 {
-			if fields.Content[j].Value != "type" || fields.Content[j+1].Value != "bedrock" {
-				continue
-			}
-			for k := 0; k+1 < len(fields.Content); k += 2 {
-				switch fields.Content[k].Value {
-				case "type", "region":
-				default:
-					return fmt.Errorf("config: bedrock providers only accept type and region")
-				}
+			key := fields.Content[j]
+			if key.Tag != "!!str" || (key.Value != "type" && key.Value != "region") {
+				return fmt.Errorf("config: bedrock providers only accept type and region")
 			}
 		}
 	}

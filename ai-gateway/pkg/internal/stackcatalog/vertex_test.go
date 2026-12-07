@@ -214,8 +214,8 @@ func TestParse_VertexQualifiedSelectorBound(t *testing.T) {
 	parsed, err := Parse(spec, append(slices.Clone(testKeys), instance), testEndpoints(t))
 	require.NoError(t, err)
 	model := strings.Repeat("m", config.MaxPublicIDBytes-len(instance)-len(publisher)-2)
-	assert.True(t, parsed.AllowsUnlistedModel(instance, publisher, model))
-	assert.False(t, parsed.AllowsUnlistedModel(instance, publisher, model+"m"))
+	assert.True(t, parsed.AllowsStackUnlistedModel(instance, publisher, model))
+	assert.False(t, parsed.AllowsStackUnlistedModel(instance, publisher, model+"m"))
 }
 
 func TestParse_VertexBlocklistDistinguishesLiteralVersions(t *testing.T) {
@@ -237,8 +237,8 @@ func TestParse_VertexBlocklistDistinguishesLiteralVersions(t *testing.T) {
 
 			parsed, err := Parse(spec, testKeys, testEndpoints(t))
 			require.NoError(t, err)
-			assert.False(t, parsed.AllowsUnlistedModel("anthropic", config.VertexPublisherAnthropic, tc.blocked))
-			assert.True(t, parsed.AllowsUnlistedModel("anthropic", config.VertexPublisherAnthropic, tc.allowed))
+			assert.False(t, parsed.AllowsStackUnlistedModel("anthropic", config.VertexPublisherAnthropic, tc.blocked))
+			assert.True(t, parsed.AllowsStackUnlistedModel("anthropic", config.VertexPublisherAnthropic, tc.allowed))
 
 			route.Primary.Model = tc.blocked
 			spec.Models["balanced"] = route
@@ -272,15 +272,15 @@ func TestParse_VertexBlocklist(t *testing.T) {
 	parsed, err := Parse(spec, []string{"anthropic", "openai", "other"}, testEndpoints(t))
 	require.NoError(t, err)
 	publisher := config.VertexPublisherAnthropic
-	assert.False(t, parsed.AllowsUnlistedModel("anthropic", publisher, friendly))
-	assert.False(t, parsed.AllowsUnlistedModel("anthropic", publisher, pinned))
-	assert.False(t, parsed.AllowsUnlistedModel("anthropic", publisher, "with/slash"))
-	assert.True(t, parsed.AllowsUnlistedModel("anthropic", publisher, "Claude-sonnet-4-5"))
-	assert.True(t, parsed.AllowsUnlistedModel("anthropic", publisher, "claude-sonnet-4-5@20250505"))
-	assert.True(t, parsed.AllowsUnlistedModel("anthropic", publisher, "claude-sonnet-4-5@20250929-plus"))
-	assert.True(t, parsed.AllowsUnlistedModel("other", publisher, friendly))
-	assert.False(t, parsed.AllowsUnlistedModel("other", "", friendly))
-	assert.False(t, parsed.AllowsUnlistedModel("other", "google", friendly))
-	assert.True(t, parsed.AllowsUnlistedModel("openai", "", friendly))
-	assert.False(t, parsed.AllowsUnlistedModel("openai", publisher, friendly))
+	assert.False(t, parsed.AllowsStackUnlistedModel("anthropic", publisher, friendly))
+	assert.False(t, parsed.AllowsStackUnlistedModel("anthropic", publisher, pinned))
+	assert.False(t, parsed.AllowsStackUnlistedModel("anthropic", publisher, "with/slash"))
+	assert.True(t, parsed.AllowsStackUnlistedModel("anthropic", publisher, "Claude-sonnet-4-5"))
+	assert.True(t, parsed.AllowsStackUnlistedModel("anthropic", publisher, "claude-sonnet-4-5@20250505"))
+	assert.True(t, parsed.AllowsStackUnlistedModel("anthropic", publisher, "claude-sonnet-4-5@20250929-plus"))
+	assert.True(t, parsed.AllowsStackUnlistedModel("other", publisher, friendly))
+	assert.False(t, parsed.AllowsStackUnlistedModel("other", "", friendly))
+	assert.False(t, parsed.AllowsStackUnlistedModel("other", "google", friendly))
+	assert.True(t, parsed.AllowsStackUnlistedModel("openai", "", friendly))
+	assert.False(t, parsed.AllowsStackUnlistedModel("openai", publisher, friendly))
 }
