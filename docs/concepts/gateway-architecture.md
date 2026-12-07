@@ -7,8 +7,9 @@ Vertex AI, OpenAI Responses, or an OpenAI-compatible service, and whether it
 has backup models. On this configured-account path, the application does not
 need the operator's provider credentials. A Vertex connection supplies the
 account and location; each model target supplies its publisher and native
-model ID. Clients can keep using the same alias. The separate Cloud path accepts caller-supplied Anthropic or OpenAI
-credentials for each request (BYOK).
+model ID. Clients can keep using the same alias. The separate Cloud path
+accepts caller-supplied credentials for direct Anthropic, OpenAI, or Claude
+on Vertex AI on each request (BYOK).
 
 The protocol the client speaks and the provider the Gateway calls are separate
 choices. They still need compatible capabilities: translating a request does
@@ -58,7 +59,7 @@ flowchart LR
       select[Account-access selection]
       catalog[Public model catalog]
       stack[Stack catalog from the route's ModelCatalog]
-      byok[Cloud request accounts: Anthropic or OpenAI]
+      byok[Cloud request accounts: Anthropic, OpenAI or Vertex]
       compose[Request routing: models, order, only]
       logical[Logical model observation]
       extensions[Extension pipeline]
@@ -67,7 +68,7 @@ flowchart LR
     end
     subgraph outbound[Outbound provider adapters]
       anthropic[Anthropic Messages]
-      vertex[Claude on Vertex AI: operator and saved catalogs]
+      vertex[Claude on Vertex AI]
       openai[OpenAI Responses]
       compatible[OpenAI-compatible Chat Completions]
     end
@@ -112,6 +113,7 @@ flowchart LR
   tenantcfg -->|read as the plugin| grafanaapi
   byok --> anthropic
   byok --> openai
+  byok -->|request service-account key| vertex
   routing --> anthropic --> apis
   routing --> vertex --> apis
   routing --> openai --> apis
@@ -355,8 +357,10 @@ sequenceDiagram
    candidate's native option validation runs. That validation is per
    candidate: an Anthropic candidate applies its own skills and server-side
    fallback (`serverFallbacks`) policies and, on configured accounts, refuses
-   caller container IDs, before its native I/O; request-account candidates
-   forward server-side fallback unchanged. An adapter converts common call
+   caller container IDs, before its native I/O. Direct Anthropic request
+   accounts forward native server-side fallback unchanged. Vertex does not
+   forward that option; the Gateway's ordered candidate fallback is separate.
+   An adapter converts common call
    options into its provider's HTTP request and converts the response back into
    SDK values. Native options remain provider-specific; not every candidate
    consumes every namespace. See
@@ -815,12 +819,17 @@ and the verified token, not from a caller choosing a different model name:
   access; the selector decodes the provider/model destination and credentials
   from the call-level `gateway.byok` controls, plus one destination per
   `gateway.models` selector. The [BYOK engine](../../ai-gateway/pkg/internal/byok/model.go)
-  constructs one chain of request-local Anthropic or OpenAI accounts, ordered by
-  the same routing composition, under the requested selector as its logical
-  identity; the runtime observes it after selection like any other selection. The selection carries the destination expected
-  at each attempt position, which the BYOK execution overview is checked
-  against. It does not consult the
-  configured catalog or fall back to server-held keys. This host supplies no custom base-URL approval map.
+  constructs one chain of request-local Anthropic, OpenAI or Claude on Vertex
+  accounts. The selection carries the expected destination at each position,
+  and the runtime checks the observed attempts against those destinations.
+  Vertex uses `vertex/anthropic/<model>` for both requested and fallback
+  selectors; attribution keeps `vertex`, `anthropic` and the bare model
+  separate. BYOK never consults a catalog or falls back to an operator, saved
+  catalog, or deployment identity. Direct accounts can use a listed custom
+  endpoint. Each Vertex attempt uses the service-account key reconstructed
+  from the typed request, never Application Default Credentials (ADC), with
+  fixed Google OAuth and Vertex endpoints. Its token source belongs to that
+  attempt, including its SSE lifetime; nothing key-bearing crosses requests.
 - **Catalog:** on a `ModelCatalog`'s routes, any verified user, service account
   or service acting alone whose token covers the namespace gets catalog access,
   whatever the `access_mode`; Grafana's declared checks decide who may invoke.
