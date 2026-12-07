@@ -3,12 +3,12 @@
 package conformance
 
 import (
-	"bytes"
 	"encoding/binary"
-	"encoding/json"
 	"hash/crc32"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -29,7 +29,7 @@ func TestBedrockFraming_EncodesValidFrames(t *testing.T) {
 {"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"hi"}}}
 `)
 	rec := httptest.NewRecorder()
-	BedrockFraming{}.WriteFixture(rec, fixture)
+	writeFixtureForTest(t, BedrockFraming{}, rec, fixture)
 
 	body := rec.Body.Bytes()
 	require.NotEmpty(t, body)
@@ -58,83 +58,73 @@ func TestBedrockFraming_EncodesValidFrames(t *testing.T) {
 func TestSSEFraming_EmitsEventTypeAndData(t *testing.T) {
 	fixture := []byte(`{"type":"message_start","data":{"foo":"bar"}}` + "\n")
 	rec := httptest.NewRecorder()
-	SSEFraming{}.WriteFixture(rec, fixture)
+	writeFixtureForTest(t, SSEFraming{}, rec, fixture)
 	body := rec.Body.String()
 	assert.Contains(t, body, "event: message_start")
 	assert.Contains(t, body, "data: ")
 }
 
-func TestBedrockFraming_SkipsMalformedLines(t *testing.T) {
-	fixture := []byte("not json\n{\"messageStart\":{\"role\":\"assistant\"}}\n")
-	rec := httptest.NewRecorder()
-	BedrockFraming{}.WriteFixture(rec, fixture)
-	// Only one valid line should produce a frame.
-	assert.Greater(t, len(rec.Body.Bytes()), 0)
-}
-
-func TestBedrockFraming_HeaderEntryFormat(t *testing.T) {
-	// Sanity-check that the header layout matches what the Go decoder expects:
-	// name-length, name, value-type, value-length, value.
-	headers := encodeHeader(":event-type", "messageStart")
-	require.Len(t, headers, 1+len(":event-type")+1+2+len("messageStart"))
-	assert.Equal(t, byte(len(":event-type")), headers[0])
-	assert.Equal(t, byte(7), headers[1+len(":event-type")])
-}
-
-func TestBedrockFraming_RoundTripsCompletely(t *testing.T) {
-	// Make sure a writer + reader round-trip yields the original payload.
-	rec := httptest.NewRecorder()
-	rec.Header().Set("Content-Type", BedrockFraming{}.ContentType())
-	BedrockFraming{}.WriteFixture(rec, []byte(`{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"hi"}}}`+"\n"))
-	res := rec.Result()
-	defer func() { _ = res.Body.Close() }()
-	assert.Equal(t, "application/vnd.amazon.eventstream", res.Header.Get("Content-Type"))
-	body, _ := readAll(res.Body)
-	// Validate that the payload contains the inner JSON object somewhere.
-	require.NotEmpty(t, body)
-	assert.True(t, bytes.Contains(body, []byte(`"contentBlockIndex":0`)))
+func TestBedrockFraming_RejectsMalformedFixture(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		line string
+	}{
+		{"truncated JSON", `{"metadata":{`},
+		{"unpaired surrogate in event type", `{"\ud800":{}}`},
+		{"blank record", "\n{}"},
+		{"over-depth payload", `{"metadata":{"n":` + strings.Repeat("[", 9999) + "0" + strings.Repeat("]", 9999) + "}}"},
+		{"multiple events", `{"first":{},"second":{}}`},
+		{"duplicate event type", `{"first":{},"first":{}}`},
+		{"invalid payload type", `{"metadata":null}`},
+		{"empty event type", `{"":{}}`},
+		{"oversized event type", `{"` + strings.Repeat("x", 32768) + `":{}}`},
+		{"oversized line", `{"metadata":{"x":"` + strings.Repeat("x", 1024*1024) + `"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "input-2.chunks.txt")
+			valid := []byte("{\"messageStart\":{\"role\":\"assistant\"}}\n")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "input-1.chunks.txt"), valid, 0600))
+			require.NoError(t, os.WriteFile(path, append(valid, tc.line...), 0600))
+			rs, err := NewReplayServerWithFraming(dir, "bedrock", BedrockFraming{})
+			if rs != nil {
+				t.Cleanup(rs.Close)
+			}
+			require.ErrorContains(t, err, path+":2:")
+		})
+	}
 }
 
 func TestBedrockFraming_PayloadPreserved(t *testing.T) {
 	// Encode + decode (manual reads from bytes) to assert payload bytes are
 	// exactly the inner JSON object.
-	fixture := []byte(`{"foo":{"bar":42}}` + "\n")
+	fixture := []byte(`{"foo":{"bar" : 9007199254740993}}` + "\n")
 	rec := httptest.NewRecorder()
-	BedrockFraming{}.WriteFixture(rec, fixture)
+	writeFixtureForTest(t, BedrockFraming{}, rec, fixture)
 	body := rec.Body.Bytes()
 	totalLen := binary.BigEndian.Uint32(body[:4])
 	headersLen := binary.BigEndian.Uint32(body[4:8])
 	payload := body[12+headersLen : totalLen-4]
-	var got struct{ Bar int }
-	require.NoError(t, json.Unmarshal(payload, &got))
-	assert.Equal(t, 42, got.Bar)
+	assert.Equal(t, `{"bar" : 9007199254740993}`, string(payload))
 }
 
-func readAll(r interface{ Read(p []byte) (int, error) }) ([]byte, error) {
-	var out []byte
-	buf := make([]byte, 1024)
-	for {
-		n, err := r.Read(buf)
-		if n > 0 {
-			out = append(out, buf[:n]...)
-		}
-		if err != nil {
-			if err.Error() == "EOF" {
-				return out, nil
-			}
-			return out, err
-		}
+func TestBedrockFraming_UnicodeEventType(t *testing.T) {
+	for _, tc := range []struct{ key, want string }{
+		{`\ud801\udc00`, "𐐀"},
+		{`\ufffd`, "�"},
+	} {
+		msg, err := bedrockFixtureMessage([]byte(`{"` + tc.key + `":{}}`))
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, msg.Headers.Get(":event-type").String())
 	}
 }
 
-// Compile-time check: BedrockFraming must be usable as a Framing.
+func writeFixtureForTest(t *testing.T, framing Framing, w http.ResponseWriter, fixture []byte) {
+	t.Helper()
+	writeFixture, err := framing.PrepareFixture(fixture)
+	require.NoError(t, err)
+	writeFixture(w)
+}
+
 var _ Framing = BedrockFraming{}
 var _ Framing = SSEFraming{}
-
-// Compile-time check: http.ResponseWriter expected by Framing.
-var _ Framing = framingFunc(func(w http.ResponseWriter, _ []byte) {})
-
-type framingFunc func(http.ResponseWriter, []byte)
-
-func (framingFunc) ContentType() string                            { return "" }
-func (f framingFunc) WriteFixture(w http.ResponseWriter, b []byte) { f(w, b) }

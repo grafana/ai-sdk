@@ -76,7 +76,7 @@ func TestParse_Bedrock(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "us-east-2", file.Providers["aws"].Region)
 	assert.Equal(t, profileARN, file.Models["assistant"].Primary.Model)
-	assert.False(t, file.AllowsUnlistedModel("aws", "", "amazon.nova-lite-v1:0"))
+	assert.False(t, file.AllowsStackUnlistedModel("aws", "", "amazon.nova-lite-v1:0"))
 
 	provider := spec.Providers["aws"]
 	provider.ServeAllModels = new(false)
@@ -105,11 +105,12 @@ func TestParse_BedrockBlockKey(t *testing.T) {
 	file, err := Parse(spec, keys, outbound.CustomEndpoints{})
 	require.NoError(t, err)
 	for _, v := range []string{id, foundation, profile, application} {
-		assert.False(t, file.AllowsUnlistedModel("aws", "", v))
-		assert.True(t, file.AllowsUnlistedModel("other", "", v))
+		assert.False(t, file.AllowsStackUnlistedModel("aws", "", v))
+		assert.False(t, file.AllowsUnlistedModel("other", v))
+		assert.True(t, file.AllowsStackUnlistedModel("other", "", v))
 	}
 	for _, v := range []string{"Amazon.nova-lite-v1:0", id + "-plus", "us." + id} {
-		assert.True(t, file.AllowsUnlistedModel("aws", "", v))
+		assert.True(t, file.AllowsStackUnlistedModel("aws", "", v))
 	}
 	provider.ModelBlocklist = []string{foundation, id}
 	spec.Providers["aws"] = provider

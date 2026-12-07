@@ -47,7 +47,7 @@ func listingKeyMatcher(keys []string) func(string) bool {
 	}
 }
 
-func catalogListingKeyMatcher(stack StackCatalog, file stackcatalog.Catalog, keys []string) func(string) bool {
+func catalogListingKeyMatcher(stack StackCatalog, file config.File, keys []string) func(string) bool {
 	for name, provider := range file.Providers {
 		if provider.Type == "vertex" {
 			_, fields, err := stackcatalog.ResolveVertex(provider, string(stack.Keys[name]))
@@ -66,7 +66,7 @@ func catalogListingKeyMatcher(stack StackCatalog, file stackcatalog.Catalog, key
 
 func supportsCatalogListing(providerType string) bool {
 	switch providerType {
-	case "anthropic", "bedrock", "openai", "openai-compatible", "vertex":
+	case "anthropic", "openai", "openai-compatible":
 		return true
 	default:
 		return false

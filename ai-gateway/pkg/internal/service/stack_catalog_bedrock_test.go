@@ -191,6 +191,52 @@ func TestStackCatalog_BedrockToVertexFallbackUsesOwnedAccounts(t *testing.T) {
 	}
 }
 
+func TestStackCatalog_BedrockPreflightRefusesInvalidStoredConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(StackCatalog)
+	}{
+		{"invalid bundle", func(stack StackCatalog) { stack.Keys["aws"] = "invalid-saved-bundle" }},
+		{"invalid bundle with unlisted opt-in", func(stack StackCatalog) {
+			p := stack.Spec.Providers["aws"]
+			p.ServeAllModels = new(true)
+			stack.Spec.Providers["aws"] = p
+			stack.Keys["aws"] = "invalid-saved-bundle"
+		}},
+		{"invalid opted-in blocklist", func(stack StackCatalog) {
+			p := stack.Spec.Providers["aws"]
+			p.ServeAllModels = new(true)
+			p.ModelBlocklist = []string{"bad/model"}
+			stack.Spec.Providers["aws"] = p
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stack := savedBedrockCatalog("us-east-2", "saved-a", "")
+			tc.mutate(stack)
+			ctx := WithStackCatalog(callerContext(t, gatewayauth.CatalogAccounts), stack)
+			calls := 0
+			transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+				calls++
+				return nil, fmt.Errorf("invalid stored catalog must not contact a provider")
+			})
+			opts := StackCatalogOptions{Client: &http.Client{Transport: transport}}
+			for _, id := range []string{"assistant", "aws/amazon.nova-lite-v1:0"} {
+				_, err := SelectStackCatalog(ctx, stack, id, nil, opts)
+				require.ErrorIs(t, err, execution.ErrCatalogConfiguration)
+			}
+			endpoints := outbound.CustomEndpoints{}
+			_, err := NewStackCatalogLister(transport, endpoints).ListModels(ctx)
+			require.ErrorIs(t, err, execution.ErrCatalogConfiguration)
+			checker := NewCatalogHealthChecker(transport, endpoints)
+			_, err = checker.Check(ctx, "tenant", stack)
+			require.ErrorIs(t, err, execution.ErrCatalogConfiguration)
+			_, err = checker.AvailableModels(ctx, "tenant", stack, "aws")
+			require.ErrorIs(t, err, execution.ErrCatalogConfiguration)
+			assert.Zero(t, calls)
+		})
+	}
+}
+
 func TestSelectStackCatalog_BedrockQualifiedPolicyAndLiteralTarget(t *testing.T) {
 	const blockedID = "us.vendor.blocked-v1:0"
 	const blockedARN = "arn:aws:bedrock:us-east-2:123456789012:inference-profile/" + blockedID
@@ -228,7 +274,9 @@ func TestSelectStackCatalog_BedrockQualifiedPolicyAndLiteralTarget(t *testing.T)
 		"/model/arn%3Aaws%3Abedrock%3Aus-east-2%3A123456789012%3Ainference-profile%2Fus.anthropic.claude-sonnet-4-6/converse",
 		"/model/arn%3Aaws%3Abedrock%3Aus-east-2%3A123456789012%3Aapplication-inference-profile%2Fopaque001/converse",
 	}, calls)
-	for _, target := range []string{blockedARN, sameLeaf, "org/model", "arn:aws:bedrock:us-east-2:123456789012:provisioned-model/no"} {
+	m.Aliases = []string{"assistant"}
+	stack.Spec.Models["balanced"] = m
+	for _, target := range []string{blockedID, blockedARN, sameLeaf, "org/model", "arn:aws:bedrock:us-east-2:123456789012:provisioned-model/no"} {
 		_, err := SelectStackCatalog(t.Context(), stack, "aws/"+target, nil, StackCatalogOptions{Client: client})
 		require.ErrorIs(t, err, catalog.ErrUnknownModel)
 	}
@@ -237,15 +285,33 @@ func TestSelectStackCatalog_BedrockQualifiedPolicyAndLiteralTarget(t *testing.T)
 	assert.Len(t, calls, 2)
 }
 
-func TestStackCatalogLister_SavedBedrockListedOnly(t *testing.T) {
-	stack := savedBedrockCatalog("us-east-2", "saved-a", "")
-	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
-		t.Error("listed-only discovery contacted AWS")
-		return nil, fmt.Errorf("unexpected probe")
-	})
-	models, err := NewStackCatalogLister(transport, outbound.CustomEndpoints{}).ListModels(WithStackCatalog(t.Context(), stack))
-	require.NoError(t, err)
-	require.Len(t, models, 1)
-	assert.Equal(t, []string{"assistant"}, models[0].Aliases)
-	assert.Equal(t, catalog.ConfiguredCandidate{ProviderInstance: "aws", Provider: "bedrock", ModelID: savedProfile}, models[0].Candidates[0])
+func TestStackCatalogLister_SavedBedrockRequiresOptInAndVerifiedCaller(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		optIn   bool
+		checked bool
+	}{
+		{name: "verified listed-only", checked: true},
+		{name: "unverified opted-in", optIn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stack := savedBedrockCatalog("us-east-2", "saved-a", "")
+			p := stack.Spec.Providers["aws"]
+			p.ServeAllModels = new(tc.optIn)
+			stack.Spec.Providers["aws"] = p
+			ctx := t.Context()
+			if tc.checked {
+				ctx = callerContext(t, gatewayauth.CatalogAccounts)
+			}
+			transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+				t.Error("ineligible listing contacted AWS")
+				return nil, fmt.Errorf("unexpected probe")
+			})
+			models, err := NewStackCatalogLister(transport, outbound.CustomEndpoints{}).ListModels(WithStackCatalog(ctx, stack))
+			require.NoError(t, err)
+			require.Len(t, models, 1)
+			assert.Equal(t, []string{"assistant"}, models[0].Aliases)
+			assert.Equal(t, catalog.ConfiguredCandidate{ProviderInstance: "aws", Provider: "bedrock", ModelID: savedProfile}, models[0].Candidates[0])
+		})
+	}
 }

@@ -85,7 +85,8 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 	probeNames := make([]string, 0, min(len(names), healthMaxProviders))
 	for _, name := range names {
 		targets[name] = make(map[string]struct{})
-		if len(probeNames) < healthMaxProviders && supportsCatalogListing(file.Providers[name].Type) {
+		providerType := file.Providers[name].Type
+		if len(probeNames) < healthMaxProviders && (supportsCatalogListing(providerType) || providerType == "vertex" || providerType == "bedrock") {
 			probeNames = append(probeNames, name)
 		}
 	}
@@ -96,7 +97,7 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 		}
 	}
 
-	containsKey := catalogListingKeyMatcher(stack, file.Catalog, keys)
+	containsKey := catalogListingKeyMatcher(stack, file.File, keys)
 	results := make([]providerHealth, len(probeNames))
 	var workers sync.WaitGroup
 	for worker := range min(healthProviderWorkers, len(results)) {

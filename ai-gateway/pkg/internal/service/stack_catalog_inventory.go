@@ -55,7 +55,7 @@ func (c *CatalogHealthChecker) AvailableModels(ctx context.Context, namespace st
 	}
 	defer c.release(id)
 
-	containsKey := catalogListingKeyMatcher(stack, file.Catalog, keys)
+	containsKey := catalogListingKeyMatcher(stack, file.File, keys)
 	if configured.Type == "bedrock" {
 		return c.bedrockInventory(ctx, configured.Region, file.bedrock[provider], containsKey, bedrockPickerBudget, false), nil
 	}

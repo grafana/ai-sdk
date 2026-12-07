@@ -22,37 +22,27 @@ const (
 	providerVertex     = "vertex"
 )
 
-// Catalog is a checked stack catalog without provider keys.
-type Catalog struct {
-	config.File
-	serving map[string]servingPolicy
-}
-
 // Parse validates a stack catalog spec whose providers have the secure keys
 // in keys. A baseURL equal to its type's native endpoint counts as unset;
 // any other must match one of endpoints, without a DNS lookup.
-func Parse(spec v1alpha1.Spec, keys []string, endpoints outbound.CustomEndpoints) (Catalog, error) {
+func Parse(spec v1alpha1.Spec, keys []string, endpoints outbound.CustomEndpoints) (config.File, error) {
 	if err := checkPolicy(spec); err != nil {
-		return Catalog{}, err
+		return config.File{}, err
 	}
 	file := convert(spec)
 	if err := file.ValidateShape(); err != nil {
-		return Catalog{}, err
+		return config.File{}, err
 	}
 	if spec.Models == nil {
-		return Catalog{}, fmt.Errorf("modelcatalog: spec.models must be a map")
-	}
-	serving, err := parseServingPolicies(spec, file)
-	if err != nil {
-		return Catalog{}, err
+		return config.File{}, fmt.Errorf("modelcatalog: spec.models must be a map")
 	}
 	if err := checkEndpoints(file, endpoints); err != nil {
-		return Catalog{}, err
+		return config.File{}, err
 	}
 	if err := checkKeys(file, keys); err != nil {
-		return Catalog{}, err
+		return config.File{}, err
 	}
-	return Catalog{File: file, serving: serving}, nil
+	return file, nil
 }
 
 func checkPolicy(spec v1alpha1.Spec) error {
@@ -159,6 +149,8 @@ func convert(spec v1alpha1.Spec) config.File {
 			UseMaxCompletionTokens:    deref(provider.UseMaxCompletionTokens),
 			Project:                   deref(provider.Project),
 			Location:                  deref(provider.Location),
+			ServeAllModels:            deref(provider.ServeAllModels),
+			ModelBlocklist:            slices.Clone(provider.ModelBlocklist),
 		}
 	}
 	for id, model := range spec.Models {

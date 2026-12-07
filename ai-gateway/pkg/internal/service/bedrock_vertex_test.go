@@ -18,6 +18,32 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestBedrockOperatorCatalog_PreflightRejectsTypedServingPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		serve     bool
+		blocklist []string
+	}{
+		{name: "unlisted", serve: true},
+		{name: "blocked", blocklist: []string{"amazon.nova-lite-v1:0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := config.File{
+				Providers: map[string]config.Provider{"aws": {Type: "bedrock", Region: "us-east-2", ServeAllModels: tc.serve, ModelBlocklist: tc.blocklist}},
+				Models:    map[string]config.Model{"assistant": {Name: "Assistant", Primary: config.Primary{Provider: "aws", Model: "amazon.nova-lite-v1:0"}}},
+			}
+			client := &http.Client{Transport: selectionTransport(func(*http.Request) (*http.Response, error) {
+				t.Error("preflight must not make a provider request")
+				return nil, fmt.Errorf("unexpected provider request")
+			})}
+			providers := map[string]config.ResolvedProvider{"aws": {Type: "bedrock", Region: "us-east-2"}}
+			result, err := BuildCatalog(t.Context(), file, providers, client, ConfiguredIdentity)
+			require.ErrorContains(t, err, "cannot set operator serving policy for Bedrock")
+			assert.Nil(t, result)
+		})
+	}
+}
+
 func TestBedrockOperatorCatalog_VertexMixedFallback(t *testing.T) {
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")

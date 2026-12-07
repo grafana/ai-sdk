@@ -119,6 +119,11 @@ func TestGateway_OperatorVertex(t *testing.T) {
 			}
 			status, _ = do(t, discoveryRequest(t, h.url("config"), denied))
 			assert.Equal(t, http.StatusForbidden, status)
+			for _, id := range []string{"gcp/claude-sonnet-4-6", "gcp/anthropic/claude-sonnet-4-6"} {
+				status, body := do(t, catalogLanguageRequest(t, h.url("language-model"), id, unaryBody, false, allowed))
+				assert.Equal(t, http.StatusNotFound, status, body)
+				assert.Contains(t, body, `"code":"model_not_found"`)
+			}
 			assert.Zero(t, tokenCalls.Load())
 			assert.Zero(t, modelCalls.Load())
 

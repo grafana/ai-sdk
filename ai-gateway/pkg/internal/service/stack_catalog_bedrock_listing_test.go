@@ -21,6 +21,7 @@ import (
 
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 )
@@ -527,6 +528,27 @@ func TestBedrockListing_CancelBodyReleasesActionSlot(t *testing.T) {
 	})
 }
 
+func TestOperatorDiscovery_NeverProbesBedrock(t *testing.T) {
+	file := config.File{Providers: map[string]config.Provider{
+		"a-aws": {Type: "bedrock", Region: "us-east-2", ServeAllModels: true},
+	}}
+	for i := range healthMaxProviders {
+		name := fmt.Sprintf("gpt-%d", i)
+		file.Providers[name] = config.Provider{Type: "openai", ServeAllModels: true}
+	}
+	listings := newCatalogDiscoveryListings(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		assert.Equal(t, "api.openai.com", req.URL.Host)
+		return listingResponse(200, `{"data":[{"id":"gpt-test"}]}`), nil
+	}))
+	infos := listings.appendUnlistedModels(t.Context(), discoveryInventoryKey{revision: "startup"}, file, nil,
+		func(name string) config.ResolvedProvider {
+			return config.ResolvedProvider{Type: file.Providers[name].Type, APIKey: "fake-gpt"}
+		}, nil, nil)
+	require.Len(t, infos, healthMaxProviders)
+	_, err := unlistedGroup(file, "a-aws/"+fixtureFoundationID)
+	require.ErrorIs(t, err, catalog.ErrUnknownModel)
+}
+
 func TestBedrockDiscovery_IsolatesAccountsAndCachesOnlyComplete(t *testing.T) {
 	ctx := callerContext(t, gatewayauth.CatalogAccounts)
 	stack := savedBedrockCatalog("us-east-2", "key-a-only", "")
@@ -578,7 +600,9 @@ func TestBedrockDiscovery_IsolatesAccountsAndCachesOnlyComplete(t *testing.T) {
 	require.NoError(t, err)
 	getIDs := func(id healthCatalogID, instance string) []string {
 		key := discoveryInventoryKey{catalog: id, revision: stack.ResourceVersion, provider: instance}
-		return lister.listings.inventoryIDs(ctx, key, other, checked, "aws", nil, listingKeyMatcher(keys))
+		return lister.listings.inventoryIDs(ctx, key, func(ctx context.Context) (CatalogProviderModels, bool) {
+			return lister.listings.checker.inventoryFor(ctx, other, checked, "aws", nil, listingKeyMatcher(keys))
+		})
 	}
 	assert.Contains(t, getIDs(healthCatalogID{"another-namespace", stack.Name}, "aws"), "discovered-b")
 	assert.Equal(t, 8, calls)
