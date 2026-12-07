@@ -127,6 +127,7 @@ func TestModels_Limit(t *testing.T) {
 		{"maximum covers every model", "?limit=1000", 30, false},
 		{"exact fit", "?limit=30", 30, false},
 		{"unrelated parameters are ignored", "?beta=true&limit=2&lifecycle=retired", 2, true},
+		{"the lifecycle filter in bracket form is ignored", "?limit=2&lifecycle%5B%5D=retired&lifecycle%5B%5D=deprecated", 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ids, hasMore, _, _ := pageIDs(t, serveModels(t, listing(numberedModels(30)...), tc.query))
@@ -140,10 +141,23 @@ func TestModels_Limit(t *testing.T) {
 			lister := listing(numberedModels(3)...)
 			response := serveModels(t, lister, query)
 			assert.Equal(t, http.StatusBadRequest, response.Code)
+			assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
 			assert.JSONEq(t, `{"type":"error","error":{"type":"invalid_request_error","message":"invalid or unsupported request"}}`, response.Body.String())
 			assert.Zero(t, lister.calls, "an invalid request lists nothing")
 		})
 	}
+}
+
+func TestModels_CatalogLargerThanTheMaximumPage(t *testing.T) {
+	const maxDiscoveryModels = 1024
+	lister := listing(numberedModels(maxDiscoveryModels)...)
+	ids, hasMore, _, lastID := pageIDs(t, serveModels(t, lister, "?limit=1000"))
+	assert.Len(t, ids, maxModelsLimit)
+	assert.True(t, hasMore)
+	require.NotNil(t, lastID)
+	next, hasMore, _, _ := pageIDs(t, serveModels(t, lister, "?limit=1000&after_id="+*lastID))
+	assert.Len(t, next, maxDiscoveryModels-maxModelsLimit)
+	assert.False(t, hasMore)
 }
 
 func TestModels_Cursors(t *testing.T) {
@@ -206,10 +220,18 @@ func TestModels_ListingFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			response := serveModels(t, &fakeLister{list: func(context.Context) ([]catalog.ModelInfo, error) { return nil, tc.err }}, "")
 			assert.Equal(t, tc.status, response.Code)
+			assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
 			assert.Contains(t, response.Body.String(), `"type":"`+tc.typ+`"`)
 			assert.NotContains(t, response.Body.String(), private)
 		})
 	}
+
+	t.Run("panicking listing", func(t *testing.T) {
+		response := serveModels(t, &fakeLister{list: func(context.Context) ([]catalog.ModelInfo, error) { panic(private) }}, "")
+		assert.Equal(t, http.StatusInternalServerError, response.Code)
+		assert.JSONEq(t, `{"type":"error","error":{"type":"api_error","message":"internal error"}}`, response.Body.String())
+		assert.NotContains(t, response.Body.String(), private)
+	})
 
 	t.Run("canceled request", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())

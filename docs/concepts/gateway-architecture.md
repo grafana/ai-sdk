@@ -179,8 +179,9 @@ is host-owned: the host lists the catalog for configured callers and returns the
 BYOK-discovery error for BYOK callers, and the adapter only projects the listed
 models into its document. The Anthropic model list is the one adapter that also
 takes the host's stack-catalog lister: it pages and encodes the listing that
-`config` uses, so Claude Code's `GET v1/models?limit=1000` gets the same IDs,
-aliases included, from the same inventory cache, and never a redirect. The
+`config` uses, so Claude Code's `GET v1/models?limit=1000` gets the IDs `config`
+lists, plus an entry for each alias, from the same inventory cache. It does not
+redirect that request. The
 [host contract](../../ai-gateway/internal/host/doc.go) lists what an adapter
 supplies and what the host provides. The plugin host owns transport and any
 operational endpoints, so there are no separate listeners and no `/live`,

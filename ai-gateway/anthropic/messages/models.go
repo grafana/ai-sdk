@@ -26,6 +26,8 @@ const (
 	unknownCreatedAt   = "1970-01-01T00:00:00Z"
 )
 
+var errListingPanicked = errors.New("anthropic messages: listing models panicked")
+
 type modelType string
 
 const modelTypeModel modelType = "model"
@@ -63,7 +65,9 @@ type modelsHandler struct{ lister catalog.ModelLister }
 
 // NewModels constructs a List Models adapter over the host's model lister. It
 // serves every ID the lister returns, aliases included, ordered by ID, with
-// Anthropic's `limit`, `after_id` and `before_id` pagination.
+// Anthropic's `limit`, `after_id` and `before_id` pagination. The host owns the
+// method, the path and the access decision, and a listing that panics fails as
+// an internal error.
 func NewModels(lister catalog.ModelLister) (http.Handler, error) {
 	if lister == nil {
 		return nil, errors.New("anthropic messages: model lister is nil")
@@ -72,12 +76,13 @@ func NewModels(lister catalog.ModelLister) (http.Handler, error) {
 }
 
 func (h *modelsHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	page, ok := parseModelPage(req.URL.RawQuery)
 	if !ok {
 		WriteError(w, http.StatusBadRequest)
 		return
 	}
-	infos, err := h.lister.ListModels(req.Context())
+	infos, err := h.listModels(req.Context())
 	if err != nil {
 		writeModelsError(w, req, err)
 		return
@@ -90,8 +95,16 @@ func (h *modelsHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(bytes.TrimSuffix(encoded.Bytes(), []byte("\n")))
+}
+
+func (h *modelsHandler) listModels(ctx context.Context) (infos []catalog.ModelInfo, err error) {
+	defer func() {
+		if recover() != nil {
+			infos, err = nil, errListingPanicked
+		}
+	}()
+	return h.lister.ListModels(ctx)
 }
 
 func writeModelsError(w http.ResponseWriter, req *http.Request, err error) {
@@ -153,19 +166,17 @@ func parseModelPage(rawQuery string) (modelPage, bool) {
 // list returns the requested page of rows sorted by ID.
 func (p modelPage) list(rows []modelInfo) modelList {
 	var start, end int
+	var hasMore bool
 	if p.beforeID != "" {
 		end = sort.Search(len(rows), func(i int) bool { return rows[i].ID >= p.beforeID })
 		start = max(0, end-p.limit)
+		hasMore = start > 0
 	} else {
 		start = sort.Search(len(rows), func(i int) bool { return rows[i].ID > p.afterID })
 		end = min(len(rows), start+p.limit)
+		hasMore = end < len(rows)
 	}
-	list := modelList{Data: rows[start:end:end]}
-	if p.beforeID != "" {
-		list.HasMore = start > 0
-	} else {
-		list.HasMore = end < len(rows)
-	}
+	list := modelList{Data: rows[start:end:end], HasMore: hasMore}
 	if len(list.Data) > 0 {
 		list.FirstID, list.LastID = &list.Data[0].ID, &list.Data[len(list.Data)-1].ID
 	}

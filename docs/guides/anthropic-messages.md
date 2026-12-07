@@ -67,8 +67,11 @@ export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
 
 At startup Claude Code calls `GET <base URL>/v1/models?limit=1000` with a
 3-second default timeout, and treats any redirect as a failure. The catalog route
-answers that request directly and never redirects it. Use the base URL exactly as
-shown above, without a trailing slash. These points decide what the picker shows:
+answers that request directly and does not redirect it. The Gateway bounds its own
+provider listing at two seconds and serves cached inventory first; Grafana's
+latency is outside that bound. Use the base URL exactly as shown above: a trailing
+slash makes the request path non-canonical, and the HTTP server can redirect it.
+These points decide what the picker shows:
 
 - Claude Code keeps only entries whose `id` contains `claude` or `anthropic`,
   ignoring case, and ignores the rest. The Gateway filters nothing, so give the
@@ -76,13 +79,17 @@ shown above, without a trailing slash. These points decide what the picker shows
 - The entry for a model's canonical ID shows the model's name. An alias entry
   shows its own ID as its name, so Claude Code can use its own name for an ID it
   recognizes. Both carry the model's description.
-- Leave `ANTHROPIC_API_KEY` unset. Claude Code sends a resolved API key in
-  `x-api-key`, which the platform refuses, as it does for messages.
+- Leave `ANTHROPIC_API_KEY` unset and authenticate with `ANTHROPIC_AUTH_TOKEN`.
+  Claude Code sends a resolved API key in `x-api-key`, and a credential from
+  `apiKeyHelper` in both headers. The platform refuses `x-api-key`, as it does for
+  messages, so a discovery request that carries it fails.
+- Claude Code asks for `limit=1000`. A catalog can serve up to 1,024 IDs, aliases
+  included, and Claude Code's documentation does not say that it follows
+  `has_more`, so IDs past the first 1,000 in ID order might not reach the picker.
 
-Discovery reads the same credential variables as messages. If the request fails
-or times out, Claude Code falls back to its cached list or its built-in models.
-The models are listed only through a catalog URL: the namespace routes do not
-serve `v1/models`.
+If the request fails or times out, Claude Code falls back to its cached list or
+its built-in models. The models are listed only through a catalog URL: the
+namespace routes do not serve `v1/models`.
 
 Evidence so far: the response format and paging are tested with the official
 Anthropic Go client, and the route with mounted tests and an end-to-end test
@@ -170,9 +177,9 @@ even when a stop sequence ended the turn.
 `GET v1/models` on a catalog URL returns the IDs that catalog serves, aliases
 included, in the format of Anthropic's
 [List Models API](https://platform.claude.com/docs/en/api/models/list). It lists
-the same IDs as the catalog's `config` route, with the same budgets: configured
-models always, and qualified IDs from providers that serve unlisted models when
-their inventory is available. It shares `config`'s inventory cache, so the two
+the IDs the catalog's `config` route lists, plus one entry for each alias, with
+the same budgets: configured models always, and qualified IDs from providers that
+serve unlisted models when their inventory is available. It shares `config`'s inventory cache, so the two
 routes do not double the provider requests. A caller needs `get` on the catalog
 and its `config` subresource, which the `aigateway:modelinvoker` role grants.
 
@@ -207,7 +214,9 @@ direction asked for, so the official Anthropic clients page through the list
 unchanged. Each alias is an entry of its own. An invalid `limit`, both cursors
 together, or an unparsable query returns a fixed `invalid_request_error`. A
 stored catalog that fails its checks returns `424`, as a message call does. An
-empty catalog returns an empty `data` array.
+empty catalog returns an empty `data` array. Errors use the fixed Anthropic error
+document, with no `request_id`. Grafana answers for a missing catalog or a caller
+without access in its own format, before the plugin runs.
 
 The Gateway does not hold what Anthropic's API reports for its own models, so the
 list differs from it in these ways:
@@ -216,8 +225,10 @@ list differs from it in these ways:
 | --- | --- |
 | Newest models first | Ascending ID order, so cursors stay valid when the catalog changes |
 | Release date, capabilities, token limits, line and retirement dates | `created_at` is the epoch the API allows for an unknown date, `lifecycle` is `active` and the rest are `null` |
-| `lifecycle` filter | Ignored, because every entry is `active` |
-| Cursors are object IDs | Cursors compare by ID, so one that left the list still positions the page |
+| `lifecycle` filter | Ignored, so a `retired` filter still returns the `active` entries |
+| Cursors are model IDs | Also model IDs, compared in ID order, so a cursor that left the list still positions the page. Anthropic's handling of an unknown cursor is unverified |
+| Out-of-range `limit` | Rejected with `400`. Anthropic's handling is unverified |
+| `anthropic-version` and `anthropic-workspace-id` headers | Accepted and ignored, as are other query parameters |
 | No `description` | `description` is added when the catalog model has one; Claude Code shows it |
 
 Chat Completions clients have no equivalent: this route returns the Anthropic

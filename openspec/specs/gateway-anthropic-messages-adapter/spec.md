@@ -60,11 +60,11 @@ listed.
 #### Scenario: Claude Code discovery request
 - **WHEN** an authorized caller requests `GET v1/models?limit=1000` on a catalog with a model `team-model` that has the alias `team`
 - **THEN** the response is `200` with `Content-Type: application/json` and `Cache-Control: no-store`, and its `data` holds one entry for `team` and one for `team-model`, in ascending ID order
-- **AND** the response has no redirect, and the request calls no provider unless catalog discovery would
+- **AND** the request for that canonical path is not redirected, and the request calls no provider unless catalog discovery would
 
 #### Scenario: Catalog serves unlisted models
 - **WHEN** the catalog has a `serveAllModels` provider whose inventory adds eligible qualified selectors
-- **THEN** the list contains the IDs catalog `config` lists, within the same budgets, and a warm inventory cache serves both routes without another provider request
+- **THEN** the list contains the IDs catalog `config` lists, plus one entry for each alias, within the same budgets, and a warm inventory cache serves both routes without another provider request
 - **AND** an unavailable provider leaves the configured IDs in the list, without upstream error details
 
 #### Scenario: No client filter
@@ -82,6 +82,14 @@ listed.
 #### Scenario: Wrong method
 - **WHEN** a request uses `HEAD` on the route
 - **THEN** the response is `405` with `Allow: GET`, and nothing is listed
+
+#### Scenario: Listing fails or panics
+- **WHEN** the listing panics or fails for a reason other than the stored catalog's checks
+- **THEN** the response is the fixed `500` `api_error` document with `Cache-Control: no-store`, naming no provider
+
+#### Scenario: Catalog larger than one page of the client
+- **WHEN** the catalog serves more than 1,000 IDs, aliases included, and the client requests `limit=1000`
+- **THEN** the response holds the first 1,000 entries in ID order with `has_more` true, and guidance says that a client that does not follow `has_more` misses the rest
 
 ### Requirement: Anthropic List Models entries and pagination
 
@@ -124,7 +132,8 @@ including `lifecycle`, and headers, including `anthropic-version` and
 
 #### Scenario: Recorded differences from the Anthropic API
 - **WHEN** a client compares this list with Anthropic's List Models API
-- **THEN** the list is ordered by ID rather than by release date, reports no capabilities, limits or lifecycle changes, ignores the `lifecycle` filter, accepts an unknown cursor ID, adds `description`, and lists aliases as entries
+- **THEN** the list is ordered by ID rather than by release date, reports no capabilities, limits or lifecycle changes, ignores the `lifecycle` filter and the `anthropic-version` and `anthropic-workspace-id` headers, accepts an unknown cursor ID, rejects an out-of-range `limit` and both cursors together with a fixed `400`, adds `description`, and lists aliases as entries
+- **AND** Anthropic's handling of an out-of-range `limit` and of an unknown cursor is not verified, and errors carry no `request_id`
 
 ### Requirement: Platform authentication and credential separation
 

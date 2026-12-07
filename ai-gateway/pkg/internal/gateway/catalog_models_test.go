@@ -106,18 +106,14 @@ func TestCatalogAnthropicModels_ThroughPlatformHost(t *testing.T) {
 				require.Equal(t, http.StatusOK, response.StatusCode, body)
 				assert.Equal(t, []string{"team-model"}, modelIDs(t, body))
 				assert.Contains(t, body, `"has_more":false`)
-				for _, query := range []string{"?limit=0", "?limit=1001", "?limit=many", "?after_id=a&before_id=b"} {
-					response, body = doWithoutRedirects(t, anthropicModelsRequest(t, h.catalogURL("v1/models")+query, user))
-					assert.Equal(t, http.StatusBadRequest, response.StatusCode, query)
-					assert.JSONEq(t, anthropicModelsInvalidDocument, body)
-				}
+				response, body = doWithoutRedirects(t, anthropicModelsRequest(t, h.catalogURL("v1/models")+"?limit=0", user))
+				assert.Equal(t, http.StatusBadRequest, response.StatusCode)
+				assert.Equal(t, "no-store", response.Header.Get("Cache-Control"))
+				assert.JSONEq(t, anthropicModelsInvalidDocument, body)
 			})
-			t.Run("never redirects", func(t *testing.T) {
-				response, _ := doWithoutRedirects(t, anthropicModelsRequest(t, h.catalogURL("v1/models")+"?limit=1000", user))
-				assert.Equal(t, http.StatusOK, response.StatusCode)
-				assert.Empty(t, response.Header.Get("Location"))
-				response, _ = doWithoutRedirects(t, anthropicModelsRequest(t, h.catalogURL("v1/models/"), user))
-				assert.Equal(t, http.StatusNotFound, response.StatusCode, "a trailing slash is another path, not a redirect")
+			t.Run("a trailing slash is another path, not a redirect", func(t *testing.T) {
+				response, _ := doWithoutRedirects(t, anthropicModelsRequest(t, h.catalogURL("v1/models/"), user))
+				assert.Equal(t, http.StatusNotFound, response.StatusCode)
 				assert.Empty(t, response.Header.Get("Location"))
 			})
 			t.Run("anonymous caller", func(t *testing.T) {
@@ -134,10 +130,11 @@ func TestCatalogAnthropicModels_ThroughPlatformHost(t *testing.T) {
 				user(head)
 				response, _ = doWithoutRedirects(t, head)
 				assert.Equal(t, http.StatusMethodNotAllowed, response.StatusCode)
+				assert.Equal(t, http.MethodGet, response.Header.Get("Allow"))
 			})
 			t.Run("not served for the namespace", func(t *testing.T) {
 				response, _ := doWithoutRedirects(t, anthropicModelsRequest(t, h.url("v1/models"), user))
-				assert.GreaterOrEqual(t, response.StatusCode, 400)
+				assert.Equal(t, http.StatusNotFound, response.StatusCode)
 			})
 			assert.Zero(t, native.requests.Load(), "listing a catalog's models calls no provider")
 			assert.Zero(t, h.anthropic.requests.Load())
@@ -193,7 +190,9 @@ func TestCatalogAnthropicModels_ParentAndConfiguration(t *testing.T) {
 			assert.Equal(t, tc.status, response.Code, response.Body.String())
 			assert.NotContains(t, response.Body.String(), "secret-key")
 			assert.NotContains(t, response.Body.String(), "example.invalid")
-			if tc.status != http.StatusOK {
+			if tc.status == http.StatusOK {
+				assert.Equal(t, []string{"balanced"}, modelIDs(t, response.Body.String()))
+			} else {
 				assert.Contains(t, response.Body.String(), `"type":"error"`)
 			}
 		})
