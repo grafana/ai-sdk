@@ -153,9 +153,7 @@
             "toolName": "weather",
             "output": {
               "type": "json",
-              "value": {
-                "temperature": 72
-              },
+              "value": {"temperature":72},
               "providerOptions": {
                 "anthropic": {
                   "cacheControl": {

@@ -1,7 +1,7 @@
 // Package customertelemetry defines the Gateway's customer telemetry contracts,
 // bounded discovery cache, ordered delivery controller and exporter lifecycle.
 // AgentO11ySettings resolves settings with service credentials. Cloud startup
-// can compose the resolver, controller and OTLP pipelines with a file-backed
+// can compose the resolver, controller and OTLP pipelines with a host-supplied
 // credential. The logical model observer acquires them for eligible calls.
 //
 // Stack attribution comes from an authorized auth.Caller. Destination discovery,

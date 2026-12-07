@@ -103,6 +103,10 @@ bash ai-gateway/scripts/e2e.sh
 description = "Validate the built AI Gateway plugin package"
 run = "bash ai-gateway/scripts/validate-plugin.sh"
 
+[tasks.test-ai-gateway-packaging]
+description = "Test the AI Gateway notice packager with a custom distribution"
+run = "bash ai-gateway/scripts/package-licenses_test.sh"
+
 [tasks.test-anthropic]
 description = "Run Anthropic provider tests"
 run = "cd providers/anthropic && go test ./..."
