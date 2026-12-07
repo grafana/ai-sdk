@@ -21,7 +21,7 @@ The `custom_endpoints` setting SHALL accept comma-separated base URLs, each abso
 - **THEN** every custom endpoint SHALL be refused, and native endpoints SHALL keep working
 
 ### Requirement: Custom endpoint matching
-For providers and accounts that support custom endpoints, a custom endpoint SHALL be allowed when it matches an entry. Its scheme and host SHALL equal the entry's, case-insensitively. Its port SHALL equal the entry's as written, so an omitted port matches only an omitted one. Its path, ignoring one trailing `/`, SHALL equal the entry's path or continue it after a `/`. Matching SHALL be a string comparison with no DNS lookup or connection.
+For stack-catalog providers and request accounts that support custom endpoints, a custom endpoint SHALL be allowed when it matches an entry. Its scheme and host SHALL equal the entry's, case-insensitively. Its port SHALL equal the entry's as written, so an omitted port matches only an omitted one. Its path, ignoring one trailing `/`, SHALL equal the entry's path or continue it after a `/`. Matching SHALL be a string comparison with no DNS lookup or connection.
 
 #### Scenario: Path prefix on a segment boundary
 - **WHEN** the list holds `https://llm.corp.example/v1`
