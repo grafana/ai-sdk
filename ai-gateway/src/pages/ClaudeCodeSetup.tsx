@@ -226,8 +226,9 @@ function ClaudeConnectionCheck({
           <dd>Ask your admin to check the terminal identity&apos;s catalog and Messages permissions.</dd>
           <dt>404 — Not found</dt>
           <dd>
-            Check the Grafana subpath and catalog. If the launch reports an unknown model, use Back or Change, open
-            Override model, choose a catalog ID or alias, and copy and run the new command.
+            Check the Grafana subpath and catalog URL. If they&apos;re correct, the catalog may not serve Claude&apos;s
+            model. Go Back or Change, open Override model, choose a catalog ID or alias, and copy and run the new
+            command.
           </dd>
           <dt>424 — Dependency failed</dt>
           <dd>Ask your admin to check stored catalog keys and configuration.</dd>

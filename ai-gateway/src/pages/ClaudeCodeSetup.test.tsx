@@ -270,7 +270,9 @@ describe('Claude Code setup preview', () => {
       expect(screen.getByText('/status', { exact: true })).toBeVisible();
       expect(screen.getByText(selection.catalogURL, { exact: true })).toBeVisible();
       expect(screen.getByText('ANTHROPIC_AUTH_TOKEN', { exact: true })).toBeVisible();
-      expect(screen.getByText(/open Override model, choose a catalog ID or alias/)).toBeVisible();
+      expect(
+        screen.getByText(/If they're correct, the catalog may not serve Claude's model.+open Override model/)
+      ).toBeVisible();
       expect(screen.queryByText(/matches your override/)).not.toBeInTheDocument();
       if (hasInvokeAction) {
         expect(screen.getByText('Optional handoff')).toBeVisible();

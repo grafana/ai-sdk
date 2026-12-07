@@ -199,10 +199,9 @@ test('Claude Code wizard keeps catalog-only setup usable with denied or empty op
       await expect(wizard.getByRole('button', launchCopy)).toBeVisible();
       await wizard.getByRole('button', { name: 'Change', exact: true }).click();
       await chooseCatalog(browser, wizard, empty);
-      if ((await override.getAttribute('aria-expanded')) === 'false') {
-        await override.click();
-      }
-      await expect(wizard.getByText(/No models were returned/)).toBeVisible();
+      await expect(override).toHaveAttribute('aria-expanded', 'false');
+      await override.click();
+      await expect(wizard.getByText('No model overrides are listed for this catalog')).toBeVisible();
       await expect(wizard.getByRole('combobox', { name: 'Model ID or alias' })).toHaveCount(0);
       await wizard.getByRole('button', continueToSetup).click();
       await expect(wizard.getByRole('button', launchCopy)).toBeVisible();
