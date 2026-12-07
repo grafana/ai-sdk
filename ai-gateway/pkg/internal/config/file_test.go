@@ -380,7 +380,7 @@ func TestFileValidateShape(t *testing.T) {
 	}{
 		{name: "no key reference", mutate: func(*File) {}},
 		{name: "no providers", mutate: func(file *File) { file.Providers = nil }, wantErr: "config: at least one provider is required"},
-		{name: "unsupported type", mutate: func(file *File) { file.Providers["provider"] = Provider{Type: "unsupported"} }, wantErr: `config: providers.provider.type "unsupported" is unsupported (want anthropic, openai, openai-compatible or vertex)`},
+		{name: "unsupported type", mutate: func(file *File) { file.Providers["provider"] = Provider{Type: "unsupported"} }, wantErr: `config: providers.provider.type "unsupported" is unsupported (want anthropic, bedrock, openai, openai-compatible or vertex)`},
 		{name: "missing name", mutate: func(file *File) {
 			model := file.Models["canonical"]
 			model.Name = ""

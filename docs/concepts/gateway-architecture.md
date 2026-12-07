@@ -72,7 +72,7 @@ flowchart LR
       vertex[Claude on Vertex AI]
       openai[OpenAI Responses]
       compatible[OpenAI-compatible Chat Completions]
-      bedrock[Amazon Bedrock Converse with workload SigV4]
+      bedrock[Amazon Bedrock Converse with SigV4]
     end
   end
   apis[Upstream model APIs]
@@ -120,7 +120,7 @@ flowchart LR
   routing --> vertex --> apis
   routing --> openai --> apis
   routing --> compatible --> apis
-  routing -->|Operator catalog only| bedrock --> apis
+  routing -->|Operator workload or saved credentials| bedrock --> apis
 ```
 
 The plugin backend composes its routes from one route table. Each entry names a
@@ -313,6 +313,9 @@ sequenceDiagram
    but use the fixed Prometheus model label `unlisted`.
    A stack-catalog selection validates its verified parent each time, refuses
    `gateway.byok`, and builds retained candidates with that catalog's keys.
+   Saved Bedrock stays listed-only and signs Converse with its own SigV4 bundle
+   and source region. It does not borrow the operator workload identity, and
+   its inventory and health are not checked.
    Saved Vertex passes only the bare model ID to the native adapter, with a
    call-scoped token source built from the named instance's decrypted
    service-account credential. No operator credential or deployment identity

@@ -16,6 +16,7 @@ import (
 
 const (
 	providerAnthropic  = "anthropic"
+	providerBedrock    = "bedrock"
 	providerOpenAI     = "openai"
 	providerCompatible = "openai-compatible"
 	providerVertex     = "vertex"
@@ -51,11 +52,14 @@ func checkPolicy(spec v1alpha1.Spec) error {
 		}
 		provider := spec.Providers[name]
 		switch provider.Type {
-		case providerAnthropic, providerOpenAI, providerCompatible, providerVertex:
+		case providerAnthropic, providerBedrock, providerOpenAI, providerCompatible, providerVertex:
 		default:
-			return fmt.Errorf("modelcatalog: providers.%s.type must be %s, %s, %s or %s", name, providerAnthropic, providerOpenAI, providerCompatible, providerVertex)
+			return fmt.Errorf("modelcatalog: providers.%s.type must be %s, %s, %s, %s or %s", name, providerAnthropic, providerBedrock, providerOpenAI, providerCompatible, providerVertex)
 		}
 		prefix := "providers." + name
+		if provider.Type != providerBedrock && provider.Region != nil {
+			return fmt.Errorf("modelcatalog: %s.region is only supported for bedrock providers", prefix)
+		}
 		if provider.Publisher != nil {
 			return fmt.Errorf("modelcatalog: %s.publisher belongs on the model target", prefix)
 		}
@@ -89,6 +93,29 @@ func checkPolicy(spec v1alpha1.Spec) error {
 		} else if provider.Project != nil || provider.Location != nil {
 			return fmt.Errorf("modelcatalog: %s.project and %s.location are only supported for Vertex", prefix, prefix)
 		}
+		if provider.Type == providerBedrock {
+			if err := checkBedrockFields(name, provider); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func checkBedrockFields(name string, provider v1alpha1.Provider) error {
+	switch {
+	case provider.BaseURL != nil:
+		return fmt.Errorf("modelcatalog: providers.%s.baseURL is not supported for bedrock providers", name)
+	case provider.ProviderName != nil:
+		return fmt.Errorf("modelcatalog: providers.%s.providerName is not supported for bedrock providers", name)
+	case provider.SupportsStructuredOutputs != nil:
+		return fmt.Errorf("modelcatalog: providers.%s.supportsStructuredOutputs is not supported for bedrock providers", name)
+	case provider.UseMaxCompletionTokens != nil:
+		return fmt.Errorf("modelcatalog: providers.%s.useMaxCompletionTokens is not supported for bedrock providers", name)
+	case deref(provider.ServeAllModels):
+		return fmt.Errorf("modelcatalog: providers.%s.serveAllModels is not supported for bedrock providers", name)
+	case len(provider.ModelBlocklist) != 0:
+		return fmt.Errorf("modelcatalog: providers.%s.modelBlocklist is not supported for bedrock providers", name)
 	}
 	return nil
 }
@@ -119,6 +146,7 @@ func convert(spec v1alpha1.Spec) config.File {
 	for name, provider := range spec.Providers {
 		file.Providers[name] = config.Provider{
 			Type:                      provider.Type,
+			Region:                    deref(provider.Region),
 			BaseURL:                   deref(provider.BaseURL),
 			ProviderName:              deref(provider.ProviderName),
 			SupportsStructuredOutputs: deref(provider.SupportsStructuredOutputs),

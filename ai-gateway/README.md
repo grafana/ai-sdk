@@ -140,9 +140,9 @@ a model does not have to appear in discovery to be callable.
 
 ### Configure an operator Bedrock model
 
-Bedrock Converse is available in the operator catalog only. It uses the
-deployment's AWS workload credentials. See
-[Bedrock configuration and IAM prerequisites](../docs/providers/grafana-gateway.md#configure-an-operator-bedrock-model).
+Operator Bedrock Converse routes use the deployment's AWS workload credentials.
+See [Bedrock configuration and IAM prerequisites](../docs/providers/grafana-gateway.md#configure-an-operator-bedrock-model).
+Saved stack catalogs instead use their own [saved Bedrock credentials](docs/model-catalog.md#save-a-bedrock-provider-through-the-resource-api).
 
 ### Allow Anthropic server-side fallbacks
 
@@ -309,7 +309,9 @@ deletes the old secret, and deleting the catalog deletes its secrets.
   return secret names, never keys. Updates can omit `secure` to keep the stored
   keys, and `remove` a key only together with its provider.
   See [Save a Claude on Vertex account](../docs/guides/gateway-authentication.md#save-a-claude-on-vertex-account)
-  for the Vertex API fields and write-only credential.
+  for the Vertex API fields and write-only credential, or
+  [Save a Bedrock provider](docs/model-catalog.md#save-a-bedrock-provider-through-the-resource-api)
+  for Bedrock's region and credential bundle.
 - Catalogs aren't in folders. Viewers and Editors can read them (`aigateway:catalogreader`)
   and Admins can write them (`aigateway:catalogwriter`).
 - The Gateway validates every create and update, so writes fail while the

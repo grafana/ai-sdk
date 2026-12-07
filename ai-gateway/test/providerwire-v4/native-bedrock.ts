@@ -56,6 +56,7 @@ export async function startBedrock() {
     scenario: "success",
     release: undefined as (() => void) | undefined,
     canceled: false,
+    echoCredentials: undefined as { accessKeyId: string; secretAccessKey: string; sessionToken?: string } | undefined,
   };
   const usage = { inputTokens: 8, outputTokens: 4, totalTokens: 12, cacheReadInputTokens: 2 };
   const server = createServer(async (request, response) => {
@@ -82,16 +83,16 @@ export async function startBedrock() {
     }
     const auth = String(headers.authorization);
     const signature = auth.split("Signature=")[1] ?? "";
+    const echo = state.echoCredentials ?? {
+      accessKeyId: bedrockTestCredentials.AWS_ACCESS_KEY_ID,
+      secretAccessKey: bedrockTestCredentials.AWS_SECRET_ACCESS_KEY,
+      sessionToken: bedrockTestCredentials.AWS_SESSION_TOKEN,
+    };
     const text = scenario === "echo"
-      ? "Capacity is busy: " + [
-          bedrockTestCredentials.AWS_ACCESS_KEY_ID,
-          bedrockTestCredentials.AWS_SECRET_ACCESS_KEY,
-          bedrockTestCredentials.AWS_SESSION_TOKEN,
-          signature,
-        ].join(" ")
+      ? "Capacity is busy: " + [echo.accessKeyId, echo.secretAccessKey, echo.sessionToken, signature].join(" ")
       : "Capacity is busy";
     const failure = { message: text, type: "ServiceUnavailableException", code: "capacity" };
-    if (scenario === "early") {
+    if (scenario === "early" || (scenario === "early-first" && auth.includes("Credential=saved-access-primary/"))) {
       response.writeHead(503, options).end(JSON.stringify(failure));
       return;
     }
@@ -107,12 +108,16 @@ export async function startBedrock() {
       else response.writeHead(403, options).end(JSON.stringify({ ...detail, __type: "aws.bedrock#InvalidSignatureException" }));
       return;
     }
+    if (scenario === "expired-saved-session") {
+      response.writeHead(403, options).end(JSON.stringify({ message: `${echo.accessKeyId} ${echo.sessionToken}`, __type: "aws.bedrock#ExpiredTokenException" }));
+      return;
+    }
     if (scenario === "helpful" || scenario === "echo" || scenario === "ordinary-exception") {
       if (!stream) {
-        response.writeHead(503, { ...options, "x-amz-security-token": bedrockTestCredentials.AWS_SESSION_TOKEN }).end(JSON.stringify(failure));
+        response.writeHead(503, { ...options, "x-amz-security-token": echo.sessionToken ?? "" }).end(JSON.stringify(failure));
       } else {
         const diagnostic = scenario === "echo"
-          ? JSON.stringify({ ...failure, nested: { "X-Amz-Security-Token": "other-private-header", value: bedrockTestCredentials.AWS_SESSION_TOKEN } })
+          ? JSON.stringify({ ...failure, nested: { "X-Amz-Security-Token": "other-private-header", value: echo.sessionToken } })
             .replaceAll("dummy-bedrock-session", String.raw`\u0064ummy-bedrock-session`)
           : scenario === "ordinary-exception" ? { ...failure, type: "InvalidSignatureException" } : failure;
         response.writeHead(200, options).end(frame("serviceUnavailableException", diagnostic, true));

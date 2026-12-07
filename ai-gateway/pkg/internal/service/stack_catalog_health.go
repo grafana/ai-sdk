@@ -95,7 +95,7 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 		}
 	}
 
-	containsKey := catalogListingKeyMatcher(stack, file, keys)
+	containsKey := catalogListingKeyMatcher(stack, file.File, keys)
 	results := make([]providerHealth, len(probeNames))
 	var workers sync.WaitGroup
 	for worker := range min(healthProviderWorkers, len(results)) {

@@ -19,12 +19,12 @@ func ValidBedrockRegion(region string) bool {
 	return len(region) <= 63 && bedrockRegionPattern.MatchString(region)
 }
 
-func validateBedrockProvider(name string, provider Provider) error {
+func validateBedrockProvider(name string, provider Provider, operator bool) error {
 	if !ValidBedrockRegion(provider.Region) {
 		return fmt.Errorf("config: providers.%s.region must be an explicit lowercase AWS region", name)
 	}
 	if provider.APIKeyEnv != "" || provider.BaseURL != "" || provider.ProviderName != "" || provider.SupportsStructuredOutputs || provider.UseMaxCompletionTokens ||
-		provider.ServeAllModels || provider.ModelBlocklist != nil ||
+		provider.ServeAllModels || len(provider.ModelBlocklist) != 0 || (operator && provider.ModelBlocklist != nil) ||
 		provider.Project != "" || provider.Location != "" || provider.Auth != "" || provider.ServiceAccountKeyEnv != nil {
 		return fmt.Errorf("config: providers.%s bedrock only accepts type and region", name)
 	}

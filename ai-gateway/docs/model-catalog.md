@@ -65,6 +65,59 @@ carry them. Unlisted selectors do not inherit grants. See
 [stack catalog policies](../README.md#allow-anthropic-skills-and-server-side-fallback-in-a-stack-catalog)
 for account scoping and blocklist rules.
 
+### Save a Bedrock provider through the resource API
+
+Use the `ModelCatalog` resource API to connect or rotate a saved Bedrock
+provider. The app does not yet configure Bedrock credentials or unlisted
+models. Use a listed model or alias. The catalog's `config` route shows those
+configured candidates; **Check health** and provider model suggestions report
+`notChecked` for Bedrock without contacting AWS. They do not verify invocation
+access.
+
+For example, create the following resource in your stack namespace (replace
+the dummy credentials before sending the request over HTTPS):
+
+```yaml
+apiVersion: aigateway.ext.grafana.app/v1alpha1
+kind: ModelCatalog
+metadata:
+  name: team
+spec:
+  providers:
+    aws: {type: bedrock, region: us-east-2}
+  models:
+    balanced:
+      name: Balanced
+      aliases: [assistant]
+      primary: {provider: aws, model: 'amazon.nova-lite-v1:0'}
+secure:
+  aws:
+    create: '{"accessKeyId":"EXAMPLE","secretAccessKey":"EXAMPLE"}'
+```
+
+`create` is a single JSON-encoded string, not an object. For temporary AWS
+credentials include their `sessionToken` in the same object. Keep all parts in
+the secure value, never in `spec`. A resource read returns only the secure value
+name. To keep the secret, omit the slot or send back that same name. To rotate,
+update the same catalog with the current resource version and replace the
+whole slot with a new `create` value before expiry; the Gateway does not
+refresh sessions. A following invocation uses the new value when Grafana
+supplies the updated resource. Never refer to another catalog's secret.
+
+Use a restricted AWS principal. Grant `bedrock:InvokeModel` and, if you use
+streaming, `bedrock:InvokeModelWithResponseStream` for the target and any
+required project or inference-profile resources. The source region is
+explicit; a cross-region inference profile can still process the request
+elsewhere. Listing permissions are not needed to invoke a configured model.
+There is no custom Bedrock endpoint or fallback to the deployment's AWS
+identity. See [Converse permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html)
+and [cross-region profile permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html).
+
+Before rolling back to a plugin without saved Bedrock support, repoint or
+remove affected targets, then remove the provider and its secure slot in the
+same catalog update. This requires Grafana's plugin-kind secure storage;
+[the Grafana Cloud limitation](../README.md#call-a-stored-catalog) is unchanged.
+
 ## Map public names to models
 
 A catalog keeps three names separate:

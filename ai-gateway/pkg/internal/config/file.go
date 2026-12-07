@@ -165,10 +165,7 @@ func (file File) validate(operator bool) error {
 		}
 		switch provider.Type {
 		case "bedrock":
-			if !operator {
-				return fmt.Errorf("config: providers.%s.type bedrock is only supported in the operator catalog", name)
-			}
-			if err := validateBedrockProvider(name, provider); err != nil {
+			if err := validateBedrockProvider(name, provider, operator); err != nil {
 				return err
 			}
 			continue
@@ -212,10 +209,7 @@ func (file File) validate(operator bool) error {
 			}
 			continue
 		default:
-			if operator {
-				return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, bedrock, openai, openai-compatible or vertex)", name, provider.Type)
-			}
-			return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, openai, openai-compatible or vertex)", name, provider.Type)
+			return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, bedrock, openai, openai-compatible or vertex)", name, provider.Type)
 		}
 		if provider.Project != "" || provider.Location != "" || provider.Auth != "" || provider.ServiceAccountKeyEnv != nil {
 			return fmt.Errorf("config: providers.%s sets Vertex fields on a non-Vertex provider", name)
@@ -350,7 +344,7 @@ func (file File) ResolveProviderSecrets(lookupEnv LookupEnv) (map[string]Resolve
 	for name, provider := range file.Providers {
 		switch provider.Type {
 		case "bedrock":
-			if err := validateBedrockProvider(name, provider); err != nil {
+			if err := validateBedrockProvider(name, provider, true); err != nil {
 				return nil, err
 			}
 			resolved[name] = ResolvedProvider{Type: provider.Type, Region: provider.Region}

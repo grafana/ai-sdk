@@ -5,6 +5,7 @@ package v1alpha1
 // +k8s:openapi-gen=true
 type Provider struct {
 	Type                      string   `json:"type"`
+	Region                    *string  `json:"region,omitempty"`
 	Publisher                 *string  `json:"publisher,omitempty"`
 	Project                   *string  `json:"project,omitempty"`
 	Location                  *string  `json:"location,omitempty"`

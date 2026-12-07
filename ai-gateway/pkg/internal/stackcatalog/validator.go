@@ -24,8 +24,8 @@ type Validator struct {
 	Endpoints outbound.CustomEndpoints
 }
 
-// Validate merges the request's secure values with the stored ones, as the
-// platform will store them, and parses the catalog with the merged keys.
+// Validate checks the resulting secure key set and any new inline typed
+// credential. Kept values are not decrypted.
 func (validator Validator) Validate(_ context.Context, request *app.AdmissionRequest) error {
 	catalog, ok := request.Object.(*v1alpha1.ModelCatalog)
 	if !ok {
@@ -51,11 +51,22 @@ func (validator Validator) Validate(_ context.Context, request *app.AdmissionReq
 	for _, name := range slices.Sorted(maps.Keys(parsed.Providers)) {
 		provider := parsed.Providers[name]
 		inline := catalog.Secure[name]
-		if previous != nil {
+		if previous != nil && inline.Create.IsZero() {
 			old, exists := previous.Spec.Providers[name]
-			if exists && (old.Type == providerVertex) != (provider.Type == providerVertex) && inline.Create.IsZero() {
+			if exists && (old.Type == providerVertex) != (provider.Type == providerVertex) {
 				return apierrors.NewBadRequest(fmt.Sprintf("modelcatalog: %s.create is required when changing the provider type into or out of Vertex", securePath(name)))
 			}
+			if _, kept := stored[name]; kept && (old.Type == providerBedrock) != (provider.Type == providerBedrock) {
+				return apierrors.NewBadRequest(fmt.Sprintf("modelcatalog: %s.create is required when changing to or from bedrock", securePath(name)))
+			}
+		}
+		if provider.Type == providerBedrock {
+			if !inline.Create.IsZero() {
+				if _, err := ParseBedrockCredentials(inline.Create); err != nil {
+					return apierrors.NewBadRequest(fmt.Sprintf("modelcatalog: %s.create %s", securePath(name), err))
+				}
+			}
+			continue
 		}
 		if provider.Type != providerVertex || inline.Create.IsZero() {
 			continue
@@ -76,10 +87,9 @@ func (validator Validator) Validate(_ context.Context, request *app.AdmissionReq
 // expectedSecureKeys predicts the secure keys Grafana will store for the
 // object. Grafana's storage does the actual merge after admission (apistore
 // prepareSecureValues): it keeps keys the update omits, applies remove, and
-// turns create into a stored secret. Admission only needs the resulting key
-// set, to check it one to one against the providers, and refuses a name
-// unless it repeats the name stored under the same key, because any other
-// name references a secret the catalog does not own.
+// turns create into a stored secret. This check refuses a name unless it
+// repeats the name stored under the same key. Any other name references a
+// secret this provider in this catalog does not own.
 func expectedSecureKeys(stored, incoming resource.InlineSecureValues) ([]string, error) {
 	keys := make(map[string]struct{}, len(stored)+len(incoming))
 	for key := range stored {
