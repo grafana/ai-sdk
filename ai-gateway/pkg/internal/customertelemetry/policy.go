@@ -139,11 +139,7 @@ func (p Policy) MetricNames(stack Stack, now time.Time) []string {
 	if !p.Allows(stack, SignalMetrics, now) {
 		return nil
 	}
-	return []string{
-		"gen_ai.client.operation.duration",
-		"gen_ai.client.token.usage",
-		"gen_ai.client.time_to_first_token",
-	}
+	return []string{operationDuration, tokenUsage, timeToFirstToken}
 }
 
 // MetricAttributes returns permitted dimensions for an allowed instrument.
@@ -153,16 +149,7 @@ func (p Policy) MetricAttributes(stack Stack, instrument string, now time.Time) 
 	if !p.Allows(stack, SignalMetrics, now) {
 		return nil
 	}
-	switch instrument {
-	case "gen_ai.client.operation.duration":
-		return []string{"gen_ai.operation.name", "error.type"}
-	case "gen_ai.client.token.usage":
-		return []string{"gen_ai.operation.name", "gen_ai.token.type"}
-	case "gen_ai.client.time_to_first_token":
-		return []string{"gen_ai.operation.name"}
-	default:
-		return nil
-	}
+	return metricAttributes(instrument)
 }
 
 // RecordingDestination combines independently resolved policy and destination

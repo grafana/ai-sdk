@@ -128,7 +128,7 @@ func TestAgentO11ySettings_ResolveSnapshots(t *testing.T) {
 			}
 			assert.Equal(t, now.Add(options.Validity), destinations.ValidUntil())
 			assert.Equal(t, destinations.ValidUntil(), policy.ValidUntil())
-			for signal, endpoint := range map[Signal]string{SignalGenerations: testGenerationsOrigin, SignalTraces: testOTLPOrigin, SignalMetrics: testOTLPOrigin} {
+			for signal, endpoint := range map[Signal]string{SignalGenerations: testGenerationsOrigin, SignalTraces: testOTLPOrigin + otlpPath(SignalTraces), SignalMetrics: testOTLPOrigin + otlpPath(SignalMetrics)} {
 				dest, ok := RecordingDestination(stack, destinations, policy, signal, now)
 				assert.True(t, ok)
 				assert.Equal(t, Destination{Endpoint: endpoint, IngestionIdentity: strings.TrimPrefix(stack.Namespace(), "stacks-"),

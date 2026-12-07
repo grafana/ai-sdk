@@ -84,7 +84,7 @@ func TestAgentO11ySettings_Publication(t *testing.T) {
 
 	first, policy := acquireDelivery(t, delivery, stack)
 	require.EqualValues(t, 1, reads.Load())
-	require.Equal(t, testOTLPOrigin, first.Value().target.Destination.Endpoint)
+	require.Equal(t, testOTLPOrigin+otlpPath(SignalMetrics), first.Value().target.Destination.Endpoint)
 
 	mode.Store(disabled)
 	require.Eventually(t, func() bool { return !first.Value().gate.valid() }, 3*time.Second, 10*time.Millisecond)
@@ -102,7 +102,7 @@ func TestAgentO11ySettings_Publication(t *testing.T) {
 	}, 3*time.Second, 10*time.Millisecond)
 	second, current := acquireDelivery(t, delivery, stack)
 	assert.Equal(t, policy.Revision(), current.Revision())
-	assert.Equal(t, testOTLPOrigin+":444", second.Value().target.Destination.Endpoint)
+	assert.Equal(t, testOTLPOrigin+":444"+otlpPath(SignalMetrics), second.Value().target.Destination.Endpoint)
 	assert.Equal(t, "rotated-host-version", second.Value().target.Destination.Credential.Version)
 
 	mode.Store(unavailable)

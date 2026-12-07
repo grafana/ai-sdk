@@ -52,6 +52,7 @@ type AgentO11ySettingsOptions struct {
 // namespace-scoped App Platform settings singleton using Gateway service auth.
 type AgentO11ySettings struct {
 	router           *http.Client
+	signer           *http.Client
 	routerOrigin     string
 	exchanger        *authnlib.TokenExchangeClient
 	allowed          map[Signal]map[string]bool
@@ -101,7 +102,7 @@ func NewAgentO11ySettings(options AgentO11ySettingsOptions) (*AgentO11ySettings,
 	if err != nil {
 		return nil, ErrSettingsOptions
 	}
-	return &AgentO11ySettings{router: router, routerOrigin: routerOrigin, exchanger: exchanger,
+	return &AgentO11ySettings{router: router, signer: signer, routerOrigin: routerOrigin, exchanger: exchanger,
 		allowed: allowed, resolveReference: options.ResolveReference, timeout: options.Timeout,
 		validity: options.Validity}, nil
 }
@@ -136,6 +137,12 @@ type deniedSignerResponse struct{}
 func (deniedSignerResponse) Read([]byte) (int, error) { return 0, ErrResolutionDenied }
 
 type settingsSignerTransport struct{ next http.RoundTripper }
+
+func (t settingsSignerTransport) CloseIdleConnections() {
+	if transport, ok := t.next.(interface{ CloseIdleConnections() }); ok {
+		transport.CloseIdleConnections()
+	}
+}
 
 func (t settingsSignerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	response, err := t.next.RoundTrip(req)
@@ -344,10 +351,15 @@ func (r *AgentO11ySettings) mapEnabled(ctx context.Context, stack Stack, instanc
 			return ErrSettingsUnavailable
 		case allowed:
 			p.ServiceAllowed[signal] = true
-			d.Signals[signal] = Destination{Endpoint: origin, IngestionIdentity: instance, Credential: ref}
+			d.Signals[signal] = Destination{Endpoint: origin + otlpPath(signal), IngestionIdentity: instance, Credential: ref}
 		}
 	}
 	return nil
+}
+
+func (r *AgentO11ySettings) closeIdleConnections() {
+	r.router.CloseIdleConnections()
+	r.signer.CloseIdleConnections()
 }
 
 func canonicalSettingsID(raw json.RawMessage) (string, bool) {
