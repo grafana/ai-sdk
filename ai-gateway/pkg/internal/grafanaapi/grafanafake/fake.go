@@ -236,7 +236,9 @@ func (g *Grafana) handle(next handler) http.HandlerFunc {
 		g.mu.Unlock()
 		bearer, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		accessToken := r.Header.Get("X-Access-Token")
-		if !(g.ManagedToken != "" && bearer == g.ManagedToken) && !(g.AccessToken != "" && accessToken == g.AccessToken) {
+		managed := g.ManagedToken != "" && bearer == g.ManagedToken
+		exchanged := g.AccessToken != "" && accessToken == g.AccessToken
+		if !managed && !exchanged {
 			respond(w, http.StatusUnauthorized, map[string]string{"message": "Unauthorized"})
 			return
 		}
