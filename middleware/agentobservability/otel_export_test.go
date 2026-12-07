@@ -322,6 +322,14 @@ func TestConformance_OTelGenerationExport_InvalidRequestError(t *testing.T) {
 		Prompt:          []provider.Message{provider.UserText("valid message")},
 		ProviderOptions: provider.ProviderOptions{"anthropic": panickingRecordingOption{}},
 	}
+	toolResult := provider.NewToolMessage(provider.ToolResultPart("call-1", "lookup", &provider.ToolResultOutput{
+		Type: provider.ToolOutputContent,
+		Content: []provider.ToolResultContentValue{{
+			Type:            provider.ToolContentText,
+			ProviderOptions: provider.ProviderOptions{"anthropic": panickingRecordingOption{}},
+		}},
+	}))
+	badToolResult := provider.CallOptions{Prompt: []provider.Message{toolResult}}
 	for _, tc := range []struct {
 		name      string
 		stream    bool
@@ -332,6 +340,8 @@ func TestConformance_OTelGenerationExport_InvalidRequestError(t *testing.T) {
 		{"invalid message/stream", true, malformed, false},
 		{"invalid option/generate", false, unmappable, true},
 		{"invalid option/stream", true, unmappable, true},
+		{"panicking tool result/generate", false, badToolResult, false},
+		{"panicking tool result/stream", true, badToolResult, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, spans, _, _, _ := newOTelExportTestClient(t, agento11y.ContentCaptureModeFull)
@@ -345,12 +355,16 @@ func TestConformance_OTelGenerationExport_InvalidRequestError(t *testing.T) {
 					return nil, callErr
 				},
 			}
+			var endedAtCompletion []int
+			var filterCalls int
 			wrapped := Wrap(model, WrapOptions{Recording: RecordingOptions{
 				ClientResolver: func(context.Context) *agento11y.Client { return client },
 				ContextProvider: func(context.Context) ContextInfo {
 					return ContextInfo{ConversationID: "conversation-id"}
 				},
+				OnRecordComplete: func() { endedAtCompletion = append(endedAtCompletion, len(spans.Ended())) },
 				GenerationFilter: func(input GenerationFilterInput) agento11y.Generation {
+					filterCalls++
 					input.Generation.Metadata = map[string]any{"filter": "applied"}
 					return input.Generation
 				},
@@ -362,7 +376,9 @@ func TestConformance_OTelGenerationExport_InvalidRequestError(t *testing.T) {
 			} else {
 				_, err = wrapped.DoGenerate(ctx, tc.params)
 			}
-			require.ErrorIs(t, err, callErr)
+			require.Same(t, callErr, err)
+			assert.Equal(t, []int{1}, endedAtCompletion)
+			assert.Equal(t, 1, filterCalls)
 			ended := spans.Ended()
 			require.Len(t, ended, 1)
 			span := ended[0]
