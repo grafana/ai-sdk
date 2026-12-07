@@ -21,6 +21,13 @@ The adapter SHALL split data URLs at the first comma, require a media type and n
 - **WHEN** the URL is `data:image/svg+xml;charset=utf-8,%3Csvg%3E`
 - **THEN** native Chat image data SHALL carry the original URL including parameters and escapes
 
+#### Scenario: Incomplete image subtype uses the decoded signature
+
+- **WHEN** the data URL header identifies `image` or `image/*` without a concrete subtype
+- **THEN** detection SHALL inspect a bounded, percent-unescaped payload prefix and base64-decode it only for a terminal bare `;base64` marker
+- **AND** only a detected image signature SHALL allow forwarding the original URL
+- **AND** this intentionally differs from direct upstream Chat URL forwarding, which does not sniff, and upstream UI prompt conversion, which assumes base64
+
 #### Scenario: Ordinary audio and PDF URLs remain unsupported
 
 - **WHEN** a file supplies an ordinary audio or PDF URL instead of a data URL

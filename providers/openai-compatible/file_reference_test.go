@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -168,6 +169,39 @@ func TestFileDataURLRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			prompt := []provider.Message{provider.NewUserMessage(provider.FilePart(tc.mediaType, provider.URLDataContent(tc.url)))}
 			checkFileRequest(t, "", prompt, `[{"role":"user","content":[`+tc.wantPart+`]}]`, tc.wantError)
+		})
+	}
+}
+
+func TestIncompleteImageDataURLRequest(t *testing.T) {
+	for _, header := range []string{"image", "image/*"} {
+		t.Run(header, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, suffix, wantError string
+			}{
+				{"unmarked base64-looking text", ",iVBORw0KGgo=", "could not be auto-detected"},
+				{"base64 parameter is not a marker", ";base64=yes,iVBORw0KGgo=", "could not be auto-detected"},
+				{"nonterminal base64 is not a marker", ";base64;name=preview,iVBORw0KGgo=", "could not be auto-detected"},
+				{"percent-encoded PNG", ",%89PNG%0D%0A%1A%0A+", ""},
+				{"marked base64 PNG", ";base64,iVBORw0KGgo=", ""},
+				{"marked escaped base64 with literal plus", ";BASE64,/9g+%2BAE%3D", ""},
+				{"marked image after ID3 tag", ";base64,SUQzBAAAAAAADAAAAAAAAAAAAAAAAIlQTkcNChoK", ""},
+				{"escaped base64 line breaks at cutoff", ";base64,R0lG%0AODlh%0AAQAB%0AAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", ""},
+				{"base64 line breaks preserve raw decoding at cutoff", ";base64," + strings.Repeat("\n", 18) + "iVBORw0KGgo=", ""},
+				{"invalid symbol at base64 cutoff", ";base64," + strings.Repeat("%0A", 15) + "iVBORw0K!rest", "could not be auto-detected"},
+				{"base64 symbol after terminal padding at cutoff", ";base64," + strings.Repeat("%0A", 11) + "iVBORw0KGgo=AAAA", "could not be auto-detected"},
+				{"malformed escape in prefix", ",%89PNG%XX", "could not be auto-detected"},
+				{"malformed escape during ID3 rescan", ",ID3%04%00%00%00%00%00%00AAAAAAAA%XX", "could not be auto-detected"},
+				{"suffix outside sniff window is not validated", ",%89PNG" + strings.Repeat("%41", 32) + "%XX", ""},
+				{"marked suffix outside sniff window is not validated", ";base64,iVBORw0KGgoAAAAA" + strings.Repeat("A", 32) + "%XX", ""},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					rawURL := "data:" + header + tc.suffix
+					part := provider.FilePart("image/png", provider.URLDataContent(rawURL))
+					want := `[{"role":"user","content":[{"type":"image_url","image_url":{"url":` + strconv.Quote(rawURL) + `}}]}]`
+					checkFileRequest(t, "", []provider.Message{provider.NewUserMessage(part)}, want, tc.wantError)
+				})
+			}
 		})
 	}
 }

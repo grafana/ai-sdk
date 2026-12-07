@@ -44,6 +44,40 @@ test('pinned UI-to-Chat path inlines ordinary base64 but mislabels a percent dat
   }]);
 });
 
+test('pinned incomplete image data URLs differ between direct Chat and UI conversion', async () => {
+  for (const mediaType of ['image', 'image/*']) {
+    const literal = `data:${mediaType},iVBORw0KGgo=`;
+    const escaped = `data:${mediaType},%89PNG%0D%0A%1A%0A`;
+    const direct = captureRequest();
+    const content: LanguageModelV4FilePart[] = [literal, escaped].map(url => ({
+      type: 'file',
+      mediaType,
+      data: { type: 'url', url: new URL(url) },
+    }));
+    await direct.model.doGenerate({ prompt: [{ role: 'user', content }] });
+    assert.deepEqual(direct.requests, [{
+      model: 'test-model',
+      messages: [{ role: 'user', content: [literal, escaped].map(url => ({ type: 'image_url', image_url: { url } })) }],
+    }]);
+
+    const { model, requests } = captureRequest();
+    const generate = async (url: string) => generateText({
+      model,
+      maxRetries: 0,
+      messages: await convertToModelMessages([{ role: 'user', parts: [{ type: 'file', mediaType, url }] }]),
+    });
+    await generate(literal);
+    await assert.rejects(() => generate(escaped), { name: 'InvalidCharacterError' });
+    assert.deepEqual(requests, [{
+      model: 'test-model',
+      messages: [{
+        role: 'user',
+        content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }],
+      }],
+    }]);
+  }
+});
+
 test('pinned Chat adapter forwards explicit image URL arms unchanged', async () => {
   const { model, requests } = captureRequest();
   const urls = ['data:image/svg+xml;charset=utf-8,%3Csvg%3E', 'https://cdn.example.com/image.png?value=%2b'];

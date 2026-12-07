@@ -684,15 +684,27 @@ func normalizeDataURLFilePart(part provider.ContentPart) (provider.ContentPart, 
 	}
 	part.MediaType = mediaHeader
 
+	topLevel := topLevelMediaType(mediaHeader)
+	if topLevel == "image" {
+		if !isFullMediaType(mediaHeader) {
+			payload := parsed.Payload
+			marked := parsed.IsBase64()
+			if marked {
+				payload = legacyPayload
+			}
+			if mediatype.DetectTextPrefix(topLevel, marked, func(limit int) (string, bool) {
+				return unescapePayloadPrefix(payload, limit)
+			}) == "" {
+				return provider.ContentPart{}, undetectedFileMediaType(mediaHeader)
+			}
+		}
+		return part, nil
+	}
+
 	data := provider.Base64DataContent(legacyPayload)
 	inline := part
 	inline.Data = &data
-	switch topLevelMediaType(mediaHeader) {
-	case "image":
-		if _, err := resolveFullMediaType(inline); err != nil {
-			return provider.ContentPart{}, err
-		}
-		return part, nil
+	switch topLevel {
 	case "audio":
 		if isFullMediaType(mediaHeader) && audioFormat(mediaHeader) == "" {
 			return inline, nil
@@ -720,6 +732,22 @@ func normalizeDataURLFilePart(part provider.ContentPart) (provider.ContentPart, 
 	return inline, nil
 }
 
+func unescapePayloadPrefix(payload string, limit int) (string, bool) {
+	end := 0
+	for n := 0; n < limit && end < len(payload); n++ {
+		if payload[end] == '%' && len(payload)-end >= 3 {
+			end += 3
+		} else {
+			end++
+		}
+	}
+	prefix, err := url.PathUnescape(payload[:end])
+	if err != nil {
+		return "", false
+	}
+	return prefix, end < len(payload)
+}
+
 func mediaType(value string) string {
 	mt, _, err := mime.ParseMediaType(value)
 	if err != nil {
@@ -739,7 +767,11 @@ func resolveFullMediaType(part provider.ContentPart) (string, error) {
 	if detected := detectMediaType(part.Data, topLevelMediaType(part.MediaType)); detected != "" {
 		return detected, nil
 	}
-	return "", fmt.Errorf("openai: file of media type %q must specify subtype since it could not be auto-detected", part.MediaType)
+	return "", undetectedFileMediaType(part.MediaType)
+}
+
+func undetectedFileMediaType(mediaType string) error {
+	return fmt.Errorf("openai: file of media type %q must specify subtype since it could not be auto-detected", mediaType)
 }
 
 func isFullMediaType(value string) bool {
