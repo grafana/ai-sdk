@@ -45,7 +45,7 @@ The Gateway SHALL count route requests by bounded access decision: configured, B
 - **THEN** the access-decision counter SHALL increase under its four fixed values only
 
 ### Requirement: Host-configured tracing
-Request handling SHALL continue the trace context that the plugin host's instrumented protocol server provides, and request-scoped log records SHALL carry its trace and span identifiers. The Gateway SHALL NOT configure its own trace exporter or add span attributes containing credentials, payloads or provider topology.
+Request handling SHALL continue the trace context that the plugin host's instrumented protocol server provides, and request-scoped log records SHALL carry its trace and span identifiers. The Gateway SHALL use only host-configured exporters for operator traces. Customer trace exporters SHALL follow the separate `gateway-customer-telemetry` requirements. The Gateway SHALL NOT add span attributes containing credentials, payloads or provider topology.
 
 #### Scenario: Traced request
 - **WHEN** a traced route request reaches the Gateway with host tracing configured
@@ -53,7 +53,7 @@ Request handling SHALL continue the trace context that the plugin host's instrum
 
 #### Scenario: Tracing not configured
 - **WHEN** the host supplies no tracing configuration
-- **THEN** the Gateway SHALL serve requests without creating a trace exporter
+- **THEN** the Gateway SHALL serve requests without creating an operator trace exporter
 
 ### Requirement: Denied model-call outcome
 Logical logs and model metrics SHALL record a call that an extension denied with the distinct outcome `denied`, not as an error, so denials are excluded from error rates. A failure under `fail-closed` SHALL remain an error. Agent Observability SHALL record denied calls like other failed calls.
