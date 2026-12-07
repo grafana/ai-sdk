@@ -28,6 +28,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension/tenanttype"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/discovery"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/extensionhost"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/manifestdata"
@@ -143,7 +144,7 @@ func New(options Options) (*Gateway, error) {
 	handler, err := newRouteHandler(providerLifetime, settings, file, providers, append(configuredSecrets(providers, agentSecret), plan.Secrets()...), sinks, options.Logger)
 	if err != nil {
 		stopProviders()
-		sinks.close()
+		sinks.close(options.Logger)
 		return nil, err
 	}
 	return &Gateway{handler: handler, authenticator: authenticator, sinks: sinks, definitions: options.Extensions, logger: options.Logger, endpoints: settings.Endpoints, stopProviders: stopProviders}, nil
@@ -211,6 +212,7 @@ type sinks struct {
 	agent      *service.AgentObservabilityRuntime
 	attempts   *service.PhysicalAttemptSink
 	extensions *extensionhost.Host
+	customer   *customertelemetry.OTLPDelivery
 }
 
 func newSinks(settings config.Settings, options Options, agentSecret string, plan *extensionhost.Plan) (sinks, error) {
@@ -233,18 +235,24 @@ func newSinks(settings config.Settings, options Options, agentSecret string, pla
 	if err != nil {
 		return sinks{}, err
 	}
-	return sinks{telemetry: telemetry, agent: agent, attempts: service.NewPhysicalAttemptSink(options.Logger, telemetry), extensions: extensions}, nil
+	return sinks{
+		telemetry: telemetry, agent: agent, attempts: service.NewPhysicalAttemptSink(options.Logger, telemetry),
+		extensions: extensions, customer: newCustomerTelemetry(settings.Access.Mode, options.LookupEnv, options.Logger, telemetry.ObserveCustomerOmission),
+	}, nil
 }
 
 // close flushes the sinks and closes the extensions concurrently for at most
 // the final flush budget.
-func (s sinks) close() {
+func (s sinks) close(logger *slog.Logger) {
 	ctx, cancel := context.WithTimeout(context.Background(), finalFlushBudget)
 	defer cancel()
 	var closing sync.WaitGroup
 	closing.Go(func() { s.attempts.Close(ctx) })
 	closing.Go(func() { s.agent.Close(ctx) })
 	closing.Go(func() { s.extensions.Close(ctx) })
+	if s.customer != nil {
+		closing.Go(func() { reportCustomerClose(logger, s.customer.Close(ctx)) })
+	}
 	closing.Wait()
 }
 
@@ -257,7 +265,7 @@ func newRouteHandler(providerLifetime context.Context, settings config.Settings,
 	if err != nil {
 		return nil, err
 	}
-	observers, err := service.NewModelObservers(sinks.telemetry, logger, sinks.agent, execution.DefaultLimits.StreamDrainDuration, catalog.IsListed)
+	observers, err := service.NewModelObservers(sinks.telemetry, logger, sinks.agent, sinks.customer, execution.DefaultLimits.StreamDrainDuration, catalog.IsListed)
 	if err != nil {
 		return nil, err
 	}
@@ -387,5 +395,5 @@ func (g *Gateway) Close() {
 		return
 	}
 	g.stopProviders()
-	g.sinks.close()
+	g.sinks.close(g.logger)
 }

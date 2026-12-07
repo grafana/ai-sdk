@@ -74,6 +74,7 @@ type fakeAnthropic struct {
 	blocked     chan error
 	release     chan struct{}
 	canceled    chan struct{}
+	cancelOnce  sync.Once
 	mu          sync.Mutex
 	bodies      []string
 	headers     []http.Header
@@ -137,7 +138,7 @@ func (fake *fakeAnthropic) handler() http.Handler {
 			select {
 			case <-release:
 			case <-r.Context().Done():
-				close(fake.canceled)
+				fake.cancelOnce.Do(func() { close(fake.canceled) })
 				return
 			}
 		}
