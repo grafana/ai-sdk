@@ -104,6 +104,8 @@ type ExpectedAttempt struct {
 	// Destination is the expected destination. A request-account destination
 	// has only a provider and model.
 	Destination catalog.ConfiguredCandidate
+	// ListedStackModel identifies destinations declared in the stored stack catalog.
+	ListedStackModel bool
 }
 
 // ConfiguredSelection returns the [SourceOperatorCatalog] selection for model,

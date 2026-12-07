@@ -285,6 +285,7 @@ func TestRecordingMiddleware_GenerateError_RecordsCallError(t *testing.T) {
 	gen := env.SingleGenerationJSON(t)
 	callErr, _ := gen["call_error"].(string)
 	assert.Contains(t, callErr, "upstream 500", "call_error captured in generation row")
+	assert.Equal(t, "hi", testkit.StringValue(t, gen, "input", 0, "parts", 0, "text"))
 }
 
 func TestRecordingMiddleware_StreamSuccess_RecordsAccumulated(t *testing.T) {
