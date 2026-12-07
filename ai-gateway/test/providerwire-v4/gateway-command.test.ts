@@ -19,6 +19,8 @@ import { fetchConfiguredModels } from "../../examples/configured-discovery";
 import { nativeApprovalReply } from "./native-approvals";
 import { nativeMetadataReply } from "./native-metadata";
 import { nativeProxyEnvironment, nativeVertexProxyCertificate, startNativeProviderProxy } from "./native-provider-proxy";
+import { registerBedrockCommandTests } from "./bedrock-command";
+import { bedrockAuthority, bedrockProfile, bedrockTestCredentials, startBedrock } from "./native-bedrock";
 import { loadConfig, mockId, normalizeRequestSnapshot, writeRequestSnapshots } from "../../../test/conformance/tools/common.mts";
 
 const BYOK_MODEL = "anthropic/request-only-native";
@@ -64,6 +66,44 @@ before(() => {
 
 after(() => {
   rmSync(buildDirectory, { recursive: true, force: true });
+});
+
+registerBedrockCommandTests({
+  token: TEST_TOKEN,
+  internalService: INTERNAL_SERVICE,
+  namespace: TEST_NAMESPACE,
+  audience: GATEWAY_AUDIENCE,
+  capturePath: () => goClientBinaryPath,
+  observe: () => FakeAgentObservability.start(),
+  async start(extraArgs, extraEnv, mode = "access-token") {
+    const fake = await startBedrock();
+    const fallback = await FakeAnthropic.start();
+    let proxy: Awaited<ReturnType<typeof startNativeProviderProxy>> | undefined;
+    let host: GatewayProcess | undefined;
+    const close = () => settleCleanup(...(host ? [() => host!.stop()] : proxy ? [() => proxy!.stop()] : []), () => fake.stop(), () => fallback.stop());
+    try {
+      proxy = await startNativeProviderProxy({ [bedrockAuthority]: fake.url });
+      const providers = {
+        "aws-east": { type: "bedrock", region: "us-east-2" },
+        "direct": { type: "anthropic", apiKeyEnv: "GATEWAY_TEST_ANTHROPIC_KEY", baseURL: fallback.url },
+      };
+      const bedrock = { provider: "aws-east", model: bedrockProfile };
+      const anthropic = { provider: "direct", model: "backend-private" };
+      const models = {
+        "balanced": { name: "Balanced", aliases: ["assistant"], primary: bedrock },
+        "bedrock-first": { name: "Bedrock first", aliases: ["primary-alias"], primary: bedrock, fallback: [anthropic] },
+        "bedrock-second": { name: "Bedrock second", primary: anthropic, fallback: [bedrock] },
+      };
+      host = await GatewayProcess.start(nativeProxyBinaryPath, "", extraArgs, {
+        ...nativeProxyEnvironment(proxy.url), ...bedrockTestCredentials, ...extraEnv,
+      }, mode, JSON.stringify({ providers, models }), undefined, undefined, undefined, true);
+      host.nativeProxy = proxy;
+      return { host, fake, fallback, close };
+    } catch (error) {
+      await close();
+      throw error;
+    }
+  },
 });
 
 describe("Operator Vertex catalog", () => {
@@ -4773,7 +4813,7 @@ class GatewayProcess {
     return this.output.stderr;
   }
 
-  static async start(binary: string, anthropicURL: string, extraArgs: string[] = [], extraEnv: Record<string, string> = {}, mode: "access-token" | "cloud-gateway" = "access-token", configYAML?: string, fallbackURL?: string, backendModel = "backend-private", namespace = TEST_NAMESPACE): Promise<GatewayProcess> {
+  static async start(binary: string, anthropicURL: string, extraArgs: string[] = [], extraEnv: Record<string, string> = {}, mode: "access-token" | "cloud-gateway" = "access-token", configYAML?: string, fallbackURL?: string, backendModel = "backend-private", namespace = TEST_NAMESPACE, isolateAWS = false): Promise<GatewayProcess> {
     const directory = mkdtempSync(join(tmpdir(), "grafana-ai-gateway-process-"));
     this.lastFailedDirectory = undefined;
     const topology: Topology = mode === "cloud-gateway" ? "cloud" : "self-hosted";
@@ -4788,7 +4828,8 @@ class GatewayProcess {
         cwd: directory,
         stdio: ["ignore", "pipe", "pipe"],
         env: {
-          ...Object.fromEntries(Object.entries(nodeProcess.env).filter(([name]) => !name.startsWith("AGENTO11Y_") && !name.startsWith("SIGIL_") && !name.startsWith("GRAFANA_JWKS") && !name.startsWith("GF_"))),
+          ...Object.fromEntries(Object.entries(nodeProcess.env).filter(([name]) => !name.startsWith("AGENTO11Y_") && !name.startsWith("SIGIL_") && !name.startsWith("GRAFANA_JWKS") && !name.startsWith("GF_") && !(isolateAWS && name.startsWith("AWS_")))),
+          ...(isolateAWS ? { AWS_CONFIG_FILE: join(directory, "aws-config"), AWS_SHARED_CREDENTIALS_FILE: join(directory, "aws-credentials") } : {}),
           GF_PLUGIN_MODEL_CATALOG: modelCatalog,
           GF_PLUGIN_ACCESS_MODE: topology,
           ...(topology === "cloud" ? { GF_PLUGIN_ACCESS_INTERNAL_SERVICES: INTERNAL_SERVICE } : {}),

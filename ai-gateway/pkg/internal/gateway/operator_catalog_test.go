@@ -17,6 +17,63 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
 )
 
+func TestOperatorCatalog_BedrockWorkloadIsListedOnly(t *testing.T) {
+	var credentialsCalls, inventoryCalls atomic.Int32
+	credentials := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		credentialsCalls.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer credentials.Close()
+	isolateOperatorBedrockAWS(t, credentials.URL)
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inventoryCalls.Add(1)
+		assert.Equal(t, "/v1/models", r.URL.Path)
+		assert.Equal(t, providerSecret, r.Header.Get("X-Api-Key"))
+		_, _ = io.WriteString(w, `{"data":[{"id":"other-model"},{"id":"blocked"}],"has_more":false}`)
+	}))
+	defer other.Close()
+	h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{env: map[string]string{
+		"GF_PLUGIN_MODEL_CATALOG": fmt.Sprintf(`providers:
+  aws: {type: bedrock, region: us-east-2}
+  team: {type: anthropic, apiKeyEnv: ANTHROPIC_SECRET, baseURL: %s, serveAllModels: true, modelBlocklist: [blocked]}
+models:
+  assistant:
+    name: Assistant
+    aliases: [aws-alias]
+    primary: {provider: aws, model: 'amazon.nova-lite-v1:0'}
+`, other.URL),
+	}})
+	internal := accessToken(h.serviceToken(t, testInternalService))
+	for _, tc := range []struct{ id, request string }{
+		{"aws/amazon.nova-lite-v1:0", unaryBody},
+		{"aws/other-model", `{"prompt":[],"providerOptions":{"gateway":{"only":["bedrock"]}}}`},
+		{"aws-alias", `{"prompt":[],"providerOptions":{"gateway":{"models":["aws/other-model"]}}}`},
+		{"team/blocked", unaryBody},
+		{"aws-alias", `{"prompt":[],"providerOptions":{"gateway":{"models":["team/blocked"]}}}`},
+	} {
+		status, body := do(t, catalogLanguageRequest(t, h.url("language-model"), tc.id, tc.request, false, internal))
+		assert.Equal(t, http.StatusNotFound, status, body)
+		assert.Contains(t, body, `"code":"model_not_found"`)
+		assert.NotContains(t, body, credentials.URL)
+	}
+	assert.Zero(t, inventoryCalls.Load())
+	assert.Zero(t, credentialsCalls.Load())
+	for range 2 {
+		status, body := do(t, discoveryRequest(t, h.url("config"), internal))
+		require.Equal(t, http.StatusOK, status, body)
+		assert.Contains(t, body, `"id":"assistant"`)
+		assert.Contains(t, body, `"aliases":["aws-alias"]`)
+		assert.Contains(t, body, `"provider":"bedrock"`)
+		assert.Contains(t, body, `"id":"team/other-model"`)
+		assert.NotContains(t, body, `"id":"aws/`)
+		assert.NotContains(t, body, "team/blocked")
+		assert.NotContains(t, body, credentials.URL)
+		assert.NotContains(t, body, providerSecret)
+	}
+	assert.EqualValues(t, 1, inventoryCalls.Load())
+	assert.Zero(t, credentialsCalls.Load())
+}
+
 func TestOperatorCatalog_QualifiedModels(t *testing.T) {
 	native := newFakeAnthropic(t)
 	var probes atomic.Int32

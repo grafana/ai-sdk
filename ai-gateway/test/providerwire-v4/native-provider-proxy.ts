@@ -43,7 +43,7 @@ export function nativeProxyEnvironment(proxyURL: string, certificate = nativePro
   };
 }
 
-export type NativeAuthority = "api.anthropic.com:443" | "api.openai.com:443" | "oauth2.googleapis.com:443" | "aiplatform.googleapis.com:443";
+export type NativeAuthority = "api.anthropic.com:443" | "api.openai.com:443" | "oauth2.googleapis.com:443" | "aiplatform.googleapis.com:443" | "bedrock-runtime.us-east-2.amazonaws.com:443";
 
 // NativeProxyOptions sets the certificate the proxy presents for the native
 // authorities and the address it listens on. The defaults are the committed

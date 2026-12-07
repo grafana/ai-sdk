@@ -16,8 +16,13 @@ const maxBlockedModelIDs = 128
 // AllowsUnlistedModel reports whether the named provider serves the exact backend ID.
 func (file File) AllowsUnlistedModel(instance, modelID string) bool {
 	provider := file.Providers[instance]
-	return provider.Type != "vertex" && provider.ServeAllModels && !slices.Contains(provider.ModelBlocklist, modelID) &&
-		ValidatePublicID(modelID) == nil && ValidatePublicID(instance+"/"+modelID) == nil
+	switch provider.Type {
+	case "anthropic", "openai", "openai-compatible":
+		return provider.ServeAllModels && !slices.Contains(provider.ModelBlocklist, modelID) &&
+			ValidatePublicID(modelID) == nil && ValidatePublicID(instance+"/"+modelID) == nil
+	default:
+		return false
+	}
 }
 
 // AllowsStackUnlistedModel applies the saved catalog's publisher-aware serving rules.

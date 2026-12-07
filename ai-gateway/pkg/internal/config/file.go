@@ -42,6 +42,7 @@ type Provider struct {
 	Type      string `yaml:"type"`
 	APIKeyEnv string `yaml:"apiKeyEnv"`
 	BaseURL   string `yaml:"baseURL,omitempty"`
+	Region    string `yaml:"region,omitempty"`
 	// ProviderName overrides the openai-compatible provider identifier.
 	ProviderName string `yaml:"providerName,omitempty"`
 	// SupportsStructuredOutputs enables JSON-schema response formats for an
@@ -95,6 +96,7 @@ type ResolvedProvider struct {
 	Type                      string
 	APIKey                    string
 	BaseURL                   string
+	Region                    string
 	ProviderName              string
 	SupportsStructuredOutputs bool
 	UseMaxCompletionTokens    bool
@@ -112,6 +114,9 @@ func ParseModelCatalog(document string) (File, error) {
 		return File{}, fmt.Errorf("config: invalid YAML document")
 	}
 	if err := validateDocumentShape(&node); err != nil {
+		return File{}, err
+	}
+	if err := validateBedrockProviderFields(node.Content[0]); err != nil {
 		return File{}, err
 	}
 	if err := validatePublisherYAML(node.Content[0]); err != nil {
@@ -155,7 +160,18 @@ func (file File) validate(operator bool) error {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("config: provider name must not be empty")
 		}
+		if provider.Region != "" && provider.Type != "bedrock" {
+			return fmt.Errorf("config: providers.%s.region is only supported for bedrock providers", name)
+		}
 		switch provider.Type {
+		case "bedrock":
+			if !operator {
+				return fmt.Errorf("config: providers.%s.type bedrock is only supported in the operator catalog", name)
+			}
+			if err := validateBedrockProvider(name, provider); err != nil {
+				return err
+			}
+			continue
 		case "anthropic", "openai":
 			if provider.ProviderName != "" {
 				return fmt.Errorf("config: providers.%s.providerName is only supported for openai-compatible providers", name)
@@ -196,6 +212,9 @@ func (file File) validate(operator bool) error {
 			}
 			continue
 		default:
+			if operator {
+				return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, bedrock, openai, openai-compatible or vertex)", name, provider.Type)
+			}
 			return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, openai, openai-compatible or vertex)", name, provider.Type)
 		}
 		if provider.Project != "" || provider.Location != "" || provider.Auth != "" || provider.ServiceAccountKeyEnv != nil {
@@ -245,6 +264,9 @@ func (file File) validate(operator bool) error {
 		}
 		path := fmt.Sprintf("models.%s.primary", id)
 		providerType := file.Providers[model.Primary.Provider].Type
+		if err := validateBedrockTarget(path, providerType, model.Primary.Model); err != nil {
+			return err
+		}
 		if err := validateTarget(path, providerType, model.Primary); err != nil {
 			return err
 		}
@@ -268,6 +290,9 @@ func (file File) validate(operator bool) error {
 			seenCandidates[keyOf(candidate)] = struct{}{}
 			path := fmt.Sprintf("models.%s.fallback[%d]", id, index)
 			providerType := file.Providers[candidate.Provider].Type
+			if err := validateBedrockTarget(path, providerType, candidate.Model); err != nil {
+				return err
+			}
 			if err := validateTarget(path, providerType, candidate); err != nil {
 				return err
 			}
@@ -324,6 +349,11 @@ func (file File) ResolveProviderSecrets(lookupEnv LookupEnv) (map[string]Resolve
 	resolved := make(map[string]ResolvedProvider, len(file.Providers))
 	for name, provider := range file.Providers {
 		switch provider.Type {
+		case "bedrock":
+			if err := validateBedrockProvider(name, provider); err != nil {
+				return nil, err
+			}
+			resolved[name] = ResolvedProvider{Type: provider.Type, Region: provider.Region}
 		case "anthropic", "openai", "openai-compatible":
 			if strings.TrimSpace(provider.APIKeyEnv) == "" {
 				return nil, fmt.Errorf("config: providers.%s.apiKeyEnv is required", name)
