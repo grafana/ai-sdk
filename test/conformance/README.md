@@ -431,26 +431,35 @@ Comparison rules:
 
 - `path` is the escaped request target: pathname plus any nonempty query, without scheme, authority or fragment. Empty paths become `/`; a bare empty `?` is omitted.
 - Query spelling and all parameter ordering are compared exactly, including repeated values, percent escaping, `+` versus `%20`, empty values and key-only parameters. Queries are not sorted, decoded or re-encoded.
-- JSON request bodies are decoded and compared semantically, so object field ordering does not matter.
-- Array order remains significant for messages, content blocks, stop sequences, and multi-step request order.
-- Tool declaration arrays are sorted by tool name/type before comparison because Go exposes tools as a map.
+- Nonempty bodies and snapshot lines must contain exactly one complete JSON value. JSON object field ordering does not matter.
+- Array order is significant, including tool declarations and application fields named `tools`. Strings are compared as text, even when they contain JSON.
 - Missing fields, extra fields, and different scalar values fail the test.
 - Headers are provider-specific allowlists of behavior-affecting headers; volatile transport headers are ignored.
 - Anthropic beta header values are normalized as unordered comma-separated sets.
 - Secret header values are redacted as `<redacted>` before snapshots are written or compared.
-- Anthropic `tool_result` JSON content is compared semantically across SDK serialization shapes.
-- Anthropic `web_search_result.page_age: null` is treated the same as an omitted `page_age`.
+- Tool results retain their wire shape in snapshots: scalar text, objects and block lists are distinct. In comparison only, Anthropic Messages user `tool_result.content` permits the same text as a string or a single bare `{type:"text",text:...}` block. Extra block fields remain significant.
+- Anthropic `page_age: null` equals omission only in hosted web search result blocks.
 - Bedrock authenticates via SigV4, so only `content-type` is asserted; `authorization`, `x-amz-*`, `host`, `user-agent`, `content-length`, and `accept` are excluded as volatile or non-behavioral. The request path preserves percent-encoding (model-ID colons become `%3A`) so the captured path matches the upstream `encodeURIComponent` form on the wire.
 
-### Request-target harness regression
+### Request snapshot harness regression
 
 `testdata/request-snapshots/` contains controlled nonsecret synthetic URL cases
 and a TypeScript-generated `expected-requests.jsonl`. TypeScript asserts explicit
 targets and checks golden freshness without rewriting it; Go loads the same
 snapshot through the production loader and capture/comparison functions.
 Isolated comparator tests reject query-only version, duplicate-order, presence
-and escape-spelling mismatches. This proves harness sensitivity, not provider
-response provenance, live acceptance, or Azure provider support.
+and escape-spelling mismatches. Both tools also run `body-cases.json`: Go runs
+the production comparator; TypeScript checks writer fidelity and the same
+comparison rules.
+These tests prove harness sensitivity, not input provenance or live acceptance.
+
+Some older Anthropic and OpenAI request expectations stored a parsed object
+instead of the pinned adapter's outbound string. The corrected expectations
+were generated offline with `ai@7.0.183`, using the original provider inputs
+and configuration. Later pin checks verify those expectations by replay.
+Fixture tool builders agree on logical declaration order and top-level field
+order in mock tool results before SDK conversion. No provider responses were
+re-recorded.
 
 ```bash
 cd test/conformance/tools
@@ -461,7 +470,7 @@ cd ..
 GOFLAGS=-mod=readonly go test -tags conformance -run TestRequestSnapshot ./...
 ```
 
-Existing queryless provider snapshots remain unchanged. Regenerate any
+Queryless request paths remain unchanged. Regenerate any
 query-bearing provider expectations with registered tooling alongside a capture
 change; do not accept legacy path-only matching or alter provider response
 inputs. Header redaction does not redact query credentials. Query-authenticated
@@ -709,9 +718,6 @@ Recording caveats:
 - **MCP tool-approval** requires a live remote MCP server; pinned upstream MCP
   approval fixtures provide provider input, with focused request/response unit
   tests covering additional edge cases.
-- Normalization: `function_call_output.output` carries the tool result as a JSON
-  string; both the Go runner and `common.mts` parse it so object field ordering
-  is compared insensitively.
 
 ## Relationship to Other Test Layers
 

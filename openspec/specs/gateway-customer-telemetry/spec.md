@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Define the Gateway's customer telemetry resolution boundary so destinations, recording policy, and ingestion authority can evolve independently without mixing customer stacks or operator telemetry. Cloud startup composes trace and metric delivery when the dedicated write credential file, approved OTLP origins, and settings read authority are configured and SDK self-observability is disabled. Stack discovery and exporter construction occur on demand.
+Define the Gateway's customer telemetry resolution boundary so destinations, recording policy, and ingestion authority can evolve independently without mixing customer stacks or operator telemetry. Cloud startup composes trace and metric delivery when the dedicated host-supplied write credential, approved OTLP origins, and settings read authority are configured and SDK self-observability is disabled. Stack discovery and exporter construction occur on demand.
 
 ## Requirements
 
@@ -385,13 +385,13 @@ For a paired source, the cache SHALL deduplicate lookups per authorized stack an
 
 #### Scenario: Cloud startup composes customer delivery
 
-- **WHEN** the Cloud Gateway starts with a valid dedicated write credential file, approved OTLP origins, settings read authority, and SDK self-observability disabled
+- **WHEN** the Cloud Gateway starts with a valid dedicated host-supplied write credential, approved OTLP origins, settings read authority, and SDK self-observability disabled
 - **THEN** it SHALL compose the discovery adapter and delivery controller at startup
 - **AND** discovery and exporter construction SHALL wait for an authorized signal acquisition
 
-### Requirement: File-backed OTLP delivery
+### Requirement: Host-supplied OTLP write credential
 
-On Cloud hosts with customer telemetry configured, the Gateway SHALL read the dedicated write credential once at startup and supply separate trace and metric references with a startup-scoped version unrelated to the credential contents. Missing or invalid write configuration SHALL leave inference available without customer export. A new instance SHALL load the current file contents.
+On Cloud hosts with customer telemetry configured, the Gateway SHALL take the dedicated write credential from the host-provided plugin environment at startup and supply separate trace and metric references with a startup-scoped version unrelated to the credential contents. Missing or invalid write configuration SHALL leave inference available without customer export. A new instance SHALL use the credential supplied for that process.
 
 #### Scenario: Dedicated credential and verified destination
 - **WHEN** an authorized stack has an eligible OTLP signal and a valid write reference
