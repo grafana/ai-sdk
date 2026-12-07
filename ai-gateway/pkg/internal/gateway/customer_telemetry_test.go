@@ -35,8 +35,10 @@ func TestGateway_CustomerTelemetryStartupPreservesInference(t *testing.T) {
 	require.NoError(t, os.WriteFile(empty, nil, 0o600))
 
 	for _, tc := range []struct {
-		name, path, mode, envOverride string
-		active, log                   bool
+		name, path, mode, envOverride    string
+		active, log                      bool
+		observability, selfObservability string
+		wantReason                       string
 	}{
 		{name: "unset"},
 		{name: "missing", path: filepath.Join(dir, "missing"), log: true},
@@ -45,6 +47,9 @@ func TestGateway_CustomerTelemetryStartupPreservesInference(t *testing.T) {
 		{name: "no settings read authority", path: token, envOverride: plugin.EnvVarAPIAccessCAPToken, log: true},
 		{name: "no explicitly approved egress", path: token, envOverride: originsEnv, log: true},
 		{name: "disabled outside Cloud", path: token, mode: "self-hosted"},
+		{name: "SDK self-observability", path: token, selfObservability: "TRUE", log: true, wantReason: "OpenTelemetry SDK self-observability is enabled"},
+		{name: "SDK observability takes precedence", path: token, observability: "true", selfObservability: "false", log: true, wantReason: "OpenTelemetry SDK self-observability is enabled"},
+		{name: "SDK observability explicitly disabled", path: token, observability: "false", selfObservability: "true", active: true},
 		{name: "ready but no route recorder", path: token, active: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -53,6 +58,12 @@ func TestGateway_CustomerTelemetryStartupPreservesInference(t *testing.T) {
 				plugin.EnvVarAPIAccessRouterURL:        "https://router.example",
 				plugin.EnvVarAPIAccessTokenExchangeURL: "https://signer.example/exchange",
 				plugin.EnvVarAPIAccessCAPToken:         readCanary,
+			}
+			if tc.observability != "" {
+				env["OTEL_GO_X_OBSERVABILITY"] = tc.observability
+			}
+			if tc.selfObservability != "" {
+				env["OTEL_GO_X_SELF_OBSERVABILITY"] = tc.selfObservability
 			}
 			if tc.path != "" {
 				env[fileEnv] = tc.path
@@ -77,6 +88,9 @@ func TestGateway_CustomerTelemetryStartupPreservesInference(t *testing.T) {
 			}
 			logs := h.logs.String()
 			assert.Equal(t, tc.log, strings.Contains(logs, "customer telemetry delivery unavailable"))
+			if tc.wantReason != "" {
+				assert.Contains(t, logs, tc.wantReason)
+			}
 			for _, value := range []string{tokenCanary, readCanary, dir} {
 				assert.NotContains(t, logs, value)
 			}

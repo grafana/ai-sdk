@@ -661,14 +661,19 @@ previous credential valid for the intended rollback window. Running processes
 keep their original token. A mount enforced by the platform can prevent a new
 process from starting if the Secret is missing. A running Gateway that cannot
 read the file disables customer delivery with a diagnostic and still serves
-inference. An unset file setting leaves customer delivery off.
+inference. An unset file setting leaves customer delivery off. Customer delivery
+also stays off if OpenTelemetry SDK self-observability is enabled, because it
+would report customer pipeline activity to the global meter. The first non-empty
+value of `OTEL_GO_X_OBSERVABILITY` and `OTEL_GO_X_SELF_OBSERVABILITY` controls
+this check. The SDK treats `true` case-insensitively.
 
 Each stack and signal has separate SDK state. The HTTP transport verifies TLS
 using trusted roots and sends Basic authentication only to the exact approved
 signal URL. Operator environment headers, proxies, caller tokens, and provider
 keys cannot supply ingestion authority. A 401 or 403 suppresses further sends
-from the affected exporter and produces a bounded diagnostic. A replacement
-exporter can attempt delivery again. Other transport failures drop the affected
+from the affected exporter for one minute and logs the stack ID and signal.
+After that minute, the next export can attempt delivery on the same binding.
+Other transport failures drop the affected
 export after the applicable retry budget. The shared service credential can
 have authority for multiple stacks. Verified namespace attribution and the
 separate pipeline bindings enforce the application's routing isolation.

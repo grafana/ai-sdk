@@ -41,7 +41,7 @@ func NewOTLPDelivery(options OTLPDeliveryOptions) (*OTLPDelivery, error) {
 	if err != nil {
 		return nil, err
 	}
-	factories := otlpFactories{credential: options.WriteCredential, allowed: resolver.allowed, logger: options.Logger}
+	factories := otlpFactories{credential: options.WriteCredential, allowed: resolver.allowed, logger: options.Logger, now: time.Now}
 	if options.Roots != nil {
 		factories.roots = options.Roots.Clone()
 	}
