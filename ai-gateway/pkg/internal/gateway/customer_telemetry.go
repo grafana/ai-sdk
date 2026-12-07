@@ -21,7 +21,7 @@ func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *sl
 	if mode != auth.AccessModeCloud {
 		return nil
 	}
-	path, configured := env(config.SettingName("customer_telemetry_token_file"))
+	token, configured := env(config.SettingName("customer_telemetry_token"))
 	if !configured {
 		return nil
 	}
@@ -37,7 +37,7 @@ func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *sl
 		logger.Warn("customer telemetry delivery unavailable", "reason", "OpenTelemetry SDK self-observability is enabled")
 		return nil
 	}
-	credential, err := customertelemetry.LoadWriteCredential(path)
+	credential, err := customertelemetry.NewWriteCredential(token)
 	if err != nil {
 		logger.Warn("customer telemetry delivery unavailable", "reason", err.Error())
 		return nil
