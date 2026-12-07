@@ -27,7 +27,8 @@ type VertexPublisher = catalog.VertexPublisher
 // VertexPublisherAnthropic is the supported Vertex publisher.
 const VertexPublisherAnthropic = catalog.VertexPublisherAnthropic
 
-const vertexTokenEndpoint = "https://oauth2.googleapis.com/token"
+// VertexTokenEndpoint is Google's OAuth token endpoint for Vertex service-account keys.
+const VertexTokenEndpoint = "https://oauth2.googleapis.com/token"
 
 var (
 	vertexProjectPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -44,7 +45,7 @@ type ResolvedVertex struct {
 	PrivateKey        string `json:"-"`
 }
 
-func (p Provider) validateVertex(name string) error {
+func (p Provider) validateVertexShape(name string) error {
 	path := "providers." + name
 	if !vertexProjectPattern.MatchString(p.Project) || len(p.Project) > MaxListedModelIDBytes {
 		return fmt.Errorf("config: %s.project must be a non-empty Vertex project path segment", path)
@@ -58,6 +59,14 @@ func (p Provider) validateVertex(name string) error {
 	if p.UseMaxCompletionTokens {
 		return fmt.Errorf("config: %s.useMaxCompletionTokens is only supported for openai-compatible providers", path)
 	}
+	return nil
+}
+
+func (p Provider) validateVertex(name string) error {
+	if err := p.validateVertexShape(name); err != nil {
+		return err
+	}
+	path := "providers." + name
 	switch p.Auth {
 	case VertexServiceAccount:
 		if p.ServiceAccountKeyEnv == nil || !vertexSecretEnv.MatchString(*p.ServiceAccountKeyEnv) {
@@ -164,7 +173,7 @@ func (p Provider) resolveVertex(name string, lookup func(string) string) (Resolv
 	}
 	if len(doc.TokenURI) != 0 {
 		var endpoint string
-		if err := json.Unmarshal(doc.TokenURI, &endpoint); err != nil || endpoint != vertexTokenEndpoint {
+		if err := json.Unmarshal(doc.TokenURI, &endpoint); err != nil || endpoint != VertexTokenEndpoint {
 			return ResolvedVertex{}, fmt.Errorf("config: providers.%s.serviceAccountKeyEnv must use the Google OAuth token endpoint", name)
 		}
 	}

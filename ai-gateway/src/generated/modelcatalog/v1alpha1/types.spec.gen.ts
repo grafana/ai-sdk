@@ -2,6 +2,17 @@
 
 export interface Provider {
 	type: string;
+	region?: string;
+	publisher?: string;
+	project?: string;
+	location?: string;
+	auth?: string;
+	apiKeyEnv?: string;
+	serviceAccountKeyEnv?: string;
+	tokenURI?: string;
+	token_uri?: string;
+	credentialFile?: string;
+	quotaProject?: string;
 	baseURL?: string;
 	providerName?: string;
 	supportsStructuredOutputs?: boolean;
@@ -29,6 +40,7 @@ export const defaultModel = (): Model => ({
 
 export interface Target {
 	provider: string;
+	publisher?: string;
 	model: string;
 	skills?: SkillsPolicy;
 	serverFallbacks?: ServerFallbacks;

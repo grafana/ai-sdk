@@ -6,6 +6,8 @@ export enum ProviderType {
   Anthropic = 'anthropic',
   OpenAI = 'openai',
   OpenAICompatible = 'openai-compatible',
+  Vertex = 'vertex',
+  Bedrock = 'bedrock',
 }
 
 /** PROVIDER_TYPES are the provider types a writer can connect, with their labels. */
@@ -13,10 +15,14 @@ export const PROVIDER_TYPES: Array<{ label: string; value: ProviderType }> = [
   { label: 'Anthropic', value: ProviderType.Anthropic },
   { label: 'OpenAI', value: ProviderType.OpenAI },
   { label: 'OpenAI-compatible', value: ProviderType.OpenAICompatible },
+  { label: 'Google Vertex AI', value: ProviderType.Vertex },
+  { label: 'Amazon Bedrock', value: ProviderType.Bedrock },
 ];
 
 /** MAX_FALLBACKS is the most fallbacks a model can have: the Gateway tries at most eight providers per call. */
 export const MAX_FALLBACKS = 7;
+
+export const VERTEX_ANTHROPIC = 'anthropic';
 
 const MAX_CATALOG_NAME_LENGTH = 253;
 const CATALOG_NAME_PATTERN = /^[A-Za-z0-9:_.-]+$/;
@@ -27,6 +33,26 @@ const MAX_LISTED_MODEL_ID_LENGTH = 256;
 /** MAX_PUBLIC_ID_LENGTH bounds a public model ID or alias. */
 export const MAX_PUBLIC_ID_LENGTH = MAX_PROVIDER_NAME_LENGTH + '/'.length + MAX_LISTED_MODEL_ID_LENGTH;
 const PUBLIC_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/;
+const VERTEX_MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._@+-]*$/;
+const BEDROCK_REGION = /^(?:[a-z]{2}|eusc)(?:-[a-z0-9]+)+-[0-9]+$/;
+const BEDROCK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+const BEDROCK_ARN =
+  /^arn:aws(?:-[a-z0-9-]+)?:bedrock:[a-z0-9-]+:(?:[0-9]{12})?:(?:foundation-model|inference-profile|application-inference-profile)\/[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+
+export function bedrockRegionError(region: string): string | undefined {
+  return region.length <= 63 && BEDROCK_REGION.test(region) && region === region.trim()
+    ? undefined
+    : 'Enter an AWS source region, for example us-east-2.';
+}
+
+export function bedrockTargetError(id: string): string | undefined {
+  const pattern = id.startsWith('arn:') ? BEDROCK_ARN : BEDROCK_ID;
+  return id === id.trim() && pattern.test(id) ? undefined : 'Enter a Bedrock model or inference profile ID or ARN.';
+}
+
+export function bedrockBlockKey(id: string): string {
+  return id.startsWith('arn:') ? id.slice(id.indexOf('/') + 1) : id;
+}
 
 /** FieldErrors maps a field to the reason its value can't be saved. */
 export type FieldErrors = Record<string, string>;
@@ -115,8 +141,18 @@ function withoutEmptyOptionals(model: Model): Model {
 }
 
 /** quickModel returns the model a provider model is served as by default: under its own ID and name. */
-export function quickModel(provider: string, providerModel: string): Model {
-  return { name: providerModel, primary: { provider, model: providerModel } };
+export function quickModel(provider: string, providerModel: string, type?: string): Model {
+  return { name: providerModel, primary: targetForProvider(provider, providerModel, type) };
+}
+
+export function targetForProvider(provider: string, model: string, type?: string): Target {
+  return { provider, model, ...(type === ProviderType.Vertex ? { publisher: VERTEX_ANTHROPIC } : {}) };
+}
+
+export function vertexModelIDError(id: string): string | undefined {
+  return id.length <= MAX_LISTED_MODEL_ID_LENGTH && VERTEX_MODEL_ID_PATTERN.test(id)
+    ? undefined
+    : 'Enter the model ID without a publisher or path.';
 }
 
 /** keyChange returns the secure values that store a typed key. */
@@ -229,7 +265,7 @@ export function modelFromDraft(draft: ModelDraft, stored: Model): Model {
  * value, an ID or alias outside the Gateway's format, or an ID another model
  * has. Collisions between aliases are the platform's to report.
  */
-export function modelErrors(draft: ModelDraft, otherIds: string[]): FieldErrors {
+export function modelErrors(draft: ModelDraft, otherIds: string[], providers?: Spec['providers']): FieldErrors {
   const errors: FieldErrors = {};
   const idFormat = publicIDError(draft.id);
   if (draft.id.trim() === '') {
@@ -248,8 +284,20 @@ export function modelErrors(draft: ModelDraft, otherIds: string[]): FieldErrors 
     if (target.provider === '') {
       errors[`${field}.provider`] = 'Choose a provider.';
     }
+    const type = providers?.[target.provider]?.type;
+    if (type === ProviderType.Vertex && target.publisher !== VERTEX_ANTHROPIC) {
+      errors[`${field}.publisher`] = 'Choose the Anthropic publisher.';
+    }
+    const format =
+      type === ProviderType.Vertex
+        ? vertexModelIDError(target.model)
+        : type === ProviderType.Bedrock
+          ? bedrockTargetError(target.model)
+          : undefined;
     if (target.model.trim() === '') {
       errors[`${field}.model`] = "Enter the provider's model ID.";
+    } else if (format) {
+      errors[`${field}.model`] = format;
     }
   });
   return errors;
@@ -261,6 +309,7 @@ export function modelFieldValues(draft: ModelDraft): Record<string, string> {
   [draft.primary, ...draft.fallback].forEach((target, index) => {
     values[`${targetField(index)}.provider`] = target.provider;
     values[`${targetField(index)}.model`] = target.model;
+    values[`${targetField(index)}.publisher`] = target.publisher ?? '';
   });
   return values;
 }
@@ -284,7 +333,7 @@ export function hasErrors(errors: FieldErrors): boolean {
 
 /** sameTarget says whether two targets call the same provider model. */
 export function sameTarget(a: Target, b: Target): boolean {
-  return a.provider === b.provider && a.model === b.model;
+  return a.provider === b.provider && a.publisher === b.publisher && a.model === b.model;
 }
 
 /**
@@ -305,5 +354,5 @@ export function fallbackSuggestions(spec: Spec, draft: ModelDraft, previousId?: 
 
 /** targetLabel describes a target as its model on its provider. */
 export function targetLabel(target: Target): string {
-  return `${target.model} on ${target.provider}`;
+  return `${target.publisher ? `${target.publisher}/` : ''}${target.model} on ${target.provider}`;
 }

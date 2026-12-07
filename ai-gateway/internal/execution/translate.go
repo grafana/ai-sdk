@@ -20,6 +20,8 @@ const (
 	TargetOpenAI TargetType = "openai"
 	// TargetOpenAICompatible is an OpenAI-compatible Chat Completions candidate.
 	TargetOpenAICompatible TargetType = "openai-compatible"
+	// TargetBedrock is an Amazon Bedrock Converse candidate.
+	TargetBedrock TargetType = "bedrock"
 )
 
 // Target identifies the physical candidate an attempt invokes.

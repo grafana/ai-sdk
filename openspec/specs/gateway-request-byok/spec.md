@@ -7,15 +7,15 @@ Define catalog-independent native account selection, operator-listed custom endp
 ## Requirements
 
 ### Requirement: Authenticated request-only destination
-Authenticated BYOK SHALL use the shared engine's native provider/model selection without configured lookup, new selector grammar or extra byte ceilings. Native model suffixes and provider-owned availability SHALL remain unchanged.
+Authenticated BYOK SHALL use the shared engine's native model selection without configured lookup or extra byte ceilings. Native model suffixes and provider-owned availability SHALL remain unchanged.
 
 #### Scenario: Authenticated destination policy
 - **WHEN** a platform-verified user or service-account caller with BYOK access in `cloud` mode requests native BYOK inference
-- **THEN** Authenticated BYOK inference SHALL require a provider/model selector in the existing ai-language-model-id header.
+- **THEN** BYOK inference SHALL require a selector in the existing `ai-language-model-id` header: `provider/model` for direct providers or `vertex/anthropic/model` for Vertex.
 - **AND** The selector SHALL be valid UTF-8, have a supported case-sensitive provider prefix before the first slash and a nonempty native-model suffix.
-- **AND** The service SHALL reuse the request-only engine's decoder and the existing whole-request and HTTP header bounds without adding selector grammar or a separate byte ceiling.
-- **AND** The suffix SHALL be preserved, including additional slashes, as model data rather than a URL.
-- **AND** Initial providers SHALL be anthropic and openai, using the native Messages and Responses adapters respectively.
+- **AND** The service SHALL reuse the request-only decoder and the existing whole-request and HTTP header bounds without a separate byte ceiling.
+- **AND** The native model suffix after any required publisher segment SHALL be preserved, including additional slashes, as model data rather than a URL.
+- **AND** Supported providers SHALL be `anthropic`, `openai`, `vertex` and `bedrock`, using direct Anthropic Messages, OpenAI Responses, Claude on Vertex and Bedrock Converse respectively.
 - **AND** The selector SHALL NOT resolve configured models, aliases, provider instances, endpoints, defaults or fallback routes.
 - **AND** Advisory native model lists SHALL NOT act as a configured-catalog allowlist.
 - **AND** Unknown native models SHALL be decided by the selected native provider without unsolicited inventory or validation calls.
@@ -33,15 +33,15 @@ Authenticated BYOK SHALL use the shared engine's native provider/model selection
 - **THEN** the request SHALL fail with a bounded capability/field diagnostic before provider construction
 
 ### Requirement: Request-only native consumption guards
-Request-only invocation SHALL retain shared consumption-backed guards before attempts. Valid bounded MCP/history, bounded container skills, bounded container IDs, inert markers, unrelated namespaces and Anthropic server-side fallback SHALL survive; invalid consumed state and out-of-bounds skills or container IDs SHALL fail without catalog inventories.
+Request-only invocation SHALL retain shared consumption-backed guards before attempts. For direct Anthropic, valid bounded MCP/history, bounded container skills, bounded container IDs, inert markers, unrelated namespaces and Anthropic server-side fallback SHALL survive; invalid consumed state and out-of-bounds skills or container IDs SHALL fail without catalog inventories. Vertex SHALL follow its own native capabilities.
 
 #### Scenario: Request-only consumption policy
 - **WHEN** native options and history reach the BYOK model
 - **THEN** BYOK invocation SHALL retain gateway-native-provider-options protections at the actual consuming namespace and scope without restoring catalog inventories.
 - **AND** Invalid consumed Anthropic MCP configuration/history SHALL fail before native I/O in both invocation modes.
-- **AND** Container skills and container IDs SHALL follow gateway-anthropic-skills: BYOK SHALL apply only its static request bounds, and configured candidates SHALL also apply their own skills policy and refuse every caller container ID.
-- **AND** BYOK invocation SHALL forward Anthropic server-side fallback without a policy; configured invocation SHALL admit it only under gateway-anthropic-server-fallbacks candidate policy, which SHALL NOT apply to BYOK.
-- **AND** Valid bounded MCP configuration, bounded container skills and configured provider-executed history SHALL remain supported.
+- **AND** For direct Anthropic, container skills and container IDs SHALL follow gateway-anthropic-skills: BYOK SHALL apply only its static request bounds, and configured candidates SHALL also apply their own skills policy and refuse every caller container ID.
+- **AND** Direct Anthropic BYOK SHALL forward Anthropic server-side fallback without a policy; configured direct Anthropic invocation SHALL admit it only under gateway-anthropic-server-fallbacks candidate policy, which SHALL NOT apply to BYOK.
+- **AND** For direct Anthropic, valid bounded MCP configuration, bounded container skills and configured provider-executed history SHALL remain supported.
 - **AND** Harmless ignored fields and unrelated namespaces SHALL NOT be rejected by blanket spelling rules.
 
 #### Scenario: Consumed execution bypass is refused
@@ -49,7 +49,7 @@ Request-only invocation SHALL retain shared consumption-backed guards before att
 - **THEN** it SHALL return the fixed invalid-request error without any credential attempt
 
 #### Scenario: Ordinary native fields survive
-- **WHEN** BYOK native options carry a bounded container ID or ignored protected-looking fields in non-consuming scopes
+- **WHEN** direct Anthropic BYOK options carry a bounded container ID or BYOK options have ignored protected-looking fields in non-consuming scopes
 - **THEN** the request SHALL reach the adapter without changing its selected model, account or destination
 
 #### Scenario: Configured container ID is refused
@@ -71,7 +71,7 @@ Host authorization, explicit credential sources and request isolation SHALL rema
 - **WHEN** the host processes request-only credentials and observes execution
 - **THEN** Host controls SHALL be consumed for account selection rather than forwarded wholesale to native inference.
 - **AND** Logging SHALL use configured field-aware redaction; other exporters SHALL own their capture policies, and metric labels SHALL NOT contain credential payloads.
-- **AND** The host SHALL NOT inventory request credentials. Only Gateway-produced native summary fields SHALL apply the configured provider/exporter key policy; source errors, opaque metadata, ordinary content and unrelated BYOK echoes SHALL remain unchanged. Platform-delegated access tokens and other inbound platform credentials SHALL remain excluded.
+- **AND** The host SHALL NOT inventory request credentials. Only Gateway-produced native summary fields SHALL apply the configured provider/exporter key policy. Outside the Bedrock-native diagnostic protection, source errors, opaque metadata, ordinary content and unrelated BYOK echoes SHALL remain unchanged. Platform-delegated access tokens and other inbound platform credentials SHALL remain excluded.
 - **AND** The host SHALL NOT synthesize diagnostics from an internal credential store or another request's state.
 - **AND** Supported provider/model identity, application content and native response values SHALL remain available under their existing contracts.
 - **AND** Configured execution attribution SHALL remain independent of logical BYOK observation.
@@ -81,7 +81,7 @@ Host authorization, explicit credential sources and request isolation SHALL rema
 - **AND** Detailed public attempt evidence SHALL remain owned by its separate contract; this capability SHALL NOT introduce a second metadata/error protocol.
 
 #### Scenario: Provider echoes the rejected key
-- **WHEN** a fake provider rejection includes the selected dummy API key in authentication-related error material
+- **WHEN** a fake direct Anthropic or OpenAI rejection includes the selected dummy API key in authentication-related error material
 - **THEN** native summaries in the overview and event-local errors SHALL retain that BYOK echo unless it exactly matches a configured provider/exporter key, without changing Gateway classification or account isolation
 - **AND** logger sensitive-field policy and metadata-only exporter exclusions SHALL be tested independently from caller output
 
@@ -127,10 +127,10 @@ The BYOK engine SHALL select a supported native provider/model from request data
 - **THEN** When invoked by a host selector, the internal BYOK engine SHALL require a provider/model selector in the existing ai-language-model-id header.
 - **AND** The selector SHALL be valid UTF-8, have a supported case-sensitive provider prefix before the first slash and a nonempty native-model suffix.
 - **AND** Existing HTTP header limits SHALL apply without an additional engine-specific byte ceiling.
-- **AND** The suffix SHALL be preserved, including additional slashes, as model data rather than a URL.
-- **AND** Initial providers SHALL be anthropic and openai, using the native Messages and Responses adapters respectively.
+- **AND** Vertex selectors SHALL require the explicit publisher specified by the Vertex request-account contract. The native model suffix after any required publisher segment SHALL be preserved, including additional slashes, as model data rather than a URL.
+- **AND** Supported providers SHALL be `anthropic`, `openai`, `vertex` and `bedrock`, using direct Anthropic Messages, OpenAI Responses, Claude on Vertex and Bedrock Converse respectively.
 - **AND** The selector SHALL NOT resolve configured models, aliases, provider instances, endpoints, defaults or fallback routes.
-- **AND** An explicitly submitted baseURL SHALL be governed by the operator's custom endpoint list; no service configuration or default SHALL supply an endpoint or account.
+- **AND** An explicitly submitted `baseURL` on a provider that supports it SHALL be governed by the operator's custom endpoint list; Vertex does not support `baseURL`, and Bedrock accepts only its region-bound native endpoint under gateway-custom-endpoints. No configured provider or catalog SHALL supply an endpoint or account.
 - **AND** Advisory native model lists SHALL NOT act as a configured-catalog allowlist.
 - **AND** Unknown native models SHALL be decided by the selected native provider without unsolicited inventory or validation calls.
 
@@ -152,25 +152,25 @@ The host SHALL validate the complete call-level gateway.byok map with ordinary t
 #### Scenario: Complete credential validation policy
 - **WHEN** call-level BYOK controls are decoded before execution
 - **THEN** The host SHALL accept only call-level providerOptions.gateway.byok, shaped as a provider-name map of ordered nonempty credential-object arrays.
-- **AND** Account objects SHALL require apiKey and MAY contain baseURL.
+- **AND** Direct Anthropic and OpenAI accounts SHALL require `apiKey` and accept optional `baseURL`. Vertex and Bedrock accounts SHALL follow their respective request account contracts.
 - **AND** OpenAI accounts MAY also contain organization and project; nonempty organization/project SHALL be rejected for Anthropic accounts.
 - **AND** Unrelated additive account fields SHALL be ignored by ordinary Go decoding without applying them to native construction.
-- **AND** Optional null values SHALL follow ordinary Go string decoding.
-- **AND** Omitted/empty baseURL SHALL select the native default; omitted/empty organization/project SHALL remain unset without ambient defaults.
+- **AND** Optional null strings SHALL follow ordinary Go string decoding.
+- **AND** For direct accounts, omitted/empty `baseURL` SHALL select the native default; omitted/empty OpenAI `organization`/`project` SHALL remain unset without ambient defaults.
 - **AND** Multiple supported provider entries SHALL be accepted and validated, but only the credentials of the header-selected provider and of providers named by `models` entries SHALL be eligible.
 - **AND** Empty/missing BYOK or missing credentials for that provider SHALL fail before provider I/O.
-- **AND** The entire supplied BYOK map SHALL be validated before execution, including unused entries.
-- **AND** Supported provider-map keys SHALL be exactly anthropic and openai.
-- **AND** Each decoded key SHALL be nonempty. The shared provider attempt bound of 8 under gateway-resource-policy SHALL apply to the selected provider's array, and to the composed routed chain under gateway-request-routing, as execution attempt policy rather than JSON grammar; an unused provider array SHALL NOT be rejected for its length.
+- **AND** Once typed account decoding is complete, the selected provider's account count SHALL be checked before local credential validation. An admissible request SHALL validate the entire supplied map, including unused accounts, before execution.
+- **AND** Supported provider-map keys SHALL be exactly `anthropic`, `openai`, `vertex` and `bedrock`.
+- **AND** Each required API key SHALL be nonempty. The shared provider attempt bound of 8 under gateway-resource-policy SHALL apply to the selected provider's array, and to the composed routed chain under gateway-request-routing, as execution attempt policy rather than JSON grammar; an unused provider array SHALL NOT be rejected for its length.
 - **AND** Decoding SHALL use provider-to-account maps and ordinary typed Go decoding without blanket unknown-field rejection.
 - **AND** The accepted Gateway controls SHALL be byok plus the routing controls defined by gateway-request-routing, matched as ordinary Go decoding matches struct fields; the supported clients emit the lowercase names.
-- **AND** Account fields SHALL use the canonical client names apiKey, baseURL, organization and project.
+- **AND** Direct account fields SHALL use the canonical client names `apiKey`, `baseURL`, `organization` and `project`. Vertex account fields SHALL use `project`, `location` and `googleCredentials` with `clientEmail` and `privateKey`.
 - **AND** Account struct fields SHALL retain standard Go case-insensitive matching; namespace/map keys and discriminator values SHALL NOT be normalized.
 - **AND** Null strings SHALL retain their ordinary Go value, and duplicate members SHALL follow ordinary Go decoding.
 - **AND** Malformed earlier duplicate members MAY fail typed decoding even when a later member is valid; no JSON normalization layer SHALL be introduced.
 - **AND** The platform request size under gateway-resource-policy SHALL govern BYOK input without separate subtree or per-field byte ceilings.
 - **AND** Native HTTP transport SHALL enforce outgoing header validity; request decoding SHALL NOT implement an additional credential/account-header grammar.
-- **AND** Existing protected call-header and native-option controls SHALL remain unchanged.
+- **AND** Existing protected call-header and native-option controls SHALL remain in effect.
 
 #### Scenario: Ordinary account decoding accepts additive fields
 - **WHEN** known account fields use ordinary struct-field casing alongside unrelated additive fields
@@ -183,7 +183,7 @@ The host SHALL validate the complete call-level gateway.byok map with ordinary t
 - **THEN** decoding SHALL reject the unsupported capability before I/O without inspecting nested mapping entries or exposing rejected values
 
 #### Scenario: Native account defaults
-- **WHEN** an account omits optional configuration or supplies empty optional strings
+- **WHEN** a direct account omits optional configuration or supplies empty optional strings
 - **THEN** native endpoint defaults SHALL apply and OpenAI organization/project headers SHALL remain unset, without reading environment variables
 
 #### Scenario: OpenAI account overrides
@@ -205,6 +205,10 @@ The host SHALL validate the complete call-level gateway.byok map with ordinary t
 - **THEN** otherwise valid input SHALL be accepted and those accounts SHALL NOT be eligible
 - **WHEN** any supplied array is empty, or the selected provider's array contains more than 8 accounts
 - **THEN** the request SHALL fail with the fixed BYOK credentials invalid-request document before I/O, with zero native calls and without echoing the rejected value
+
+#### Scenario: Cancellation during credential admission
+- **WHEN** the request is canceled or its deadline expires before or during account validation
+- **THEN** validation SHALL stop before starting another account and return the request context's outcome, not a credentials refusal, with no token exchange or inference
 
 #### Scenario: Shared request bound
 - **WHEN** a BYOK request is above 1 MiB and within the host route message size
@@ -229,7 +233,7 @@ Unsupported credentials, mappings and controls SHALL fail with non-secret diagno
 
 #### Scenario: Unsupported-control policy
 - **WHEN** BYOK input contains provider, mapping or routing controls
-- **THEN** Unsupported provider selection, meaningful modelMappings, Azure/Vertex/Bedrock/compatible credential families and requested unsupported Gateway controls SHALL fail before provider I/O with actionable diagnostics. Unrelated additive account fields SHALL NOT cause failure. models, order and only SHALL follow gateway-request-routing; every other Gateway control, including providerTimeouts, SHALL remain unsupported.
+- **THEN** Unsupported provider selection, meaningful modelMappings, Azure/compatible credential families and requested unsupported Gateway controls SHALL fail before provider I/O with actionable diagnostics. Unrelated additive account fields SHALL NOT cause failure. models, order and only SHALL follow gateway-request-routing; every other Gateway control, including providerTimeouts, SHALL remain unsupported.
 - **AND** Nested gateway namespaces SHALL NOT be interpreted as credential controls.
 - **AND** Native options or body headers SHALL NOT override credential source, destination or the selected model. Anthropic server-side fallback executed by the provider within the selected account and destination SHALL NOT count as such an override.
 
@@ -263,7 +267,7 @@ Validated plain accounts SHALL feed explicit native construction without raw-JSO
 - **AND** Construction SHALL NOT parse raw Gateway JSON.
 - **AND** Shared native constructors MAY serve configured and request-only execution, but SHALL receive explicit inputs without performing catalog, configuration or secret lookup.
 - **AND** Missing model/accounts or an unsupported provider SHALL fail before native construction.
-- **AND** The BYOK selector SHALL construct account-bound models for the request using only the selected supplied accounts and native-default or listed custom destinations.
+- **AND** The BYOK selector SHALL construct account-bound models for the request using only the selected supplied accounts and built-in or supported listed custom destinations.
 - **AND** It SHALL NOT inherit configured instances or ambient SDK key/base-URL/account defaults.
 - **AND** Shared transports SHALL be credential-independent; redirects SHALL NOT forward credentials.
 - **AND** The host SHALL remove gateway controls before generic model middleware and native provider options see them, and forward supported matching native options/content/history without using configured-catalog field allowlists or cross-provider intersections.
@@ -292,11 +296,11 @@ Validated plain accounts SHALL feed explicit native construction without raw-JSO
 - **THEN** no later credential SHALL start, late results SHALL be cleaned up through bounded ownership/drain and no request credential SHALL be cached
 
 ### Requirement: Shared native execution protections
-Configured and request-only models SHALL share consumption-backed native protection. Valid Anthropic MCP/history, bounded container skills, request-only bounded container IDs and inert markers SHALL survive; unsupported consumed execution controls in the request SHALL fail before any account attempt in an all-Anthropic chain, otherwise before each Anthropic account's request, and those produced by per-attempt translation SHALL fail that account's attempt before its native request.
+Configured and request-only models SHALL share consumption-backed native protection. Direct Anthropic SHALL preserve valid MCP/history, bounded container skills, request-only bounded container IDs and inert markers. Invalid consumed controls SHALL fail before any account attempt in an all-direct-Anthropic chain, otherwise before the affected direct account's native request. Invalid controls added by per-attempt translation SHALL fail that account before native I/O.
 
 #### Scenario: Native consumption policy
 - **WHEN** an Anthropic request-only model receives native options and history
-- **THEN** Configured and BYOK construction SHALL share the existing consumption-backed native-option checks, applied to each candidate or account after per-attempt option translation; BYOK SHALL also apply them to the request before its first account attempt.
+- **THEN** Configured and BYOK construction SHALL share consumption-backed native-option checks applied after per-attempt translation. Direct Anthropic BYOK SHALL also apply them before the first account attempt when every composed destination is direct Anthropic.
 - **AND** Anthropic BYOK invocation SHALL validate consumed MCP configuration and provider-owned history under gateway-anthropic-mcp, and validate container skills and container IDs against the gateway-anthropic-skills static bounds, before any account attempt when every composed destination is Anthropic, and otherwise on each Anthropic account before its native request, and again on each account after translation, in both unary and streaming modes.
 - **AND** Anthropic BYOK invocation SHALL forward native server-side fallback, an explicit chain (including repeated models) or `"default"`, from the request or from per-attempt translation, to each Anthropic account's native request without a policy, in both unary and streaming modes.
 - **AND** Configured candidate policies under gateway-anthropic-server-fallbacks SHALL NOT apply to BYOK, and no client control SHALL grant or apply one.
@@ -316,7 +320,7 @@ Configured and request-only models SHALL share consumption-backed native protect
 - **THEN** the native request SHALL preserve them without changing the inference endpoint, model or credential
 
 #### Scenario: Harmless options are preserved
-- **WHEN** BYOK native options contain a bounded container ID, inert local MCP markers or protected-looking fields in non-consuming namespaces
+- **WHEN** direct Anthropic BYOK native options contain a bounded container ID, or BYOK options contain inert local MCP markers or protected-looking fields in non-consuming namespaces
 - **THEN** the adapter SHALL receive ordinary options without changing the selected model, account or destination
 
 #### Scenario: Server-side fallback is forwarded
@@ -401,16 +405,149 @@ Ordered request accounts, for the selected model and any routed fallback models,
 - **THEN** it SHALL use that request's credentials without implicit persisted account affinity
 
 ### Requirement: Request account endpoints
-A request account's `baseURL` SHALL follow the custom endpoint rules of stack-catalog providers. Decoding SHALL check every supplied account, including unused providers, against the URL form checks and the custom endpoint list, without DNS. A failure SHALL be the BYOK credentials category before any provider request, without echoing the URL. An account whose `baseURL` is unset or its native default SHALL use the native endpoint.
+On direct Anthropic and OpenAI accounts, `baseURL` SHALL follow the custom endpoint rules of stack-catalog providers. Decoding SHALL check all supplied direct accounts, including unused providers, against the URL form checks and list without DNS. Failure SHALL use the BYOK credentials category before I/O without echoing the URL. Unset or native-default `baseURL` SHALL use the native endpoint. Vertex SHALL refuse a nonempty `baseURL`, even when listed.
+
+#### Scenario: Bedrock account endpoint
+- **WHEN** a supplied Bedrock account has a `baseURL`
+- **THEN** it SHALL be evaluated under gateway-custom-endpoints against the derived regional native endpoint only, not the custom list
 
 #### Scenario: Listed endpoint
 - **WHEN** an Anthropic account sets a `baseURL` the list holds
 - **THEN** the attempt SHALL send only that account's key to that endpoint
 
 #### Scenario: Unlisted endpoint
-- **WHEN** any supplied account sets an unlisted custom `baseURL`, such as `https://169.254.169.254` or `http://llm.example.com`
+- **WHEN** any supplied account on a provider that supports custom endpoints sets an unlisted custom `baseURL`, such as `https://169.254.169.254` or `http://llm.example.com`
 - **THEN** the call SHALL fail with the BYOK credentials document before any provider request, and the response SHALL NOT contain the URL
 
 #### Scenario: Explicit native endpoint
 - **WHEN** an OpenAI account sets `baseURL: https://API.openai.com/v1/` and the list is empty
 - **THEN** the account SHALL count as having no `baseURL` and reach the native endpoint
+
+### Requirement: Vertex request accounts
+A Cloud request SHALL use only its supplied Vertex accounts for a `vertex/anthropic/<model>` destination. Each account SHALL specify `project`, `location` and `googleCredentials` with `clientEmail` and `privateKey`. Each account SHALL pass local service-account key and destination validation before any account attempt; there is no live validation or discovery.
+
+#### Scenario: Publisher-qualified Vertex selection
+- **WHEN** the requested selector or a selector in `gateway.models` starts with `vertex/`
+- **THEN** it SHALL have the form `vertex/anthropic/<model>`, with the exact case-sensitive publisher `anthropic` and a nonempty model remainder
+- **AND** a missing, empty or unsupported publisher or missing model SHALL produce the existing fixed selector error before account validation or provider I/O; there is no legacy `vertex/<model>` alias or publisher inference
+- **AND** only the remainder SHALL reach the native Claude resolver, as model data with any additional slashes preserved and escaped by the adapter
+- **AND** unfamiliar model IDs SHALL retain their literal remainder without an implicit `@latest`; curated alias resolution and explicit versions remain owned by the native adapter
+- **AND** `byok.vertex`, `order` and `only` SHALL use the provider slug `vertex`; publisher SHALL NOT become a credential field or another account population
+
+#### Scenario: Complete map validation before I/O
+- **WHEN** any supplied Vertex account, even an unused one, has missing or malformed required fields, invalid key material, or invalid project or location
+- **THEN** the fixed BYOK credentials error SHALL be returned without a token exchange, inference call, attempt overview or submitted values
+- **AND** a project SHALL be a safe resource path segment and a location one valid DNS label; no model allowlist or inventory lookup SHALL be used
+
+#### Scenario: Source and destination controls cannot change the account
+- **WHEN** an account requests a conflicting credential source or endpoint through a recognized control, including a nonempty `apiKey`, `baseURL`, an explicit operator auth mode, or a token endpoint override in `googleCredentials`
+- **THEN** it SHALL receive the fixed BYOK credentials error without I/O, even if the URL is listed or equals the built-in endpoint
+- **AND** unrelated additive fields at either account scope SHALL remain inert; no arbitrary input from the credential object SHALL be copied into the key document
+
+#### Scenario: Built-in destinations and isolated transport
+- **WHEN** a valid Vertex account is attempted for unary or streaming inference
+- **THEN** the service-account assertion SHALL be exchanged only at `https://oauth2.googleapis.com/token`, and the returned bearer token SHALL be used only for that account's Vertex inference
+- **AND** Vertex SHALL use the built-in regional, global or US/EU endpoint for that location and the authorized project, with the selected model represented as path data and the resolved Claude model on `:rawPredict` or `:streamRawPredict`
+- **AND** the native body SHALL contain the Vertex Anthropic version and supported request data, not Gateway controls, a caller credential, a key document or a direct Anthropic body model
+- **AND** neither request SHALL follow redirects, and configured, saved, ambient and other request identities SHALL NOT be consulted
+
+#### Scenario: Vertex native options do not grant direct-provider capabilities
+- **WHEN** ordinary supported Anthropic options and content, inert options, or direct-only controls reach a Vertex candidate
+- **THEN** existing Vertex option consumption, warnings and refusals SHALL apply; direct Anthropic BYOK rules that forward container controls or server-side fallback SHALL NOT grant those capabilities to Vertex
+- **AND** protections SHALL apply to options and history at the scopes the Vertex adapter consumes, before token I/O for that candidate; ignored fields SHALL NOT be treated as control overrides
+- **AND** recognized account-substituting or quota-project call headers, including `X-Goog-Api-Key` and `X-Goog-User-Project`, SHALL be refused case-insensitively on Vertex, without denying harmless headers or changing direct-provider policy
+
+### Requirement: Vertex token exchange is attempt-bounded
+Vertex token exchange SHALL be lazy and bounded separately from streaming inference under the existing call and attempt lifetimes. A positively identified account-specific OAuth rejection before inference, such as `invalid_grant`, SHALL be eligible for the next composed request candidate under the existing fallback chain. No other failure SHALL gain eligibility from this rule.
+
+#### Scenario: Token exchange rejection before dispatch
+- **WHEN** the first locally valid account gets an OAuth `invalid_grant` rejection and the next account can execute
+- **THEN** the first account SHALL send no inference, count as a failed attempt, and the next account SHALL be attempted once in order
+- **AND** the result or SSE finish SHALL show the observed failed and selected attempts, with a fixed safe exchange summary rather than a native inference status or Gateway authentication error
+- **AND** when all eligible attempts fail, the existing provider failure envelope and observed attempts SHALL be returned without special exhaustion status or any shared-account attempt
+
+#### Scenario: No exchange eligibility on an unrelated failure
+- **WHEN** the call is canceled, local policy refuses the request, the exchange fails for a reason not classified as an account rejection, or inference itself returns a refusal
+- **THEN** caller cancellation, local policy and provider failures SHALL keep their own existing classifications and fallback rules
+- **AND** an unrelated OAuth 400 or opaque exchange error SHALL NOT gain retry eligibility; if deriving the OAuth code from the response body, only the exact `error` member and exact string code SHALL be considered, not case variants or a description
+- **AND** a recognized retryable OAuth service response, such as 503, SHALL retain retry eligibility without appearing as an inference status
+- **AND** in particular an actual nonretryable inference HTTP 401 or 403 SHALL stop the chain even if its body resembles an OAuth error
+
+#### Scenario: Cancellation and stream commitment
+- **WHEN** cancellation or the request deadline wins while an exchange is blocked
+- **THEN** neither a late successful token nor a failed exchange SHALL cause inference or a later attempt
+- **AND** token work and cleanup SHALL be tied to the request and bounded; returning a stream from setup SHALL NOT cancel the selected stream's account before SSE processing ends
+- **WHEN** unary success or the first provider stream part has been observed, including an error part
+- **THEN** failure, interruption or downstream rejection SHALL NOT start another account; the selected stream's committed errors SHALL retain the existing event-local native error behavior
+- **AND** if the downstream closes while the selected native response is still open, the native response and attempt context SHALL be released without another account's token exchange or inference
+
+#### Scenario: Concurrent accounts do not share tokens
+- **WHEN** concurrent requests use different service-account keys for the same selector while an operator account is configured, or a later request repeats a credential
+- **THEN** verification of the assertions and observed inference bearer values SHALL show that each exchange and model used only its own request's key
+- **AND** no token, token source, key-bearing model or background refresh SHALL persist across requests
+
+### Requirement: Vertex attempts remain request-attributed
+Vertex BYOK SHALL use the existing observed-attempt and capture contracts without creating account or catalog identity. The account slug and model SHALL match the composed and observed candidate; returned native identity and opaque metadata SHALL remain independent.
+
+#### Scenario: Requested and native identity stay separate
+- **WHEN** a mixed routed request attempts a Vertex account
+- **THEN** observed request and fallback selectors in execution and routing evidence SHALL retain the full `vertex/anthropic/<model>` route
+- **AND** a matched physical attempt SHALL report `provider: vertex`, `publisher: anthropic` and the bare native model ID separately, only if observation matches the composed chain; non-Vertex attempts SHALL omit publisher
+- **AND** the evidence SHALL show only observed outcomes, with no canonical model, provider instance, project, location, account identifier or credential; selection SHALL NOT imply stream completion
+- **AND** supported native response model, content, options, warnings, usage and metadata SHALL retain their existing semantics
+
+#### Scenario: OAuth diagnostics and capture are separate from native output
+- **WHEN** fake token responses contain dummy private keys, assertions, tokens or untrusted diagnostics
+- **THEN** the token material SHALL NOT reach public diagnostics, attempt capture, logs, metric labels or metadata-only exports
+- **AND** ordinary native inference values and native failure summaries SHALL follow the existing independent capture and configured-key-only summary rules, without request-derived credential filtering or rewriting caller-owned request metadata
+
+### Requirement: Bedrock request account shape
+A Bedrock request account SHALL supply a nonblank `accessKeyId` and `secretAccessKey`, with optional `region`. The entire map, including unused accounts, SHALL be validated before any attempt. Temporary AWS credentials SHALL NOT be supported in this contract.
+
+#### Scenario: Regional static account
+- **WHEN** a request supplies a Bedrock account with a valid explicit lowercase AWS region or omits the region
+- **THEN** that exact explicit region, or `us-east-1` for an omitted, empty or null region, SHALL control both the regional AWS Bedrock Runtime HTTPS authority and the `bedrock` signing scope
+- **AND** account byte values SHALL NOT be trimmed or supplied by a default, and region SHALL NOT be derived from the model or ARN, process environment or operator configuration
+- **AND** the model suffix, including a profile ARN's slash, SHALL remain model data passed as one escaped native URI parameter
+
+#### Scenario: Invalid or conflicting account
+- **WHEN** a supplied Bedrock account, used or not, lacks either required key, has blank keys or an invalid explicit region, or supplies a nonempty `apiKey`, `organization` or `project`, an explicit `credentialProvider`, or an active or malformed `modelMappings`
+- **THEN** the call SHALL fail in the existing BYOK credentials category before native I/O and SHALL NOT expose any submitted values
+
+#### Scenario: Submitted session token
+- **WHEN** a supplied Bedrock account contains `sessionToken` under ordinary Go field matching, including null or empty values
+- **THEN** the whole call SHALL return a fixed unsupported-session-token message in the existing BYOK credentials error envelope, without echoing the token or signing without it
+- **AND** this SHALL apply to unused accounts and duplicate members, including a typed Bedrock array replaced by a later member, without changing ordinary typed decoding of unrelated fields
+
+### Requirement: Only the request Bedrock account can sign
+Bedrock BYOK SHALL be available only on namespace ProviderWire to verified Cloud callers granted request-account access. Each eligible attempt SHALL use its own request's static account and region, the existing deadline and default fallback policy, with no lookup, persistence, refresh or AWS credential substitution.
+
+#### Scenario: Access is unchanged
+- **WHEN** an allowlisted Cloud service, a self-hosted caller or a stack-catalog caller sends Bedrock BYOK controls
+- **THEN** the existing access-specific refusal SHALL apply, and configured calls without BYOK SHALL continue to use their configured account
+- **WHEN** a caller supplies Bedrock BYOK through Chat Completions or Messages, or asks for BYOK discovery
+- **THEN** the controls SHALL NOT grant inference access or discovery on those paths
+
+#### Scenario: Ordered account attempts
+- **WHEN** two accounts for the same Bedrock selector differ by credentials or region and the first has a retryable pre-commit failure
+- **THEN** the second SHALL use its own pair and regional endpoint under the same logical call and deadline
+- **AND** a nonretryable 401/403, cancellation, unary success or first native stream part SHALL stop advancement; SDK or transport retries SHALL NOT replay a signed request
+- **AND** subsequent routed destinations SHALL use only the accounts supplied for that request and provider
+
+#### Scenario: Concurrent or later requests use the same selector
+- **WHEN** tenants independently submit accounts for the same model, including with a configured Bedrock instance for that model and conflicting ambient AWS settings
+- **THEN** each attempt SHALL use only its selected request account; neither workload identity, ambient credentials/token/endpoint, configured or saved-catalog accounts nor another request's credentials SHALL be eligible
+- **AND** late setup or stream cleanup SHALL NOT retain credentials or allow a new attempt after cancellation
+
+### Requirement: Bedrock BYOK preserves native accounting and observed identity
+Bedrock requests SHALL use the same consumption-backed options, transport protection and supported Converse results as configured Bedrock. The logical call SHALL name the original selector; observed attempts SHALL name the `bedrock` slug and native model suffix without account or instance provenance.
+
+#### Scenario: Bedrock success after an eligible failure
+- **WHEN** a Bedrock request succeeds in unary or streaming mode after a failed account attempt
+- **THEN** existing Gateway execution and routing metadata SHALL reflect only actual, matching observed attempts in order, and the selected response SHALL retain supported native identity, content, warnings, metadata, and normalized and raw usage
+- **AND** failed-account usage SHALL NOT be added to selected results; there SHALL be no extra logical observation, metric account label or claim of exactly-once charging
+
+#### Scenario: Bedrock options and capture
+- **WHEN** native options are supplied or translated and the request is observed with or without operator capture
+- **THEN** options consumed as credential, endpoint or mapped-request overrides SHALL fail before native I/O; ordinary supported options and other providers' behavior SHALL remain intact
+- **AND** the raw call-level BYOK controls SHALL NOT reach native options, middleware or sinks; Bedrock-native diagnostics SHALL follow gateway-attempt-failure-evidence

@@ -25,8 +25,19 @@ func (GatewayOptions) ProviderKey() string { return "gateway" }
 
 // BYOKAccount is one request-supplied provider account.
 type BYOKAccount struct {
-	APIKey       string `json:"apiKey"`
-	BaseURL      string `json:"baseURL,omitempty"`
-	Organization string `json:"organization,omitempty"`
-	Project      string `json:"project,omitempty"`
+	APIKey            string                 `json:"apiKey,omitempty"`
+	BaseURL           string                 `json:"baseURL,omitempty"`
+	Organization      string                 `json:"organization,omitempty"`
+	Project           string                 `json:"project,omitempty"`
+	Location          string                 `json:"location,omitempty"`
+	GoogleCredentials *BYOKGoogleCredentials `json:"googleCredentials,omitempty"`
+	AccessKeyID       string                 `json:"accessKeyId,omitempty"`
+	SecretAccessKey   string                 `json:"secretAccessKey,omitempty"`
+	Region            string                 `json:"region,omitempty"`
+}
+
+// BYOKGoogleCredentials is a request-supplied Vertex service-account key.
+type BYOKGoogleCredentials struct {
+	ClientEmail string `json:"clientEmail"`
+	PrivateKey  string `json:"privateKey"`
 }

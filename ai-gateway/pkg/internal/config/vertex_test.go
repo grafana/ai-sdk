@@ -62,7 +62,7 @@ func TestVertexOperatorCatalog_Validate(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, "claude-future-13@latest", file.Models["assistant-main"].Primary.Model)
-			require.ErrorContains(t, file.ValidateShape(), "only supported in the operator catalog")
+			require.NoError(t, file.ValidateShape())
 		})
 	}
 }
@@ -81,6 +81,27 @@ func TestVertexOperatorCatalog_ServingSettings(t *testing.T) {
 				return
 			}
 			require.EqualError(t, err, tc.want)
+		})
+	}
+}
+
+func TestVertexOperatorCatalog_BlocklistMatchesListedSpellingOnly(t *testing.T) {
+	document := strings.Replace(vertexCatalog, "claude-future-13@latest", "claude-sonnet-4-5", 1)
+	for _, tc := range []struct {
+		id      string
+		blocked bool
+	}{
+		{id: "claude-sonnet-4-5", blocked: true},
+		{id: "claude-sonnet-4-5@20250929"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			raw := strings.Replace(document, "    type: vertex\n", "    type: vertex\n    modelBlocklist: ["+tc.id+"]\n", 1)
+			_, err := ParseModelCatalog(raw)
+			if tc.blocked {
+				require.ErrorContains(t, err, "modelBlocklist[0] conflicts with a listed target")
+			} else {
+				require.NoError(t, err)
+			}
 		})
 	}
 }

@@ -203,6 +203,25 @@ func TestDoStream_Success(t *testing.T) {
 	assert.Equal(t, provider.FinishReasonStop, last.FinishReason.Unified)
 }
 
+func TestDoStream_CompleteHTTPErrorDiscriminatorDeterminesRetryability(t *testing.T) {
+	for _, tc := range []struct{ header, body string }{
+		{"ServiceUnavailableException:trace", `{"message":"retryable from header"}`},
+		{"", `{"__type":"aws.bedrock#ThrottlingException","message":"retryable from body"}`},
+	} {
+		lm := newStubBedrockProvider(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Amzn-Errortype", tc.header)
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, tc.body)
+		}))
+		_, err := lm.DoStream(t.Context(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}})
+		var api *provider.APICallError
+		require.ErrorAs(t, err, &api)
+		assert.Equal(t, http.StatusBadRequest, api.StatusCode)
+		assert.True(t, api.IsRetryable)
+		assert.Contains(t, api.Message, "retryable")
+	}
+}
+
 func TestDoStream_HTTPErrorBeforeStream(t *testing.T) {
 	lm := newStubBedrockProvider(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

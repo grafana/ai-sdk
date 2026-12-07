@@ -2,8 +2,6 @@ package customertelemetry
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestLoadWriteCredential(t *testing.T) {
+func TestNewWriteCredential(t *testing.T) {
 	const canary = "synthetic-write-token"
 	for _, tc := range []struct {
 		name, body string
@@ -28,13 +26,10 @@ func TestLoadWriteCredential(t *testing.T) {
 		{name: "oversized", body: strings.Repeat(canary, maxWriteCredentialBytes/len(canary)+1), want: ErrWriteCredentialInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "token")
-			require.NoError(t, os.WriteFile(path, []byte(tc.body), 0o600))
-			got, err := LoadWriteCredential(path)
+			got, err := NewWriteCredential(tc.body)
 			if tc.want != nil {
 				require.ErrorIs(t, err, tc.want)
 				assert.NotContains(t, err.Error(), canary)
-				assert.NotContains(t, err.Error(), path)
 				return
 			}
 			require.NoError(t, err)
@@ -42,33 +37,12 @@ func TestLoadWriteCredential(t *testing.T) {
 			assert.NotContains(t, got.version, canary)
 		})
 	}
-	dir := t.TempDir()
-	for _, path := range []string{dir, filepath.Join(dir, "missing")} {
-		_, err := LoadWriteCredential(path)
-		require.ErrorIs(t, err, ErrWriteCredentialUnavailable)
-		assert.NotContains(t, err.Error(), path)
-	}
-	t.Run("unreadable", func(t *testing.T) {
-		path := filepath.Join(dir, "unreadable")
-		require.NoError(t, os.WriteFile(path, []byte(canary), 0o000))
-		if os.Geteuid() == 0 {
-			t.Skip("root can read permission-restricted files")
-		}
-		_, err := LoadWriteCredential(path)
-		require.ErrorIs(t, err, ErrWriteCredentialUnavailable)
-		assert.NotContains(t, err.Error(), canary)
-	})
 }
 
 func TestWriteCredential_ProcessSnapshot(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(path, []byte("fake-v1"), 0o600))
-	link := filepath.Join(t.TempDir(), "volume-link")
-	require.NoError(t, os.Symlink(path, link))
-	old, err := LoadWriteCredential(link)
+	old, err := NewWriteCredential("fake-v1")
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, []byte("fake-v2"), 0o600))
-	next, err := LoadWriteCredential(link)
+	next, err := NewWriteCredential("fake-v2")
 	require.NoError(t, err)
 	stack := testStack(t, "stacks-101")
 	traceRef, ok, err := old.Reference(t.Context(), stack, SignalTraces)

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -160,6 +161,52 @@ func TestNew_ValidatesBeforeSecrets(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNew_BedrockDoesNotRetrieveWorkloadCredentials(t *testing.T) {
+	var calls atomic.Int64
+	credentials := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer credentials.Close()
+	isolateOperatorBedrockAWS(t, credentials.URL)
+	for _, tc := range []struct{ fields, wantErr string }{
+		{"region: us-east-2", ""},
+		{"region: invalid.region", ".region"},
+		{"region: us-east-2, serveAllModels: true", "only accept type and region"},
+		{"region: us-east-2, modelBlocklist: ['amazon.nova-lite-v1:0']", "only accept type and region"},
+	} {
+		env := newStartupEnvironment(t, "")
+		env.values["GF_PLUGIN_MODEL_CATALOG"] = "providers:\n  aws: {type: bedrock, " + tc.fields + "}\nmodels:\n  assistant:\n    name: Assistant\n    primary: {provider: aws, model: 'amazon.nova-lite-v1:0'}"
+		gw, logs, err := env.start(t)
+		if tc.wantErr == "" {
+			require.NoError(t, err)
+			assert.False(t, gw.Idle())
+		} else {
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.NotContains(t, err.Error(), credentials.URL)
+		}
+		assert.NotContains(t, logs, credentials.URL)
+		assert.Empty(t, env.secrets)
+		assert.Zero(t, calls.Load())
+	}
+}
+
+func isolateOperatorBedrockAWS(t *testing.T, credentialsURL string) {
+	t.Helper()
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "AWS_") {
+			t.Setenv(name, "")
+		}
+	}
+	dir := t.TempDir()
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", dir+"/credentials")
+	t.Setenv("AWS_CONFIG_FILE", dir+"/config")
+	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", credentialsURL)
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", credentialsURL)
 }
 
 func TestNew_StartsWithoutModelCatalog(t *testing.T) {

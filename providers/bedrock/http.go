@@ -40,7 +40,7 @@ func encodeModelIDPathSegment(modelID string) string {
 //  3. Decode the JSON body with parseResponse on success; otherwise wrap
 //     the response into a `*provider.APICallError`.
 func (m *model) doGenerate(ctx context.Context, params provider.CallOptions) (*provider.GenerateResult, error) {
-	body, warnings, meta, err := buildRequestWithFamily(m.modelID, m.modelFamily, params)
+	body, warnings, meta, err := m.buildRequest(params)
 	if err != nil {
 		return nil, err
 	}
@@ -82,16 +82,9 @@ func (m *model) doGenerate(ctx context.Context, params provider.CallOptions) (*p
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readResponseBody(req, resp)
 	if err != nil {
-		retryable := true
-		return nil, provider.NewAPICallError(provider.APICallErrorOptions{
-			Message:     fmt.Sprintf("bedrock: reading response body: %v", err),
-			URL:         req.URL.String(),
-			StatusCode:  resp.StatusCode,
-			IsRetryable: &retryable,
-			Cause:       err,
-		})
+		return nil, err
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -111,7 +104,7 @@ func (m *model) doGenerate(ctx context.Context, params provider.CallOptions) (*p
 // AWS Smithy event-stream body whose frames we decode into provider stream
 // parts.
 func (m *model) doStream(ctx context.Context, params provider.CallOptions) (*provider.StreamResult, error) {
-	body, warnings, meta, err := buildRequestWithFamily(m.modelID, m.modelFamily, params)
+	body, warnings, meta, err := m.buildRequest(params)
 	if err != nil {
 		return nil, err
 	}
@@ -153,8 +146,11 @@ func (m *model) doStream(ctx context.Context, params provider.CallOptions) (*pro
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		respBody, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
+		respBody, err := readResponseBody(req, resp)
+		if err != nil {
+			return nil, err
+		}
 		return nil, wrapAPIError(resp.StatusCode, req.URL.String(), string(bodyBytes), resp.Header, respBody)
 	}
 
@@ -172,6 +168,26 @@ func (m *model) doStream(ctx context.Context, params provider.CallOptions) (*pro
 		Request:  &provider.RequestMetadata{Body: bodyBytes},
 		Response: &provider.ResponseHeaders{Headers: flattenHeaders(resp.Header)},
 	}, nil
+}
+
+func readResponseBody(req *http.Request, resp *http.Response) ([]byte, error) {
+	body, err := io.ReadAll(resp.Body)
+	if err == nil {
+		return body, nil
+	}
+	retryable := (resp.StatusCode >= 200 && resp.StatusCode < 300) || isRetryableStatus(resp.StatusCode)
+	if cause := req.Context().Err(); cause != nil {
+		err = cause
+		retryable = false
+	}
+	return nil, provider.NewAPICallError(provider.APICallErrorOptions{
+		Message:         "bedrock: incomplete HTTP response body",
+		URL:             req.URL.String(),
+		StatusCode:      resp.StatusCode,
+		ResponseHeaders: resp.Header,
+		IsRetryable:     &retryable,
+		Cause:           err,
+	})
 }
 
 // flattenHeaders collapses multi-valued headers into a flat string map.

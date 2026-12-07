@@ -32,6 +32,13 @@ func ValidCatalogName(name string) bool { return len(name) <= 63 && catalogLabel
 // recording profile.
 func ValidCatalogModel(id string) bool { return len(id) <= 96 && catalogModel.MatchString(id) }
 
+// WithoutCustomerCatalogIdentifiers keeps routing decisions but omits optional
+// customer identifiers when the caller cannot fully read saved credential fields.
+func (s Selection) WithoutCustomerCatalogIdentifiers() Selection {
+	s.omitCustomerCatalogIdentifiers = true
+	return s
+}
+
 // CatalogOutcome projects decisions at model return, including stream setup.
 // Unlisted model IDs, provider responses and failure details are excluded.
 func (s Selection) CatalogOutcome(err error) (out CatalogOutcome) {
@@ -74,7 +81,7 @@ func (s Selection) CatalogOutcome(err error) (out CatalogOutcome) {
 }
 
 func (s Selection) catalogIdentifier(value string, allowed func(string) bool) string {
-	if !allowed(value) {
+	if s.omitCustomerCatalogIdentifiers || !allowed(value) {
 		return ""
 	}
 	for _, key := range s.capture.redactor.keys {

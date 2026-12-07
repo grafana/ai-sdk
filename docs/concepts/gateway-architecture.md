@@ -3,12 +3,14 @@
 Suppose your application asks the public model `assistant` to summarize an
 incident. The application knows the Gateway URL and its own access credentials.
 The operator decides whether `assistant` calls direct Anthropic, Claude on
-Vertex AI, OpenAI Responses, or an OpenAI-compatible service, and whether it
-has backup models. On this configured-account path, the application does not
-need the operator's provider credentials. A Vertex connection supplies the
-account and location; each model target supplies its publisher and native
-model ID. Clients can keep using the same alias. The separate Cloud path accepts caller-supplied Anthropic or OpenAI
-credentials for each request (BYOK).
+Vertex AI, Amazon Bedrock Converse, OpenAI Responses, or an OpenAI-compatible
+service, and whether it has backup models. On this configured-account path,
+the application does not need the operator's provider credentials. A Vertex
+connection supplies the account and location; each model target supplies its
+publisher and native model ID. Bedrock uses the plugin deployment's AWS
+workload credentials for listed models only. Clients can keep using the same
+alias. The separate Cloud path accepts caller-supplied credentials for direct
+Anthropic, OpenAI, Claude on Vertex AI, or Bedrock on each request (BYOK).
 
 The protocol the client speaks and the provider the Gateway calls are separate
 choices. They still need compatible capabilities: translating a request does
@@ -60,7 +62,7 @@ flowchart LR
       select[Account-access selection]
       catalog[Public model catalog]
       stack[Stack catalog from the route's ModelCatalog]
-      byok[Cloud request accounts: Anthropic or OpenAI]
+      byok[Cloud request accounts: Anthropic, OpenAI, Vertex, or Bedrock]
       compose[Request routing: models, order, only]
       logical[Logical model observation]
       extensions[Extension pipeline]
@@ -69,9 +71,10 @@ flowchart LR
     end
     subgraph outbound[Outbound provider adapters]
       anthropic[Anthropic Messages]
-      vertex[Claude on Vertex AI: operator catalog only]
+      vertex[Claude on Vertex AI]
       openai[OpenAI Responses]
       compatible[OpenAI-compatible Chat Completions]
+      bedrock[Amazon Bedrock Converse with SigV4]
     end
   end
   apis[Upstream model APIs]
@@ -80,7 +83,7 @@ flowchart LR
   ts --> host
   chatclient --> host
   msgclient --> host
-  admin -->|Check health after create or on request; open model suggestions| host
+  admin -->|Request health or open model suggestions| host
   developer -->|Create, list and revoke own keys| host
   host -->|key routes after the invoke check| keys
   keys -->|as the plugin: service accounts, roles, tokens| grafanaapi
@@ -92,7 +95,7 @@ flowchart LR
   discovery --> inventory
   inventory -->|cache miss| probeAdmission --> listing
   health --> listing
-  listing -->|model listings only| apis
+  listing -->|model listings and saved Vertex OAuth| apis
   host -->|namespace inference| pw
   host -->|namespace inference| chat --> runtime
   host -->|namespace inference| messages --> runtime
@@ -117,10 +120,12 @@ flowchart LR
   tenantcfg -->|read as the plugin| grafanaapi
   byok --> anthropic
   byok --> openai
+  byok -->|request service-account key| vertex
   routing --> anthropic --> apis
   routing --> vertex --> apis
   routing --> openai --> apis
   routing --> compatible --> apis
+  routing -->|Operator workload or saved credentials| bedrock --> apis
 ```
 
 The plugin backend composes its routes from one route table. Each entry names a
@@ -151,20 +156,16 @@ version and the keys with the call. The Gateway checks that this parent is the
 catalog the path names before anything else, then decides catalog access. Its
 selector builds that catalog's models for the call with `SelectStackCatalog`,
 and discovery lists it without building models. Discovery can add qualified
-IDs from providers that serve unlisted models. This lookup, health, and the
-provider model ID field's suggestions share the same catalog checks, saved
-keys, and bounded listing transport, outside the execution pipeline. Discovery
-checks its 30-second inventory cache before taking an admission slot to fetch
-missing inventories. Stack discovery caches by catalog revision; operator
-inventory is scoped to the startup catalog and uses a separate discovery slot.
-Health and suggestions use their own shared admission and
-stay uncached. Health reports provider statuses even before models are configured
-and target statuses only for configured primaries and fallbacks.
-The operator catalog also resolves eligible `instance/model` selectors after
-listed lookup misses, using only the opted-in startup account. The namespace
-`config` route can include the same eligible IDs from its provider inventory.
-Without the `model_catalog` setting, the operator catalog is empty: the
-namespace routes list no models and every model ID is not found. The `Middleware` spec has
+IDs from providers that serve unlisted models. Discovery checks the 30-second
+inventory cache before admitting missing inventories. Stack discovery scopes
+that cache by catalog revision; operator inventory is scoped to the startup
+catalog and uses separate admission. Health and writer inventory share
+admission, are live and uncached, and refuse busy requests before provider I/O.
+The saved Vertex picker reads publisher IDs without a regional filter or an
+invocation check. Explicit Vertex health reads one publisher page and leaves
+model targets unchecked. The operator catalog can resolve opted-in direct
+provider selectors after listed lookup; operator Vertex stays listed-only.
+Without `model_catalog`, the namespace routes list no models. The `Middleware` spec has
 one typed member per public tenant type in the `tenanttype` registry, and its
 validator checks each member against the tenant extensions the distribution
 implements. The registry holds `default-instructions` and `default-settings`,
@@ -307,18 +308,31 @@ sequenceDiagram
    the selector instead resolves every named model through the catalog and
    composes one request chain: each model's candidates in order, filtered by
    `only` and then moved to the front by `order`, with repeated models and
-   destinations skipped and at most 8 attempts. Both catalogs try an eligible
-   `instance/model` selector after listed lookup misses. Both the full selector
-   and the backend ID must fit the shared public-ID rule. Unlisted candidates
-   carry no Anthropic policies, even if a listed candidate has the same
-   destination. The operator catalog reuses prebuilt listed candidates and
-   builds only unlisted candidates that the plan retains. A stack-catalog selection checks its stored catalog on
-   every request, refuses `gateway.byok`, and builds its retained candidates
-   with that catalog's keys. Unlisted operator calls keep the qualified
-   canonical identity, but use the fixed Prometheus model label `unlisted`.
-   A stack-catalog provider or request account may use a
-   custom endpoint only when the operator's `custom_endpoints` list holds it,
-   checked as a string before any model is built. Every selection names its
+   destinations skipped and at most 8 attempts. Both catalogs try eligible
+   direct-provider `instance/model` selectors only after listed lookup misses.
+   Operator Vertex stays listed-only; saved Vertex uses
+   `instance/anthropic/model`. Both the full selector and backend ID must fit
+   the shared public-ID rule. Unlisted candidates inherit neither Anthropic
+   policies nor fallbacks from listed routes. The operator catalog reuses
+   prebuilt listed candidates and builds only unlisted candidates retained by
+   the plan. Unlisted operator calls keep the qualified canonical identity,
+   but use the fixed Prometheus model label `unlisted`.
+   A stack-catalog selection validates its verified parent each time, refuses
+   `gateway.byok`, and builds retained candidates with that catalog's keys.
+   Operator Bedrock stays listed-only. Saved Bedrock can opt in to literal
+   model IDs and ARNs, with equivalent block entries compared by their exact
+   final ID on the same instance. It signs Converse and bounded control-plane
+   listings with its own SigV4 bundle and source region. The check reports
+   listing evidence, not inference access; listing never gates invocation.
+   Saved Vertex passes only the bare model ID to the native adapter, with a
+   call-scoped token source built from the named instance's decrypted
+   service-account credential. No operator credential or deployment identity
+   is used. Saved discovery can add qualified Vertex hints from observed rows with
+   documented IDs at the saved location, after opt-in, shadow and blocklist
+   checks. Operator discovery does not probe Vertex or Bedrock. Providers that support
+   custom endpoints still require an entry in the operator's `custom_endpoints`
+   list before model construction.
+   Every selection names its
    source, `operator-catalog`,
    `stack-catalog` or `request-byok`. Invalid or unknown
    controls fail here, before any provider call. This private path refuses
@@ -357,8 +371,10 @@ sequenceDiagram
    candidate's native option validation runs. That validation is per
    candidate: an Anthropic candidate applies its own skills and server-side
    fallback (`serverFallbacks`) policies and, on configured accounts, refuses
-   caller container IDs, before its native I/O; request-account candidates
-   forward server-side fallback unchanged. An adapter converts common call
+   caller container IDs, before its native I/O. Direct Anthropic request
+   accounts forward native server-side fallback unchanged. Vertex does not
+   forward that option; the Gateway's ordered candidate fallback is separate.
+   An adapter converts common call
    options into its provider's HTTP request and converts the response back into
    SDK values. Native options remain provider-specific; not every candidate
    consumes every namespace. See
@@ -464,9 +480,11 @@ Each resource limit has one owner. Grafana's plugin host owns the request
 deadline, the request size, admission and, through the container, process
 memory. The Gateway keeps only what it owns: 8 provider attempts per request,
 checked when the catalog loads, when request keys are decoded and when routing
-controls compose a chain; 16 MiB per
-decompressed provider response that is not a stream, in the model transport;
-and stream idle time and cleanup in the execution runtime. No API adapter
+controls compose a chain; 16 MiB per decoded non-streamed provider response;
+and stream idle time and cleanup in the execution runtime. Bedrock unary and
+error responses keep the body limit even if they claim a streaming media type.
+Successful ConverseStream responses are decoded incrementally and bounded by
+frame size and the call lifecycle. No API adapter
 rejects or truncates output because of its size. See the
 [limits](../../ai-gateway/README.md#limits) for the full list.
 
@@ -487,8 +505,11 @@ See [execution overviews and failures](../providers/grafana-gateway.md#inspect-e
 for access and privacy boundaries, and
 [operator observability](../../ai-gateway/docs/text-observability.md) for logs,
 metrics, and exporters. Native diagnostics can contain provider-authored text;
-summary redaction protects the configured keys and a stack-catalog call's own
-catalog keys, but is not a general filter for generated content or secrets.
+summary redaction protects configured API keys, a stack-catalog call's own
+keys, and signing material for the current Bedrock attempt. It does not filter
+generated content. The pinned TypeScript Gateway client's request metadata may
+retain caller-supplied BYOK credentials; do not log the client-owned request
+body.
 
 ## Customer telemetry contracts
 
@@ -562,9 +583,18 @@ On a selected catalog generation, metadata records the position, catalog
 name, configured provider instance and, for a listed model, the configured
 backend model ID. Names use a bounded DNS identifier. Model IDs allow up to
 96 ASCII identifier characters. Unsafe or credential-bearing identifiers
-are omitted. Unlisted request model IDs, raw provider responses and error
-text supply no identifiers. Provider and model IDs are excluded from metric
-dimensions. Usage and first-token measurements depend on available observations.
+are omitted. The check uses case-sensitive substring matches against whole
+stored credential values or whole readable fields, not fragments or alternate
+encodings. For saved Vertex, it includes `clientEmail` and `privateKey` from
+every Vertex slot in the verified catalog, even those not retained by routing.
+A missing required key still fails catalog validation. On successful selection,
+a JSON decode error or blank field in any Vertex slot omits the optional catalog,
+provider-instance and model identifiers, but preserves decision counts, positions
+and outcomes. Only retained accounts are validated for auth, and only attempted
+accounts exchange tokens.
+Unlisted request model IDs, raw provider responses and error text supply no
+identifiers. Provider and model IDs are excluded from metric dimensions.
+Usage and first-token measurements depend on available observations.
 
 The internal cache starts empty and resolves an authorized stack on demand through
 supplied destination and policy resolvers. Each component has its own validity,
@@ -674,7 +704,7 @@ flowchart LR
   resolvers[Independent destination and policy resolvers] --> cache
   signer[Service token signer] -->|Namespace and app audience| settings[AgentO11y settings resolver]
   api[App Platform settings singleton] -->|Enabled state and connection fields| settings
-  token[Dedicated write credential file] --> startup[Cloud Gateway startup snapshot]
+  token[Host-supplied write credential] --> startup[Cloud Gateway startup snapshot]
   startup -->|Per-signal references| settings
   settings -->|Paired observation| cache
   cache -->|Accepted update, expiry, eviction| controller[Ordered controller]
@@ -715,22 +745,22 @@ The pool owns no additional payload queue or export retry loop.
 
 ### Cloud OTLP host configuration
 
-Cloud deployments set `GF_PLUGIN_CUSTOMER_TELEMETRY_TOKEN_FILE` to a
-read-only Secret mount containing the dedicated credential with trace and
-metric write scopes. The process reads a single token at startup. One final
-line break is permitted. The host supplies a comma-separated list of trusted
+The host supplies the dedicated trace and metric write credential in
+`GF_PLUGIN_CUSTOMER_TELEMETRY_TOKEN`. For a mounted Secret, configure
+the plugin environment in Grafana with
+`gf_plugin_customer_telemetry_token = $__file{/path/to/token}`.
+Grafana resolves the file before launching the plugin. The host supplies a comma-separated list of trusted
 HTTPS OTLP gateway origins in `GF_PLUGIN_CUSTOMER_TELEMETRY_OTLP_ORIGINS`.
 The settings reader uses the App Platform router and API-access token
 exchange settings. That service authority is used only to read settings.
 
 The process assigns separate names to its generation, trace and metric credential references
-and a random version shared by these references for this startup. The file is
-read once. Restart or roll the workload to load a replacement and keep the
+and a random version shared by these references for this startup. Restart the host to load a replacement and keep the
 previous credential valid for the intended rollback window. Running processes
-keep their original token. A mount enforced by the platform can prevent a new
-process from starting if the Secret is missing. A running Gateway that cannot
-read the file disables customer delivery with a diagnostic and still serves
-inference. An unset file setting leaves customer delivery off. Customer delivery
+retain their original token. A required Secret mount can prevent a new host
+from starting if it is missing. An unset or invalid token leaves customer
+delivery off while the running Gateway continues serving inference.
+Customer delivery
 also stays off if OpenTelemetry SDK self-observability is enabled, because it
 would report customer pipeline activity to the global meter. The first non-empty
 value of `OTEL_GO_X_OBSERVABILITY` and `OTEL_GO_X_SELF_OBSERVABILITY` controls
@@ -854,19 +884,29 @@ and the verified token, not from a caller choosing a different model name:
   access; the selector decodes the provider/model destination and credentials
   from the call-level `gateway.byok` controls, plus one destination per
   `gateway.models` selector. The [BYOK engine](../../ai-gateway/pkg/internal/byok/model.go)
-  constructs one chain of request-local Anthropic or OpenAI accounts, ordered by
-  the same routing composition, under the requested selector as its logical
-  identity; the runtime observes it after selection like any other selection. The selection carries the destination expected
-  at each attempt position, which the BYOK execution overview is checked
-  against. It does not consult the
-  configured catalog or fall back to server-held keys. This host supplies no custom base-URL approval map.
+  constructs one chain of request-local Anthropic, OpenAI, Vertex or Bedrock
+  accounts. The selection carries the expected destination at each position,
+  and the runtime checks the observed attempts against those destinations.
+  Vertex uses `vertex/anthropic/<model>` for both requested and fallback
+  selectors; attribution keeps `vertex`, `anthropic` and the bare model
+  separate. BYOK never consults a catalog or falls back to an operator, saved
+  catalog, or deployment identity. Direct accounts can use a listed custom
+  endpoint. Each Vertex attempt uses the service-account key reconstructed
+  from the typed request, never Application Default Credentials (ADC), with
+  fixed Google OAuth and Vertex endpoints. Its token source belongs to that
+  attempt, including its SSE lifetime; nothing key-bearing crosses requests.
+  Bedrock signs with the selected request pair in its resolved region,
+  to the native Runtime endpoint only.
 - **Catalog:** on a `ModelCatalog`'s routes, any verified user, service account
   or service acting alone whose token covers the namespace gets catalog access,
   whatever the `access_mode`; Grafana's declared checks decide who may invoke.
   Catalog discovery keeps configured models and adds eligible qualified IDs
-  from opted-in providers' listings when available. An unblocked
-  `instance/model` can be called even if discovery does not list it. The selector uses
-  only that catalog and the keys Grafana decrypted for the call. It checks the catalog again on every call, builds
+  from opted-in providers' listings when available. Listed IDs and aliases
+  take precedence. Otherwise, use `instance/model` for direct providers or
+  `instance/anthropic/model` for Vertex. An opted-in instance can serve an
+  unblocked selector within the public ID bounds even when discovery does not
+  list it. The selector uses only that catalog and the keys Grafana decrypted
+  for the call. It checks the catalog again on every call, builds
   only the candidates the call's chain attempts, and refuses `gateway.byok`.
   It never reaches the configured catalog, server-held keys or request accounts.
 - **Key management:** the coding-agent key routes use no provider account. Only

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
@@ -64,6 +65,11 @@ func buildOperatorCatalog(file config.File, providers map[string]config.Resolved
 	if factory == nil {
 		return nil, fmt.Errorf("gateway service: model factory is required")
 	}
+	for name, configured := range file.Providers {
+		if (configured.Type == "bedrock" || providers[name].Type == "bedrock") && (configured.ServeAllModels || configured.ModelBlocklist != nil) {
+			return nil, fmt.Errorf("gateway service: provider %q cannot set operator serving policy for Bedrock", name)
+		}
+	}
 	var sink *PhysicalAttemptSink
 	if len(physical) != 0 {
 		sink = physical[0]
@@ -74,6 +80,7 @@ func buildOperatorCatalog(file config.File, providers map[string]config.Resolved
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	bedrockCredentials := make(map[string]aws.CredentialsProvider)
 	entries := make([]catalog.StaticEntry, 0, len(ids))
 	for _, id := range ids {
 		configured := file.Models[id]
@@ -91,9 +98,21 @@ func buildOperatorCatalog(file config.File, providers map[string]config.Resolved
 			var candidate provider.LanguageModel
 			var identity catalog.ConfiguredCandidate
 			var err error
-			if providerConfig.Type == "vertex" {
+			switch providerConfig.Type {
+			case "bedrock":
+				if !config.ValidBedrockRegion(providerConfig.Region) || descriptor.Publisher != nil {
+					return nil, fmt.Errorf("gateway service: provider %q is invalid", descriptor.Provider)
+				}
+				chain := bedrockCredentials[descriptor.Provider]
+				if chain == nil {
+					chain = nativemodel.NewBedrockWorkload(providerConfig.Region)
+					bedrockCredentials[descriptor.Provider] = chain
+				}
+				model := nativemodel.NewBedrock(providerConfig.Region, descriptor.Model, client, chain)
+				candidate, identity = configuredCandidate(model, execution.Target{Type: execution.TargetBedrock, ModelID: descriptor.Model}, "bedrock", descriptor.Provider)
+			case "vertex":
 				candidate, identity, err = newVertexCandidate(providerConfig.Vertex, descriptor, vertex)
-			} else {
+			default:
 				candidate, identity, err = newCandidate(providerConfig, descriptor, anthropicPolicy(descriptor), client, construct)
 			}
 			if errors.Is(err, errNilCandidate) {
@@ -265,8 +284,13 @@ func newCandidate(providerConfig config.ResolvedProvider, descriptor config.Prim
 	if validateOptions != nil {
 		candidate = nativeoptions.Model{LanguageModel: candidate, Validate: validateOptions}
 	}
-	identity := catalog.ConfiguredCandidate{ProviderInstance: descriptor.Provider, Provider: providerSlug(providerConfig.Type, providerConfig.ProviderName), ModelID: descriptor.Model}
-	return execution.Translate(candidate, target), identity, nil
+	candidate, identity := configuredCandidate(candidate, target, providerSlug(providerConfig.Type, providerConfig.ProviderName), descriptor.Provider)
+	return candidate, identity, nil
+}
+
+func configuredCandidate(model provider.LanguageModel, target execution.Target, slug, instance string) (provider.LanguageModel, catalog.ConfiguredCandidate) {
+	identity := catalog.ConfiguredCandidate{ProviderInstance: instance, Provider: slug, ModelID: target.ModelID}
+	return execution.Translate(model, target), identity
 }
 
 func useMaxCompletionTokens(body map[string]any) (map[string]any, error) {
