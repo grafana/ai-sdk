@@ -1023,3 +1023,148 @@ func TestRecordingMiddleware_StreamConsumerStopsReadingWithoutCancel(t *testing.
 		assert.Nil(t, gen["call_error"])
 	})
 }
+
+func TestRecordingMiddleware_CancelStopReason(t *testing.T) {
+	errUserStop := errors.New("user stopped the turn")
+	classifyUserStop := func(cause error) string {
+		if errors.Is(cause, errUserStop) {
+			return "cancelled"
+		}
+		return ""
+	}
+	tests := []struct {
+		name           string
+		path           string // generate, stream_open, stream, stream_after_finish or stream_after_error
+		cause          error  // nil keeps the context live
+		classify       CancelStopReason
+		recording      RecordingOptions
+		wantStopReason string
+		wantCallError  string
+	}{
+		{name: "stream user stop", path: "stream", cause: errUserStop, classify: classifyUserStop, wantStopReason: "cancelled"},
+		{name: "stream other cancel", path: "stream", cause: errors.New("server shutdown"), classify: classifyUserStop, wantCallError: "context canceled"},
+		{name: "stream without classifier", path: "stream", cause: errUserStop, wantCallError: "context canceled"},
+		{name: "stream classifier panics", path: "stream", cause: errUserStop, classify: func(error) string { panic("boom") }, wantCallError: "context canceled"},
+		{name: "stream user stop, provided-only context", path: "stream", cause: errUserStop, classify: classifyUserStop, recording: RecordingOptions{ContextSource: ContextProvidedOnly}, wantStopReason: "cancelled"},
+		{name: "stream user stop with bounded drain", path: "stream", cause: errUserStop, classify: classifyUserStop, recording: RecordingOptions{StreamDrainTimeout: time.Second}, wantStopReason: "cancelled"},
+		{name: "stream user stop after a provider error", path: "stream_after_error", cause: errUserStop, classify: classifyUserStop, wantStopReason: "cancelled", wantCallError: "upstream stream failed"},
+		{name: "stream user stop with a provider error the cancel caused", path: "stream_error_on_cancel", cause: errUserStop, classify: classifyUserStop, wantStopReason: "cancelled"},
+		{name: "stream user stop after finish", path: "stream_after_finish", cause: errUserStop, classify: classifyUserStop, wantStopReason: "end_turn"},
+		{name: "stream open user stop", path: "stream_open", cause: errUserStop, classify: classifyUserStop, wantStopReason: "cancelled"},
+		{name: "stream open other cancel", path: "stream_open", cause: errors.New("server shutdown"), classify: classifyUserStop, wantCallError: "context canceled"},
+		{name: "generate user stop", path: "generate", cause: errUserStop, classify: classifyUserStop, wantStopReason: "cancelled"},
+		{name: "generate other cancel", path: "generate", cause: errors.New("server shutdown"), classify: classifyUserStop, wantCallError: "context canceled"},
+		{name: "generate provider error after a user stop", path: "generate_error_after_cancel", cause: errUserStop, classify: classifyUserStop, wantCallError: "upstream 500"},
+		{name: "generate error on live context", path: "generate", classify: func(error) string { return "cancelled" }, wantCallError: "upstream 500"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spans := tracetest.NewSpanRecorder()
+			tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+			t.Cleanup(func() { require.NoError(t, tp.Shutdown(context.Background())) })
+			env := testkit.NewEnv(t, func(config *agento11y.Config) { config.Tracer = tp.Tracer("test") })
+
+			ctx, cancel := context.WithCancelCause(context.Background())
+			t.Cleanup(func() { cancel(nil) })
+			model := &mockLanguageModel{
+				provider_: "anthropic",
+				modelID:   "claude",
+				doGenerate: func(ctx context.Context, _ provider.CallOptions) (*provider.GenerateResult, error) {
+					if err := ctx.Err(); err != nil && tt.path != "generate_error_after_cancel" {
+						return nil, err
+					}
+					return nil, errors.New("upstream 500")
+				},
+				doStream: func(ctx context.Context, _ provider.CallOptions) (*provider.StreamResult, error) {
+					if tt.path == "stream_open" {
+						return nil, ctx.Err()
+					}
+					if tt.path == "stream_error_on_cancel" {
+						// A provider that closes its response body on cancel
+						// reports the read error, ready alongside ctx.Done.
+						queued := make(chan provider.StreamPart, 2)
+						queued <- provider.StreamPart{Type: provider.PartTextDelta, ID: "text-1", Delta: "partial"}
+						queued <- provider.StreamPart{Type: provider.PartError, APICallError: provider.NewAPICallError(provider.APICallErrorOptions{Message: "read on closed body"})}
+						close(queued)
+						return &provider.StreamResult{Stream: queued}, nil
+					}
+					stream := make(chan provider.StreamPart)
+					go func() {
+						defer close(stream)
+						stream <- provider.StreamPart{Type: provider.PartTextDelta, ID: "text-1", Delta: "partial"}
+						switch tt.path {
+						case "stream_after_finish":
+							stream <- provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}}
+						case "stream_after_error":
+							stream <- provider.StreamPart{Type: provider.PartError, APICallError: provider.NewAPICallError(provider.APICallErrorOptions{Message: "upstream stream failed", StatusCode: 500})}
+						}
+						<-ctx.Done()
+					}()
+					return &provider.StreamResult{Stream: stream}, nil
+				},
+			}
+			opts := tt.recording
+			opts.ClientResolver = func(context.Context) *agento11y.Client { return env.Client }
+			opts.CancelStopReason = tt.classify
+			wrapped := middleware.Wrap(middleware.WrapOptions{
+				Model:      model,
+				Middleware: []middleware.Middleware{RecordingMiddleware(opts)},
+			})
+			params := provider.CallOptions{Prompt: []provider.Message{provider.UserText("hi")}}
+
+			switch tt.path {
+			case "generate", "generate_error_after_cancel":
+				if tt.cause != nil {
+					cancel(tt.cause)
+				}
+				_, err := wrapped.DoGenerate(ctx, params)
+				require.Error(t, err)
+			case "stream_open":
+				cancel(tt.cause)
+				_, err := wrapped.DoStream(ctx, params)
+				require.ErrorIs(t, err, context.Canceled)
+			case "stream_error_on_cancel":
+				cancel(tt.cause)
+				result, err := wrapped.DoStream(ctx, params)
+				require.NoError(t, err)
+				for range result.Stream {
+				}
+			case "stream", "stream_after_finish", "stream_after_error":
+				result, err := wrapped.DoStream(ctx, params)
+				require.NoError(t, err)
+				_, ok := <-result.Stream
+				require.True(t, ok)
+				if tt.path == "stream_after_finish" || tt.path == "stream_after_error" {
+					_, ok := <-result.Stream
+					require.True(t, ok)
+				}
+				cancel(tt.cause)
+				for range result.Stream {
+				}
+			}
+
+			require.NoError(t, env.Client.Shutdown(context.Background()))
+			gen := env.SingleGenerationJSON(t)
+			callErr, _ := gen["call_error"].(string)
+			stopReason, _ := gen["stop_reason"].(string)
+			if tt.wantCallError != "" {
+				assert.Contains(t, callErr, tt.wantCallError)
+			} else {
+				assert.Empty(t, callErr)
+			}
+			assert.Equal(t, tt.wantStopReason, stopReason)
+			if tt.path == "stream" && tt.wantStopReason != "" {
+				assert.Equal(t, "partial", testkit.StringValue(t, gen, "output", 0, "parts", 0, "text"))
+			}
+			ended := spans.Ended()
+			require.NotEmpty(t, ended)
+			for _, span := range ended {
+				if tt.wantCallError != "" {
+					assert.Equal(t, codes.Error, span.Status().Code)
+				} else {
+					assert.NotEqual(t, codes.Error, span.Status().Code)
+				}
+			}
+		})
+	}
+}
