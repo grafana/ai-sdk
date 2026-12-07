@@ -76,7 +76,7 @@ func TestParse_Bedrock(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "us-east-2", file.Providers["aws"].Region)
 	assert.Equal(t, profileARN, file.Models["assistant"].Primary.Model)
-	assert.False(t, file.AllowsUnlistedModel("aws", "", "amazon.nova-lite-v1:0"))
+	assert.False(t, file.AllowsStackUnlistedModel("aws", "", "amazon.nova-lite-v1:0"))
 
 	provider := spec.Providers["aws"]
 	provider.ServeAllModels = new(false)

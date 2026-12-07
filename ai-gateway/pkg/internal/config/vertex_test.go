@@ -67,6 +67,45 @@ func TestVertexOperatorCatalog_Validate(t *testing.T) {
 	}
 }
 
+func TestVertexOperatorCatalog_ServingSettings(t *testing.T) {
+	for _, tc := range []struct{ field, want string }{
+		{"serveAllModels: true", "config: providers.gcp.serveAllModels is not supported for Vertex; list model targets instead"},
+		{"serveAllModels: false", ""},
+		{"modelBlocklist: [claude-future-13@latest]", "config: providers.gcp.modelBlocklist[0] conflicts with a listed target"},
+		{"modelBlocklist: [claude-future-13@latest-other]", ""},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			_, err := ParseModelCatalog(strings.Replace(vertexCatalog, "    type: vertex\n", "    type: vertex\n    "+tc.field+"\n", 1))
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tc.want)
+		})
+	}
+}
+
+func TestVertexOperatorCatalog_BlocklistMatchesListedSpellingOnly(t *testing.T) {
+	document := strings.Replace(vertexCatalog, "claude-future-13@latest", "claude-sonnet-4-5", 1)
+	for _, tc := range []struct {
+		id      string
+		blocked bool
+	}{
+		{id: "claude-sonnet-4-5", blocked: true},
+		{id: "claude-sonnet-4-5@20250929"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			raw := strings.Replace(document, "    type: vertex\n", "    type: vertex\n    modelBlocklist: ["+tc.id+"]\n", 1)
+			_, err := ParseModelCatalog(raw)
+			if tc.blocked {
+				require.ErrorContains(t, err, "modelBlocklist[0] conflicts with a listed target")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestOperatorCatalog_RejectsPublisherOnOtherProviders(t *testing.T) {
 	for _, publisher := range []string{"anthropic", `""`, "null"} {
 		t.Run(publisher, func(t *testing.T) {

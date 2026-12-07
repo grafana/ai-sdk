@@ -191,6 +191,45 @@ func TestStackCatalog_BedrockToVertexFallbackUsesOwnedAccounts(t *testing.T) {
 	}
 }
 
+func TestStackCatalog_BedrockPreflightRefusesInvalidStoredConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(StackCatalog)
+	}{
+		{"unlisted opt-in", func(stack StackCatalog) {
+			p := stack.Spec.Providers["aws"]
+			p.ServeAllModels = new(true)
+			stack.Spec.Providers["aws"] = p
+		}},
+		{"invalid bundle", func(stack StackCatalog) { stack.Keys["aws"] = "invalid-saved-bundle" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stack := savedBedrockCatalog("us-east-2", "saved-a", "")
+			tc.mutate(stack)
+			ctx := WithStackCatalog(callerContext(t, gatewayauth.CatalogAccounts), stack)
+			calls := 0
+			transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+				calls++
+				return nil, fmt.Errorf("invalid stored catalog must not contact a provider")
+			})
+			opts := StackCatalogOptions{Client: &http.Client{Transport: transport}}
+			for _, id := range []string{"assistant", "aws/amazon.nova-lite-v1:0"} {
+				_, err := SelectStackCatalog(ctx, stack, id, nil, opts)
+				require.ErrorIs(t, err, execution.ErrCatalogConfiguration)
+			}
+			endpoints := outbound.CustomEndpoints{}
+			_, err := NewStackCatalogLister(transport, endpoints).ListModels(ctx)
+			require.ErrorIs(t, err, execution.ErrCatalogConfiguration)
+			checker := NewCatalogHealthChecker(transport, endpoints)
+			_, err = checker.Check(ctx, "tenant", stack)
+			require.ErrorIs(t, err, execution.ErrCatalogConfiguration)
+			_, err = checker.AvailableModels(ctx, "tenant", stack, "aws")
+			require.ErrorIs(t, err, execution.ErrCatalogConfiguration)
+			assert.Zero(t, calls)
+		})
+	}
+}
+
 func TestCatalogHealthChecker_SavedBedrockHasNoListingProbe(t *testing.T) {
 	stack := savedBedrockCatalog("us-east-2", "saved-a", "")
 	fallback := stack.Spec.Models["balanced"]

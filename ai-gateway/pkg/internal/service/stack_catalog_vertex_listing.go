@@ -151,7 +151,7 @@ func looksLikeVertexAssertion(value string) bool {
 	return strings.HasPrefix(value, "eyJ") && strings.Count(value, ".") == 2
 }
 
-func (c *CatalogHealthChecker) vertexPublisherPage(ctx context.Context, token, cursor string, requireNames bool) (vertexPublisherPage, HealthStatus) {
+func (c *CatalogHealthChecker) vertexPublisherPage(ctx context.Context, token, cursor string) (vertexPublisherPage, HealthStatus) {
 	var page vertexPublisherPage
 	if ctx.Err() != nil {
 		return page, HealthNotChecked
@@ -189,23 +189,21 @@ func (c *CatalogHealthChecker) vertexPublisherPage(ctx context.Context, token, c
 	if json.Unmarshal(body, &decoded) != nil || decoded == nil {
 		return page, HealthRefused
 	}
-	page = *decoded
-	if requireNames {
-		for _, row := range page.Models {
-			if vertexPublisherName(row) == "" {
-				return page, HealthRefused
-			}
-		}
-	}
-	return page, HealthOK
+	return *decoded, HealthOK
 }
 
 func (c *CatalogHealthChecker) vertexHealth(ctx context.Context, provider config.Provider, key string) providerHealth {
 	ctx, cancel := context.WithTimeout(ctx, listingProviderTimeout)
 	defer cancel()
 	token, status := c.vertexListingToken(ctx, provider, key)
-	if status == HealthOK {
-		_, status = c.vertexPublisherPage(ctx, token, "", true)
+	if status != HealthOK {
+		return providerHealth{status: status}
+	}
+	page, status := c.vertexPublisherPage(ctx, token, "")
+	if status == HealthOK && slices.ContainsFunc(page.Models, func(row json.RawMessage) bool {
+		return vertexPublisherName(row) == ""
+	}) {
+		status = HealthRefused
 	}
 	return providerHealth{status: status}
 }
@@ -226,7 +224,7 @@ func (c *CatalogHealthChecker) vertexInventory(ctx context.Context, provider con
 	validPage := false
 	var cursor string
 	for range vertexListingPages {
-		page, outcome := c.vertexPublisherPage(ctx, token, cursor, wanted != nil)
+		page, outcome := c.vertexPublisherPage(ctx, token, cursor)
 		if outcome != HealthOK {
 			result.Status = ListingStatus(outcome)
 			if validPage {
