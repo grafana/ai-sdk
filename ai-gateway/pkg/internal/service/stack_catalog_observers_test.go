@@ -213,6 +213,7 @@ func TestStackCatalogSelection_WritesNoPhysicalAttemptRecords(t *testing.T) {
 
 func TestStackCatalogSelection_VertexCustomerOutcome(t *testing.T) {
 	const credentialValue = "vertex-observer-canary@example.invalid"
+	const benignModel = "direct-safe-native"
 	const model = "claude-sonnet-4-6"
 	stack := savedVertexStack(t, credentialValue)
 	listed := stack.Spec.Models["balanced"]
@@ -225,6 +226,8 @@ func TestStackCatalogSelection_VertexCustomerOutcome(t *testing.T) {
 	filtered.Aliases = nil
 	filtered.Primary.Model = credentialValue
 	stack.Spec.Models["filtered"] = filtered
+	filtered.Primary.Model = benignModel
+	stack.Spec.Models["filtered-unreadable"] = filtered
 
 	var vertexRequests atomic.Int32
 	client := &http.Client{Transport: selectionTransport(func(r *http.Request) (*http.Response, error) {
@@ -242,7 +245,7 @@ func TestStackCatalogSelection_VertexCustomerOutcome(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				return nil, err
 			}
-			if req.Model != credentialValue {
+			if req.Model != credentialValue && req.Model != benignModel {
 				status, body = http.StatusServiceUnavailable, `{"type":"error","error":{"type":"overloaded_error","message":"fixture failure"}}`
 			}
 		default:
@@ -259,7 +262,7 @@ func TestStackCatalogSelection_VertexCustomerOutcome(t *testing.T) {
 		{name: "unlisted model omitted", id: "claude/anthropic/" + model, providerInstance: "claude", decisions: []fallback.AttemptOutcome{fallback.AttemptSelected}},
 		{name: "selected credential overlap", id: "same", providerInstance: "claude", decisions: []fallback.AttemptOutcome{fallback.AttemptSelected}},
 		{name: "filtered credential overlap", id: "filtered", providerInstance: "gpt", decisions: []fallback.AttemptOutcome{fallback.AttemptSelected}, filter: true},
-		{name: "filtered malformed credential overlap", id: "filtered", providerInstance: "gpt", decisions: []fallback.AttemptOutcome{fallback.AttemptSelected}, filter: true, malformed: true},
+		{name: "unreadable filtered slot omits benign identifiers", id: "filtered-unreadable", decisions: []fallback.AttemptOutcome{fallback.AttemptSelected}, filter: true, malformed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			vertexRequests.Store(0)
@@ -293,7 +296,7 @@ func TestStackCatalogSelection_VertexCustomerOutcome(t *testing.T) {
 				Catalog: stack.Name, Decisions: tc.decisions, ProviderInstance: tc.providerInstance, Model: tc.model,
 			}
 			if tc.malformed {
-				want.Catalog, want.ProviderInstance = "", ""
+				want.Catalog = ""
 			}
 			assert.Equal(t, want, selected.CatalogOutcome(nil))
 		})
