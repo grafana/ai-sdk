@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/service"
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
@@ -156,7 +157,7 @@ func TestCatalogHealth_ParentAndConfiguration(t *testing.T) {
 		return nil, http.ErrNotSupported
 	}), outbound.CustomEndpoints{})
 	handler, err := newHandler(gatewayauth.AccessPolicy{}, newTestTelemetry(t), productionRoutes(
-		http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), catalogHealth(checker), catalogAvailableModels(checker),
+		http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), catalogHealth(checker), catalogAvailableModels(checker), codingagentkeys.Handlers{},
 	))
 	require.NoError(t, err)
 	for _, tc := range []struct {

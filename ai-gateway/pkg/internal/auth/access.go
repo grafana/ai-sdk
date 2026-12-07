@@ -38,6 +38,9 @@ const (
 	// CatalogAccounts allows only the stack catalog a catalog route serves,
 	// with that catalog's provider keys.
 	CatalogAccounts AccountAccess = "catalog"
+	// KeyManagement allows only the coding-agent key routes, which use no
+	// provider account.
+	KeyManagement AccountAccess = "key-management"
 	// Refused allows no account access.
 	Refused AccountAccess = "refused"
 )
@@ -148,6 +151,27 @@ func (policy AccessPolicy) DecideCatalog(info types.AuthInfo, namespace string) 
 	return caller
 }
 
+// DecideUser maps the verified caller and route namespace to key-management
+// access on a coding-agent key route, where the platform's declared access
+// check has already required the invoke permission. The token namespace must
+// cover the route namespace, and the identity actor must be a user: a service
+// account, an anonymous viewer and a service acting alone are refused, and so
+// is a call relayed by an internal service on the allowlist. The access mode
+// does not apply.
+func (policy AccessPolicy) DecideUser(info types.AuthInfo, namespace string) Caller {
+	refused := Caller{access: Refused}
+	if info == nil || namespace == "" || !types.NamespaceMatches(info.GetNamespace(), namespace) {
+		return refused
+	}
+	if !types.IsIdentityType(info.GetIdentityType(), types.TypeUser) || info.GetIdentifier() == "" {
+		return refused
+	}
+	if slices.Contains(policy.InternalServices, single(info.GetExtra()[DirectCallerServiceKey])) {
+		return refused
+	}
+	return Caller{Namespace: namespace, Identity: info.GetUID(), callerType: extension.CallerUser, access: KeyManagement}
+}
+
 // identityActor returns the typed UID of the innermost actor when it is a
 // user or service account.
 func identityActor(info types.AuthInfo) string {
@@ -179,7 +203,8 @@ func single(values []string) string {
 type callerContextKey struct{}
 
 // Decider maps a verified caller and route namespace to account access, such
-// as [AccessPolicy.Decide] or [AccessPolicy.DecideCatalog].
+// as [AccessPolicy.Decide], [AccessPolicy.DecideCatalog] or
+// [AccessPolicy.DecideUser].
 type Decider func(info types.AuthInfo, namespace string) Caller
 
 // AccessMiddleware derives the caller's account access from the verified

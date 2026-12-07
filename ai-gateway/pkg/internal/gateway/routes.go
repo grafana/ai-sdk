@@ -10,6 +10,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/openai/chatcompletions"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/clientagent"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/manifestdata"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/service"
 	providerv4 "github.com/grafana/ai-sdk/ai-gateway/providerwire/v4"
@@ -26,6 +27,10 @@ const (
 	routeCatalogLanguageModel     = "catalog_language_model"
 	routeCatalogChatCompletions   = "catalog_chat_completions"
 	routeCatalogAnthropicMessages = "catalog_anthropic_messages"
+	routeCodingAgentKeysList      = "coding_agent_keys_list"
+	routeCodingAgentKeysCreate    = "coding_agent_keys_create"
+	routeCodingAgentKeysRevoke    = "coding_agent_keys_revoke"
+	codingAgentKeysPath           = "/coding-agent-keys"
 	routeUnmatched                = "unmatched"
 	catalogRoutePrefix            = "/modelcatalogs/{" + catalogNameValue + "}"
 )
@@ -36,7 +41,8 @@ var errInvalidRoute = errors.New("gateway: invalid route table")
 // Every route gets the access decision and request telemetry under its label,
 // and refused callers get errors' permission document. A catalog route serves
 // the `ModelCatalog` its path names, after the parent check, with catalog
-// access. Inference routes declare their inbound protocol.
+// access. Inference routes declare their inbound protocol. A user route is
+// decided for verified users only, after the platform's declared invoke check.
 type route struct {
 	method    string
 	path      string
@@ -44,6 +50,7 @@ type route struct {
 	handler   http.Handler
 	errors    host.ErrorWriter
 	catalog   bool
+	user      bool
 	inference clientagent.Protocol
 }
 
@@ -57,7 +64,7 @@ func RoutePrefix() string {
 // productionRoutes is the route table the committed manifest declares. The
 // namespace and catalog routes share the discovery and language handlers,
 // which serve each caller by its account access.
-func productionRoutes(discovery, language, chat, messages, health, availableModels http.Handler) []route {
+func productionRoutes(discovery, language, chat, messages, health, availableModels http.Handler, keys codingagentkeys.Handlers) []route {
 	errorWriter := providerv4.NewHostErrorWriter()
 	return []route{
 		{method: http.MethodGet, path: "/config", label: routeConfig, handler: discovery, errors: errorWriter},
@@ -70,6 +77,9 @@ func productionRoutes(discovery, language, chat, messages, health, availableMode
 		{method: http.MethodPost, path: catalogRoutePrefix + "/health", label: routeCatalogHealth, handler: health, errors: catalogHealthErrors{}, catalog: true},
 		{method: http.MethodPost, path: catalogRoutePrefix + "/available-models", label: routeCatalogAvailableModels, handler: availableModels, errors: catalogAvailableModelsErrors{}, catalog: true},
 		{method: http.MethodPost, path: catalogRoutePrefix + chatcompletions.Path, label: routeCatalogChatCompletions, handler: chatCompletionsPath(chat), errors: chatcompletions.NewHostErrorWriter(), catalog: true, inference: clientagent.ChatCompletions},
+		{method: http.MethodGet, path: codingAgentKeysPath, label: routeCodingAgentKeysList, handler: keys.List(), errors: codingagentkeys.Errors{}, user: true},
+		{method: http.MethodPost, path: codingAgentKeysPath, label: routeCodingAgentKeysCreate, handler: keys.Create(), errors: codingagentkeys.Errors{}, user: true},
+		{method: http.MethodDelete, path: codingAgentKeysPath + "/{" + codingagentkeys.KeyIDValue + "}", label: routeCodingAgentKeysRevoke, handler: keys.Revoke(), errors: codingagentkeys.Errors{}, user: true},
 	}
 }
 
@@ -108,11 +118,14 @@ func registerRoutes(policy gatewayauth.AccessPolicy, telemetry *service.Telemetr
 		pattern := entry.method + " " + RoutePrefix() + entry.path
 		decide := gatewayauth.Decider(policy.Decide)
 		operation := entry.handler
-		if entry.catalog {
+		switch {
+		case entry.catalog:
 			decide = policy.DecideCatalog
 			if entry.inference != "" {
 				operation = clientagent.Middleware(entry.inference, operation)
 			}
+		case entry.user:
+			decide = policy.DecideUser
 		}
 		handler := gatewayauth.AccessMiddleware(decide, refuse, telemetry.ObserveAccess, operation)
 		if entry.catalog {

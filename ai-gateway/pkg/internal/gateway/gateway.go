@@ -27,6 +27,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension/tenanttype"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/discovery"
@@ -141,7 +142,13 @@ func New(options Options) (*Gateway, error) {
 		return nil, err
 	}
 	providerLifetime, stopProviders := context.WithCancel(context.Background())
-	handler, err := newRouteHandler(providerLifetime, settings, file, providers, append(configuredSecrets(providers, agentSecret), plan.Secrets()...), sinks, options.Logger)
+	keyHandlers, err := newCodingAgentKeys(settings, lookupEnv, options.Logger)
+	if err != nil {
+		stopProviders()
+		sinks.close(options.Logger)
+		return nil, err
+	}
+	handler, err := newRouteHandler(providerLifetime, settings, file, providers, append(configuredSecrets(providers, agentSecret), plan.Secrets()...), sinks, keyHandlers, options.Logger)
 	if err != nil {
 		stopProviders()
 		sinks.close(options.Logger)
@@ -256,7 +263,7 @@ func (s sinks) close(logger *slog.Logger) {
 	closing.Wait()
 }
 
-func newRouteHandler(providerLifetime context.Context, settings config.Settings, file config.File, providers map[string]config.ResolvedProvider, secrets []string, sinks sinks, logger *slog.Logger) (http.Handler, error) {
+func newRouteHandler(providerLifetime context.Context, settings config.Settings, file config.File, providers map[string]config.ResolvedProvider, secrets []string, sinks sinks, keys codingagentkeys.Handlers, logger *slog.Logger) (http.Handler, error) {
 	nativeClient, err := outbound.NewModelClient(config.ProviderResponseHeaderTimeout, config.ProviderResponseBytes)
 	if err != nil {
 		return nil, err
@@ -292,7 +299,7 @@ func newRouteHandler(providerLifetime context.Context, settings config.Settings,
 	probeTransport := outbound.NewProbeTransport(config.ProviderResponseHeaderTimeout)
 	listings := service.NewCatalogHealthChecker(probeTransport, settings.Endpoints)
 	discoveryHandler := discovery.New(catalog.DiscoveryLister(probeTransport), service.NewStackCatalogLister(probeTransport, settings.Endpoints), providerv4.DiscoveryProjection{}, providerv4.NewHostErrorWriter())
-	return newHandler(settings.Access, sinks.telemetry, productionRoutes(discoveryHandler, language, chat, messages, catalogHealth(listings), catalogAvailableModels(listings)))
+	return newHandler(settings.Access, sinks.telemetry, productionRoutes(discoveryHandler, language, chat, messages, catalogHealth(listings), catalogAvailableModels(listings), keys))
 }
 
 // composeModel composes each call's model: the logical observers outside the

@@ -20,6 +20,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/testadapter"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/discovery"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/service"
@@ -78,7 +79,7 @@ func newAdapterHarness(t *testing.T) *adapterHarness {
 		options.Headers = map[string]string{"X-Target": string(target.Type) + "/" + target.ModelID}
 		return options, nil
 	}
-	routes := append(productionRoutes(discovery.New(models, service.StackCatalogLister{}, providerv4.DiscoveryProjection{}, providerv4.NewHostErrorWriter()), language, http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler()), route{
+	routes := append(productionRoutes(discovery.New(models, service.StackCatalogLister{}, providerv4.DiscoveryProjection{}, providerv4.NewHostErrorWriter()), language, http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), codingagentkeys.Handlers{}), route{
 		method: http.MethodPost, path: testAdapterPath, label: testAdapterLabel,
 		handler: testadapter.New(runtime, translator), errors: testadapter.HostErrors{},
 	})

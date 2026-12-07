@@ -20,6 +20,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/clientagent"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
 	logmiddleware "github.com/grafana/ai-sdk/middleware/logger"
 	"github.com/grafana/ai-sdk/provider"
@@ -45,7 +46,7 @@ func TestClientAgentIngress_MountedBoundary(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{configureRoutes: func(gw *Gateway) {
-		routes := productionRoutes(probe, probe, probe, probe, probe, probe)
+		routes := productionRoutes(probe, probe, probe, probe, probe, probe, codingagentkeys.Handlers{})
 		var err error
 		gw.handler, err = newHandler(gatewayauth.AccessPolicy{Mode: gatewayauth.AccessModeCloud}, gw.sinks.telemetry, routes)
 		require.NoError(t, err)

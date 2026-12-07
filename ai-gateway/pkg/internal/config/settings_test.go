@@ -113,6 +113,35 @@ func TestParseSettings_CustomEndpoints(t *testing.T) {
 	}
 }
 
+func TestParseSettings_GrafanaAPIURL(t *testing.T) {
+	t.Run("unset", func(t *testing.T) {
+		settings, err := ParseSettings(mapLookup(baseSettingsEnvironment()))
+		require.NoError(t, err)
+		assert.Empty(t, settings.GrafanaAPIURL)
+	})
+	for _, tc := range []struct{ value, want string }{
+		{value: "https://grafana.example.com", want: "https://grafana.example.com"},
+		{value: "https://grafana.example.com/sub/", want: "https://grafana.example.com/sub"},
+		{value: "http://grafana.internal:3000", want: "http://grafana.internal:3000"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			environment := baseSettingsEnvironment()
+			environment["GF_PLUGIN_GRAFANA_API_URL"] = tc.value
+			settings, err := ParseSettings(mapLookup(environment))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, settings.GrafanaAPIURL)
+		})
+	}
+	for _, value := range []string{"grafana.example.com", "ftp://grafana.example.com", "https://user:private@grafana.example.com", "https://grafana.example.com?private=1", "https://grafana.example.com#private", "/relative"} {
+		t.Run(value, func(t *testing.T) {
+			environment := baseSettingsEnvironment()
+			environment["GF_PLUGIN_GRAFANA_API_URL"] = value
+			_, err := ParseSettings(mapLookup(environment))
+			require.EqualError(t, err, "config: GF_PLUGIN_GRAFANA_API_URL must be an absolute http or https URL without credentials, query or fragment")
+		})
+	}
+}
+
 func TestParseSettings_RemovedSettingsAreIgnored(t *testing.T) {
 	want, err := ParseSettings(mapLookup(baseSettingsEnvironment()))
 	require.NoError(t, err)

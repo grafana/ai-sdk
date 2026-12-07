@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/grafanaapi"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 )
 
@@ -56,6 +57,12 @@ const ModelCatalogSetting = "model_catalog"
 // endpoint.
 const CustomEndpointsSetting = "custom_endpoints"
 
+// GrafanaAPIURLSetting is the setting key of the base URL of the Grafana API
+// that coding-agent key issuance calls. In `cloud` access mode it enables key
+// issuance; without it Cloud issues no keys. In `self-hosted` mode it
+// overrides the Grafana URL the plugin host provides.
+const GrafanaAPIURLSetting = "grafana_api_url"
+
 // ExtensionsSetting is the setting key of the YAML operator extension
 // configuration document.
 const ExtensionsSetting = "extensions"
@@ -77,8 +84,11 @@ type AgentObservabilitySettings struct {
 type Settings struct {
 	// ModelCatalog is the operator catalog document. Without one, see
 	// [Settings.HasModelCatalog], the Gateway serves no configured models.
-	ModelCatalog       string
-	Extensions         string
+	ModelCatalog string
+	Extensions   string
+	// GrafanaAPIURL is the canonical base URL of the Grafana API for key
+	// issuance, or empty when unset.
+	GrafanaAPIURL      string
 	Access             auth.AccessPolicy
 	AgentObservability AgentObservabilitySettings
 	// Endpoints are the custom endpoints customers may use.
@@ -150,6 +160,13 @@ func ParseSettings(lookupEnv LookupEnv) (Settings, error) {
 		return Settings{}, fmt.Errorf("config: %s has an invalid entry: %w", SettingName(CustomEndpointsSetting), err)
 	}
 	settings.Endpoints = endpoints
+	if raw := env.string(GrafanaAPIURLSetting, ""); raw != "" {
+		canonical, err := grafanaapi.ValidateBaseURL(raw)
+		if err != nil {
+			return Settings{}, fmt.Errorf("config: %s must be an absolute http or https URL without credentials, query or fragment", SettingName(GrafanaAPIURLSetting))
+		}
+		settings.GrafanaAPIURL = canonical
+	}
 	access, err := auth.ParseAccessPolicy(env.string("access_mode", ""), env.string("access_internal_services", ""))
 	if err != nil {
 		return Settings{}, err

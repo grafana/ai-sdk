@@ -186,6 +186,69 @@ func expectedCatalogCallerType(identity string) extension.CallerType {
 	return expectedCallerType(identity, "")
 }
 
+func TestAccessPolicy_DecideUser(t *testing.T) {
+	cloudHost := newHost(t, platformhost.TopologyCloud)
+	selfHost := newHost(t, platformhost.TopologySelfHosted)
+	cloud := chains{t: t, host: cloudHost}
+	self := chains{t: t, host: selfHost}
+	policies := map[string]AccessPolicy{
+		"cloud":       {Mode: AccessModeCloud, InternalServices: []string{"svc-a"}},
+		"self-hosted": {Mode: AccessModeSelfHosted, InternalServices: []string{"svc-a"}},
+	}
+	tests := []struct {
+		name      string
+		keys      *platformhost.Host
+		token     string
+		namespace string
+		identity  string
+	}{
+		{name: "cloud user", token: cloud.frontDoor(types.TypeUser, "u1"), identity: "user:u1"},
+		{name: "cloud user through a service off the allowlist", token: cloud.cloud(cloud.exchange("svc-b", cloud.identity(types.TypeUser, "u1"))), identity: "user:u1"},
+		{name: "self-hosted user", keys: selfHost, token: self.exchange(platformhost.GrafanaService, self.identity(types.TypeUser, "u1")), identity: "user:u1"},
+		{name: "cloud service account", token: cloud.frontDoor(types.TypeServiceAccount, "sa1")},
+		{name: "self-hosted service account", keys: selfHost, token: self.exchange(platformhost.GrafanaService, self.identity(types.TypeServiceAccount, "sa1"))},
+		{name: "cloud anonymous", token: cloud.frontDoor(types.TypeAnonymous, "anon")},
+		{name: "self-hosted anonymous", keys: selfHost, token: self.exchange(platformhost.GrafanaService, self.identity(types.TypeAnonymous, "anon"))},
+		{name: "access policy alone", token: cloud.cloud(cloud.service("svc-b", testNamespace))},
+		{name: "allowlisted access policy alone", token: cloud.cloud(cloud.service("svc-a", testNamespace))},
+		{name: "wildcard access policy", token: cloud.cloud(cloud.service("svc-b", "*"))},
+		{name: "allowlisted service acting for a user", token: cloud.cloud(cloud.exchange("svc-a", cloud.identity(types.TypeUser, "u1")))},
+		{name: "self-hosted allowlisted service acting for a user", keys: selfHost, token: self.exchange(platformhost.GrafanaService, self.exchange("svc-a", self.identity(types.TypeUser, "u1")))},
+		{name: "user for another namespace", token: cloud.frontDoor(types.TypeUser, "u1"), namespace: otherNamespace},
+		{name: "missing route namespace", token: cloud.frontDoor(types.TypeUser, "u1"), namespace: "-"},
+	}
+	for mode, policy := range policies {
+		for _, tc := range tests {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				keys := cloudHost
+				if tc.keys != nil {
+					keys = tc.keys
+				}
+				authenticator, err := NewPlatformAuthenticator(PlatformConfig{PluginID: testPluginID, Group: testGroup, Keys: keys.Keys()})
+				require.NoError(t, err)
+				info, err := authenticator.Authenticate(context.Background(), platformTokens{access: tc.token})
+				require.NoError(t, err)
+				namespace := tc.namespace
+				switch tc.namespace {
+				case "":
+					namespace = testNamespace
+				case "-":
+					namespace = ""
+				}
+				caller := policy.DecideUser(info, namespace)
+				if tc.identity == "" || tc.namespace != "" {
+					assert.Equal(t, Caller{access: Refused}, caller)
+					return
+				}
+				assert.Equal(t, Caller{Namespace: namespace, Identity: tc.identity, callerType: extension.CallerUser, access: KeyManagement}, caller)
+			})
+		}
+	}
+	t.Run("nil identity", func(t *testing.T) {
+		assert.Equal(t, Caller{access: Refused}, policies["cloud"].DecideUser(nil, testNamespace))
+	})
+}
+
 func TestAccessMiddleware(t *testing.T) {
 	policy := AccessPolicy{Mode: AccessModeCloud, InternalServices: []string{"svc-a"}}
 	extra := func(service, identity string) types.AuthInfo {

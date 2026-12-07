@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
 	providerv4 "github.com/grafana/ai-sdk/ai-gateway/providerwire/v4"
 )
 
@@ -40,7 +41,7 @@ var (
 func bodyTestHandler(t *testing.T, language http.Handler) http.Handler {
 	t.Helper()
 	policy := gatewayauth.AccessPolicy{Mode: gatewayauth.AccessModeCloud, InternalServices: []string{testInternalService}}
-	handler, err := newHandler(policy, newTestTelemetry(t), productionRoutes(http.NotFoundHandler(), language, http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler()))
+	handler, err := newHandler(policy, newTestTelemetry(t), productionRoutes(http.NotFoundHandler(), language, http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), codingagentkeys.Handlers{}))
 	require.NoError(t, err)
 	return handler
 }

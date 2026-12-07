@@ -73,6 +73,47 @@ v1alpha1: {
 			operationId: "createLanguageModel"
 			responses: default: description: "ProviderWire language-model response"
 		}
+		"/namespaces/{namespace}/coding-agent-keys": {
+			get: {
+				operationId:                            "listCodingAgentKeys"
+				"x-grafana-declared-authz-resource":    "modelcatalogs"
+				"x-grafana-declared-authz-subresource": "messages"
+				"x-grafana-declared-authz-verb":        "get"
+				responses: default: description: "The caller's own coding-agent keys"
+			}
+			post: {
+				operationId:                            "createCodingAgentKey"
+				"x-grafana-declared-authz-resource":    "modelcatalogs"
+				"x-grafana-declared-authz-subresource": "messages"
+				"x-grafana-declared-authz-verb":        "get"
+				requestBody: {
+					required: true
+					content: "application/json": schema: {
+						type: "object"
+						properties: {
+							agent: {type: "string", description: "Coding agent the key is for"}
+							expiresInDays: {type: "integer", minimum: 1, description: "Days until the key expires; omit for no expiry"}
+						}
+						required: ["agent"]
+					}
+				}
+				responses: default: description: "The new key, returned once"
+			}
+		}
+		"/namespaces/{namespace}/coding-agent-keys/{id}": delete: {
+			operationId:                            "revokeCodingAgentKey"
+			"x-grafana-declared-authz-resource":    "modelcatalogs"
+			"x-grafana-declared-authz-subresource": "messages"
+			"x-grafana-declared-authz-verb":        "get"
+			parameters: [{
+				name:        "id"
+				in:          "path"
+				required:    true
+				description: "Key ID from the list"
+				schema:      {type: "string", maxLength: 20}
+			}]
+			responses: default: description: "The key is revoked"
+		}
 		"/namespaces/{namespace}/modelcatalogs/{name}/config": get: {
 			operationId:                            "getModelCatalogConfig"
 			"x-grafana-declared-authz-resource":    "modelcatalogs"

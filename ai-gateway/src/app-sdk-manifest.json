@@ -587,6 +587,107 @@
                 ],
                 "routes": {
                     "namespaced": {
+                        "/coding-agent-keys": {
+                            "get": {
+                                "operationId": "listCodingAgentKeys",
+                                "parameters": [
+                                    {
+                                        "name": "namespace",
+                                        "in": "path",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "The caller's own coding-agent keys"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            },
+                            "post": {
+                                "operationId": "createCodingAgentKey",
+                                "parameters": [
+                                    {
+                                        "name": "namespace",
+                                        "in": "path",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "requestBody": {
+                                    "content": {
+                                        "application/json": {
+                                            "schema": {
+                                                "type": "object",
+                                                "required": [
+                                                    "agent"
+                                                ],
+                                                "properties": {
+                                                    "agent": {
+                                                        "description": "Coding agent the key is for",
+                                                        "type": "string"
+                                                    },
+                                                    "expiresInDays": {
+                                                        "description": "Days until the key expires; omit for no expiry",
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                    "required": true
+                                },
+                                "responses": {
+                                    "default": {
+                                        "description": "The new key, returned once"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            }
+                        },
+                        "/coding-agent-keys/{id}": {
+                            "delete": {
+                                "operationId": "revokeCodingAgentKey",
+                                "parameters": [
+                                    {
+                                        "name": "id",
+                                        "in": "path",
+                                        "description": "Key ID from the list",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string",
+                                            "maxLength": 20
+                                        }
+                                    },
+                                    {
+                                        "name": "namespace",
+                                        "in": "path",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "The key is revoked"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            }
+                        },
                         "/config": {
                             "get": {
                                 "operationId": "getConfig",
@@ -671,6 +772,127 @@
                 },
                 "openapi": {
                     "paths": {
+                        "/namespaces/{namespace}/coding-agent-keys": {
+                            "get": {
+                                "operationId": "listCodingAgentKeys",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "The caller's own coding-agent keys"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            },
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ],
+                            "post": {
+                                "operationId": "createCodingAgentKey",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "requestBody": {
+                                    "content": {
+                                        "application/json": {
+                                            "schema": {
+                                                "properties": {
+                                                    "agent": {
+                                                        "description": "Coding agent the key is for",
+                                                        "type": "string"
+                                                    },
+                                                    "expiresInDays": {
+                                                        "description": "Days until the key expires; omit for no expiry",
+                                                        "minimum": 1,
+                                                        "type": "integer"
+                                                    }
+                                                },
+                                                "required": [
+                                                    "agent"
+                                                ],
+                                                "type": "object"
+                                            }
+                                        }
+                                    },
+                                    "required": true
+                                },
+                                "responses": {
+                                    "default": {
+                                        "description": "The new key, returned once"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            }
+                        },
+                        "/namespaces/{namespace}/coding-agent-keys/{id}": {
+                            "delete": {
+                                "operationId": "revokeCodingAgentKey",
+                                "parameters": [
+                                    {
+                                        "description": "Key ID from the list",
+                                        "in": "path",
+                                        "name": "id",
+                                        "required": true,
+                                        "schema": {
+                                            "maxLength": 20,
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "The key is revoked"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            },
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ]
+                        },
                         "/namespaces/{namespace}/config": {
                             "get": {
                                 "operationId": "getConfig",
