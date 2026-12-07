@@ -462,12 +462,12 @@ The internal [customer telemetry package](../../ai-gateway/pkg/internal/customer
 defines validation, policy, service-authenticated settings discovery and ordered
 delivery for a customer's stack. Cloud Gateway startup can initialize the
 customer OTLP delivery controller. The shared logical model observer acquires its
-signal leases for unary and streamed inference. Operator telemetry follows the
-paths described above.
+signal leases for unary and streamed inference using customer accounts.
+Operator telemetry follows the paths described above.
 
-Stack attribution accepts authorized operator-catalog, request-BYOK and
-stack-catalog callers. It retains only their verified namespace; catalog access
-does not grant telemetry ingestion authority.
+Stack attribution retains only the verified route namespace. Customer recording
+uses it after selecting request BYOK or the stack catalog. Delivery also
+requires the signal policy and a write credential.
 
 The contracts separate three decisions:
 
@@ -676,18 +676,20 @@ separate pipeline bindings enforce the application's routing isolation.
 
 ### Customer recording on model calls
 
-The shared model observer uses the verified caller namespace for operator catalog,
-request BYOK and stack catalog selections. Cold settings resolution includes the
-first eligible call. The observer selects generation and metric bindings from
+The shared model observer uses the verified caller namespace for request BYOK
+and stack catalog selections. Calls with `configured` access use operator
+accounts and skip customer discovery, generation recording and metrics, even
+when that stack already has active exporters. A service invoking a stack
+catalog route uses `catalog` access and the stack's provider keys. Cold settings
+resolution includes the first eligible call. The observer selects generation and metric bindings from
 one policy snapshot. Each signal has a separate queue and write gate, including
 when a marked generation uses the same OTLP URL as ordinary traces.
 
 The generation middleware emits a single always-sampled root span. This marked span also supplies the customer trace for the call. Its trace ID,
 span ID and SDK generation ID identify the same observation. The conversation ID
 is the Gateway-generated request correlation ID. The provider is labelled
-`gateway`. Operator catalog calls report their logical model ID. Customer-defined
-selections use the fixed labels `byok` and `catalog`. The provider call and
-operator observers receive their original context, including its sampling state.
+`gateway`. The customer model label is `byok` or `catalog` according to the
+selection. The provider call and operator observers receive their original context, including its sampling state.
 
 The SDK receives the explicit conversation seed and logical identity at start.
 At completion it receives normalized usage, finish reason and completion time.

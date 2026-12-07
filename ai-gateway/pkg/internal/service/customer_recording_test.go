@@ -23,7 +23,7 @@ func TestCustomerObserver_LeaseLifetime(t *testing.T) {
 	require.NoError(t, err)
 	env := testkit.NewEnv(t)
 	parent := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}, Remote: true})
-	base := observedCallerContext(t, telemetry, auth.AccessModeCloud, testInternalService, "")
+	base := observedCallerContext(t, telemetry, auth.AccessModeCloud, "front-door", "user:u1")
 	for _, tc := range []struct {
 		name                 string
 		stream, fail, cancel bool
