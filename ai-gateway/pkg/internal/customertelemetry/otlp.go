@@ -82,7 +82,7 @@ type otlpFactories struct {
 
 func otlpPath(signal Signal) string {
 	switch signal {
-	case SignalTraces:
+	case SignalTraces, SignalGenerations:
 		return "/otlp/v1/traces"
 	case SignalMetrics:
 		return "/otlp/v1/metrics"
@@ -190,7 +190,10 @@ func (e safeMetricExporter) Export(ctx context.Context, data *metricdata.Resourc
 }
 
 func (f otlpFactories) traces(ctx context.Context, target ExportTarget, gate *ExportGate) (Resource[TracePipeline], error) {
-	client, transport, err := f.client(ctx, SignalTraces, target, gate)
+	if target.Signal != SignalTraces && target.Signal != SignalGenerations {
+		return Resource[TracePipeline]{}, ErrExportTarget
+	}
+	client, transport, err := f.client(ctx, target.Signal, target, gate)
 	if err != nil {
 		return Resource[TracePipeline]{}, err
 	}
@@ -208,10 +211,16 @@ func (f otlpFactories) traces(ctx context.Context, target ExportTarget, gate *Ex
 	batch := sdktrace.NewBatchSpanProcessor(safeTraceExporter{exporter},
 		sdktrace.WithMaxQueueSize(traceQueueSize), sdktrace.WithMaxExportBatchSize(traceBatchSize),
 		sdktrace.WithBatchTimeout(traceBatchDelay), sdktrace.WithExportTimeout(otlpExportTimeout))
+	attributeLimit := 16
+	var processor sdktrace.SpanProcessor = customerSpanProcessor{batch}
+	if target.Signal == SignalGenerations {
+		processor = generationSpanProcessor{batch}
+		attributeLimit = 64
+	}
 	provider := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(resource.Empty()), sdktrace.WithSampler(sdktrace.AlwaysSample()),
-		sdktrace.WithRawSpanLimits(sdktrace.SpanLimits{AttributeCountLimit: 16, AttributeValueLengthLimit: 96}),
-		sdktrace.WithSpanProcessor(customerSpanProcessor{batch}))
+		sdktrace.WithRawSpanLimits(sdktrace.SpanLimits{AttributeCountLimit: attributeLimit, AttributeValueLengthLimit: 96}),
+		sdktrace.WithSpanProcessor(processor))
 	return Resource[TracePipeline]{
 		Value: TracePipeline{TracerProvider: provider, flush: provider.ForceFlush},
 		Shutdown: func(ctx context.Context) error {

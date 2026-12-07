@@ -58,6 +58,7 @@ type AgentO11ySettings struct {
 	allowed          map[Signal]map[string]bool
 	resolveReference func(context.Context, Stack, Signal) (CredentialRef, bool, error)
 	timeout          time.Duration
+	otelGenerations  bool
 	validity         time.Duration
 }
 
@@ -65,6 +66,10 @@ type AgentO11ySettings struct {
 // its endpoint and TLS trust. The signer gets the host's service CAP and
 // exchanges it for a short-lived token scoped to the requested namespace.
 func NewAgentO11ySettings(options AgentO11ySettingsOptions) (*AgentO11ySettings, error) {
+	return newAgentO11ySettings(options, false)
+}
+
+func newAgentO11ySettings(options AgentO11ySettingsOptions, otelGenerations bool) (*AgentO11ySettings, error) {
 	routerOrigin, ok := httpsOrigin(options.Router.Host)
 	signerURL, err := url.Parse(options.Signer.TokenExchangeURL)
 	if !ok || err != nil || signerURL.Hostname() == "" ||
@@ -103,7 +108,7 @@ func NewAgentO11ySettings(options AgentO11ySettingsOptions) (*AgentO11ySettings,
 		return nil, ErrSettingsOptions
 	}
 	return &AgentO11ySettings{router: router, signer: signer, routerOrigin: routerOrigin, exchanger: exchanger,
-		allowed: allowed, resolveReference: options.ResolveReference, timeout: options.Timeout,
+		allowed: allowed, resolveReference: options.ResolveReference, otelGenerations: otelGenerations, timeout: options.Timeout,
 		validity: options.Validity}, nil
 }
 
@@ -332,7 +337,9 @@ func (r *AgentO11ySettings) mapEnabled(ctx context.Context, stack Stack, instanc
 			continue
 		}
 		endpoint := data.OTLPURL
-		if signal == SignalGenerations {
+		path := otlpPath(signal)
+		if signal == SignalGenerations && !r.otelGenerations {
+			path = ""
 			endpoint = data.AgentO11yURL
 		}
 		origin, valid := httpsOrigin(endpoint)
@@ -351,7 +358,7 @@ func (r *AgentO11ySettings) mapEnabled(ctx context.Context, stack Stack, instanc
 			return ErrSettingsUnavailable
 		case allowed:
 			p.ServiceAllowed[signal] = true
-			d.Signals[signal] = Destination{Endpoint: origin + otlpPath(signal), IngestionIdentity: instance, Credential: ref}
+			d.Signals[signal] = Destination{Endpoint: origin + path, IngestionIdentity: instance, Credential: ref}
 		}
 	}
 	return nil

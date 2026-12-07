@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -16,12 +17,16 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry"
 )
 
-func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *slog.Logger) *customertelemetry.OTLPDelivery {
+func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *slog.Logger, observeOmission func(string, string)) *customertelemetry.OTLPDelivery {
 	if mode != auth.AccessModeCloud {
 		return nil
 	}
 	path, configured := env(config.SettingName("customer_telemetry_token_file"))
 	if !configured {
+		return nil
+	}
+	if err := config.ValidateAgentSDKEnvironment(os.LookupEnv); err != nil {
+		logger.Warn("customer telemetry delivery unavailable", "reason", "ambient SDK configuration")
 		return nil
 	}
 	observability, _ := env("OTEL_GO_X_OBSERVABILITY")
@@ -55,12 +60,13 @@ func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *sl
 			}},
 			Signer: authn.TokenExchangeConfig{TokenExchangeURL: exchange, Token: serviceCAP},
 			AllowedOrigins: map[customertelemetry.Signal][]string{
-				customertelemetry.SignalTraces:  sources,
-				customertelemetry.SignalMetrics: sources,
+				customertelemetry.SignalGenerations: sources,
+				customertelemetry.SignalTraces:      sources,
+				customertelemetry.SignalMetrics:     sources,
 			},
 			Timeout: time.Second, Validity: time.Minute,
 		},
-		WriteCredential: credential, Logger: logger,
+		WriteCredential: credential, Logger: logger, ObserveOmission: observeOmission,
 	})
 	if err != nil {
 		logger.Warn("customer telemetry delivery unavailable", "reason", "invalid settings or OTLP configuration")

@@ -50,7 +50,7 @@ func TestGateway_CustomerTelemetryStartupPreservesInference(t *testing.T) {
 		{name: "SDK self-observability", path: token, selfObservability: "TRUE", log: true, wantReason: "OpenTelemetry SDK self-observability is enabled"},
 		{name: "SDK observability takes precedence", path: token, observability: "true", selfObservability: "false", log: true, wantReason: "OpenTelemetry SDK self-observability is enabled"},
 		{name: "SDK observability explicitly disabled", path: token, observability: "false", selfObservability: "true", active: true},
-		{name: "ready but no route recorder", path: token, active: true},
+		{name: "ready with unavailable settings", path: token, active: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := map[string]string{
