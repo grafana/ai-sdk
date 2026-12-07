@@ -36,6 +36,8 @@ type RecordCompleteHandler = func()
 type GenerationFilterInput struct {
 	Generation   agento11y.Generation
 	FinishReason provider.FinishReason
+	// Canceled reports whether the terminal call error was context.Canceled.
+	Canceled bool
 }
 
 // GenerationFilter applies a consumer-owned allowlist immediately before a

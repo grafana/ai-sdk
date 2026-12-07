@@ -37,6 +37,15 @@ func decodeVertexCredential(raw string) (vertexCredential, error) {
 	return credential, nil
 }
 
+// VertexCredentialRedactions extracts readable fields without validating or using
+// the account. A partial decode still protects the fields it could read.
+func VertexCredentialRedactions(raw string) (fields []string, complete bool) {
+	var credential vertexCredential
+	err := json.Unmarshal([]byte(raw), &credential)
+	return []string{credential.ClientEmail, credential.PrivateKey}, err == nil &&
+		strings.TrimSpace(credential.ClientEmail) != "" && strings.TrimSpace(credential.PrivateKey) != ""
+}
+
 // ResolveVertex rebuilds an explicit saved account and returns the credential
 // fields to protect in execution failure summaries.
 func ResolveVertex(provider config.Provider, raw string) (config.ResolvedVertex, []string, error) {

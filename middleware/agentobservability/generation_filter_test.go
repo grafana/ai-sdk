@@ -76,10 +76,44 @@ func TestFilterGeneration_PanicFailsClosed(t *testing.T) {
 	filtered := filterGeneration(agento11y.Generation{
 		Model:    agento11y.ModelRef{Provider: "private", Name: "private"},
 		Metadata: map[string]any{"secret": "must-not-survive"},
-	}, start, provider.FinishReason{}, func(GenerationFilterInput) agento11y.Generation {
+	}, start, provider.FinishReason{}, nil, func(GenerationFilterInput) agento11y.Generation {
 		panic(errors.New("private panic"))
 	})
 
 	assert.Equal(t, start.Model, filtered.Model)
 	assert.Empty(t, filtered.Metadata)
+}
+
+func TestRecordingMiddleware_FilterReportsTerminalCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		canceled bool
+	}{
+		{"canceled", errors.Join(errors.New("private"), context.Canceled), true},
+		{"deadline", context.DeadlineExceeded, false},
+		{"provider", errors.New("private"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := testkit.NewEnv(t)
+			filtered := 0
+			opts := RecordingOptions{
+				ClientResolver: func(context.Context) *agento11y.Client { return env.Client },
+				GenerationFilter: func(input GenerationFilterInput) agento11y.Generation {
+					filtered++
+					assert.Equal(t, tc.canceled, input.Canceled)
+					return input.Generation
+				},
+			}
+			model := &mockLanguageModel{provider_: "grafana", modelID: "public",
+				doGenerate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) { return nil, tc.err },
+				doStream:   func(context.Context, provider.CallOptions) (*provider.StreamResult, error) { return nil, tc.err },
+			}
+			_, err := generateWith(t, model, opts)
+			require.ErrorIs(t, err, tc.err)
+			_, err = streamWith(t, model, opts)
+			require.ErrorIs(t, err, tc.err)
+			assert.Equal(t, 2, filtered)
+		})
+	}
 }
