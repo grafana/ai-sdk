@@ -444,6 +444,7 @@ func operations(paths map[string]spec3.PathProps) map[string][]string {
 				methods = append(methods, method)
 			}
 		}
+		slices.Sort(methods)
 		result[path] = methods
 	}
 	return result
