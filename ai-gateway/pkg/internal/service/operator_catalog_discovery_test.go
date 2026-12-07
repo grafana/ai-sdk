@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -14,13 +15,12 @@ import (
 
 func TestOperatorCatalogLister_WarmInventorySkipsAdmission(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		file := config.File{Providers: map[string]config.Provider{
-			"claude": {Type: "anthropic", ServeAllModels: true},
-			"vertex": {Type: "vertex", ServeAllModels: true, Location: "global"},
-		}}
-		accounts := map[string]config.ResolvedProvider{
-			"claude": {Type: "anthropic", APIKey: "dummy-key"},
-			"vertex": {Type: "vertex", APIKey: "unused-vertex-key"},
+		file := config.File{Providers: map[string]config.Provider{"claude": {Type: "anthropic", ServeAllModels: true}}}
+		accounts := map[string]config.ResolvedProvider{"claude": {Type: "anthropic", APIKey: "dummy-key"}}
+		for i := range healthMaxProviders {
+			name := fmt.Sprintf("a-vertex-%d", i)
+			file.Providers[name] = config.Provider{Type: "vertex", ServeAllModels: true, Location: "global"}
+			accounts[name] = config.ResolvedProvider{Type: "vertex", APIKey: "unused-vertex-key"}
 		}
 		models, err := BuildCatalog(t.Context(), file, accounts, nil, ConfiguredIdentity)
 		require.NoError(t, err)

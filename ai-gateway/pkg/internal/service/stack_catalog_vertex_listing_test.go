@@ -368,6 +368,7 @@ func TestCatalogVertexDiscoveryPartialAndEligibility(t *testing.T) {
 		name, location, next string
 		block, shadow        bool
 		legacyShadow         bool
+		malformedSibling     bool
 		failNext, wantHint   bool
 		listings, exchanges  int32
 	}{
@@ -376,6 +377,7 @@ func TestCatalogVertexDiscoveryPartialAndEligibility(t *testing.T) {
 		{name: "configured alias shadow", location: "us-east5", shadow: true},
 		{name: "old-shaped alias does not shadow qualified ID", location: "us-east5", legacyShadow: true, wantHint: true, exchanges: 1, listings: 1},
 		{name: "ineligible mapping does not keep paging", location: "global", block: true, next: "never-fetch", exchanges: 1, listings: 1},
+		{name: "malformed sibling preserves valid hint", location: "us-east5", malformedSibling: true, wantHint: true, exchanges: 1, listings: 1},
 		{name: "partial failed page not cached", location: "global", next: "continue", failNext: true, wantHint: true, exchanges: 2, listings: 4},
 		{name: "echoed bearer cursor not followed", location: "global", next: "prefix-cursor-test-bearer", wantHint: true, exchanges: 1, listings: 1},
 		{name: "repeated cursor", location: "global", next: "repeated", wantHint: true, exchanges: 1, listings: 2},
@@ -410,6 +412,9 @@ func TestCatalogVertexDiscoveryPartialAndEligibility(t *testing.T) {
 					return listingResponse(503, "not surfaced"), nil
 				}
 				row := testVertexSonnetRow
+				if tc.malformedSibling {
+					row = `{"versionId":"1"},` + row
+				}
 				if tc.block && tc.location == "global" {
 					row = testVertexOpusRow
 				}

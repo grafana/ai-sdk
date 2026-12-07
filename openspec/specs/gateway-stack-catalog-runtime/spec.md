@@ -214,7 +214,7 @@ The `available-models` action SHALL accept exactly one `provider` query paramete
 - **THEN** the action SHALL return a fixed `424` without contacting the provider
 
 ### Requirement: Return bounded listing outcomes
-An accepted listing request SHALL return `200` JSON with `status` and `modelIds`. Status SHALL be one of `ok`, `partial`, `invalidKey`, `unreachable`, `refused`, or `notChecked`. `modelIds` SHALL be a bounded, sorted array of exact, distinct IDs from valid pages, with no upstream metadata. `ok` and `partial` describe the listing only and SHALL NOT attest to inference. Other statuses SHALL return an empty array.
+An accepted listing request SHALL return `200` JSON with `status` and `modelIds`. Status SHALL be one of `ok`, `partial`, `invalidKey`, `unreachable`, `refused`, or `notChecked`. `modelIds` SHALL be a bounded, sorted array of distinct IDs from valid pages, with no upstream metadata. Direct IDs stay literal; Vertex IDs follow the shared resolver. `ok` and `partial` describe the listing only and SHALL NOT attest to inference. Other statuses SHALL return an empty array.
 
 #### Scenario: Complete empty listing
 - **WHEN** a provider returns a valid empty list and no further page is indicated
@@ -373,7 +373,7 @@ An explicit health check SHALL validate and use only the checked parent's saved 
 - **THEN** health SHALL count only supported providers against the provider probe cap and retain all unsupported providers and targets as `notChecked`
 
 #### Scenario: Authorized writer requests Vertex inventory
-- **WHEN** `available-models` selects a saved Vertex provider
+- **WHEN** an authorized and admitted `available-models` request selects a saved Vertex provider
 - **THEN** it SHALL use the named account to read a bounded live publisher listing, without consulting the latest health or discovery result
 
 ### Requirement: Vertex writer inventory uses observed Claude identifiers
