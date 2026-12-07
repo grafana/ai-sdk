@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, ConfirmModal, Stack } from '@grafana/ui';
 import { CatalogHealth, errorMessage, ProviderModelListing } from '../../api/modelCatalogs';
 import { ConnectProviderModal } from './ConnectProviderModal';
@@ -7,6 +7,7 @@ import { ProviderCard } from './ProviderCard';
 import { ReplaceKeyModal } from './ReplaceKeyModal';
 import { EditVertexModal, ReplaceVertexCredentialModal } from './VertexProviderModals';
 import {
+  bedrockTargetError,
   CatalogChange,
   fallbackUsers,
   keyRemoval,
@@ -48,21 +49,30 @@ interface Props {
 export function CatalogEditor({ spec, keys, health, readOnly, listingRevision, listModels, onChange }: Props) {
   const [dialog, setDialog] = useState<Dialog>();
   const [error, setError] = useState<string>();
+  const canList = listModels !== undefined && !readOnly;
   const pendingListings = useRef(new Map<string, Promise<ProviderModelListing>>());
-  const listSavedModels = useCallback((provider: string, load: NonNullable<Props['listModels']>) => {
+  useEffect(() => {
     const requests = pendingListings.current;
-    const pending = requests.get(provider);
-    if (pending) {
-      return pending;
-    }
-    const request = load(provider).finally(() => {
-      if (requests.get(provider) === request) {
-        requests.delete(provider);
+    return () => requests.clear();
+  }, [listingRevision, canList]);
+  const listSavedModels = useCallback(
+    (provider: string, load: NonNullable<Props['listModels']>) => {
+      const requests = pendingListings.current;
+      const key = JSON.stringify([listingRevision, provider]);
+      const pending = requests.get(key);
+      if (pending) {
+        return pending;
       }
-    });
-    requests.set(provider, request);
-    return request;
-  }, []);
+      const request = load(provider).finally(() => {
+        if (requests.get(key) === request) {
+          requests.delete(key);
+        }
+      });
+      requests.set(key, request);
+      return request;
+    },
+    [listingRevision]
+  );
   const providers = Object.entries(spec.providers);
   const close = () => setDialog(undefined);
 
@@ -102,7 +112,13 @@ export function CatalogEditor({ spec, keys, health, readOnly, listingRevision, l
 
   const removalText = (provider: string) => {
     const own = modelsOf(spec, provider).map(([id]) => id);
-    const credential = spec.providers[provider].type === ProviderType.Vertex ? 'service-account credential' : 'API key';
+    const ptype = spec.providers[provider].type;
+    const credential =
+      ptype === ProviderType.Vertex
+        ? 'service-account credential'
+        : ptype === ProviderType.Bedrock
+          ? 'AWS credential'
+          : 'API key';
     return `Remove ${provider}? Its saved ${credential} is deleted${own.length > 0 ? `, and its models are removed: ${own.join(', ')}` : ''}.`;
   };
 
@@ -142,7 +158,9 @@ export function CatalogEditor({ spec, keys, health, readOnly, listingRevision, l
           health={health}
           readOnly={readOnly}
           listingRevision={listingRevision}
-          listModels={keys.includes(name) && listModels ? () => listSavedModels(name, listModels) : undefined}
+          listModels={
+            canList && keys.includes(name) && listModels ? () => listSavedModels(name, listModels) : undefined
+          }
           removeBlocked={removeBlocked(name)}
           onOpenModel={(id) => setDialog({ kind: 'model', id })}
           onRemoveModel={(id) => setDialog({ kind: 'removeModel', id })}
@@ -154,7 +172,11 @@ export function CatalogEditor({ spec, keys, health, readOnly, listingRevision, l
           }
           addError={(providerModel) =>
             quickAddError(spec, providerModel) ??
-            (provider.type === ProviderType.Vertex ? vertexModelIDError(providerModel) : undefined)
+            (provider.type === ProviderType.Vertex
+              ? vertexModelIDError(providerModel)
+              : provider.type === ProviderType.Bedrock
+                ? bedrockTargetError(providerModel)
+                : undefined)
           }
           onSaveServing={(provider) => applyChange({ spec: withProvider(spec, name, provider), secure: {} })}
           onReplaceKey={() => setDialog({ kind: 'replaceKey', provider: name })}
@@ -170,11 +192,12 @@ export function CatalogEditor({ spec, keys, health, readOnly, listingRevision, l
         </div>
       )}
 
-      {dialog?.kind === 'connect' && <ConnectProviderModal spec={spec} onSave={save} onDismiss={close} />}
-      {dialog?.kind === 'editVertex' && spec.providers[dialog.provider]?.type === ProviderType.Vertex && (
+      {!readOnly && dialog?.kind === 'connect' && <ConnectProviderModal spec={spec} onSave={save} onDismiss={close} />}
+      {!readOnly && dialog?.kind === 'editVertex' && spec.providers[dialog.provider]?.type === ProviderType.Vertex && (
         <EditVertexModal spec={spec} provider={dialog.provider} onSave={save} onDismiss={close} />
       )}
-      {dialog?.kind === 'replaceKey' &&
+      {!readOnly &&
+        dialog?.kind === 'replaceKey' &&
         Object.hasOwn(spec.providers, dialog.provider) &&
         (spec.providers[dialog.provider].type === ProviderType.Vertex ? (
           <ReplaceVertexCredentialModal spec={spec} provider={dialog.provider} onSave={save} onDismiss={close} />

@@ -245,7 +245,7 @@ func (lister StackCatalogLister) ListModels(ctx context.Context) ([]catalog.Mode
 		key := discoveryInventoryKey{catalog: healthCatalogID{caller.Namespace, stack.Name}, revision: stack.ResourceVersion}
 		infos = lister.listings.appendUnlistedModels(ctx, key, file.File, keys, func(name string) config.ResolvedProvider {
 			return resolveStackProvider(file.Providers[name], stack, name)
-		}, infos, &stack)
+		}, infos, &savedCatalogDiscovery{stack: stack, checked: file})
 	}
 	return infos, nil
 }
@@ -274,19 +274,42 @@ func (index stackIndex) resolve(name string) (routedGroup, error) {
 		return listedStackGroup(index.file, name, id), nil
 	}
 	instance, suffix, qualified := strings.Cut(name, "/")
-	if !qualified || index.file.Providers[instance].Type != "vertex" {
-		return unlistedGroup(index.file, name)
-	}
-	prefix, model, qualified := strings.Cut(suffix, "/")
-	publisher := config.VertexPublisher(prefix)
-	if !qualified || !index.file.AllowsStackUnlistedModel(instance, publisher, model) {
+	if !qualified {
 		return routedGroup{}, &catalog.UnknownModelError{ModelID: name}
+	}
+	model := suffix
+	var publisher config.VertexPublisher
+	if index.file.Providers[instance].Type == "vertex" {
+		prefix, id, ok := strings.Cut(suffix, "/")
+		if !ok {
+			return routedGroup{}, &catalog.UnknownModelError{ModelID: name}
+		}
+		publisher, model = config.VertexPublisher(prefix), id
+	}
+	candidate, allowed := savedUnlistedCandidate(index.file, instance, publisher, model)
+	if !allowed {
+		return routedGroup{}, &catalog.UnknownModelError{ModelID: name}
+	}
+	descriptor := config.Primary{Provider: instance, Model: model}
+	if publisher != "" {
+		descriptor.Publisher = new(publisher)
 	}
 	return routedGroup{
 		name: name, canonical: name,
-		descriptors: []config.Primary{{Provider: instance, Model: model, Publisher: new(publisher)}},
-		candidates:  []catalog.ConfiguredCandidate{{ProviderInstance: instance, Provider: "vertex", ModelID: model, Publisher: publisher}},
+		descriptors: []config.Primary{descriptor},
+		candidates:  []catalog.ConfiguredCandidate{candidate},
 	}, nil
+}
+
+func savedUnlistedCandidate(file config.File, instance string, publisher config.VertexPublisher, model string) (catalog.ConfiguredCandidate, bool) {
+	if !file.AllowsStackUnlistedModel(instance, publisher, model) {
+		return catalog.ConfiguredCandidate{}, false
+	}
+	configured := file.Providers[instance]
+	return catalog.ConfiguredCandidate{
+		ProviderInstance: instance, Provider: providerSlug(configured.Type, configured.ProviderName),
+		ModelID: model, Publisher: publisher,
+	}, true
 }
 
 func listedStackGroup(file config.File, name, id string) routedGroup {

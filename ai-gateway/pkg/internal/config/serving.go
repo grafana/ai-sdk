@@ -28,12 +28,30 @@ func (file File) AllowsUnlistedModel(instance, modelID string) bool {
 // AllowsStackUnlistedModel applies the saved catalog's publisher-aware serving rules.
 func (file File) AllowsStackUnlistedModel(instance string, publisher VertexPublisher, modelID string) bool {
 	provider := file.Providers[instance]
-	if provider.Type != "vertex" {
+	switch provider.Type {
+	case "bedrock":
+		return publisher == "" && provider.ServeAllModels && ValidBedrockTarget(modelID) &&
+			ValidatePublicID(instance+"/"+modelID) == nil &&
+			savedBedrockBlockIndex(provider.ModelBlocklist, modelID) < 0
+	case "vertex":
+		return provider.ServeAllModels && ValidateVertexTarget(publisher, modelID) == nil &&
+			ValidatePublicID(instance+"/"+string(publisher)+"/"+modelID) == nil &&
+			savedVertexBlockIndex(provider.ModelBlocklist, publisher, modelID) < 0
+	default:
 		return publisher == "" && file.AllowsUnlistedModel(instance, modelID)
 	}
-	return provider.ServeAllModels && ValidateVertexTarget(publisher, modelID) == nil &&
-		ValidatePublicID(instance+"/"+string(publisher)+"/"+modelID) == nil &&
-		savedVertexBlockIndex(provider.ModelBlocklist, publisher, modelID) < 0
+}
+
+func savedBedrockBlockIndex(ids []string, modelID string) int {
+	leaf := func(id string) string {
+		if strings.HasPrefix(id, "arn:") {
+			_, target, _ := strings.Cut(id, "/")
+			return target
+		}
+		return id
+	}
+	target := leaf(modelID)
+	return slices.IndexFunc(ids, func(id string) bool { return leaf(id) == target })
 }
 
 func savedVertexBlockIndex(ids []string, publisher VertexPublisher, modelID string) int {
@@ -67,6 +85,15 @@ func (file File) validateServing(operator bool) error {
 			if err := ValidatePublicID(id); err != nil {
 				return fmt.Errorf("%s: %s: %w", prefix, blocklistPath(name, index), err)
 			}
+			if !operator && provider.Type == "bedrock" {
+				if !ValidBedrockTarget(id) {
+					return fmt.Errorf("%s: %s must be a Bedrock model or inference profile ID or ARN", prefix, blocklistPath(name, index))
+				}
+				if savedBedrockBlockIndex(ids[:index], id) >= 0 {
+					return fmt.Errorf("%s: %s repeats an earlier entry", prefix, blocklistPath(name, index))
+				}
+				continue
+			}
 			if slices.Contains(ids[:index], id) {
 				return fmt.Errorf("%s: %s repeats an earlier entry", prefix, blocklistPath(name, index))
 			}
@@ -87,7 +114,9 @@ func (file File) validateServing(operator bool) error {
 				continue
 			}
 			var blocked int
-			if !operator && provider.Type == "vertex" {
+			if !operator && provider.Type == "bedrock" {
+				blocked = savedBedrockBlockIndex(ids, candidate.Model)
+			} else if !operator && provider.Type == "vertex" {
 				blocked = savedVertexBlockIndex(ids, candidate.VertexPublisher(), candidate.Model)
 			} else {
 				blocked = slices.Index(ids, candidate.Model)

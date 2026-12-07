@@ -81,7 +81,7 @@ flowchart LR
   ts --> host
   chatclient --> host
   msgclient --> host
-  admin -->|Check health after create or on request; open model suggestions| host
+  admin -->|Request health or open model suggestions| host
   host --> health
   health -->|shared catalog checks| stack
   host --> discovery
@@ -313,15 +313,17 @@ sequenceDiagram
    but use the fixed Prometheus model label `unlisted`.
    A stack-catalog selection validates its verified parent each time, refuses
    `gateway.byok`, and builds retained candidates with that catalog's keys.
-   Saved Bedrock stays listed-only and signs Converse with its own SigV4 bundle
-   and source region. It does not borrow the operator workload identity, and
-   its inventory and health are not checked.
+   Operator Bedrock stays listed-only. Saved Bedrock can opt in to literal
+   model IDs and ARNs, with equivalent block entries compared by their exact
+   final ID on the same instance. It signs Converse and bounded control-plane
+   listings with its own SigV4 bundle and source region. The check reports
+   listing evidence, not inference access; listing never gates invocation.
    Saved Vertex passes only the bare model ID to the native adapter, with a
    call-scoped token source built from the named instance's decrypted
    service-account credential. No operator credential or deployment identity
    is used. Saved discovery can add qualified Vertex hints from observed rows with
    documented IDs at the saved location, after opt-in, shadow and blocklist
-   checks. Operator discovery does not probe Vertex. Providers that support
+   checks. Operator discovery does not probe Vertex or Bedrock. Providers that support
    custom endpoints still require an entry in the operator's `custom_endpoints`
    list before model construction.
    Every selection names its

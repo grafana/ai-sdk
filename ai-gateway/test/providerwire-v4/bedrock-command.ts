@@ -5,7 +5,7 @@ import { createGateway } from "@ai-sdk/gateway";
 import type { LanguageModelV4CallOptions, LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { streamText } from "ai";
 import { fetchConfiguredModels } from "../../examples/configured-discovery";
-import { bedrockProfile, bedrockSignature, bedrockTestCredentials, bedrockThought } from "./native-bedrock";
+import { bedrockFoundation, bedrockFoundationARN, bedrockListedProfileID, bedrockProfile, bedrockSignature, bedrockTestCredentials, bedrockThought } from "./native-bedrock";
 import type { startBedrock } from "./native-bedrock";
 import { captureGoClient } from "./go-client-capture";
 
@@ -66,14 +66,14 @@ export function registerBedrockCommandTests(harness: Harness) {
     const authFor = (token: string, access = false): Record<string, string> => ({
       ...headers, Authorization: `Bearer ${token}`, ...(access ? { "X-Access-Token": token } : {}),
     });
-    async function save(baseURL: string, token: string, value: ReturnType<typeof pair>, method = "POST", backup = false, access = false) {
+    async function save(baseURL: string, token: string, value: ReturnType<typeof pair>, method = "POST", backup = false, access = false, serveAllModels = false) {
       const profile = { provider: "aws-east", model: bedrockProfile };
       const second = { provider: "aws-backup", model: fallbackID };
       const payload = {
         apiVersion: "aigateway.ext.grafana.app/v1alpha1", kind: "ModelCatalog", metadata: { name: "team" },
         spec: {
           providers: {
-            "aws-east": { type: "bedrock", region: "us-east-2" },
+            "aws-east": { type: "bedrock", region: "us-east-2", ...(serveAllModels ? { serveAllModels } : {}) },
             ...(backup ? { "aws-backup": { type: "bedrock", region: "us-east-2" } } : {}),
           },
           models: { "saved-balanced": { name: "Saved", aliases: ["assistant"], primary: profile, ...(backup ? { fallback: [second] } : {}) } },
@@ -90,7 +90,7 @@ export function registerBedrockCommandTests(harness: Harness) {
       assert.equal(response.status, method === "PUT" ? 200 : 201, text);
       return `${baseURL}/modelcatalogs/team`;
     }
-    const keyOf = (call: Fake["requests"][number]) => String(call.headers.authorization).match(/^AWS4-HMAC-SHA256 Credential=([^/]+)\/\d{8}\/us-east-2\/bedrock\/aws4_request,/)?.[1];
+    const keyOf = (call: Pick<Fake["requests"][number], "headers">) => String(call.headers.authorization).match(/^AWS4-HMAC-SHA256 Credential=([^/]+)\/\d{8}\/us-east-2\/bedrock\/aws4_request,/)?.[1];
 
     it("isolates colliding tenant aliases and rotates the bundle used by both registered clients", async () => {
       const { host, fake, close } = await harness.start([], {}, "cloud-gateway");
@@ -100,21 +100,38 @@ export function registerBedrockCommandTests(harness: Harness) {
           host.credential({ kind: "service", service: harness.internalService, namespace })));
         const baseB = `${host.apiRoot}/namespaces/${otherNamespace}`;
         const [a, b] = await Promise.all([
-          save(host.baseURL, tokenA, pair("tenant-a", "saved-session-a"), "POST", false, true),
-          save(baseB, tokenB, pair("tenant-b"), "POST", false, true),
+          save(host.baseURL, tokenA, pair("tenant-a", "saved-session-a"), "POST", false, true, true),
+          save(baseB, tokenB, pair("tenant-b-denied-test"), "POST", false, true),
         ]);
         const denied = await fetch(`${b}/config`, { headers: authFor(tokenA, true) });
         assert.equal(denied.status, 403);
         const discovery = await fetchConfiguredModels({ baseURL: a, headers: authFor(tokenA, true) });
-        assert.deepEqual(discovery.models[0].gateway?.primary, { provider: "bedrock", providerInstance: "aws-east", providerModelId: bedrockProfile });
-        const inventory = await fetch(`${a}/available-models?provider=aws-east`, { method: "POST", headers: authFor(tokenA, true) });
-        const health = await fetch(`${a}/health`, { method: "POST", headers: authFor(tokenA, true) });
-        assert.equal(inventory.headers.get("cache-control"), "no-store");
-        assert.deepEqual(await inventory.json(), { status: "notChecked", modelIds: [] });
-        assert.equal(inventory.status, 200);
-        assert.equal(health.status, 200);
-        assert.equal(health.headers.get("cache-control"), "no-store");
-        assert.deepEqual(await health.json(), { providers: { "aws-east": "notChecked" }, models: { "saved-balanced": { primary: "notChecked", fallback: [] } } });
+        const configured = discovery.models.find(row => row.id === "saved-balanced");
+        assert.deepEqual(configured?.gateway?.primary, { provider: "bedrock", providerInstance: "aws-east", providerModelId: bedrockProfile });
+        const deniedInventory = await fetch(`${b}/available-models?provider=aws-east`, { method: "POST", headers: authFor(tokenA, true) });
+        assert.equal(deniedInventory.status, 403);
+        const check = async (path: string, token: string, accepted: boolean) => {
+          const inventory = await fetch(`${path}/available-models?provider=aws-east`, { method: "POST", headers: authFor(token, true) });
+          assert.equal(inventory.status, 200);
+          assert.equal(inventory.headers.get("cache-control"), "no-store");
+          assert.deepEqual(await inventory.json(), accepted
+            ? { status: "ok", modelIds: [bedrockFoundation, bedrockProfile, bedrockFoundationARN, bedrockListedProfileID] }
+            : { status: "refused", modelIds: [] });
+          const health = await fetch(`${path}/health`, { method: "POST", headers: authFor(token, true) });
+          assert.equal(health.status, 200);
+          assert.equal(health.headers.get("cache-control"), "no-store");
+          assert.deepEqual(await health.json(), { providers: { "aws-east": accepted ? "ok" : "refused" }, models: { "saved-balanced": { primary: accepted ? "ok" : "notChecked", fallback: [] } } });
+        };
+        await Promise.all([check(a, tokenA, true), check(b, tokenB, false)]);
+        const metadata = await createGateway({ baseURL: a, apiKey: tokenA, headers: { "X-Access-Token": tokenA } }).getAvailableModels();
+        assert.ok(metadata.models.some(row => row.id === `aws-east/${bedrockFoundation}`));
+        const goDiscovery = await captureGoClient(harness.capturePath(), { baseURL: a, accessToken: tokenA, mode: "discovery" });
+        assert.equal(goDiscovery.error, undefined);
+        assert.deepEqual(goDiscovery.models, discovery.models);
+        const listingKeys = fake.listings.map(keyOf);
+        assert.equal(listingKeys.filter(key => key === "saved-access-tenant-a").length, 9);
+        assert.equal(listingKeys.filter(key => key === "saved-access-tenant-b-denied-test").length, 4);
+        assert.ok(fake.listings.every(call => call.headers["x-amz-security-token"] === (keyOf(call) === "saved-access-tenant-a" ? "saved-session-a" : undefined)));
         const savedHostA = { ...host, baseURL: a };
         const rejected = await fetch(`${savedHostA.baseURL}/language-model`, {
           method: "POST", headers: {
@@ -135,13 +152,16 @@ export function registerBedrockCommandTests(harness: Harness) {
         assert.match(JSON.stringify(unary.content), /bedrock ok/);
         assert.equal(go.error, undefined);
         assert.match(JSON.stringify(go.parts), /bedrock ok/);
-        assert.deepEqual(fake.requests.map(keyOf).sort(), ["saved-access-tenant-a", "saved-access-tenant-b"]);
+        assert.deepEqual(fake.requests.map(keyOf).sort(), ["saved-access-tenant-a", "saved-access-tenant-b-denied-test"]);
         for (const call of fake.requests) {
           const fromA = keyOf(call) === "saved-access-tenant-a";
           assert.equal(call.path, `/model/${encodeURIComponent(bedrockProfile)}/converse${fromA ? "" : "-stream"}`);
           assert.equal(call.headers["x-amz-security-token"], fromA ? "saved-session-a" : undefined);
         }
-        await save(host.baseURL, tokenA, pair("rotated"), "PUT", false, true);
+        await save(host.baseURL, tokenA, pair("rotated"), "PUT", false, true, true);
+        assert.equal((await fetch(`${a}/config`, { headers: authFor(tokenA, true) })).status, 200);
+        assert.equal(keyOf(fake.listings.at(-1)!), "saved-access-rotated");
+        assert.equal(fake.listings.at(-1)?.headers["x-amz-security-token"], undefined);
         const parts = await collect((await model.doStream(options)).stream);
         assert.ok(parts.some(part => part.type === "text-delta"));
         assert.equal(keyOf(fake.requests[2]), "saved-access-rotated");

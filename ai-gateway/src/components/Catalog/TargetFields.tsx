@@ -80,7 +80,9 @@ export function TargetFields({ title, field, target, providers, errors, onChange
         <Input
           aria-label={`${title} model`}
           value={target.model}
-          placeholder="The provider's model ID"
+          placeholder={
+            providers[target.provider]?.type === ProviderType.Bedrock ? 'Bedrock ID or ARN' : "The provider's model ID"
+          }
           invalid={modelError !== undefined}
           disabled={disabled || hasPolicies}
           onChange={(event) => onChange({ ...target, model: event.currentTarget.value })}

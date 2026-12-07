@@ -51,7 +51,7 @@ trap stop EXIT
 
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
   -subj "/CN=AI Gateway end-to-end native provider" \
-  -addext "subjectAltName=DNS:api.anthropic.com,DNS:api.openai.com,DNS:fake-anthropic,DNS:oauth2.googleapis.com,DNS:aiplatform.googleapis.com" \
+  -addext "subjectAltName=DNS:api.anthropic.com,DNS:api.openai.com,DNS:fake-anthropic,DNS:bedrock.us-east-2.amazonaws.com,DNS:bedrock-runtime.us-east-2.amazonaws.com,DNS:oauth2.googleapis.com,DNS:aiplatform.googleapis.com" \
   -addext "basicConstraints=critical,CA:TRUE" \
   -addext "keyUsage=critical,digitalSignature,keyCertSign" \
   -addext "extendedKeyUsage=serverAuth" \

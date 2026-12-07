@@ -56,6 +56,11 @@ func catalogListingKeyMatcher(stack StackCatalog, file config.File, keys []strin
 			}
 		}
 	}
+	for _, provider := range file.Providers {
+		if provider.Type == "bedrock" {
+			return listingKeyMatcher(bedrockListingForms(keys))
+		}
+	}
 	return listingKeyMatcher(keys)
 }
 
@@ -75,8 +80,6 @@ func (c *CatalogHealthChecker) walkListing(ctx context.Context, p config.Resolve
 	base, path, pages := p.BaseURL, "models", 1
 	custom := base != ""
 	switch p.Type {
-	case "bedrock":
-		return HealthNotChecked, false, true
 	case "anthropic":
 		path, pages = "v1/models", listingAnthropicPages
 		if !custom {

@@ -327,6 +327,63 @@ describe('pages/CatalogPage', () => {
     expect(lastUpdate()[2]).toEqual({});
   });
 
+  test('validates Bedrock drawer primary and fallback targets without changing other providers', async () => {
+    signInAs(OrgRole.Admin, ALL);
+    const vertexTarget = storedVertex.spec.models.balanced.primary;
+    const otherTarget = { provider: 'openai', model: 'org/custom-model' };
+    const mixed: ModelCatalog = {
+      ...stored,
+      spec: {
+        providers: {
+          ...stored.spec.providers,
+          ...storedVertex.spec.providers,
+          aws: { type: 'bedrock', region: 'us-east-2' },
+        },
+        models: {
+          balanced: {
+            ...stored.spec.models.balanced,
+            primary: { provider: 'aws', model: 'amazon.nova-lite-v1:0' },
+            fallback: [{ provider: 'aws', model: 'us.anthropic.claude-sonnet-4-6' }, vertexTarget, otherTarget],
+          },
+        },
+      },
+    };
+    jest.mocked(getModelCatalog).mockResolvedValue(mixed);
+    await openPage();
+    fireEvent.click(card('aws').getByRole('button', { name: 'balanced' }));
+    const drawer = dialog();
+    const primary = drawer.getByRole('textbox', { name: 'Primary model' });
+    const fallback = drawer.getByRole('textbox', { name: 'Fallback 1 model' });
+    const vertexModel = drawer.getByRole('textbox', { name: 'Fallback 2 model' });
+    const save = drawer.getByRole('button', { name: 'Save model' });
+    const message = 'Enter a Bedrock model or inference profile ID or ARN.';
+
+    type(primary, 'org/not-a-bedrock-id');
+    type(fallback, 'arn:aws:bedrock:us-east-2:123456789012:provisioned-model/invalid');
+    fireEvent.click(save);
+    expect(drawer.getAllByText(message)).toHaveLength(2);
+    expect(updateModelCatalog).not.toHaveBeenCalled();
+
+    const profileARN = 'arn:aws:bedrock:us-east-2:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6';
+    type(primary, 'amazon.nova-lite-v1:0');
+    type(fallback, profileARN);
+    expect(drawer.queryByText(message)).not.toBeInTheDocument();
+    expect(drawer.getByRole('combobox', { name: 'Fallback 2 publisher' })).toHaveValue('Anthropic (Claude)');
+    type(vertexModel, 'anthropic/claude-sonnet-4-6');
+    fireEvent.click(save);
+    expect(drawer.getByText('Enter the model ID without a publisher or path.')).toBeInTheDocument();
+    expect(updateModelCatalog).not.toHaveBeenCalled();
+
+    type(drawer.getByRole('textbox', { name: 'Fallback 2 model' }), vertexTarget.model);
+    fireEvent.click(await drawer.findByRole('button', { name: 'Save model' }));
+    await waitFor(() => expect(updateModelCatalog).toHaveBeenCalledTimes(1));
+    expect(lastUpdate()[1].models.balanced).toMatchObject({
+      primary: { provider: 'aws', model: 'amazon.nova-lite-v1:0' },
+      fallback: [{ provider: 'aws', model: profileARN }, vertexTarget, otherTarget],
+    });
+    expect(lastUpdate()[2]).toEqual({});
+  });
+
   test('stores an Anthropic blocklist entry on Vertex without moving the publisher to the connection', async () => {
     signInAs(OrgRole.Admin, ALL);
     jest.mocked(getModelCatalog).mockResolvedValue({
@@ -379,6 +436,108 @@ describe('pages/CatalogPage', () => {
     expect(screen.getByText('1 not checked')).toBeInTheDocument();
     expect(screen.queryByText('No problems found')).not.toBeInTheDocument();
     expect(checkModelCatalogHealth).toHaveBeenCalledTimes(1);
+  });
+
+  test('shows Bedrock partial evidence and rotates the complete write-only bundle', async () => {
+    signInAs(OrgRole.Admin, ALL);
+    const bedrock = {
+      ...stored,
+      spec: {
+        providers: { aws: { type: 'bedrock', region: 'us-east-2' } },
+        models: { balanced: { name: 'Balanced', primary: { provider: 'aws', model: 'existing-profile' } } },
+      },
+      secure: { aws: { name: 'opaque-stored-reference' } },
+    };
+    jest.mocked(getModelCatalog).mockResolvedValue(bedrock);
+    jest.mocked(checkModelCatalogHealth).mockResolvedValue({
+      providers: { aws: 'partial' },
+      models: { balanced: { primary: 'ok', fallback: [] } },
+    });
+    jest.mocked(listProviderModels).mockResolvedValue({
+      status: 'partial',
+      modelIds: ['amazon.nova-lite-v1:0'],
+    });
+    await openPage();
+    const provider = card('aws');
+    expect(checkModelCatalogHealth).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Check health' }));
+    expect(await provider.findByText('Listing incomplete')).toBeInTheDocument();
+    expect(provider.getByText('Listed', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('No problems found')).not.toBeInTheDocument();
+    const picker = provider.getByRole('combobox', { name: 'Add a model to aws' });
+    fireEvent.click(picker);
+    expect(await provider.findByText(/Bedrock listing is incomplete/)).toBeInTheDocument();
+    expect(provider.getByRole('option', { name: 'amazon.nova-lite-v1:0' })).toBeInTheDocument();
+    type(picker, 'manual-profile');
+    fireEvent.click(provider.getByRole('button', { name: 'Add model' }));
+    expect(await provider.findByRole('listitem', { name: 'manual-profile' })).toBeInTheDocument();
+    expect(lastUpdate()[2]).toEqual({});
+
+    fireEvent.click(provider.getByRole('button', { name: 'Rotate credential' }));
+    expect(dialog().getByLabelText('AWS access key ID')).toHaveValue('');
+    expect(dialog().getByLabelText('AWS session token (optional)')).toHaveValue('');
+    type(dialog().getByLabelText('AWS access key ID'), 'new-fake-access');
+    type(dialog().getByLabelText('AWS secret access key'), 'new-fake-secret');
+    jest.mocked(updateModelCatalog).mockRejectedValueOnce({
+      status: 409,
+      data: { kind: 'Status', message: 'private-edit-error-sentinel' },
+    });
+    fireEvent.click(dialog().getByRole('button', { name: 'Rotate credential' }));
+    expect(
+      await dialog().findByText('The catalog changed while you were editing it. Reload and try again.')
+    ).toBeInTheDocument();
+    expect(screen.queryByText('private-edit-error-sentinel')).not.toBeInTheDocument();
+
+    jest.mocked(updateModelCatalog).mockRejectedValueOnce(new Error('private-response-sentinel'));
+    fireEvent.click(dialog().getByRole('button', { name: 'Rotate credential' }));
+    expect(await dialog().findByText(/Could not save the Bedrock credential/)).toBeInTheDocument();
+    expect(screen.queryByText('private-response-sentinel')).not.toBeInTheDocument();
+    fireEvent.click(dialog().getByRole('button', { name: 'Rotate credential' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(lastUpdate()[2]).toEqual({
+      aws: { create: '{"accessKeyId":"new-fake-access","secretAccessKey":"new-fake-secret"}' },
+    });
+    expect(checkModelCatalogHealth).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/opaque-stored-reference|new-fake-access|new-fake-secret/)).not.toBeInTheDocument();
+  });
+
+  test.each([true, false])('retains a saved compatible token setting of %s on ordinary edits', async (setting) => {
+    signInAs(OrgRole.Admin, ALL);
+    const compatible = {
+      type: 'openai-compatible',
+      baseURL: 'https://llm.example.com/v1',
+      useMaxCompletionTokens: setting,
+    };
+    const mixed: ModelCatalog = {
+      ...stored,
+      spec: {
+        ...stored.spec,
+        providers: { ...stored.spec.providers, local: compatible, aws: { type: 'bedrock', region: 'us-east-2' } },
+      },
+      secure: {
+        ...stored.secure,
+        local: { name: 'opaque-local-reference' },
+        aws: { name: 'opaque-bedrock-reference' },
+      },
+    };
+    jest.mocked(getModelCatalog).mockResolvedValue(mixed);
+    await openPage();
+
+    const aws = card('aws');
+    type(aws.getByRole('combobox', { name: 'Add a model to aws' }), 'manual-profile');
+    fireEvent.click(aws.getByRole('button', { name: 'Add model' }));
+    expect(await aws.findByRole('listitem', { name: 'manual-profile' })).toBeInTheDocument();
+    expect(lastUpdate()[1].providers.local).toEqual(compatible);
+    expect(lastUpdate()[2]).toEqual({});
+
+    const local = card('local');
+    const toggle = local.getByRole('switch', { name: 'Serve every model' });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(lastUpdate()[1].providers.local).toEqual({ ...compatible, serveAllModels: true });
+    expect(lastUpdate()[2]).toEqual({});
+    expect(checkModelCatalogHealth).not.toHaveBeenCalled();
+    expect(screen.queryByText(/opaque-(local|bedrock)-reference/)).not.toBeInTheDocument();
   });
 
   test('adds blocked IDs only in serve-every mode and keeps them removable while disabled', async () => {

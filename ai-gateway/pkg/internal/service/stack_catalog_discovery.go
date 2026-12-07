@@ -24,6 +24,11 @@ type discoveryInventoryKey struct {
 	revision, provider string
 }
 
+type savedCatalogDiscovery struct {
+	stack   StackCatalog
+	checked checkedStackCatalog
+}
+
 type catalogDiscoveryProbe struct {
 	name      string
 	vertexIDs []string
@@ -95,7 +100,7 @@ func (c *catalogDiscoveryListings) inventoryIDs(ctx context.Context, key discove
 
 func (c *catalogDiscoveryListings) appendUnlistedModels(
 	ctx context.Context, key discoveryInventoryKey, file config.File, keys []string,
-	resolveProvider func(string) config.ResolvedProvider, infos []catalog.ModelInfo, saved *StackCatalog,
+	resolveProvider func(string) config.ResolvedProvider, infos []catalog.ModelInfo, saved *savedCatalogDiscovery,
 ) []catalog.ModelInfo {
 	if len(file.Providers) == 0 {
 		return infos
@@ -113,7 +118,7 @@ func (c *catalogDiscoveryListings) appendUnlistedModels(
 	}
 	containsKey := listingKeyMatcher(keys)
 	if saved != nil {
-		containsKey = catalogListingKeyMatcher(*saved, file, keys)
+		containsKey = catalogListingKeyMatcher(saved.stack, file, keys)
 	}
 	probes := make([]catalogDiscoveryProbe, 0, healthMaxProviders)
 	for _, name := range slices.Sorted(maps.Keys(file.Providers)) {
@@ -134,6 +139,10 @@ func (c *catalogDiscoveryListings) appendUnlistedModels(
 			if len(probe.vertexIDs) == 0 {
 				continue
 			}
+		} else if p.Type == "bedrock" {
+			if saved == nil || !saved.checked.bedrock[name].HasKeys() {
+				continue
+			}
 		} else if !supportsCatalogListing(p.Type) {
 			continue
 		}
@@ -144,8 +153,8 @@ func (c *catalogDiscoveryListings) appendUnlistedModels(
 	}
 
 	inventories := c.inventories(ctx, key, probes, func(ctx context.Context, probe catalogDiscoveryProbe) (CatalogProviderModels, bool) {
-		if len(probe.vertexIDs) > 0 {
-			return c.checker.vertexInventory(ctx, file.Providers[probe.name], string(saved.Keys[probe.name]), probe.vertexIDs, containsKey)
+		if saved != nil {
+			return c.checker.inventoryFor(ctx, saved.stack, saved.checked, probe.name, probe.vertexIDs, containsKey)
 		}
 		return c.checker.inventory(ctx, resolveProvider(probe.name), containsKey)
 	})
@@ -158,9 +167,13 @@ func (c *catalogDiscoveryListings) appendUnlistedModels(
 			var description string
 			if len(probe.vertexIDs) > 0 {
 				selector = probe.name + "/" + vertexInventoryModelID(model)
-				allowed = slices.Contains(probe.vertexIDs, model) && file.AllowsStackUnlistedModel(probe.name, config.VertexPublisherAnthropic, model)
-				candidate = catalog.ConfiguredCandidate{ProviderInstance: probe.name, Provider: "vertex", ModelID: model, Publisher: config.VertexPublisherAnthropic}
+				if !slices.Contains(probe.vertexIDs, model) {
+					continue
+				}
+				candidate, allowed = savedUnlistedCandidate(file, probe.name, config.VertexPublisherAnthropic, model)
 				description = vertexDiscoveryHint
+			} else if saved != nil {
+				candidate, allowed = savedUnlistedCandidate(file, probe.name, "", model)
 			} else {
 				candidate, allowed = unlistedCandidate(file, probe.name, model)
 			}

@@ -30,6 +30,10 @@ function hasProviders(catalog?: ModelCatalog): boolean {
   return !!catalog && Object.keys(catalog.spec.providers).length > 0;
 }
 
+function containsBedrock(catalog?: ModelCatalog): boolean {
+  return !!catalog && Object.values(catalog.spec.providers).some((provider) => provider.type === ProviderType.Bedrock);
+}
+
 function summarizeHealth(health: CatalogHealth, catalog: ModelCatalog) {
   let problems = 0;
   let unchecked = 0;
@@ -71,14 +75,17 @@ function CatalogView({ name }: Props) {
   const healthGeneration = useRef(0);
   const inFlight = useRef(false);
   const checkOnArrival = useRef(false);
+  const invalidateHealth = useCallback(() => {
+    healthGeneration.current++;
+    inFlight.current = false;
+  }, []);
   const canCheckHealth = permissions.read && permissions.checkHealth && hasProviders(stored);
   const summary = canCheckHealth && health && stored ? summarizeHealth(health, stored) : undefined;
 
   const save = async ({ spec, secure }: CatalogChange) => {
     if (stored) {
       setStored(await updateModelCatalog(stored, spec, secure));
-      healthGeneration.current++;
-      inFlight.current = false;
+      invalidateHealth();
       setHealth(undefined);
       setHealthError(undefined);
       setChecking(false);
@@ -137,10 +144,14 @@ function CatalogView({ name }: Props) {
         const autoCheck = checkOnArrival.current;
         checkOnArrival.current = false;
         setStored(catalog);
+        setHealth(undefined);
+        setHealthError(undefined);
+        setChecking(false);
         if (
           autoCheck &&
           permissions.checkHealth &&
           hasProviders(catalog) &&
+          !containsBedrock(catalog) &&
           !Object.values(catalog.spec.providers).some((provider) => provider.type === ProviderType.Vertex)
         ) {
           void checkHealth();
@@ -150,8 +161,9 @@ function CatalogView({ name }: Props) {
     );
     return () => {
       current = false;
+      invalidateHealth();
     };
-  }, [checkHealth, name, permissions.checkHealth, permissions.read]);
+  }, [checkHealth, invalidateHealth, name, permissions.checkHealth, permissions.read]);
 
   const remove = async () => {
     setDeleting(false);
@@ -163,6 +175,7 @@ function CatalogView({ name }: Props) {
     }
   };
 
+  const bedrock = containsBedrock(stored);
   const canBrowse = permissions.read && permissions.update && permissions.listProviderModels;
   const body = () => {
     if (!permissions.read) {
@@ -186,9 +199,13 @@ function CatalogView({ name }: Props) {
                       <Badge
                         color={summary.problems === 0 ? 'darkgrey' : 'orange'}
                         text={
-                          summary.problems === 0
-                            ? 'No problems found'
-                            : `${summary.problems} ${summary.problems === 1 ? 'problem' : 'problems'}`
+                          bedrock
+                            ? summary.problems === 0
+                              ? 'Listing checks complete'
+                              : 'See listing results below'
+                            : summary.problems === 0
+                              ? 'No problems found'
+                              : `${summary.problems} ${summary.problems === 1 ? 'problem' : 'problems'}`
                         }
                       />
                     )}
@@ -198,6 +215,11 @@ function CatalogView({ name }: Props) {
               </div>
             )}
           </Stack>
+          {bedrock && canCheckHealth && health && (
+            <Text color="secondary">
+              Listing results do not verify inference access, model capabilities, billing, or quota.
+            </Text>
+          )}
           <CatalogEditor
             spec={stored.spec}
             keys={Object.keys(stored.secure ?? {})}

@@ -1,8 +1,13 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import { crc32 } from "node:zlib";
+import { setTimeout as delay } from "node:timers/promises";
 
 export const bedrockAuthority = "bedrock-runtime.us-east-2.amazonaws.com:443";
+export const bedrockControlAuthority = "bedrock.us-east-2.amazonaws.com:443";
+export const bedrockFoundation = "amazon.nova-lite-v1:0";
+export const bedrockFoundationARN = `arn:aws:bedrock:us-east-2::foundation-model/${bedrockFoundation}`;
+export const bedrockListedProfileID = "us.anthropic.claude-sonnet-4-6";
 export const bedrockProfile = "arn:aws:bedrock:us-east-2:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6";
 export const bedrockSignature = "synthetic-reasoning-signature";
 export const bedrockThought = "  synthetic reasoning  ";
@@ -52,6 +57,7 @@ function frame(type: string, value: object | string, exception = false) {
 
 export async function startBedrock() {
   const requests: FakeBedrockRequest[] = [];
+  const listings: Array<Pick<FakeBedrockRequest, 'path' | 'headers'>> = [];
   const state = {
     scenario: "success",
     release: undefined as (() => void) | undefined,
@@ -61,6 +67,11 @@ export async function startBedrock() {
   const usage = { inputTokens: 8, outputTokens: 4, totalTokens: 12, cacheReadInputTokens: 2 };
   const server = createServer(async (request, response) => {
     try {
+      if (request.method === "GET") {
+        listings.push({ path: request.url ?? "", headers: request.headers });
+        await list(request, response);
+        return;
+      }
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk as Buffer);
       const body = JSON.parse(Buffer.concat(chunks).toString());
@@ -71,6 +82,27 @@ export async function startBedrock() {
       response.destroy(error as Error);
     }
   });
+  async function list(request: IncomingMessage, response: ServerResponse) {
+    const auth = request.headers.authorization ?? "";
+    const url = new URL(request.url ?? "/", "http://fixture.invalid");
+    const signed = /^AWS4-HMAC-SHA256 Credential=([^/]+)\/\d{8}\/us-east-2\/bedrock\/aws4_request,/.exec(auth);
+    const access = signed?.[1] ?? "";
+    const send = (code: number, body: object) => response.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(body));
+    if (!access || access.includes("-denied-") || (access.includes("-partial-") && url.pathname === "/inference-profiles")) {
+      send(403, { message: "bedrock-test-private-denial" });
+      return;
+    }
+    if (access.includes("-delayed-") && url.pathname === "/foundation-models") await delay(300);
+    if (url.pathname === "/foundation-models" && url.search === "?byOutputModality=TEXT") {
+      send(200, { modelSummaries: [{ modelId: bedrockFoundation, modelArn: bedrockFoundationARN }] });
+    } else if (url.pathname === "/inference-profiles" && url.search === "?maxResults=100") {
+      send(200, { inferenceProfileSummaries: [], nextToken: "A+/=%" });
+    } else if (url.pathname === "/inference-profiles" && url.search === "?maxResults=100&nextToken=A%2B%2F%3D%25") {
+      send(200, { inferenceProfileSummaries: [{ inferenceProfileId: bedrockListedProfileID, inferenceProfileArn: bedrockProfile }], nextToken: null });
+    } else {
+      send(400, { message: "unexpected list operation" });
+    }
+  }
   async function reply(response: ServerResponse, stream: boolean, body: FakeBedrockRequest["body"], headers: IncomingMessage["headers"]) {
     const scenario = state.scenario;
     const options = {
@@ -198,6 +230,7 @@ export async function startBedrock() {
   return {
     url: `http://127.0.0.1:${address.port}`,
     requests,
+    listings,
     state,
     async stop() {
       state.release?.();

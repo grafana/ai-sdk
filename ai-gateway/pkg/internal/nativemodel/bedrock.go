@@ -64,7 +64,15 @@ func (w *bedrockWorkload) Retrieve(ctx context.Context) (aws.Credentials, error)
 }
 
 func bedrockAuthority(region string) string {
-	suffix := "amazonaws.com"
+	return "bedrock-runtime." + region + "." + bedrockPartitionSuffix(region)
+}
+
+// BedrockControlPlaneAuthority returns the regional authority for a checked AWS region.
+func BedrockControlPlaneAuthority(region string) string {
+	return "bedrock." + region + "." + bedrockPartitionSuffix(region)
+}
+
+func bedrockPartitionSuffix(region string) string {
 	for _, partition := range []struct{ prefix, suffix string }{
 		{"cn-", "amazonaws.com.cn"},
 		{"us-iso-", "c2s.ic.gov"},
@@ -74,11 +82,10 @@ func bedrockAuthority(region string) string {
 		{"eusc-", "amazonaws.eu"},
 	} {
 		if strings.HasPrefix(region, partition.prefix) {
-			suffix = partition.suffix
-			break
+			return partition.suffix
 		}
 	}
-	return "bedrock-runtime." + region + "." + suffix
+	return "amazonaws.com"
 }
 
 // NewBedrock constructs a regional Bedrock Converse candidate over the shared client.
