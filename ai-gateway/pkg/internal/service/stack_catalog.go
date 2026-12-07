@@ -211,7 +211,7 @@ func (lister StackCatalogLister) ListModels(ctx context.Context) ([]catalog.Mode
 		key := discoveryInventoryKey{catalog: healthCatalogID{caller.Namespace, stack.Name}, revision: stack.ResourceVersion}
 		infos = lister.listings.appendUnlistedModels(ctx, key, file, keys, func(name string) config.ResolvedProvider {
 			return resolveStackProvider(file.Providers[name], stack, name)
-		}, infos)
+		}, infos, &stack)
 	}
 	return infos, nil
 }

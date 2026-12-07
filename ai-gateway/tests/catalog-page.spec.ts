@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import type { APIRequestContext, Page, Request, Response } from '@playwright/test';
 import { test, expect, BROWSER_ROLES } from './fixtures';
 import { API_GROUP, API_VERSION, catalogPageURL, prefixRoute, ROUTES } from '../src/constants';
@@ -290,6 +291,112 @@ test.describe('model catalog page', () => {
     expect(Object.keys(stored.secure.anthropic)).toEqual(['name']);
     await expect(lastProvider).toBeDisabled();
     await watch.nowhere(key);
+  });
+
+  test('an Admin manages Vertex credentials and can enter an unlisted Claude ID manually', async ({
+    gotoPage,
+    page,
+  }) => {
+    const name = uniqueName();
+    const key = () =>
+      generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' });
+    const privateKey = key();
+    const replacement = key();
+    const account = 'e2e-saved-vertex-picker@example.invalid';
+    const rotated = 'e2e-saved-vertex-picker-refused@example.invalid';
+    await gotoPage(`/${ROUTES.Catalogs}`);
+    await page.getByRole('link', { name: 'New catalog' }).click();
+    const watch = keyWatch(page);
+    const probes: string[] = [];
+    page.on('request', (request) => {
+      const { pathname } = new URL(request.url());
+      if (
+        pathname.includes(`${CATALOGS}/`) &&
+        /\/(health|available-models|config|language-model|messages|completions)$/.test(pathname)
+      ) {
+        probes.push(request.url());
+      }
+    });
+    await page.getByRole('radio', { name: 'Google Vertex AI' }).check();
+    await expect(page.getByText(/Claude via Anthropic/)).toBeVisible();
+    await page.getByRole('textbox', { name: /^Catalog name/ }).fill(name);
+    await page.getByLabel('Google Cloud project').fill('e2e-saved-project');
+    await page.getByLabel('Vertex location').fill('global');
+    await page.getByLabel('Service-account email').fill(account);
+    await page.getByLabel('Service-account private key').fill(privateKey);
+    await page.getByRole('button', { name: 'Create catalog' }).click();
+    await expect(card(page, 'vertex')).toBeVisible();
+    const provider = card(page, 'vertex');
+    await provider.getByRole('button', { name: 'Edit connection' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Vertex location').fill('us-east5');
+    const edit = page.waitForResponse((response) => isCatalogWrite('PUT', name)(response.request()));
+    await dialog.getByRole('button', { name: 'Save connection' }).click();
+    expect((await edit).request().postDataJSON()).not.toHaveProperty('secure');
+    await expect(provider.getByText('e2e-saved-project · us-east5')).toBeVisible();
+    const blockInput = provider.getByRole('combobox', { name: 'Add a blocked model ID' });
+    const blockHint = provider.getByText('Suggestions don’t verify project access.');
+    const blockButton = provider.getByRole('button', { name: 'Add blocked ID' });
+    await expect(blockInput).toHaveAccessibleDescription('Suggestions don’t verify project access.');
+    for (const element of [blockInput, blockHint, blockButton]) {
+      await expect(element).toBeVisible();
+    }
+    const inputBox = (await blockInput.boundingBox())!;
+    const hintBox = (await blockHint.boundingBox())!;
+    const buttonBox = (await blockButton.boundingBox())!;
+    expect(hintBox.y).toBeGreaterThanOrEqual(inputBox.y + inputBox.height);
+    expect(hintBox.x).toBeLessThan(inputBox.x + inputBox.width);
+    expect(buttonBox.x).toBeGreaterThanOrEqual(inputBox.x + inputBox.width);
+    expect(Math.abs(buttonBox.y - inputBox.y)).toBeLessThan(inputBox.height / 2);
+
+    await provider.getByRole('switch', { name: 'Serve every model' }).press('Space');
+    const model = provider.getByRole('combobox', { name: 'Add a model to vertex' });
+    await expect(model).toBeVisible();
+    expect(probes).toEqual([]);
+    const expectPicker = () =>
+      page.waitForResponse((response) => isCatalogWrite('POST', `${name}/available-models`)(response.request()));
+    const listed = expectPicker();
+    await model.click();
+    const listing = await listed;
+    expect(listing.request().postData()).toBeNull();
+    expect(await listing.json()).toEqual({ status: 'ok', modelIds: ['claude-opus-4-6', 'claude-test-future'] });
+    await expect(provider.getByRole('option', { name: 'claude-opus-4-6' })).toBeVisible();
+    await expect(provider.getByRole('option', { name: 'claude-test-future', exact: true })).toBeVisible();
+    await expect(provider.getByText('Suggestions don’t verify project access.')).toBeVisible();
+    await expect(model).toHaveAccessibleDescription('Suggestions don’t verify project access.');
+    await expect(provider.getByRole('status')).toHaveCount(0);
+    await expect(provider.getByText(/Anthropic publisher listing|listing is incomplete/i)).toHaveCount(0);
+    await expect(provider.getByRole('option', { name: 'claude-haiku-4-5@20251001' })).toHaveCount(0);
+    await model.press('Escape');
+    await provider.getByRole('button', { name: 'Replace credential' }).click();
+    await expect(dialog.getByLabel('Service-account private key')).toHaveValue('');
+    await dialog.getByLabel('Service-account email').fill(rotated);
+    await dialog.getByLabel('Service-account private key').fill(replacement);
+    await dialog.getByRole('button', { name: 'Save credential' }).click();
+    await expect(dialog).not.toBeVisible();
+    expect(probes).toHaveLength(1);
+    for (const credential of [account, rotated, privateKey, replacement, 'PRIVATE KEY']) {
+      await watch.nowhere(credential);
+    }
+    await page.reload();
+    await expect(model).toBeVisible();
+    expect(probes).toHaveLength(1);
+    const refused = expectPicker();
+    await model.click();
+    expect(await (await refused).json()).toEqual({ status: 'refused', modelIds: [] });
+    await expect(provider.getByRole('status')).toHaveText('Could not list models. Enter a model ID manually.');
+    const added = page.waitForRequest(isCatalogWrite('PUT', name));
+    await addModel(page, 'vertex', 'claude-manual@20251201');
+    expect((await added).postDataJSON().spec.models['claude-manual@20251201'].primary).toEqual({
+      provider: 'vertex',
+      publisher: 'anthropic',
+      model: 'claude-manual@20251201',
+    });
+    expect(probes.map((url) => new URL(url).pathname.split('/').at(-1))).toEqual([
+      'available-models',
+      'available-models',
+    ]);
+    await expect(page.locator('body')).not.toContainText('PRIVATE KEY');
   });
 
   test('an Admin edits a catalog one change at a time and keeps or replaces its key', async ({

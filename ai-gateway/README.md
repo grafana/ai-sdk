@@ -346,10 +346,12 @@ and best-effort, and provider failures do not hide configured models. An ID
 can be callable even if discovery omits it, as long as both the full selector
 and its backend ID fit the model ID format. Discovery reuses provider inventory
 for up to 30 seconds per catalog revision. The next admitted discovery after
-saving the catalog fetches fresh inventory. Admitted health and model-picker
-actions query providers with supported listings live. Unsupported listings
-return `notChecked`; busy actions return `429` without provider requests.
-These actions use separate admission from discovery.
+saving the catalog fetches fresh inventory. Discovery checks cached rows
+before admitting missing inventories. Health and model-picker actions are
+live and share admission separate from discovery: busy actions return `429`
+without provider requests, and unsupported listings return `notChecked`.
+Opening the saved Vertex picker reads the Anthropic publisher listing. It
+does not check project access or call a model.
 
 ### Custom endpoints
 

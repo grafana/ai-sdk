@@ -3,7 +3,7 @@ import { Alert, Button, Field, IconButton, Input, Stack, Switch, Text } from '@g
 import { errorMessage, ProviderModelListing } from '../../api/modelCatalogs';
 import { Provider } from '../../generated/modelcatalog/v1alpha1/types.spec.gen';
 import { ModelPicker } from './ModelPicker';
-import { publicIDError } from './catalogSpec';
+import { ProviderType, publicIDError, VERTEX_ANTHROPIC, vertexModelIDError } from './catalogSpec';
 
 interface Props {
   name: string;
@@ -22,11 +22,15 @@ export function ProviderServingSettings({ name, provider, readOnly, listModels, 
   const [error, setError] = useState<string>();
   const serveAllModels = provider.serveAllModels === true;
   const blocklist = provider.modelBlocklist ?? [];
-  const inputError = blocklist.includes(modelID)
+  const vertex = provider.type === ProviderType.Vertex;
+  const blockedID = vertex ? `${VERTEX_ANTHROPIC}/${modelID}` : modelID;
+  const inputError = blocklist.includes(blockedID)
     ? 'This ID is already blocked.'
     : modelID === ''
       ? undefined
-      : publicIDError(modelID);
+      : vertex
+        ? vertexModelIDError(modelID)
+        : publicIDError(modelID);
   const canAdd = serveAllModels && modelID !== '' && !inputError;
 
   if (readOnly) {
@@ -64,7 +68,7 @@ export function ProviderServingSettings({ name, provider, readOnly, listModels, 
   };
 
   const addBlockedID = async () => {
-    if (canAdd && (await save({ ...provider, modelBlocklist: [...blocklist, modelID] }))) {
+    if (canAdd && (await save({ ...provider, modelBlocklist: [...blocklist, blockedID] }))) {
       setModelID('');
     }
   };
@@ -84,7 +88,7 @@ export function ProviderServingSettings({ name, provider, readOnly, listModels, 
       <Field
         label="Serve every model"
         htmlFor={switchID}
-        description={`Apps can request unlisted models as ${name}/<model-id>. The selector and model ID must fit the model ID format and the model must not be blocked.`}
+        description={`Apps can request unlisted models as ${name}/${vertex ? `${VERTEX_ANTHROPIC}/` : ''}<model-id>. The selector and model ID must fit the model ID format and the model must not be blocked.`}
       >
         <Switch
           id={switchID}
@@ -99,7 +103,9 @@ export function ProviderServingSettings({ name, provider, readOnly, listModels, 
           label="Blocked model IDs"
           description={
             serveAllModels
-              ? 'Choose or enter an exact provider model ID. Adding or removing an ID saves immediately.'
+              ? vertex
+                ? 'Choose or enter an exact Claude model ID. Changes save immediately.'
+                : 'Choose or enter an exact provider model ID. Adding or removing an ID saves immediately.'
               : 'These IDs still cannot be added as listed models. Remove an ID here to allow it.'
           }
           invalid={serveAllModels && inputError !== undefined}
@@ -116,6 +122,7 @@ export function ProviderServingSettings({ name, provider, readOnly, listModels, 
                     onChange={setModelID}
                     disabled={saving}
                     listModels={listModels}
+                    vertex={vertex}
                   />
                 ) : (
                   <Input

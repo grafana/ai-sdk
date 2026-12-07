@@ -278,8 +278,9 @@ Discovery SHALL use the checked catalog's keys and bounded listing transport onl
 - **THEN** discovery SHALL still return all configured rows and any eligible IDs already collected within the budget, without upstream error details
 
 #### Scenario: Inventory echoes a key
-- **WHEN** a provider lists an ID that contains a saved key or its header form
-- **THEN** discovery SHALL NOT publish the ID or follow a continuation cursor containing that key
+- **WHEN** an untrusted listing ID or continuation cursor contains a saved key, its header form, or a decoded credential field from any known Vertex account in the checked parent
+- **THEN** discovery SHALL NOT publish the ID or follow that cursor
+- **AND** protection SHALL be local to listing in that catalog, not a reason to contact any additional provider or cache credential material
 
 #### Scenario: Discovery is busy
 - **WHEN** another discovery for the catalog is active or the process-wide discovery slots are occupied
@@ -291,13 +292,13 @@ Discovery SHALL use the checked catalog's keys and bounded listing transport onl
 - **THEN** discovery SHALL return the eligible cached rows alongside configured rows without taking a slot or contacting a provider
 
 #### Scenario: Catalog includes Vertex without inventory
-- **WHEN** a valid catalog includes a saved Vertex provider, with or without unlisted serving enabled
-- **THEN** discovery SHALL include its configured rows without contacting Google or returning any Vertex inventory rows
-- **AND** listing for other eligible providers in that catalog SHALL be unaffected
+- **WHEN** an eligible Vertex mapping is unavailable or a Vertex probe has no usable listing
+- **THEN** discovery SHALL preserve configured Vertex rows and listing for other providers
+- **AND** if no mapping is available for the location it SHALL NOT probe that Vertex instance
 
 #### Scenario: Future Vertex inventory contains an effectively blocked ID
-- **WHEN** a supported Vertex listing becomes available and returns an ID blocked by the instance's exact or resolved-ID comparison
-- **THEN** discovery SHALL omit the qualified row, using the same blocklist checks as unlisted invocation
+- **WHEN** a qualifying publisher listing returns a row that maps to an effectively blocked ID
+- **THEN** discovery SHALL omit the qualified row using the same blocklist checks as unlisted invocation
 
 ### Requirement: Short catalog discovery inventory cache
 Discovery SHALL cache complete and partial provider inventories for 30 seconds in process, keyed by namespace, catalog name, resource version and provider instance. It SHALL NOT cache a listing if any requested page fails or if the request has no verified revision. The cache SHALL retain at most 128 entries and evict expired entries before evicting the oldest. Health and provider inventory actions SHALL remain live and uncached.
@@ -309,6 +310,36 @@ Discovery SHALL cache complete and partial provider inventories for 30 seconds i
 #### Scenario: Catalog changes or inventory expires
 - **WHEN** discovery sees a new resource version or an expired entry
 - **THEN** discovery SHALL obtain inventory on demand using the current catalog, including its current key
+
+### Requirement: Qualified Vertex discovery requires observed and mapped inventory
+Within existing discovery limits, discovery SHALL use the saved identity and fixed publisher endpoint to list Vertex only for opted-in instances with a documented model mapping for their location. Each qualified hint SHALL require an observed Anthropic publisher row or same-revision cached evidence and a documented mapping to an exact Claude invocation ID at the saved location. It SHALL use bounded pagination only as needed.
+
+#### Scenario: Server observes an eligible model
+- **WHEN** unlisted serving is enabled and an observed row maps unambiguously to a documented Claude ID for the saved location
+- **THEN** catalog `config` SHALL publish `<instance>/anthropic/<model>` with candidate provider `vertex`, publisher `anthropic`, the bare provider model ID and the unchecked publisher hint description
+
+#### Scenario: Project data does not substantiate an exact ID
+- **WHEN** no listing row is observed, a row or version is ambiguous, or the model is not documented for the saved location
+- **THEN** discovery SHALL omit the unsubstantiated hint, retain the configured rows and not restrict manual invocation
+- **AND** neither the generic publisher `versionId` nor a documented picker example without listing evidence SHALL produce a row
+
+#### Scenario: Opt-out, shadow or blocklist
+- **WHEN** unlisted serving is off, a configured ID or alias shadows the selector, or the instance blocks the literal or resolved model ID in the Anthropic publisher
+- **THEN** discovery SHALL omit the unlisted row
+- **AND** it SHALL check these conditions for mapped IDs before allocating probe slots
+- **AND** when no eligible ID remains it SHALL NOT exchange a token or contact the publisher endpoint for that instance
+
+#### Scenario: Vertex publisher page contains a cursor but no rows
+- **WHEN** the publisher listing returns a usable ProtoJSON object with a safe continuation cursor and no publisher rows
+- **THEN** discovery SHALL follow the cursor within the existing bounds only if an eligible ID is still missing
+
+#### Scenario: Vertex inventory contains an effectively blocked ID
+- **WHEN** a mapped ID is blocked by the named Vertex instance's exact or resolved-ID comparison
+- **THEN** discovery SHALL omit the qualified row, using the same blocklist checks as unlisted invocation
+
+#### Scenario: Cached inventory and rotation
+- **WHEN** another request uses the same verified revision, or the account is rotated or the destination edited
+- **THEN** only a cache hit for the exact namespace, catalog, revision and instance MAY avoid a new probe; old-revision inventory SHALL NOT be used after the update
 
 ### Requirement: Operator discovery of qualified selectors
 

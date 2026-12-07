@@ -83,7 +83,8 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 	probeNames := make([]string, 0, min(len(names), healthMaxProviders))
 	for _, name := range names {
 		targets[name] = make(map[string]struct{})
-		if len(probeNames) < healthMaxProviders && supportsCatalogListing(file.Providers[name].Type) {
+		providerType := file.Providers[name].Type
+		if len(probeNames) < healthMaxProviders && (supportsCatalogListing(providerType) || providerType == "vertex") {
 			probeNames = append(probeNames, name)
 		}
 	}
@@ -94,14 +95,19 @@ func (c *CatalogHealthChecker) Check(ctx context.Context, namespace string, stac
 		}
 	}
 
-	containsKey := listingKeyMatcher(keys)
+	containsKey := catalogListingKeyMatcher(stack, file, keys)
 	results := make([]providerHealth, len(probeNames))
 	var workers sync.WaitGroup
 	for worker := range min(healthProviderWorkers, len(results)) {
 		workers.Go(func() {
 			for i := worker; i < len(results) && ctx.Err() == nil; i += healthProviderWorkers {
 				name := probeNames[i]
-				results[i] = c.list(ctx, resolveStackProvider(file.Providers[name], stack, name), targets[name], containsKey)
+				configured := file.Providers[name]
+				if configured.Type == "vertex" {
+					results[i] = c.vertexHealth(ctx, configured, string(stack.Keys[name]))
+				} else {
+					results[i] = c.list(ctx, resolveStackProvider(configured, stack, name), targets[name], containsKey)
+				}
 			}
 		})
 	}

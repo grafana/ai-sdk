@@ -87,7 +87,7 @@ flowchart LR
   discovery --> inventory
   inventory -->|cache miss| probeAdmission --> listing
   health --> listing
-  listing -->|model listings only| apis
+  listing -->|model listings and saved Vertex OAuth| apis
   host -->|namespace inference| pw
   host -->|namespace inference| chat --> runtime
   host -->|namespace inference| messages --> runtime
@@ -145,20 +145,16 @@ version and the keys with the call. The Gateway checks that this parent is the
 catalog the path names before anything else, then decides catalog access. Its
 selector builds that catalog's models for the call with `SelectStackCatalog`,
 and discovery lists it without building models. Discovery can add qualified
-IDs from providers that serve unlisted models. This lookup, health, and the
-provider model ID field's suggestions share the same catalog checks, saved
-keys, and bounded listing transport, outside the execution pipeline. Discovery
-checks its 30-second inventory cache before taking an admission slot to fetch
-missing inventories. Stack discovery caches by catalog revision; operator
-inventory is scoped to the startup catalog and uses a separate discovery slot.
-Health and suggestions use their own shared admission and
-stay uncached. Health reports provider statuses even before models are configured
-and target statuses only for configured primaries and fallbacks.
-The operator catalog also resolves eligible `instance/model` selectors after
-listed lookup misses, using only the opted-in startup account. The namespace
-`config` route can include the same eligible IDs from its provider inventory.
-Without the `model_catalog` setting, the operator catalog is empty: the
-namespace routes list no models and every model ID is not found. The `Middleware` spec has
+IDs from providers that serve unlisted models. Discovery checks the 30-second
+inventory cache before admitting missing inventories. Stack discovery scopes
+that cache by catalog revision; operator inventory is scoped to the startup
+catalog and uses separate admission. Health and writer inventory share
+admission, are live and uncached, and refuse busy requests before provider I/O.
+The saved Vertex picker reads publisher IDs without a regional filter or an
+invocation check. Explicit Vertex health reads one publisher page and leaves
+model targets unchecked. The operator catalog can resolve opted-in direct
+provider selectors after listed lookup; operator Vertex stays listed-only.
+Without `model_catalog`, the namespace routes list no models. The `Middleware` spec has
 one typed member per public tenant type in the `tenanttype` registry, and its
 validator checks each member against the tenant extensions the distribution
 implements. The registry holds `default-instructions` and `default-settings`,
@@ -315,9 +311,11 @@ sequenceDiagram
    Saved Vertex passes only the bare model ID to the native adapter, with a
    call-scoped token source built from the named instance's decrypted
    service-account credential. No operator credential or deployment identity
-   is used. Discovery returns listed Vertex rows but does not probe Vertex
-   inventory. Providers that support custom endpoints still require an entry
-   in the operator's `custom_endpoints` list before model construction.
+   is used. Saved discovery can add qualified Vertex hints from observed rows with
+   documented IDs at the saved location, after opt-in, shadow and blocklist
+   checks. Operator discovery does not probe Vertex. Providers that support
+   custom endpoints still require an entry in the operator's `custom_endpoints`
+   list before model construction.
    Every selection names its
    source, `operator-catalog`,
    `stack-catalog` or `request-byok`. Invalid or unknown
@@ -827,8 +825,8 @@ and the verified token, not from a caller choosing a different model name:
   or service acting alone whose token covers the namespace gets catalog access,
   whatever the `access_mode`; Grafana's declared checks decide who may invoke.
   Catalog discovery keeps configured models and adds eligible qualified IDs
-  from opted-in providers' listings when available. Listed IDs and aliases take
-  precedence. Otherwise, use `instance/model` for direct providers or
+  from opted-in providers' listings when available. Listed IDs and aliases
+  take precedence. Otherwise, use `instance/model` for direct providers or
   `instance/anthropic/model` for Vertex. An opted-in instance can serve an
   unblocked selector within the public ID bounds even when discovery does not
   list it. The selector uses only that catalog and the keys Grafana decrypted

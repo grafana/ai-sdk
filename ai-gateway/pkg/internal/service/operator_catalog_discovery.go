@@ -29,5 +29,5 @@ func (lister operatorCatalogLister) ListModels(ctx context.Context) ([]catalog.M
 	key := discoveryInventoryKey{revision: "startup"}
 	return lister.listings.appendUnlistedModels(ctx, key, lister.unlisted, lister.keys, func(name string) config.ResolvedProvider {
 		return lister.accounts[name]
-	}, infos), nil
+	}, infos, nil), nil
 }

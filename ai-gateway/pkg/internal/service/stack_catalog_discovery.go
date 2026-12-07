@@ -24,6 +24,11 @@ type discoveryInventoryKey struct {
 	revision, provider string
 }
 
+type catalogDiscoveryProbe struct {
+	name      string
+	vertexIDs []string
+}
+
 type discoveryInventoryEntry struct {
 	modelIDs  []string
 	expiresAt time.Time
@@ -72,16 +77,16 @@ func (c *catalogDiscoveryListings) remember(key discoveryInventoryKey, modelIDs 
 	c.entries[key] = discoveryInventoryEntry{modelIDs: modelIDs, expiresAt: now.Add(discoveryInventoryTTL)}
 }
 
-func (c *catalogDiscoveryListings) inventoryIDs(ctx context.Context, key discoveryInventoryKey, provider config.ResolvedProvider, containsKey func(string) bool) []string {
+func (c *catalogDiscoveryListings) inventoryIDs(ctx context.Context, key discoveryInventoryKey, load func(context.Context) (CatalogProviderModels, bool)) []string {
 	if key.revision != "" {
-		if modelIDs, ok := c.cached(key); ok {
-			return modelIDs
+		if ids, ok := c.cached(key); ok {
+			return ids
 		}
 	}
 	if ctx.Err() != nil {
 		return nil
 	}
-	result, cacheable := c.checker.inventory(ctx, provider, containsKey)
+	result, cacheable := load(ctx)
 	if key.revision != "" && cacheable {
 		c.remember(key, result.ModelIDs)
 	}
@@ -90,7 +95,7 @@ func (c *catalogDiscoveryListings) inventoryIDs(ctx context.Context, key discove
 
 func (c *catalogDiscoveryListings) appendUnlistedModels(
 	ctx context.Context, key discoveryInventoryKey, file config.File, keys []string,
-	resolveProvider func(string) config.ResolvedProvider, infos []catalog.ModelInfo,
+	resolveProvider func(string) config.ResolvedProvider, infos []catalog.ModelInfo, saved *StackCatalog,
 ) []catalog.ModelInfo {
 	if len(file.Providers) == 0 {
 		return infos
@@ -107,29 +112,62 @@ func (c *catalogDiscoveryListings) appendUnlistedModels(
 		return infos
 	}
 	containsKey := listingKeyMatcher(keys)
-	names := make([]string, 0, healthMaxProviders)
+	if saved != nil {
+		containsKey = catalogListingKeyMatcher(*saved, file, keys)
+	}
+	probes := make([]catalogDiscoveryProbe, 0, healthMaxProviders)
 	for _, name := range slices.Sorted(maps.Keys(file.Providers)) {
 		p := file.Providers[name]
-		if p.ServeAllModels && supportsCatalogListing(p.Type) && !containsKey(name) && !containsKey(providerSlug(p.Type, p.ProviderName)) {
-			names = append(names, name)
-			if len(names) == healthMaxProviders {
-				break
+		if !p.ServeAllModels || containsKey(name) || containsKey(providerSlug(p.Type, p.ProviderName)) {
+			continue
+		}
+		probe := catalogDiscoveryProbe{name: name}
+		if saved != nil && p.Type == "vertex" {
+			for _, id := range vertexDiscoveryIDs(p.Location) {
+				selector := name + "/" + vertexInventoryModelID(id)
+				if _, shadowed := listed[selector]; !shadowed &&
+					!containsKey(selector) && !containsKey(vertexPublisherPrefix+id) &&
+					file.AllowsStackUnlistedModel(name, config.VertexPublisherAnthropic, id) {
+					probe.vertexIDs = append(probe.vertexIDs, id)
+				}
 			}
+			if len(probe.vertexIDs) == 0 {
+				continue
+			}
+		} else if !supportsCatalogListing(p.Type) {
+			continue
+		}
+		probes = append(probes, probe)
+		if len(probes) == healthMaxProviders {
+			break
 		}
 	}
 
-	inventories := c.inventories(ctx, key, names, resolveProvider, containsKey)
+	inventories := c.inventories(ctx, key, probes, func(ctx context.Context, probe catalogDiscoveryProbe) (CatalogProviderModels, bool) {
+		if len(probe.vertexIDs) > 0 {
+			return c.checker.vertexInventory(ctx, file.Providers[probe.name], string(saved.Keys[probe.name]), probe.vertexIDs, containsKey)
+		}
+		return c.checker.inventory(ctx, resolveProvider(probe.name), containsKey)
+	})
 	for i, inventory := range inventories {
+		probe := probes[i]
 		for _, model := range inventory {
-			selector := names[i] + "/" + model
-			if _, shadowed := listed[selector]; shadowed || containsKey(selector) {
+			selector := probe.name + "/" + model
+			var candidate catalog.ConfiguredCandidate
+			var allowed bool
+			var description string
+			if len(probe.vertexIDs) > 0 {
+				selector = probe.name + "/" + vertexInventoryModelID(model)
+				allowed = slices.Contains(probe.vertexIDs, model) && file.AllowsStackUnlistedModel(probe.name, config.VertexPublisherAnthropic, model)
+				candidate = catalog.ConfiguredCandidate{ProviderInstance: probe.name, Provider: "vertex", ModelID: model, Publisher: config.VertexPublisherAnthropic}
+				description = vertexDiscoveryHint
+			} else {
+				candidate, allowed = unlistedCandidate(file, probe.name, model)
+			}
+			if _, shadowed := listed[selector]; !allowed || shadowed || containsKey(selector) {
 				continue
 			}
-			candidate, allowed := unlistedCandidate(file, names[i], model)
-			if !allowed {
-				continue
-			}
-			infos = append(infos, catalog.ModelInfo{ID: selector, Name: model, Candidates: []catalog.ConfiguredCandidate{candidate}})
+			infos = append(infos, catalog.ModelInfo{ID: selector, Name: model, Description: description, Candidates: []catalog.ConfiguredCandidate{candidate}})
 			remaining--
 			if remaining == 0 {
 				return infos
@@ -140,14 +178,14 @@ func (c *catalogDiscoveryListings) appendUnlistedModels(
 }
 
 func (c *catalogDiscoveryListings) inventories(
-	ctx context.Context, key discoveryInventoryKey, names []string,
-	resolveProvider func(string) config.ResolvedProvider, containsKey func(string) bool,
+	ctx context.Context, key discoveryInventoryKey, probes []catalogDiscoveryProbe,
+	load func(context.Context, catalogDiscoveryProbe) (CatalogProviderModels, bool),
 ) [][]string {
-	inventories := make([][]string, len(names))
+	inventories := make([][]string, len(probes))
 	var missing []int
-	for i, name := range names {
+	for i, probe := range probes {
 		providerKey := key
-		providerKey.provider = name
+		providerKey.provider = probe.name
 		if key.revision != "" {
 			if ids, cached := c.cached(providerKey); cached {
 				inventories[i] = ids
@@ -169,8 +207,11 @@ func (c *catalogDiscoveryListings) inventories(
 			for offset := worker; offset < len(missing) && ctx.Err() == nil; offset += healthProviderWorkers {
 				i := missing[offset]
 				providerKey := key
-				providerKey.provider = names[i]
-				inventories[i] = c.inventoryIDs(ctx, providerKey, resolveProvider(names[i]), containsKey)
+				probe := probes[i]
+				providerKey.provider = probe.name
+				inventories[i] = c.inventoryIDs(ctx, providerKey, func(ctx context.Context) (CatalogProviderModels, bool) {
+					return load(ctx, probe)
+				})
 			}
 		})
 	}
