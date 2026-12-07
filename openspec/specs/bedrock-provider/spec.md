@@ -78,22 +78,28 @@ The provider SHALL expose a single constructor `New(modelID string, opts ...Opti
 
 ### Requirement: AWS authentication
 
-Without a bearer token, the provider SHALL SigV4-sign outbound POST requests with bodies using configured `aws.CredentialsProvider` credentials or the AWS SDK v2 default chain. Bodyless or non-POST requests MUST be unsigned. Per request, `WithSigningService` SHALL override host inference: `bedrock-mantle.<region>.api.aws` selects `bedrock-mantle`; other hosts select `bedrock`. Service resolution MUST NOT affect bearer authentication.
+Without a bearer token, or when explicitly configured for SigV4 only, the provider SHALL SigV4-sign outbound POST requests with bodies using configured `aws.CredentialsProvider` credentials or the AWS SDK v2 default chain. Bodyless or non-POST requests MUST be unsigned. Per request, `WithSigningService` SHALL override host inference: `bedrock-mantle.<region>.api.aws` selects `bedrock-mantle`; other hosts select `bedrock`. Service resolution MUST NOT affect bearer authentication.
 
 #### Scenario: Default credential chain
 
-- **WHEN** the consumer constructs the provider without `WithCredentials` or `WithBearerToken`
+- **WHEN** the consumer constructs the provider without `WithCredentials` or `WithBearerToken` and no bearer token is selected
 - **THEN** the provider uses AWS SDK v2's default credential resolution (env vars, shared config, EC2/IRSA, etc.) at request time
 
 #### Scenario: Explicit credentials provider
 
-- **WHEN** the consumer passes `WithCredentials(cp)` where `cp` is an `aws.CredentialsProvider`
+- **WHEN** the consumer passes `WithCredentials(cp)` where `cp` is an `aws.CredentialsProvider` and SigV4 is selected
 - **THEN** the provider signs requests using credentials returned by `cp.Retrieve(ctx)` for the configured region
 
 #### Scenario: Bearer token via environment
 
-- **WHEN** the env var `AWS_BEARER_TOKEN_BEDROCK` is set and `WithBearerToken` is not used
+- **WHEN** the env var `AWS_BEARER_TOKEN_BEDROCK` is set and neither `WithBearerToken` nor SigV4-only mode is used
 - **THEN** the provider sends `Authorization: Bearer <env value>` and skips SigV4
+
+#### Scenario: Explicit SigV4 is not displaced by bearer credentials
+
+- **WHEN** a consumer opts into SigV4-only mode and bearer credentials are present, whether ambient or explicitly supplied
+- **THEN** the provider uses SigV4 independent of bearer settings or constructor option order
+- **AND** if the signing credentials are unavailable, it fails without trying bearer authentication
 
 #### Scenario: SigV4 service and region
 
@@ -132,9 +138,16 @@ The provider SHALL translate `provider.CallOptions` into the AWS Bedrock Convers
 
 #### Scenario: Top-level inline media type resolution
 
-- **WHEN** an inline user file part supplies only the top-level media type `image` or `application`
-- **THEN** request conversion detects the full media type from the inline bytes before selecting the image or document request shape
-- **AND** recognized PNG and PDF signatures resolve to `image/png` and `application/pdf` respectively
+- **WHEN** an inline user file part supplies raw bytes or base64 with an incomplete media type
+- **THEN** request conversion checks the existing Converse inference signatures for the declared top-level type at byte offset zero
+- **AND** base64 detection decodes only the first 24 encoded characters, while emitted request blocks retain the original attachment bytes
+- **AND** recognized PNG, PDF, and WebM signatures under their corresponding top-level types produce image, document, and video blocks, respectively
+- **AND** recognizing a signature does not add a Converse format; an inferred BMP produces an unsupported-image error
+
+#### Scenario: General-purpose detection does not expand Bedrock inference
+
+- **WHEN** raw or successfully prefix-decoded base64 data with an incomplete media type supplies an audio file declared as audio, an AVI declared as video, or a signature that appears only after an ID3 tag
+- **THEN** request conversion returns the missing-subtype error before issuing an HTTP request
 
 #### Scenario: Inline text document data
 
@@ -170,6 +183,7 @@ The provider SHALL translate `provider.CallOptions` into the AWS Bedrock Convers
 
 - **WHEN** the final prompt block is an assistant block and its final source message ends with text containing surrounding whitespace after foreign empty text is filtered
 - **THEN** that final text is trimmed before it is emitted to Converse, while every other retained text part and signed reasoning text are emitted byte-for-byte unchanged
+- **AND** both prefill trimming and the whitespace-only text check use ECMAScript `String.prototype.trim()` semantics, which remove U+FEFF, U+2028, U+2029, and ordinary spaces at the edges but keep U+0085 and interior whitespace
 
 #### Scenario: Foreign empty assistant text is not replayed
 
@@ -752,8 +766,18 @@ For `DoGenerate`, the provider SHALL decode the JSON response body and convert i
 
 #### Scenario: Tool call response
 
-- **WHEN** the response contains a `{toolUse: {toolUseId, name, input}}` block
+- **WHEN** the response contains a `{toolUse: {toolUseId, name, input}}` block other than the injected `json` tool
 - **THEN** the `Content` array includes a `ToolCallPart` with the same id, name, and JSON-stringified input
+
+#### Scenario: Synthetic JSON-tool response
+
+- **WHEN** the response invokes the injected `json` tool with valid JSON input and reports `tool_use`
+- **THEN** the provider SHALL surface the input as JSON text, not as a tool-call part, and report unified `stop` with raw `tool_use`
+
+#### Scenario: Real separators and literal backslash sequences
+
+- **WHEN** the formatter quotes a property name or string value from the injected `json` tool's input as unary text
+- **THEN** it SHALL emit real U+2028/U+2029 separators as characters and keep literal backslashes escaped so parsing the text recovers both forms
 
 #### Scenario: Reasoning content with signature
 
@@ -772,7 +796,7 @@ For `DoGenerate`, the provider SHALL decode the JSON response body and convert i
 
 #### Scenario: Finish reason mapping
 
-- **WHEN** the response `stopReason` is `end_turn`, `max_tokens`, `tool_use`, `content_filtered`, or `guardrail_intervened`
+- **WHEN** the response `stopReason` is `end_turn`, `max_tokens`, `tool_use` (without a synthetic `json` tool result), `content_filtered`, or `guardrail_intervened`
 - **THEN** the `FinishReason.Unified` is `stop`, `length`, `tool-calls`, `content-filter`, `content-filter` respectively
 
 ### Requirement: Streaming response decoding via Smithy event stream
@@ -1201,3 +1225,27 @@ The provider SHALL expose optional string-to-string request metadata as `Bedrock
 
 - **WHEN** a string record exceeds sixteen entries or contains keys or values longer than 256 characters
 - **THEN** the SDK SHALL preserve the record without adding entry-count or string-length validation beyond the registered upstream schema
+
+### Requirement: Non-streaming Converse text projection
+
+For each Converse response block in wire order, `DoGenerate` SHALL emit one text part for non-null direct `text`, including an empty string. If direct text is absent or null, it SHALL emit one part per non-null `citationsContent.content[].text` in fragment order, retaining empty strings. This projection SHALL NOT emit citation metadata or sources.
+
+#### Scenario: Text is present alongside citation fragments
+
+- **WHEN** a response block contains direct text and citation text fragments
+- **THEN** only the direct text is emitted from those fields, even if it is empty
+
+#### Scenario: Citation fragments supply the answer
+
+- **WHEN** direct text is absent or null and the citation content contains text fragments
+- **THEN** each non-null text fragment produces its own part in order, and fragments with missing or null text produce no part
+
+#### Scenario: Present empty text separates reasoning
+
+- **WHEN** an empty text block occurs between two signed reasoning blocks
+- **THEN** the text part stays between the reasoning parts and their signatures are preserved
+
+#### Scenario: JSON instruction text is split across blocks
+
+- **WHEN** the JSON instruction route receives an object split across direct text and citation text fragments
+- **THEN** the text parts share a single object extractor for the response and retain their order

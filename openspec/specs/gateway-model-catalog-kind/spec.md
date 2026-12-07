@@ -6,7 +6,7 @@ Lets a stack store AI Gateway model catalogs, with provider API keys held as Gra
 ## Requirements
 
 ### Requirement: ModelCatalog resource
-The Gateway's API group SHALL serve a namespaced `ModelCatalog` kind in version `v1alpha1` that is not folder-scoped. Its `spec` SHALL describe providers, models, aliases, primaries and fallbacks with the same field names as the operator catalog document, without `apiKeyEnv`.
+The Gateway's API group SHALL serve a namespaced `ModelCatalog` kind in version `v1alpha1` that is not folder-scoped. Its `spec` SHALL describe providers, models, aliases, primaries and fallbacks with the same field names as the operator catalog document, without `apiKeyEnv`. It SHALL NOT contain Bedrock credential fields.
 
 #### Scenario: Catalog saved without a folder
 - **WHEN** a writer creates a `ModelCatalog` without a folder annotation
@@ -17,11 +17,11 @@ The Gateway's API group SHALL serve a namespaced `ModelCatalog` kind in version 
 - **THEN** the platform SHALL refuse it
 
 #### Scenario: Operator catalog document as a spec
-- **WHEN** a valid operator catalog document without `apiKeyEnv`, whose custom endpoints are listed, is used as a `spec` together with one secure value per provider
+- **WHEN** a valid operator catalog document uses only stack-supported settings, omits `apiKeyEnv`, and is submitted as a `spec` with listed custom endpoints and one secure value per provider
 - **THEN** the catalog SHALL be accepted
 
 ### Requirement: Stack catalog provider policy
-Admission SHALL accept only provider types `anthropic`, `openai` and `openai-compatible`, and provider names that are DNS labels: 1 to 63 lowercase ASCII letters, digits or `-`, starting and ending with a letter or digit.
+Admission SHALL accept only provider types `anthropic`, `bedrock`, `openai`, `openai-compatible` and `vertex`, and provider names that are DNS labels: 1 to 63 lowercase ASCII letters, digits or `-`, starting and ending with a letter or digit.
 
 #### Scenario: Compatible provider type
 - **WHEN** a catalog provider has type `openai-compatible` with a listed `baseURL`
@@ -36,7 +36,7 @@ Admission SHALL accept only provider types `anthropic`, `openai` and `openai-com
 - **THEN** the write SHALL be refused
 
 ### Requirement: Shared catalog shape validation
-A stack catalog SHALL require `spec.providers` and `spec.models` maps with at least one provider. The model map MAY be empty. Admission SHALL apply the shared checks to entries that are present: provider shape, required model fields, provider references, unique candidates, public ID and alias syntax and collisions, discovery cardinality and attempt bounds, and discovery text bounds. The operator catalog SHALL still require at least one provider and one model and SHALL retain its credential checks.
+A stack catalog SHALL require `spec.providers` and `spec.models` maps with at least one provider. The model map MAY be empty. Admission SHALL apply the shared checks to entries that are present: provider shape, required model fields, provider references, unique candidates, public ID and alias syntax and collisions, discovery cardinality and attempt bounds, and discovery text bounds. The operator catalog SHALL retain its own startup and credential checks.
 
 #### Scenario: No providers or models
 - **WHEN** a writer creates or updates a stack catalog without providers, even if it has no resulting secure keys
@@ -63,7 +63,7 @@ A stack catalog SHALL require `spec.providers` and `spec.models` maps with at le
 - **THEN** the write SHALL be refused
 
 ### Requirement: One secure value per provider
-Each provider's API key SHALL be a secure value whose key is the provider name. After an operation, the resource's secure keys and its providers SHALL match one to one. Reads SHALL return only secure value names, never the key.
+Each provider's credential SHALL be a secure value whose key is the provider name. For Bedrock that value is one SigV4 bundle. After an operation, the resource's secure keys and its providers SHALL match one to one. In catalog responses, secure values SHALL contain only their names, never credential material.
 
 #### Scenario: Key created inline
 - **WHEN** a writer creates a catalog with `secure.<provider>.create`
@@ -81,7 +81,7 @@ Each provider's API key SHALL be a secure value whose key is the provider name. 
 On update, admission SHALL compute the resulting secure keys as the platform will store them: the stored keys, plus keys the update creates or keeps by their unchanged stored name, minus keys it removes. It SHALL check the one-to-one rule against that result.
 
 #### Scenario: Update omits secure values
-- **WHEN** a writer updates a catalog's spec without `secure`
+- **WHEN** a writer performs an otherwise valid update without `secure`, retaining each provider's credential format
 - **THEN** the stored secure values SHALL be kept and the update SHALL pass
 
 #### Scenario: Removing a key a provider uses
@@ -93,11 +93,11 @@ On update, admission SHALL compute the resulting secure keys as the platform wil
 - **THEN** the update SHALL pass
 
 #### Scenario: Replacing a key
-- **WHEN** an update sets `create` on a stored key
-- **THEN** the update SHALL pass
+- **WHEN** an otherwise valid update sets a complete `create` value for the provider's credential format on a stored key
+- **THEN** the update SHALL pass and replace that value as a whole
 
 #### Scenario: Read, modify and write
-- **WHEN** a writer sends back a catalog it read, with each stored secure value name unchanged
+- **WHEN** an otherwise valid update sends back a catalog with each stored secure value name unchanged and retains each provider's credential format
 - **THEN** the update SHALL pass
 
 ### Requirement: No shared secret references
@@ -198,7 +198,7 @@ Operator documentation SHALL explain managing catalogs from the app, which roles
 - **THEN** it SHALL say that stack catalogs are stored `ModelCatalog` resources the Gateway serves, and link to their documentation
 
 ### Requirement: Endpoint and compatibility fields
-The kind schema SHALL keep `baseURL`, `providerName` and `supportsStructuredOutputs`, so pruning cannot drop them before admission. Admission SHALL apply the operator catalog's rules to them: `openai-compatible` requires `baseURL`, and only it may set the other two. A `baseURL` SHALL pass the operator endpoint form checks, and a custom one, other than its type's native default, SHALL be listed in `custom_endpoints`.
+The kind schema SHALL keep `baseURL`, `providerName` and `supportsStructuredOutputs`, so pruning cannot drop them before admission. For providers other than Vertex, admission SHALL apply the operator catalog's rules to them: `openai-compatible` requires `baseURL`, and only it may set the other two. A `baseURL` SHALL pass the operator endpoint form checks, and a custom one, other than its type's native default, SHALL be listed in `custom_endpoints`. A Vertex provider SHALL NOT set these fields.
 
 #### Scenario: Listed Anthropic endpoint
 - **WHEN** an `anthropic` provider sets a `baseURL` the list holds
@@ -225,7 +225,7 @@ The kind schema SHALL keep `baseURL`, `providerName` and `supportsStructuredOutp
 - **THEN** the write SHALL be accepted, and the provider SHALL count as having no `baseURL`
 
 ### Requirement: Optional provider serving settings
-A `ModelCatalog` provider SHALL accept optional `serveAllModels` (boolean) and `modelBlocklist` (array of backend model ID strings). An omitted or false switch SHALL mean listed models only, and an omitted or empty blocklist SHALL block no IDs. A blocklist SHALL be accepted and retained while the switch is off. The operator catalog schema SHALL remain unchanged.
+A `ModelCatalog` provider SHALL accept optional `serveAllModels` (boolean) and `modelBlocklist` (array of backend model ID strings). An omitted or false switch SHALL mean listed models only, and an omitted or empty blocklist SHALL block no IDs. A blocklist SHALL be accepted and retained while the switch is off.
 
 #### Scenario: Existing catalog
 - **WHEN** an existing catalog omits both fields
@@ -236,7 +236,7 @@ A `ModelCatalog` provider SHALL accept optional `serveAllModels` (boolean) and `
 - **THEN** the write SHALL be accepted and a read SHALL return those IDs without enabling unlisted models
 
 ### Requirement: Validate provider blocklists
-Each provider's `modelBlocklist` SHALL contain at most 128 distinct, exact, case-sensitive backend IDs. Each ID SHALL meet the shared public model-ID grammar and 320-byte bound. Admission SHALL reject invalid fields and a blocklist entry that equals a listed primary or fallback target's backend ID for that provider instance, regardless of the switch. Refusals SHALL identify the field without echoing the blocked ID or keys.
+Each `modelBlocklist` SHALL contain at most 128 distinct literal backend IDs within the public-ID bounds. For Vertex, entries SHALL use `<publisher>/<bare-model-id>` with a supported publisher. Admission SHALL reject blocked listed targets even with unlisted serving off. Bedrock SHALL use its target block key for equality and distinctness. Vertex SHALL compare within the same publisher using the resolved model ID. Other providers SHALL compare exact IDs. Refusals SHALL name the field without echoing its value or keys.
 
 #### Scenario: Wrong field type
 - **WHEN** a write supplies either setting with the wrong type
@@ -253,3 +253,130 @@ Each provider's `modelBlocklist` SHALL contain at most 128 distinct, exact, case
 #### Scenario: Same backend ID on another instance
 - **WHEN** a listed target uses an ID blocked only by a different instance, even of the same provider type
 - **THEN** the blocklist conflict check SHALL accept the write
+
+#### Scenario: Vertex model spellings resolve to the same backend
+- **WHEN** a saved Vertex provider blocks `anthropic/claude-sonnet-4-5@20250929` and a primary or fallback on that instance uses `publisher: anthropic` and `model: claude-sonnet-4-5`, or the model spellings are reversed
+- **THEN** admission SHALL refuse the write with `400` even when unlisted serving is off
+
+#### Scenario: Missing or unsupported publisher in a Vertex exclusion
+- **WHEN** a saved Vertex blocklist entry is a bare model ID, uses an unsupported publisher, or does not identify one valid bare model after the publisher
+- **THEN** admission SHALL refuse the blocklist entry
+
+### Requirement: Vertex provider destination
+A saved `vertex` provider SHALL require public `project` and `location` using the shared Vertex project path-segment and location DNS-label validation. These fields SHALL be reserved for Vertex. Vertex SHALL serve Claude and SHALL NOT accept `baseURL`, compatibility options, or meaningful controls that choose a credential source, token endpoint or quota project. Unrelated fields SHALL retain ordinary additive JSON handling.
+
+#### Scenario: Invalid or overridden destination
+- **WHEN** a writer omits a required destination field, sets an invalid destination or supplies a Vertex endpoint even if allowlisted for another provider
+- **THEN** admission SHALL refuse the write with a field-path error that does not echo the value, without contacting the provider
+
+#### Scenario: Known forbidden destination and credential fields survive schema pruning
+- **WHEN** a writer supplies a nonempty `tokenURI`, `token_uri`, or `credentialFile` on a saved provider
+- **THEN** the generated schema SHALL preserve the field for admission to refuse it without echoing its value
+
+### Requirement: Validate new inline Vertex credentials
+Vertex SHALL require a service-account credential as a JSON string with `clientEmail` and `privateKey` in `secure.<instance>.create` on creation. Admission SHALL apply existing write limits and validate new inline credentials offline. It SHALL NOT decrypt retained values, contact Google, or claim to verify remote key acceptance, IAM, model availability, quota, or billing.
+
+#### Scenario: Save a Vertex provider
+- **WHEN** a writer saves a named Vertex provider with valid public fields and a locally valid inline credential
+- **THEN** the write SHALL succeed without provider requests and subsequent reads SHALL return the public fields and only the opaque name of the secure value
+
+#### Scenario: Malformed credential or alternate credential source
+- **WHEN** a writer supplies a malformed inline Vertex credential or meaningful controls such as a token URI or a credential file
+- **THEN** admission SHALL refuse the write with a field-path error, without echoing credential fields, values or parser details in the response or plugin logs
+
+### Requirement: Replace credentials on Vertex type transitions
+Updating an existing provider instance into or out of type `vertex` SHALL require a new inline credential in `secure.<instance>.create`. An update that keeps the provider type SHALL retain the ordinary secure-value merge semantics. Admission SHALL NOT reinterpret a previously stored credential across a Vertex type transition.
+
+#### Scenario: Change provider type and retain the old key
+- **WHEN** a writer changes a provider's type into or out of Vertex and omits `secure` or repeats its previous secure value name
+- **THEN** admission SHALL refuse the write with a field-path error
+
+#### Scenario: Edit public fields without changing type
+- **WHEN** a writer updates a Vertex provider's project or location while omitting its secure entry
+- **THEN** the write SHALL retain the existing secure value without decrypting or probing it
+
+### Requirement: Explicit publisher on saved Vertex targets
+Every saved primary and fallback that references a Vertex provider SHALL specify the case-sensitive publisher `anthropic` with a bare Vertex model ID. The schema SHALL retain publisher on targets and preserve a supplied connection-level publisher for admission to refuse. Other provider targets SHALL NOT specify publisher. A model-less Vertex connection SHALL require no publisher.
+
+#### Scenario: Vertex primary or fallback lacks a supported publisher
+- **WHEN** a writer supplies a Vertex primary or fallback with the publisher missing, empty, or not exactly `anthropic`
+- **THEN** admission SHALL return a fixed field-path `400` without contacting a provider
+
+#### Scenario: Publisher is set on the connection
+- **WHEN** a writer sets the provider's publisher instead of the target's
+- **THEN** admission SHALL refuse the connection-level field
+
+#### Scenario: Add the publisher to retained targets
+- **WHEN** a writer updates an existing Vertex catalog to add the supported publisher and does not replace the saved credential
+- **THEN** the ordinary secure-value retention rules SHALL apply
+
+### Requirement: Listed Anthropic candidate policies
+The `ModelCatalog` kind SHALL store optional `skills` and `serverFallbacks` policies on `primary` and `fallback` targets. The fields SHALL use the operator policy shapes and shared validation, including the Anthropic provider type requirement and equal policies on repeated provider-instance and backend-model destinations. Omitted policies SHALL grant nothing. Admission refusals SHALL identify the failing field without returning policy values or secure values.
+
+#### Scenario: Both policies survive a catalog write
+- **WHEN** a catalog writer configures valid policies on Anthropic primary and fallback targets
+- **THEN** create and update SHALL accept the catalog and an authorized resource read SHALL return the policies on those targets
+
+#### Scenario: Invalid policy
+- **WHEN** a policy is malformed, is on a non-Anthropic target, or differs between two listed targets for the same provider instance and backend model
+- **THEN** the write SHALL be refused without echoing policy or secure values
+
+### Requirement: Server-side fallback respects the provider blocklist
+A listed candidate SHALL NOT allow an explicit Anthropic server-fallback model whose backend ID exactly matches an entry in its provider instance's `modelBlocklist`. A candidate on an instance with a non-empty blocklist SHALL NOT set `serverFallbacks.allowDefault: true`, because Anthropic chooses the model. Admission and the shared stored-catalog check SHALL enforce both rules regardless of `serveAllModels`.
+
+#### Scenario: Explicit overlap or unchecked default
+- **WHEN** a primary or fallback target allows an explicitly blocked model or enables default on an instance with a non-empty blocklist
+- **THEN** the catalog SHALL be refused without echoing the fallback IDs, blocked IDs or keys
+
+#### Scenario: Different provider instance
+- **WHEN** an allowed fallback model is blocked only on a different instance, or only another instance has a blocklist and the candidate allows default
+- **THEN** the blocklist check SHALL accept the policy
+
+### Requirement: Saved Bedrock provider shape
+A saved Bedrock instance SHALL have an explicit lowercase AWS source `region`. A listed primary or fallback for that provider SHALL name a Bedrock foundation model or inference profile by a supported exact ID or ARN. No custom Bedrock endpoint or provider compatibility settings SHALL be allowed. `region` SHALL be reserved for Bedrock.
+
+#### Scenario: Listed targets from a saved Bedrock instance
+- **WHEN** a writer saves a valid Bedrock region and the required secure value, with no listed models or with listed model IDs or inference profiles
+- **THEN** the write SHALL pass without a provider probe
+
+#### Scenario: Invalid Bedrock shape
+- **WHEN** the region is missing or malformed, the target shape is invalid, or the Bedrock provider specifies `baseURL`, `providerName`, `supportsStructuredOutputs` or `useMaxCompletionTokens`, even if a boolean is explicitly false
+- **THEN** admission SHALL refuse the write without a provider probe
+
+#### Scenario: Bedrock inventory-backed serving is not enabled
+- **WHEN** a saved Bedrock provider omits `serveAllModels` or sets it to false
+- **THEN** it SHALL serve only explicitly listed models, without depending on inventory
+
+#### Scenario: Bedrock serving settings
+- **WHEN** a saved Bedrock provider sets `serveAllModels` or a nonempty `modelBlocklist` valid for its instance
+- **THEN** admission SHALL accept those settings without a provider probe; absent or false `serveAllModels` SHALL serve only listed models
+
+### Requirement: Saved Bedrock credential format
+A saved Bedrock credential SHALL be a JSON object encoded as the secure value string. It SHALL contain nonblank `accessKeyId` and `secretAccessKey` strings and MAY include a nonblank `sessionToken` for externally issued temporary credentials. The secure store's raw value limit SHALL apply. Credential strings SHALL NOT be trimmed or rewritten, and header-unsafe control characters SHALL be refused. No alternative credential source SHALL be accepted.
+
+#### Scenario: Inline credential is visible to admission
+- **WHEN** admission receives new inline plaintext for a Bedrock instance
+- **THEN** it SHALL check the complete credential format without AWS calls and refuse malformed input with a fixed field-specific reason that contains no credential bytes
+
+#### Scenario: Admission sees only a retained name
+- **WHEN** a writer omits the Bedrock secure slot or echoes its own stored name on an otherwise valid update
+- **THEN** admission SHALL NOT require plaintext or imply that it verified the kept credential's format, validity or permissions
+
+#### Scenario: Provider changes credential format
+- **WHEN** the provider at an existing name changes type into or out of Bedrock
+- **THEN** admission SHALL require fresh inline `create` for that slot and SHALL NOT accept a retained value as the new type's credential
+
+### Requirement: Bedrock target block key
+A Bedrock blocklist entry SHALL be a valid saved Bedrock target spelling within the shared public-ID rule. The block key SHALL be the exact case-sensitive bare ID or the leaf of a valid foundation model, system-defined profile, or application profile ARN. Block keys are scoped to the provider instance and SHALL NOT rewrite the saved or invoked literal target.
+
+#### Scenario: Same leaf in different spellings
+- **WHEN** a blocked target appears in a bare ID or valid ARN with the same leaf, even with a different ARN kind, account or region
+- **THEN** listed conflict checks and unlisted selection SHALL treat it as blocked for that instance, without needing inventory
+
+#### Scenario: Duplicate entries or different leaf
+- **WHEN** two entries on one Bedrock provider share the same exact block key
+- **THEN** admission SHALL refuse the duplicate, but a case variant, proper prefix or different profile leaf SHALL NOT be treated as the same key
+
+#### Scenario: Profile points to a blocked foundation model
+- **WHEN** a profile has a different leaf from a blocked foundation model it can route to
+- **THEN** the blocklist SHALL NOT infer a conflict from the profile destination

@@ -141,9 +141,7 @@ type ToolResultOutput struct {
 // MarshalJSON emits the upstream Vercel AI SDK LanguageModelV4 single-`value`
 // tool-result output shape (`{"type":"text","value":...}`,
 // `{"type":"json","value":...}`, `{"type":"content","value":[...]}`,
-// `{"type":"execution-denied","reason":...}`), superseding the split
-// `text`/`json`/`content`/`reason` emitted form. Decoding remains tolerant of
-// both shapes (see [ToolResultOutput.UnmarshalJSON]).
+// `{"type":"execution-denied","reason":...}`).
 func (t ToolResultOutput) MarshalJSON() ([]byte, error) {
 	out := map[string]json.RawMessage{}
 	typeB, err := json.Marshal(t.Type)
@@ -191,89 +189,47 @@ func (t ToolResultOutput) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// UnmarshalJSON decodes a [ToolResultOutput] from the upstream Vercel AI SDK
-// LanguageModelV4 single-`value` shape and additionally tolerates the legacy
-// Go-to-Go split `text`/`json`/`content`/`reason` fields.
-//
-// Decoding fails closed: if an upstream `value` cannot be mapped onto the
-// canonical field for its type (e.g. a malformed value, or a `content` value
-// carrying a shape this build cannot represent), the error is returned rather
-// than silently dropping the payload.
+// UnmarshalJSON decodes the LanguageModelV4 tool-result output union.
 func (t *ToolResultOutput) UnmarshalJSON(data []byte) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
+	var wire struct {
+		Type            ToolResultOutputType `json:"type"`
+		Value           json.RawMessage      `json:"value"`
+		Reason          *string              `json:"reason"`
+		ProviderOptions ProviderOptions      `json:"providerOptions"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	var raw struct {
-		Type            ToolResultOutputType     `json:"type"`
-		Text            string                   `json:"text"`
-		JSON            json.RawMessage          `json:"json"`
-		Content         []ToolResultContentValue `json:"content"`
-		Reason          *string                  `json:"reason"`
-		Value           json.RawMessage          `json:"value"`
-		ProviderOptions ProviderOptions          `json:"providerOptions"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	*t = ToolResultOutput{
-		Type:            raw.Type,
-		Text:            raw.Text,
-		JSON:            raw.JSON,
-		Content:         raw.Content,
-		Reason:          raw.Reason,
-		ProviderOptions: raw.ProviderOptions,
-	}
-	if raw.Type != ToolOutputText && raw.Type != ToolOutputErrorText &&
-		raw.Type != ToolOutputJSON && raw.Type != ToolOutputErrorJSON &&
-		raw.Type != ToolOutputContent && raw.Type != ToolOutputExecutionDenied {
-		return fmt.Errorf("provider: unsupported tool-result output type %q", raw.Type)
-	}
-	// Upstream single-`value` shape: map onto the canonical split fields.
-	if _, ok := fields["value"]; ok {
-		if raw.Type == ToolOutputExecutionDenied {
+	decoded := ToolResultOutput{Type: wire.Type, ProviderOptions: wire.ProviderOptions}
+	switch wire.Type {
+	case ToolOutputText, ToolOutputErrorText:
+		if len(wire.Value) == 0 || string(wire.Value) == "null" {
+			return fmt.Errorf("provider: decoding tool-result %q value: value is required", wire.Type)
+		}
+		if err := json.Unmarshal(wire.Value, &decoded.Text); err != nil {
+			return fmt.Errorf("provider: decoding tool-result %q value as string: %w", wire.Type, err)
+		}
+	case ToolOutputJSON, ToolOutputErrorJSON:
+		if len(wire.Value) == 0 {
+			return fmt.Errorf("provider: decoding tool-result %q value: value is required", wire.Type)
+		}
+		decoded.JSON = wire.Value
+	case ToolOutputContent:
+		if len(wire.Value) == 0 || string(wire.Value) == "null" {
+			return errors.New("provider: decoding tool-result content value: value is required")
+		}
+		if err := json.Unmarshal(wire.Value, &decoded.Content); err != nil {
+			return fmt.Errorf("provider: decoding tool-result content value: %w", err)
+		}
+	case ToolOutputExecutionDenied:
+		if len(wire.Value) != 0 {
 			return errors.New("provider: execution-denied tool result must not contain value")
 		}
-		switch raw.Type {
-		case ToolOutputText, ToolOutputErrorText:
-			if string(raw.Value) == "null" {
-				return fmt.Errorf("provider: decoding tool-result %q value: value is required", raw.Type)
-			}
-			var s string
-			if err := json.Unmarshal(raw.Value, &s); err != nil {
-				return fmt.Errorf("provider: decoding tool-result %q value as string: %w", raw.Type, err)
-			}
-			t.Text = s
-		case ToolOutputJSON, ToolOutputErrorJSON:
-			t.JSON = raw.Value
-		case ToolOutputContent:
-			if string(raw.Value) == "null" {
-				return errors.New("provider: decoding tool-result content value: value is required")
-			}
-			var cv []ToolResultContentValue
-			if err := json.Unmarshal(raw.Value, &cv); err != nil {
-				return fmt.Errorf("provider: decoding tool-result content value: %w", err)
-			}
-			t.Content = cv
-		}
-	} else {
-		switch raw.Type {
-		case ToolOutputText, ToolOutputErrorText:
-			rawText, ok := fields["text"]
-			if !ok || string(rawText) == "null" {
-				return fmt.Errorf("provider: decoding legacy tool-result %q: text is required", raw.Type)
-			}
-		case ToolOutputJSON, ToolOutputErrorJSON:
-			if _, ok := fields["json"]; !ok {
-				return fmt.Errorf("provider: decoding legacy tool-result %q: json is required", raw.Type)
-			}
-		case ToolOutputContent:
-			rawContent, ok := fields["content"]
-			if !ok || string(rawContent) == "null" {
-				return errors.New("provider: decoding legacy tool-result content: content is required")
-			}
-		}
+		decoded.Reason = wire.Reason
+	default:
+		return fmt.Errorf("provider: unsupported tool-result output type %q", wire.Type)
 	}
+	*t = decoded
 	return nil
 }
 
@@ -292,8 +248,7 @@ const (
 
 // ToolResultContentValue is a single piece of multimodal tool result content.
 // File content uses [DataContent], matching the LanguageModelV4 tagged data
-// union. The legacy file-data, file-url, and file-reference discriminators are
-// accepted during decoding and normalized to [ToolContentFile].
+// union.
 type ToolResultContentValue struct {
 	Type            ToolResultContentType `json:"type"`
 	Text            string                `json:"text,omitempty"`
@@ -343,105 +298,42 @@ func (v ToolResultContentValue) MarshalJSON() ([]byte, error) {
 	}
 }
 
-// UnmarshalJSON decodes canonical LanguageModelV4 tool-result content and the
-// legacy flat file-data, file-url, and file-reference variants.
+// UnmarshalJSON decodes the LanguageModelV4 tool-result content union.
 func (v *ToolResultContentValue) UnmarshalJSON(data []byte) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
+	var wire struct {
+		Type            ToolResultContentType `json:"type"`
+		Text            *string               `json:"text"`
+		Data            json.RawMessage       `json:"data"`
+		MediaType       *string               `json:"mediaType"`
+		Filename        *string               `json:"filename"`
+		ProviderOptions ProviderOptions       `json:"providerOptions"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	var raw struct {
-		Type              ToolResultContentType `json:"type"`
-		Text              string                `json:"text"`
-		Data              json.RawMessage       `json:"data"`
-		MediaType         string                `json:"mediaType"`
-		Filename          *string               `json:"filename"`
-		URL               string                `json:"url"`
-		ProviderReference map[string]string     `json:"providerReference"`
-		ProviderOptions   ProviderOptions       `json:"providerOptions"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-
-	*v = ToolResultContentValue{
-		Type:            raw.Type,
-		Text:            raw.Text,
-		MediaType:       raw.MediaType,
-		Filename:        raw.Filename,
-		ProviderOptions: raw.ProviderOptions,
-	}
-
-	switch raw.Type {
+	decoded := ToolResultContentValue{Type: wire.Type, ProviderOptions: wire.ProviderOptions}
+	switch wire.Type {
 	case ToolContentText:
-		rawText, ok := fields["text"]
-		if !ok || string(rawText) == "null" {
+		if wire.Text == nil {
 			return errors.New("provider: tool-result text content text is required")
 		}
+		decoded.Text = *wire.Text
 	case ToolContentFile:
-		rawData, ok := fields["data"]
-		if !ok || string(rawData) == "null" {
+		if len(wire.Data) == 0 || string(wire.Data) == "null" {
 			return errors.New("provider: tool-result file content data is required")
 		}
-		rawMediaType, ok := fields["mediaType"]
-		if !ok || string(rawMediaType) == "null" {
+		if wire.MediaType == nil {
 			return errors.New("provider: tool-result file content mediaType is required")
 		}
-		var dataFields map[string]json.RawMessage
-		if err := json.Unmarshal(rawData, &dataFields); err != nil {
-			return fmt.Errorf("provider: decoding tool-result file data: %w", err)
-		}
-		if _, ok := dataFields["type"]; !ok {
-			return errors.New("provider: tool-result file data type is required")
-		}
 		var fileData DataContent
-		if err := json.Unmarshal(raw.Data, &fileData); err != nil {
+		if err := json.Unmarshal(wire.Data, &fileData); err != nil {
 			return fmt.Errorf("provider: decoding tool-result file data: %w", err)
 		}
-		if err := fileData.Validate(); err != nil {
-			return fmt.Errorf("provider: validating tool-result file data: %w", err)
-		}
-		v.Data = &fileData
-	case ToolContentFileData:
-		rawData, ok := fields["data"]
-		if !ok || string(rawData) == "null" {
-			return errors.New("provider: legacy tool-result file data is required")
-		}
-		rawMediaType, ok := fields["mediaType"]
-		if !ok || string(rawMediaType) == "null" {
-			return errors.New("provider: legacy tool-result file mediaType is required")
-		}
-		var base64Data string
-		if err := json.Unmarshal(raw.Data, &base64Data); err != nil {
-			return fmt.Errorf("provider: decoding legacy tool-result file data: %w", err)
-		}
-		v.Type = ToolContentFile
-		fileData := Base64DataContent(base64Data)
-		v.Data = &fileData
-	case ToolContentFileURL:
-		rawURL, ok := fields["url"]
-		if !ok || string(rawURL) == "null" {
-			return errors.New("provider: legacy tool-result file URL is required")
-		}
-		v.Type = ToolContentFile
-		v.Data = &DataContent{URL: raw.URL}
-		if raw.URL == "" {
-			v.Data.variant = dataContentVariantURL
-		}
-	case ToolContentFileReference:
-		rawReference, ok := fields["providerReference"]
-		if !ok || string(rawReference) == "null" {
-			return errors.New("provider: legacy tool-result providerReference is required")
-		}
-		reference, err := json.Marshal(raw.ProviderReference)
-		if err != nil {
-			return fmt.Errorf("provider: encoding legacy tool-result file reference: %w", err)
-		}
-		v.Type = ToolContentFile
-		v.Data = &DataContent{Reference: reference}
+		decoded.Data, decoded.MediaType, decoded.Filename = &fileData, *wire.MediaType, wire.Filename
 	case ToolContentCustom:
 	default:
-		return fmt.Errorf("provider: unsupported tool-result content type %q", raw.Type)
+		return fmt.Errorf("provider: unsupported tool-result content type %q", wire.Type)
 	}
+	*v = decoded
 	return nil
 }

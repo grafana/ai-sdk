@@ -6,6 +6,24 @@ Define `StreamText` step completion, premature provider-stream closure, partial-
 
 ## Requirements
 
+### Requirement: Model step numbers are zero-based
+
+Each model step SHALL use the number of previously recorded steps in the current invocation as its `StepNumber`. Preparation, step start, step finish, and tool execution callbacks for that model step SHALL use the same number. Result and stop/abort step lists SHALL retain these numbers; `OnFinish` SHALL report the final recorded step's number. `StepCountIs` SHALL compare the number of recorded steps, not their index.
+
+#### Scenario: A tool loop advances to another model call
+
+- **WHEN** the first model response requests a local tool and its result leads to another model call
+- **THEN** the first model step and its tool callbacks report step `0`, and the next model step reports step `1`
+- **AND** the first model step remains `StepTypeInitial` and the next remains `StepTypeToolResult`
+- **AND** the stop condition sees one and then two recorded steps
+
+#### Scenario: Approval from input history is resumed before the first model call
+
+- **WHEN** an approved local tool call in the input history executes before the model
+- **THEN** its Go tool start and finish callbacks SHALL report step `-1` with a zero `StepModel`, representing no model step
+- **AND** the execution SHALL NOT add a recorded step, run step lifecycle callbacks, or count toward the step limit
+- **AND** the result of that execution SHALL still reach the first model call, which is step `0`
+
 ### Requirement: Provider stream terminal recognition
 
 StreamText SHALL distinguish terminal parts from model/admin output. Finish SHALL complete the model call: semantically valid responses SHALL complete normally; effective tool-choice violations SHALL use completed semantic-failure finalization. Provider error SHALL be terminal for premature-closure detection with existing handling. Closure without finish/error SHALL be incomplete.
@@ -154,6 +172,23 @@ StreamText SHALL build StepResult.Content and response content from recorded pro
 
 - **WHEN** content is built from manually constructed step fields without a recorded provider sequence
 - **THEN** reasoning, text, tools, sources, and files SHALL be emitted in that deterministic grouped order
+
+### Requirement: ToolResults lists final result outcomes
+
+StepResult.ToolResults SHALL contain final tool-result outcomes from local and provider execution. It SHALL NOT include tool errors, invalid-call errors, synthetic approval denials, or preliminary outputs. Membership SHALL be independent of the output payload and its model-facing encoding. Retained results SHALL follow Go's existing tool-call order for completed steps.
+
+#### Scenario: Failed call still resolves the tool loop
+
+- **WHEN** local tool execution returns an error
+- **THEN** the step and collection SHALL expose it as tool-error content, not as a ToolResults entry
+- **AND** stream events and the terminal execution callback SHALL retain the call ID and error
+- **AND** history and continuation SHALL still use its correlated execution outcome
+- **AND** step callbacks, final callbacks, and StopWhen SHALL see the same ToolResults membership as the public result
+
+#### Scenario: Ordinary tool result with error-looking data
+
+- **WHEN** an ordinary result contains error-looking data or has an error-shaped model-facing encoding
+- **THEN** it SHALL still appear in ToolResults
 
 ### Requirement: Collected results project all recorded steps
 
@@ -346,3 +381,25 @@ A step whose provider finish is `interrupted` SHALL keep its visible partial out
 #### Scenario: Frontend does not continue automatically
 - **WHEN** `useChat` receives a Go UI stream ending in an `interrupted` finish with a client tool call and the caller later adds its tool output
 - **THEN** `sendAutomaticallyWhen` SHALL NOT trigger another request
+
+### Requirement: Results expose the final recorded step
+
+StreamTextResult and GenerateTextResult SHALL expose `FinalStep() (StepResult, bool)`. It SHALL return the last recorded step with true, or the zero step with false if no step was recorded. Agent results SHALL expose the same accessor. The accessor SHALL NOT change aggregate fields, step recording, or generation errors.
+
+#### Scenario: Multi-step generation
+
+- **WHEN** StreamText, GenerateText, or an Agent records multiple steps
+- **THEN** the accessor SHALL return the final entry of the step history by value rather than an all-step projection
+- **AND** the stream accessor SHALL wait for result completion without consuming events on behalf of the caller
+
+#### Scenario: Error or cancellation interrupts a stream
+
+- **WHEN** a stream fails or is canceled
+- **THEN** the accessor SHALL return the last retained recorded step, or false if none was recorded
+- **AND** an interrupted step not present in the recorded history SHALL NOT become the final step
+
+#### Scenario: Assigning fields on the returned step
+
+- **WHEN** a caller reassigns fields on the returned value
+- **THEN** the recorded step SHALL be unaffected
+- **AND** nested data SHALL remain shared as with the existing step history; callers SHALL copy nested data before modifying it

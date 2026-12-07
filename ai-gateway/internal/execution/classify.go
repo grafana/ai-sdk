@@ -61,6 +61,8 @@ const (
 	ReasonAttemptBound
 	// ReasonFallbackModel reports a models entry that is not an available model.
 	ReasonFallbackModel
+	// ReasonBedrockSessionToken reports an unsupported Bedrock BYOK credential field.
+	ReasonBedrockSessionToken
 )
 
 // ClassifySelection classifies an error returned by [Runtime.Call]: invalid
@@ -83,6 +85,8 @@ func ClassifySelection(err error) (category Category, reason Reason) {
 		return CategoryInvalidRequest, ReasonNone
 	case errors.Is(err, ErrAccountAccess):
 		return CategoryPermission, ReasonNone
+	case errors.Is(err, ErrBedrockSessionToken):
+		return CategoryBYOKCredentials, ReasonBedrockSessionToken
 	case errors.Is(err, ErrInvalidBYOK):
 		return CategoryBYOKCredentials, ReasonNone
 	case errors.Is(err, ErrInvalidBYOKSelector):

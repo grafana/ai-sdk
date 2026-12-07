@@ -6,8 +6,8 @@ import { fetchScenario } from "./helpers.js";
 const failure = "weather backend timeout";
 const unavailable = "AI_NoSuchToolError: Model tried to call unavailable tool 'missing'. Available tools: weather.";
 
-async function scenarioChunks(mode: string): Promise<UIMessageChunk[]> {
-  const response = await fetchScenario(`tool-error-text?mode=${mode}`);
+async function scenarioChunks(scenario: string): Promise<UIMessageChunk[]> {
+  const response = await fetchScenario(scenario);
   expect(response.status).toBe(200);
   const parsed = parseJsonEventStream({ stream: response.body!, schema: uiMessageChunkSchema });
   const chunks: UIMessageChunk[] = [];
@@ -34,7 +34,7 @@ function errorChunks(chunks: UIMessageChunk[]) {
 
 describe("tool error text", () => {
   it.each(["default", "inactive", "inactive-blank"])("keeps the model's error text so %s history round-trips", async (mode) => {
-    const chunks = await scenarioChunks(mode);
+    const chunks = await scenarioChunks(`tool-error-text?mode=${mode}`);
     const unavailableChunk = {
       type: "tool-input-error", toolCallId: "missing-1", toolName: "missing",
       input: mode === "inactive-blank" ? " \t" : {}, errorText: unavailable,
@@ -61,8 +61,19 @@ describe("tool error text", () => {
     expect(outputs).toEqual(modelReceived);
   });
 
+  it.each([["empty", ""], ["spaces", " \t"]])("preserves %s provider input for an unavailable tool", async (inputCase, input) => {
+    const chunks = await scenarioChunks(`compatible-blank-tool-error?input=${inputCase}`);
+    expect(errorChunks(chunks)).toEqual([
+      { type: "tool-input-error", toolCallId: "missing-1", toolName: "missing", input, dynamic: true, errorText: unavailable },
+    ]);
+    const message = await assembleMessage(chunks);
+    expect(message.parts.find(part => "toolCallId" in part && part.toolCallId === "missing-1")).toMatchObject({
+      state: "output-error", input,
+    });
+  });
+
   it("redacts tool errors once when an error callback is set", async () => {
-    const chunks = await scenarioChunks("callback");
+    const chunks = await scenarioChunks("tool-error-text?mode=callback");
     expect(errorChunks(chunks)).toEqual([
       { type: "tool-input-error", toolCallId: "missing-1", toolName: "missing", input: {}, dynamic: true, errorText: "redacted" },
       { type: "tool-output-error", toolCallId: "weather-1", errorText: "redacted" },
@@ -70,7 +81,7 @@ describe("tool error text", () => {
   });
 
   it("limits the callback to stream errors when redaction is disabled", async () => {
-    const chunks = await scenarioChunks("callback-unredacted");
+    const chunks = await scenarioChunks("tool-error-text?mode=callback-unredacted");
     expect(errorChunks(chunks).map(chunk => "errorText" in chunk && chunk.errorText)).toEqual([unavailable, failure]);
   });
 });

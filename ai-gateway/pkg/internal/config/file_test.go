@@ -272,8 +272,9 @@ func TestParseModelCatalog_ProviderErrorsNameTheField(t *testing.T) {
 		{name: "missing base URL", yaml: strings.Replace(minimalConfigYAML, "type: anthropic", "type: openai-compatible", 1), want: "providers.anthropic-primary.baseURL"},
 		{name: "provider name on anthropic", yaml: strings.Replace(minimalConfigYAML, "    apiKeyEnv: ANTHROPIC_API_KEY\n", "    apiKeyEnv: ANTHROPIC_API_KEY\n    providerName: other\n", 1), want: "providers.anthropic-primary.providerName"},
 		{name: "structured outputs on anthropic", yaml: strings.Replace(minimalConfigYAML, "    apiKeyEnv: ANTHROPIC_API_KEY\n", "    apiKeyEnv: ANTHROPIC_API_KEY\n    supportsStructuredOutputs: true\n", 1), want: "providers.anthropic-primary.supportsStructuredOutputs is only supported for openai-compatible providers"},
+		{name: "completion token field on anthropic", yaml: strings.Replace(minimalConfigYAML, "    apiKeyEnv: ANTHROPIC_API_KEY\n", "    apiKeyEnv: ANTHROPIC_API_KEY\n    useMaxCompletionTokens: true\n", 1), want: "providers.anthropic-primary.useMaxCompletionTokens is only supported for openai-compatible providers"},
 		{name: "structured outputs on openai", yaml: strings.Replace(strings.Replace(minimalConfigYAML, "type: anthropic", "type: openai", 1), "    apiKeyEnv: ANTHROPIC_API_KEY\n", "    apiKeyEnv: ANTHROPIC_API_KEY\n    supportsStructuredOutputs: true\n", 1), want: "providers.anthropic-primary.supportsStructuredOutputs is only supported for openai-compatible providers"},
-		{name: "unsupported type", yaml: strings.Replace(minimalConfigYAML, "type: anthropic", "type: unsupported", 1), want: `providers.anthropic-primary.type "unsupported" is unsupported (want anthropic, openai or openai-compatible)`},
+		{name: "unsupported type", yaml: strings.Replace(minimalConfigYAML, "type: anthropic", "type: unsupported", 1), want: `providers.anthropic-primary.type "unsupported" is unsupported (want anthropic, bedrock, openai, openai-compatible or vertex)`},
 		{name: "reserved provider name", yaml: fmt.Sprintf(strings.Replace(minimalConfigYAML, "    type: anthropic\n", "    type: openai-compatible\n    baseURL: http://127.0.0.1:11434/v1\n    providerName: %s\n", 1), "gateway"), want: "providers.anthropic-primary.providerName"},
 		{name: "reserved provider name with a suffix", yaml: fmt.Sprintf(strings.Replace(minimalConfigYAML, "    type: anthropic\n", "    type: openai-compatible\n    baseURL: http://127.0.0.1:11434/v1\n    providerName: %s\n", 1), "gateway.chat"), want: "providers.anthropic-primary.providerName"},
 		{name: "reserved provider name with padding", yaml: fmt.Sprintf(strings.Replace(minimalConfigYAML, "    type: anthropic\n", "    type: openai-compatible\n    baseURL: http://127.0.0.1:11434/v1\n    providerName: %s\n", 1), `" gateway"`), want: "providers.anthropic-primary.providerName"},
@@ -364,7 +365,7 @@ func TestParseModelCatalog_RequiresProvidersAndModels(t *testing.T) {
 	_, err := ParseModelCatalog("providers: {}\nmodels: {}\n")
 	assert.EqualError(t, err, "config: at least one provider is required")
 	_, err = ParseModelCatalog("providers:\n  claude: {type: anthropic, apiKeyEnv: EXAMPLE_KEY}\nmodels: {}\n")
-	assert.EqualError(t, err, "config: at least one model is required")
+	assert.ErrorContains(t, err, "at least one model is required unless a provider sets serveAllModels")
 }
 
 func TestFileValidateShape(t *testing.T) {
@@ -379,7 +380,7 @@ func TestFileValidateShape(t *testing.T) {
 	}{
 		{name: "no key reference", mutate: func(*File) {}},
 		{name: "no providers", mutate: func(file *File) { file.Providers = nil }, wantErr: "config: at least one provider is required"},
-		{name: "unsupported type", mutate: func(file *File) { file.Providers["provider"] = Provider{Type: "unsupported"} }, wantErr: `config: providers.provider.type "unsupported" is unsupported (want anthropic, openai or openai-compatible)`},
+		{name: "unsupported type", mutate: func(file *File) { file.Providers["provider"] = Provider{Type: "unsupported"} }, wantErr: `config: providers.provider.type "unsupported" is unsupported (want anthropic, bedrock, openai, openai-compatible or vertex)`},
 		{name: "missing name", mutate: func(file *File) {
 			model := file.Models["canonical"]
 			model.Name = ""

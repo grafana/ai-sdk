@@ -294,6 +294,8 @@ func (m *providerWireV4Model) DoStream(ctx context.Context, options provider.Cal
 			provider.StreamPart{Type: provider.PartTextStart, ID: "text-1"},
 			provider.StreamPart{Type: provider.PartRaw},
 			provider.StreamPart{Type: provider.PartRaw, RawValue: json.RawMessage("{\"delta\":\"\xff\"}")},
+			provider.StreamPart{Type: provider.PartRaw, RawValue: json.RawMessage(`{"response":{"tools":[{"type":"mcp","authorization":"private-ambiguous","\u0074ype":"function"}]}}`)},
+			provider.StreamPart{Type: provider.PartRaw, RawValue: json.RawMessage(`{"text":"\ud800"}`)},
 			provider.StreamPart{Type: provider.PartTextDelta, ID: "text-1", Delta: "hello"},
 			provider.StreamPart{Type: provider.PartRaw, RawValue: json.RawMessage(`{"type":"message_stop"}`)},
 			provider.StreamPart{Type: provider.PartTextEnd, ID: "text-1"},

@@ -11,17 +11,17 @@ not silently truncated according to a different protocol's semantics.
 
 ### Requirement: Explicit unary request subset
 
-The adapter SHALL validate a closed schema before typed mapping. It SHALL
-represent text, client-owned functions and continuations, structured response
-formats, reasoning effort and supported sampling settings. Unsupported fields,
-multiple choices, storage true and invalid settings SHALL fail before model
-resolution. Duplicate keys SHALL use their last value; incorrectly cased keys
-SHALL fail.
+The adapter SHALL decode requests into typed Chat fields for the current clients.
+The subset supports text, client-owned functions, structured output, reasoning
+effort and sampling settings. Unknown protocol fields and unsupported values,
+including multiple choices and storage true, SHALL fail before model resolution.
+Mapping SHALL enforce collection, byte and numeric bounds and relationships
+across fields and messages using the same decoded values.
 
-#### Scenario: Duplicate and incorrectly cased fields
-- **WHEN** a request repeats the model key or includes `Model` instead
-- **THEN** the repeated exact key uses its last value and the incorrectly cased
-  key fails validation.
+#### Scenario: Unsupported request feature
+- **WHEN** an otherwise valid text request enables storage or includes a field
+  for an unsupported feature
+- **THEN** the adapter rejects the request before model resolution.
 
 #### Scenario: Function continuation
 - **WHEN** history contains an assistant function call followed by its matching
@@ -197,6 +197,26 @@ enforced. Unsupported text-encoded function input SHALL be rejected.
 #### Scenario: Contradicting final call
 - **WHEN** the final function input differs from its streamed fragments
 - **THEN** the adapter fails safely without a successful terminator.
+
+### Requirement: Chat output represents completed no-argument calls as an object
+
+The native Chat output adapter SHALL represent a present blank unary argument string as `{}` for a complete function call. It SHALL NOT synthesize arguments for a missing unary input or for a partial unary result. A streamed call with a matching start and end, no accumulated argument bytes, and an empty final input SHALL use the same single `{}` argument delta as a call finalized with `{}`. Completed output SHALL still pass argument and strict-schema validation.
+
+#### Scenario: Complete unary no-argument function
+
+- **WHEN** a completed unary function call has a present empty or whitespace-only argument string
+- **THEN** Chat emits the string `"{}"` if the declared tool accepts the empty object
+
+#### Scenario: Streamed no-argument function
+
+- **WHEN** a function finalizes with an empty string after an empty argument sequence
+- **THEN** Chat emits exactly one `{}` argument delta
+- **AND** a strict schema requiring a field still rejects successful completion
+
+#### Scenario: Nonempty streamed fragments
+
+- **WHEN** the accumulated argument sequence contains whitespace bytes but no JSON object
+- **THEN** the adapter does not normalize those bytes into `{}` and cannot successfully complete the tool call
 
 ### Requirement: Streaming runtime ownership
 
@@ -389,3 +409,31 @@ does not remove existing Chat diagnostics or change ProviderWire.
   fallback
 - **THEN** it keeps the existing Chat success representation, without
   an attempt list or routing overview.
+
+### Requirement: Chat Completions on Converse candidates
+
+An authorized Chat Completions caller SHALL be able to invoke a listed Bedrock candidate in unary and streaming mode. Each attempt SHALL retain the supported mapped options and history. The adapter SHALL NOT send Responses storage or strict-JSON options to Converse; explicit parallel-tool settings SHALL use the Converse adapter's supported Claude mapping when applicable.
+
+#### Scenario: Chat-to-Converse native tool round trip
+- **WHEN** a Chat call selects Bedrock directly or as a configured fallback with a supported function, tool result history or explicit tool choice
+- **THEN** the native attempt SHALL receive the supported mapped prompt, function and settings in Converse form
+- **AND** the caller SHALL receive represented tool output, finish, usage and identity through the existing Chat subset without new native-only response fields
+
+#### Scenario: Chat Bedrock stream fails after commitment
+- **WHEN** the Bedrock candidate fails after the stream commits output or effects
+- **THEN** the existing Chat streaming failure behavior SHALL apply and no later candidate SHALL run
+
+### Requirement: Choose the native token-limit field per compatible provider
+
+Each OpenAI-compatible candidate SHALL send the effective Chat output limit
+as `max_tokens` by default or as `max_completion_tokens` when its provider
+configuration enables `useMaxCompletionTokens`. Both accepted Chat input
+fields SHALL produce the same behavior.
+
+#### Scenario: Compatible fallback uses a different field
+
+- **WHEN** a Chat call with an output limit falls back from a provider with
+  `useMaxCompletionTokens` enabled to a provider using the default
+- **THEN** the primary request sends only `max_completion_tokens` and the
+  fallback sends only `max_tokens`, with the same limit
+- **AND** this applies to unary and streaming requests

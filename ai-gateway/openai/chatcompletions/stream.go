@@ -128,11 +128,12 @@ func (s *streamState) consume(p provider.StreamPart, r mappedRequest) (*delta, e
 			if t.final || !t.ended || t.call.Function.Name != call.Function.Name {
 				return nil, errOutput
 			}
-			if t.arguments.Len() == 0 && call.Function.Arguments == "{}" {
-				t.arguments.WriteString("{}")
+			if t.arguments.Len() == 0 && (call.Function.Arguments == "" || call.Function.Arguments == "{}") {
+				call.Function.Arguments = "{}"
+				t.arguments.WriteString(call.Function.Arguments)
 				t.call = call
 				t.final = true
-				return &delta{ToolCalls: []toolDelta{{Index: t.index, Function: functionDelta{Arguments: ptr("{}")}}}}, nil
+				return &delta{ToolCalls: []toolDelta{{Index: t.index, Function: functionDelta{Arguments: ptr(call.Function.Arguments)}}}}, nil
 			}
 			if t.arguments.String() != call.Function.Arguments {
 				return nil, errOutput

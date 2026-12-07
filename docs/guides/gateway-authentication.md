@@ -77,6 +77,68 @@ In self-hosted Grafana, the Gateway uses only the provider accounts your
 administrator configured, and refuses requests that bring their own provider
 keys.
 
+## Use Claude on Vertex AI in the operator catalog
+
+Keep the same public model ID or alias when switching from a direct Anthropic
+account to Vertex. For example, add this to the operator model catalog:
+
+```yaml
+providers:
+  claude-vertex:
+    type: vertex
+    project: example-inference-project
+    location: us-east5
+    auth: service-account
+    serviceAccountKeyEnv: GF_PLUGIN_VERTEX_KEY
+models:
+  assistant-main:
+    name: Assistant
+    aliases: [assistant]
+    primary: {provider: claude-vertex, publisher: anthropic, model: claude-sonnet-4-6}
+```
+
+Every primary or fallback that names a Vertex connection must set
+`publisher: anthropic` and a bare Claude model ID. Set the publisher on the
+model target, not the connection. No other publisher is supported. The
+routing slug remains `vertex` for `gateway.order` and `gateway.only`.
+
+Load the Google service-account key JSON into the named environment variable
+from your deployment's secret store. Do not put the JSON in the catalog.
+The key's token URI must be absent or `https://oauth2.googleapis.com/token`.
+A missing or invalid key fails startup; it never switches accounts.
+
+To use the deployment's Google Application Default Credentials (ADC), set
+`auth: deployment-identity` and remove `serviceAccountKeyEnv`. Configure ADC
+on the plugin deployment, for example via workload identity, and grant that
+identity the required access to the project and model. An explicitly configured
+deployment quota project is part of that deployment configuration; callers
+cannot choose it. Choose a location where your model is available. Vertex uses
+built-in Google HTTPS endpoints; there is no `baseURL` override. Local startup
+validation does not prove that the account can invoke the model.
+
+An authorized configured-account client can discover and invoke `assistant`
+without Google credentials. Discovery identifies the route and its configured
+candidates, not the account settings or which candidate answered. Each Vertex
+candidate includes a separate publisher field; its provider model ID remains
+the bare model ID. Vertex can
+be a primary or a Gateway fallback. The ProviderWire, Anthropic Messages and
+OpenAI Chat Completions routes retain their existing subsets. With ProviderWire,
+send supported Anthropic options under `providerOptions.anthropic`; the Go
+adapter does not consume the TypeScript Vertex overrides or `vertex.labels`.
+Anthropic server-side fallbacks and skills policies cannot be enabled on the
+Vertex candidate. Native JSON output still depends on the model and Google
+Cloud organization policy. The SDK caches Google tokens per constructed
+model; an alias reuses its model, but different models under the same named
+instance need not share a token exchange. A caller stops waiting for a token
+at cancellation or its deadline. If a deployment credential source takes
+longer to return, that model keeps its single refresh in flight and can
+remain unavailable until the source returns. The caller leaving does not
+cancel token retrieval for other callers.
+
+This is operator-catalog configuration, not a saved catalog provider or a
+request-scoped BYOK account. Neither of those account sources can borrow the
+operator's Vertex credentials or deployment identity.
+
 ## Bring your own provider key in Grafana Cloud
 
 Any user of your stack can call the Gateway with a service account token, and
@@ -321,6 +383,72 @@ permissions above do not grant access to catalog routes. Grafana checks
 the delegated user needs catalog invocation access (`aigateway:modelinvoker`).
 See [Call a stored catalog](../../ai-gateway/README.md#call-a-stored-catalog)
 for the platform requirements and Grafana Cloud access policy scope.
+
+#### Save a Claude on Vertex account
+
+In the Gateway app, connect **Google Vertex AI**, edit the project or location,
+or replace the service-account credential. Opening the model picker reads
+the Anthropic publisher listing using the saved account. Suggestions come
+from that listing, not a regional allowlist, so they don't confirm availability
+at the saved location. You can always enter a Claude model ID with the
+Anthropic publisher selected. To set up the project, see [Google's Claude guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/use-claude).
+The project must enable Vertex AI and Claude access, and the service account
+needs `aiplatform.endpoints.predict` for inference.
+
+Through the ModelCatalog API, add a named `vertex` provider with the inference
+project and location. In its secure
+value, send a JSON string containing the service-account email and private
+key. For example, these are the relevant fields of a catalog write:
+
+```yaml
+spec:
+  providers:
+    team-vertex: { type: vertex, project: inference-project, location: global }
+  models:
+    assistant:
+      name: Assistant
+      primary: { provider: team-vertex, publisher: anthropic, model: claude-sonnet-4-6 }
+secure:
+  team-vertex:
+    create: '{"clientEmail":"<service-account email>","privateKey":"<PEM key>"}'
+```
+
+The example uses placeholders. Encode PEM newlines in the JSON string and
+send the actual credential only in `secure.team-vertex.create`. Do not send
+the full Google credential file or set `credentialFile`, `tokenURI`,
+`token_uri`, a custom inference endpoint, or an auth mode. The Gateway uses the named provider's explicit key and Google's
+fixed token endpoint; neither the operator account nor deployment identity
+can substitute for it. Saving checks the key locally, not Google IAM,
+entitlement, quota or billing.
+
+Reads return only the secure value's name. Omit the secure entry to retain
+it on an ordinary edit; send a new `create` value to rotate it or when
+changing the instance's type into or out of Vertex. New calls use the new
+credential. A stream already authorized can finish on the account it started
+with. A locally unusable selected credential returns the catalog's fixed
+`424`; a rejected token exchange on a single-candidate route returns a safe
+upstream `502`.
+
+Put `publisher: anthropic` on every Vertex primary or fallback, not on the
+connection. Other publishers aren't supported. Discovery lists the publisher
+next to the bare model ID. Public IDs and aliases such as `assistant` still
+work. With `serveAllModels: true`, use `team-vertex/anthropic/claude-sonnet-4-6`
+for an unlisted model. The form without a publisher isn't accepted. Block an
+unlisted selector with `anthropic/claude-sonnet-4-6` on that instance; the block
+also matches other spellings that resolve to the same model for that publisher.
+
+**Check health** uses the saved service account to read one Anthropic Model
+Garden publisher listing page. This doesn't verify project entitlement,
+regional access, quota, or billing. Vertex targets remain `notChecked`.
+Saving never exchanges a token. Busy health and inventory requests return
+`429` without contacting Google. The picker uses `available-models` to read
+the listing within its page and time limits; it does not call a model or
+check entitlement.
+
+Discovery preserves configured models. A connection serving unlisted models
+can also show a qualified hint when an observed publisher row maps to a
+documented Claude ID at the saved location. Eligible qualified selectors work
+even if discovery can't list them.
 
 ## Get your service allowed in Grafana Cloud
 

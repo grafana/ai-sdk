@@ -1255,6 +1255,7 @@ func TestBuildRequest_ToolResultVideo(t *testing.T) {
 }
 
 func TestBuildRequest_TopLevelMediaTypes(t *testing.T) {
+	const invalidAfterSniffPrefix = "iVBORw0KGgoAAAAAAAAAAAAA%%%"
 	tests := []struct {
 		name      string
 		mediaType string
@@ -1298,12 +1299,13 @@ func TestBuildRequest_TopLevelMediaTypes(t *testing.T) {
 			},
 		},
 		{
-			name:      "valid signature with invalid suffix",
+			name:      "invalid base64 at character 25 remains on the wire",
 			mediaType: "image",
-			base64:    "iVBORw0KGgoAAAAAAAAAAAAA%%%",
+			base64:    invalidAfterSniffPrefix,
 			check: func(t *testing.T, block contentBlock) {
 				require.NotNil(t, block.Image)
 				assert.Equal(t, "png", block.Image.Format)
+				assert.Equal(t, invalidAfterSniffPrefix, block.Image.Source.Bytes)
 			},
 		},
 		{
@@ -1780,6 +1782,7 @@ func TestBuildRequest_AssistantWhitespaceMatchesECMAScript(t *testing.T) {
 	}{
 		{name: "byte order mark is trimmed", text: "\ufeff  prefill  \ufeff", want: "prefill"},
 		{name: "next line is preserved", text: "\u0085", want: "\u0085"},
+		{name: "line separators trimmed only at edges", text: " \u2028a\u2029b\u2029 ", want: "a\u2029b"},
 	}
 
 	for _, tc := range tests {
@@ -1793,6 +1796,18 @@ func TestBuildRequest_AssistantWhitespaceMatchesECMAScript(t *testing.T) {
 			assert.Equal(t, tc.want, req.Messages[0].Content[0].Text)
 		})
 	}
+}
+
+func TestBuildRequest_OmitsWhitespaceOnlyAssistantTextWithoutReasoning(t *testing.T) {
+	req, warnings, _ := mustBuildRequest(t, testAnthropicModel, provider.CallOptions{
+		Prompt: []provider.Message{
+			provider.UserText("question"),
+			provider.AssistantText(" \ufeff\u2028\u2029 "),
+		},
+	})
+	require.Len(t, req.Messages, 1)
+	assert.EqualValues(t, "user", req.Messages[0].Role)
+	assert.Empty(t, warnings)
 }
 
 func TestBuildRequest_PreservesSignedReasoningWhitespace(t *testing.T) {
@@ -2011,6 +2026,30 @@ func TestBuildRequest_TopLevelProviderOptionsDoNotOverrideActiveToolConfig(t *te
 	require.NoError(t, json.Unmarshal(fields["toolConfig"], &config))
 	require.Len(t, config.Tools, 1)
 	assert.Equal(t, "weather", config.Tools[0].ToolSpec.Name)
+}
+
+func TestBuildRequest_ExtensionEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		options provider.ProviderOptions
+		want    string
+	}{
+		{"no extension", nil, ""},
+		{"opaque tool config without generated tools", provider.BuildProviderOptions(provider.RawProviderOption{
+			Key: "amazonBedrock",
+			Raw: json.RawMessage(`{"toolConfig":{"custom":{"n":9007199254740993}}}`),
+		}), `{"custom":{"n":9007199254740993}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _, _ := mustBuildRequest(t, testAnthropicModel, provider.CallOptions{
+				Prompt: []provider.Message{provider.UserText("x")}, ProviderOptions: tc.options,
+			})
+			fields := marshalRequestBody(t, req)
+			assert.Equal(t, "[]", string(fields["system"]))
+			assert.Equal(t, tc.want, string(fields["toolConfig"]))
+			assert.NotContains(t, fields, "requestMetadata")
+		})
+	}
 }
 
 func TestBuildRequest_ServiceTierPassthrough(t *testing.T) {

@@ -267,6 +267,16 @@ test.describe('Middleware with the shipped types', () => {
       defaultInstructions: INSTRUCTIONS_MEMBER,
     });
     expect(disabled.status(), await disabled.text()).toBe(200);
+
+    await expect
+      .poll(() => echo(page.request), PROPAGATION)
+      .toEqual({
+        system: [],
+        temperature: 0.5,
+        maxTokens: 48,
+        stopSequences: null,
+      });
+
     expect((await accounts.Admin.delete(`${MIDDLEWARES}/${SETTINGS}`)).status()).toBe(200);
     expect((await accounts.Admin.get(`${MIDDLEWARES}/${SETTINGS}`)).status()).toBe(404);
 

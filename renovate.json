@@ -19,6 +19,7 @@
       "@ai-sdk/amazon-bedrock",
       "@ai-sdk/anthropic",
       "@ai-sdk/gateway",
+      "@ai-sdk/google-vertex",
       "@ai-sdk/openai",
       "@ai-sdk/openai-compatible",
       "@ai-sdk/provider",

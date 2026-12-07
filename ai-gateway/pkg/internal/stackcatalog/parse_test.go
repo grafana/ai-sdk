@@ -49,8 +49,8 @@ func TestParse_ConvertsTheSpec(t *testing.T) {
 				Fallback:    []config.Primary{{Provider: "openai", Model: "gpt-5"}},
 			},
 		},
-	}, file.File)
-	assert.False(t, file.AllowsUnlistedModel("openai", "unlisted"))
+	}, file)
+	assert.False(t, file.AllowsStackUnlistedModel("openai", "", "unlisted"))
 }
 
 func TestParse_NativeDefaultCountsAsUnset(t *testing.T) {
@@ -72,7 +72,7 @@ func testEndpoints(t *testing.T) outbound.CustomEndpoints {
 func TestParse_ListedEndpoints(t *testing.T) {
 	spec := testSpec()
 	spec.Providers["anthropic"] = v1alpha1.Provider{Type: "anthropic", BaseURL: pointer("HTTPS://Anthropic-Proxy.example.com/team")}
-	spec.Providers["local"] = v1alpha1.Provider{Type: "openai-compatible", BaseURL: pointer("https://llm.example.com/v1/"), ProviderName: pointer("acme"), SupportsStructuredOutputs: pointer(true)}
+	spec.Providers["local"] = v1alpha1.Provider{Type: "openai-compatible", BaseURL: pointer("https://llm.example.com/v1/"), ProviderName: pointer("acme"), SupportsStructuredOutputs: pointer(true), UseMaxCompletionTokens: pointer(true)}
 	spec.Providers["openai"] = v1alpha1.Provider{Type: "openai", BaseURL: pointer("http://10.20.0.5:8080/v1")}
 	model := spec.Models["balanced"]
 	model.Fallback = append(model.Fallback, v1alpha1.Target{Provider: "local", Model: "llama"})
@@ -81,7 +81,7 @@ func TestParse_ListedEndpoints(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]config.Provider{
 		"anthropic": {Type: "anthropic", BaseURL: "https://Anthropic-Proxy.example.com/team"},
-		"local":     {Type: "openai-compatible", BaseURL: "https://llm.example.com/v1/", ProviderName: "acme", SupportsStructuredOutputs: true},
+		"local":     {Type: "openai-compatible", BaseURL: "https://llm.example.com/v1/", ProviderName: "acme", SupportsStructuredOutputs: true, UseMaxCompletionTokens: true},
 		"openai":    {Type: "openai", BaseURL: "http://10.20.0.5:8080/v1"},
 	}, file.Providers)
 }
@@ -151,9 +151,10 @@ func TestParse_Refuses(t *testing.T) {
 		{name: "provider name too long", mutate: withProvider(strings.Repeat("a", 64), v1alpha1.Provider{Type: "anthropic"}), wantErr: invalidName},
 		{name: "compatible type without an endpoint", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai-compatible"}), wantErr: "config: providers.openai.baseURL is required for openai-compatible providers"},
 		{name: "compatible type with an empty endpoint", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai-compatible", BaseURL: &empty}), wantErr: "config: providers.openai.baseURL is required for openai-compatible providers"},
-		{name: "unknown type", mutate: withProvider("openai", v1alpha1.Provider{Type: "bedrock"}), wantErr: "modelcatalog: providers.openai.type must be anthropic, openai or openai-compatible"},
+		{name: "unknown type", mutate: withProvider("openai", v1alpha1.Provider{Type: "unknown"}), wantErr: "modelcatalog: providers.openai.type must be anthropic, bedrock, openai, openai-compatible or vertex"},
 		{name: "provider name on a native type", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai", ProviderName: pointer("acme")}), wantErr: "config: providers.openai.providerName is only supported for openai-compatible providers"},
 		{name: "structured outputs on a native type", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai", SupportsStructuredOutputs: pointer(true)}), wantErr: "config: providers.openai.supportsStructuredOutputs is only supported for openai-compatible providers"},
+		{name: "completion token field on a native type", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai", UseMaxCompletionTokens: pointer(true)}), wantErr: "config: providers.openai.useMaxCompletionTokens is only supported for openai-compatible providers"},
 		{name: "reserved provider name", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai-compatible", BaseURL: pointer("https://llm.example.com"), ProviderName: pointer("gateway")}), wantErr: `config: providers.openai.providerName "gateway" is reserved by the runtime as the host provider-option namespace; rename the provider`},
 		{name: "blank provider name", mutate: withProvider("openai", v1alpha1.Provider{Type: "openai-compatible", BaseURL: pointer("https://llm.example.com"), ProviderName: pointer(" ")}), wantErr: "config: providers.openai.providerName must not be blank"},
 		{name: "no providers", mutate: func(spec *v1alpha1.Spec) { clear(spec.Providers) }, keys: []string{}, wantErr: "config: at least one provider is required"},

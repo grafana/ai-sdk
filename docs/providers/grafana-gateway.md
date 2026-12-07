@@ -25,11 +25,13 @@ return no raw output.
 Raw events are for debugging. Their shape is whatever the provider sends and can
 change without notice, so do not build application logic on them. Events keep
 their JSON values but not their exact bytes: whitespace, key order and escaping
-can differ from the provider's. An event that is not valid JSON arrives as a raw
-part without a value. An event that repeats an object key or is not valid UTF-8
-is skipped. Provider error events pass through, so they can
-contain more detail than the Gateway's own errors. Treat raw events as
-sensitive. The Gateway does not log or export them.
+can differ from the provider's. The Gateway trims surrounding whitespace before
+validating a raw value. If the value is absent or empty after trimming, the
+Gateway forwards the raw part without a value. It drops the part if the trimmed
+value has invalid JSON syntax, invalid UTF-8, unpaired escaped Unicode
+surrogates, or duplicate object member names after unescaping. Provider error
+events pass through and can contain more detail than the Gateway's own errors.
+Treat raw events as sensitive. The Gateway does not log or export them.
 
 The Gateway removes MCP tool credentials that OpenAI echoes from your request
 before it sends an event: headers, the authorization value, and credential
@@ -297,8 +299,8 @@ It combines with [Gateway fallback](#configure-fallback) and
 - Routes that share a provider and model are tried once, under the one policy
   the administrator must give that provider and model in every route.
 
-Calls with [your own key](#use-your-own-provider-credentials) send
-`fallbacks` to Anthropic unchanged, without any Gateway policy; your account
+Calls with [your own key](#use-your-own-provider-credentials) to direct
+Anthropic send `fallbacks` unchanged, without any Gateway policy; your account
 pays for the fallback model, including the one Anthropic chooses for
 `"default"`. Either way, when Anthropic switches models, the execution
 overview reports the model that answered as `servedModelId`.
@@ -348,17 +350,80 @@ Read `apiKey` from your server's secret store. Other provider settings still go
 under the provider's own options, such as `openai`.
 
 - Send the key on every call, including follow-up calls in a conversation.
-- List several accounts in priority order to fall back between them. An
-  authentication failure stops the fallback.
-- Leave out `baseURL` to use the provider's own endpoint. Another endpoint
+- List several accounts in priority order. An eligible failure can advance the
+  chain before commitment; a non-retryable inference authentication failure
+  stops it.
+- For direct Anthropic and OpenAI, leave out `baseURL` to use the provider's own endpoint. Another endpoint
   must be one the operator lists in
   [`custom_endpoints`](../../ai-gateway/README.md#custom-endpoints); any other
   gets the `400` BYOK credentials error, which doesn't name the endpoint.
 - OpenAI accounts can also set `organization` and `project`.
 
 Calls with your own key do not use the Gateway's configured models or aliases.
-To see which of your accounts were tried, read the
-[execution overview](#inspect-execution-overviews-and-failures).
+To see the observed provider/model attempts in order, read the
+[execution overview](#inspect-execution-overviews-and-failures). It does not name your accounts.
+
+### Use Claude on Vertex with request credentials
+
+Select `vertex/anthropic/claude-sonnet-4-6` (or another Claude model available
+to your Google project). Use the same `vertex/anthropic/<model>` form in
+`gateway.models` for a Vertex fallback. The publisher segment must be exactly
+`anthropic`; the Gateway rejects `vertex/<model>` rather than inferring one.
+Routing controls `order` and `only` still use `vertex`.
+
+Supply `project`, `location`, and `googleCredentials` under
+`providerOptions.gateway.byok.vertex`. Publisher belongs to the selector,
+not the credential object:
+
+```ts
+providerOptions: {
+  gateway: {
+    byok: {
+      vertex: [{ project, location, googleCredentials: { clientEmail, privateKey } }],
+    },
+  },
+}
+```
+
+In Go, set `BYOK["vertex"]` to ordered `grafana.BYOKAccount` values with
+`Project`, `Location`, and `GoogleCredentials: &grafana.BYOKGoogleCredentials{ClientEmail: clientEmail, PrivateKey: privateKey}`.
+Use only the email and private key from your server's service-account secret,
+not the full key document. The Gateway exchanges the key at Google's fixed
+OAuth endpoint and sends only the resulting bearer token to the built-in Vertex
+endpoint. Vertex BYOK does not accept `baseURL`, deployment identity, operator
+credentials, or saved accounts. It does not provide model discovery.
+
+Malformed accounts, including unused accounts in the request, fail before any
+exchange. An OAuth account rejection such as `invalid_grant` can advance to the
+next candidate before inference. An ordinary non-retryable Vertex inference
+401 or 403 stops the chain. No subsequent account starts after stream
+commitment, including after an error in the selected stream.
+
+Both clients retain submitted credentials in their local `request.body` for
+unary and streaming calls. Do not log that object directly. Omit credentials
+from any copy you capture, or use credential-aware Go logger redaction.
+This local metadata is not a reflection from the Gateway.
+
+### Bring a Bedrock account
+
+On the Cloud ProviderWire route, select `bedrock/<model-id>` or
+`bedrock/<inference-profile-id-or-ARN>` and send `accessKeyId` and
+`secretAccessKey` under `providerOptions.gateway.byok.bedrock`. With the Go
+client, use the corresponding fields of `grafana.BYOKAccount`. In TypeScript,
+put the account in the array as `{ accessKeyId, secretAccessKey, region }`.
+
+`region` is optional: Grafana defaults it to `us-east-1`. The region determines
+both the HTTPS Bedrock Runtime endpoint and the SigV4 signing region. An
+explicit `baseURL` equal to that native endpoint counts as unset; another
+region, path, port or proxy is refused even if the operator lists it. AWS may
+route a cross-region inference profile beyond the endpoint's region.
+
+This Grafana request contract rejects a submitted `sessionToken`, including an
+empty or null value. This is not a statement about AWS STS or Vercel's service.
+The Gateway never substitutes ambient credentials or an operator or saved
+account. The request options and local request metadata or errors returned by
+either client may still contain the submitted credentials. Don't log those
+objects directly; use credential-aware capture.
 
 ## Route a call to other models and providers
 
@@ -451,6 +516,49 @@ reasoning effort; see the [Anthropic](anthropic.md#enable-reasoning-deliberately
 and [OpenAI](openai.md#configure-a-call) examples. Choose a model that supports
 the files, tools and settings your application needs. With fallback, include
 settings for each provider that may receive the call.
+
+For an [operator Bedrock route](#configure-an-operator-bedrock-model),
+ProviderWire V4 accepts the Bedrock `amazonBedrock` option namespace and the
+legacy `bedrock` alias. A non-null modern entry takes precedence. Supported
+settings include request metadata, guardrails, service tier and model-specific
+inference fields. Native fields cannot replace the mapped messages, tool
+ownership or selected AWS project. Reasoning signatures are opaque: replay
+them with the returned reasoning in the same conversation on a compatible
+Bedrock model. Chat Completions and Anthropic Messages do not carry that
+continuation metadata.
+
+## Configure an operator Bedrock model
+
+An operator can change the backend for an existing public alias without
+changing caller credentials or its Gateway protocol. Add these entries to the
+operator's model catalog:
+
+```yaml
+providers:
+  aws-east: { type: bedrock, region: us-east-2 }
+models:
+  balanced:
+    name: Balanced
+    aliases: [assistant]
+    primary: { provider: aws-east, model: 'us.anthropic.claude-sonnet-4-6' }
+```
+
+Set `region` explicitly on each instance. Use a Converse model ID or an
+inference profile ID or ARN. The plugin signs requests to the regional Bedrock
+Runtime endpoint using its AWS workload credential chain. Neither `apiKeyEnv`
+nor `baseURL` is supported for Bedrock; ambient bearer, region and inference
+endpoint settings do not override the instance. Give the workload
+`bedrock:InvokeModel` for unary calls and `bedrock:InvokeModelWithResponseStream`
+for streaming, scoped to the authorized models or profiles and their required
+resources. See [AWS Converse permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html).
+
+Startup checks the catalog without contacting AWS or checking invocation
+permissions. Only callers authorized for the operator catalog can discover
+and invoke these IDs and aliases with the operator's workload identity. A
+[saved stack catalog](../../ai-gateway/docs/model-catalog.md#save-a-bedrock-provider-through-the-resource-api)
+uses its own credentials instead. [Bedrock BYOK](#bring-a-bedrock-account) uses only the request credentials.
+To roll back, restore the previous target for the alias and remove the operator
+Bedrock instance when no routes use it.
 
 ## Structured output
 
@@ -556,6 +664,11 @@ Use returned sources and text citations to display references, and warnings to
 identify unsupported settings. See the [source guide](../../ai-gateway/docs/sources.md) for citation
 handling. Keep sensitive warning text and response details out of public logs.
 
+The Go client ignores additive fields that do not belong to the selected
+content, event or warning type. It still reports a protocol error if a required
+field is malformed or a type is unsupported. Provider metadata and raw usage
+remain available without enabling raw stream chunks.
+
 One stream can carry several `response-metadata` and `finish` events when the
 provider returns several messages or responses in one call. The stream ends
 when the provider closes it, not at the first `finish`.
@@ -651,8 +764,13 @@ does not list a requested skill. The error is invalid request only when every
 candidate refused. This applies to configured fallback, routed calls and your
 own keys alike; keep the skills policies of models you combine consistent.
 
-`APICallError.Data` and `ResponseBody` contain the error response, which can
-include provider details; keep it out of public logs.
+The Go client classifies registered Gateway errors by status, type and code.
+An error may omit `param` or supply an opaque value without changing that
+classification. Unrecognized combinations return a local protocol error.
+`APICallError.Data` retains the complete registered HTTP error document or the
+supplied `error.data` of a committed stream error. `ResponseBody` is set for
+registered HTTP errors only. These fields can contain provider details; keep
+them out of public logs.
 
 ## Reference
 

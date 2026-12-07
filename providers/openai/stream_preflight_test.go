@@ -131,6 +131,35 @@ func TestDoStream_RawInitialError(t *testing.T) {
 	var apiErr *provider.APICallError
 	require.ErrorAs(t, err, &apiErr)
 	assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+	assert.False(t, apiErr.IsRetryable)
+}
+
+func TestOpenAIStreamRawError_QuotaMatching(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw string
+		status    int
+		override  bool
+	}{
+		{name: "preserve explicit status", raw: `{"type":"error","error":{"code":503,"type":"insufficient_quota","message":"busy"}}`, status: 503, override: true},
+		{name: "code suffix", raw: `{"type":"error","code":"insufficient_quota_pending","message":"busy"}`},
+		{name: "code casing", raw: `{"type":"error","code":"INSUFFICIENT_QUOTA","message":"busy"}`},
+		{name: "unrecognized nested response.failed type", raw: `{"type":"response.failed","response":{"error":{"code":429,"type":"insufficient_quota","message":"busy"}}}`},
+		{name: "message only", raw: `{"type":"error","code":"rate_limit_exceeded","message":"busy: insufficient_quota field unavailable"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := openAIStreamRawError([]byte(tc.raw), "error", responses.ResponseNewParams{}, nil)
+			require.NotNil(t, err)
+			status := tc.status
+			if status == 0 {
+				status = http.StatusTooManyRequests
+			}
+			assert.Equal(t, status, err.StatusCode)
+			assert.Equal(t, !tc.override, err.IsRetryable)
+			assert.Contains(t, err.Message, "busy")
+			assert.Equal(t, tc.raw, err.ResponseBody)
+			assert.Equal(t, tc.raw, string(err.Data))
+		})
+	}
 }
 
 func TestPreflightResponseStream(t *testing.T) {
@@ -175,7 +204,7 @@ func TestPreflightResponseStream(t *testing.T) {
 		var apiErr *provider.APICallError
 		require.True(t, errors.As(err, &apiErr))
 		assert.Equal(t, 429, apiErr.StatusCode)
-		assert.True(t, apiErr.IsRetryable)
+		assert.False(t, apiErr.IsRetryable)
 		assert.JSONEq(t, `{"type":"error","sequence_number":2,"message":"quota exhausted","code":"insufficient_quota"}`, apiErr.ResponseBody)
 		assert.NotEmpty(t, apiErr.RequestBodyValues)
 	})
