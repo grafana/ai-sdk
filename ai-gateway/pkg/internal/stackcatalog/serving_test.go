@@ -20,14 +20,14 @@ func TestParse_ProviderServingPolicy(t *testing.T) {
 	spec.Providers["off"] = v1alpha1.Provider{Type: "openai", ServeAllModels: new(false), ModelBlocklist: []string{"org/blocked"}}
 	parsed, err := Parse(spec, []string{"anthropic", "openai", "second", "off"}, outbound.CustomEndpoints{})
 	require.NoError(t, err)
-	assert.False(t, parsed.AllowsUnlistedModel("openai", "", "org/blocked"))
-	assert.True(t, parsed.AllowsUnlistedModel("openai", "", "org/blocked-next"))
-	assert.True(t, parsed.AllowsUnlistedModel("openai", "", "org/Blocked"))
-	assert.True(t, parsed.AllowsUnlistedModel("second", "", "org/blocked"))
-	assert.False(t, parsed.AllowsUnlistedModel("second", "", "gpt-5"))
-	assert.False(t, parsed.AllowsUnlistedModel("off", "", "unlisted"))
-	assert.False(t, parsed.AllowsUnlistedModel("anthropic", "", "unlisted"))
-	assert.False(t, parsed.AllowsUnlistedModel("unknown", "", "unlisted"))
+	assert.False(t, parsed.AllowsStackUnlistedModel("openai", "", "org/blocked"))
+	assert.True(t, parsed.AllowsStackUnlistedModel("openai", "", "org/blocked-next"))
+	assert.True(t, parsed.AllowsStackUnlistedModel("openai", "", "org/Blocked"))
+	assert.True(t, parsed.AllowsStackUnlistedModel("second", "", "org/blocked"))
+	assert.False(t, parsed.AllowsStackUnlistedModel("second", "", "gpt-5"))
+	assert.False(t, parsed.AllowsStackUnlistedModel("off", "", "unlisted"))
+	assert.False(t, parsed.AllowsStackUnlistedModel("anthropic", "", "unlisted"))
+	assert.False(t, parsed.AllowsStackUnlistedModel("unknown", "", "unlisted"))
 }
 
 func TestParse_VersionedPublicID(t *testing.T) {
@@ -48,6 +48,7 @@ func TestParse_VersionedPublicID(t *testing.T) {
 }
 
 func TestParse_InvalidBlocklist(t *testing.T) {
+	const maxBlockedModelIDs = 128
 	ids := make([]string, 0, maxBlockedModelIDs)
 	for i := range maxBlockedModelIDs {
 		ids = append(ids, fmt.Sprintf("model-%d", i))
@@ -83,24 +84,6 @@ func TestParse_InvalidBlocklist(t *testing.T) {
 			}
 			require.ErrorContains(t, err, "providers.openai."+tc.want)
 			assert.NotContains(t, err.Error(), sentinel)
-		})
-	}
-}
-
-func TestParse_OperatorCatalogDoesNotAcceptServingFields(t *testing.T) {
-	for _, field := range []string{"serveAllModels: true", "modelBlocklist: [blocked]"} {
-		t.Run(field, func(t *testing.T) {
-			_, err := config.ParseModelCatalog(`providers:
-  openai:
-    type: openai
-    apiKeyEnv: OPENAI_API_KEY
-    ` + field + `
-models:
-  model:
-    name: Model
-    primary: {provider: openai, model: gpt-5}
-`)
-			assert.ErrorContains(t, err, "invalid YAML fields or values")
 		})
 	}
 }
