@@ -39,8 +39,7 @@ test.describe('coding-agent keys', () => {
       await api.post(KEYS, { data: CREATE_BODY }),
       await api.delete(`${KEYS}/1`),
     ]) {
-      expect(response.status()).toBe(403);
-      expect((await response.json()).kind).toBe('Status');
+      await expectPlatformRefusal(response);
     }
   });
 
