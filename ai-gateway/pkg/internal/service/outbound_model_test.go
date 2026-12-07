@@ -105,7 +105,7 @@ func hardenedTestModel(t *testing.T, server *httptest.Server, limit int64, heade
 	file := config.File{
 		Models: map[string]config.Model{"public": {Name: "Public", Primary: config.Primary{Provider: "provider", Model: "backend-private"}}},
 	}
-	modelCatalog, err := BuildCatalog(file, map[string]config.ResolvedProvider{
+	modelCatalog, err := BuildCatalog(t.Context(), file, map[string]config.ResolvedProvider{
 		"provider": {Type: providerType, APIKey: "explicit-key", BaseURL: server.URL},
 	}, client, identityModelFactory)
 	require.NoError(t, err)
