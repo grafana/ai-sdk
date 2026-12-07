@@ -197,10 +197,8 @@ func newRecordingHarnessWithOtherStacks(t *testing.T, operatorEnabled bool, sett
 	dir := t.TempDir()
 	cert := filepath.Join(dir, "router.pem")
 	require.NoError(t, os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: endpointCertificate.Leaf.Raw}), 0600))
-	token := filepath.Join(dir, "write")
-	require.NoError(t, os.WriteFile(token, []byte(recordingWriteToken), 0600))
 	h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{env: map[string]string{
-		"GF_PLUGIN_CUSTOMER_TELEMETRY_TOKEN_FILE":   token,
+		"GF_PLUGIN_CUSTOMER_TELEMETRY_TOKEN":        recordingWriteToken,
 		"GF_PLUGIN_CUSTOMER_TELEMETRY_OTLP_ORIGINS": strings.Join(allowed, ","),
 		plugin.EnvVarAPIAccessRouterURL:             router.URL,
 		plugin.EnvVarAPIAccessCAFile:                cert,

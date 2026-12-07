@@ -8,8 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,9 +33,7 @@ const testWriteToken = "fake-dedicated-otlp-write-token"
 
 func testWriteCredential(t *testing.T) *WriteCredential {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(path, []byte(testWriteToken+"\n"), 0o600))
-	credential, err := LoadWriteCredential(path)
+	credential, err := NewWriteCredential(testWriteToken)
 	require.NoError(t, err)
 	return credential
 }
