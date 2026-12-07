@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -101,6 +102,42 @@ func TestCatalogVertex_ListingIsNotCheckedWithoutProbe(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ListingNotChecked, inventory.Status)
 	assert.Equal(t, []string{}, inventory.ModelIDs)
+}
+
+func TestCatalogVertex_DiscoveryLeavesSlotsForSupportedProviders(t *testing.T) {
+	stack := savedVertexStack(t, "unprobed-vertex@example.invalid")
+	direct := stack.Spec.Providers["gpt"]
+	direct.ServeAllModels = new(true)
+	stack.Spec.Providers["gpt"] = direct
+	for i := range healthMaxProviders {
+		name := fmt.Sprintf("a-vertex-%02d", i)
+		stack.Spec.Providers[name] = stack.Spec.Providers["claude"]
+		stack.Keys[name] = stack.Keys["claude"]
+	}
+	var calls atomic.Int32
+	lister := NewStackCatalogLister(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		assert.Equal(t, "api.anthropic.com", r.URL.Host)
+		assert.Equal(t, "gpt-catalog-key", r.Header.Get("X-Api-Key"))
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"org/new"}],"has_more":false}`))}, nil
+	}), outbound.CustomEndpoints{})
+	stack.ResourceVersion = "one"
+	ctx := callerContext(t, gatewayauth.CatalogAccounts)
+	configured, err := lister.ListModels(WithStackCatalog(ctx, stack))
+	require.NoError(t, err)
+	require.Len(t, configured, 4)
+	assert.Equal(t, "gpt/org/new", configured[3].ID)
+	assert.Equal(t, catalog.VertexPublisherAnthropic, configured[0].Candidates[0].Publisher)
+
+	caller, ok := gatewayauth.CallerFromContext(ctx)
+	require.True(t, ok)
+	id := healthCatalogID{namespace: caller.Namespace, name: stack.Name}
+	require.True(t, lister.listings.checker.admit(id))
+	defer lister.listings.checker.release(id)
+	cached, err := lister.ListModels(WithStackCatalog(ctx, stack))
+	require.NoError(t, err)
+	assert.Equal(t, configured, cached)
+	assert.EqualValues(t, 1, calls.Load())
 }
 
 func TestSelectStackCatalog_VertexFailuresAndFallback(t *testing.T) {
