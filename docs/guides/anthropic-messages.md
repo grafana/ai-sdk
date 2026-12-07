@@ -179,9 +179,10 @@ included, in the format of Anthropic's
 [List Models API](https://platform.claude.com/docs/en/api/models/list). It lists
 the IDs the catalog's `config` route lists, plus one entry for each alias, with
 the same budgets: configured models always, and qualified IDs from providers that
-serve unlisted models when their inventory is available. It shares `config`'s inventory cache, so the two
-routes do not double the provider requests. A caller needs `get` on the catalog
-and its `config` subresource, which the `aigateway:modelinvoker` role grants.
+serve unlisted models when their inventory is available. It shares `config`'s
+inventory cache, so the two routes do not double the provider requests. A caller
+needs `get` on the catalog and its `config` subresource, which the
+`aigateway:modelinvoker` role grants.
 
 ```json
 {
