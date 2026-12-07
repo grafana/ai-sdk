@@ -110,7 +110,7 @@ func (c *catalogDiscoveryListings) appendUnlistedModels(
 	names := make([]string, 0, healthMaxProviders)
 	for _, name := range slices.Sorted(maps.Keys(file.Providers)) {
 		p := file.Providers[name]
-		if p.ServeAllModels && !containsKey(name) && !containsKey(providerSlug(p.Type, p.ProviderName)) {
+		if p.ServeAllModels && supportsCatalogListing(p.Type) && !containsKey(name) && !containsKey(providerSlug(p.Type, p.ProviderName)) {
 			names = append(names, name)
 			if len(names) == healthMaxProviders {
 				break

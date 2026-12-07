@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v4"
+
+	"github.com/grafana/ai-sdk/providers/anthropic"
 )
 
 const maxBlockedModelIDs = 128
@@ -14,8 +16,27 @@ const maxBlockedModelIDs = 128
 // AllowsUnlistedModel reports whether the named provider serves the exact backend ID.
 func (file File) AllowsUnlistedModel(instance, modelID string) bool {
 	provider := file.Providers[instance]
-	return provider.ServeAllModels && !slices.Contains(provider.ModelBlocklist, modelID) &&
+	return provider.Type != "vertex" && provider.ServeAllModels && !slices.Contains(provider.ModelBlocklist, modelID) &&
 		ValidatePublicID(modelID) == nil && ValidatePublicID(instance+"/"+modelID) == nil
+}
+
+// AllowsStackUnlistedModel applies the saved catalog's publisher-aware serving rules.
+func (file File) AllowsStackUnlistedModel(instance string, publisher VertexPublisher, modelID string) bool {
+	provider := file.Providers[instance]
+	if provider.Type != "vertex" {
+		return publisher == "" && file.AllowsUnlistedModel(instance, modelID)
+	}
+	return provider.ServeAllModels && ValidateVertexTarget(publisher, modelID) == nil &&
+		ValidatePublicID(instance+"/"+string(publisher)+"/"+modelID) == nil &&
+		savedVertexBlockIndex(provider.ModelBlocklist, publisher, modelID) < 0
+}
+
+func savedVertexBlockIndex(ids []string, publisher VertexPublisher, modelID string) int {
+	resolved := anthropic.ResolveVertexModelID(modelID)
+	return slices.IndexFunc(ids, func(id string) bool {
+		prefix, model, qualified := strings.Cut(id, "/")
+		return qualified && VertexPublisher(prefix) == publisher && anthropic.ResolveVertexModelID(model) == resolved
+	})
 }
 
 func (file File) validateServing(operator bool) error {
@@ -44,16 +65,29 @@ func (file File) validateServing(operator bool) error {
 			if slices.Contains(ids[:index], id) {
 				return fmt.Errorf("%s: %s repeats an earlier entry", prefix, blocklistPath(name, index))
 			}
+			if !operator && provider.Type == "vertex" {
+				publisher, model, _ := strings.Cut(id, "/")
+				if ValidateVertexTarget(VertexPublisher(publisher), model) != nil {
+					return fmt.Errorf("%s: %s must be a supported Vertex publisher and model in publisher/model form", prefix, blocklistPath(name, index))
+				}
+			}
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(file.Models)) {
 		model := file.Models[id]
 		for index, candidate := range append([]Primary{model.Primary}, model.Fallback...) {
-			ids := file.Providers[candidate.Provider].ModelBlocklist
+			provider := file.Providers[candidate.Provider]
+			ids := provider.ModelBlocklist
 			if len(ids) == 0 {
 				continue
 			}
-			if blocked := slices.Index(ids, candidate.Model); blocked >= 0 {
+			var blocked int
+			if !operator && provider.Type == "vertex" {
+				blocked = savedVertexBlockIndex(ids, candidate.VertexPublisher(), candidate.Model)
+			} else {
+				blocked = slices.Index(ids, candidate.Model)
+			}
+			if blocked >= 0 {
 				return fmt.Errorf("%s: %s conflicts with a listed target", prefix, blocklistPath(candidate.Provider, blocked))
 			}
 			if candidate.ServerFallbacks == nil {

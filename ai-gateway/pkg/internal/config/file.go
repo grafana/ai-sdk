@@ -184,22 +184,19 @@ func (file File) validate(operator bool) error {
 				return fmt.Errorf("config: providers.%s.providerName %q is reserved by the runtime as the host provider-option namespace; rename the provider", name, execution.ControlNamespace)
 			}
 		case "vertex":
-			if !operator {
-				return fmt.Errorf("config: providers.%s.type vertex is only supported in the operator catalog", name)
+			check := provider.validateVertexShape
+			if operator {
+				if provider.ServeAllModels {
+					return fmt.Errorf("config: providers.%s.serveAllModels is not supported for Vertex; list model targets instead", name)
+				}
+				check = provider.validateVertex
 			}
-			if provider.ServeAllModels {
-				return fmt.Errorf("config: providers.%s.serveAllModels is not supported for Vertex; list model targets instead", name)
-			}
-			if err := provider.validateVertex(name); err != nil {
+			if err := check(name); err != nil {
 				return err
 			}
 			continue
 		default:
-			supported := "anthropic, openai or openai-compatible"
-			if operator {
-				supported = "anthropic, openai, openai-compatible or vertex"
-			}
-			return fmt.Errorf("config: providers.%s.type %q is unsupported (want %s)", name, provider.Type, supported)
+			return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, openai, openai-compatible or vertex)", name, provider.Type)
 		}
 		if provider.Project != "" || provider.Location != "" || provider.Auth != "" || provider.ServiceAccountKeyEnv != nil {
 			return fmt.Errorf("config: providers.%s sets Vertex fields on a non-Vertex provider", name)

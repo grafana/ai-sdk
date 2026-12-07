@@ -24,11 +24,12 @@ type Selection struct {
 	Source Source
 	// Catalog is the stack catalog's name for [SourceStackCatalog], and empty
 	// for every other source.
-	Catalog     string
-	attribution attribution
-	expected    []ExpectedAttempt
-	keys        []string
-	capture     *attemptCapture
+	Catalog                        string
+	attribution                    attribution
+	expected                       []ExpectedAttempt
+	keys                           []string
+	capture                        *attemptCapture
+	omitCustomerCatalogIdentifiers bool
 }
 
 // RequestedID returns the model ID the call requested, as sent. Only the

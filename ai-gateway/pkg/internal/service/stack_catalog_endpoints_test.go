@@ -82,7 +82,7 @@ func TestSelectStackCatalog_ListedEndpointsUseTheSharedClient(t *testing.T) {
 	shared := &recordingClient{}
 	options := StackCatalogOptions{Client: shared.client(), Endpoints: listedEndpoints(t)}
 	for _, id := range []string{"balanced", "local-only"} {
-		selected, err := SelectStackCatalog(customEndpointCatalog(), id, nil, options)
+		selected, err := SelectStackCatalog(t.Context(), customEndpointCatalog(), id, nil, options)
 		require.NoError(t, err)
 		_, err = selected.Model.DoGenerate(context.Background(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}, MaxOutputTokens: new(16)})
 		require.Error(t, err)

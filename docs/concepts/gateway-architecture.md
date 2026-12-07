@@ -67,7 +67,7 @@ flowchart LR
     end
     subgraph outbound[Outbound provider adapters]
       anthropic[Anthropic Messages]
-      vertex[Claude on Vertex AI: operator catalog only]
+      vertex[Claude on Vertex AI: operator and saved catalogs]
       openai[OpenAI Responses]
       compatible[OpenAI-compatible Chat Completions]
     end
@@ -301,18 +301,24 @@ sequenceDiagram
    the selector instead resolves every named model through the catalog and
    composes one request chain: each model's candidates in order, filtered by
    `only` and then moved to the front by `order`, with repeated models and
-   destinations skipped and at most 8 attempts. Both catalogs try an eligible
-   `instance/model` selector after listed lookup misses. Both the full selector
-   and the backend ID must fit the shared public-ID rule. Unlisted candidates
-   carry no Anthropic policies, even if a listed candidate has the same
-   destination. The operator catalog reuses prebuilt listed candidates and
-   builds only unlisted candidates that the plan retains. A stack-catalog selection checks its stored catalog on
-   every request, refuses `gateway.byok`, and builds its retained candidates
-   with that catalog's keys. Unlisted operator calls keep the qualified
-   canonical identity, but use the fixed Prometheus model label `unlisted`.
-   A stack-catalog provider or request account may use a
-   custom endpoint only when the operator's `custom_endpoints` list holds it,
-   checked as a string before any model is built. Every selection names its
+   destinations skipped and at most 8 attempts. Both catalogs try eligible
+   direct-provider `instance/model` selectors only after listed lookup misses.
+   Operator Vertex stays listed-only; saved Vertex uses
+   `instance/anthropic/model`. Both the full selector and backend ID must fit
+   the shared public-ID rule. Unlisted candidates inherit neither Anthropic
+   policies nor fallbacks from listed routes. The operator catalog reuses
+   prebuilt listed candidates and builds only unlisted candidates retained by
+   the plan. Unlisted operator calls keep the qualified canonical identity,
+   but use the fixed Prometheus model label `unlisted`.
+   A stack-catalog selection validates its verified parent each time, refuses
+   `gateway.byok`, and builds retained candidates with that catalog's keys.
+   Saved Vertex passes only the bare model ID to the native adapter, with a
+   call-scoped token source built from the named instance's decrypted
+   service-account credential. No operator credential or deployment identity
+   is used. Discovery returns listed Vertex rows but does not probe Vertex
+   inventory. Providers that support custom endpoints still require an entry
+   in the operator's `custom_endpoints` list before model construction.
+   Every selection names its
    source, `operator-catalog`,
    `stack-catalog` or `request-byok`. Invalid or unknown
    controls fail here, before any provider call. This private path refuses
@@ -556,9 +562,18 @@ On a selected catalog generation, metadata records the position, catalog
 name, configured provider instance and, for a listed model, the configured
 backend model ID. Names use a bounded DNS identifier. Model IDs allow up to
 96 ASCII identifier characters. Unsafe or credential-bearing identifiers
-are omitted. Unlisted request model IDs, raw provider responses and error
-text supply no identifiers. Provider and model IDs are excluded from metric
-dimensions. Usage and first-token measurements depend on available observations.
+are omitted. The check uses case-sensitive substring matches against whole
+stored credential values or whole readable fields, not fragments or alternate
+encodings. For saved Vertex, it includes `clientEmail` and `privateKey` from
+every Vertex slot in the verified catalog, even those not retained by routing.
+A missing required key still fails catalog validation. On successful selection,
+a JSON decode error or blank field in any Vertex slot omits the optional catalog,
+provider-instance and model identifiers, but preserves decision counts, positions
+and outcomes. Only retained accounts are validated for auth, and only attempted
+accounts exchange tokens.
+Unlisted request model IDs, raw provider responses and error text supply no
+identifiers. Provider and model IDs are excluded from metric dimensions.
+Usage and first-token measurements depend on available observations.
 
 The internal cache starts empty and resolves an authorized stack on demand through
 supplied destination and policy resolvers. Each component has its own validity,
@@ -812,9 +827,12 @@ and the verified token, not from a caller choosing a different model name:
   or service acting alone whose token covers the namespace gets catalog access,
   whatever the `access_mode`; Grafana's declared checks decide who may invoke.
   Catalog discovery keeps configured models and adds eligible qualified IDs
-  from opted-in providers' listings when available. An unblocked
-  `instance/model` can be called even if discovery does not list it. The selector uses
-  only that catalog and the keys Grafana decrypted for the call. It checks the catalog again on every call, builds
+  from opted-in providers' listings when available. Listed IDs and aliases take
+  precedence. Otherwise, use `instance/model` for direct providers or
+  `instance/anthropic/model` for Vertex. An opted-in instance can serve an
+  unblocked selector within the public ID bounds even when discovery does not
+  list it. The selector uses only that catalog and the keys Grafana decrypted
+  for the call. It checks the catalog again on every call, builds
   only the candidates the call's chain attempts, and refuses `gateway.byok`.
   It never reaches the configured catalog, server-held keys or request accounts.
 

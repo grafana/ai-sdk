@@ -18,6 +18,7 @@ const (
 	providerAnthropic  = "anthropic"
 	providerOpenAI     = "openai"
 	providerCompatible = "openai-compatible"
+	providerVertex     = "vertex"
 )
 
 // Parse validates a stack catalog spec whose providers have the secure keys
@@ -48,10 +49,45 @@ func checkPolicy(spec v1alpha1.Spec) error {
 		if !validName(name) {
 			return fmt.Errorf("modelcatalog: provider names must be DNS labels: 1 to 63 lowercase letters, digits or '-', starting and ending with a letter or digit")
 		}
-		switch spec.Providers[name].Type {
-		case providerAnthropic, providerOpenAI, providerCompatible:
+		provider := spec.Providers[name]
+		switch provider.Type {
+		case providerAnthropic, providerOpenAI, providerCompatible, providerVertex:
 		default:
-			return fmt.Errorf("modelcatalog: providers.%s.type must be %s, %s or %s", name, providerAnthropic, providerOpenAI, providerCompatible)
+			return fmt.Errorf("modelcatalog: providers.%s.type must be %s, %s, %s or %s", name, providerAnthropic, providerOpenAI, providerCompatible, providerVertex)
+		}
+		prefix := "providers." + name
+		if provider.Publisher != nil {
+			return fmt.Errorf("modelcatalog: %s.publisher belongs on the model target", prefix)
+		}
+		for _, field := range []struct {
+			name  string
+			value *string
+		}{
+			{"auth", provider.Auth},
+			{"apiKeyEnv", provider.ApiKeyEnv},
+			{"serviceAccountKeyEnv", provider.ServiceAccountKeyEnv},
+			{"tokenURI", provider.TokenURI},
+			{"token_uri", provider.TokenUri},
+			{"credentialFile", provider.CredentialFile},
+			{"quotaProject", provider.QuotaProject},
+		} {
+			if deref(field.value) != "" {
+				return fmt.Errorf("modelcatalog: %s.%s is not supported in saved catalogs", prefix, field.name)
+			}
+		}
+		if provider.Type == providerVertex {
+			switch {
+			case provider.BaseURL != nil:
+				return fmt.Errorf("modelcatalog: %s.baseURL is not supported for Vertex", prefix)
+			case provider.ProviderName != nil:
+				return fmt.Errorf("modelcatalog: %s.providerName is not supported for Vertex", prefix)
+			case provider.SupportsStructuredOutputs != nil:
+				return fmt.Errorf("modelcatalog: %s.supportsStructuredOutputs is not supported for Vertex", prefix)
+			case provider.UseMaxCompletionTokens != nil:
+				return fmt.Errorf("modelcatalog: %s.useMaxCompletionTokens is not supported for Vertex", prefix)
+			}
+		} else if provider.Project != nil || provider.Location != nil {
+			return fmt.Errorf("modelcatalog: %s.project and %s.location are only supported for Vertex", prefix, prefix)
 		}
 	}
 	return nil
@@ -87,6 +123,8 @@ func convert(spec v1alpha1.Spec) config.File {
 			ProviderName:              deref(provider.ProviderName),
 			SupportsStructuredOutputs: deref(provider.SupportsStructuredOutputs),
 			UseMaxCompletionTokens:    deref(provider.UseMaxCompletionTokens),
+			Project:                   deref(provider.Project),
+			Location:                  deref(provider.Location),
 			ServeAllModels:            deref(provider.ServeAllModels),
 			ModelBlocklist:            slices.Clone(provider.ModelBlocklist),
 		}
@@ -114,6 +152,9 @@ func deref[T any](pointer *T) T {
 
 func target(value v1alpha1.Target) config.Primary {
 	target := config.Primary{Provider: value.Provider, Model: value.Model}
+	if value.Publisher != nil {
+		target.Publisher = new(config.VertexPublisher(*value.Publisher))
+	}
 	if skills := value.Skills; skills != nil {
 		allow := make([]config.AllowedSkill, len(skills.Allow))
 		for i, entry := range skills.Allow {

@@ -396,7 +396,7 @@ An operator `model_catalog` provider SHALL accept optional `serveAllModels` (boo
 
 ### Requirement: Validate operator provider blocklists
 
-Each `modelBlocklist` SHALL use the stack provider blocklist rules for ID validity, count, exact matching and listed-target conflicts, and SHALL also apply to Anthropic `serverFallbacks` on the same provider instance. Configuration loading SHALL reject invalid fields and conflicts before resolving secrets, regardless of the switch. Errors SHALL identify the offending fields without echoing blocklist entries or credentials.
+Each operator `modelBlocklist` SHALL use the shared ID grammar and entry count. It SHALL compare exact backend IDs on the same instance, including the configured bare spelling of listed Vertex targets, and SHALL apply to Anthropic `serverFallbacks`. Configuration loading SHALL reject invalid fields and conflicts before resolving secrets, regardless of the switch. Errors SHALL identify fields without echoing blocklist entries or credentials.
 
 #### Scenario: Wrong field type or invalid entries
 - **WHEN** either setting has the wrong type, or a blocklist exceeds 128 entries, contains an exact duplicate, or contains an invalid ID
