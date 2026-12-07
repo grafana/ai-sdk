@@ -10,6 +10,8 @@ import (
 var (
 	// ErrCacheOptions indicates missing resolvers or invalid cache limits.
 	ErrCacheOptions = errors.New("customertelemetry: invalid cache options")
+	// ErrResolutionAbsent marks a verified missing metadata resource.
+	ErrResolutionAbsent = errors.New("customertelemetry: resolution resource absent")
 	// ErrResolutionDenied marks authoritative denial by a metadata service.
 	// Adapters must map this from a verified response, never from error text.
 	ErrResolutionDenied = errors.New("customertelemetry: resolution denied")
@@ -24,6 +26,8 @@ const (
 	LookupReady LookupOutcome = "ready"
 	// LookupNotReady identifies a valid empty destination or non-recording policy.
 	LookupNotReady LookupOutcome = "not-ready"
+	// LookupAbsent identifies an authoritatively missing resource.
+	LookupAbsent LookupOutcome = "absent"
 	// LookupInvalid identifies invalid attribution, data, or expired output.
 	LookupInvalid LookupOutcome = "invalid"
 	// LookupDenied identifies authoritative metadata access denial.
@@ -72,6 +76,8 @@ const (
 	policyComponent
 )
 
+const cacheComponentCount = 2
+
 type cacheValue struct {
 	destinations Destinations
 	policy       Policy
@@ -97,7 +103,7 @@ type cacheAttempt struct {
 type cacheEntry struct {
 	stack    Stack
 	lastUsed time.Time
-	slots    [2]cacheSlot
+	slots    [cacheComponentCount]cacheSlot
 }
 
 type cachePublisher interface {
@@ -112,6 +118,7 @@ type Cache struct {
 	mu           sync.Mutex
 	destinations DestinationResolver
 	policies     PolicyResolver
+	snapshots    SnapshotResolver
 	options      CacheOptions
 	now          func() time.Time
 	entries      map[Stack]*cacheEntry
@@ -136,7 +143,19 @@ func NewCache(destinations DestinationResolver, policies PolicyResolver, options
 }
 
 func newCache(destinations DestinationResolver, policies PolicyResolver, options CacheOptions) (*Cache, error) {
-	if destinations == nil || policies == nil || options.MaxEntries <= 0 ||
+	if destinations == nil || policies == nil {
+		return nil, ErrCacheOptions
+	}
+	c, err := newDiscoveryCache(options)
+	if err != nil {
+		return nil, err
+	}
+	c.destinations, c.policies = destinations, policies
+	return c, nil
+}
+
+func newDiscoveryCache(options CacheOptions) (*Cache, error) {
+	if options.MaxEntries <= 0 ||
 		options.LookupTimeout <= 0 || options.InferenceHeadroom < 0 ||
 		options.RefreshInterval <= 0 || options.RetryInterval <= 0 ||
 		options.RetryInterval > options.RefreshInterval || options.IdleRetention <= 0 ||
@@ -145,7 +164,7 @@ func newCache(destinations DestinationResolver, policies PolicyResolver, options
 		return nil, ErrCacheOptions
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &Cache{destinations: destinations, policies: policies, options: options, now: time.Now,
+	c := &Cache{options: options, now: time.Now,
 		entries: make(map[Stack]*cacheEntry), ctx: ctx, cancel: cancel,
 		wake: make(chan struct{}, 1), done: make(chan struct{})}
 	return c, nil
@@ -209,10 +228,11 @@ func (c *Cache) Lookup(ctx context.Context, stack Stack) CacheResult {
 	var waiting []<-chan struct{}
 	for kind := destinationComponent; kind <= policyComponent; kind++ {
 		slot := &entry.slots[kind]
-		if slot.pending == nil && !now.Before(slot.next) {
+		if c.canStart(entry, kind) && !now.Before(slot.next) {
 			c.start(entry, kind)
 		}
-		if !slot.value.validUntil.After(now) && slot.pending != nil && !slot.pending.finished {
+		if !slot.value.validUntil.After(now) && slot.pending != nil && !slot.pending.finished &&
+			(len(waiting) == 0 || waiting[len(waiting)-1] != slot.pending.done) {
 			waiting = append(waiting, slot.pending.done)
 		}
 	}
@@ -287,16 +307,39 @@ func (c *Cache) result(entry *cacheEntry, now time.Time) CacheResult {
 	return result
 }
 
-func (c *Cache) start(entry *cacheEntry, kind cacheComponent) {
+func (c *Cache) canStart(entry *cacheEntry, kind cacheComponent) bool {
+	return entry.slots[kind].pending == nil && (c.snapshots == nil || kind == destinationComponent)
+}
+
+func (c *Cache) start(entry *cacheEntry, first cacheComponent) {
+	last := first
+	if c.snapshots != nil {
+		last = policyComponent
+	}
+	apply := func(values [cacheComponentCount]cacheValue, outcome LookupOutcome) {
+		now := c.now()
+		for kind := first; kind <= last; kind++ {
+			c.apply(entry, kind, values[kind], outcome, now)
+		}
+		if c.snapshots != nil {
+			if entry.slots[last].next.Before(entry.slots[first].next) {
+				entry.slots[first].next = entry.slots[last].next
+			}
+			entry.slots[last].next = entry.slots[first].next
+		}
+		c.publish(entry, now)
+	}
 	ctx, cancel := context.WithTimeout(c.ctx, c.options.LookupTimeout)
 	a := &cacheAttempt{cancel: cancel, done: make(chan struct{})}
-	entry.slots[kind].pending = a
+	for kind := first; kind <= last; kind++ {
+		entry.slots[kind].pending = a
+	}
 	a.stop = context.AfterFunc(ctx, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if !a.finished {
-			if !c.closed && c.entries[entry.stack] == entry && entry.slots[kind].pending == a {
-				c.apply(entry, kind, cacheValue{}, LookupTimeout, c.now())
+			if !c.closed && c.entries[entry.stack] == entry && entry.slots[first].pending == a {
+				apply([cacheComponentCount]cacheValue{}, LookupTimeout)
 			}
 			a.finished = true
 			close(a.done)
@@ -305,52 +348,68 @@ func (c *Cache) start(entry *cacheEntry, kind cacheComponent) {
 	c.workers.Add(1)
 	go func() {
 		defer c.workers.Done()
-		value, err := c.resolve(ctx, entry.stack, kind)
+		values, err := c.resolve(ctx, entry.stack, first)
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		a.stop()
 		if !a.finished {
-			if !c.closed && c.entries[entry.stack] == entry && entry.slots[kind].pending == a {
+			if !c.closed && c.entries[entry.stack] == entry && entry.slots[first].pending == a {
 				outcome := classifyLookup(err)
 				if ctx.Err() != nil {
 					outcome = LookupTimeout
 				}
-				c.apply(entry, kind, value, outcome, c.now())
+				apply(values, outcome)
 			}
 			a.finished = true
 			close(a.done)
 		}
-		entry.slots[kind].pending = nil
+		for kind := first; kind <= last; kind++ {
+			entry.slots[kind].pending = nil
+		}
 		a.cancel()
 		c.notify()
 	}()
 }
 
-func (c *Cache) resolve(ctx context.Context, stack Stack, kind cacheComponent) (cacheValue, error) {
-	if kind == destinationComponent {
-		d, err := c.destinations.ResolveDestinations(ctx, stack, c.now())
-		if err != nil {
-			return cacheValue{}, err
-		}
-		if d.stack != stack || !validMetadata(d.revision, d.validUntil, c.now()) {
-			return cacheValue{}, ErrSnapshot
-		}
-		return cacheValue{destinations: d, validUntil: d.validUntil}, nil
+func (c *Cache) resolve(ctx context.Context, stack Stack, kind cacheComponent) ([cacheComponentCount]cacheValue, error) {
+	var values [cacheComponentCount]cacheValue
+	var d Destinations
+	var p Policy
+	var err error
+	switch {
+	case c.snapshots != nil:
+		d, p, err = c.snapshots.ResolveSnapshots(ctx, stack, c.now())
+	case kind == destinationComponent:
+		d, err = c.destinations.ResolveDestinations(ctx, stack, c.now())
+	default:
+		p, err = c.policies.ResolvePolicy(ctx, stack, c.now())
 	}
-	p, err := c.policies.ResolvePolicy(ctx, stack, c.now())
 	if err != nil {
-		return cacheValue{}, err
+		return values, err
 	}
-	if p.stack != stack || !validMetadata(p.revision, p.validUntil, c.now()) {
-		return cacheValue{}, ErrSnapshot
+
+	now := c.now()
+	if c.snapshots != nil || kind == destinationComponent {
+		if d.stack != stack || !validMetadata(d.revision, d.validUntil, now) {
+			return values, ErrSnapshot
+		}
+		values[destinationComponent] = cacheValue{destinations: d, validUntil: d.validUntil}
 	}
-	return cacheValue{policy: p, validUntil: p.validUntil}, nil
+	if c.snapshots != nil || kind == policyComponent {
+		if p.stack != stack || !validMetadata(p.revision, p.validUntil, now) {
+			return values, ErrSnapshot
+		}
+		values[policyComponent] = cacheValue{policy: p, validUntil: p.validUntil}
+	}
+	return values, nil
 }
 
 func classifyLookup(err error) LookupOutcome {
 	switch {
 	case err == nil:
 		return LookupReady
+	case errors.Is(err, ErrResolutionAbsent):
+		return LookupAbsent
 	case errors.Is(err, ErrResolutionDenied):
 		return LookupDenied
 	case errors.Is(err, ErrStack), errors.Is(err, ErrSnapshot), errors.Is(err, ErrDestination), errors.Is(err, ErrPolicy):
@@ -384,13 +443,12 @@ func (c *Cache) apply(entry *cacheEntry, kind cacheComponent, value cacheValue, 
 			}
 		}
 	}
-	if outcome == LookupDenied || outcome == LookupInvalid {
+	if outcome == LookupDenied || outcome == LookupInvalid || outcome == LookupAbsent {
 		slot.value = cacheValue{}
 	}
 	slot.outcome = outcome
 	slot.next = now.Add(delay)
 	slot.retryUntil = now.Add(c.options.RetryInterval)
-	c.publish(entry, now)
 }
 
 func (c *Cache) publish(entry *cacheEntry, now time.Time) {
@@ -454,7 +512,7 @@ func (c *Cache) maintain() {
 			delay = min(delay, idleAt.Sub(now))
 			for kind := destinationComponent; kind <= policyComponent; kind++ {
 				slot := &entry.slots[kind]
-				if slot.pending != nil {
+				if !c.canStart(entry, kind) {
 					continue
 				}
 				if !now.Before(slot.next) {
