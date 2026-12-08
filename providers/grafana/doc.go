@@ -26,8 +26,10 @@
 // providerMetadata.gateway.
 //
 // The Gateway owns response and stream size limits, so the client has no
-// configurable limits. Callers bound requests through their http.Client and the
-// call context.
+// configurable limits. It applies fixed backstops of 2 GiB for buffered bodies
+// and 64 * 1024 * 1024 UTF-16 code units for one SSE event, matching the upstream
+// character budget. Cumulative stream size and event count are unbounded. Callers
+// bound requests through their http.Client and the call context.
 //
 // SPDX-License-Identifier: Apache-2.0
 package grafana

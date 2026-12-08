@@ -37,9 +37,11 @@ The Gateway removes MCP tool credentials that OpenAI echoes from your request
 before it sends an event: headers, the authorization value, and credential
 query parameters in the server URL.
 
-Raw events are never truncated, and their size does not end a stream. The
-Gateway does not limit the size of a provider stream; the request deadline and
-the stream idle limit bound it.
+The Gateway never truncates raw events. The Go client applies the same fixed
+per-event backstop to raw and normalized events, including filtered raw events:
+64 × 1024 × 1024 UTF-16 code units. An oversized event ends the client stream
+with a non-retryable protocol error. Cumulative stream size and event count
+remain unbounded; the request deadline and stream idle limit bound duration.
 
 ## Authenticate the client
 
@@ -751,8 +753,16 @@ remain readable, and the stream can end right after the error without a finish
 part.
 
 The Gateway limits provider response sizes and stream idle time, and Grafana
-limits request size and duration, so the client has no size limits to
-configure. To bound a call yourself, use the
+limits request size and duration. The client has no size limits to configure.
+It retains the fixed 2 GiB buffered-read backstop and bounds one SSE event at
+64 × 1024 × 1024 UTF-16 code units, including incomplete data lines and the
+newlines joining multiple data lines. SSE field prefixes do not count as data.
+BMP characters count once and supplementary characters twice, matching
+JavaScript string length; this is a character budget, not a byte allocation
+limit. A pending ignored line shares that budget with accumulated event data.
+Exceeding it closes the stream with one non-retryable protocol error and no
+partial event. Valid events may cumulatively exceed 64 MiB, with no event-count
+cap. To bound a call yourself, use the
 context deadline above, and your own `http.Client` for transport-level limits
 such as timeouts.
 
