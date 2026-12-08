@@ -287,6 +287,12 @@ The Go runner SHALL validate the complete input layout for each discovered provi
 - **WHEN** a fixture mixes input layouts or leaves a gap in its numbered inputs
 - **THEN** the runner SHALL reject the fixture before replay
 
+#### Scenario: Incomplete or overlapping TypeScript replay requests
+- **WHEN** a request arrives at an active TypeScript replay session
+- **THEN** the session counts it before reading its body
+- **AND** an overlapping request cannot consume a fixture response ahead of an unfinished body
+- **AND** incomplete requests, requests outside the active session, replay errors, and unserved responses fail validation before direct generation writes goldens or the comparison accepts the result
+
 ### Requirement: Go conformance test runner
 
 The system SHALL provide per-provider Go tests (e.g. `test/conformance/anthropic/conformance_test.go`) auto-discovering cases in provider `upstream/` and `recorded/`. For streaming cases the runner SHALL compare deterministic Go `StreamText` -> `ToUIMessageStream` output with `expected.jsonl`. Shared replay, comparison and helpers SHALL live in `test/conformance/runner.go`.

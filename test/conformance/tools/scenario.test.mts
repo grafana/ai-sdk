@@ -9,7 +9,7 @@ import { command } from "./gateway-runtime.mts";
 import { discoverCases } from "./gateway-matrix.mts";
 import { loadConfig } from "./common.mts";
 import { createModel } from "./generate.mts";
-import { startReplay } from "./replay.mts";
+import { replayRequestErrors, startReplay } from "./replay.mts";
 import { executeScenario } from "./scenario.mts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -27,7 +27,9 @@ test("extracted TypeScript execution reproduces all direct goldens without writi
       writeFileSync(join(directory, "expected-requests.jsonl"), '{"method":"POST","path":"/record","headers":{},"body":{"value":9007199254740992}}\n');
       const replay = await startReplay(tc);
       try {
-        assert.equal((await fetch(`${replay.url}/record`, { method: "POST", body: new Uint8Array(Buffer.from('{"value":9007199254740993}')) })).status, 200);
+        assert.equal(await (await fetch(`${replay.url}/record`, { method: "POST", body: new Uint8Array(Buffer.from('{"value":9007199254740993}')) })).text(), "{}");
+        await replay.close();
+        assert.deepEqual([...replayRequestErrors(replay), ...replay.stray], []);
         const errors = JSON.parse(await command(binary, [], { input: { operation: "compare", testCase: tc, result: { generate: {} }, requests: replay.requests, gateway: true } }));
         assert.equal(errors.length, 1);
         assert.match(errors[0], /request 0 body mismatch/);
@@ -40,10 +42,10 @@ test("extracted TypeScript execution reproduces all direct goldens without writi
       try {
         const cfg = loadConfig(tc.dir);
         const result = await executeScenario(tc, createModel(tc.provider, cfg.model, replay.url), AbortSignal.timeout(15_000));
+        await replay.close();
+        assert.deepEqual([...replayRequestErrors(replay), ...replay.stray], []);
         const errors = JSON.parse(await command(binary, [], { input: { operation: "compare", testCase: tc, result, requests: replay.requests } }));
-        replay.deactivate();
         assert.deepEqual(errors, []);
-        assert.deepEqual(replay.errors, []);
         assert.equal(digest(), before);
       } finally { await replay.close(); }
     });

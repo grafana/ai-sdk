@@ -14,7 +14,7 @@ import { generateAnthropicPromptConversion } from "./anthropic-prompt-conversion
 import { loadConfig, writeRequestSnapshots, type TestCase } from "./common.mts";
 import { discoverCases } from "./gateway-matrix.mts";
 import { formatProviderParts, PROVIDER_PARTS_FILE } from "./provider-parts.mts";
-import { startReplay } from "./replay.mts";
+import { replayRequestErrors, startReplay } from "./replay.mts";
 import { executeScenario } from "./scenario.mts";
 
 const CONFORMANCE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -42,8 +42,9 @@ async function generateExpected(tc: TestCase) {
   const replay = await startReplay(tc);
   try {
     const result = await executeScenario(tc, createModel(tc.provider, cfg.model, replay.url));
-    replay.deactivate();
-    if (replay.errors.length) throw new Error(replay.errors.join("\n"));
+    await replay.close();
+    const replayErrors = [...replayRequestErrors(replay), ...replay.stray];
+    if (replayErrors.length) throw new Error(replayErrors.join("\n"));
     if (Boolean(result.error) !== Boolean(cfg.expectStreamError)) throw new Error(result.error ?? "expected a stream error");
     if (cfg.expectOutputValidationError && (result.outputFailure !== "schema-validation" || result.object !== null)) {
       throw new Error("expected structured output schema rejection");

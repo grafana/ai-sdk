@@ -25,8 +25,15 @@ export interface ReplayFixture {
 }
 
 export interface ReplaySession {
+  requestCount: number;
   requests: Array<RequestSnapshot & { bodyJSON: string }>;
   errors: string[];
+}
+
+export function replayRequestErrors(session: ReplaySession): string[] {
+  const { requestCount, requests, errors } = session;
+  return requestCount === requests.length ? [...errors]
+    : [`captured ${requests.length} of ${requestCount} native requests`, ...errors];
 }
 
 const unaryInput = "input.response.json";
@@ -66,16 +73,34 @@ export function loadReplayFixture(tc: TestCase): ReplayFixture {
 
 export async function startReplayServer(provider: string, host = "127.0.0.1", checkRequest?: (request: IncomingMessage, body: Buffer) => void) {
   const adapter = replayAdapter(provider);
-  let active: { fixture: ReplayFixture; index: number; session: ReplaySession } | undefined;
+  let active: { fixture: ReplayFixture; index: number; session: ReplaySession; pending?: IncomingMessage } | undefined;
   let previous = "no row";
+  let closing: Promise<void> | undefined;
   const stray: string[] = [];
   const server = createServer((req, res) => {
     const current = active;
+    if (!current) {
+      stray.push(`${provider} replay received ${req.method} ${req.url} outside its row (after ${previous})`);
+      req.on("error", () => res.destroy()).resume();
+      res.writeHead(409, { Connection: "close" }).end("No active replay row");
+      return;
+    }
+    current.session.requestCount++;
+    req.on("error", error => { current.session.errors.push(String(error)); res.destroy(); });
+    if (current.pending) {
+      current.session.errors.push(`${provider} replay received an overlapping request for ${previous}`);
+      req.resume();
+      res.writeHead(409, { Connection: "close" }).end("Previous request body is incomplete");
+      return;
+    }
+    current.pending = req;
+    const clearPending = () => { if (current.pending === req) current.pending = undefined; };
+    req.once("close", clearPending);
     const chunks: Buffer[] = [];
-    req.on("error", error => { (current?.session.errors ?? stray).push(String(error)); res.destroy(); });
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
-      if (!current || current !== active) {
+      clearPending();
+      if (current !== active) {
         stray.push(`${provider} replay received ${req.method} ${req.url} outside its row (after ${previous})`);
         res.writeHead(409).end("No active replay row");
         return;
@@ -111,22 +136,28 @@ export async function startReplayServer(provider: string, host = "127.0.0.1", ch
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("missing replay listener address");
+  const deactivate = () => {
+    if (!active) return;
+    const { fixture, index, pending, session } = active;
+    active = undefined;
+    if (pending) session.errors.push(`${provider} replay had an incomplete request for ${previous}`);
+    if (index !== fixture.responses.length) {
+      session.errors.push(`${provider} replay consumed ${index} of ${fixture.responses.length} inputs for ${previous}`);
+    }
+  };
   return {
     url: `http://${host}:${address.port}`, stray,
     activate(row: string, fixture: ReplayFixture): ReplaySession {
+      if (closing) throw new Error(`${provider} replay is closed`);
       if (active) throw new Error(`${provider} replay is already serving ${previous}`);
-      const session: ReplaySession = { requests: [], errors: [] };
+      const session: ReplaySession = { requestCount: 0, requests: [], errors: [] };
       active = { fixture, index: 0, session };
       previous = row;
       return session;
     },
-    deactivate() {
-      if (active && active.index !== active.fixture.responses.length) {
-        active.session.errors.push(`${provider} replay consumed ${active.index} of ${active.fixture.responses.length} inputs for ${previous}`);
-      }
-      active = undefined;
-    },
-    close: () => new Promise<void>((resolve, reject) => {
+    deactivate,
+    close: () => closing ??= new Promise<void>((resolve, reject) => {
+      deactivate();
       server.close(error => error ? reject(error) : resolve());
       server.closeAllConnections();
     }),
@@ -139,5 +170,9 @@ export async function startReplay(tc: TestCase, host = "127.0.0.1") {
   const fixture = loadReplayFixture(tc);
   const server = await startReplayServer(tc.provider, host);
   const session = server.activate(tc.name, fixture);
-  return { url: server.url, requests: session.requests, errors: session.errors, deactivate: server.deactivate, close: server.close };
+  return {
+    url: server.url, stray: server.stray,
+    get requestCount() { return session.requestCount; },
+    requests: session.requests, errors: session.errors, deactivate: server.deactivate, close: server.close,
+  };
 }

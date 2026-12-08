@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fixtureResponse, loadReplayFixture, replayInputFiles, startReplay, startReplayServer } from "./replay.mts";
+import { fixtureResponse, loadReplayFixture, replayInputFiles, replayRequestErrors, startReplay, startReplayServer } from "./replay.mts";
 
 test("replay isolates multi-step attempts and captures extra requests", async () => {
   const dir = mkdtempSync(join(tmpdir(), "replay-unit-"));
@@ -31,6 +33,64 @@ test("replay isolates multi-step attempts and captures extra requests", async ()
     } finally { await first.close(); await second.close(); }
     await assert.rejects(call(first.url));
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+async function incompleteRequest(url: string) {
+  const pending = request(url, { method: "POST", headers: { expect: "100-continue", "content-length": "2" } });
+  pending.on("error", () => {});
+  const admitted = once(pending, "continue");
+  pending.flushHeaders();
+  await admitted;
+  pending.write("{");
+  return pending;
+}
+
+test("direct replay rejects an uncompleted request after serving every input", { timeout: 3000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-incomplete-"));
+  try {
+    writeFileSync(join(dir, "config.yaml"), "model: test\noperation: generate\n");
+    writeFileSync(join(dir, "input.response.json"), "{}");
+    const replay = await startReplay({ name: "unit", dir, provider: "anthropic" });
+    try {
+      assert.equal(await (await fetch(replay.url, { method: "POST", body: "{}" })).text(), "{}");
+      const pending = await incompleteRequest(replay.url);
+      try {
+        const closing = replay.close();
+        await closing;
+        assert.equal(replay.close(), closing);
+        assert.equal(replay.requestCount, 2);
+        assert.equal(replay.requests.length, 1);
+        assert.match(replayRequestErrors(replay).join("\n"), /captured 1 of 2 native requests\n.*incomplete request/);
+      } finally { pending.destroy(); }
+    } finally { await replay.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a later request cannot consume a response ahead of an incomplete body", { timeout: 3000 }, async () => {
+  const server = await startReplayServer("anthropic");
+  const session = server.activate("out-of-order", { unary: false, responses: [Buffer.from("first"), Buffer.from("second")] });
+  try {
+    const pending = await incompleteRequest(server.url);
+    try {
+      const later = await fetch(server.url, { method: "POST", body: "{}" });
+      await later.text();
+      assert.equal(later.status, 409);
+      assert.equal(session.requestCount, 2);
+      assert.deepEqual(session.requests, []);
+      assert.match(replayRequestErrors(session).join("\n"), /captured 0 of 2 native requests\n.*overlapping request/);
+    } finally { pending.destroy(); }
+  } finally { await server.close(); }
+});
+
+test("closing replay prevents further row activation", async () => {
+  const server = await startReplayServer("anthropic");
+  const fixture = { unary: true, responses: [Buffer.from("{}")] };
+  const closing = server.close();
+  try {
+    assert.throws(() => server.activate("during-close", fixture), /closed/);
+    await closing;
+    assert.throws(() => server.activate("after-close", fixture), /closed/);
+  } finally { await closing; }
 });
 
 test("replay frames SSE and Bedrock while retaining unary JSON", async () => {
@@ -77,6 +137,8 @@ test("shared replay serves only the active row and reports requests outside it",
     const b = server.activate("row-b", loadReplayFixture(second));
     assert.match(await (await call()).text(), /second/);
     server.deactivate();
+    assert.equal(a.requestCount, 2);
+    assert.equal(b.requestCount, 1);
     assert.equal(a.requests.length, 2);
     assert.equal(b.requests.length, 1);
     assert.deepEqual(a.errors, ["anthropic replay received an extra request for row-a"]);
