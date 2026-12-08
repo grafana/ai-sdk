@@ -189,7 +189,8 @@ func (c *Client) SearchServiceAccounts(ctx context.Context, namespace, query str
 	return accounts, nil
 }
 
-// CreateServiceAccount creates a service account with the basic role None. It
+// CreateServiceAccount creates a service account with the basic role None and
+// returns it as Grafana's answer describes it, with its basic role and state. It
 // returns [ErrAlreadyExists] when Grafana refuses the name because another
 // account has the same login.
 func (c *Client) CreateServiceAccount(ctx context.Context, namespace, name string) (Account, error) {
@@ -299,7 +300,7 @@ func (c *Client) DeleteToken(ctx context.Context, namespace string, id, tokenID 
 type refusal func(status int, message string) error
 
 func refusedAsExisting(status int, message string) error {
-	if status == http.StatusConflict || (status == http.StatusBadRequest && strings.Contains(message, "already exists")) {
+	if status == http.StatusConflict || (status == http.StatusBadRequest && strings.Contains(strings.ToLower(message), "already exists")) {
 		return fmt.Errorf("%w: %s", ErrAlreadyExists, message)
 	}
 	return nil

@@ -68,4 +68,4 @@ Checks after landing, on a dev Cloud stack and a self-hosted Enterprise instance
 5. A created key works for catalog inference and is refused on other APIs and on catalog writes.
 6. A wrong `grafana_api_url` that answers `404` reports `no_role_assignment`.
 
-Decisions recorded for the security review: the reach of app access above, no kill switch, the acceptance of a relayed user, the per-process limits and the check-to-create window.
+Decisions recorded for the security review: the reach of app access above, no kill switch, the acceptance of a relayed user, the soft key cap and the check-to-create window.

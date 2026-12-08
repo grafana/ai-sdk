@@ -83,8 +83,7 @@ func cloudKeyIssuer(settings config.Settings, lookupEnv config.LookupEnv) (*graf
 	if capToken == "" || exchangeURL == "" {
 		return nil, "the plugin host provides no access policy token exchange"
 	}
-	exchangeURL, err := grafanaapi.ValidateURL(exchangeURL)
-	if err != nil {
+	if _, err := grafanaapi.ValidateURL(exchangeURL); err != nil {
 		return nil, "the token exchange URL is invalid"
 	}
 	caFile, _ := lookupEnv(plugin.EnvVarAPIAccessCAFile)

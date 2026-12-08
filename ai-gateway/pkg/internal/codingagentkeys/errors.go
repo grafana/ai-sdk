@@ -2,7 +2,6 @@ package codingagentkeys
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -11,14 +10,12 @@ import (
 
 // Errors a caller can act on. Every other error is a failure of Grafana.
 var (
-	// ErrUnsupported reports that keys cannot be issued: the Gateway has no
-	// Grafana credentials for them, or Grafana has no role assignment API.
-	ErrUnsupported = errors.New("codingagentkeys: key issuance is unsupported")
-	// ErrNotConfigured is [ErrUnsupported] without Grafana credentials.
-	ErrNotConfigured = fmt.Errorf("%w: the Gateway has no Grafana credentials for it", ErrUnsupported)
-	// ErrNoRoleAssignment is [ErrUnsupported] on a Grafana without the role
-	// assignment API, such as Grafana OSS.
-	ErrNoRoleAssignment = fmt.Errorf("%w: this Grafana cannot assign roles to service accounts", ErrUnsupported)
+	// ErrNotConfigured reports that the Gateway has no Grafana credentials for
+	// issuing keys.
+	ErrNotConfigured = errors.New("codingagentkeys: the Gateway has no Grafana credentials for keys")
+	// ErrNoRoleAssignment reports a Grafana without the role assignment API,
+	// such as Grafana OSS.
+	ErrNoRoleAssignment = errors.New("codingagentkeys: this Grafana cannot assign roles to service accounts")
 	// ErrInvalidUser reports a user UID Grafana cannot have issued.
 	ErrInvalidUser = errors.New("codingagentkeys: the user UID is invalid")
 	// ErrInvalidExpiry reports an expiry outside the allowed range.
@@ -72,8 +69,9 @@ func classify(err error) failure {
 		return failure{class: "account_unusable", status: http.StatusConflict, typ: errorAccountUnusable,
 			message: "your service account for keys cannot be used because an administrator changed or disabled it, or another account conflicts with its name; ask an administrator to check it"}
 	case errors.Is(err, grafanaapi.ErrExpiryRefused):
+		_, grafanaMessage, _ := strings.Cut(err.Error(), grafanaapi.ErrExpiryRefused.Error()+": ")
 		return failure{class: "expiry_refused", status: http.StatusBadRequest, typ: errorExpiryRefused,
-			message: "Grafana refused the key's expiry: " + strings.TrimPrefix(err.Error(), grafanaapi.ErrExpiryRefused.Error()+": ")}
+			message: "Grafana refused the key's expiry: " + grafanaMessage}
 	case errors.Is(err, grafanaapi.ErrUnauthorized), errors.Is(err, grafanaapi.ErrForbidden):
 		return failure{class: "grafana_denied", status: http.StatusBadGateway, typ: errorGrafanaDenied,
 			message: "Grafana refused the Gateway's own account; ask an administrator to check its permissions"}

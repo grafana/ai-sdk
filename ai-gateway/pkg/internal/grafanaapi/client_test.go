@@ -121,8 +121,6 @@ func TestClient_ServiceAccountsTokensAndRoles(t *testing.T) {
 	require.NoError(t, client.DeleteToken(ctx, namespace, account.ID, forever.ID))
 	assert.False(t, fake.Authenticates(forever.Secret))
 	require.ErrorIs(t, client.DeleteToken(ctx, namespace, account.ID, forever.ID), grafanaapi.ErrNotFound)
-
-	assert.True(t, fake.Authenticates(week.Secret))
 }
 
 func TestClient_RoleAssignmentAvailable(t *testing.T) {

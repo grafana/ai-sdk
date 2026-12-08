@@ -6,8 +6,8 @@
 // coding agent, so a user has one account. The account has the basic role None
 // and exactly two roles: the model invoker role, and a Gateway-only role that
 // holds the app access permission the plugin API needs. The Gateway derives the
-// account name from the verified user, verifies the account before every token
-// it creates, and never takes an account or token ID from a caller without
+// account name from the verified user, checks the account before it changes its
+// roles or creates a token, and never takes an account or token ID from a caller without
 // finding it under that user's own account. The token is returned once and
 // never stored or logged; creation and revocation are audited.
 //

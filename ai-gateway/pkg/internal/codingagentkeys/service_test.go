@@ -158,7 +158,7 @@ func TestService_Create_RefusesInvalidRequestsBeforeCallingGrafana(t *testing.T)
 	})
 }
 
-func TestService_Create_VerifiesTheAccountBeforeCreatingAToken(t *testing.T) {
+func TestService_Create_ChecksTheAccountBeforeChangingRolesOrCreatingAToken(t *testing.T) {
 	name := AccountName("u1")
 	for _, tc := range []struct {
 		name    string
@@ -182,7 +182,7 @@ func TestService_Create_VerifiesTheAccountBeforeCreatingAToken(t *testing.T) {
 			created, err := env.service.Create(t.Context(), owner("u1"), 0)
 			if tc.refused {
 				require.ErrorIs(t, err, ErrAccountUnusable)
-				assert.Empty(t, env.fake.Tokens(name), "no token is created for an account that fails verification")
+				assert.Empty(t, env.fake.Tokens(name), "no token is created for an account that fails its checks")
 				assert.Contains(t, env.fake.Accounts(), name, "the administrator's account is left alone")
 				assert.Equal(t, seeded.Role, env.fake.Accounts()[name].Role)
 				return
@@ -309,7 +309,6 @@ func TestService_Create_IsUnsupportedWithoutRoleAssignmentAndCreatesNothing(t *t
 		env := newTestEnv(t, func(fake *grafanafake.Grafana, _ *Config) { fake.NoRoleAssignment = true })
 		_, err := env.service.Create(t.Context(), owner("u1"), 0)
 		require.ErrorIs(t, err, ErrNoRoleAssignment)
-		require.ErrorIs(t, err, ErrUnsupported)
 		assert.Empty(t, env.fake.Accounts())
 		assert.Equal(t, []string{"GET /api/user", "GET /api/access-control/status"}, env.fake.Calls(), "only the capability probe reaches Grafana")
 	})
@@ -318,7 +317,6 @@ func TestService_Create_IsUnsupportedWithoutRoleAssignmentAndCreatesNothing(t *t
 		require.NoError(t, err)
 		_, err = service.Create(t.Context(), owner("u1"), 0)
 		require.ErrorIs(t, err, ErrNotConfigured)
-		require.ErrorIs(t, err, ErrUnsupported)
 		listing, err := service.List(t.Context(), owner("u1"))
 		require.NoError(t, err)
 		assert.Equal(t, Listing{Creation: Creation{Reason: ReasonNotConfigured}}, listing)
@@ -392,6 +390,42 @@ type racingGrafana struct {
 func (r racingGrafana) CreateServiceAccount(ctx context.Context, namespace, name string) (grafanaapi.Account, error) {
 	r.fake.AddAccount(r.account)
 	return r.Grafana.CreateServiceAccount(ctx, namespace, name)
+}
+
+// answeringGrafana changes what Grafana's answer to a creation says about the
+// account, as another Grafana version or a change by an administrator might.
+type answeringGrafana struct {
+	Grafana
+	answer func(*grafanaapi.Account)
+}
+
+func (a answeringGrafana) CreateServiceAccount(ctx context.Context, namespace, name string) (grafanaapi.Account, error) {
+	account, err := a.Grafana.CreateServiceAccount(ctx, namespace, name)
+	a.answer(&account)
+	return account, err
+}
+
+func TestService_Create_ChecksTheAccountItCreated(t *testing.T) {
+	name := AccountName("u1")
+	for _, tc := range []struct {
+		name   string
+		answer func(*grafanaapi.Account)
+	}{
+		{name: "an Editor basic role", answer: func(a *grafanaapi.Account) { a.Role = "Editor" }},
+		{name: "disabled", answer: func(a *grafanaapi.Account) { a.Disabled = true }},
+		{name: "managed for an app", answer: func(a *grafanaapi.Account) { a.External = true }},
+		{name: "another name", answer: func(a *grafanaapi.Account) { a.Name = "other" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t, func(fake *grafanafake.Grafana, config *Config) {
+				config.Grafana = answeringGrafana{Grafana: newTestClient(t, fake), answer: tc.answer}
+			})
+			_, err := env.service.Create(t.Context(), owner("u1"), 0)
+			require.ErrorIs(t, err, ErrAccountUnusable)
+			assert.Empty(t, env.fake.Tokens(name))
+			assert.Empty(t, env.fake.Accounts()[name].Roles, "no role is assigned to it")
+		})
+	}
 }
 
 func TestService_Create_ALostCreationRaceChecksTheAccountThatWon(t *testing.T) {
