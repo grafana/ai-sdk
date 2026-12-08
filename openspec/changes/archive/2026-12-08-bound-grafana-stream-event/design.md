@@ -2,7 +2,7 @@
 
 ## Context
 
-See proposal.md for motivation. The registered baseline is Vercel commit `71aa4dd03a840c9a98bc7426402a96fb9fe147c2`, Gateway 4.0.157 and provider-utils 5.0.85. `gateway-language-model.ts` calls `createEventSourceResponseHandler(z.any())`; `parse-json-event-stream.ts` applies the default 64 × 1024 × 1024 character backstop through eventsource-parser 3.1.1. Its tests cover near-limit JSON, incomplete lines, accumulated data and cancellation.
+See proposal.md for motivation. The registered baseline after reconciling main is Vercel commit `ed1948c4d7161029bbf053f118646d92d0447b50`, Gateway 4.0.159 and provider-utils 5.0.86. The relevant Gateway implementation/tests and provider-utils event parser/response handler implementation/tests are byte-identical to the original comparison at `71aa4dd03a840c9a98bc7426402a96fb9fe147c2` (Gateway 4.0.157/provider-utils 5.0.85). `gateway-language-model.ts` calls `createEventSourceResponseHandler(z.any())`; `parse-json-event-stream.ts` applies the default 64 × 1024 × 1024 character backstop through eventsource-parser 3.1.1. Its tests cover near-limit JSON, incomplete lines, accumulated data and cancellation.
 
 ## Goals / Non-Goals
 
