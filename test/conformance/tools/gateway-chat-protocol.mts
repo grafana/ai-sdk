@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import type { RequestSnapshot } from "./common.mts";
 import type { InboundScenario } from "./gateway-inbound-scenarios.mts";
-import { callArguments, callID, nativeReply, toolName, toolResult, type Dialect, type ReplyKind, type Target } from "./gateway-chat-native.mts";
-import { jsonReply, startNativeScript, type NativeReply } from "./gateway-inbound-native.mts";
+import { callArguments, callID, nativeReply, toolName, toolResult, type ChatReply, type Dialect, type ReplyKind, type Target } from "./gateway-chat-native.mts";
+import { jsonReply, startNativeScript } from "./gateway-inbound-native.mts";
 import { tokenLimitScenario, tokenLimits, type ChatTurn, type ChatTool, type ProtocolCapture } from "./gateway-chat-outcome.mts";
 
 export const continuationScenario = "chat-tool-continuation";
@@ -29,7 +29,7 @@ const warningTargets = [[go, R], [node, A]] as const;
 const backendName: Record<Dialect, string> = { openai: "openai-responses", "openai-compatible": "openai-chat-completions", anthropic: "anthropic-messages" };
 const weatherArgs = JSON.parse(callArguments);
 
-function row(id: string, driver: Driver, legs: [Target, ...Target[]], replies: NativeReply[],
+function row(id: string, driver: Driver, legs: [Target, ...Target[]], replies: ChatReply[],
   checkOutcome: (capture: unknown) => void, checkNative?: (requests: RequestSnapshot[]) => void): InboundScenario {
   return {
     id, drivers: [driver], provider: legs[0].provider, model: legs[0].model, nativeBackend: legs.map(leg => backendName[leg.provider]).join("-to-"),
@@ -38,15 +38,43 @@ function row(id: string, driver: Driver, legs: [Target, ...Target[]], replies: N
     checkRequests(requests) {
       assert.equal(requests.length, replies.length, "native request count");
       requests.forEach((request, index) => {
-        const { provider, model } = legs[replies[index].leg];
+        const reply = replies[index];
+        const { provider, model } = legs[reply.leg];
         const body = request.body as Record<string, unknown>;
         assert.equal(body.model, model, `native model on attempt ${index + 1}`);
         if (provider !== "anthropic") assert.equal(body.store, false, `native storage flag on attempt ${index + 1}`);
+        if (reply.toolRequest !== undefined) {
+          checkMode(body, reply.contentType === "text/event-stream", index);
+          const expectedTools = reply.toolRequest !== "none";
+          assert.ok(expectedTools ? Array.isArray(body.tools) && body.tools.length > 0
+            : body.tools === undefined || (Array.isArray(body.tools) && body.tools.length === 0),
+          `native tools ${expectedTools ? "present" : "absent"} on attempt ${index + 1}`);
+          if (reply.toolRequest === "call") checkNoToolResult(provider, body);
+        }
       });
       checkNative?.(requests);
     },
     checkOutcome,
   };
+}
+
+function checkMode(body: Record<string, unknown>, stream: boolean, index: number) {
+  assert.ok(stream ? body.stream === true : !Object.hasOwn(body, "stream") || body.stream === false,
+    `native streaming mode on attempt ${index + 1}`);
+}
+
+type NativeBlock = { type: string; id?: string; tool_use_id?: string; content?: string | { text: string }[] };
+type NativeMessage = { role: string; content?: NativeBlock[] | string; tool_calls?: { id: string }[]; tool_call_id?: string };
+
+function checkNoToolResult(provider: Dialect, body: Record<string, unknown>) {
+  const input = provider === "openai" ? body.input : body.messages;
+  assert.ok(Array.isArray(input), "native first-turn input");
+  if (provider === "openai") {
+    assert.ok(!input.some((item: NativeBlock) => item.type === "function_call_output"), "no result on first turn");
+  } else {
+    assert.ok(!input.some((message: NativeMessage) => message.role === "tool" ||
+      (Array.isArray(message.content) && message.content.some(block => block.type === "tool_result"))), "no result on first turn");
+  }
 }
 
 function turns(capture: unknown, count: number) {
@@ -103,35 +131,35 @@ function checkResponsesLink(body: unknown) {
 }
 
 function checkMessagesLink(provider: "openai-compatible" | "anthropic", body: unknown) {
+  const { messages } = body as { messages: NativeMessage[] };
   if (provider === "openai-compatible") {
-    const { messages } = body as { messages: { role: string; content?: string; tool_calls?: { id: string }[]; tool_call_id?: string }[] };
-    const call = messages.find(message => message.role === "assistant")?.tool_calls;
-    assert.equal(call?.length, 1, "native Chat continued call count");
-    const result = messages.filter(message => message.role === "tool");
-    assert.equal(result.length, 1, "native Chat result count");
-    assert.equal(call![0].id, callID, "native Chat continued call ID");
-    assert.equal(result[0].tool_call_id, call![0].id, "native Chat result ID");
-    assert.equal(result[0].content, toolResult, "native Chat result content");
+    const calls = messages.flatMap((message, index) => message.role === "assistant"
+      ? (message.tool_calls ?? []).map(call => ({ ...call, index })) : []);
+    const results = messages.filter(message => message.role === "tool");
+    assert.equal(calls.length, 1, "native Chat continued call count");
+    assert.equal(results.length, 1, "native Chat result count");
+    assert.ok(calls[0].index < messages.indexOf(results[0]), "native Chat call precedes result");
+    assert.equal(calls[0].id, callID, "native Chat continued call ID");
+    assert.equal(results[0].tool_call_id, calls[0].id, "native Chat result ID");
+    assert.equal(results[0].content, toolResult, "native Chat result content");
   } else {
-    type Block = { type: string; id?: string; tool_use_id?: string; content?: string | { text: string }[] };
-    const { messages } = body as { messages: { role: string; content: Block[] | string }[] };
-    const blocks = (role: string) => messages.filter(message => message.role === role)
-      .flatMap(message => typeof message.content === "string" ? [] : message.content);
-    const assistant = blocks("assistant"), user = blocks("user");
-    const call = assistant.filter(block => block.type === "tool_use");
-    const result = user.filter(block => block.type === "tool_result");
-    assert.equal(call.length, 1, "native Messages continued call count");
-    assert.equal(result.length, 1, "native Messages result count");
-    assert.equal(call[0].id, callID, "native Messages continued call ID");
-    assert.equal(result[0].tool_use_id, call[0].id, "native Messages result ID");
-    const resultText = typeof result[0].content === "string" ? result[0].content
-      : result[0].content?.map(block => block.text).join("");
-    assert.equal(resultText, toolResult, "native Messages result content");
+    const blocks = (role: string, type: string) => messages.flatMap((message, index) =>
+      message.role === role && Array.isArray(message.content)
+        ? message.content.filter(block => block.type === type).map(block => ({ ...block, index })) : []);
+    const calls = blocks("assistant", "tool_use");
+    const results = blocks("user", "tool_result");
+    assert.equal(calls.length, 1, "native Messages continued call count");
+    assert.equal(results.length, 1, "native Messages result count");
+    assert.ok(calls[0].index < results[0].index, "native Messages call precedes result");
+    assert.equal(calls[0].id, callID, "native Messages continued call ID");
+    assert.equal(results[0].tool_use_id, calls[0].id, "native Messages result ID");
+    const { content } = results[0];
+    assert.equal(typeof content === "string" ? content : content?.map(block => block.text).join(""), toolResult, "native Messages result content");
   }
 }
 
 function continuation(driver: Driver, target: Target) {
-  return row(continuationScenario, driver, [target], [nativeReply(target, "tool"), nativeReply(target)], capture => {
+  return row(continuationScenario, driver, [target], [nativeReply(target, "tool"), nativeReply(target, "text", false, 0, true)], capture => {
     if (driver === go) {
       const [first, next] = turns(capture, 2);
       assert.deepEqual(JSON.parse(tool(first, "tool_calls").arguments), weatherArgs);
@@ -149,8 +177,7 @@ function continuation(driver: Driver, target: Target) {
     }
   }, ([first, next]) => {
     if (target.provider === "openai") {
-      const body = first.body as { input: { type: string }[]; tools: { strict: boolean }[] };
-      assert.ok(!body.input.some(item => item.type === "function_call_output"), "no result on first turn");
+      const body = first.body as { tools: { strict: boolean }[] };
       if (driver === go) assert.equal(body.tools[0].strict, false, "native tool strict default");
       checkResponsesLink(next.body);
     } else {
@@ -191,8 +218,7 @@ const defaultsRow = row("chat-semantic-defaults", go, [R], rawDefaults.map(({ st
 }, requests => requests.forEach(({ body }, index) => {
   const { stream, strict } = rawDefaults[index];
   const request = body as { stream?: boolean; tools: { strict: boolean }[] };
-  assert.equal(request.stream === true, stream, "native streaming mode");
-  assert.equal(request.tools[0].strict, strict === true, "native strict default/override");
+  assert.equal(request.tools[0].strict, strict === true, `native strict default/override (stream=${stream})`);
 }));
 
 const streamRows = directTargets.map(([driver, target]) => row("chat-tool-stream", driver, [target], [
@@ -200,12 +226,13 @@ const streamRows = directTargets.map(([driver, target]) => row("chat-tool-stream
 ], capture => {
   const values = turns(capture, driver === node ? 2 : 1);
   if (driver === node) {
-    success(values[0], { text: "hello", usage: [5] });
+    success(values[0], { text: "hello", usage: [5], lastEmptyChoiceUsage: 5 });
     assert.equal(values[0].finishes?.length, 1, "plain SDK stream finish count");
     assert.equal(values[1].finishes?.length, 1, "tool SDK stream finish count");
   }
   const streamed = values.at(-1)!;
   assert.deepEqual(streamed.usage, [5], "SDK stream usage-only totals");
+  assert.equal(streamed.lastEmptyChoiceUsage, 5, "SDK last empty-choice usage");
   assert.deepEqual(JSON.parse(tool(streamed).arguments), weatherArgs, "SDK assembled arguments");
 }));
 
@@ -265,22 +292,26 @@ const reasoningRow = row("chat-reasoning", go, [reasoning], [nativeReply(reasoni
 
 function fallback(driver: Driver, target: Target) {
   const goAnthropic = driver === go && target.provider === "anthropic";
-  const modes: [ReplyKind, boolean][] = goAnthropic
-    ? [["text", false], ["text", true], ["tool", false], ["text", false], ["tool", true]]
+  const modes: [ReplyKind, boolean, boolean?][] = goAnthropic
+    ? [["text", false], ["text", true], ["tool", false], ["text", false, true], ["tool", true]]
     : [["tool", false], ["tool", true]];
-  const replies = modes.flatMap(([kind, stream]) => [jsonReply({ error: { type: "server_error", message: "retry" } }, 0, 503), nativeReply(target, kind, stream, 1)]);
+  const replies = modes.flatMap(([kind, stream, continuation]) => [
+    jsonReply({ error: { type: "server_error", message: "retry" } }, 0, 503),
+    nativeReply(target, kind, stream, 1, continuation),
+  ]);
   return row(goAnthropic ? "chat-parallel-fallback-anthropic" : "chat-parallel-fallback", driver, [R, target], replies, capture => {
     const values = turns(capture, modes.length);
     if (goAnthropic) {
       const [plain, plainStream, called, next, toolStream] = values;
       success(plain, { id: target.id, model: target.model, usage: [5], text: "hello" });
-      success(plainStream, { usage: [5], text: "hello" });
+      success(plainStream, { usage: [5], lastEmptyChoiceUsage: 5, text: "hello" });
       chunkIdentity(plainStream, target, ["id"]);
       success(called, { id: target.id, model: target.model, usage: [5] });
       tool(called);
       success(next, { text: "hello" });
       assert.deepEqual(JSON.parse(tool(toolStream).arguments), weatherArgs);
       assert.deepEqual(toolStream.usage, [5]);
+      assert.equal(toolStream.lastEmptyChoiceUsage, 5, "SDK last empty-choice usage");
       chunkIdentity(toolStream, target, ["id"]);
     } else if (driver === go) {
       const [unary, stream] = values;
@@ -297,9 +328,10 @@ function fallback(driver: Driver, target: Target) {
     }
   }, requests => {
     for (const [index, request] of requests.entries()) {
+      const body = request.body as Record<string, unknown> & { parallel_tool_calls?: boolean; tool_choice?: { disable_parallel_tool_use: boolean } };
+      if (index % 2 === 0) checkMode(body, modes[Math.floor(index / 2)][1], index);
       if (goAnthropic && index < 4) continue;
       const provider = index % 2 === 0 ? R.provider : target.provider;
-      const body = request.body as { parallel_tool_calls?: boolean; tool_choice?: { disable_parallel_tool_use: boolean } };
       if (provider === "anthropic") {
         assert.equal(body.tool_choice?.disable_parallel_tool_use, true, "native Messages disable-parallel flag");
       } else {
@@ -326,8 +358,7 @@ export const nodeCompatibleTokenLimitFallback = row(tokenLimitScenario, node, [t
       const { limit, stream } = tokenLimitTurns[Math.floor(index / 2)];
       const request = body as Record<string, unknown>;
       const [chosen, opposite] = index % 2 === 0 ? ["max_completion_tokens", "max_tokens"] : ["max_tokens", "max_completion_tokens"];
-      assert.ok(stream ? request.stream === true : !Object.hasOwn(request, "stream") || request.stream === false,
-        `native streaming mode on attempt ${index + 1}`);
+      checkMode(request, stream, index);
       assert.ok(Object.hasOwn(request, chosen), `native ${chosen} present on attempt ${index + 1}`);
       assert.equal(request[chosen], limit, `native ${chosen} on attempt ${index + 1}`);
       assert.ok(!Object.hasOwn(request, opposite), `native ${opposite} absent on attempt ${index + 1}`);

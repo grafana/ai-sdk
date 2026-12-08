@@ -43,7 +43,11 @@ export async function startNativeScript({ legs, replies, key, alias }: {
 }): Promise<PreparedNativeBackend> {
   for (const reply of replies) assert.ok(legs[reply.leg], `unknown native leg ${reply.leg}`);
   const servers: Server[] = [];
-  const session: ReplaySession = { requestCount: 0, requests: [], errors: [] };
+  const requests: (ReplaySession["requests"][number] | undefined)[] = [];
+  const session: ReplaySession = {
+    requestCount: 0, errors: [],
+    get requests() { return requests.filter(request => request !== undefined); },
+  };
   let matches = 0;
   let served = 0;
   const close = async () => {
@@ -68,7 +72,7 @@ export async function startNativeScript({ legs, replies, key, alias }: {
           }
           const bodyJSON = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
           const request = normalizeRequestSnapshot(provider, req, bodyJSON);
-          session.requests.push({ ...request, bodyJSON });
+          requests[attempt - 1] = { ...request, bodyJSON };
           assert.equal(request.method, "POST", `native method on attempt ${attempt}`);
           assert.equal(request.path, paths[provider], `native path on attempt ${attempt}`);
           const credential = provider === "anthropic" ? req.headers["x-api-key"] : req.headers.authorization;

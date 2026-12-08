@@ -1,4 +1,4 @@
-import { jsonReply, sseReply } from "./gateway-inbound-native.mts";
+import { jsonReply, sseReply, type NativeReply } from "./gateway-inbound-native.mts";
 
 export type Dialect = "openai" | "openai-compatible" | "anthropic";
 export interface Target {
@@ -25,7 +25,14 @@ const openAIText = (text: string) => ({ id: "msg_test", type: "message", role: "
 const data = (event: unknown) => `data: ${JSON.stringify(event)}\n\n`;
 const namedEvents = (events: { type: string }[]) => events.map(event => `event: ${event.type}\n${data(event)}`).join("");
 
-export function nativeReply(target: Target, kind: ReplyKind = "text", stream = false, leg = 0) {
+export type ChatReply = NativeReply & { toolRequest?: "call" | "continuation" | "none" };
+
+export function nativeReply(target: Target, kind: ReplyKind = "text", stream = false, leg = 0, continuation = false): ChatReply {
+  return { ...wireReply(target, kind, stream, leg),
+    toolRequest: continuation ? "continuation" : kind.endsWith("tool") ? "call" : "none" };
+}
+
+function wireReply(target: Target, kind: ReplyKind, stream: boolean, leg: number) {
   const tool = kind.endsWith("tool");
   const args = kind === "empty-tool" ? "{}" : kind === "partial-tool" ? '{"city":' : callArguments;
   const fragments = kind === "fragmented-tool" ? ['{"city":', '"Rio"}'] : [args];

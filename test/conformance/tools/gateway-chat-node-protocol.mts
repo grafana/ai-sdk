@@ -41,7 +41,10 @@ export async function runNodeProtocol(client: OpenAI, input: DriverInput): Promi
       const response = await client.chat.completions.create({ ...base, ...extra, stream: true }, { signal });
       for await (const chunk of response) {
         turn.chunks.push({ id: chunk.id, model: chunk.model, created: chunk.created, warnings: warnings(chunk) });
-        if (!chunk.choices.length && chunk.usage) turn.usage.push(chunk.usage.total_tokens);
+        if (!chunk.choices.length) {
+          turn.lastEmptyChoiceUsage = chunk.usage?.total_tokens ?? 0;
+          if (chunk.usage) turn.usage.push(chunk.usage.total_tokens);
+        }
         for (const choice of chunk.choices) {
           choices.add(choice.index);
           turn.text += choice.delta.content ?? "";

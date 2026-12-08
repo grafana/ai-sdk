@@ -49,22 +49,24 @@ type chatTool struct {
 
 type chatTurn struct {
 	chatIdentity
-	Text           string         `json:"text"`
-	Finishes       []string       `json:"finishes"`
-	Usage          []int64        `json:"usage"`
-	Choices        int            `json:"choices"`
-	Tools          []chatTool     `json:"tools"`
-	Fragments      []string       `json:"fragments"`
-	Chunks         []chatIdentity `json:"chunks"`
-	Status         int            `json:"status,omitempty"`
-	Done           bool           `json:"done,omitempty"`
-	Error          string         `json:"error,omitempty"`
-	IterationError bool           `json:"iterationError,omitempty"`
+	Text                 string         `json:"text"`
+	Finishes             []string       `json:"finishes"`
+	Usage                []int64        `json:"usage"`
+	LastEmptyChoiceUsage *int64         `json:"lastEmptyChoiceUsage,omitempty"`
+	Choices              int            `json:"choices"`
+	Tools                []chatTool     `json:"tools"`
+	Fragments            []string       `json:"fragments"`
+	Chunks               []chatIdentity `json:"chunks"`
+	Status               int            `json:"status,omitempty"`
+	Done                 bool           `json:"done,omitempty"`
+	Error                string         `json:"error,omitempty"`
+	IterationError       bool           `json:"iterationError,omitempty"`
 }
 
 type protocolCapture struct {
 	Completed bool       `json:"completed"`
 	Turns     []chatTurn `json:"turns"`
+	Error     string     `json:"error,omitempty"`
 }
 
 const weatherTool = `,"tools":[{"type":"function","function":{"name":"weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]`
@@ -131,8 +133,11 @@ func runChatProtocol(ctx context.Context, in input) (protocolCapture, error) {
 				}
 			}
 			turn.Chunks = append(turn.Chunks, identity)
-			if len(chunk.Choices) == 0 && chunk.JSON.Usage.Valid() {
-				turn.Usage = append(turn.Usage, chunk.Usage.TotalTokens)
+			if len(chunk.Choices) == 0 {
+				turn.LastEmptyChoiceUsage = &chunk.Usage.TotalTokens
+				if chunk.JSON.Usage.Valid() {
+					turn.Usage = append(turn.Usage, chunk.Usage.TotalTokens)
+				}
 			}
 			for _, choice := range chunk.Choices {
 				if choice.FinishReason != "" {
@@ -200,7 +205,8 @@ func runChatProtocol(ctx context.Context, in input) (protocolCapture, error) {
 		}
 		if in.Scenario == chatToolContinuationScenario {
 			if err := continueTool(params, unary(params)); err != nil {
-				return result, err
+				result.Error = err.Error()
+				return result, nil
 			}
 		} else {
 			params.StreamOptions.IncludeUsage = openai.Bool(true)
@@ -258,7 +264,8 @@ func runChatProtocol(ctx context.Context, in input) (protocolCapture, error) {
 		first := unary(params)
 		if anthropic {
 			if err := continueTool(params, first); err != nil {
-				return result, err
+				result.Error = err.Error()
+				return result, nil
 			}
 			params.StreamOptions.IncludeUsage = openai.Bool(true)
 		}

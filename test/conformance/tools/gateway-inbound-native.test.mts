@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { request } from "node:http";
+import { once } from "node:events";
 import test from "node:test";
 import { parse } from "yaml";
 import { jsonReply, sseReply, startNativeScript } from "./gateway-inbound-native.mts";
+import { checkInboundRequests, inboundInventory } from "./gateway-inbound.mts";
 
 const legs = [{ provider: "openai", model: "gpt-4.1" }, { provider: "anthropic", model: "claude-sonnet-4-20250514" }] as const;
 const key = "test-backend-key";
@@ -13,8 +16,9 @@ test("a native script preserves ordered HTTP errors and stream replies across ba
   ] });
   try {
     const { providers } = parse(backend.catalog);
+    const bodyJSON = '{\n  "store": false\n}\n';
     const first = await fetch(`${providers.replay0.baseURL}/responses`, {
-      method: "POST", headers: { authorization: `Bearer ${key}` }, body: JSON.stringify({ store: false }),
+      method: "POST", headers: { authorization: `Bearer ${key}` }, body: bodyJSON,
     });
     assert.equal(first.status, 503);
     assert.deepEqual(await first.json(), { error: "retry" });
@@ -25,12 +29,67 @@ test("a native script preserves ordered HTTP errors and stream replies across ba
     assert.equal(second.headers.get("content-type"), "text/event-stream");
     assert.match(await second.text(), /message_stop/);
     assert.deepEqual(backend.session.requests.map(request => request.path), ["/v1/responses", "/v1/messages"]);
+    assert.equal(backend.session.requestCount, 2);
+    assert.equal(backend.session.requests[0].bodyJSON, bodyJSON);
     assert.equal(backend.credentialMatched(), true);
     assert.doesNotMatch(JSON.stringify(backend.session), /test-backend-key/);
   } finally {
     await backend.close();
   }
   assert.deepEqual(backend.session.errors, []);
+});
+
+test("a native script uses request arrival order even when the first body finishes last", { timeout: 5_000 }, async () => {
+  const backend = await startNativeScript({ legs, key, alias: "chat", replies: [jsonReply({}, 0, 503), jsonReply({}, 1)] });
+  try {
+    const { providers } = parse(backend.catalog);
+    const held = request(`${providers.replay1.baseURL}/v1/messages`, { method: "POST",
+      headers: { "x-api-key": key, expect: "100-continue", "content-length": "2" } });
+    const ready = once(held, "continue");
+    const response = once(held, "response");
+    held.flushHeaders();
+    await ready;
+    const next = await fetch(`${providers.replay0.baseURL}/responses`, {
+      method: "POST", headers: { authorization: `Bearer ${key}` }, body: "{}",
+    });
+    await next.text();
+    held.end("{}");
+    const [first] = await response;
+    first.resume();
+    await once(first, "end");
+    assert.equal(next.status, 400);
+    assert.equal(first.statusCode, 400);
+    assert.deepEqual(backend.session.requests.map(entry => entry.path), ["/v1/messages", "/v1/responses"]);
+    assert.deepEqual(backend.session.errors.map(error => error.match(/native backend on attempt \d/)?.[0]).sort(),
+      ["native backend on attempt 1", "native backend on attempt 2"]);
+  } finally {
+    await backend.close();
+  }
+});
+
+test("an incomplete scripted attempt fails even when the row expects no native requests", { timeout: 5_000 }, async () => {
+  const rows = inboundInventory({ "openai-go": "test-go", "openai-node": "test-node" });
+  const row = rows.find(row => row.id === "inbound/chat-multiple-choices-refused/openai-responses/openai-node");
+  assert.ok(row?.contract.prepareBackend);
+  const backend = await row.contract.prepareBackend(key);
+  try {
+    const { providers } = parse(backend.catalog);
+    const held = request(`${providers.replay0.baseURL}/responses`, { method: "POST",
+      headers: { authorization: `Bearer ${key}`, expect: "100-continue", "content-length": "2" } });
+    const ready = once(held, "continue");
+    held.flushHeaders();
+    await ready;
+    const closed = new Promise<void>(resolve => held.once("close", resolve));
+    held.on("error", () => {});
+    held.destroy();
+    await closed;
+  } finally {
+    await backend.close();
+  }
+  assert.equal(backend.session.requestCount, 1);
+  assert.deepEqual(backend.session.requests, []);
+  assert.equal(backend.credentialMatched(), false);
+  assert.throws(() => checkInboundRequests(row.contract, backend.session), /captured 0 of 1 native requests/);
 });
 
 test("a native script refuses the wrong backend or credential and reports missing replies", async () => {

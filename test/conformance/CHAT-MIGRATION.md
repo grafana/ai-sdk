@@ -80,14 +80,17 @@ only the observed outbound result ID: the native assertion rejected it while
 the SDK outcome still passed.
 
 The [full shadow job](https://github.com/grafana/ai-sdk/actions/runs/46952639818/job/143718209010)
-at `21fcdb4e` verified every protocol row in this ledger: 32/32 passed and
+at `21fcdb4e` verified the then-registered protocol matrix: 32/32 passed and
 invoked, with no aggregate errors. The exact Node/R continuation passed and
 the corrupt-ID witness independently rejected the changed native ID. The
 standalone suite returned exit 0 on the same candidate SHA. See the
 [sanitized evidence](https://github.com/grafana/ai-sdk/actions/runs/46952639818/artifacts/15643953106).
-That evidence predates `chat-token-limit-fallback`. The expanded inventory has
-33 rows (two initial rows and 31 protocol rows); the new row's mounted Linux
-verification must run on the same candidate as the legacy suite. The platform
+The [expanded shadow job](https://github.com/grafana/ai-sdk/actions/runs/48063619952/job/147467875286)
+passed all 33 mounted rows, the exact Node/Responses continuation and its
+corrupt-ID witness, and the legacy suite on the same `4484853a` candidate.
+The [sanitized report](https://github.com/grafana/ai-sdk/actions/runs/48063619952/artifacts/16168648382)
+includes all eight token-limit attempts. That evidence predates the additional
+native mode, tool-declaration, and continuation-order checks. The platform
 cases below remain legacy-owned; this is not a cutover.
 
 ## Platform assertions kept in the legacy suite

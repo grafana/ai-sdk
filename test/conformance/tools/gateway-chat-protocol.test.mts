@@ -45,6 +45,29 @@ test("Chat inventory retains each legacy protocol client/backend combination", (
   }
 });
 
+const nodePins = { "openai-go": "test-go", "openai-node": "test-node" };
+
+function nodeContract(scenario: string, backend: string) {
+  const row = inboundInventory(nodePins).find(row => row.id === `inbound/${scenario}/${backend}/openai-node`);
+  assert.ok(row);
+  return row.contract;
+}
+
+function nativeRequest(path: string, body: object): RequestSnapshot {
+  return { method: "POST", path, headers: {}, body };
+}
+
+function nodeCapture(baseURL: string, token: string, scenario: string) {
+  const status: Pick<Result, "invoked" | "outcome"> = { invoked: false, outcome: "not-executed" };
+  return captureInboundDriver(status, process.execPath,
+    ["--import", "tsx", join(import.meta.dirname, "gateway-chat-node.mts")], {
+      cwd: import.meta.dirname, timeout: 10_000, input: { baseURL, token, model: "chat", prompt: "hello", scenario },
+    }).then(capture => {
+    assert.equal(status.invoked, true);
+    return capture;
+  });
+}
+
 test("the Node driver sends both token-limit spellings in unary and streaming calls", async () => {
   const leg = { provider: "openai-compatible", model: "legacy", id: "legacy-response" } as const;
   const key = "synthetic-frontend-key";
@@ -52,13 +75,7 @@ test("the Node driver sends both token-limit spellings in unary and streaming ca
     replies: [false, true, false, true].map(stream => nativeReply(leg, "text", stream)) });
   try {
     const { providers } = parse(backend.catalog);
-    const status: Pick<Result, "invoked" | "outcome"> = { invoked: false, outcome: "not-executed" };
-    const capture = await captureInboundDriver(status, process.execPath,
-      ["--import", "tsx", join(import.meta.dirname, "gateway-chat-node.mts")], {
-        cwd: import.meta.dirname, timeout: 10_000,
-        input: { baseURL: `${providers.replay0.baseURL}/`, token: key, model: "chat", prompt: "hello", scenario: "chat-token-limit-fallback" },
-      });
-    assert.equal(status.invoked, true);
+    const capture = await nodeCapture(`${providers.replay0.baseURL}/`, key, "chat-token-limit-fallback");
     nodeCompatibleTokenLimitFallback.checkOutcome(capture);
     assert.deepEqual(backend.session.requests.map(({ body }) => {
       const request = { ...body as Record<string, unknown> };
@@ -106,6 +123,63 @@ test("the token-limit oracle checks each leg's mode, limit, and opposite-field a
   }
 });
 
+test("tool stream SDK success cannot mask missing native mode or tool declarations", () => {
+  const row = nodeContract("chat-tool-stream", A);
+  const turns = [{ choices: 1, text: "hello", usage: [5], lastEmptyChoiceUsage: 5, finishes: ["stop"] }, {
+    choices: 1, usage: [5], lastEmptyChoiceUsage: 5, finishes: ["tool_calls"],
+    tools: [{ id: "call_weather", name: "weather", arguments: '{"city":"Rio"}' }],
+  }];
+  row.checkOutcome({ completed: true, turns });
+  const common = { model: "claude-sonnet-4-20250514", messages: [{ role: "user", content: "hello" }] };
+  const requested = { ...common, stream: true, tools: [{ name: "weather" }] };
+  const requests = [nativeRequest("/v1/messages", { ...common, stream: true }), nativeRequest("/v1/messages", requested)];
+  row.checkRequests(requests);
+  for (const [body, error] of [
+    [{ ...requested, stream: undefined }, /native streaming mode/],
+    [{ ...requested, tools: undefined }, /native tools present/],
+    [{ ...requested, messages: [{ role: "user", content: [{ type: "tool_result" }] }] }, /no result on first turn/],
+  ] as const) {
+    assert.throws(() => row.checkRequests([requests[0], nativeRequest("/v1/messages", body)]), error);
+  }
+});
+
+test("the compatible and Messages oracles reject an early or out-of-order tool result", () => {
+  for (const [backend, path, body, call, result] of [
+    [C, "/v1/chat/completions", { model: "gpt-4o-mini", store: false },
+      { role: "assistant", tool_calls: [{ id: "call_weather" }] },
+      { role: "tool", tool_call_id: "call_weather", content: "sunny" }],
+    [A, "/v1/messages", { model: "claude-sonnet-4-20250514" },
+      { role: "assistant", content: [{ type: "tool_use", id: "call_weather" }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "call_weather", content: "sunny" }] }],
+  ] as const) {
+    const row = nodeContract("chat-tool-continuation", backend);
+    const request = (...history: object[]) => nativeRequest(path, {
+      ...body, tools: [{ name: "weather" }], messages: [{ role: "user", content: "hello" }, ...history],
+    });
+    row.checkRequests([request(), request(call, result)]);
+    assert.throws(() => row.checkRequests([request(result), request(call, result)]), /no result on first turn/);
+    assert.throws(() => row.checkRequests([request(), request(result, call)]), /call precedes result/);
+  }
+});
+
+test("the Node SDK capture retains a trailing empty-choice chunk without usage", async () => {
+  const leg = { provider: "openai-compatible", model: "legacy", id: "legacy-response" } as const;
+  const key = "synthetic-frontend-key";
+  const reply = nativeReply(leg, "tool", true);
+  const noUsage = { id: leg.id, model: leg.model, object: "chat.completion.chunk", created: 1, choices: [] };
+  const backend = await startNativeScript({ legs: [leg], key, alias: "chat", replies: [
+    nativeReply(leg, "text", true), { ...reply, body: reply.body.replace("data: [DONE]", `data: ${JSON.stringify(noUsage)}\n\ndata: [DONE]`) },
+  ] });
+  try {
+    const { providers } = parse(backend.catalog);
+    const capture = await nodeCapture(`${providers.replay0.baseURL}/`, key, "chat-tool-stream");
+    assert.throws(() => nodeContract("chat-tool-stream", C).checkOutcome(capture), /SDK last empty-choice usage/);
+  } finally {
+    await backend.close();
+  }
+  assert.deepEqual(backend.session.errors, []);
+});
+
 function verifySensitivity(capture: unknown, requests: RequestSnapshot[]) {
   nodeResponsesContinuation.checkOutcome(capture);
   nodeResponsesContinuation.checkRequests(requests);
@@ -123,7 +197,7 @@ test("corrupting only the outbound tool-result ID fails the native oracle, not t
     finish: "tool_calls", id: "call_weather", name: "weather", arguments: '{"city":"Rio"}', text: "hello",
   } };
   const request = (input: unknown[]): RequestSnapshot => ({
-    method: "POST", path: "/v1/responses", headers: {}, body: { model: "gpt-4o-mini", store: false, input },
+    method: "POST", path: "/v1/responses", headers: {}, body: { model: "gpt-4o-mini", store: false, input, tools: [{ name: "weather" }] },
   });
   verifySensitivity(capture, [request([]), request([
     { type: "function_call", call_id: "call_weather", name: "weather", arguments: '{"city":"Rio"}' },

@@ -20,6 +20,7 @@ export interface ChatTurn extends Partial<ChatIdentity> {
   text?: string;
   finishes?: string[];
   usage?: number[];
+  lastEmptyChoiceUsage?: number;
   choices?: number;
   tools?: ChatTool[];
   fragments?: string[];
