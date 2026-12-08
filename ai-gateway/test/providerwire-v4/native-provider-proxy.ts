@@ -57,8 +57,13 @@ export async function startNativeProviderProxy(targets: Partial<Record<NativeAut
   const context = createSecureContext({ cert, key });
   const sockets = new Set<TLSSocket>();
   const forwarders = new Map(Object.entries(targets).map(([name, url]) => [name, createServer((request, response) => {
-    const upstream = httpRequest(new URL(request.url ?? "/", url), {
-      method: request.method, headers: request.headers,
+    const path = request.url ?? "/";
+    if (!path.startsWith("/") || path.startsWith("//")) {
+      response.writeHead(400).end();
+      return;
+    }
+    const upstream = httpRequest(url, {
+      path, method: request.method, headers: request.headers,
     }, result => {
       response.writeHead(result.statusCode!, result.headers);
       result.pipe(response);
@@ -82,7 +87,10 @@ export async function startNativeProviderProxy(targets: Partial<Record<NativeAut
     secure.on("close", () => sockets.delete(secure));
     forwarded.emit("connection", secure);
   });
-  await new Promise<void>(resolve => proxy.listen(port, host, resolve));
+  await new Promise<void>((resolve, reject) => {
+    proxy.once("error", reject);
+    proxy.listen(port, host, () => { proxy.removeListener("error", reject); resolve(); });
+  });
   const address = proxy.address();
   if (!address || typeof address === "string") throw new Error("native proxy did not bind TCP");
   return {
