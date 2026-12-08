@@ -6,7 +6,7 @@ Claude Code can list a gateway's models in its `/model` picker. With `CLAUDE_COD
 
 - Serve `GET .../modelcatalogs/{name}/v1/models` in the format of Anthropic's List Models API. It returns the IDs the catalog serves, aliases included, with `limit`, `after_id` and `before_id` paging and the `first_id`, `last_id` and `has_more` fields.
 - Declare the route in the manifest with the `get` check on `modelcatalogs/config`, the check catalog discovery already declares. `aigateway:modelinvoker` already grants it, so no role changes.
-- List through the same stack-catalog lister that catalog `config` uses, so listed IDs, inventory admission, the 30-second inventory cache and the two-second and 1,024-ID discovery budgets are shared. The route starts no provider listing of its own, and a provider that never answers cannot hold the response past Claude Code's timeout.
+- List through the same stack-catalog lister that catalog `config` uses, so listed IDs, inventory admission, the 30-second inventory cache and the two-second and 1,024-ID discovery budgets are shared. The route starts no provider listing of its own, and a provider that never answers does not delay the Gateway's response past the two-second inventory bound.
 - Answer the canonical path directly and never redirect it.
 - Use fixed Anthropic error documents with `Cache-Control: no-store` for every outcome.
 - Record the differences from Anthropic's API in the spec and in the Anthropic Messages guide, and update the architecture walkthrough, glossary and Gateway README.
@@ -18,7 +18,7 @@ Claude Code can list a gateway's models in its `/model` picker. With `CLAUDE_COD
 - Filtering entries for Claude Code's `claude` or `anthropic` ID match. The client applies that rule.
 - Capabilities, token limits, release dates or retirement schedules, which the Gateway does not hold.
 - A Connect coding agent page or any other UI.
-- Proof that stock Claude Code lists a catalog's models in `/model`. That is separate evidence, tracked in #1119.
+- Proof that stock Claude Code lists a catalog's models in `/model`. That is separate evidence work.
 
 ## Capabilities
 

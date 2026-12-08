@@ -13,7 +13,7 @@ Claude Code's documented request is `GET /v1/models?limit=1000` with a 3-second 
 
 ### 1. Reuse the `config` check, not a new subresource
 
-`v1/models` declares `x-grafana-declared-authz-subresource: config`, verb `get`, as the issue asks ("same authorization as catalog discovery"). A route's check is independent of its path tail: Messages already checks `messages` under `v1/messages` and Chat checks `chat-completions` under `v1/chat/completions`. `aigateway:modelinvoker` already grants `ModelCatalog/config:get`, so a caller who can discover the catalog can list it, and nothing is added to roles or bindings. A dedicated `models` subresource would need a new grant and a migration of stored roles without any new capability to protect.
+`v1/models` declares `x-grafana-declared-authz-subresource: config`, verb `get`, so a caller who can discover a catalog can list it. A route's check is independent of its path tail: Messages already checks `messages` under `v1/messages` and Chat checks `chat-completions` under `v1/chat/completions`. `aigateway:modelinvoker` already grants `ModelCatalog/config:get`, so a caller who can discover the catalog can list it, and nothing is added to roles or bindings. A dedicated `models` subresource would need a new grant and a migration of stored roles without any new capability to protect.
 
 ### 2. A paging handler over the shared lister, not a discovery projection
 
@@ -23,7 +23,7 @@ The route table owns method, path and access. The route is `catalog: true`, so i
 
 ### 3. Aliases are entries of their own
 
-The issue asks for aliases to be included, and an alias is what a user sets as `ANTHROPIC_MODEL`. Each alias is an entry with the alias as `id` and `display_name`, carrying the model's description. The canonical entry's `display_name` is the model name, or its ID when it has none. Claude Code uses `display_name` only when it differs from `id`, so an alias row falls back to Claude Code's own name for an ID it recognizes, and two rows never share a label. Qualified IDs from provider inventory are listed as `config` lists them, with the model name as their name.
+An alias is what a user sets as `ANTHROPIC_MODEL`, so it must be listable. Each alias is an entry with the alias as `id` and `display_name`, carrying the model's description. The canonical entry's `display_name` is the model name, or its ID when it has none. Claude Code uses `display_name` only when it differs from `id`, so an alias row falls back to Claude Code's own name for an ID it recognizes, and two rows never share a label. Qualified IDs from provider inventory are listed as `config` lists them, with the model name as their name.
 
 The Gateway filters nothing. Claude Code's `claude` or `anthropic` match is its own rule, and filtering here would make the list differ from `config`. The guide tells operators to give models, or their aliases, such IDs.
 
@@ -43,7 +43,7 @@ An out-of-range `limit`, a non-integer `limit`, both cursors together and an unp
 
 The handler adds no timeout. Provider inventory is bounded at two seconds and cached for 30 seconds, and a busy or unavailable provider leaves the configured IDs, so the Gateway's part stays below Claude Code's 3-second default. A test with a provider that never answers proves the response returns the configured IDs inside that bound. Grafana's own latency is outside the bound, and the guide does not promise a total.
 
-The route is a plain `GET` pattern. The canonical path is answered directly, and a trailing-slash path is another path that returns `404`. Go's mux can still redirect an unclean path such as `.../modelcatalogs/team//v1/models` (the protocol test host returned `307`), which Claude Code treats as a failure. The guide therefore tells users to use the base URL exactly as shown.
+The route is a plain `GET` pattern. The canonical path is answered directly, and a trailing-slash path is another path that returns `404`. Go's mux can still redirect an unclean path such as `.../modelcatalogs/team//v1/models` (observed as `307` in the protocol test host, not covered by a test), which Claude Code treats as a failure. The guide therefore tells users to use the base URL exactly as shown.
 
 ### 7. Errors and caching
 
@@ -71,7 +71,7 @@ Deviations from Anthropic's API, recorded in the spec and the guide:
 
 ## Risks / Trade-offs
 
-- **More than 1,000 IDs.** A catalog can serve 1,024 IDs, aliases included, and Claude Code asks for `limit=1000`. Claude Code's documentation does not say that it follows `has_more`, so IDs past the first 1,000 in ID order might not reach the picker. Capping or raising the limit would depart from Anthropic's contract, so the guide records the gap and #1119 can observe it.
+- **More than 1,000 IDs.** A catalog can serve 1,024 IDs, aliases included, and Claude Code asks for `limit=1000`. Claude Code's documentation does not say that it follows `has_more`, so IDs past the first 1,000 in ID order might not reach the picker. Capping or raising the limit would depart from Anthropic's contract, so the guide records the gap and the stock-client evidence work can observe it.
 - **`apiKeyHelper`.** Claude Code sends a credential from `apiKeyHelper` in both `Authorization` and `x-api-key`, and the platform refuses `x-api-key`. `ANTHROPIC_AUTH_TOKEN` is the supported path and the guide says so.
 - **Vertex credentials.** A saved Vertex provider with a present but malformed credential keeps its configured rows and returns `200`, as `config` does today; the list inherits discovery's behavior.
 - **Proof.** Mounted tests and the end-to-end suite exercise the route through the protocol test host and Grafana's declared check. Stock Claude Code showing the models in `/model` is not proven here.

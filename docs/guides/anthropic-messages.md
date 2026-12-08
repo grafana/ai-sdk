@@ -237,6 +237,8 @@ list differs from it in these ways:
 | Out-of-range `limit` | Rejected with `400`. Anthropic's handling is unverified |
 | `anthropic-version` and `anthropic-workspace-id` headers | Accepted and ignored, as are other query parameters |
 | No `description` | `description` is added when the catalog model has one; Claude Code shows it |
+| Aliases are not separate models | Each alias is an entry of its own |
+| Errors can carry a `request_id` | Fixed error documents without one |
 
 Chat Completions clients have no equivalent: this route returns the Anthropic
 format only. An OpenAI-format `/v1/models` is not served.
