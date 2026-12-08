@@ -17,9 +17,10 @@ from Claude Code.
    key; try again and update any agent using the old token.
 
 If you already have a Grafana service account token from this stack, select
-**Use an existing token**. The service account needs access to the AI Gateway
-app and permission to invoke model catalogs. This is the only setup path where
-Gateway key issuance is unavailable. The page doesn't store a pasted token.
+**Use an existing token** and paste it into **Service account token**. If key
+creation is unavailable, paste it directly into that field. The service account
+needs access to the Gateway app and permission to invoke catalogs. The page
+doesn't store a pasted token.
 
 ## Configure and start Claude Code
 
@@ -42,10 +43,11 @@ Anthropic base URL is your catalog URL. Then send a prompt.
 - **401:** Check that you copied the complete token, that it has not been
   revoked, and that `ANTHROPIC_API_KEY` is empty.
 - **403:** Check that the token belongs to this Grafana stack and that the
-  service account can access the Gateway and invoke catalogs.
+  service account can access the Gateway and invoke catalogs. Remove any
+  configured `apiKeyHelper`: Grafana rejects the `x-api-key` header it adds.
 - **Unknown model:** Pick a model with `/model`. The picker shows only catalog
-  IDs containing `claude` or `anthropic`. See
-  [model discovery details](anthropic-messages.md#list-the-catalogs-models-in-model).
+  IDs containing `claude` or `anthropic`. If the model isn't listed or a
+  background model fails, see [manual model selection](anthropic-messages.md#claude-code).
 
 ## Check or revoke your key
 

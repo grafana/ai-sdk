@@ -93,6 +93,7 @@ test('creates a key and copies the exact Claude Code configuration for the selec
   await selectCatalog();
   fireEvent.click(screen.getByRole('button', { name: 'Create key' }));
   expect(await screen.findByText(/Copy your key now/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Use an existing token' })).not.toBeInTheDocument();
   expect(backend.post).toHaveBeenCalledWith(
     KEY_URL,
     undefined,
@@ -104,7 +105,16 @@ test('creates a key and copies the exact Claude Code configuration for the selec
     `export ANTHROPIC_BASE_URL='${TEAM_URL}'\nexport ANTHROPIC_AUTH_TOKEN='${ISSUED_TOKEN}'\nexport ANTHROPIC_API_KEY=""\nexport CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1'`
   );
 
-  fireEvent.click(screen.getByRole('tab', { name: 'Settings file' }));
+  const tablist = screen.getByRole('tablist', { name: 'Configuration method' });
+  const shellTab = within(tablist).getByRole('tab', { name: 'Environment variables' });
+  const settingsTab = within(tablist).getByRole('tab', { name: 'Settings file' });
+  expect(shellTab).toHaveAttribute('tabindex', '0');
+  expect(settingsTab).toHaveAttribute('tabindex', '-1');
+  shellTab.focus();
+  fireEvent.keyDown(shellTab, { key: 'ArrowRight' });
+  expect(settingsTab).toHaveFocus();
+  expect(settingsTab).toHaveAttribute('aria-selected', 'true');
+  expect(screen.getByRole('tabpanel', { name: 'Settings file' })).toBeInTheDocument();
   await copy(
     'settings',
     `{
@@ -120,7 +130,21 @@ test('creates a key and copies the exact Claude Code configuration for the selec
   expect(await within(yourKey()).findByText(/Last used: Never/)).toBeInTheDocument();
 
   await selectCatalog('sandbox');
-  expect(screen.getByText(new RegExp(`${CATALOGS_URL}/sandbox`))).toBeInTheDocument();
+  await copy(
+    'settings',
+    JSON.stringify(
+      {
+        env: {
+          ANTHROPIC_BASE_URL: `https://grafana.example${CATALOGS_URL}/sandbox`,
+          ANTHROPIC_AUTH_TOKEN: ISSUED_TOKEN,
+          ANTHROPIC_API_KEY: '',
+          CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: '1',
+        },
+      },
+      null,
+      2
+    )
+  );
   expect(backend.post).toHaveBeenCalledTimes(1);
   expect(backend.delete).not.toHaveBeenCalled();
   expect(new Set(backend.get.mock.calls.map(([url]) => url))).toEqual(new Set([KEY_URL, CATALOGS_URL]));
@@ -226,11 +250,15 @@ test('uses a pasted token without creating a key and safely quotes it for the sh
   render(<ConnectCodingAgent />);
   await selectCatalog();
   fireEvent.click(await screen.findByRole('button', { name: 'Use an existing token' }));
-  fireEvent.change(screen.getByLabelText('Service account token'), { target: { value: `example-'$value!` } });
+  const token = `example-'$value!"\\`;
+  fireEvent.change(screen.getByLabelText('Service account token'), { target: { value: token } });
   await copy(
     'environment variables',
-    `export ANTHROPIC_BASE_URL='${TEAM_URL}'\nexport ANTHROPIC_AUTH_TOKEN='example-'\\''$value!'\nexport ANTHROPIC_API_KEY=""\nexport CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1'`
+    `export ANTHROPIC_BASE_URL='${TEAM_URL}'\nexport ANTHROPIC_AUTH_TOKEN='example-'\\''$value!"\\'\nexport ANTHROPIC_API_KEY=""\nexport CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1'`
   );
+  fireEvent.click(screen.getByRole('tab', { name: 'Settings file' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Copy settings' }));
+  await waitFor(() => expect(JSON.parse(clipboard.mock.lastCall![0]).env.ANTHROPIC_AUTH_TOKEN).toBe(token));
   expect(backend.post).not.toHaveBeenCalled();
 });
 
@@ -251,4 +279,31 @@ test('explains what an admin must fix if the key account has unexpected roles', 
   render(<ConnectCodingAgent />);
   expect(await screen.findByText(/unexpected roles on the coding-agent-<uid> service account/)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Revoke' })).not.toBeInTheDocument();
+});
+
+test('stops offering an issued token if revocation reports unexpected account roles', async () => {
+  view.mockResolvedValueOnce({ key: null }).mockResolvedValue({ key: KEY });
+  backend.post.mockResolvedValue({ token: ISSUED_TOKEN });
+  backend.delete.mockRejectedValue({ status: 409, data: { code: 'account_unusable' } });
+  render(<ConnectCodingAgent />);
+
+  await selectCatalog();
+  fireEvent.click(await screen.findByRole('button', { name: 'Create key' }));
+  expect(await screen.findByRole('button', { name: 'Copy key' })).toBeEnabled();
+  fireEvent.click(await within(yourKey()).findByRole('button', { name: 'Revoke' }));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke key' }));
+  expect(await screen.findByText(/unexpected roles/)).toBeInTheDocument();
+  expect(document.body).not.toHaveTextContent(ISSUED_TOKEN);
+  expect(screen.queryByRole('tabpanel')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Use an existing token' })).toBeEnabled();
+});
+
+test('links an empty-catalog creator to the create page under the Grafana subpath', async () => {
+  signInAs(OrgRole.Editor, [CatalogActions.Read, CatalogActions.Invoke, CatalogActions.Create]);
+  list.mockResolvedValue({ items: [] });
+  render(<ConnectCodingAgent />);
+  expect(await screen.findByRole('link', { name: 'New catalog' })).toHaveAttribute(
+    'href',
+    '/grafana/a/grafana-aigateway-app/catalogs/new'
+  );
 });

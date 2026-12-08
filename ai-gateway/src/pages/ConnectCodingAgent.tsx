@@ -125,9 +125,7 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
                 <>
                   {credential?.kind === 'issued' && (
                     <>
-                      <Text element="p">
-                        Copy your key now. It won&apos;t be shown again after you leave this page.
-                      </Text>
+                      <Text element="p">Copy your key now. Grafana won&apos;t show it again.</Text>
                       <CodeSnippet code={credential.token} label="key" wrap />
                     </>
                   )}
@@ -144,13 +142,15 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
                     <Button disabled={state.kind !== 'ready' || pending !== undefined} onClick={() => change('create')}>
                       {pending === 'create' ? 'Creating key…' : key ? 'Replace key' : 'Create key'}
                     </Button>
-                    <Button
-                      variant="secondary"
-                      disabled={state.kind === 'loading' || pending !== undefined}
-                      onClick={() => setCredential({ kind: 'existing', token: '' })}
-                    >
-                      Use an existing token
-                    </Button>
+                    {credential?.kind !== 'issued' && (
+                      <Button
+                        variant="secondary"
+                        disabled={state.kind === 'loading' || pending !== undefined}
+                        onClick={() => setCredential({ kind: 'existing', token: '' })}
+                      >
+                        Use an existing token
+                      </Button>
+                    )}
                   </Stack>
                 </>
               )}

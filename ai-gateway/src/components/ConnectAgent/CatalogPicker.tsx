@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { isFetchError } from '@grafana/runtime';
+import { config, isFetchError } from '@grafana/runtime';
 import { Alert, Box, Button, Combobox, LinkButton, LoadingPlaceholder, Stack, Text } from '@grafana/ui';
 import { listModelCatalogs } from '../../api/modelCatalogs';
 import { prefixRoute, ROUTES } from '../../constants';
@@ -69,7 +69,7 @@ export function CatalogPicker({ canRead, canCreate, selected, onChange }: Props)
           {canCreate ? 'Create a catalog to continue.' : 'Ask a Grafana administrator to create a model catalog.'}
         </Text>
         {canCreate && (
-          <LinkButton variant="secondary" icon="plus" href={prefixRoute(ROUTES.NewCatalog)}>
+          <LinkButton variant="secondary" icon="plus" href={`${config.appSubUrl}${prefixRoute(ROUTES.NewCatalog)}`}>
             New catalog
           </LinkButton>
         )}

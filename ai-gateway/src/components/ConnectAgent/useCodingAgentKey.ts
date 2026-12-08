@@ -23,7 +23,7 @@ export function useCodingAgentKey() {
     setState({ kind });
     if (kind === 'denied') {
       setCredential(undefined);
-    } else if (kind === 'unsupported') {
+    } else if (kind === 'unsupported' || kind === 'account_unusable') {
       setCredential((current) => (current?.kind === 'existing' ? current : undefined));
     }
   }
