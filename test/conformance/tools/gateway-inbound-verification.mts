@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { checkResults, type Result } from "./gateway-conformance-report.mts";
-import { checkChatInventory } from "./gateway-inbound.mts";
+import { reconcileIDs } from "./gateway-matrix.mts";
+import { checkChatInventory, registeredInboundIDs } from "./gateway-inbound.mts";
 
 interface InboundReport {
   scope: string;
@@ -13,7 +14,7 @@ interface InboundReport {
   errors: string[];
 }
 
-export function verifyInboundReport(output: string, checkout: string): number {
+export function verifyInboundReport(output: string, checkout: string, registeredIDs: readonly string[] = registeredInboundIDs()): number {
   assert.match(checkout, /^[0-9a-f]{40}$/, "expected the full checkout SHA");
   const [directory, ...extra] = readdirSync(output, { withFileTypes: true });
   assert.ok(directory?.isDirectory() && directory.name.startsWith("conformance-") && !extra.length,
@@ -28,7 +29,12 @@ export function verifyInboundReport(output: string, checkout: string): number {
     report.expectedRows.every(id => typeof id === "string" && id.startsWith("inbound/")), "missing or invalid expected inbound IDs");
   assert.ok(Array.isArray(report.rows) && report.rows.every(row => row?.lane === "inbound" &&
     typeof row.id === "string" && row.id.startsWith("inbound/")), "missing or invalid inbound results");
-  const errors = [...checkChatInventory(report.rows), ...checkResults(report.expectedRows.map(id => ({ id })), report.rows)];
+  const registered = registeredIDs.map(id => ({ id }));
+  const errors = [
+    ...checkChatInventory(report.rows),
+    ...reconcileIDs(registered, report.expectedRows.map(id => ({ id }))),
+    ...checkResults(registered, report.rows),
+  ];
   assert.ok(!errors.length, errors.join("; "));
   for (const row of report.rows) {
     assert.ok(row.outcome === "passed" && row.invoked === true && row.failedStage === null &&

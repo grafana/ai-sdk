@@ -195,7 +195,13 @@ jobs:
           checkout="$(git rev-parse HEAD)"
           evidence="$(mktemp -d "$RUNNER_TEMP/gateway-inbound-race-XXXXXX")"
           trap 'rm -rf -- "$evidence"' EXIT
-          time mise run gateway-conformance -- --lane inbound --output "$evidence"
+          time mise run gateway-conformance -- --lane inbound --output "$evidence" || {
+            status=$?
+            for summary in "$evidence"/conformance-*/summary.md; do
+              if [[ -f "$summary" ]]; then head -c 16384 "$summary"; fi
+            done
+            exit "$status"
+          }
           test "$(git rev-parse HEAD)" = "$checkout"
           pnpm --filter @ai-sdk/conformance-tools exec tsx gateway-inbound-verification.mts "$evidence" "$checkout"
 

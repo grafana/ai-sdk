@@ -19,6 +19,7 @@ type input struct {
 	Scenario      chatScenario `json:"scenario"`
 	BackendKey    string       `json:"backendKey"`
 	HostOrigin    string       `json:"hostOrigin"`
+	AttemptsURL   string       `json:"attemptsURL"`
 	DisconnectURL string       `json:"disconnectURL"`
 	CatalogKey    string       `json:"catalogKey"`
 }

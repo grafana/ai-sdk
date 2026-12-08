@@ -666,7 +666,13 @@ pnpm() {
   echo verified
   return "$VERIFY_EXIT"
 }
-mise() { return "$RUN_EXIT"; }
+mise() {
+  if [[ "$RUN_EXIT" != 0 ]]; then
+    mkdir "$7/conformance-test"
+    echo 'missing required row' > "$7/conformance-test/summary.md"
+  fi
+  return "$RUN_EXIT"
+}
 `;
       for (const [install, run, verify, expected, verified] of [
         [0, 0, 0, 0, true], [2, 0, 0, 2, false], [0, 3, 0, 3, false], [0, 0, 4, 4, true],
@@ -678,6 +684,7 @@ mise() { return "$RUN_EXIT"; }
         assert.ifError(result.error);
         assert.equal(result.status, expected, result.stderr);
         assert.equal(result.stdout.includes("verified"), verified);
+        assert.equal(result.stdout.includes("missing required row"), run !== 0);
         assert.deepEqual(readdirSync(stub), [], "step cleans its isolated report directory");
       }
     } finally {

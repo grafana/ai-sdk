@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import type { RequestSnapshot } from "./common.mts";
 import type { InboundScenario } from "./gateway-inbound-scenarios.mts";
-import { callArguments, callID, nativeReply, toolName, toolResult, type ChatReply, type Dialect, type ReplyKind, type Target } from "./gateway-chat-native.mts";
-import { jsonReply, startNativeScript } from "./gateway-inbound-native.mts";
+import { callArguments, callID, checkNativeWeatherTool, nativeReply, toolName, toolResult, type ChatReply, type Dialect, type ReplyKind, type Target } from "./gateway-chat-native.mts";
+import { jsonReply, startNativeScript, type NativeTopology } from "./gateway-inbound-native.mts";
 import { tokenLimitScenario, tokenLimits, type ChatTurn, type ChatTool, type ProtocolCapture } from "./gateway-chat-outcome.mts";
 
 export const continuationScenario = "chat-tool-continuation";
@@ -30,11 +30,11 @@ const backendName: Record<Dialect, string> = { openai: "openai-responses", "open
 const weatherArgs = JSON.parse(callArguments);
 
 function row(id: string, driver: Driver, legs: [Target, ...Target[]], replies: ChatReply[],
-  checkOutcome: (capture: unknown) => void, checkNative?: (requests: RequestSnapshot[]) => void): InboundScenario {
+  checkOutcome: (capture: unknown) => void, checkNative?: (requests: RequestSnapshot[]) => void, topology?: NativeTopology): InboundScenario {
   return {
     id, drivers: [driver], provider: legs[0].provider, model: legs[0].model, nativeBackend: legs.map(leg => backendName[leg.provider]).join("-to-"),
     host: "platform-test-host", source: "synthetic", inboundAPI: "openai-chat-completions", alias: "chat", prompt: "hello",
-    prepareBackend: key => startNativeScript({ legs, replies, key, alias: "chat" }),
+    prepareBackend: key => startNativeScript({ legs, replies, key, alias: "chat", topology }),
     checkRequests(requests) {
       assert.equal(requests.length, replies.length, "native request count");
       requests.forEach((request, index) => {
@@ -176,6 +176,8 @@ function continuation(driver: Driver, target: Target) {
       assert.equal(continuation.text, "hello", "SDK second-turn text");
     }
   }, ([first, next]) => {
+    checkNativeWeatherTool(first.body, true);
+    checkNativeWeatherTool(next.body, true);
     if (target.provider === "openai") {
       const body = first.body as { tools: { strict: boolean }[] };
       if (driver === go) assert.equal(body.tools[0].strict, false, "native tool strict default");
@@ -234,19 +236,21 @@ const streamRows = directTargets.map(([driver, target]) => row("chat-tool-stream
   assert.deepEqual(streamed.usage, [5], "SDK stream usage-only totals");
   assert.equal(streamed.lastEmptyChoiceUsage, 5, "SDK last empty-choice usage");
   assert.deepEqual(JSON.parse(tool(streamed).arguments), weatherArgs, "SDK assembled arguments");
-}));
+}, requests => requests.forEach(({ body }, i) => {
+  checkNativeWeatherTool(body, i === requests.length - 1);
+})));
 
 const partialRow = row("chat-partial-and-empty", node, [C], [nativeReply(C, "partial-tool"), nativeReply(C, "partial-tool", true), nativeReply(C, "empty-text")], capture => {
   const [partial, partialStream, empty] = turns(capture, 3);
   assert.equal(tool(partial, "length").arguments, '{"city":', "partial unary arguments");
   assert.equal(tool(partialStream, "length").arguments, '{"city":', "partial streamed arguments");
   success(empty, { text: "", finishes: ["stop"] });
-});
+}, requests => requests.forEach(({ body }, i) => checkNativeWeatherTool(body, i < 2)));
 
 const emptyArgsRow = row("chat-empty-tool-args", node, [A], [nativeReply(A, "empty-tool", true)], capture => {
   const [turn] = turns(capture, 1);
   success(turn, { fragments: ["{}"], finishes: ["tool_calls"] });
-});
+}, ([{ body }]) => checkNativeWeatherTool(body, true));
 
 const refusalRows = nodeTargets.map(target => row("chat-multiple-choices-refused", node, [target], [], capture => typedError(turns(capture, 1)[0], 400)));
 
@@ -330,6 +334,7 @@ function fallback(driver: Driver, target: Target) {
     for (const [index, request] of requests.entries()) {
       const body = request.body as Record<string, unknown> & { parallel_tool_calls?: boolean; tool_choice?: { disable_parallel_tool_use: boolean } };
       if (index % 2 === 0) checkMode(body, modes[Math.floor(index / 2)][1], index);
+      checkNativeWeatherTool(request.body, !goAnthropic || index >= 4);
       if (goAnthropic && index < 4) continue;
       const provider = index % 2 === 0 ? R.provider : target.provider;
       if (provider === "anthropic") {
@@ -363,7 +368,7 @@ export const nodeCompatibleTokenLimitFallback = row(tokenLimitScenario, node, [t
       assert.equal(request[chosen], limit, `native ${chosen} on attempt ${index + 1}`);
       assert.ok(!Object.hasOwn(request, opposite), `native ${opposite} absent on attempt ${index + 1}`);
     }
-  },
+  }, "shared-endpoint",
 );
 
 export const chatProtocolScenarios = [

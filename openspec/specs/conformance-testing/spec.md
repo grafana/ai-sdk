@@ -1345,7 +1345,8 @@ The inbound lane SHALL preserve a separately reviewed inventory of Chat row IDs.
 
 - **WHEN** the SDK cancels after observing text on a still-open native response, or the platform deadline wins over the SDK context
 - **THEN** the native fixture observes an incomplete-response disconnect before harness teardown
-- **AND** normal completion is not counted as disconnect evidence
+- **AND** for a client abort, the host observes the downstream disconnect while the native response is still open before forwarding cancellation
+- **AND** normal completion or teardown is not counted as disconnect evidence
 
 #### Scenario: Catalog and namespace routing
 

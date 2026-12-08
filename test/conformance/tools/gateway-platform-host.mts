@@ -7,7 +7,7 @@ interface Ready {
 }
 
 export async function startPlatformHost({
-  binaries, gateway, catalog, token, key, signal, topology = "self-hosted", plugin = "gateway", proxy,
+  binaries, gateway, catalog, token, key, signal, topology = "self-hosted", plugin = "gateway", proxy, abortObserver,
 }: {
   binaries: string;
   gateway: string;
@@ -18,6 +18,7 @@ export async function startPlatformHost({
   topology?: "self-hosted" | "cloud";
   plugin?: "gateway" | "gateway-catalog";
   proxy?: { url: string; ca: string; secret: string };
+  abortObserver?: string;
 }) {
   signal.throwIfAborted();
   const processEnv = {
@@ -38,6 +39,7 @@ export async function startPlatformHost({
     "--service-account-token", token,
     "--route-deadline", "10s",
     "--manifest", join(gateway, "src/app-sdk-manifest.json"),
+    ...(abortObserver ? ["--chat-abort-observer", abortObserver] : []),
   ], { detached: true, cwd: gateway, env: processEnv, stdio: ["ignore", "pipe", "pipe"] });
   let logs = "";
   let spawnError: Error | undefined;

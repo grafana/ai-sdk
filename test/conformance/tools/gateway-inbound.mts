@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { stringify } from "yaml";
-import { reconcile } from "./gateway-matrix.mts";
+import { reconcileIDs } from "./gateway-matrix.mts";
 import { selector, type Identity, type Result } from "./gateway-conformance-report.mts";
 import { inboundScenarios, type InboundScenario, type DriverInput } from "./gateway-inbound-scenarios.mts";
 import { startCatalogProxy } from "./gateway-catalog-proxy.mts";
@@ -43,9 +43,17 @@ export function buildModuleEvidence(output: string) {
   return output.split("\n").slice(1).filter(line => /^\s*(path|mod|dep|=>|build\s+(vcs\.|GOOS=|GOARCH=|-race=))/.test(line));
 }
 
+function inboundRowID(contract: InboundScenario, driver: Driver): string {
+  return `inbound/${contract.id}/${contract.nativeBackend}/${driver}`;
+}
+
+export function registeredInboundIDs(): string[] {
+  return inboundScenarios.flatMap(contract => contract.drivers.map(driver => inboundRowID(contract, driver)));
+}
+
 export function inboundInventory(pins: Record<Driver, string>): InboundRow[] {
   return inboundScenarios.flatMap(contract => contract.drivers.map(driver => ({
-    id: `inbound/${contract.id}/${contract.nativeBackend}/${driver}`,
+    id: inboundRowID(contract, driver),
     lane: "inbound",
     scenario: contract.id,
     driver,
@@ -63,7 +71,7 @@ const requiredChatRows = readFileSync(new URL("./gateway-chat-required-ids.txt",
   .trim().split("\n").map(id => ({ id }));
 
 export function checkChatInventory(rows: readonly Pick<Identity, "id" | "inboundAPI">[]): string[] {
-  return reconcile(requiredChatRows, rows.filter(row => row.inboundAPI === "openai-chat-completions"));
+  return reconcileIDs(requiredChatRows, rows.filter(row => row.inboundAPI === "openai-chat-completions"));
 }
 
 export async function runInbound(
@@ -142,11 +150,11 @@ export async function runInbound(
       timings.fixtureStartupMs = performance.now() - started;
       const hostStarted = performance.now();
       host = await startPlatformHost({ binaries, gateway, catalog: backend.catalog, token, key, signal,
-        topology: contract.topology, plugin: catalogKey ? "gateway-catalog" : "gateway", proxy });
+        topology: contract.topology, plugin: catalogKey ? "gateway-catalog" : "gateway", proxy, abortObserver: backend.abortObserverURL });
       timings.hostStartupMs = performance.now() - hostStarted;
       result.failedStage = "client-invocation";
       const input: DriverInput = { baseURL: host.url, hostOrigin: host.origin, token, backendKey: key,
-        model: contract.alias, prompt: contract.prompt, scenario: contract.id, disconnectURL: backend.disconnectURL, catalogKey };
+        model: contract.alias, prompt: contract.prompt, scenario: contract.id, disconnectURL: backend.disconnectURL, attemptsURL: backend.attemptsURL, catalogKey };
       const clientStarted = performance.now();
       const options = { input, signal, timeout: 20_000, cwd: tools };
       try {
@@ -164,6 +172,7 @@ export async function runInbound(
       try { await fn(); }
       catch (error) { cleanupErrors.push(String(error)); }
     };
+    backend?.beginCleanup?.();
     if (host) await cleanup(host.close);
     if (proxy) await cleanup(proxy.close);
     if (backend) await cleanup(backend.close);

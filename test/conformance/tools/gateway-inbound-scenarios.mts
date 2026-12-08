@@ -15,6 +15,7 @@ export interface DriverInput {
   backendKey: string;
   hostOrigin: string;
   disconnectURL?: string;
+  attemptsURL?: string;
   catalogKey?: string;
 }
 

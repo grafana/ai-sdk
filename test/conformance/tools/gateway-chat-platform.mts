@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { parse, stringify } from "yaml";
 import type { RequestSnapshot } from "./common.mts";
 import type { InboundScenario } from "./gateway-inbound-scenarios.mts";
-import { nativeReply, type Target } from "./gateway-chat-native.mts";
+import { checkNativeWeatherTool, nativeReply, type Target } from "./gateway-chat-native.mts";
 import { jsonReply, startNativeScript, type NativeReply } from "./gateway-inbound-native.mts";
 import type { ProtocolCapture } from "./gateway-chat-outcome.mts";
 
@@ -18,6 +18,7 @@ const go = "openai-go", node = "openai-node";
 
 interface PlatformCapture extends ProtocolCapture {
   firstText?: string;
+  heldBeforeAbort?: boolean;
   aborted?: boolean;
   disconnected?: boolean;
   deadlineError?: boolean;
@@ -26,6 +27,7 @@ interface PlatformCapture extends ProtocolCapture {
   saveStatus?: number;
   mintStatus?: number;
   probes?: { status: number; private: boolean }[];
+  attemptsBeforeAllowed?: number;
 }
 
 function outcome(value: unknown, count: number) {
@@ -47,10 +49,11 @@ function checkAttempts(requests: RequestSnapshot[], expected: readonly (readonly
   }
 }
 
-function checkDisconnect(value: unknown) {
-  const observed = value as { held: boolean; prematureDisconnect: boolean };
+function checkDisconnect(value: unknown, requireDownstreamAbort = false) {
+  const observed = value as { held: boolean; prematureDisconnect: boolean; downstreamAbortObserved: boolean };
   assert.equal(observed?.held, true, "native response was not held open");
-  assert.equal(observed?.prematureDisconnect, true, "native did not observe premature disconnect before teardown");
+  if (requireDownstreamAbort) assert.equal(observed.downstreamAbortObserved, true, "test host did not observe the downstream abort while native was open");
+  assert.equal(observed.prematureDisconnect, true, "native did not observe premature disconnect before teardown");
 }
 
 function throughContent(target: Target): NativeReply {
@@ -74,11 +77,12 @@ const cancellation = ([ [go, R], [node, nodeR], [node, C] ] as const).map(([driv
   ] }),
   checkRequests(requests, native) {
     checkAttempts(requests, [[target, true], ...(driver === node ? [[target, false] as const] : [])]);
-    checkDisconnect(native);
+    checkDisconnect(native, true);
   },
   checkOutcome(value) {
     const capture = outcome(value, driver === node ? 1 : 0);
     assert.equal(capture.firstText, "hello", "first SDK text from uncompleted stream");
+    assert.equal(capture.heldBeforeAbort, true, "native response still open after SDK receives text");
     assert.equal(capture.aborted, true, "explicit SDK abort");
     assert.equal(capture.disconnected, true, "SDK waited for native disconnect before continuation or teardown");
     if (driver === node) {
@@ -95,7 +99,8 @@ const deadline = row("chat-host-deadline", go, R, {
     const capture = outcome(value, 1);
     assert.equal(capture.deadlineError, true, "SDK received host deadline failure");
     assert.equal(capture.contextLive, true, "client deadline did not trigger the failure");
-    assert.ok(capture.elapsedMs && capture.elapsedMs < 12_000, "host terminated its held request within 12s");
+    assert.equal(capture.turns[0].status, 504, "SDK observes the host deadline status");
+    assert.ok(capture.elapsedMs && capture.elapsedMs >= 9_000 && capture.elapsedMs < 12_000, "held request ends at the 10s host deadline");
     assert.equal(capture.disconnected, true, "native disconnect was reported within 1s");
   },
 });
@@ -108,10 +113,11 @@ const auth = row("chat-auth-route-safe-failure", go, R, {
   checkOutcome(value) {
     const capture = outcome(value, 3);
     assert.deepEqual(capture.turns.map(t => t.status), [401, 404, 503], "typed SDK error statuses");
+    assert.equal(capture.attemptsBeforeAllowed, 0, "rejected auth and route probes never reach native");
     assert.equal(capture.turns[2].private, false, "no upstream error text in SDK error");
     assert.equal(capture.probes?.length, 4, "raw GET probes");
     for (const probe of capture.probes!) {
-      assert.ok(probe.status >= 400, "route or method is refused");
+      assert.ok(probe.status >= 400 && probe.status < 500, "route or method is refused with a client error");
       assert.equal(probe.private, false, "no private text in raw route rejection");
     }
     assert.deepEqual(capture.probes!.slice(2).map(probe => probe.status), [404, 405], "authenticated probes reach route and method resolution");
@@ -125,6 +131,7 @@ const cloud = row("chat-cloud-access", go, R, {
   checkOutcome(value) {
     const capture = outcome(value, 2);
     assert.equal(capture.turns[0].status, 400, "namespace service account denied");
+    assert.equal(capture.attemptsBeforeAllowed, 0, "denied namespace caller never reaches native");
     assert.equal(capture.mintStatus, 200, "host minted internal service token");
     assert.equal(capture.turns[1].error, undefined, "internal service accepted");
     assert.equal(capture.turns[1].text, "hello");
@@ -132,11 +139,14 @@ const cloud = row("chat-cloud-access", go, R, {
 });
 
 const preOutput = row("chat-pre-output-fallback", node, A, {
-  prepareBackend: key => startNativeScript({ key, legs: [A, haiku], alias: "chat", replies: [
+  prepareBackend: key => startNativeScript({ key, legs: [A, haiku], alias: "chat", topology: "shared-provider", replies: [
     jsonReply({ type: "error", error: { type: "overloaded_error", message: "synthetic retryable" } }, 0, 503),
     nativeReply(haiku, "text", false, 1), nativeReply(A, "tool"),
   ] }),
-  checkRequests: requests => checkAttempts(requests, [[A, false], [haiku, false], [A, false]]),
+  checkRequests(requests) {
+    checkAttempts(requests, [[A, false], [haiku, false], [A, false]]);
+    requests.forEach(({ body }, i) => checkNativeWeatherTool(body, i === 2));
+  },
   checkOutcome(value) {
     const { turns: [recovered, tool] } = outcome(value, 2);
     assert.equal(recovered.error, undefined);
@@ -148,7 +158,7 @@ const preOutput = row("chat-pre-output-fallback", node, A, {
 }, haiku);
 
 export const postOutput = row("chat-post-output-no-replay", node, A, {
-  prepareBackend: key => startNativeScript({ key, legs: [A, haiku], alias: "chat", replies: [throughContent(A)] }),
+  prepareBackend: key => startNativeScript({ key, legs: [A, haiku], alias: "chat", topology: "shared-provider", replies: [throughContent(A)] }),
   checkRequests: requests => checkAttempts(requests, [[A, true]]),
   checkOutcome(value) {
     const { turns: [stream] } = outcome(value, 1);

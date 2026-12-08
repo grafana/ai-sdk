@@ -66,6 +66,7 @@ async function main() {
     for (const secret of secrets) text = text.replaceAll(secret, "<redacted>");
     return text.replace(/eyJ[\w-]+\.[\w-]+\.[\w-]+/g, "<redacted-jwt>");
   };
+  const summaryDiagnostic = (error: string) => redact(error).replace(/\s+/g, " ").slice(0, 512);
   const save = (name: string, value: unknown) => writeFileSync(join(output, name), redact(JSON.stringify(value, null, 2)) + "\n");
   const report = {
     scope: scope(filter), filter,
@@ -130,8 +131,9 @@ async function main() {
     const heading = `# Gateway conformance: ${report.scope}${filter.lane ? ` (${filter.lane})` : ""}`;
     writeFileSync(join(output, "summary.md"), redact([
       heading, "", `${report.rows.filter(row => row.outcome === "passed").length}/${rows.length} selected rows passed.`, "",
-      ...report.rows.map(row => `- ${row.outcome}: \`${row.id}\` — ${row.host}${row.failedStage ? `; ${row.failedStage}` : ""}${row.artifact ? `; [evidence](${row.artifact})` : ""}`),
-      "", ...report.errors.map(error => `- Harness error: ${error}`), "",
+      ...report.errors.map(error => `- Harness error: ${summaryDiagnostic(error)}`),
+      ...report.rows.flatMap(row => row.errors.map(error => `- Row error (${row.id}): ${summaryDiagnostic(error)}`)), "",
+      ...report.rows.map(row => `- ${row.outcome}: \`${row.id}\` — ${row.host}${row.failedStage ? `; ${row.failedStage}` : ""}${row.artifact ? `; [evidence](${row.artifact})` : ""}`), "",
     ].join("\n")));
     console.log(`Report: ${join(output, "report.json")}`);
   }

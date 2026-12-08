@@ -47,6 +47,7 @@ func run() error {
 	logLevel := flag.String("log-level", "info", "level at which plugin log records are relayed")
 	routeDeadline := flag.Duration("route-deadline", 0, "deadline of each forwarded route call, as a platform route deadline; 0 disables it")
 	manifest := flag.String("manifest", "", "app manifest JSON whose kinds the host stores in memory")
+	abortObserver := flag.String("chat-abort-observer", "", "optional loopback observer for Chat client disconnection")
 	flag.Parse()
 	if *binary == "" {
 		return errors.New("--plugin is required")
@@ -72,8 +73,15 @@ func run() error {
 	stop := sync.OnceValue(process.Stop)
 	defer stop()
 
+	routes := host.Handler(process.RouteClient())
+	if *abortObserver != "" {
+		routes, err = observeChatAbort(routes, *abortObserver)
+		if err != nil {
+			return err
+		}
+	}
 	mux := http.NewServeMux()
-	mux.Handle("/apis/", host.Handler(process.RouteClient()))
+	mux.Handle("/apis/", routes)
 	mux.Handle("POST /platformhost/exchange", host.TokenExchangeHandler())
 	mux.HandleFunc("POST /platformhost/credentials", func(w http.ResponseWriter, r *http.Request) {
 		token, err := credential(r.Context(), host, *namespace, r.Body)

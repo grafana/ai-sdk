@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { jsonReply, sseReply, type NativeReply } from "./gateway-inbound-native.mts";
 
 export type Dialect = "openai" | "openai-compatible" | "anthropic";
@@ -15,6 +16,16 @@ export const callID = "call_weather";
 export const toolName = "weather";
 export const callArguments = '{"city":"Rio"}';
 export const toolResult = "sunny";
+
+export function checkNativeWeatherTool(body: unknown, expected: boolean) {
+  const { tools } = body as { tools?: { name?: string; function?: { name?: string } }[] };
+  if (expected) {
+    assert.equal(tools?.length, 1, "one native tool definition");
+    assert.equal(tools[0].function?.name ?? tools[0].name, toolName, "native tool name");
+  } else {
+    assert.equal(tools?.length ?? 0, 0, "no tools on plain native turn");
+  }
+}
 
 const completionUsage = { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 };
 const responsesUsage = { input_tokens: 3, input_tokens_details: { cached_tokens: 1 }, output_tokens: 2,

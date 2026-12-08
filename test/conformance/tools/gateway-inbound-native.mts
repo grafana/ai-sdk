@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import { stringify } from "yaml";
 import { normalizeRequestSnapshot } from "./common.mts";
 import { replayAdapter, type ReplaySession } from "./replay.mts";
@@ -12,6 +12,9 @@ export interface PreparedNativeBackend {
   evidence?: () => unknown;
   origins?: string[];
   disconnectURL?: string;
+  attemptsURL?: string;
+  abortObserverURL?: string;
+  beginCleanup?: () => void;
   close: () => Promise<void>;
 }
 
@@ -45,23 +48,34 @@ export function sseReply(body: string, leg = 0): NativeReply {
 }
 
 const disconnectPath = "/_conformance/disconnect";
+const attemptsPath = "/_conformance/attempts";
 
-export async function startNativeScript({ legs, replies, key, alias }: {
+export type NativeTopology = "separate" | "shared-endpoint" | "shared-provider";
+
+export async function startNativeScript({ legs, replies, key, alias, topology = "separate" }: {
   legs: readonly [NativeLeg, ...NativeLeg[]]; replies: readonly NativeReply[]; key: string; alias: string;
+  topology?: NativeTopology;
 }) {
+  const shared = topology !== "separate";
+  if (shared) assert.ok(legs.every(leg => leg.provider === legs[0].provider), "shared native endpoint requires one dialect");
   for (const reply of replies) assert.ok(legs[reply.leg], `unknown native leg ${reply.leg}`);
   const servers: Server[] = [];
   const requests: (ReplaySession["requests"][number] | undefined)[] = [];
   const session: ReplaySession = {
     requestCount: 0, errors: [],
     get requests() { return requests.filter(request => request !== undefined); },
-  };  const origins: string[] = [];
+  };
+  const origins: string[] = [];
   const roles: string[] = [];
   let matches = 0;
   let served = 0;
   let closing = false;
   let heldResponse: Promise<boolean> | undefined;
   let prematureDisconnect = false;
+  let armed = false;
+  let downstreamAbortObserved = false;
+  let holdMode: NativeReply["hold"];
+  let held: ServerResponse | undefined;
   const close = async () => {
     closing = true;
     await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve, reject) => {
@@ -72,12 +86,29 @@ export async function startNativeScript({ legs, replies, key, alias }: {
 
   try {
     const providers: Record<string, object> = {};
-    for (const [index, { provider, providerName, useMaxCompletionTokens, key: legKey = key, role = `leg-${index}` }] of legs.entries()) {
+    for (const [index, { provider }] of (shared ? [legs[0]] : legs).entries()) {
       const server = createServer({ requestTimeout: 10_000 }, async (req, res) => {
-        if (index === 0 && req.method === "GET" && req.url === disconnectPath) {
-          if (!heldResponse) { res.writeHead(409).end(); return; }
-          heldResponse.then(disconnected => { if (!res.destroyed) res.writeHead(disconnected ? 204 : 409).end(); });
+        if (index === 0 && req.method === "GET" && req.url === attemptsPath) {
+          res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(session.requestCount));
           return;
+        }
+        if (index === 0 && req.url === disconnectPath) {
+          const stillOpen = !closing && !!held?.socket && !held.destroyed && !held.writableEnded && !held.socket.destroyed;
+          if (req.method === "HEAD") {
+            armed = holdMode === "after-content" && stillOpen;
+            res.writeHead(armed ? 204 : 409).end();
+            return;
+          }
+          if (req.method === "POST") {
+            downstreamAbortObserved ||= armed && stillOpen;
+            res.writeHead(downstreamAbortObserved ? 204 : 409).end();
+            return;
+          }
+          if (req.method === "GET") {
+            if (!heldResponse) { res.writeHead(409).end(); return; }
+            heldResponse.then(disconnected => { if (!res.destroyed) res.writeHead(disconnected ? 204 : 409).end(); });
+            return;
+          }
         }
         const attempt = ++session.requestCount;
         try {
@@ -91,21 +122,27 @@ export async function startNativeScript({ legs, replies, key, alias }: {
           const bodyJSON = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
           const request = normalizeRequestSnapshot(provider, req, bodyJSON);
           requests[attempt - 1] = { ...request, bodyJSON };
+          const reply = replies[attempt - 1];
+          const legIndex = shared ? reply?.leg ?? index : index;
+          const { key: legKey = key, role = `leg-${legIndex}` } = legs[legIndex];
           roles.push(role);
           assert.equal(request.method, "POST", `native method on attempt ${attempt}`);
           assert.equal(request.path, paths[provider], `native path on attempt ${attempt}`);
           const credential = provider === "anthropic" ? req.headers["x-api-key"] : req.headers.authorization;
           assert.ok(credential === (provider === "anthropic" ? legKey : `Bearer ${legKey}`), `native credential role on attempt ${attempt}`);
           matches++;
-          const reply = replies[attempt - 1];
           assert.ok(reply, `unexpected native attempt ${attempt}`);
-          assert.equal(index, reply.leg, `native backend on attempt ${attempt}`);
+          if (shared) assert.equal((request.body as { model?: string }).model, legs[legIndex].model, `native model on attempt ${attempt}`);
+          else assert.equal(index, reply.leg, `native backend on attempt ${attempt}`);
           served++;
           if (reply.hold) {
             assert.ok(!heldResponse, "only one held native response is supported per row");
+            holdMode = reply.hold;
+            held = res;
             heldResponse = new Promise<boolean>(resolve => {
               res.once("close", () => {
-                prematureDisconnect = !closing && !res.writableEnded;
+                held = undefined;
+                prematureDisconnect = !closing && !res.writableEnded && (holdMode === "before-headers" || downstreamAbortObserved);
                 resolve(prematureDisconnect);
               });
             });
@@ -128,12 +165,16 @@ export async function startNativeScript({ legs, replies, key, alias }: {
       const address = server.address();
       assert.ok(address && typeof address !== "string", "missing native listener address");
       origins.push(`http://127.0.0.1:${address.port}`);
-      providers[`replay${index}`] = {
+    }
+    function providerID(index: number) { return `replay${topology === "shared-provider" ? 0 : index}`; }
+    for (const [index, { provider, providerName, useMaxCompletionTokens }] of legs.entries()) {
+      if (topology === "shared-provider" && index > 0) break;
+      providers[providerID(index)] = {
         type: provider, ...(providerName ? { providerName } : {}), ...(useMaxCompletionTokens ? { useMaxCompletionTokens } : {}), apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY",
-        baseURL: origins[index] + replayAdapter(provider).basePath,
+        baseURL: origins[shared ? 0 : index] + replayAdapter(provider).basePath,
       };
     }
-    const [primary, ...fallback] = legs.map(({ model }, index) => ({ provider: `replay${index}`, model }));
+    const [primary, ...fallback] = legs.map(({ model }, index) => ({ provider: providerID(index), model }));
     const catalog = stringify({
       providers,
       models: { "public/conformance": { name: "Conformance", primary, ...(fallback.length ? { fallback } : {}), aliases: [alias] } },
@@ -141,7 +182,10 @@ export async function startNativeScript({ legs, replies, key, alias }: {
     return {
       catalog, session, origins,
       disconnectURL: origins[0] + disconnectPath,
-      evidence: () => ({ roles: [...roles], held: !!heldResponse, prematureDisconnect }),
+      attemptsURL: origins[0] + attemptsPath,
+      abortObserverURL: replies.some(reply => reply.hold === "after-content") ? origins[0] + disconnectPath : undefined,
+      evidence: () => ({ roles: [...roles], held: !!heldResponse, downstreamAbortObserved, prematureDisconnect }),
+      beginCleanup: () => { closing = true; },
       credentialMatched: () => matches > 0 && matches === session.requestCount,
       close: async () => {
         await close();

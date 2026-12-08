@@ -79,20 +79,25 @@ SDK outcome and native requests through the row's own assertions, then changed
 only the observed outbound result ID: the native assertion rejected it while
 the SDK outcome still passed.
 
-The retired source files referenced above are available in the
-[pre-cutover tree](https://github.com/grafana/ai-sdk/tree/1cf4e830e225ea884e2de4c58b15928d0cc37edc/ai-gateway/test/openai-chat-completions-adapter).
+The retired source files, including the later token-limit case, are available
+in the [target reference tree](https://github.com/grafana/ai-sdk/tree/ee2ccc4d9c2e5a2b1888562711a488f78cc50064/ai-gateway/test/openai-chat-completions-adapter).
 
 The [full shadow job](https://github.com/grafana/ai-sdk/actions/runs/46952639818/job/143718209010)
-at `21fcdb4e` verified the then-registered protocol matrix: 32/32 passed and
+at `21fcdb4e` verified the original protocol inventory: 32/32 passed and
 invoked, with no aggregate errors. The exact Node/R continuation passed and
 the corrupt-ID witness independently rejected the changed native ID. The
 standalone suite returned exit 0 on the same candidate SHA. See the
 [sanitized evidence](https://github.com/grafana/ai-sdk/actions/runs/46952639818/artifacts/15643953106).
 
-
 That 32-row run predates the token-limit fallback case added to the legacy
-suite. The reviewed inventory now includes this additional Node row; historical
-42-row cutover results below do not verify the expanded 43-row suite.
+suite. On the [updated parent](https://github.com/grafana/ai-sdk/actions/runs/48063619952/job/147467875286)
+at `4484853a`, all 33 protocol rows (including the token-limit row) and the
+complete standalone suite passed on one checkout; see the
+[report](https://github.com/grafana/ai-sdk/actions/runs/48063619952/artifacts/16168648382).
+The [restacked required check](https://github.com/grafana/ai-sdk/actions/runs/48063615280/job/147467947660)
+verified 43/43 inbound rows on merge checkout `433715da`. The 33-row parent
+overlap, historical 42-row cutover, and restacked replacement check are
+separate evidence; none is a dual run of all 43 rows.
 
 ## Platform assertions
 
@@ -112,10 +117,10 @@ fallback attempt appended to the actual post-output capture.
 
 | Legacy source | Row / client / backend | SDK and native assertions |
 | --- | --- | --- |
-| Go `TestOfficialSDKRealCommand/stream remains incremental and cancellation reaches backend`; Node `holdNext` / cancellation / recovery | `chat-cancellation` / Go/R; Node/R,C | First `hello` while the native response is held open, explicit client abort, incomplete-response disconnect before teardown within 1s Go/2s Node, one native stream attempt. Node waits for disconnect, then proves one successful unary recovery. Legacy compatible `holdNext` ended normally; normal completion now fails the disconnect witness. |
+| Go `TestOfficialSDKRealCommand/stream remains incremental and cancellation reaches backend`; Node `holdNext` / cancellation / recovery | `chat-cancellation` / Go/R; Node/R,C | First `hello` while native is held open; the host records the actual SDK connection abort against the still-open native response before forwarding cancellation. The driver waits for incomplete native disconnect before teardown within 1s Go/2s Node, one native stream attempt. Node waits for disconnect, then proves one successful unary recovery. Legacy compatible `holdNext` ended normally; normal completion now fails the disconnect witness. |
 | Go `auth resolution route and safe failure` | `chat-auth-route-safe-failure` / Go/R | Typed 401 and 404, two unauthenticated GET probes with 4xx/no private body, two authenticated probes to distinguish missing `/v1/models` from wrong GET on `/v1/chat/completions`. No native attempt on any rejection. One native 503 with a private marker, typed SDK 503 and marker absent from its error. |
 | Go `TestOfficialSDK_CloudAccess` | `chat-cloud-access` / Go/R | Namespace service account typed 400 before invocation. Host credential mint returns 200; SDK uses `X-Access-Token` without Authorization, receives `hello`; one native hit. |
-| Go `TestOfficialSDK_HostDeadline` | `chat-host-deadline` / Go/R | Held unary, 10s host deadline with 15s client context still live, SDK error before 12s, one native attempt and disconnect observed within 1s before teardown. |
+| Go `TestOfficialSDK_HostDeadline` | `chat-host-deadline` / Go/R | Held unary, 10s host deadline with 15s client context still live, SDK 504 around the host deadline, one native attempt and disconnect observed within 1s before teardown. |
 | Node `unary` key-redaction assertion | `chat-unary-identity` / Node/R,C,A | Backend key absent from SDK JSON before artifact redaction. |
 | Node `failNext`, `recovered` and `toolFallback` | `chat-pre-output-fallback` / Node/A → A | Sonnet 503, Haiku `hello`, two ordered native attempts; next tool request on primary returns `tool_calls` without a second forced failure. |
 | Node `truncateNext` on `public/fallback` | `chat-post-output-no-replay` / Node/A → A | SDK iteration rejects after exactly `hello`; no successful terminal and exactly one native attempt (primary only). |
@@ -142,10 +147,12 @@ fallback attempt appended to the actual post-output capture.
   head `78813013`). The [PR-head artifact](https://github.com/grafana/ai-sdk/actions/runs/46971153766/artifacts/15655043100)
   separately retains the mounted row evidence and exact reruns.
 
-The pre-retirement rollback point is `1cf4e830e225ea884e2de4c58b15928d0cc37edc`,
-which has the same tree as the verified dual-enforcement commit `a0af8438`.
-If the replacement fails after cutover, halt promotion and restore the legacy
-invocation, suite and workspace entries from that tree with a reviewed revert.
-Keep the same required `race` context and confirm a fresh legacy pass on the
-restored candidate before resuming. Recheck required status applicability and
-rerun `race` on the new checkout after any retarget before marking the PR ready.
+The historical dual-enforcement rollback point is
+`1cf4e830e225ea884e2de4c58b15928d0cc37edc` (same tree as `a0af8438`).
+Do not reset to that tree: it predates the token-limit assertion and later
+dependency updates. If the replacement fails after cutover, halt promotion
+and restore the standalone suite, invocation and workspace entries from the
+actual retirement parent in a reviewed revert, reconciling later changes.
+Keep the required `race` context and verify a frozen install and the complete
+restored legacy suite, including token-limit fallback, before resuming. Recheck
+status applicability and rerun `race` on the actual checkout after retargeting.

@@ -39,10 +39,13 @@ test("the inbound gate only accepts one complete report from the current checkou
     combined.expectedRows.push(messagesID);
     combined.rows.push({ ...combined.rows[0], id: messagesID, inboundAPI: "anthropic-messages" });
     writeFileSync(report, JSON.stringify(combined));
-    assert.equal(verifyInboundReport(output, checkout), ids.length + 1);
+    assert.throws(() => verifyInboundReport(output, checkout), new RegExp(`unexpected result: ${messagesID}`));
+    const expandedRegistry = [...ids, messagesID];
+    assert.equal(verifyInboundReport(output, checkout, expandedRegistry), ids.length + 1);
     combined.rows.pop();
+    combined.expectedRows.pop();
     writeFileSync(report, JSON.stringify(combined));
-    assert.throws(() => verifyInboundReport(output, checkout), new RegExp(`missing result: ${messagesID}`));
+    assert.throws(() => verifyInboundReport(output, checkout, expandedRegistry), new RegExp(`missing result: ${messagesID}`));
 
     for (const [change, failure] of [
       [(r) => { r.scope = "filtered"; }, /expected full-lane/],
@@ -53,7 +56,7 @@ test("the inbound gate only accepts one complete report from the current checkou
       [(r) => { r.rows.pop(); r.expectedRows.pop(); }, /missing result/],
       [(r) => { r.rows.push(r.rows[0]); }, /duplicate result/],
       [(r) => { r.rows[0].outcome = "failed"; }, /row did not pass/],
-      [(r) => { r.rows[0].invoked = false; }, /never invoked/],
+      [(r) => { r.rows[0].invoked = false; }, /passed without client invocation/],
     ] satisfies Array<[(report: ReturnType<typeof successfulReport>) => void, RegExp]>) {
       const input = successfulReport();
       change(input);

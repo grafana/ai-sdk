@@ -30,17 +30,19 @@ const (
 )
 
 type platformCapture struct {
-	Completed     bool       `json:"completed"`
-	Turns         []chatTurn `json:"turns"`
-	FirstText     string     `json:"firstText,omitempty"`
-	Aborted       bool       `json:"aborted,omitempty"`
-	Disconnected  bool       `json:"disconnected,omitempty"`
-	DeadlineError bool       `json:"deadlineError,omitempty"`
-	ContextLive   bool       `json:"contextLive,omitempty"`
-	ElapsedMS     int64      `json:"elapsedMs,omitempty"`
-	SaveStatus    int        `json:"saveStatus,omitempty"`
-	MintStatus    int        `json:"mintStatus,omitempty"`
-	Probes        []rawProbe `json:"probes,omitempty"`
+	Completed             bool       `json:"completed"`
+	Turns                 []chatTurn `json:"turns"`
+	FirstText             string     `json:"firstText,omitempty"`
+	HeldBeforeAbort       bool       `json:"heldBeforeAbort,omitempty"`
+	Aborted               bool       `json:"aborted,omitempty"`
+	Disconnected          bool       `json:"disconnected,omitempty"`
+	DeadlineError         bool       `json:"deadlineError,omitempty"`
+	ContextLive           bool       `json:"contextLive,omitempty"`
+	ElapsedMS             int64      `json:"elapsedMs,omitempty"`
+	SaveStatus            int        `json:"saveStatus,omitempty"`
+	MintStatus            int        `json:"mintStatus,omitempty"`
+	Probes                []rawProbe `json:"probes,omitempty"`
+	AttemptsBeforeAllowed *int       `json:"attemptsBeforeAllowed,omitempty"`
 }
 
 type rawProbe struct {
@@ -65,6 +67,8 @@ func runChatPlatform(ctx context.Context, in input) (platformCapture, error) {
 				result.FirstText += choice.Delta.Content
 			}
 			if result.FirstText != "" {
+				status, _, err := platformHTTP(streamCtx, http.MethodHead, in.DisconnectURL, "", nil)
+				result.HeldBeforeAbort = err == nil && status == http.StatusNoContent
 				result.Aborted = streamCtx.Err() == nil
 				cancel()
 				break
@@ -99,11 +103,19 @@ func runChatPlatform(ctx context.Context, in input) (platformCapture, error) {
 				result.Probes = append(result.Probes, rawProbe{status, strings.Contains(string(body), "private")})
 			}
 		}
+		result.AttemptsBeforeAllowed, err = observeAttempts(ctx, in.AttemptsURL)
+		if err != nil {
+			return result, err
+		}
 		response, err = client.Chat.Completions.New(ctx, params)
 		result.Turns = append(result.Turns, platformUnary(response, err, privateFailureMarker))
 	case chatCloudAccess:
 		response, err := client.Chat.Completions.New(ctx, params)
 		result.Turns = append(result.Turns, platformUnary(response, err, in.BackendKey))
+		result.AttemptsBeforeAllowed, err = observeAttempts(ctx, in.AttemptsURL)
+		if err != nil {
+			return result, err
+		}
 		status, body, err := platformHTTP(ctx, http.MethodPost, in.HostOrigin+"/platformhost/credentials", "", strings.NewReader(`{"kind":"service","service":"integration"}`))
 		if err != nil {
 			return result, err
@@ -191,6 +203,10 @@ func platformUnary(response *openai.ChatCompletion, err error, marker string) ch
 	return turn
 }
 
+var platformProbeClient = http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 func platformHTTP(ctx context.Context, method, address, token string, body io.Reader) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, address, body)
 	if err != nil {
@@ -202,12 +218,24 @@ func platformHTTP(ctx context.Context, method, address, token string, body io.Re
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := platformProbeClient.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
 	payload, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	return res.StatusCode, payload, errors.Join(err, res.Body.Close())
+}
+
+func observeAttempts(ctx context.Context, address string) (*int, error) {
+	status, body, err := platformHTTP(ctx, http.MethodGet, address, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	var count *int
+	if status != http.StatusOK || json.Unmarshal(body, &count) != nil || count == nil {
+		return nil, errors.New("native fixture did not report attempt count")
+	}
+	return count, nil
 }
 
 func observeDisconnect(ctx context.Context, address string) bool {

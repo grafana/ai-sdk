@@ -38,7 +38,7 @@ export function scope(filter: Selection) {
   return keys.length === 0 ? "full-gateway" : keys.length === 1 && filter.lane ? "full-lane" : "filtered";
 }
 
-export function checkResults(rows: readonly Pick<Identity, "id">[], results: readonly Pick<Result, "id" | "invoked">[]) {
+export function checkResults(rows: readonly Pick<Identity, "id">[], results: readonly Pick<Result, "id" | "invoked" | "outcome">[]) {
   return [
     ...reconcile(rows, results),
     ...results.filter(row => !row.invoked && row.outcome !== "passed").map(row => `client never invoked: ${row.id}`),

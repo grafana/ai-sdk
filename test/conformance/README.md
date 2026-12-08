@@ -298,9 +298,9 @@ upstream baseline (separate from the vendor pins), selected inventory, actual
 outcomes and links to evidence. The inbound build artifact identifies the
 plugin and host binaries and resolved Go dependencies, including replacements;
 this lane has no candidate image. Missing, duplicate, failed or never-invoked
-rows fail the selected run. The Linux PR evidence job records cold and reused
-Go **build-cache** timings for the same two rows, separately from the exact
-row rerun. The module and package stores are not part of the cold-cache claim.
+rows fail the selected run. The Linux PR evidence job records cold Go
+**build-cache** timings for the full inbound lane and warm timings for exact
+row reruns. The module and package stores are not part of the cold-cache claim.
 
 To extend the lane, add a registration in
 [`gateway-inbound-scenarios.mts`](tools/gateway-inbound-scenarios.mts) and name

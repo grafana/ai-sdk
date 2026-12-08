@@ -99,6 +99,7 @@ test("the token-limit oracle checks each leg's mode, limit, and opposite-field a
     const { providers, models } = parse(backend.catalog);
     assert.equal(providers.replay0.useMaxCompletionTokens, true);
     assert.ok(!Object.hasOwn(providers.replay1, "useMaxCompletionTokens"));
+    assert.equal(providers.replay1.baseURL, providers.replay0.baseURL, "legacy provider configs share a native URL");
     assert.deepEqual(models["public/conformance"].primary, { provider: "replay0", model: "reasoning" });
     assert.deepEqual(models["public/conformance"].fallback, [{ provider: "replay1", model: "legacy" }]);
   } finally {
@@ -124,7 +125,7 @@ test("the token-limit oracle checks each leg's mode, limit, and opposite-field a
   }
 });
 
-test("tool stream SDK success cannot mask missing native mode or tool declarations", () => {
+test("tool stream SDK success cannot mask missing native mode or wrong tool declarations", () => {
   const row = nodeContract("chat-tool-stream", A);
   const turns = [{ choices: 1, text: "hello", usage: [5], lastEmptyChoiceUsage: 5, finishes: ["stop"] }, {
     choices: 1, usage: [5], lastEmptyChoiceUsage: 5, finishes: ["tool_calls"],
@@ -138,6 +139,7 @@ test("tool stream SDK success cannot mask missing native mode or tool declaratio
   for (const [body, error] of [
     [{ ...requested, stream: undefined }, /native streaming mode/],
     [{ ...requested, tools: undefined }, /native tools present/],
+    [{ ...requested, tools: [{ name: "wrong_tool" }] }, /native tool name/],
     [{ ...requested, messages: [{ role: "user", content: [{ type: "tool_result" }] }] }, /no result on first turn/],
   ] as const) {
     assert.throws(() => row.checkRequests([requests[0], nativeRequest("/v1/messages", body)]), error);

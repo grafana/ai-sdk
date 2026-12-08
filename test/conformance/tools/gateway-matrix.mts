@@ -59,8 +59,8 @@ export function addRowErrors(result: Pick<RowResult, "errors" | "stage">, stage:
   result.errors.push(...errors);
 }
 
-export function reconcile(
-  rows: readonly { id: string }[], results: readonly Pick<RowResult, "id" | "outcome" | "invoked">[],
+export function reconcileIDs(
+  rows: readonly { id: string }[], results: readonly { id: string }[],
 ): string[] {
   const expected = new Set(rows.map(row => row.id));
   const seen = new Set<string>();
@@ -70,11 +70,20 @@ export function reconcile(
   for (const result of results) {
     if (!expected.has(result.id)) errors.push(`unexpected result: ${result.id}`);
     if (seen.has(result.id)) errors.push(`duplicate result: ${result.id}`);
-    if (result.outcome === "passed" && !result.invoked) errors.push(`passed without client invocation: ${result.id}`);
     seen.add(result.id);
   }
   for (const id of expected) if (!seen.has(id)) errors.push(`missing result: ${id}`);
   return errors;
+}
+
+export function reconcile(
+  rows: readonly { id: string }[], results: readonly Pick<RowResult, "id" | "outcome" | "invoked">[],
+): string[] {
+  return [
+    ...reconcileIDs(rows, results),
+    ...results.filter(result => result.outcome === "passed" && !result.invoked)
+      .map(result => `passed without client invocation: ${result.id}`),
+  ];
 }
 
 export async function runMatrix(rows: Row[], attempt: (row: Row) => Promise<RowResult>, signal: AbortSignal, record: (row: RowResult) => void = () => {}) {

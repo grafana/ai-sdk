@@ -11,7 +11,7 @@ export const weatherTool = { type: "function", function: {
 const warnings = (value: object) => (value as { grafana?: { warnings?: Warning[] } }).grafana?.warnings;
 
 export async function runNodeProtocol(client: OpenAI, input: DriverInput): Promise<ProtocolCapture> {
-  const result: ProtocolCapture & { firstText?: string; aborted?: boolean; disconnected?: boolean } = { completed: false, turns: [] };
+  const result: ProtocolCapture & { firstText?: string; heldBeforeAbort?: boolean; aborted?: boolean; disconnected?: boolean } = { completed: false, turns: [] };
   const base = { model: input.model, messages: [{ role: "user" as const, content: input.prompt }] };
   const signal = AbortSignal.timeout(15_000);
   const tools = [weatherTool];
@@ -88,6 +88,8 @@ export async function runNodeProtocol(client: OpenAI, input: DriverInput): Promi
         for await (const chunk of cursor) {
           result.firstText += chunk.choices[0]?.delta.content ?? "";
           if (result.firstText) {
+            const pending = await fetch(input.disconnectURL, { method: "HEAD", signal });
+            result.heldBeforeAbort = pending.status === 204;
             result.aborted = !signal.aborted;
             controller.abort();
             break;
