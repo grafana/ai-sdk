@@ -5,6 +5,7 @@ import test from "node:test";
 import { parse } from "yaml";
 import { jsonReply, sseReply, startNativeScript } from "./gateway-inbound-native.mts";
 import { checkInboundRequests, inboundInventory } from "./gateway-inbound.mts";
+import { replayRequestErrors, startReplayServer, type ReplaySession } from "./replay.mts";
 
 const legs = [{ provider: "openai", model: "gpt-4.1" }, { provider: "anthropic", model: "claude-sonnet-4-20250514" }] as const;
 const key = "test-backend-key";
@@ -90,6 +91,33 @@ test("an incomplete scripted attempt fails even when the row expects no native r
   assert.deepEqual(backend.session.requests, []);
   assert.equal(backend.credentialMatched(), false);
   assert.throws(() => checkInboundRequests(row.contract, backend.session), /captured 0 of 1 native requests/);
+});
+
+test("scripted and fixture backends count malformed UTF-8 arrivals without capturing them", async t => {
+  const body = new Uint8Array([...Buffer.from('{"value":"'), 0xff, ...Buffer.from('"}')]);
+  const options = { method: "POST", headers: { authorization: `Bearer ${key}` }, body };
+  async function check(url: string, session: ReplaySession, close: () => Promise<void>) {
+    try {
+      const response = await fetch(url, options);
+      assert.equal(response.status, 400);
+      await response.text();
+    } finally {
+      await close();
+    }
+    assert.equal(session.requestCount, 1);
+    assert.deepEqual(session.requests, []);
+    assert.match(replayRequestErrors(session).join("\n"), /captured 0 of 1 native requests[\s\S]*not valid for encoding utf-8/i);
+  }
+  await t.test("scripted", async () => {
+    const prepared = await startNativeScript({ legs: [{ provider: "openai", model: "gpt-4.1" }], key, alias: "chat", replies: [] });
+    const { providers } = parse(prepared.catalog);
+    await check(providers.replay0.baseURL + "/responses", prepared.session, prepared.close);
+  });
+  await t.test("fixture", async () => {
+    const replay = await startReplayServer("openai");
+    const session = replay.activate("invalid-utf8", { responses: [], unary: true });
+    await check(replay.url + "/v1/responses", session, async () => { replay.deactivate(); await replay.close(); });
+  });
 });
 
 test("a native script refuses the wrong backend or credential and reports missing replies", async () => {
