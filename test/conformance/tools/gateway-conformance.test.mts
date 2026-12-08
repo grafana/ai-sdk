@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as postRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
@@ -11,11 +11,14 @@ import { buildModuleEvidence, captureInboundDriver, checkInboundRequests, inboun
 import { compareWireRow, invokeWireDriver, readWireCapture } from "./gateway.mts";
 import { parseComparisonErrors, type RowResult } from "./gateway-matrix.mts";
 import { command } from "./gateway-runtime.mts";
-import { chatTextStream } from "./gateway-inbound-scenarios.mts";
+import { chatAlias, chatAPI, chatExpectedFile, checkBackendBearer, checkChatCapture, discoverChatCases, loadChatCase, loadChatExpectation, mountedChatRequest } from "./gateway-inbound-scenarios.mts";
+import { generateChatExpectation } from "./gateway-generate-inbound.mts";
 import { startReplayServer, type ReplaySession } from "./replay.mts";
-import type { RequestSnapshot } from "./common.mts";
-
-const [go, node] = inboundInventory({ "openai-go": "go-test-pin", "openai-node": "node-test-pin" });
+const root = resolve(import.meta.dirname, "..");
+const pins = { "openai-go": "go-test-pin", "openai-node": JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).dependencies.openai };
+const [go, node] = inboundInventory(root, pins).filter(row => row.scenario.endsWith("/simple-text"));
+const recording = loadChatCase(go.tc);
+const { nativeRequest: request, capture } = loadChatExpectation(recording, pins["openai-node"]);
 function passed(row: Result | typeof go): Result {
   return { ...row, selector: selector(row), failedStage: null, outcome: "passed", invoked: true, errors: [] };
 }
@@ -25,7 +28,7 @@ test("the exact row selector does not imply full lane or Gateway coverage", () =
   assert.equal(scope({ lane: "inbound" }), "full-lane");
   assert.equal(scope({ id: go.id }), "filtered");
   assert.deepEqual(selectRows([go, node], { id: go.id }), [go]);
-  assert.deepEqual(selectRows([go, node], { lane: "inbound", scenario: "chat-text-stream", nativeBackend: "openai-responses", client: "openai-node" }), [node]);
+  assert.deepEqual(selectRows([go, node], { lane: "inbound", scenario: go.scenario, nativeBackend: chatAPI, client: "openai-node" }), [node]);
   assert.throws(() => selectRows([go, node], { id: "" }), /no rows matched/);
 });
 
@@ -38,12 +41,6 @@ test("reconciliation fails closed independently of emitted result totals", () =>
   assert.deepEqual(checkResults([go], [{ ...passed(go), invoked: false }]), [`passed without client invocation: ${go.id}`]);
   assert.deepEqual(checkResults([go], [{ ...passed(go), invoked: false, outcome: "not-executed" }]), [`client never invoked: ${go.id}`]);
 });
-
-const request: RequestSnapshot = {
-  method: "POST", path: "/v1/responses", headers: {},
-  body: { model: "gpt-4.1", stream: true, store: false, input: [{ role: "user", content: [{ type: "input_text", text: "hello" }] }] },
-};
-const capture = { text: "hello", choices: 1, completed: true, finishes: ["stop"], usage: [5] };
 
 test("the two Gateway entry points reject their own invalid selectors", async () => {
   const entry = (file: string, args: string[]) =>
@@ -157,24 +154,65 @@ test("inbound command failure records whether its driver ran", async () => {
   assert.deepEqual(invalid, { invoked: true, outcome: "failed" });
 });
 
+test("recorded case discovery and direct generation do not require case code or a golden", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "recorded-chat-probe-"));
+  try {
+    const fixture = join(directory, "openai-compatible", "recorded", "additional");
+    mkdirSync(fixture, { recursive: true });
+    const [tc] = discoverChatCases(directory);
+    assert.deepEqual(inboundInventory(directory, pins).map(row => row.scenario), [tc.name, tc.name]);
+    assert.throws(() => loadChatCase(tc), /streaming input|no replay inputs/);
+    for (const file of Object.keys(recording.inputs)) copyFileSync(join(recording.tc.dir, file), join(fixture, file));
+    const copied = loadChatCase(tc);
+    assert.throws(() => loadChatExpectation(copied, pins["openai-node"]), /expected-inbound-chat/);
+    const generated = await generateChatExpectation(copied, pins["openai-node"], AbortSignal.timeout(10_000));
+    assert.deepEqual(generated.capture, capture);
+    writeFileSync(join(fixture, chatExpectedFile), JSON.stringify(generated));
+    assert.deepEqual(loadChatExpectation(copied, pins["openai-node"]), generated);
+    assert.throws(() => loadChatExpectation(copied, "wrong-pin"), /stale Chat reference SDK/);
+    appendFileSync(join(fixture, "config.yaml"), "\n");
+    assert.throws(() => loadChatExpectation(loadChatCase(tc), pins["openai-node"]), /stale Chat recording/);
+    assert.throws(() => inboundInventory(directory, { ...pins, "openai-go": "" }), /missing pin/);
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("mounted Chat input preserves recorded omissions while direct replay makes policy explicit", () => {
+  let omittedStrict = false;
+  let omittedStore = false;
+  for (const tc of discoverChatCases(root)) {
+    const fixture = loadChatCase(tc);
+    assert.deepEqual(mountedChatRequest(fixture), { ...fixture.request, model: chatAlias });
+    if (fixture.request.store === undefined) omittedStore = true;
+    assert.equal(fixture.referenceRequest.store, false);
+    if (Array.isArray(fixture.request.tools)) {
+      for (const tool of fixture.request.tools) if (tool.function.strict === undefined) omittedStrict = true;
+    }
+  }
+  assert.ok(omittedStore, "at least one recorded request omits store");
+  assert.ok(omittedStrict, "at least one recorded function omits strict");
+});
+
 test("a successful SDK capture cannot mask a wrong native request", () => {
-  chatTextStream.checkOutcome(capture);
-  chatTextStream.checkRequests([request]);
-  assert.throws(() => chatTextStream.checkRequests([]), /native request count/);
-  assert.throws(() => chatTextStream.checkRequests([request, request]), /native request count/);
-  assert.throws(() => chatTextStream.checkRequests([{ ...request, path: "/v1/chat/completions" }]), /native path/);
-  assert.throws(() => chatTextStream.checkRequests([{ ...request, body: { ...request.body as object, store: true } }]), /storage flag/);
+  checkChatCapture(capture);
+  const captured = { ...request, bodyJSON: JSON.stringify(request.body) };
+  checkInboundRequests(request, { requests: [captured], requestCount: 1, errors: [] });
+  assert.throws(() => checkInboundRequests(request, { requests: [], requestCount: 0, errors: [] }), /expected one native/);
+  for (const wrong of [{ ...captured, path: "/v1/responses" }, { ...captured, body: { ...recording.request, store: true } }]) {
+    assert.throws(() => checkInboundRequests(request, { requests: [wrong], requestCount: 1, errors: [] }), /differs from direct SDK/);
+  }
 });
 
 test("correct text cannot mask missing or duplicate terminal reasons", () => {
-  assert.throws(() => chatTextStream.checkOutcome({ ...capture, finishes: [] }), /terminal reason/);
-  assert.throws(() => chatTextStream.checkOutcome({ ...capture, finishes: ["stop", "stop"] }), /terminal reason/);
-  assert.throws(() => chatTextStream.checkOutcome({ ...capture, completed: false }), /completed iteration/);
+  assert.throws(() => checkChatCapture({ ...capture, finishes: [] }), /terminal choice/);
+  assert.throws(() => checkChatCapture({ ...capture, finishes: [...capture.finishes, ...capture.finishes] }), /terminal choice/);
+  assert.throws(() => checkChatCapture({ ...capture, completed: false }), /did not complete/);
 });
 
 test("a second native request with an incomplete body cannot pass the inbound oracle", async () => {
-  const replay = await startReplayServer("openai");
-  const session = replay.activate(go.id, chatTextStream.fixture());
+  const replay = await startReplayServer(recording.tc.provider);
+  const session = replay.activate(go.id, recording.fixture);
   try {
     const url = replay.url + request.path;
     const response = await fetch(url, { method: "POST", body: JSON.stringify(request.body) });
@@ -191,13 +229,13 @@ test("a second native request with an incomplete body cannot pass the inbound or
     replay.deactivate();
     await replay.close();
   }
-  chatTextStream.checkRequests(session.requests);
-  assert.throws(() => checkInboundRequests(chatTextStream, session), /captured 1 of 2 native requests/);
+  assert.equal(session.requests.length, 1);
+  assert.throws(() => checkInboundRequests(request, session), /captured 1 of 2 native requests/);
 });
 
 test("replay reports fixture consumption, extra captures, and out-of-row requests separately", async () => {
-  const replay = await startReplayServer("openai");
-  const fixture = chatTextStream.fixture();
+  const replay = await startReplayServer(recording.tc.provider);
+  const { fixture } = recording;
   const post = async () => {
     const response = await fetch(replay.url + request.path, { method: "POST", body: JSON.stringify(request.body) });
     await response.text();
@@ -206,7 +244,7 @@ test("replay reports fixture consumption, extra captures, and out-of-row request
   try {
     const missing = replay.activate(go.id, fixture);
     replay.deactivate();
-    assert.throws(() => checkInboundRequests(chatTextStream, missing), /consumed 0 of 1 inputs/);
+    assert.throws(() => checkInboundRequests(request, missing), /consumed 0 of 1 inputs/);
 
     const extra = replay.activate(node.id, fixture);
     assert.equal(await post(), 200);
@@ -214,7 +252,7 @@ test("replay reports fixture consumption, extra captures, and out-of-row request
     replay.deactivate();
     assert.equal(extra.requestCount, 2);
     assert.equal(extra.requests.length, 2);
-    assert.throws(() => checkInboundRequests(chatTextStream, extra), /received an extra request/);
+    assert.throws(() => checkInboundRequests(request, extra), /received an extra request/);
     assert.equal(await post(), 409);
   } finally {
     await replay.close();
@@ -223,12 +261,12 @@ test("replay reports fixture consumption, extra captures, and out-of-row request
   assert.match(replay.stray[0], /outside its row/);
 });
 
-test("synthetic replay checks the credential before redacting the request snapshot", async () => {
-  const replay = await startReplayServer("openai", undefined, request => chatTextStream.checkHeaders(request.headers, "backend-test-key"));
+test("recorded replay checks the credential before redacting the request snapshot", async () => {
+  const replay = await startReplayServer(recording.tc.provider, undefined, req => checkBackendBearer(req.headers, "backend-test-key"));
   try {
-    const session = replay.activate(go.id, chatTextStream.fixture());
+    const session = replay.activate(go.id, recording.fixture);
     const bad = await fetch(replay.url + request.path, {
-      method: request.method, headers: { authorization: "Bearer inbound-test-key" }, body: JSON.stringify(request.body),
+      method: request.method, headers: { authorization: "Bearer inbound-test-key", "content-type": "application/json" }, body: JSON.stringify(request.body),
     });
     assert.equal(bad.status, 400);
     await bad.text();
@@ -238,15 +276,15 @@ test("synthetic replay checks the credential before redacting the request snapsh
     assert.doesNotMatch(JSON.stringify(session), /(?:inbound|backend)-test-key/);
     replay.deactivate();
 
-    const fresh = replay.activate(node.id, chatTextStream.fixture());
+    const fresh = replay.activate(node.id, recording.fixture);
     const bodyJSON = JSON.stringify(request.body, null, 2) + "\n";
     const good = await fetch(replay.url + request.path, {
-      method: request.method, headers: { authorization: "Bearer backend-test-key" }, body: bodyJSON,
+      method: request.method, headers: { authorization: "Bearer backend-test-key", "content-type": "application/json" }, body: bodyJSON,
     });
     assert.equal(good.status, 200);
-    assert.match(await good.text(), /event: response.completed/);
+    assert.match(await good.text(), /"finish_reason":"stop"/);
     assert.deepEqual(fresh.errors, []);
-    chatTextStream.checkRequests(fresh.requests);
+    checkInboundRequests(request, fresh);
     assert.equal(fresh.requests[0].bodyJSON, bodyJSON);
     assert.doesNotMatch(JSON.stringify(fresh), /backend-test-key/);
   } finally {

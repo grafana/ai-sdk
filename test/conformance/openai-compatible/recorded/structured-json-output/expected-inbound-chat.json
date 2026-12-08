@@ -1,0 +1,83 @@
+{
+  "reference": {
+    "client": "openai-node",
+    "version": "7.65.0"
+  },
+  "inputs": {
+    "config.yaml": "356dbf82d1e68b85a493053e24fc742cae2bc589ef889e630d51ae856ab7ef6e",
+    "input.chunks.txt": "c56209a5dfad5f9626a85e1c8734348e69f1bafffd31fea721706386d074e85d",
+    "expected-requests.jsonl": "cfa89b0cad02e0037db06cf84da334f6c930755e3344e7ab260c27046796a634"
+  },
+  "capture": {
+    "id": "chatcmpl-E7lfqQg5FOxVXcZeDeDbY5QJLEPyo",
+    "model": "gpt-4.1-mini-2025-04-14",
+    "created": 1785520262,
+    "choices": [
+      {
+        "index": 0,
+        "text": "{\"status\":\"ok\",\"count\":2}",
+        "tools": []
+      }
+    ],
+    "finishes": [
+      {
+        "index": 0,
+        "reason": "stop"
+      }
+    ],
+    "usage": [
+      {
+        "prompt": 61,
+        "completion": 9,
+        "total": 70
+      }
+    ],
+    "completed": true
+  },
+  "nativeRequest": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "headers": {
+      "authorization": "<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "messages": [
+        {
+          "content": "Return a status JSON object with status ok and count 2.",
+          "role": "user"
+        }
+      ],
+      "model": "gpt-4.1-mini",
+      "response_format": {
+        "json_schema": {
+          "description": "Status response.",
+          "name": "status_response",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "count": {
+                "type": "number"
+              },
+              "status": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "count"
+            ],
+            "type": "object"
+          },
+          "strict": true
+        },
+        "type": "json_schema"
+      },
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "store": false
+    }
+  }
+}

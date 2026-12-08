@@ -265,7 +265,7 @@ the test dependencies first (`mise deps install --only test`).
 
 ```bash
 mise run gateway-conformance -- --lane inbound
-mise run gateway-conformance -- --row inbound/chat-text-stream/openai-responses/openai-node
+mise run gateway-conformance -- --row inbound/openai-compatible/recorded/simple-text/openai-chat-completions/openai-node
 ```
 
 Select by exact `--lane`, `--scenario`, `--client`, `--backend` or `--row`.
@@ -276,14 +276,21 @@ optional `AI_GATEWAY_PLUGIN_DIR` settings as the required matrix, or pass
 `--grafana-image` and `--plugin-dir` explicitly. The direct suite and its
 ProviderWire companion gate do not depend on the inbound lane.
 
-The initial inbound inventory covers a namespaced Chat Completions stream via
-the built plugin under the **platform test host**, with a synthetic OpenAI
-Responses backend. Both pinned official clients must assemble the text,
-observe one terminal `stop` and the requested usage, then finish without an
-SDK error. The backend must observe exactly one translated Responses request
-with the expected backend credential, method, route, model, input, streaming
-and storage flags. SDK completion does not on its own prove a raw `[DONE]`
-frame, incremental delivery, image-backed Grafana or live provider behavior.
+The initial inbound inventory discovers case directories in
+`openai-compatible/recorded/` independently of their expectation files.
+The supported profile is one successful native Chat stream with one native
+request. An unsupported or incomplete case in this class fails instead of
+disappearing from the inventory. Both pinned official SDKs call the mounted
+Chat route through the built plugin under the **platform test host**. The
+runner compares native response identity, assembled text and function
+calls, terminal reason and usage with a direct official Node SDK capture.
+It also compares the actual translated native request with the direct
+SDK's captured request and checks the outbound credential separately.
+
+SDK completion is not a claim about raw `[DONE]` framing, incremental
+delivery, multi-turn or cross-dialect behavior, Grafana images or live
+provider acceptance. Legacy checks remain required for the separate
+assertions they own.
 
 Each invocation creates a separate report directory under `gateway-results/`
 (or `--output`). Relative output and plugin paths resolve from the directory
@@ -293,14 +300,35 @@ outcomes and links to evidence. The inbound build artifact identifies the
 plugin and host binaries and resolved Go dependencies, including replacements;
 this lane has no candidate image. Missing, duplicate, failed or never-invoked
 rows fail the selected run. The Linux PR evidence job records cold and reused
-Go **build-cache** timings for the same two rows, separately from the exact
-row rerun. The module and package stores are not part of the cold-cache claim.
+Go **build-cache** timing for the full inbound lane and an exact-row rerun.
+The module and package stores are not part of the cold-cache claim.
 
-To extend the lane, add a registration in
-[`gateway-inbound-scenarios.mts`](tools/gateway-inbound-scenarios.mts) and name
-the client, native backend, host and evidence kind. Keep the vendor driver
-responsible for requests and captures, and keep SDK and native expectations in
-the scenario. Do not change the ProviderWire oracle for an inbound case.
+For an ordinary additional case in this dialect, use the normal native
+recording workflow and generate its registered direct request snapshot.
+No per-case SDK code is needed. Once recorded, generate or verify the
+official-SDK expectation offline:
+
+```bash
+mise x -- pnpm --filter @ai-sdk/conformance-tools gateway:generate-inbound
+mise x -- pnpm --filter @ai-sdk/conformance-tools gateway:generate-inbound --check
+```
+
+Pass `--scenario openai-compatible/recorded/simple-text` to select one case.
+The generator runs the official Node SDK directly against loopback replay,
+not through the Gateway. It reads `config.yaml`, `input.chunks.txt` and
+`expected-requests.jsonl` and writes only `expected-inbound-chat.json`.
+That file binds the source digests and SDK pin to the observed SDK capture
+and native HTTP request. Replay validates and reads the file; it never
+regenerates expectations.
+
+The direct input uses the recorded Chat request with explicit
+`store:false` and an explicit false value for an omitted function
+`strict` flag. These are the mounted adapter's storage policy and
+non-strict default, not ignored differences: the native request must
+actually send the same values. The mounted request preserves the
+recorded omissions and changes only the model to a catalog alias. The
+translated native request must resolve to the original model.
+No UI golden is read, and the separate ProviderWire oracle is unchanged.
 
 ## Structure
 

@@ -1,0 +1,59 @@
+{
+  "reference": {
+    "client": "openai-node",
+    "version": "7.65.0"
+  },
+  "inputs": {
+    "config.yaml": "806e09ebd2dfac8addea221530e9dcff19c355c076b587673a107ed068c7c9b8",
+    "input.chunks.txt": "a34f5d69464d931f7fc7a1e97a242f0a364d8d548d5d57c1d8c410ba3d3281cb",
+    "expected-requests.jsonl": "4a0270992a247befa26832fb17f01f59d9a670c1eebd9ac9406ca87ab149d4b8"
+  },
+  "capture": {
+    "id": "chatcmpl-E7lfo2Nj23ABu8udr60MoIkD4Lhlf",
+    "model": "gpt-4.1-mini-2025-04-14",
+    "created": 1785520260,
+    "choices": [
+      {
+        "index": 0,
+        "text": "Hello there friend!",
+        "tools": []
+      }
+    ],
+    "finishes": [
+      {
+        "index": 0,
+        "reason": "stop"
+      }
+    ],
+    "usage": [
+      {
+        "prompt": 14,
+        "completion": 4,
+        "total": 18
+      }
+    ],
+    "completed": true
+  },
+  "nativeRequest": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "headers": {
+      "authorization": "<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "messages": [
+        {
+          "content": "Say hello in exactly three words.",
+          "role": "user"
+        }
+      ],
+      "model": "gpt-4.1-mini",
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "store": false
+    }
+  }
+}

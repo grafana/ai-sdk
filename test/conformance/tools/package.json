@@ -13,6 +13,7 @@
     "test:gateway": "tsx --test gateway-*.test.mts generate.test.mts scenario.test.mts replay.test.mts",
     "gateway": "tsx gateway.mts",
     "gateway:conformance": "tsx gateway-conformance.mts",
+    "gateway:generate-inbound": "tsx gateway-generate-inbound.mts",
     "generate": "tsx generate.mts",
     "record": "tsx record.mts"
   },

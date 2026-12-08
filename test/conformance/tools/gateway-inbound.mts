@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -5,16 +6,19 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { stringify } from "yaml";
 import { selector, type Identity, type Result } from "./gateway-conformance-report.mts";
-import { inboundScenarios, type InboundScenario, type DriverInput } from "./gateway-inbound-scenarios.mts";
+import { chatAlias, chatAPI, chatDrivers, checkBackendBearer, checkChatCapture, discoverChatCases,
+  loadChatCase, loadChatExpectation, mountedChatRequest, verifyChatReferenceVersion, type ChatExpectation, type DriverInput } from "./gateway-inbound-scenarios.mts";
+import type { TestCase } from "./common.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
 import { command } from "./gateway-runtime.mts";
 import { replayAdapter, replayRequestErrors, startReplayServer, type ReplaySession } from "./replay.mts";
 
-type Driver = InboundScenario["drivers"][number];
+type Driver = typeof chatDrivers[number];
 export interface InboundRow extends Identity {
   lane: "inbound";
   driver: Driver;
-  contract: InboundScenario;
+  tc: TestCase;
+  referenceVersion: string;
 }
 
 export async function captureInboundDriver(
@@ -29,29 +33,33 @@ export async function captureInboundDriver(
   return capture;
 }
 
-export function checkInboundRequests(contract: InboundScenario, session: ReplaySession) {
+export function checkInboundRequests(expected: ChatExpectation["nativeRequest"], session: ReplaySession) {
   const errors = replayRequestErrors(session);
   if (errors.length) throw new Error(errors.join("; "));
-  contract.checkRequests(session.requests);
+  assert.equal(session.requests.length, 1, "expected one native Chat request");
+  const { method, path, headers, body } = session.requests[0];
+  assert.deepEqual({ method, path, headers, body }, expected, "translated native request differs from direct SDK reference");
 }
 
 export function buildModuleEvidence(output: string) {
   return output.split("\n").slice(1).filter(line => /^\s*(path|mod|dep|=>|build\s+(vcs\.|GOOS=|GOARCH=|-race=))/.test(line));
 }
 
-export function inboundInventory(pins: Record<Driver, string>): InboundRow[] {
-  return inboundScenarios.flatMap(contract => contract.drivers.map(driver => ({
-    id: `inbound/${contract.id}/${contract.nativeBackend}/${driver}`,
+export function inboundInventory(root: string, pins: Record<Driver, string>): InboundRow[] {
+  for (const driver of chatDrivers) assert.ok(pins[driver], `missing pin for required client ${driver}`);
+  return discoverChatCases(root).flatMap(tc => chatDrivers.map(driver => ({
+    id: `inbound/${tc.name}/${chatAPI}/${driver}`,
     lane: "inbound",
-    scenario: contract.id,
+    scenario: tc.name,
     driver,
-    contract,
+    tc,
+    referenceVersion: pins["openai-node"],
     client: driver,
     clientVersion: pins[driver],
-    inboundAPI: contract.inboundAPI,
-    nativeBackend: contract.nativeBackend,
-    source: contract.source,
-    host: contract.host,
+    inboundAPI: chatAPI,
+    nativeBackend: chatAPI,
+    source: "recorded",
+    host: "platform-test-host",
   })));
 }
 
@@ -66,6 +74,7 @@ export async function runInbound(
   const errors: string[] = [];
   let stage = "setup";
   try {
+    for (const version of new Set(rows.map(row => row.referenceVersion))) verifyChatReferenceVersion(version);
     const started = performance.now();
     await command("bash", ["scripts/build-command-contract.sh", binaries], { cwd: gateway, signal, timeout: 300_000 });
     metadata.pluginHostBuildMs = performance.now() - started;
@@ -81,8 +90,7 @@ export async function runInbound(
     save("inbound-build.json", metadata);
     stage = "execution";
     for (const [index, row] of rows.entries()) {
-      const { contract, driver, ...identity } = row;
-      record(await attempt(identity, contract, driver, index));
+      record(await attempt(row, index));
     }
   } catch (error) {
     errors.push(String(error));
@@ -93,7 +101,7 @@ export async function runInbound(
   if (signal.aborted) errors.push("inbound run canceled");
   return { metadata, errors, stage };
 
-  async function attempt(identity: Identity, contract: InboundScenario, driver: Driver, index: number): Promise<Result> {
+  async function attempt({ tc, driver, referenceVersion, ...identity }: InboundRow, index: number): Promise<Result> {
     const result: Result = {
       ...identity, selector: selector(identity), invoked: false,
       outcome: "not-executed", failedStage: "setup", errors: [],
@@ -103,6 +111,7 @@ export async function runInbound(
     let session: ReplaySession | undefined;
     let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
     let capture: unknown;
+    let expected: ChatExpectation | undefined;
     const timings: Record<string, number> = {};
     let credentialMatched = false;
     const started = performance.now();
@@ -112,26 +121,30 @@ export async function runInbound(
     protect(token);
     try {
       signal.throwIfAborted();
-      const fixture = contract.fixture();
-      replay = await startReplayServer(contract.provider, undefined, request => {
-        contract.checkHeaders(request.headers, key);
+      const recording = loadChatCase(tc);
+      expected = loadChatExpectation(recording, referenceVersion);
+      replay = await startReplayServer(tc.provider, undefined, request => {
+        checkBackendBearer(request.headers, key);
         credentialMatched = true;
       });
-      session = replay.activate(identity.id, fixture);
+      session = replay.activate(identity.id, recording.fixture);
       timings.fixtureStartupMs = performance.now() - started;
       const catalog = stringify({
         providers: {
-          replay: { type: contract.provider, apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY", baseURL: replay.url + replayAdapter(contract.provider).basePath },
+          replay: {
+            type: tc.provider, apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY", baseURL: replay.url + replayAdapter(tc.provider).basePath,
+            supportsStructuredOutputs: recording.supportsStructuredOutputs,
+          },
         },
         models: {
-          "public/conformance": { name: "Conformance", primary: { provider: "replay", model: contract.model }, aliases: [contract.alias] },
+          "public/conformance": { name: "Conformance", primary: { provider: "replay", model: recording.model }, aliases: [chatAlias] },
         },
       });
       const hostStarted = performance.now();
       host = await startPlatformHost({ binaries, gateway, catalog, token, key, signal });
       timings.hostStartupMs = performance.now() - hostStarted;
       result.failedStage = "client-invocation";
-      const input: DriverInput = { baseURL: host.url, token, model: contract.alias, prompt: contract.prompt };
+      const input: DriverInput = { baseURL: host.url, token, request: mountedChatRequest(recording) };
       const clientStarted = performance.now();
       const options = { input, signal, timeout: 20_000, cwd: tools };
       try {
@@ -158,12 +171,13 @@ export async function runInbound(
         result.errors.push(...replay.stray);
       }
     }
-    if (!result.errors.length && session) {
+    if (!result.errors.length && session && expected) {
       try {
         result.failedStage = "native-request";
-        checkInboundRequests(contract, session);
+        checkInboundRequests(expected.nativeRequest, session);
         result.failedStage = "sdk-outcome";
-        contract.checkOutcome(capture);
+        checkChatCapture(capture);
+        assert.deepEqual(capture, expected.capture, "mounted SDK capture differs from direct reference");
         result.failedStage = null;
       } catch (error) {
         result.errors.push(String(error));
@@ -177,6 +191,7 @@ export async function runInbound(
     timings.totalMs = performance.now() - started;
     save(result.artifact!, {
       result, timings, capture,
+      reference: expected?.reference, inputs: expected?.inputs,
       requestCount: session?.requestCount ?? 0, requests: session?.requests ?? [], credentialMatched,
       ...(result.errors.length && host ? { hostLogs: host.logs() } : {}),
     });

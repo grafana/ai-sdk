@@ -746,7 +746,7 @@ jobs:
         if: ${{ !cancelled() && steps.inbound-setup.outcome == 'success' }}
         run: |
           mise run gateway-conformance -- \
-            --row inbound/chat-text-stream/openai-responses/openai-node \
+            --row inbound/openai-compatible/recorded/simple-text/openai-chat-completions/openai-node \
             --output "$RUNNER_TEMP/inbound-evidence/exact"
 
       - name: Sanitized inbound reports and setup timings

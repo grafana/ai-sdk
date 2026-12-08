@@ -653,7 +653,7 @@ describe("candidate-source workflow gates", () => {
     assert.equal(steps(job)[0]?.with?.ref, "${{ github.event.pull_request.head.sha }}");
     assert.doesNotMatch(commands(job), /secrets\.|docker|test-conformance-gateway\b/);
     assert.equal(Array.from(commands(job).matchAll(/--lane inbound/g)).length, 2);
-    assert.match(commands(job), /--row inbound\/chat-text-stream\/openai-responses\/openai-node/);
+    assert.match(commands(job), /--row inbound\/openai-compatible\/recorded\/simple-text\/openai-chat-completions\/openai-node/);
     const upload = steps(job).find(step => step.uses?.startsWith("actions/upload-artifact@"));
     assert.equal(upload?.with?.path, "${{ runner.temp }}/inbound-evidence/");
     assert.match(upload?.if ?? "", /!cancelled/);

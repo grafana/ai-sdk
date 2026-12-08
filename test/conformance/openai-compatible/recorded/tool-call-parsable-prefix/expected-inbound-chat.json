@@ -1,0 +1,90 @@
+{
+  "reference": {
+    "client": "openai-node",
+    "version": "7.65.0"
+  },
+  "inputs": {
+    "config.yaml": "dfdd1ea55cd48ee3bed0df4e8a1a70a69eda4d9e48a5fad0fba1d4bc9b89a2cb",
+    "input.chunks.txt": "2903ce9cdef14add83468c3935e2824c1f3563a0cfb6238dc7d825407b11236a",
+    "expected-requests.jsonl": "1cfc5f2ca45aa00e10a4a771aa85dff8e0bd7647ece838f42e9e3a1b4d5501bb"
+  },
+  "capture": {
+    "id": "chatcmpl-E7lfuLwikQ9EJjrlsVFX11hCAgzKf",
+    "model": "gpt-4.1-mini-2025-04-14",
+    "created": 1785520266,
+    "choices": [
+      {
+        "index": 0,
+        "text": "",
+        "tools": [
+          {
+            "id": "call_KM8uS26zv2HN1YaVWn6CFIGX",
+            "name": "search",
+            "arguments": "{\"query\":\"test results\",\"limit\":5}"
+          }
+        ]
+      }
+    ],
+    "finishes": [
+      {
+        "index": 0,
+        "reason": "tool_calls"
+      }
+    ],
+    "usage": [
+      {
+        "prompt": 51,
+        "completion": 18,
+        "total": 69
+      }
+    ],
+    "completed": true
+  },
+  "nativeRequest": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "headers": {
+      "authorization": "<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "messages": [
+        {
+          "content": "Search for test results with a limit.",
+          "role": "user"
+        }
+      ],
+      "model": "gpt-4.1-mini",
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "tool_choice": "auto",
+      "tools": [
+        {
+          "function": {
+            "description": "Search documents.",
+            "name": "search",
+            "parameters": {
+              "properties": {
+                "limit": {
+                  "type": "number"
+                },
+                "query": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "query"
+              ],
+              "type": "object"
+            },
+            "strict": false
+          },
+          "type": "function"
+        }
+      ],
+      "store": false
+    }
+  }
+}

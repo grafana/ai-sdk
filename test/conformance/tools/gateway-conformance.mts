@@ -50,7 +50,7 @@ async function main() {
     inboundAPI: "providerwire-v4", nativeBackend: backends[row.provider] ?? row.provider,
     host: "grafana-container", source: row.name.includes("/upstream/") ? "upstream" : "recorded",
   }));
-  const inbound = inboundInventory({
+  const inbound = inboundInventory(root, {
     "openai-go": pinnedModule(gateway, "github.com/openai/openai-go/v3"),
     "openai-node": deps.openai,
   });
