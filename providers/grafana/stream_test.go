@@ -444,6 +444,7 @@ func TestModel_StreamAcceptsLargeStreams(t *testing.T) {
 	}{
 		{"more than 100000 events", func(int) string { return smallDelta }, 100001, 100001},
 		{"single event above 1 MiB", func(int) string { return largeDelta }, 1, 1},
+		{"cumulative data above 64 MiB", func(int) string { return largeDelta }, 65, 65},
 		{"cumulative bytes above 64 MiB", func(index int) string {
 			if index < 65 {
 				return comment

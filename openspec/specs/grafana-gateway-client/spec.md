@@ -793,11 +793,11 @@ The client SHALL expose no configurable response-processing limits. The Gateway 
 
 #### Scenario: Guidance describes server-owned bounds
 - **WHEN** a reader consults the Grafana provider godoc or the Grafana Gateway guide
-- **THEN** it SHALL state that the Gateway owns resource bounds and that callers bound requests through `http.Client` and `context`, without client limit-tuning guidance
+- **THEN** it SHALL state that the Gateway owns resource bounds and that callers bound requests through `http.Client` and `context`, with the fixed 2 GiB buffered-read and 64 × 1024 × 1024 UTF-16-unit per-event backstops, without client limit-tuning guidance
 
 ### Requirement: Incremental SSE consumption
 
-A successful streaming setup SHALL require SSE media type and return a `StreamResult` whose request body and response headers are client-owned. One goroutine SHALL own the body, parse incrementally without client byte or event-count caps, send mapped parts with context-aware backpressure, close the body, and close the output channel exactly once. It SHALL NOT buffer the full response beyond the event being parsed. A body read failure SHALL be a retryable transport error.
+A successful streaming setup SHALL require SSE media type and return a `StreamResult` whose request body and response headers are client-owned. One goroutine SHALL own the body, parse incrementally with an event backstop but no total-byte or event-count caps, send mapped parts with context-aware backpressure, close the body, and close the output channel exactly once. It SHALL NOT buffer the full response beyond the event being parsed. A body read failure SHALL be a retryable transport error.
 
 #### Scenario: Text stream completes
 - **WHEN** the server emits valid start, metadata, sequential text parts, safe errors, and finish frames
@@ -808,7 +808,7 @@ A successful streaming setup SHALL require SSE media type and return a `StreamRe
 - **THEN** the stream owner SHALL stop the blocked send, close the response body, close the channel, and leave no client-owned goroutine reading the stream
 
 #### Scenario: Large stream is accepted
-- **WHEN** a stream contains a single event larger than 1 MiB, more than 100,000 events, or more than 64 MiB in total
+- **WHEN** a stream contains a single event larger than 1 MiB but within the per-event backstop, more than 100,000 events, or more than 64 MiB in total
 - **THEN** the client SHALL deliver every part in order and close the channel without a client-generated protocol error
 
 #### Scenario: Stream body read fails
@@ -1070,3 +1070,23 @@ The Go client SHALL use typed JSON decoding for the fields consumed by the selec
 #### Scenario: Inactive variant fields are present
 - **WHEN** a supported warning, URL/document source or inline/URL file includes fields used only by another variant
 - **THEN** the Go client SHALL preserve the selected fields and ignore the other members even if they carry values of the wrong type for the inactive variant
+
+### Requirement: Fixed SSE event backstop
+
+The client SHALL bound one event's normalized data at 64 × 1024 × 1024 UTF-16 code units, including separators between data lines and data in an incomplete line. The client SHALL also bound retained event data plus a pending non-data line by the same backstop. Exceeding either bound SHALL terminate with one non-retryable protocol error, before retaining the excess character, without echoing event data. This fixed backstop SHALL expose no configuration.
+
+#### Scenario: Event data is exactly at the backstop
+- **WHEN** an event contains exactly the maximum data units, using one or multiple data lines
+- **THEN** the client SHALL accept the event independently of transport fragmentation, excluding SSE field prefixes and line terminators from the data count
+
+#### Scenario: Event data crosses the backstop
+- **WHEN** data exceeds the maximum by one UTF-16 code unit, including in an unterminated line
+- **THEN** the client SHALL emit exactly one non-retryable protocol error and close its body and output channel without delivering that event or later parts
+
+#### Scenario: Unicode units match JavaScript
+- **WHEN** data contains BMP or supplementary Unicode characters
+- **THEN** the client SHALL count one unit for a BMP character and two for a supplementary character, independent of UTF-8 byte width
+
+#### Scenario: An ignored line grows without termination
+- **WHEN** retained event data plus a pending comment or non-data field would exceed the backstop
+- **THEN** the client SHALL terminate through the same protocol-error path; completed ignored lines SHALL release their accounting
