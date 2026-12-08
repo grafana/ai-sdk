@@ -698,7 +698,8 @@ jobs:
 
   gateway-inbound-validation:
     name: Gateway inbound validation (platform test host)
-    if: ${{ github.event_name == 'pull_request' }}
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

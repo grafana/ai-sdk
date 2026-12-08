@@ -617,11 +617,37 @@ describe("candidate-source workflow gates", () => {
     assert.match(mise.split("[deps.test]")[1]!.split(/\n\[/)[0]!, /run = "pnpm install --frozen-lockfile"/);
   });
 
+  it("runs optional inbound validation for active PRs unless docs-only is confirmed", () => {
+    const job = "gateway-inbound-validation";
+    assert.deepEqual(needs(job), ["changes"]);
+    assert.deepEqual(Object.keys(jobs).filter(name => needs(name).includes(job)), []);
+    const condition = normalize(jobs[job]!.if);
+    assert.equal(condition, "${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}");
+    const expression = condition.slice(3, -2)
+      .replaceAll("github.event_name", "event").replaceAll("needs.changes.result", "result")
+      .replaceAll("needs.changes.outputs.docs_only", "output");
+    const run = new Function("event", "result", "output", "cancelled", `return ${expression}`);
+    for (const [event, result, output, cancelled, expected] of [
+      ["pull_request", "success", "false", false, true],
+      ["pull_request", "success", "true", false, false],
+      ["pull_request", "success", undefined, false, true],
+      ["pull_request", "success", "unknown", false, true],
+      ["pull_request", "failure", "true", false, true],
+      ["pull_request", "skipped", undefined, false, true],
+      ["pull_request", "", undefined, false, true],
+      ["pull_request", "cancelled", undefined, false, true],
+      ["pull_request", "cancelled", undefined, true, false],
+      ["pull_request", "success", "false", true, false],
+      ["push", "success", "false", false, false],
+      ["pull_request_target", "success", "false", false, false],
+    ] as const) {
+      assert.equal(run(event, result, output, () => cancelled), expected, `${event}/${result}/${output}/${cancelled}`);
+    }
+  });
+
   it("validates the full inbound lane and an exact row in independent candidate-source PR CI", () => {
     const job = "gateway-inbound-validation";
-    assert.equal(jobs[job]!.if, "${{ github.event_name == 'pull_request' }}");
     assert.deepEqual(jobs[job]!.permissions, { contents: "read" });
-    assert.equal(jobs[job]!.needs, undefined);
     assert.notEqual(jobs[job]!["continue-on-error"], true);
     assert.ok(steps(job).every(step => step["continue-on-error"] !== true));
     assert.equal(steps(job)[0]?.with?.ref, "${{ github.event.pull_request.head.sha }}");
