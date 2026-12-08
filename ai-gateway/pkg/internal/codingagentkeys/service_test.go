@@ -166,11 +166,11 @@ func TestService_Create_ChecksTheAccountBeforeChangingRolesOrCreatingAToken(t *t
 		refused bool
 		fixed   bool
 	}{
-		{name: "an Editor basic role", account: grafanafake.Account{Name: name, Role: "Editor", Roles: wantRoles()}, refused: true},
-		{name: "a Viewer basic role", account: grafanafake.Account{Name: name, Role: "Viewer", Roles: wantRoles()}, refused: true},
-		{name: "an Admin basic role", account: grafanafake.Account{Name: name, Role: "Admin", Roles: wantRoles()}, refused: true},
-		{name: "disabled", account: grafanafake.Account{Name: name, Disabled: true, Roles: wantRoles()}, refused: true},
-		{name: "managed for an app", account: grafanafake.Account{Name: name, External: true, Roles: wantRoles()}, refused: true},
+		{name: "an Editor basic role", account: grafanafake.Account{Name: name, Role: "Editor", Roles: wantRoles()[:1]}, refused: true},
+		{name: "a Viewer basic role", account: grafanafake.Account{Name: name, Role: "Viewer", Roles: wantRoles()[:1]}, refused: true},
+		{name: "an Admin basic role", account: grafanafake.Account{Name: name, Role: "Admin", Roles: wantRoles()[:1]}, refused: true},
+		{name: "disabled", account: grafanafake.Account{Name: name, Disabled: true, Roles: wantRoles()[:1]}, refused: true},
+		{name: "managed for an app", account: grafanafake.Account{Name: name, External: true, Roles: wantRoles()[:1]}, refused: true},
 		{name: "an extra role besides the two", account: grafanafake.Account{Name: name, Roles: append(wantRoles(), "fixed:dashboards:writer")}, refused: true},
 		{name: "an extra role and one missing", account: grafanafake.Account{Name: name, Roles: []string{wantRoles()[0], "fixed:dashboards:writer"}}, refused: true},
 		{name: "only another role", account: grafanafake.Account{Name: name, Roles: []string{"fixed:dashboards:writer"}}, refused: true},
@@ -203,7 +203,7 @@ func TestService_Create_ChecksTheAccountBeforeChangingRolesOrCreatingAToken(t *t
 
 func TestService_Create_LeavesARefusedAccountAsItIs(t *testing.T) {
 	name := AccountName("u1")
-	extra := []string{"fixed:dashboards:writer"}
+	extra := wantRoles()[:1]
 	for _, tc := range []struct {
 		name    string
 		account grafanafake.Account
@@ -496,6 +496,27 @@ func TestService_Create_ARoleAConcurrentRequestAddedIsThere(t *testing.T) {
 	require.NoError(t, err, "a refused addition of a role that is there is not a failure")
 	assert.ElementsMatch(t, wantRoles(), env.fake.Accounts()[name].Roles)
 	assert.True(t, env.fake.Authenticates(created.Secret))
+}
+
+// extraRoleAppears assigns another role to the account while the Gateway adds
+// one, as an administrator might, and has Grafana refuse the Gateway's addition.
+type extraRoleAppears struct{ Grafana }
+
+func (e extraRoleAppears) AddServiceAccountRole(ctx context.Context, namespace string, id int64, _ string) error {
+	if err := e.Grafana.AddServiceAccountRole(ctx, namespace, id, grafanaapi.RoleUID("fixed:dashboards:writer")); err != nil {
+		return err
+	}
+	return grafanaapi.ErrForbidden
+}
+
+func TestService_Create_ARoleThatAppearsWhileAddingRefusesTheAccount(t *testing.T) {
+	name := AccountName("u1")
+	env := newTestEnv(t, func(fake *grafanafake.Grafana, config *Config) {
+		config.Grafana = extraRoleAppears{Grafana: newTestClient(t, fake)}
+	})
+	_, err := env.service.Create(t.Context(), owner("u1"), 0)
+	require.ErrorIs(t, err, ErrAccountUnusable, "the account is unusable, not a failure of Grafana")
+	assert.Empty(t, env.fake.Tokens(name))
 }
 
 func TestService_Create_UsesAsFewGrafanaCallsAsTheChecksNeed(t *testing.T) {

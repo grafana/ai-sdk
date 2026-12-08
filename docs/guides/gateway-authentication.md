@@ -631,7 +631,7 @@ that discovery is unsupported with your own key.
 | `501` `unsupported` on a key route | Keys cannot be created here; see the [reasons](#set-it-up). |
 | `403` `forbidden` on a key route | The caller is not a signed-in user, or the namespace is not the organization or stack the Gateway's credentials serve. |
 | `409` `key_limit` or `account_unusable` | The user holds the most live keys, or the user's service account cannot be used: an administrator changed or disabled it or gave it another role, or Grafana refused its name because another account has the same login once lowercased. The Gateway does not touch such an account. |
-| `502` `grafana_denied` on a key route | Grafana refused the Gateway's own service account. Check the permissions its plugin declares, and whether an administrator gave the user's service account a role beyond the two that the Gateway assigns. |
+| `502` `grafana_denied` on a key route | Grafana refused the Gateway's own service account. Check the permissions its plugin declares. |
 
 Grafana answers some of these before the request reaches the Gateway, in its own
 error format rather than a Gateway error. The Go client reports them as

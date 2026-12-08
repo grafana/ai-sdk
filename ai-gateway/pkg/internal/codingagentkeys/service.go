@@ -310,9 +310,13 @@ func (s *Service) ensureRoles(ctx context.Context, namespace string, id int64) e
 		if slices.Contains(held, name) {
 			continue
 		}
-		if err := s.grafana.AddServiceAccountRole(ctx, namespace, id, uids[i]); err != nil {
-			if again, readErr := s.heldRoles(ctx, namespace, id); readErr != nil || !slices.Contains(again, name) {
-				return err
+		if addErr := s.grafana.AddServiceAccountRole(ctx, namespace, id, uids[i]); addErr != nil {
+			again, readErr := s.heldRoles(ctx, namespace, id)
+			switch {
+			case errors.Is(readErr, ErrAccountUnusable):
+				return readErr
+			case readErr != nil || !slices.Contains(again, name):
+				return addErr
 			}
 		}
 	}

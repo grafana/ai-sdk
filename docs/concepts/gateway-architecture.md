@@ -843,7 +843,7 @@ sequenceDiagram
   P->>P: DecideUser: users only, namespace covered
   P->>A: Find or create coding-agent-UID, basic role None
   P->>P: Check name, role None, enabled, not app-managed
-  P->>A: Make the roles exactly the invoker role and the app access role
+  P->>A: Refuse another role; add the invoker and app access roles it lacks
   P->>P: Cap: live keys
   P->>A: Create token, optional expiry
   P-->>U: Token, once. Audit event without it
