@@ -32,14 +32,20 @@ jobs:
 
   ci:
     runs-on: ubuntu-latest
-    needs: [build-test, lint]
+    needs: [build-test, lint, plugin-build, gateway-test]
     if: ${{ always() }}
     steps:
-      - name: Require build, tests, and lint
+      - name: Require build, tests, lint, and Gateway checks
         env:
           BUILD_TEST_RESULT: ${{ needs.build-test.result }}
           LINT_RESULT: ${{ needs.lint.result }}
-        run: test "$BUILD_TEST_RESULT" = success && test "$LINT_RESULT" = success
+          PLUGIN_BUILD_RESULT: ${{ needs.plugin-build.result }}
+          GATEWAY_TEST_RESULT: ${{ needs.gateway-test.result }}
+        run: >-
+          test "$BUILD_TEST_RESULT" = success &&
+          test "$LINT_RESULT" = success &&
+          test "$PLUGIN_BUILD_RESULT" = success &&
+          test "$GATEWAY_TEST_RESULT" = success
 
   build-test:
     needs: changes

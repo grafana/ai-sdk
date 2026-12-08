@@ -32,6 +32,20 @@ Required source CI SHALL build, vet, lint, test and exercise cross-language inte
 - **THEN** the Go capture SHALL build and run candidate Grafana client against candidate SDK root, retaining the pinned TypeScript comparator
 - **AND** every copied Go-client mutant SHALL be selected by its test harness and rejected by a semantic differential assertion, not a build/setup failure
 
+### Requirement: The ci check covers Gateway plugin and source tests
+
+The required `ci` check SHALL succeed only when the build and test, lint, Gateway plugin build and test, and full Gateway source test jobs all succeed. A failed, skipped or cancelled one of those jobs SHALL fail `ci`. The `ci` check SHALL NOT depend on the plugin-validation job that promotes the validated artifact.
+
+#### Scenario: Gateway plugin or source test fails
+
+- **WHEN** the Gateway plugin build and test job or the full Gateway source test job fails or is cancelled
+- **THEN** `ci` SHALL fail, so the failure blocks merging through the required `ci` check
+
+#### Scenario: Narrative-only pull request
+
+- **WHEN** a narrative-only pull request skips the source work of those jobs and each reports success
+- **THEN** `ci` SHALL report success
+
 ### Requirement: Required CI race-tests the Gateway stream path
 
 Required source CI SHALL run the short tests with the Go race detector for the root module, the Gateway, and the provider and middleware modules on the Gateway stream path: anthropic, openai, openai-compatible, logger, prometheus and agentobservability.

@@ -486,11 +486,12 @@ describe("candidate-source workflow gates", () => {
     });
   });
 
-  it("fails the ci gate unless both independent workers succeed", () => {
-    assert.deepEqual(needs("ci"), ["build-test", "lint"]);
+  it("fails the ci gate unless every independent worker succeeds", () => {
+    const workers = ["build-test", "lint", "plugin-build", "gateway-test"];
+    assert.deepEqual(needs("ci"), workers);
     assert.deepEqual(needs("build-test"), ["changes"]);
     assert.deepEqual(needs("lint"), ["changes"]);
-    for (const worker of ["build-test", "lint"]) {
+    for (const worker of workers) {
       assert.equal(jobs[worker]!.if, "${{ !cancelled() }}");
       assert.notEqual(jobs[worker]!["continue-on-error"], true);
       assert.ok(steps(worker).every((step) => step["continue-on-error"] !== true));
@@ -499,13 +500,20 @@ describe("candidate-source workflow gates", () => {
     assert.deepEqual(gate.env, {
       BUILD_TEST_RESULT: "${{ needs.build-test.result }}",
       LINT_RESULT: "${{ needs.lint.result }}",
+      PLUGIN_BUILD_RESULT: "${{ needs.plugin-build.result }}",
+      GATEWAY_TEST_RESULT: "${{ needs.gateway-test.result }}",
     });
-    for (const build of ["success", "failure", "cancelled", "skipped"]) {
-      for (const lint of ["success", "failure", "cancelled", "skipped"]) {
-        const result = spawnSync("bash", ["-c", commands("ci")], {
-          env: { ...process.env, BUILD_TEST_RESULT: build, LINT_RESULT: lint },
-        });
-        assert.equal(result.status === 0, build === "success" && lint === "success", `${build}/${lint}`);
+    const results = ["success", "failure", "cancelled", "skipped"];
+    for (const build of results) {
+      for (const lint of results) {
+        for (const plugin of results) {
+          for (const gateway of results) {
+            const result = spawnSync("bash", ["-c", commands("ci")], {
+              env: { ...process.env, BUILD_TEST_RESULT: build, LINT_RESULT: lint, PLUGIN_BUILD_RESULT: plugin, GATEWAY_TEST_RESULT: gateway },
+            });
+            assert.equal(result.status === 0, [build, lint, plugin, gateway].every((value) => value === "success"), `${build}/${lint}/${plugin}/${gateway}`);
+          }
+        }
       }
     }
   });
