@@ -8,4 +8,4 @@
 
 ## 2. Renovate guard
 
-- [x] 2.1 Group and withhold automerge for major updates of `typescript`, `eslint`, `@typescript-eslint/*`, `typescript-eslint` and `@stylistic/eslint-plugin`. Verify with the Renovate configuration validator and the package rule resolution for each package and update type.
+- [x] 2.1 Group and withhold automerge for major updates of `typescript`, `eslint`, `@typescript-eslint/*`, `typescript-eslint` and `@stylistic/eslint-plugin` in `ai-gateway/package.json`. Verify with the Renovate configuration validator and the package rule resolution for each package and update type.

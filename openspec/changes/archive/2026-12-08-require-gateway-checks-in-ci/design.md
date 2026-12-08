@@ -14,7 +14,7 @@ The remaining jobs outside `ci` are already required checks by name (`race`, `do
 
 ## Renovate
 
-Package rules apply in order and later rules win. The toolchain rule follows the generic devDependencies rule that enables automerge, so it overrides automerge and the group name for major updates of those packages only. Minor and patch updates keep their existing grouping and automerge.
+Package rules apply in order and later rules win. The toolchain rule follows the generic devDependencies rule that enables automerge, so it overrides automerge and the group name for major updates of those packages only. It is limited to `ai-gateway/package.json`: the test workspaces legitimately use a newer TypeScript than the Gateway frontend, whose lint toolchain does not support it yet. Minor and patch updates keep their existing grouping and automerge.
 
 ## Release coupling
 

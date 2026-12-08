@@ -8,7 +8,7 @@ The required `ci` check aggregates only `build-test` and `lint`. The Gateway plu
 
 - Make the required `ci` check also require the Gateway plugin build and test job and the full Gateway source test job, without changing any required check identity or the repository ruleset.
 - Keep `ci` independent of the plugin-validation job that promotes the validated artifact after a `main` push.
-- Group major updates of the TypeScript and ESLint toolchain into one Renovate pull request that is not automerged, so packages that must move together cannot break `main` through an automerged partial update.
+- Group major updates of the Gateway frontend TypeScript and ESLint toolchain into one Renovate pull request that is not automerged, so packages that must move together cannot break `main` through an automerged partial update.
 
 ## Capabilities
 

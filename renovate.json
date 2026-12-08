@@ -141,8 +141,9 @@
         "automerge": false
       },
       {
-        "description": "TypeScript and ESLint toolchain majors must move together: group them and require human review. Keep after the devDependencies rule so automerge stays disabled",
+        "description": "Gateway frontend TypeScript and ESLint toolchain majors must move together: group them and require human review. Keep after the devDependencies rule so automerge stays disabled",
         "matchDatasources": ["npm"],
+        "matchFileNames": ["ai-gateway/package.json"],
         "matchPackageNames": [
           "typescript",
           "eslint",

@@ -664,8 +664,9 @@ The pnpm test workspace is supply-chain hardened: `blockExoticSubdeps`,
 Third-party dependency updates are otherwise automated via Renovate
 ([`renovate.json`](renovate.json)); first-party modules are excluded. Major
 updates of `typescript`, `eslint`, `@typescript-eslint/*`, `typescript-eslint`
-and `@stylistic/eslint-plugin` arrive as one pull request that is not
-automerged, because they must move together and need human review.
+and `@stylistic/eslint-plugin` in `ai-gateway/package.json` arrive as one pull
+request that is not automerged, because the Gateway frontend lint toolchain
+must move together and needs human review.
 
 ### Add notices to a custom Gateway distribution
 
