@@ -87,14 +87,12 @@ v1alpha1: {
 				"x-grafana-declared-authz-subresource": "messages"
 				"x-grafana-declared-authz-verb":        "get"
 				requestBody: {
-					required: true
+					required: false
 					content: "application/json": schema: {
 						type: "object"
 						properties: {
-							agent: {type: "string", description: "Coding agent the key is for"}
 							expiresInDays: {type: "integer", minimum: 1, description: "Days until the key expires; omit for no expiry"}
 						}
-						required: ["agent"]
 					}
 				}
 				responses: default: description: "The new key, returned once"

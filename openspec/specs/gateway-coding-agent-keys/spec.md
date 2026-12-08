@@ -6,7 +6,7 @@ Let a signed-in user who can already call stored catalogs create, list and revok
 ## Requirements
 
 ### Requirement: Key routes under the Gateway API
-The Gateway SHALL serve three namespace routes. `POST {prefix}/coding-agent-keys` SHALL create a key from a JSON body with a required `agent` and an optional `expiresInDays`. `GET {prefix}/coding-agent-keys` SHALL list the caller's keys. `DELETE {prefix}/coding-agent-keys/{id}` SHALL revoke one. The committed manifest SHALL declare, on every operation, the access check that catalog inference uses: the `get` verb on the `messages` subresource of `modelcatalogs`, with no parent object, so that Grafana refuses a caller without the model invoker permission before the Gateway runs.
+The Gateway SHALL serve three namespace routes. `POST {prefix}/coding-agent-keys` SHALL create a key from an optional JSON body with an optional `expiresInDays`. `GET {prefix}/coding-agent-keys` SHALL list the caller's keys. `DELETE {prefix}/coding-agent-keys/{id}` SHALL revoke one. The committed manifest SHALL declare, on every operation, the access check that catalog inference uses: the `get` verb on the `messages` subresource of `modelcatalogs`, with no parent object, so that Grafana refuses a caller without the model invoker permission before the Gateway runs.
 
 #### Scenario: Caller without invoke access
 - **WHEN** a caller without the model invoker permission calls a key route
@@ -27,22 +27,22 @@ The Gateway SHALL accept a key route request only when the token namespace cover
 - **WHEN** an anonymous viewer, an access policy alone, or an allowlisted service acting for a user calls a key route
 - **THEN** the request SHALL be refused in the same way
 
-### Requirement: Account for each user and agent
-A key SHALL be a token of a service account that the Gateway names `coding-agent-<agent>-<user UID>`. The agent SHALL be one of the closed set `claude-code`, `opencode`, `pi` and `codex`, matched exactly, and no agent ID SHALL be a hyphen-delimited prefix of another. The user UID SHALL be the verified identity actor's UID and SHALL contain only letters, digits, hyphens and underscores, up to 40 of them. Nothing else in a request SHALL contribute to the name.
+### Requirement: One account for each user
+A key SHALL be a token of the user's service account, which the Gateway names `coding-agent-<user UID>`. A key SHALL NOT be tied to an agent: one key works for every coding agent, and no request, response, listing or audit record SHALL name an agent. The user UID SHALL be the verified identity actor's UID and SHALL contain only letters, digits, hyphens and underscores, up to 40 of them. Nothing else in a request SHALL contribute to the name.
 
 #### Scenario: Names are exact
-- **WHEN** two different pairs of agent and user UID are named
+- **WHEN** two different user UIDs are named
 - **THEN** their account names SHALL differ
 
-#### Scenario: Unknown agent
-- **WHEN** a request names an agent outside the set, or in another case
-- **THEN** it SHALL be refused as invalid before any Grafana call
+#### Scenario: Not tied to an agent
+- **WHEN** a user creates two keys and uses them with different coding agents
+- **THEN** both SHALL be tokens of the same service account, and the create response, the listing and the audit record SHALL name no agent
 
 ### Requirement: Account shape and verification before each token
 The Gateway SHALL create the service account with the basic role `None`, and SHALL hold it to exactly two directly assigned roles: the model invoker role and a Gateway-only role that holds only the app access permission for the Gateway plugin. It SHALL set the roles with one assignment that replaces the account's role set. Immediately before it creates a token, it SHALL verify that the account has exactly the derived name, the basic role `None`, no disabled state, no app-managed state and exactly those two roles. It SHALL refuse an account that fails, and SHALL check the name, the basic role, the enabled state and the app-managed state before it changes the account's roles, so that a refused account is left exactly as it is. A key SHALL therefore hold no basic role and no permission beyond the model invoker permissions and app access to the Gateway plugin. App access opens the whole plugin API, so a key can also reach the plugin's namespace routes and the settings reads that any caller with app access reaches.
 
 #### Scenario: New account
-- **WHEN** a user creates the first key for an agent
+- **WHEN** a user creates their first key
 - **THEN** the account SHALL have the basic role `None` and exactly the two roles, and the token SHALL work for catalog inference
 
 #### Scenario: Account changed by an administrator
@@ -69,7 +69,7 @@ The create request SHALL have the media type `application/json`, or the Gateway 
 - **THEN** the token SHALL appear only in the create response, and no log, metric or later response SHALL contain it
 
 ### Requirement: Users manage only their own keys
-List and revoke SHALL consider only the service accounts whose names are derived from the caller's own UID, found by exact name. The Gateway SHALL NOT accept a service account ID from a caller and SHALL revoke a token ID only when it is among the tokens of one of those accounts, so that another user's key, an unrelated account's token and an unknown ID are all answered as not found, with nothing deleted. A user whose UID is a prefix or suffix of another's SHALL NOT see the other's keys.
+List and revoke SHALL consider only the service account whose name is derived from the caller's own UID, found by exact name. The Gateway SHALL NOT accept a service account ID from a caller and SHALL revoke a token ID only when it is among the tokens of that account, so that another user's key, an unrelated account's token and an unknown ID are all answered as not found, with nothing deleted. A user whose UID is a prefix or suffix of another's SHALL NOT see the other's keys.
 
 #### Scenario: Another user's key
 - **WHEN** a user revokes the ID of a key that belongs to another user
@@ -81,7 +81,7 @@ List and revoke SHALL consider only the service accounts whose names are derived
 
 #### Scenario: Listing
 - **WHEN** a user lists their keys
-- **THEN** each SHALL show its ID, agent, creation time, last use where Grafana reports it, and expiry, newest first, without its token
+- **THEN** each SHALL show its ID, creation time, last use where Grafana reports it, and expiry, newest first, without its token
 
 ### Requirement: One organization
 The Gateway SHALL issue keys only in the organization of the Grafana credentials it holds. With the plugin's managed service account, the route namespace SHALL resolve to that account's organization; with an access policy, it SHALL be a stack namespace the token exchange serves. For any other namespace the Gateway SHALL send no credential with the request and make no change, apart from the one-time lookup of the managed account's own organization, and SHALL answer create and revoke with `403` `forbidden` and list with creation unavailable for that reason.
@@ -91,10 +91,10 @@ The Gateway SHALL issue keys only in the organization of the Grafana credentials
 - **THEN** no service account SHALL be created or read, and no credential SHALL be sent for it
 
 ### Requirement: Named limits
-The Gateway SHALL cap live keys at five per user and agent, counting tokens that have neither expired nor been revoked, and SHALL answer the next creation with `409` `key_limit`. It SHALL allow each user ten creation attempts per hour in one Gateway process, counting failed attempts, and SHALL answer more with `429` `rate_limited` and `Retry-After`. It SHALL serialize creations for one user and agent within a process, so that concurrent requests stay within the cap. The cap, the serialization and the creation limit SHALL be per Gateway process and best effort, and the documentation SHALL say so. A full table of tracked users SHALL forget the oldest user rather than refuse another. A key SHALL not expire unless the user chooses an expiry of 1 to 365 whole days.
+The Gateway SHALL cap live keys at ten per user, counting tokens that have neither expired nor been revoked, and SHALL answer the next creation with `409` `key_limit`. It SHALL allow each user ten creation attempts per hour in one Gateway process, counting failed attempts, and SHALL answer more with `429` `rate_limited` and `Retry-After`. It SHALL serialize creations for one user within a process, so that concurrent requests stay within the cap. The cap, the serialization and the creation limit SHALL be per Gateway process and best effort, and the documentation SHALL say so. A full table of tracked users SHALL forget the oldest user rather than refuse another. A key SHALL not expire unless the user chooses an expiry of 1 to 365 whole days.
 
 #### Scenario: Key cap
-- **WHEN** a user holds five live keys for an agent and creates another
+- **WHEN** a user holds ten live keys and creates another
 - **THEN** the creation SHALL be refused and no token SHALL be created
 
 #### Scenario: Expired keys do not count
@@ -113,11 +113,11 @@ When Grafana refuses a token with a `400` whose message names the token's expira
 - **THEN** the user SHALL see Grafana's message and no key SHALL exist
 
 ### Requirement: Creation and revocation are audited
-Each creation and revocation SHALL be logged as a structured event with the actor's typed user UID, the namespace, the agent, the service account's name and ID and the token ID. Failed creation and revocation SHALL be logged with a closed failure class and without Grafana's message. No record SHALL contain a token or a Grafana credential.
+Each creation and revocation SHALL be logged as a structured event with the actor's typed user UID, the namespace, the service account's name and ID and the token ID. Failed creation and revocation SHALL be logged with a closed failure class and without Grafana's message. No record SHALL contain a token or a Grafana credential.
 
 #### Scenario: Audit record
 - **WHEN** a key is created and later revoked
-- **THEN** two events SHALL name the same actor, agent, account and token ID
+- **THEN** two events SHALL name the same actor, account and token ID
 
 ### Requirement: Unsupported without credentials or role assignment
 Without Grafana credentials for its access mode, or on a Grafana that has no role assignment API, key creation SHALL be unsupported: the create route SHALL answer `501` with the `unsupported` type and a reason, the list route SHALL answer `200` with no keys and creation unavailable for that reason, and nothing SHALL be created. The Gateway SHALL probe the role assignment API before it creates an account, and SHALL delete an account its own request created when a later step fails. The create route's reasons SHALL be `not_configured` and `no_role_assignment`, and the list route SHALL also report `namespace_not_served`.
@@ -149,7 +149,7 @@ The plugin's `plugin.json` SHALL declare the `iam` permissions its managed accou
 - **THEN** the `iam` list SHALL equal the expected permissions, the invoker actions SHALL all be reads, and the app access role SHALL have no other permission
 
 ### Requirement: Offboarding and expiry are documented
-A key SHALL outlive its owner's access, because Grafana does not link service accounts to users. The documentation SHALL state this, describe revocation, optional expiry and the administrator's step of deleting the user's `coding-agent-*-<user UID>` service accounts, and list the Grafana version, configuration and permissions each environment needs.
+A key SHALL outlive its owner's access, because Grafana does not link service accounts to users. The documentation SHALL state this, describe revocation, optional expiry and the administrator's step of deleting the user's `coding-agent-<user UID>` service account, and list the Grafana version, configuration and permissions each environment needs.
 
 #### Scenario: Documentation
 - **WHEN** the authentication guide is read

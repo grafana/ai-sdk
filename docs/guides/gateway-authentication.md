@@ -467,10 +467,11 @@ service accounts, including the keys it issues, anonymous viewers and services.
 
 ### What a key is
 
-For each user and agent, the Gateway keeps one service account named
-`coding-agent-<agent>-<user UID>`, where the agent is `claude-code`,
-`opencode`, `pi` or `codex`. The account has the basic role None and exactly two
-roles: `aigateway:modelinvoker`, and a Gateway-only role that holds the app
+For each user, the Gateway keeps one service account named
+`coding-agent-<user UID>`. A key is not tied to an agent: the same key works for
+Claude Code, OpenCode, Pi, Codex or any other client that sends a bearer token,
+and the Gateway does not know which one uses it. The account has the basic role
+None and exactly two roles: `aigateway:modelinvoker`, and a Gateway-only role that holds the app
 access permission for the Gateway plugin, which every call to the plugin needs.
 Before it creates a token, the Gateway checks the account's name, basic role,
 enabled state and roles, and refuses one an administrator changed.
@@ -484,8 +485,9 @@ which in `self-hosted` mode use the configured models, the app's settings
 reads, and the endpoints open to every signed-in identity, such as reading its
 own profile. An Editor reaches the same. If you removed app access from the
 Editor role to restrict the Gateway, a key reaches it the same way. Each token
-is a separate key, so a user can tell their machines apart and revoke one.
-Usage shows under the account's name.
+is a separate key, so a user can create one for each machine or agent they want
+to tell apart by creation time and last use, and revoke one. Usage shows under
+the user's account name.
 
 ### Create, list and revoke keys
 
@@ -494,15 +496,16 @@ response `no-store`.
 
 | Route | Purpose |
 |---|---|
-| `POST .../coding-agent-keys` | Create a key. The body has an `agent` and an optional `expiresInDays`, a whole number from 1 to 365. Without it the key does not expire. The `201` response carries the token in `key`, once. |
-| `GET .../coding-agent-keys` | List your own keys, newest first: `id`, `agent`, `createdAt`, `lastUsedAt` where Grafana reports it, `expiresAt` and `expired`. The response also lists the `agents` and the `limits`, and says in `creation` whether keys can be created and, if not, `reason`. |
+| `POST .../coding-agent-keys` | Create a key. The body is an optional JSON object with an optional `expiresInDays`, a whole number from 1 to 365. Without it the key does not expire. The `201` response carries the token in `key`, once, with the key's `id`, `createdAt`, `expiresAt` and `expired`, and the `serviceAccount`. |
+| `GET .../coding-agent-keys` | List your own keys, newest first: `id`, `createdAt`, `lastUsedAt` where Grafana reports it, `expiresAt` and `expired`. The response also gives the `limits` and says in `creation` whether keys can be created and, if not, `reason`. |
 | `DELETE .../coding-agent-keys/{id}` | Revoke one of your keys, by the `id` from the list. `204` on success, `404` for any other ID, `400` for an ID that is not a positive number. |
 
 ```json
-{ "agent": "claude-code", "expiresInDays": 90 }
+{ "expiresInDays": 90 }
 ```
 
-Send the create body as `application/json`; any other content type gets `415`.
+Send the create request with the content type `application/json`, and either an
+empty body or a JSON object; any other content type gets `415`.
 
 Grafana updates a token's last use at most every five minutes. The Gateway
 never stores a token, so a lost key cannot be shown again: revoke it and create
@@ -512,7 +515,7 @@ Limits, which the Gateway enforces for each user:
 
 | Limit | Value | Answer when exceeded |
 |---|---|---|
-| Live keys for one agent | 5; expired and revoked keys do not count | `409` `key_limit` |
+| Live keys for one user | 10; expired and revoked keys do not count | `409` `key_limit` |
 | Creations | 10 an hour per user and Gateway process, failed attempts included | `429` `rate_limited` with `Retry-After` |
 | Expiry | 1 to 365 days, or none | `400` `invalid_request` |
 
@@ -528,7 +531,7 @@ without an expiry or with a long one. The Gateway then answers `400`
 
 Grafana does not link a service account to the user who made it, so a key keeps
 working after its owner leaves or loses the invoker role. To offboard a user,
-an administrator deletes their `coding-agent-*-<user UID>` service accounts in
+an administrator deletes their `coding-agent-<user UID>` service account in
 Grafana, which deletes their keys. Users can also revoke keys they no longer
 use, and choose an expiry when they create one. The Gateway does not check an
 owner on each request.
@@ -623,8 +626,8 @@ that discovery is unsupported with your own key.
 | Request ends after 60 seconds | Grafana limits how long a request can run, including a streamed response. |
 | `501` `unsupported` on a key route | Keys cannot be created here; see the [reasons](#set-it-up). |
 | `403` `forbidden` on a key route | The caller is not a signed-in user, or the namespace is not the organization or stack the Gateway's credentials serve. |
-| `409` `key_limit` or `account_unusable` | The user holds the most live keys for the agent, or the agent's service account cannot be used: an administrator changed or disabled it, or Grafana refused its name because another account has the same login once lowercased. The Gateway does not touch such an account. |
-| `502` `grafana_denied` on a key route | Grafana refused the Gateway's own service account. Check the permissions its plugin declares, and whether an administrator gave the agent's service account a role beyond the two that the Gateway assigns. |
+| `409` `key_limit` or `account_unusable` | The user holds the most live keys, or the user's service account cannot be used: an administrator changed or disabled it, or Grafana refused its name because another account has the same login once lowercased. The Gateway does not touch such an account. |
+| `502` `grafana_denied` on a key route | Grafana refused the Gateway's own service account. Check the permissions its plugin declares, and whether an administrator gave the user's service account a role beyond the two that the Gateway assigns. |
 
 Grafana answers some of these before the request reaches the Gateway, in its own
 error format rather than a Gateway error. The Go client reports them as

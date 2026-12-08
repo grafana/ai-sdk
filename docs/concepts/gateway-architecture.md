@@ -837,12 +837,12 @@ sequenceDiagram
   participant G as Grafana
   participant P as Gateway key routes
   participant A as Grafana API as the plugin
-  U->>G: POST coding-agent-keys (agent, optional expiry)
+  U->>G: POST coding-agent-keys (optional expiry)
   G->>G: Declared check: modelcatalogs messages get
   G->>P: Delegated token for the user
   P->>P: DecideUser: users only, namespace covered
   P->>P: Limits: creation rate, live keys
-  P->>A: Find or create coding-agent-AGENT-UID, basic role None
+  P->>A: Find or create coding-agent-UID, basic role None
   P->>A: Set exactly the invoker role and the app access role
   P->>A: Verify name, role None, enabled, not app-managed, two roles
   P->>A: Create token, optional expiry
@@ -854,9 +854,9 @@ needs the model invoker permission; with no parent object the check is a
 question about the user's stack role. The Gateway then accepts only a user: a
 service account, which includes every key it issues, an anonymous viewer and a
 service are refused before any Grafana call. The account name comes from the
-closed agent set and the verified UID, never from the request, and the Gateway
-takes no service account or token ID from a caller without finding it under
-that user's own accounts. The Gateway alone is the boundary: Grafana lets the
+verified UID, never from the request, and the Gateway takes no service account
+or token ID from a caller without finding it under that user's own account. A
+key is not tied to an agent, so the user has one account. The Gateway alone is the boundary: Grafana lets the
 plugin's account mint tokens on any service account in its organization, and
 the plugin can delegate only the actions its `plugin.json` lists.
 

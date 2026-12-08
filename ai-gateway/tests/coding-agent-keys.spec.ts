@@ -4,7 +4,7 @@ import { API_GROUP, API_VERSION } from '../src/constants';
 
 const KEYS = `/apis/${API_GROUP}/${API_VERSION}/namespaces/default/coding-agent-keys`;
 const KEY_ACCOUNT_PREFIX = 'coding-agent-';
-const CREATE_BODY = { agent: 'claude-code' };
+const CREATE_BODY = { expiresInDays: 30 };
 
 type Document = {
   type?: string;
@@ -69,7 +69,7 @@ test.describe('coding-agent keys', () => {
 
   test('an invalid request from an Editor user is refused', async ({ pageAs }) => {
     const api = (await pageAs('Editor')).context().request;
-    const response = await api.post(KEYS, { data: { agent: 'unknown-agent' } });
+    const response = await api.post(KEYS, { data: { expiresInDays: 0 } });
     expect(response.status(), await response.text()).toBe(400);
     expect(await json(response)).toMatchObject({ type: 'invalid_request' });
   });

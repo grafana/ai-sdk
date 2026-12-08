@@ -7,33 +7,6 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/grafanaapi"
 )
 
-// Agent is a coding agent a key can be issued for.
-type Agent string
-
-const (
-	// AgentClaudeCode is Claude Code.
-	AgentClaudeCode Agent = "claude-code"
-	// AgentOpenCode is OpenCode.
-	AgentOpenCode Agent = "opencode"
-	// AgentPi is Pi.
-	AgentPi Agent = "pi"
-	// AgentCodex is Codex.
-	AgentCodex Agent = "codex"
-)
-
-// Agents returns the closed set of agents, in display order. No ID is a
-// hyphen-delimited prefix of another, so no two (agent, user) pairs share an
-// account name.
-func Agents() []Agent {
-	return []Agent{AgentClaudeCode, AgentOpenCode, AgentPi, AgentCodex}
-}
-
-// ParseAgent returns the agent with this exact ID.
-func ParseAgent(id string) (Agent, bool) {
-	agent := Agent(id)
-	return agent, slices.Contains(Agents(), agent)
-}
-
 const accountPrefix = "coding-agent-"
 
 // userUIDPattern is what Grafana accepts as a user UID.
@@ -42,10 +15,11 @@ var userUIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
 // ValidUserUID reports whether uid is a UID Grafana can have issued.
 func ValidUserUID(uid string) bool { return userUIDPattern.MatchString(uid) }
 
-// AccountName returns the name of the service account that holds an agent's
-// keys for a user: coding-agent-<agent>-<user UID>.
-func AccountName(agent Agent, userUID string) string {
-	return accountPrefix + string(agent) + "-" + userUID
+// AccountName returns the name of the service account that holds a user's
+// keys: coding-agent-<user UID>. A key works for every coding agent, so a user
+// has one account, not one for each agent.
+func AccountName(userUID string) string {
+	return accountPrefix + userUID
 }
 
 // Roles names the two roles a coding-agent service account holds.

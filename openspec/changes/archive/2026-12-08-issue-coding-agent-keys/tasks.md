@@ -6,7 +6,7 @@
 
 ## 2. Key issuance
 
-- [x] 2.1 Derive account names from the closed agent set and the verified UID, and test that no two pairs collide.
+- [x] 2.1 Derive the account name from the verified UID alone, with one account for each user whatever the agent, and test that no two UIDs collide.
 - [x] 2.2 Find or create the account, set exactly the two roles, verify the account before each token, and leave a refused account untouched.
 - [x] 2.3 Scope list and revoke to the caller's own accounts by exact name, and test other users, unrelated accounts and unknown IDs.
 - [x] 2.4 Apply the key cap, the creation limit, per-user serialization and the expiry range, and surface Grafana's expiry refusals.

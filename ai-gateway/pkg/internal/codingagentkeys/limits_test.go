@@ -10,7 +10,7 @@ import (
 )
 
 func TestLimits_Defaults(t *testing.T) {
-	assert.Equal(t, 5, DefaultLimits.MaxKeysPerAgent)
+	assert.Equal(t, 10, DefaultLimits.MaxKeys)
 	assert.Equal(t, 10, DefaultLimits.MaxCreationsPerWindow)
 	assert.Equal(t, time.Hour, DefaultLimits.CreationWindow)
 	assert.Equal(t, 365, DefaultLimits.MaxExpiryDays())

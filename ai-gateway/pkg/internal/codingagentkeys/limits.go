@@ -7,10 +7,9 @@ import (
 
 // Limits are the named caps on key issuance.
 type Limits struct {
-	// MaxKeysPerAgent caps the live keys of one user for one agent, which is
-	// the tokens of one service account that have neither expired nor been
-	// revoked.
-	MaxKeysPerAgent int
+	// MaxKeys caps the live keys of one user, which are the tokens of the
+	// user's service account that have neither expired nor been revoked.
+	MaxKeys int
 	// MaxCreationsPerWindow caps the creations one user may attempt in one
 	// window, per Gateway process.
 	MaxCreationsPerWindow int
@@ -23,7 +22,7 @@ type Limits struct {
 
 // DefaultLimits are the limits the Gateway applies.
 var DefaultLimits = Limits{
-	MaxKeysPerAgent:       5,
+	MaxKeys:               10,
 	MaxCreationsPerWindow: 10,
 	CreationWindow:        time.Hour,
 	MaxExpiry:             365 * 24 * time.Hour,

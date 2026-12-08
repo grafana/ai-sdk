@@ -75,18 +75,18 @@ func TestCodingAgentKeys_UserCreatesListsAndRevokesOwnKeys(t *testing.T) {
 	alice := session(h.host.AddSession(types.TypeUser, "alice", testNamespace))
 	bob := session(h.host.AddSession(types.TypeUser, "bob", testNamespace))
 
-	status, header, created := client.send(http.MethodPost, "coding-agent-keys", `{"agent":"claude-code"}`, alice)
+	status, header, created := client.send(http.MethodPost, "coding-agent-keys", `{}`, alice)
 	require.Equal(t, http.StatusCreated, status, created)
 	assert.Equal(t, "no-store", header.Get("Cache-Control"))
 	key, _ := created["key"].(string)
 	require.True(t, strings.HasPrefix(key, "glsa_"))
-	assert.Equal(t, "claude-code", created["agent"])
-	assert.Equal(t, "coding-agent-claude-code-alice", created["serviceAccount"])
+	assert.ElementsMatch(t, []string{"id", "createdAt", "lastUsedAt", "expiresAt", "expired", "key", "serviceAccount"}, mapKeys(created), "a key is not tied to an agent")
+	assert.Equal(t, "coding-agent-alice", created["serviceAccount"])
 	assert.Nil(t, created["expiresAt"])
 	id, _ := created["id"].(string)
 	require.NotEmpty(t, id)
 
-	account := fake.Accounts()["coding-agent-claude-code-alice"]
+	account := fake.Accounts()["coding-agent-alice"]
 	assert.Equal(t, "None", account.Role)
 	assert.ElementsMatch(t, keyRoles(), account.Roles)
 	assert.True(t, fake.Authenticates(key))
@@ -98,13 +98,13 @@ func TestCodingAgentKeys_UserCreatesListsAndRevokesOwnKeys(t *testing.T) {
 	require.Len(t, keys, 1)
 	entry := keys[0].(map[string]any)
 	assert.Equal(t, id, entry["id"])
-	assert.Equal(t, "claude-code", entry["agent"])
-	assert.NotContains(t, entry, "key", "the secret is shown once")
+	assert.ElementsMatch(t, []string{"id", "createdAt", "lastUsedAt", "expiresAt", "expired"}, mapKeys(entry), "the secret is shown once and no agent is named")
+	assert.NotContains(t, entry, "key")
 	assert.Contains(t, entry, "createdAt")
 	assert.Contains(t, entry, "lastUsedAt")
 	assert.Equal(t, false, entry["expired"])
-	assert.Equal(t, []any{"claude-code", "opencode", "pi", "codex"}, listed["agents"])
-	assert.Equal(t, map[string]any{"maxKeysPerAgent": 5.0, "maxExpiryDays": 365.0, "maxCreationsPerWindow": 10.0, "creationWindowMinutes": 60.0}, listed["limits"])
+	assert.ElementsMatch(t, []string{"keys", "limits", "creation"}, mapKeys(listed))
+	assert.Equal(t, map[string]any{"maxKeys": 10.0, "maxExpiryDays": 365.0, "maxCreationsPerWindow": 10.0, "creationWindowMinutes": 60.0}, listed["limits"])
 	assert.Equal(t, map[string]any{"available": true}, listed["creation"])
 
 	status, _, bobsList := client.send(http.MethodGet, "coding-agent-keys", "", bob)
@@ -138,22 +138,20 @@ func TestCodingAgentKeys_UserCreatesListsAndRevokesOwnKeys(t *testing.T) {
 func TestCodingAgentKeys_ExpiryChoice(t *testing.T) {
 	h, fake, client := selfHostedKeys(t, nil)
 	alice := session(h.host.AddSession(types.TypeUser, "alice", testNamespace))
-	status, _, created := client.send(http.MethodPost, "coding-agent-keys", `{"agent":"pi","expiresInDays":30}`, alice)
+	status, _, created := client.send(http.MethodPost, "coding-agent-keys", `{"expiresInDays":30}`, alice)
 	require.Equal(t, http.StatusCreated, status, created)
 	assert.NotNil(t, created["expiresAt"])
-	tokens := fake.Tokens("coding-agent-pi-alice")
+	tokens := fake.Tokens("coding-agent-alice")
 	require.Len(t, tokens, 1)
 	assert.NotNil(t, tokens[0].Expiration)
 
 	for name, body := range map[string]string{
-		"zero days":             `{"agent":"pi","expiresInDays":0}`,
-		"negative":              `{"agent":"pi","expiresInDays":-1}`,
-		"past the maximum":      `{"agent":"pi","expiresInDays":366}`,
-		"unknown agent":         `{"agent":"copilot"}`,
-		"agent in another case": `{"agent":"Pi"}`,
-		"no agent":              `{}`,
-		"not JSON":              `agent=pi`,
-		"empty":                 ``,
+		"zero days":        `{"expiresInDays":0}`,
+		"negative":         `{"expiresInDays":-1}`,
+		"past the maximum": `{"expiresInDays":366}`,
+		"not whole":        `{"expiresInDays":1.5}`,
+		"not a number":     `{"expiresInDays":"30"}`,
+		"not JSON":         `expiresInDays=30`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			status, _, document := client.send(http.MethodPost, "coding-agent-keys", body, alice)
@@ -161,10 +159,26 @@ func TestCodingAgentKeys_ExpiryChoice(t *testing.T) {
 			assert.Equal(t, "invalid_request", document["type"])
 		})
 	}
-	status, _, document := client.send(http.MethodPost, "coding-agent-keys", `{"agent":"pi","extra":"`+strings.Repeat("x", 8<<10)+`"}`, alice)
+	status, _, document := client.send(http.MethodPost, "coding-agent-keys", `{"extra":"`+strings.Repeat("x", 8<<10)+`"}`, alice)
 	assert.Equal(t, http.StatusBadRequest, status, "a body past the bound is refused")
 	assert.Equal(t, "invalid_request", document["type"])
-	assert.Len(t, fake.Tokens("coding-agent-pi-alice"), 1, "no refused request creates a key")
+	assert.Len(t, fake.Tokens("coding-agent-alice"), 1, "no refused request creates a key")
+
+	for name, body := range map[string]string{"empty body": ``, "empty object": `{}`} {
+		t.Run(name+" creates a key that does not expire", func(t *testing.T) {
+			status, _, created := client.send(http.MethodPost, "coding-agent-keys", body, alice)
+			require.Equal(t, http.StatusCreated, status, created)
+			assert.Nil(t, created["expiresAt"])
+		})
+	}
+}
+
+func mapKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	return keys
 }
 
 func TestCodingAgentKeys_CreateRequiresAJSONBody(t *testing.T) {
@@ -172,7 +186,7 @@ func TestCodingAgentKeys_CreateRequiresAJSONBody(t *testing.T) {
 	alice := session(h.host.AddSession(types.TypeUser, "alice", testNamespace))
 	for _, contentType := range []string{"", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data", "application/jsonp"} {
 		t.Run(contentType, func(t *testing.T) {
-			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.url("coding-agent-keys"), strings.NewReader(`{"agent":"pi"}`))
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.url("coding-agent-keys"), strings.NewReader(`{}`))
 			require.NoError(t, err)
 			if contentType != "" {
 				request.Header.Set("Content-Type", contentType)
@@ -185,7 +199,7 @@ func TestCodingAgentKeys_CreateRequiresAJSONBody(t *testing.T) {
 		})
 	}
 	assert.Empty(t, fake.Accounts())
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.url("coding-agent-keys"), strings.NewReader(`{"agent":"pi"}`))
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.url("coding-agent-keys"), strings.NewReader(`{}`))
 	require.NoError(t, err)
 	request.Header.Set("Content-Type", "application/json; charset=utf-8")
 	alice(request)
@@ -198,17 +212,17 @@ func TestCodingAgentKeys_CreateRequiresAJSONBody(t *testing.T) {
 func TestCodingAgentKeys_RefuseEveryCallerThatIsNotAUser(t *testing.T) {
 	h, fake, client := selfHostedKeys(t, nil)
 	alice := session(h.host.AddSession(types.TypeUser, "alice", testNamespace))
-	status, _, created := client.send(http.MethodPost, "coding-agent-keys", `{"agent":"claude-code"}`, alice)
+	status, _, created := client.send(http.MethodPost, "coding-agent-keys", `{}`, alice)
 	require.Equal(t, http.StatusCreated, status, created)
 	id := created["id"].(string)
 	calls := len(fake.Calls())
 
-	serviceAccount := bearer(h.host.AddServiceAccount("coding-agent-claude-code-alice", testNamespace))
+	serviceAccount := bearer(h.host.AddServiceAccount("coding-agent-alice", testNamespace))
 	anonymous := session(h.host.AddSession(types.TypeAnonymous, "anon", testNamespace))
 	for name, auth := range map[string]credential{"a service account, such as an issued key": serviceAccount, "an anonymous viewer": anonymous} {
 		for _, call := range []struct{ method, route, body string }{
 			{http.MethodGet, "coding-agent-keys", ""},
-			{http.MethodPost, "coding-agent-keys", `{"agent":"claude-code"}`},
+			{http.MethodPost, "coding-agent-keys", `{}`},
 			{http.MethodDelete, "coding-agent-keys/" + id, ""},
 		} {
 			t.Run(name+" "+call.method, func(t *testing.T) {
@@ -219,7 +233,7 @@ func TestCodingAgentKeys_RefuseEveryCallerThatIsNotAUser(t *testing.T) {
 		}
 	}
 	assert.Len(t, fake.Calls(), calls, "a refused caller reaches Grafana with nothing")
-	assert.Len(t, fake.Tokens("coding-agent-claude-code-alice"), 1)
+	assert.Len(t, fake.Tokens("coding-agent-alice"), 1)
 	assert.Contains(t, h.logs.String(), `"access":"refused"`)
 
 	status, _, _ = client.send(http.MethodGet, "coding-agent-keys", "", func(*http.Request) {})
@@ -239,7 +253,7 @@ func TestCodingAgentKeys_RefuseNamespacesOtherThanTheManagedAccountsOrganization
 	target := func(route string) string {
 		return h.server.URL + strings.Replace(RoutePrefix(), "{namespace}", "org-2", 1) + "/" + route
 	}
-	status, _, document := client.sendAt(target("coding-agent-keys"), http.MethodPost, `{"agent":"pi"}`, other)
+	status, _, document := client.sendAt(target("coding-agent-keys"), http.MethodPost, `{}`, other)
 	assert.Equal(t, http.StatusForbidden, status)
 	assert.Equal(t, "forbidden", document["type"])
 	status, _, document = client.sendAt(target("coding-agent-keys/5"), http.MethodDelete, "", other)
@@ -257,7 +271,7 @@ func TestCodingAgentKeys_RefuseNamespacesOtherThanTheManagedAccountsOrganization
 func TestCodingAgentKeys_AreUnsupportedWhereGrafanaCannotAssignRoles(t *testing.T) {
 	h, fake, client := selfHostedKeys(t, func(fake *grafanafake.Grafana) { fake.NoRoleAssignment = true })
 	alice := session(h.host.AddSession(types.TypeUser, "alice", testNamespace))
-	status, _, document := client.send(http.MethodPost, "coding-agent-keys", `{"agent":"claude-code"}`, alice)
+	status, _, document := client.send(http.MethodPost, "coding-agent-keys", `{}`, alice)
 	assert.Equal(t, http.StatusNotImplemented, status)
 	assert.Equal(t, "unsupported", document["type"])
 	assert.Equal(t, "no_role_assignment", document["reason"])
@@ -287,7 +301,7 @@ func TestCodingAgentKeys_AreUnsupportedWithoutGrafanaCredentials(t *testing.T) {
 			h := newHarnessWithOptions(t, tc.topology, harnessOptions{env: tc.env})
 			client := keysClient{t: t, h: h}
 			alice := session(h.host.AddSession(types.TypeUser, "alice", testNamespace))
-			status, _, document := client.send(http.MethodPost, "coding-agent-keys", `{"agent":"claude-code"}`, alice)
+			status, _, document := client.send(http.MethodPost, "coding-agent-keys", `{}`, alice)
 			assert.Equal(t, http.StatusNotImplemented, status)
 			assert.Equal(t, "unsupported", document["type"])
 			assert.Equal(t, "not_configured", document["reason"])
@@ -330,11 +344,11 @@ func TestCodingAgentKeys_CloudIssuesThroughTheAccessPolicyOnlyWhenConfigured(t *
 	client := keysClient{t: t, h: h}
 	alice := session(h.host.AddSession(types.TypeUser, "alice", testNamespace))
 
-	status, _, created := client.send(http.MethodPost, "coding-agent-keys", `{"agent":"opencode","expiresInDays":90}`, alice)
+	status, _, created := client.send(http.MethodPost, "coding-agent-keys", `{"expiresInDays":90}`, alice)
 	require.Equal(t, http.StatusCreated, status, created)
 	key := created["key"].(string)
 	assert.True(t, fake.Authenticates(key))
-	account := fake.Accounts()["coding-agent-opencode-alice"]
+	account := fake.Accounts()["coding-agent-alice"]
 	assert.Equal(t, "None", account.Role)
 	assert.ElementsMatch(t, keyRoles(), account.Roles)
 	require.NotEmpty(t, exchanges)
@@ -352,7 +366,7 @@ func TestCodingAgentKeys_CloudIssuesThroughTheAccessPolicyOnlyWhenConfigured(t *
 		before := len(exchanges)
 		other := session(h.host.AddSession(types.TypeUser, "alice", "org-2"))
 		target := h.server.URL + strings.Replace(RoutePrefix(), "{namespace}", "org-2", 1) + "/coding-agent-keys"
-		status, _, _ := client.sendAt(target, http.MethodPost, `{"agent":"pi"}`, other)
+		status, _, _ := client.sendAt(target, http.MethodPost, `{}`, other)
 		assert.Equal(t, http.StatusForbidden, status)
 		assert.Len(t, exchanges, before, "no token is exchanged for it")
 	})

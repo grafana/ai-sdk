@@ -457,10 +457,11 @@ permissions. Caller-supplied container IDs remain refused.
 
 A signed-in user who can call stored catalogs can create, list and revoke their
 own keys for coding agents, without an administrator. A key is a Grafana
-service account token, held by an account named
-`coding-agent-<agent>-<user UID>` with the basic role None, the
+service account token, held by the user's account named
+`coding-agent-<user UID>` with the basic role None, the
 `aigateway:modelinvoker` role and a Gateway-only role that grants app access to
-this plugin. The routes are `POST`, `GET` and `DELETE`
+this plugin. A key is not tied to an agent: one key works for every coding
+agent. The routes are `POST`, `GET` and `DELETE`
 `.../namespaces/{namespace}/coding-agent-keys`. The
 [authentication guide](../docs/guides/gateway-authentication.md#issue-a-key-for-a-coding-agent)
 describes them, the limits and the offboarding step.
@@ -470,7 +471,7 @@ describes them, the limits and the offboarding step.
 - A key is returned once and never stored or logged. Creations and revocations
   are logged as audit events.
 - A key outlives its owner's access. Revoke it, set an expiry when you create
-  it, or delete the user's `coding-agent-*` service accounts to offboard them.
+  it, or delete the user's `coding-agent-<user UID>` service account to offboard them.
 - Self-hosted Grafana needs Grafana Enterprise, and these settings, so that
   Grafana gives the plugin its own service account:
 
@@ -513,7 +514,7 @@ format, not the Gateway's.
 | Request size: 16 MiB | Grafana's plugin message size |
 | Requests running at once | Grafana |
 | Process memory | The container memory limit |
-| 5 live coding-agent keys per user and agent; 10 key creations an hour per user and Gateway process; key expiry up to 365 days | Gateway |
+| 10 live coding-agent keys per user; 10 key creations an hour per user and Gateway process; key expiry up to 365 days | Gateway |
 | 8 provider attempts per request: a model's primary and fallbacks, or the provider keys a request brings for the selected provider | Gateway |
 | 16 MiB per decoded non-streamed provider response; for Bedrock, also applies to every error response | Gateway |
 | 16 MiB per native Bedrock ConverseStream event frame | Bedrock adapter |

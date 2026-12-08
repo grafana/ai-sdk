@@ -662,14 +662,7 @@
                                         "application/json": {
                                             "schema": {
                                                 "type": "object",
-                                                "required": [
-                                                    "agent"
-                                                ],
                                                 "properties": {
-                                                    "agent": {
-                                                        "description": "Coding agent the key is for",
-                                                        "type": "string"
-                                                    },
                                                     "expiresInDays": {
                                                         "description": "Days until the key expires; omit for no expiry",
                                                         "type": "integer",
@@ -678,8 +671,7 @@
                                                 }
                                             }
                                         }
-                                    },
-                                    "required": true
+                                    }
                                 },
                                 "responses": {
                                     "default": {
@@ -857,24 +849,16 @@
                                         "application/json": {
                                             "schema": {
                                                 "properties": {
-                                                    "agent": {
-                                                        "description": "Coding agent the key is for",
-                                                        "type": "string"
-                                                    },
                                                     "expiresInDays": {
                                                         "description": "Days until the key expires; omit for no expiry",
                                                         "minimum": 1,
                                                         "type": "integer"
                                                     }
                                                 },
-                                                "required": [
-                                                    "agent"
-                                                ],
                                                 "type": "object"
                                             }
                                         }
-                                    },
-                                    "required": true
+                                    }
                                 },
                                 "responses": {
                                     "default": {

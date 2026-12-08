@@ -29,19 +29,17 @@ var (
 	ErrNoRoleAssignment = fmt.Errorf("%w: this Grafana cannot assign roles to service accounts", ErrUnsupported)
 	// ErrInvalidUser reports a user UID Grafana cannot have issued.
 	ErrInvalidUser = errors.New("codingagentkeys: the user UID is invalid")
-	// ErrInvalidAgent reports an agent outside the closed set.
-	ErrInvalidAgent = errors.New("codingagentkeys: unknown coding agent")
 	// ErrInvalidExpiry reports an expiry outside the allowed range.
 	ErrInvalidExpiry = errors.New("codingagentkeys: invalid expiry")
-	// ErrKeyLimit reports that the user has the most live keys for the agent.
-	ErrKeyLimit = errors.New("codingagentkeys: too many live keys for the agent")
+	// ErrKeyLimit reports that the user has the most live keys.
+	ErrKeyLimit = errors.New("codingagentkeys: too many live keys")
 	// ErrKeyNotFound reports that the user has no such key.
 	ErrKeyNotFound = errors.New("codingagentkeys: key not found")
 	// ErrAccountUnusable reports a service account that cannot be used for
 	// keys: one that fails verification, for example because an administrator
 	// changed its basic role or disabled it, or one whose name Grafana
 	// refuses because another account has the same login.
-	ErrAccountUnusable = errors.New("codingagentkeys: the service account for the agent cannot be used")
+	ErrAccountUnusable = errors.New("codingagentkeys: the user's service account cannot be used")
 )
 
 // RateLimitedError reports that the user created too many keys recently.
@@ -106,7 +104,7 @@ type Service struct {
 // and Now is required.
 func NewService(config Config) (*Service, error) {
 	if config.Logger == nil || config.Roles.Invoker == "" || config.Roles.AppAccess == "" ||
-		config.Limits.MaxKeysPerAgent < 1 || config.Limits.MaxCreationsPerWindow < 1 ||
+		config.Limits.MaxKeys < 1 || config.Limits.MaxCreationsPerWindow < 1 ||
 		config.Limits.CreationWindow <= 0 || config.Limits.MaxExpiry < day {
 		return nil, errors.New("codingagentkeys: the logger, roles and limits are required")
 	}
@@ -133,7 +131,6 @@ type Owner struct {
 // Key is a live or expired key; its secret is never part of it.
 type Key struct {
 	ID         int64
-	Agent      Agent
 	CreatedAt  time.Time
 	LastUsedAt *time.Time
 	ExpiresAt  *time.Time
@@ -171,21 +168,18 @@ type Listing struct {
 	Creation Creation
 }
 
-// Create issues a new key for the user's account for agent. A zero expiresIn
-// means the key does not expire. It creates the service account when the user
-// has none, and removes an account it created when a later step fails.
-func (s *Service) Create(ctx context.Context, owner Owner, agent Agent, expiresIn time.Duration) (created Created, err error) {
+// Create issues a new key on the user's account. A zero expiresIn means the
+// key does not expire. It creates the service account when the user has none,
+// and removes an account it created when a later step fails.
+func (s *Service) Create(ctx context.Context, owner Owner, expiresIn time.Duration) (created Created, err error) {
 	defer func() {
 		if err != nil {
 			s.logger.WarnContext(ctx, "coding agent key creation failed", "event", "coding_agent_key_create_failed",
-				"actor", actorOf(owner), "namespace", owner.Namespace, "agent", string(agent), "class", failureClass(err))
+				"actor", actorOf(owner), "namespace", owner.Namespace, "class", failureClass(err))
 		}
 	}()
 	if !ValidUserUID(owner.UID) {
 		return Created{}, ErrInvalidUser
-	}
-	if !slices.Contains(Agents(), agent) {
-		return Created{}, ErrInvalidAgent
 	}
 	if expiresIn != 0 && (expiresIn < day || expiresIn > s.limits.MaxExpiry || expiresIn%day != 0) {
 		return Created{}, ErrInvalidExpiry
@@ -196,7 +190,7 @@ func (s *Service) Create(ctx context.Context, owner Owner, agent Agent, expiresI
 	if allowed, retry := s.limiter.allow(owner.Namespace + "/" + owner.UID); !allowed {
 		return Created{}, &RateLimitedError{RetryAfter: retry}
 	}
-	unlock := s.locks.lock(owner.Namespace + "/" + owner.UID + "/" + string(agent))
+	unlock := s.locks.lock(owner.Namespace + "/" + owner.UID)
 	defer unlock()
 
 	available, err := s.grafana.RoleAssignmentAvailable(ctx, owner.Namespace)
@@ -206,7 +200,7 @@ func (s *Service) Create(ctx context.Context, owner Owner, agent Agent, expiresI
 	if !available {
 		return Created{}, ErrNoRoleAssignment
 	}
-	name := AccountName(agent, owner.UID)
+	name := AccountName(owner.UID)
 	account, newAccount, err := s.findOrCreate(ctx, owner.Namespace, name)
 	if err != nil {
 		return Created{}, err
@@ -229,7 +223,7 @@ func (s *Service) Create(ctx context.Context, owner Owner, agent Agent, expiresI
 	if err != nil {
 		return Created{}, err
 	}
-	if liveKeys(tokens) >= s.limits.MaxKeysPerAgent {
+	if liveKeys(tokens) >= s.limits.MaxKeys {
 		return Created{}, ErrKeyLimit
 	}
 	token, err := s.grafana.CreateToken(ctx, owner.Namespace, account.ID, s.tokenName(), expiresIn)
@@ -237,13 +231,13 @@ func (s *Service) Create(ctx context.Context, owner Owner, agent Agent, expiresI
 		return Created{}, classifyToken(err)
 	}
 	createdAt := s.now()
-	key := Key{ID: token.ID, Agent: agent, CreatedAt: createdAt}
+	key := Key{ID: token.ID, CreatedAt: createdAt}
 	if expiresIn > 0 {
 		expires := createdAt.Add(expiresIn)
 		key.ExpiresAt = &expires
 	}
 	s.logger.InfoContext(ctx, "coding agent key created", "event", "coding_agent_key_created",
-		"actor", actorOf(owner), "namespace", owner.Namespace, "agent", string(agent),
+		"actor", actorOf(owner), "namespace", owner.Namespace,
 		"service_account", name, "service_account_id", account.ID, "token_id", token.ID, "expires", expiresIn > 0)
 	return Created{Key: key, Secret: token.Secret, ServiceAccount: name}, nil
 }
@@ -267,32 +261,33 @@ func (s *Service) List(ctx context.Context, owner Owner) (Listing, error) {
 	case !available:
 		return Listing{Creation: Creation{Reason: ReasonNoRoleAssignment}}, nil
 	}
-	owned, err := s.ownedAccounts(ctx, owner)
+	listing := Listing{Keys: []Key{}, Creation: Creation{Available: true}}
+	account, found, err := s.findAccount(ctx, owner.Namespace, AccountName(owner.UID))
 	if err != nil {
 		return Listing{}, err
 	}
-	listing := Listing{Keys: []Key{}, Creation: Creation{Available: true}}
-	for _, account := range owned {
-		tokens, err := s.grafana.ListTokens(ctx, owner.Namespace, account.account.ID)
-		if err != nil {
-			return Listing{}, err
+	if !found {
+		return listing, nil
+	}
+	tokens, err := s.grafana.ListTokens(ctx, owner.Namespace, account.ID)
+	if err != nil {
+		return Listing{}, err
+	}
+	for _, token := range tokens {
+		if token.Revoked {
+			continue
 		}
-		for _, token := range tokens {
-			if token.Revoked {
-				continue
-			}
-			listing.Keys = append(listing.Keys, Key{
-				ID: token.ID, Agent: account.agent, CreatedAt: token.Created, LastUsedAt: token.LastUsedAt,
-				ExpiresAt: token.Expiration, Expired: token.Expired,
-			})
-		}
+		listing.Keys = append(listing.Keys, Key{
+			ID: token.ID, CreatedAt: token.Created, LastUsedAt: token.LastUsedAt,
+			ExpiresAt: token.Expiration, Expired: token.Expired,
+		})
 	}
 	sort.SliceStable(listing.Keys, func(i, j int) bool { return listing.Keys[i].CreatedAt.After(listing.Keys[j].CreatedAt) })
 	return listing, nil
 }
 
-// Revoke deletes one of the user's own keys. A key ID that is not under the
-// user's own accounts is [ErrKeyNotFound], whoever owns it.
+// Revoke deletes one of the user's own keys. A key ID that is not among the
+// tokens of the user's own account is [ErrKeyNotFound], whoever owns it.
 func (s *Service) Revoke(ctx context.Context, owner Owner, tokenID int64) (err error) {
 	defer func() {
 		if err != nil {
@@ -306,50 +301,31 @@ func (s *Service) Revoke(ctx context.Context, owner Owner, tokenID int64) (err e
 	if s.grafana == nil {
 		return ErrNotConfigured
 	}
-	owned, err := s.ownedAccounts(ctx, owner)
+	account, found, err := s.findAccount(ctx, owner.Namespace, AccountName(owner.UID))
 	if err != nil {
 		return err
 	}
-	for _, account := range owned {
-		tokens, err := s.grafana.ListTokens(ctx, owner.Namespace, account.account.ID)
-		if err != nil {
-			return err
-		}
-		if !slices.ContainsFunc(tokens, func(token grafanaapi.Token) bool { return token.ID == tokenID }) {
-			continue
-		}
-		if err := s.grafana.DeleteToken(ctx, owner.Namespace, account.account.ID, tokenID); err != nil {
-			return err
-		}
-		s.logger.InfoContext(ctx, "coding agent key revoked", "event", "coding_agent_key_revoked",
-			"actor", actorOf(owner), "namespace", owner.Namespace, "agent", string(account.agent),
-			"service_account", account.account.Name, "service_account_id", account.account.ID, "token_id", tokenID)
-		return nil
+	if !found {
+		return ErrKeyNotFound
 	}
-	return ErrKeyNotFound
-}
-
-type ownedAccount struct {
-	agent   Agent
-	account grafanaapi.Account
-}
-
-// ownedAccounts finds the user's service accounts: for each agent, the
-// account whose name is exactly the derived name.
-func (s *Service) ownedAccounts(ctx context.Context, owner Owner) ([]ownedAccount, error) {
-	var owned []ownedAccount
-	for _, agent := range Agents() {
-		account, found, err := s.findAccount(ctx, owner.Namespace, AccountName(agent, owner.UID))
-		if err != nil {
-			return nil, err
-		}
-		if found {
-			owned = append(owned, ownedAccount{agent: agent, account: account})
-		}
+	tokens, err := s.grafana.ListTokens(ctx, owner.Namespace, account.ID)
+	if err != nil {
+		return err
 	}
-	return owned, nil
+	if !slices.ContainsFunc(tokens, func(token grafanaapi.Token) bool { return token.ID == tokenID }) {
+		return ErrKeyNotFound
+	}
+	if err := s.grafana.DeleteToken(ctx, owner.Namespace, account.ID, tokenID); err != nil {
+		return err
+	}
+	s.logger.InfoContext(ctx, "coding agent key revoked", "event", "coding_agent_key_revoked",
+		"actor", actorOf(owner), "namespace", owner.Namespace,
+		"service_account", account.Name, "service_account_id", account.ID, "token_id", tokenID)
+	return nil
 }
 
+// findAccount returns the account named exactly name. Grafana's search matches
+// a substring, so the result is filtered by exact name.
 func (s *Service) findAccount(ctx context.Context, namespace, name string) (grafanaapi.Account, bool, error) {
 	accounts, err := s.grafana.SearchServiceAccounts(ctx, namespace, name)
 	if err != nil {
@@ -499,7 +475,7 @@ func failureClass(err error) string {
 		return "unsupported"
 	case errors.Is(err, grafanaapi.ErrNamespace):
 		return "namespace"
-	case errors.Is(err, ErrInvalidUser), errors.Is(err, ErrInvalidAgent), errors.Is(err, ErrInvalidExpiry):
+	case errors.Is(err, ErrInvalidUser), errors.Is(err, ErrInvalidExpiry):
 		return "invalid"
 	case errors.Is(err, ErrKeyLimit):
 		return "key_limit"

@@ -4,7 +4,7 @@ A developer who can already call a stack's model catalogs has no way to connect 
 
 ## What Changes
 
-- Add three namespace routes to the Gateway API: create, list and revoke a user's own coding-agent keys. A key is a Grafana service account token whose account has the basic role None and exactly two roles: the model invoker role and a Gateway-only role that holds the app access permission for the plugin.
+- Add three namespace routes to the Gateway API: create, list and revoke a user's own coding-agent keys. A key is a Grafana service account token on the user's own service account, which has the basic role None and exactly two roles: the model invoker role and a Gateway-only role that holds the app access permission for the plugin. A key is not tied to an agent: one key works for every coding agent.
 - Decide the routes for verified users only, after Grafana runs the same declared access check that catalog inference uses.
 - Issue the keys through the plugin's own Grafana credentials. Self-hosted Grafana gives the plugin a managed service account. In Grafana Cloud the Gateway exchanges its access policy token for each stack, and does so only when the operator configures it.
 - Declare the delegation boundary in `plugin.json`: the plugin's `iam` permissions and the Gateway-only role.
@@ -17,6 +17,7 @@ A developer who can already call a stack's model catalogs has no way to connect 
 - The page that uses the routes, and the agent setup files it generates.
 - A cleanup sweep for keys whose owners lost access, and a per-request check of the owner. Revocation, optional expiry and an administrator's runbook cover offboarding for now.
 - Keys limited to one catalog. No catalog-level permission exists.
+- Keys tied to one coding agent, and a per-agent breakdown of usage. A key works for every agent.
 - Role assignment on Grafana OSS. It offers manual setup with an existing token.
 - Proving the Grafana Cloud path. It ships off unless configured, and its live check follows landing.
 

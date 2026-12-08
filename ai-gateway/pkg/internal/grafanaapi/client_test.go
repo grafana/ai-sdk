@@ -74,12 +74,12 @@ func TestClient_ServiceAccountsTokensAndRoles(t *testing.T) {
 	client := newClient(t, fake)
 	ctx := t.Context()
 
-	account, err := client.CreateServiceAccount(ctx, namespace, "coding-agent-pi-u1")
+	account, err := client.CreateServiceAccount(ctx, namespace, "coding-agent-u1")
 	require.NoError(t, err)
-	assert.Equal(t, "coding-agent-pi-u1", account.Name)
+	assert.Equal(t, "coding-agent-u1", account.Name)
 	assert.Equal(t, "None", account.Role)
 
-	found, err := client.SearchServiceAccounts(ctx, namespace, "coding-agent-pi-u1")
+	found, err := client.SearchServiceAccounts(ctx, namespace, "coding-agent-u1")
 	require.NoError(t, err)
 	require.Len(t, found, 1)
 	assert.Equal(t, account.ID, found[0].ID)

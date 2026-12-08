@@ -3,6 +3,7 @@ package codingagentkeys
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"strconv"
@@ -47,7 +48,6 @@ type errorDocument struct {
 
 type keyDocument struct {
 	ID         string     `json:"id"`
-	Agent      Agent      `json:"agent"`
 	CreatedAt  time.Time  `json:"createdAt"`
 	LastUsedAt *time.Time `json:"lastUsedAt"`
 	ExpiresAt  *time.Time `json:"expiresAt"`
@@ -56,7 +56,7 @@ type keyDocument struct {
 
 func documentOf(key Key) keyDocument {
 	return keyDocument{
-		ID: strconv.FormatInt(key.ID, 10), Agent: key.Agent, CreatedAt: key.CreatedAt,
+		ID: strconv.FormatInt(key.ID, 10), CreatedAt: key.CreatedAt,
 		LastUsedAt: key.LastUsedAt, ExpiresAt: key.ExpiresAt, Expired: key.Expired,
 	}
 }
@@ -68,7 +68,7 @@ type createdDocument struct {
 }
 
 type limitsDocument struct {
-	MaxKeysPerAgent       int `json:"maxKeysPerAgent"`
+	MaxKeys               int `json:"maxKeys"`
 	MaxExpiryDays         int `json:"maxExpiryDays"`
 	MaxCreationsPerWindow int `json:"maxCreationsPerWindow"`
 	CreationWindowMinutes int `json:"creationWindowMinutes"`
@@ -76,14 +76,12 @@ type limitsDocument struct {
 
 type listDocument struct {
 	Keys     []keyDocument  `json:"keys"`
-	Agents   []Agent        `json:"agents"`
 	Limits   limitsDocument `json:"limits"`
 	Creation Creation       `json:"creation"`
 }
 
 type createRequest struct {
-	Agent         string `json:"agent"`
-	ExpiresInDays *int   `json:"expiresInDays"`
+	ExpiresInDays *int `json:"expiresInDays"`
 }
 
 // Handlers serve the key routes of a [Service] to verified users. Wrap each
@@ -95,8 +93,8 @@ type Handlers struct {
 // NewHandlers returns the handlers of a service.
 func NewHandlers(service *Service) Handlers { return Handlers{service: service} }
 
-// List serves GET: the caller's keys, the agents, the limits and whether keys
-// can be created.
+// List serves GET: the caller's keys, the limits and whether keys can be
+// created.
 func (h Handlers) List() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		owner, ok := ownerOf(w, r)
@@ -114,9 +112,9 @@ func (h Handlers) List() http.Handler {
 		}
 		limits := h.service.Limits()
 		writeJSON(w, http.StatusOK, listDocument{
-			Keys: keys, Agents: Agents(),
+			Keys: keys,
 			Limits: limitsDocument{
-				MaxKeysPerAgent: limits.MaxKeysPerAgent, MaxExpiryDays: limits.MaxExpiryDays(),
+				MaxKeys: limits.MaxKeys, MaxExpiryDays: limits.MaxExpiryDays(),
 				MaxCreationsPerWindow: limits.MaxCreationsPerWindow, CreationWindowMinutes: int(limits.CreationWindow / time.Minute),
 			},
 			Creation: listing.Creation,
@@ -136,13 +134,8 @@ func (h Handlers) Create() http.Handler {
 			return
 		}
 		var body createRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCreateBodyBytes)).Decode(&body); err != nil {
-			writeJSON(w, http.StatusBadRequest, errorDocument{Type: errorInvalidRequest, Message: "the request body must be a JSON object with an agent and an optional expiresInDays"})
-			return
-		}
-		agent, known := ParseAgent(body.Agent)
-		if !known {
-			writeError(w, ErrInvalidAgent)
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCreateBodyBytes)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, errorDocument{Type: errorInvalidRequest, Message: "the request body must be a JSON object with an optional expiresInDays"})
 			return
 		}
 		var expiresIn time.Duration
@@ -153,7 +146,7 @@ func (h Handlers) Create() http.Handler {
 			}
 			expiresIn = time.Duration(*body.ExpiresInDays) * day
 		}
-		created, err := h.service.Create(r.Context(), owner, agent, expiresIn)
+		created, err := h.service.Create(r.Context(), owner, expiresIn)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -207,16 +200,14 @@ func writeError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusNotImplemented, errorDocument{Type: errorUnsupported, Reason: ReasonNoRoleAssignment, Message: "this Grafana cannot assign roles to service accounts; create a service account token manually"})
 	case errors.Is(err, grafanaapi.ErrNamespace), errors.Is(err, ErrInvalidUser):
 		writeJSON(w, http.StatusForbidden, errorDocument{Type: errorForbidden, Message: "coding-agent keys are not available to this caller in this namespace"})
-	case errors.Is(err, ErrInvalidAgent):
-		writeJSON(w, http.StatusBadRequest, errorDocument{Type: errorInvalidRequest, Message: "unknown coding agent"})
 	case errors.Is(err, ErrInvalidExpiry):
 		writeJSON(w, http.StatusBadRequest, errorDocument{Type: errorInvalidRequest, Message: "expiresInDays must be a whole number of days within the maximum"})
 	case errors.Is(err, ErrKeyLimit):
-		writeJSON(w, http.StatusConflict, errorDocument{Type: errorKeyLimit, Message: "too many live keys for this agent; revoke one first"})
+		writeJSON(w, http.StatusConflict, errorDocument{Type: errorKeyLimit, Message: "too many live keys; revoke one first"})
 	case errors.Is(err, ErrKeyNotFound):
 		writeJSON(w, http.StatusNotFound, errorDocument{Type: errorNotFound, Message: "no such key"})
 	case errors.Is(err, ErrAccountUnusable):
-		writeJSON(w, http.StatusConflict, errorDocument{Type: errorAccountUnusable, Message: "the service account for this agent cannot be used because an administrator changed or disabled it, or another account conflicts with its name; ask an administrator to check it"})
+		writeJSON(w, http.StatusConflict, errorDocument{Type: errorAccountUnusable, Message: "your service account for keys cannot be used because an administrator changed or disabled it, or another account conflicts with its name; ask an administrator to check it"})
 	case errors.As(err, &rate):
 		w.Header().Set("Retry-After", strconv.Itoa(int(rate.RetryAfter.Seconds())+1))
 		writeJSON(w, http.StatusTooManyRequests, errorDocument{Type: errorRateLimited, Message: "too many keys were created recently; try again later"})
