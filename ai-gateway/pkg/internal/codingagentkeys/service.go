@@ -19,7 +19,7 @@ type Grafana interface {
 	SearchServiceAccounts(ctx context.Context, namespace, query string) ([]grafanaapi.Account, error)
 	CreateServiceAccount(ctx context.Context, namespace, name string) (grafanaapi.Account, error)
 	ServiceAccountRoles(ctx context.Context, namespace string, id int64) ([]grafanaapi.Role, error)
-	SetServiceAccountRoles(ctx context.Context, namespace string, id int64, roleUIDs []string) error
+	AddServiceAccountRole(ctx context.Context, namespace string, id int64, roleUID string) error
 	ListTokens(ctx context.Context, namespace string, id int64) ([]grafanaapi.Token, error)
 	CreateToken(ctx context.Context, namespace string, id int64, name string, expiresIn time.Duration) (grafanaapi.NewToken, error)
 	DeleteToken(ctx context.Context, namespace string, id, tokenID int64) error
@@ -296,18 +296,42 @@ func (s *Service) findOrCreate(ctx context.Context, namespace, name string) (gra
 	return account, nil
 }
 
-// ensureRoles makes the account's directly assigned roles exactly the expected
-// two: it reads them and, when they differ, replaces them with one assignment,
-// which Grafana applies as the whole set.
+// ensureRoles gives the account the two expected roles it lacks, one at a time.
+// It never removes a role: an account that holds any other directly assigned
+// role is [ErrAccountUnusable], and is left as it is. When adding a role fails
+// because a concurrent request of the user added it first, the role is there.
 func (s *Service) ensureRoles(ctx context.Context, namespace string, id int64) error {
-	current, err := s.grafana.ServiceAccountRoles(ctx, namespace, id)
+	held, err := s.heldRoles(ctx, namespace, id)
 	if err != nil {
 		return err
 	}
-	if slices.Equal(roleNames(current), s.roles.Names()) {
-		return nil
+	names, uids := s.roles.Names(), s.roles.UIDs()
+	for i, name := range names {
+		if slices.Contains(held, name) {
+			continue
+		}
+		if err := s.grafana.AddServiceAccountRole(ctx, namespace, id, uids[i]); err != nil {
+			if again, readErr := s.heldRoles(ctx, namespace, id); readErr != nil || !slices.Contains(again, name) {
+				return err
+			}
+		}
 	}
-	return s.grafana.SetServiceAccountRoles(ctx, namespace, id, s.roles.UIDs())
+	return nil
+}
+
+// heldRoles returns the names of the account's directly assigned roles, or
+// [ErrAccountUnusable] when any of them is not one of the expected two.
+func (s *Service) heldRoles(ctx context.Context, namespace string, id int64) ([]string, error) {
+	roles, err := s.grafana.ServiceAccountRoles(ctx, namespace, id)
+	if err != nil {
+		return nil, err
+	}
+	names := roleNames(roles)
+	expected := s.roles.Names()
+	if slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(expected, name) }) {
+		return nil, ErrAccountUnusable
+	}
+	return names, nil
 }
 
 // usable reports whether an account has the derived name, the basic role None,

@@ -62,7 +62,7 @@ type Grafana struct {
 	OrgID int64
 	// NoRoleAssignment makes the fake behave as Grafana OSS.
 	NoRoleAssignment bool
-	// RefuseRoleChanges makes role assignment answer 403.
+	// RefuseRoleChanges makes adding a role answer 403.
 	RefuseRoleChanges bool
 	// MaxSecondsToLive, when positive, is the longest token life the fake
 	// accepts, and a token without a life is refused.
@@ -92,7 +92,7 @@ func New(t testing.TB, managedToken string, orgID int64) *Grafana {
 	mux.HandleFunc("GET /api/serviceaccounts/search", g.handle(g.search))
 	mux.HandleFunc("POST /api/serviceaccounts", g.handle(g.createAccount))
 	mux.HandleFunc("GET /api/access-control/users/{id}/roles", g.handle(g.getRoles))
-	mux.HandleFunc("PUT /api/access-control/users/{id}/roles", g.handle(g.putRoles))
+	mux.HandleFunc("POST /api/access-control/users/{id}/roles", g.handle(g.addRole))
 	mux.HandleFunc("GET /api/serviceaccounts/{id}/tokens", g.handle(g.listTokens))
 	mux.HandleFunc("POST /api/serviceaccounts/{id}/tokens", g.handle(g.createToken))
 	mux.HandleFunc("DELETE /api/serviceaccounts/{id}/tokens/{tokenID}", g.handle(g.deleteToken))
@@ -237,7 +237,6 @@ func message(w http.ResponseWriter, status int, text string) {
 }
 
 func plain(w http.ResponseWriter, status int, text string) {
-	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write([]byte(text))
 }
@@ -328,13 +327,16 @@ func (g *Grafana) getRoles(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, roles)
 }
 
-func (g *Grafana) putRoles(w http.ResponseWriter, r *http.Request) {
+// addRole assigns one role, with the one permission Grafana asks for that,
+// users.roles:add. It refuses a role the account already holds, which is the
+// strictest answer Grafana might give a request that lost a race.
+func (g *Grafana) addRole(w http.ResponseWriter, r *http.Request) {
 	if g.RefuseRoleChanges {
 		message(w, http.StatusForbidden, "Permissions needed: users.roles:add")
 		return
 	}
 	var body struct {
-		RoleUIDs []string `json:"roleUids"`
+		RoleUID string `json:"roleUid"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		message(w, http.StatusBadRequest, "Bad request data")
@@ -346,17 +348,17 @@ func (g *Grafana) putRoles(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var names []string
-	for _, uid := range body.RoleUIDs {
-		index := slices.IndexFunc(KnownRoles, func(name string) bool { return grafanaapi.RoleUID(name) == uid })
-		if index < 0 {
-			message(w, http.StatusNotFound, "Role not found")
-			return
-		}
-		names = append(names, KnownRoles[index])
+	index := slices.IndexFunc(KnownRoles, func(name string) bool { return grafanaapi.RoleUID(name) == body.RoleUID })
+	if index < 0 {
+		message(w, http.StatusNotFound, "Role not found")
+		return
 	}
-	account.Roles = names
-	message(w, http.StatusOK, "User roles have been updated.")
+	if slices.Contains(account.Roles, KnownRoles[index]) {
+		message(w, http.StatusInternalServerError, "Failed to add the role")
+		return
+	}
+	account.Roles = append(account.Roles, KnownRoles[index])
+	message(w, http.StatusOK, "Role added to the user.")
 }
 
 func (g *Grafana) listTokens(w http.ResponseWriter, r *http.Request) {

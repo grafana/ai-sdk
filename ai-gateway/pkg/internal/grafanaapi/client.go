@@ -215,12 +215,12 @@ func (c *Client) ServiceAccountRoles(ctx context.Context, namespace string, id i
 	return roles, nil
 }
 
-// SetServiceAccountRoles makes the roles with these UIDs the service
-// account's directly assigned roles, removing every other one.
-func (c *Client) SetServiceAccountRoles(ctx context.Context, namespace string, id int64, roleUIDs []string) error {
-	params := access_control.NewSetUserRolesParamsWithContext(withNamespace(ctx, namespace)).
-		WithUserID(id).WithBody(&models.SetUserRolesCommand{RoleUids: roleUIDs})
-	_, err := c.api.AccessControl.SetUserRoles(params)
+// AddServiceAccountRole assigns the role with this UID to the service account.
+// It needs only the permission to add roles, and removes none.
+func (c *Client) AddServiceAccountRole(ctx context.Context, namespace string, id int64, roleUID string) error {
+	params := access_control.NewAddUserRoleParamsWithContext(withNamespace(ctx, namespace)).
+		WithUserID(id).WithBody(&models.AddUserRoleCommand{RoleUID: roleUID})
+	_, err := c.api.AccessControl.AddUserRoleWithParams(params)
 	return mapError(err, nil)
 }
 

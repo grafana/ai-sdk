@@ -93,11 +93,15 @@ func TestClient_ServiceAccountsTokensAndRoles(t *testing.T) {
 
 	assert.Equal(t, account, found[0], "a search result carries what a check of the account needs")
 
-	require.NoError(t, client.SetServiceAccountRoles(ctx, namespace, account.ID, []string{grafanaapi.RoleUID(invokerRole)}))
+	require.NoError(t, client.AddServiceAccountRole(ctx, namespace, account.ID, grafanaapi.RoleUID(invokerRole)))
 	roles, err := client.ServiceAccountRoles(ctx, namespace, account.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []grafanaapi.Role{{UID: grafanaapi.RoleUID(invokerRole), Name: invokerRole}}, roles)
-	err = client.SetServiceAccountRoles(ctx, namespace, account.ID, []string{"fixed_unknown"})
+	require.NoError(t, client.AddServiceAccountRole(ctx, namespace, account.ID, grafanaapi.RoleUID(grafanafake.KnownRoles[1])))
+	roles, err = client.ServiceAccountRoles(ctx, namespace, account.ID)
+	require.NoError(t, err)
+	assert.Len(t, roles, 2, "a role is added to the ones the account holds, not set in their place")
+	err = client.AddServiceAccountRole(ctx, namespace, account.ID, "fixed_unknown")
 	require.ErrorIs(t, err, grafanaapi.ErrNotFound)
 
 	forever, err := client.CreateToken(ctx, namespace, account.ID, "forever", 0)
@@ -254,6 +258,52 @@ func TestClient_NeverLogsATokenWhateverTheEnvironment(t *testing.T) {
 	assert.Empty(t, string(logged), "the runtime's debug output stays off")
 }
 
+type recordingCredentials struct {
+	namespaces []string
+}
+
+func (r *recordingCredentials) Authenticate(_ context.Context, namespace string, request *http.Request) error {
+	r.namespaces = append(r.namespaces, namespace)
+	request.Header.Set("Authorization", "Bearer "+managedToken)
+	return nil
+}
+
+func TestClient_AuthenticatesEachCallForItsNamespace(t *testing.T) {
+	fake := grafanafake.New(t, managedToken, 1)
+	credentials := &recordingCredentials{}
+	client, err := grafanaapi.NewClient(fake.URL(), nil, credentials)
+	require.NoError(t, err)
+	ctx := t.Context()
+
+	account, err := client.CreateServiceAccount(ctx, "org-1", "coding-agent-u1")
+	require.NoError(t, err)
+	_, err = client.SearchServiceAccounts(ctx, "org-2", "x")
+	require.NoError(t, err)
+	_, err = client.ServiceAccountRoles(ctx, "stacks-3", account.ID)
+	require.NoError(t, err)
+	require.NoError(t, client.AddServiceAccountRole(ctx, "org-4", account.ID, grafanaapi.RoleUID(invokerRole)))
+	_, err = client.ListTokens(ctx, "stacks-5", account.ID)
+	require.NoError(t, err)
+	token, err := client.CreateToken(ctx, "org-6", account.ID, "key", 0)
+	require.NoError(t, err)
+	require.NoError(t, client.DeleteToken(ctx, "stacks-7", account.ID, token.ID))
+	_, err = client.RoleAssignmentAvailable(ctx, "org-8")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"org-1", "org-2", "stacks-3", "org-4", "stacks-5", "org-6", "stacks-7", "org-8"}, credentials.namespaces)
+}
+
+func TestClient_AnotherOrganizationsNamespaceReachesNothing(t *testing.T) {
+	fake := grafanafake.New(t, managedToken, 1)
+	client := newClient(t, fake)
+	_, err := client.CreateServiceAccount(t.Context(), "org-2", "coding-agent-u1")
+	require.ErrorIs(t, err, grafanaapi.ErrNamespace)
+	_, err = client.SearchServiceAccounts(t.Context(), "org-3", "x")
+	require.ErrorIs(t, err, grafanaapi.ErrNamespace)
+	_, err = client.ListTokens(t.Context(), "", 1)
+	require.ErrorIs(t, err, grafanaapi.ErrNamespace, "a call without a namespace is refused")
+	assert.NotContains(t, strings.Join(fake.Calls(), " "), "/api/serviceaccounts", "no request for the other namespaces leaves the Gateway")
+}
+
 func TestClient_DoesNotFollowRedirectsOrLeakTheToken(t *testing.T) {
 	var leaked atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { leaked.Add(1) }))
@@ -313,9 +363,22 @@ func TestClient_BoundsAndDescribesFailures(t *testing.T) {
 		require.EqualError(t, err, "grafanaapi: Grafana answered 500")
 	})
 	t.Run("markup is never a message", func(t *testing.T) {
-		client := respond(http.StatusBadGateway, "<html>private</html>")
+		client := respond(http.StatusInternalServerError, "<html>private</html>")
 		_, err := client.ListTokens(t.Context(), namespace, 1)
-		require.EqualError(t, err, "grafanaapi: Grafana answered 502")
+		require.EqualError(t, err, "grafanaapi: Grafana answered 500")
+	})
+	t.Run("a refusal over the bound keeps its status", func(t *testing.T) {
+		client := respond(http.StatusForbidden, strings.Repeat("x", 2<<20))
+		_, err := client.ListTokens(t.Context(), namespace, 1)
+		require.ErrorIs(t, err, grafanaapi.ErrForbidden)
+		assert.Less(t, len(err.Error()), 1024)
+	})
+	t.Run("a response of exactly the bound is read", func(t *testing.T) {
+		const bound = 1 << 20
+		padding := strings.Repeat(" ", bound-len(`{"totalCount":0,"serviceAccounts":[]}`))
+		client := respond(http.StatusOK, `{"totalCount":0,"serviceAccounts":[]}`+padding)
+		_, err := client.SearchServiceAccounts(t.Context(), namespace, "x")
+		require.NoError(t, err)
 	})
 	t.Run("a short plain-text refusal of the expiry", func(t *testing.T) {
 		const message = "Cannot create token with no expiration date when service_accounts.token_expiration_day_limit is set"
@@ -440,6 +503,19 @@ func TestClient_BaseURLPathPrefixesEveryRequest(t *testing.T) {
 			assert.Equal(t, tc.want, path.Load())
 		})
 	}
+}
+
+func TestManagedAccount_LooksUpItsOrganizationUnderAPathPrefix(t *testing.T) {
+	var path atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path.Store(r.URL.Path)
+		_, _ = w.Write([]byte(`{"orgId":1}`))
+	}))
+	defer server.Close()
+	credentials, err := grafanaapi.NewManagedAccount(server.URL+"/grafana/", managedToken)
+	require.NoError(t, err)
+	require.NoError(t, credentials.Authenticate(t.Context(), namespace, httptest.NewRequest(http.MethodGet, "/", nil)))
+	assert.Equal(t, "/grafana/api/user", path.Load())
 }
 
 func TestNewHTTPClient(t *testing.T) {

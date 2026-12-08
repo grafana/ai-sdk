@@ -475,8 +475,9 @@ agent uses one. The account has the basic role None and exactly two roles:
 `aigateway:modelinvoker`, and a Gateway-only role that holds the app access
 permission for the Gateway plugin, which every call to the plugin needs.
 Before it changes the account's roles or creates a token, the Gateway checks the
-account's name, basic role and enabled state, and refuses one an administrator
-changed. It then makes the account's roles exactly those two.
+account's name, basic role, enabled state and roles, and refuses one an
+administrator changed, including one that holds a role other than those two. It
+adds a missing role of the two and never removes a role.
 
 A key can call the catalogs that the invoker role covers, and read the catalog
 objects themselves, without their provider keys. Grafana refuses it on catalog
@@ -572,7 +573,7 @@ policy's token for each stack, for the `grafana` audience, and sends it in the
 | `serviceaccounts:create` | |
 | `serviceaccounts:read`, `serviceaccounts:write` | `serviceaccounts:*` |
 | `users.roles:read` | `users:*` |
-| `users.roles:add`, `users.roles:remove` | `permissions:type:delegate` |
+| `users.roles:add` | `permissions:type:delegate` |
 | `plugins.app:access` | `plugins:id:grafana-aigateway-app` |
 | `aigateway.ext.grafana.app/modelcatalogs:get`, and the same action on `modelcatalogs/chat-completions`, `modelcatalogs/config`, `modelcatalogs/language-model` and `modelcatalogs/messages` | |
 
@@ -629,7 +630,7 @@ that discovery is unsupported with your own key.
 | Request ends after 60 seconds | Grafana limits how long a request can run, including a streamed response. |
 | `501` `unsupported` on a key route | Keys cannot be created here; see the [reasons](#set-it-up). |
 | `403` `forbidden` on a key route | The caller is not a signed-in user, or the namespace is not the organization or stack the Gateway's credentials serve. |
-| `409` `key_limit` or `account_unusable` | The user holds the most live keys, or the user's service account cannot be used: an administrator changed or disabled it, or Grafana refused its name because another account has the same login once lowercased. The Gateway does not touch such an account. |
+| `409` `key_limit` or `account_unusable` | The user holds the most live keys, or the user's service account cannot be used: an administrator changed or disabled it or gave it another role, or Grafana refused its name because another account has the same login once lowercased. The Gateway does not touch such an account. |
 | `502` `grafana_denied` on a key route | Grafana refused the Gateway's own service account. Check the permissions its plugin declares, and whether an administrator gave the user's service account a role beyond the two that the Gateway assigns. |
 
 Grafana answers some of these before the request reaches the Gateway, in its own

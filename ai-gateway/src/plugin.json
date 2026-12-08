@@ -64,7 +64,6 @@
       { "action": "serviceaccounts:write", "scope": "serviceaccounts:*" },
       { "action": "users.roles:read", "scope": "users:*" },
       { "action": "users.roles:add", "scope": "permissions:type:delegate" },
-      { "action": "users.roles:remove", "scope": "permissions:type:delegate" },
       { "action": "plugins.app:access", "scope": "plugins:id:%PLUGIN_ID%" },
       { "action": "aigateway.ext.grafana.app/modelcatalogs:get" },
       { "action": "aigateway.ext.grafana.app/modelcatalogs/chat-completions:get" },

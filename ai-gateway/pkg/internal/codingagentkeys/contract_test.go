@@ -85,7 +85,6 @@ func TestPluginJSON_DeclaresTheDelegationBoundary(t *testing.T) {
 		{Action: "serviceaccounts:write", Scope: "serviceaccounts:*"},
 		{Action: "users.roles:read", Scope: "users:*"},
 		{Action: "users.roles:add", Scope: "permissions:type:delegate"},
-		{Action: "users.roles:remove", Scope: "permissions:type:delegate"},
 		appAccess,
 	}
 	for _, action := range invokerActions(t) {

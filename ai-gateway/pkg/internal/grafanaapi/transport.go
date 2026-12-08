@@ -61,7 +61,6 @@ func newAPI(baseURL string, httpClient *http.Client, authenticate func(*http.Req
 	// The runtime dumps whole responses, which carry the token a creation
 	// returns, when the DEBUG or SWAGGER_DEBUG environment variable is set.
 	api.Debug = false
-	api.Trace = false
 	return gclient.New(api, nil, strfmt.Default), nil
 }
 
@@ -174,16 +173,23 @@ type refusal func(status int, message string) error
 
 func refusedAsExisting(status int, message string) error {
 	if status == http.StatusConflict || (status == http.StatusBadRequest && strings.Contains(strings.ToLower(message), "already exists")) {
-		return fmt.Errorf("%w: %s", ErrAlreadyExists, message)
+		return wrap(ErrAlreadyExists, message)
 	}
 	return nil
 }
 
 func refusedExpiry(status int, message string) error {
 	if status == http.StatusBadRequest && strings.Contains(strings.ToLower(message), "expiration") {
-		return fmt.Errorf("%w: %s", ErrExpiryRefused, message)
+		return wrap(ErrExpiryRefused, message)
 	}
 	return nil
+}
+
+func wrap(sentinel error, message string) error {
+	if message == "" {
+		return sentinel
+	}
+	return fmt.Errorf("%w: %s", sentinel, message)
 }
 
 // mapError describes a failure of the generated client: a refusal by its
@@ -234,8 +240,5 @@ func statusError(status int, message string, known refusal) error {
 	default:
 		sentinel = fmt.Errorf("grafanaapi: Grafana answered %d", status)
 	}
-	if message == "" {
-		return sentinel
-	}
-	return fmt.Errorf("%w: %s", sentinel, message)
+	return wrap(sentinel, message)
 }

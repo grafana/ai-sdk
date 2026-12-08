@@ -39,7 +39,7 @@ A key SHALL be a token of the user's service account, which the Gateway names `c
 - **THEN** both SHALL be tokens of the same service account, and the create response, the listing and the audit record SHALL name no agent
 
 ### Requirement: Account shape and checks before each token
-The Gateway SHALL create the service account with the basic role `None`, and SHALL hold it to exactly two directly assigned roles: the model invoker role and a Gateway-only role that holds only the app access permission for the Gateway plugin. It SHALL check the account it found or created for exactly the derived name, the basic role `None`, no disabled state and no app-managed state before it changes the account's roles or creates a token, and SHALL refuse an account that fails, so that a refused account is left exactly as it is. It SHALL then read the account's roles and, when they are not exactly those two, replace them with one assignment, which Grafana applies as the whole set. A key SHALL therefore hold no basic role and no permission beyond the model invoker permissions and app access to the Gateway plugin. App access opens the whole plugin API, so a key can also reach the plugin's namespace routes and the settings reads that any caller with app access reaches.
+The Gateway SHALL create the service account with the basic role `None`, and SHALL give it exactly two directly assigned roles: the model invoker role and a Gateway-only role that holds only the app access permission for the Gateway plugin. It SHALL check the account it found or created for exactly the derived name, the basic role `None`, no disabled state and no app-managed state before it changes the account's roles or creates a token, and SHALL refuse an account that fails, so that a refused account is left exactly as it is. It SHALL then read the account's directly assigned roles. An account that holds any role other than those two SHALL be refused and left as it is. The Gateway SHALL add each of the two roles that the account lacks, one at a time, and SHALL NOT remove a role. A key SHALL therefore hold no basic role and no permission beyond the model invoker permissions and app access to the Gateway plugin. App access opens the whole plugin API, so a key can also reach the plugin's namespace routes and the settings reads that any caller with app access reaches.
 
 #### Scenario: New account
 - **WHEN** a user creates their first key
@@ -57,9 +57,17 @@ The Gateway SHALL create the service account with the basic role `None`, and SHA
 - **WHEN** Grafana refuses to create the account because a concurrent request of the same user just created it
 - **THEN** the Gateway SHALL look the account up again and apply the same checks to it before it changes its roles or creates a token
 
-#### Scenario: Extra or missing roles
-- **WHEN** the account holds other roles, or lacks one of the two
-- **THEN** the Gateway SHALL restore exactly the two roles before it creates a token, and SHALL refuse the request if it cannot
+#### Scenario: Extra role
+- **WHEN** the account holds a role other than the two, whether or not it holds them
+- **THEN** no token SHALL be created, no role SHALL be added or removed, and the user SHALL get a `409` `account_unusable` document
+
+#### Scenario: Missing role
+- **WHEN** the account lacks one or both of the two roles and holds no other role
+- **THEN** the Gateway SHALL add the missing roles before it creates a token, and SHALL refuse the request if it cannot
+
+#### Scenario: A role added at the same moment
+- **WHEN** Grafana refuses the addition of a role because a concurrent request of the same user just added it
+- **THEN** the Gateway SHALL read the roles again, and SHALL continue when the account holds the role
 
 #### Scenario: Catalog writes and other permissions
 - **WHEN** a key is used for a catalog write or for an API that needs a permission outside the invoker permissions and app access
@@ -150,7 +158,7 @@ In `self-hosted` mode the Gateway SHALL call the Grafana API with the plugin's m
 - **THEN** the Gateway SHALL NOT follow it, and the redirect target SHALL receive nothing
 
 ### Requirement: Delegation boundary declared by the plugin
-The plugin's `plugin.json` SHALL declare the `iam` permissions its managed account needs, and nothing broader: create, read and write service accounts, read the roles of users, add and remove roles on the delegate scope, the app access permission for this plugin, and exactly the five model invoker actions. It SHALL declare the Gateway-only role with only the app access permission for this plugin and no basic role grants. The role names, the role UIDs the Gateway assigns and the `iam` list SHALL agree with the manifest's model invoker role.
+The plugin's `plugin.json` SHALL declare the `iam` permissions its managed account needs, and nothing broader: create, read and write service accounts, read the roles of users, add roles on the delegate scope, the app access permission for this plugin, and exactly the five model invoker actions. It SHALL declare the Gateway-only role with only the app access permission for this plugin and no basic role grants. The role names, the role UIDs the Gateway assigns and the `iam` list SHALL agree with the manifest's model invoker role.
 
 #### Scenario: Contract test
 - **WHEN** `plugin.json`, the manifest and the role names are compared

@@ -32,14 +32,10 @@ type ManagedAccount struct {
 // NewManagedAccount returns credentials for the managed account's token. The
 // base URL is only used to learn the account's organization.
 func NewManagedAccount(baseURL, token string) (*ManagedAccount, error) {
-	canonical, err := ValidateURL(baseURL)
-	if err != nil {
-		return nil, err
-	}
 	if strings.TrimSpace(token) == "" || strings.TrimSpace(token) != token {
 		return nil, errors.New("grafanaapi: the managed account token is invalid")
 	}
-	lookup, err := newAPI(canonical, nil, func(request *http.Request) error {
+	lookup, err := newAPI(baseURL, nil, func(request *http.Request) error {
 		request.Header.Set("Authorization", "Bearer "+token)
 		return nil
 	})

@@ -171,7 +171,9 @@ func TestService_Create_ChecksTheAccountBeforeChangingRolesOrCreatingAToken(t *t
 		{name: "an Admin basic role", account: grafanafake.Account{Name: name, Role: "Admin", Roles: wantRoles()}, refused: true},
 		{name: "disabled", account: grafanafake.Account{Name: name, Disabled: true, Roles: wantRoles()}, refused: true},
 		{name: "managed for an app", account: grafanafake.Account{Name: name, External: true, Roles: wantRoles()}, refused: true},
-		{name: "an extra role is removed", account: grafanafake.Account{Name: name, Roles: append(wantRoles(), "fixed:dashboards:writer")}, fixed: true},
+		{name: "an extra role besides the two", account: grafanafake.Account{Name: name, Roles: append(wantRoles(), "fixed:dashboards:writer")}, refused: true},
+		{name: "an extra role and one missing", account: grafanafake.Account{Name: name, Roles: []string{wantRoles()[0], "fixed:dashboards:writer"}}, refused: true},
+		{name: "only another role", account: grafanafake.Account{Name: name, Roles: []string{"fixed:dashboards:writer"}}, refused: true},
 		{name: "only the invoker role is completed", account: grafanafake.Account{Name: name, Roles: []string{wantRoles()[0]}}, fixed: true},
 		{name: "no roles are completed", account: grafanafake.Account{Name: name}, fixed: true},
 		{name: "the right roles", account: grafanafake.Account{Name: name, Roles: wantRoles()}, fixed: true},
@@ -185,6 +187,8 @@ func TestService_Create_ChecksTheAccountBeforeChangingRolesOrCreatingAToken(t *t
 				assert.Empty(t, env.fake.Tokens(name), "no token is created for an account that fails its checks")
 				assert.Contains(t, env.fake.Accounts(), name, "the administrator's account is left alone")
 				assert.Equal(t, seeded.Role, env.fake.Accounts()[name].Role)
+				assert.ElementsMatch(t, seeded.Roles, env.fake.Accounts()[name].Roles, "no role is added or removed")
+				assert.NotContains(t, strings.Join(env.fake.Calls(), " "), "POST /api/access-control", "no role assignment is attempted")
 				return
 			}
 			require.NoError(t, err)
@@ -213,8 +217,8 @@ func TestService_Create_LeavesARefusedAccountAsItIs(t *testing.T) {
 			env.fake.AddAccount(tc.account)
 			_, err := env.service.Create(t.Context(), owner("u1"), 0)
 			require.ErrorIs(t, err, ErrAccountUnusable)
-			assert.Equal(t, extra, env.fake.Accounts()[name].Roles, "the roles are not rewritten")
-			assert.NotContains(t, strings.Join(env.fake.Calls(), " "), "PUT", "no role assignment is attempted")
+			assert.Equal(t, extra, env.fake.Accounts()[name].Roles, "the roles are not changed")
+			assert.NotContains(t, strings.Join(env.fake.Calls(), " "), "POST /api/access-control", "no role assignment is attempted")
 			assert.Empty(t, env.fake.Tokens(name))
 		})
 	}
@@ -264,10 +268,11 @@ func TestService_Create_LeavesTheAccountWhenALaterStepFails(t *testing.T) {
 	})
 	t.Run("an account that was there is kept", func(t *testing.T) {
 		env := newTestEnv(t, func(fake *grafanafake.Grafana, _ *Config) { fake.RefuseRoleChanges = true })
-		env.fake.AddAccount(grafanafake.Account{Name: name, Roles: []string{"fixed:dashboards:writer"}})
+		env.fake.AddAccount(grafanafake.Account{Name: name, Roles: wantRoles()[:1]})
 		_, err := env.service.Create(t.Context(), owner("u1"), 0)
-		require.Error(t, err)
+		require.ErrorIs(t, err, grafanaapi.ErrForbidden)
 		assert.Len(t, env.fake.Accounts(), 1)
+		assert.Equal(t, wantRoles()[:1], env.fake.Accounts()[name].Roles)
 		assert.Empty(t, env.fake.Tokens(name))
 	})
 	t.Run("the instance refuses the expiry", func(t *testing.T) {
@@ -445,11 +450,12 @@ func TestService_Create_ALostCreationRaceChecksTheAccountThatWon(t *testing.T) {
 		assert.ElementsMatch(t, wantRoles(), account.Roles, "the account the other request made gets the same roles")
 		assert.Len(t, env.fake.Accounts(), 1)
 	})
-	t.Run("an account with other roles gets exactly the two", func(t *testing.T) {
+	t.Run("an account with another role is refused and keeps its roles", func(t *testing.T) {
 		env := newTestEnv(t, race(grafanafake.Account{Name: name, Roles: []string{"fixed:dashboards:writer"}}))
 		_, err := env.service.Create(t.Context(), owner("u1"), 0)
-		require.NoError(t, err)
-		assert.ElementsMatch(t, wantRoles(), env.fake.Accounts()[name].Roles)
+		require.ErrorIs(t, err, ErrAccountUnusable)
+		assert.Equal(t, []string{"fixed:dashboards:writer"}, env.fake.Accounts()[name].Roles)
+		assert.Empty(t, env.fake.Tokens(name))
 	})
 	for _, tc := range []struct {
 		name    string
@@ -464,9 +470,32 @@ func TestService_Create_ALostCreationRaceChecksTheAccountThatWon(t *testing.T) {
 			require.ErrorIs(t, err, ErrAccountUnusable)
 			assert.Empty(t, env.fake.Tokens(name))
 			assert.Contains(t, env.fake.Accounts(), name, "the account is not the one this request created, so it is not deleted")
-			assert.NotContains(t, strings.Join(env.fake.Calls(), " "), "PUT", "no role assignment is attempted")
+			assert.NotContains(t, strings.Join(env.fake.Calls(), " "), "POST /api/access-control", "no role assignment is attempted")
 		})
 	}
+}
+
+// concurrentAdds adds each role that the Gateway adds before the Gateway does,
+// as a concurrent request of the same user would, so that Grafana refuses the
+// Gateway's own addition.
+type concurrentAdds struct{ Grafana }
+
+func (c concurrentAdds) AddServiceAccountRole(ctx context.Context, namespace string, id int64, roleUID string) error {
+	if err := c.Grafana.AddServiceAccountRole(ctx, namespace, id, roleUID); err != nil {
+		return err
+	}
+	return c.Grafana.AddServiceAccountRole(ctx, namespace, id, roleUID)
+}
+
+func TestService_Create_ARoleAConcurrentRequestAddedIsThere(t *testing.T) {
+	name := AccountName("u1")
+	env := newTestEnv(t, func(fake *grafanafake.Grafana, config *Config) {
+		config.Grafana = concurrentAdds{Grafana: newTestClient(t, fake)}
+	})
+	created, err := env.service.Create(t.Context(), owner("u1"), 0)
+	require.NoError(t, err, "a refused addition of a role that is there is not a failure")
+	assert.ElementsMatch(t, wantRoles(), env.fake.Accounts()[name].Roles)
+	assert.True(t, env.fake.Authenticates(created.Secret))
 }
 
 func TestService_Create_UsesAsFewGrafanaCallsAsTheChecksNeed(t *testing.T) {
@@ -477,9 +506,23 @@ func TestService_Create_UsesAsFewGrafanaCallsAsTheChecksNeed(t *testing.T) {
 		assert.Equal(t, []string{
 			"GET /api/user", "GET /api/access-control/status",
 			"GET /api/serviceaccounts/search", "POST /api/serviceaccounts",
-			"GET /api/access-control/users/101/roles", "PUT /api/access-control/users/101/roles",
+			"GET /api/access-control/users/101/roles",
+			"POST /api/access-control/users/101/roles", "POST /api/access-control/users/101/roles",
 			"GET /api/serviceaccounts/101/tokens", "POST /api/serviceaccounts/101/tokens",
 		}, normalizeCalls(env.fake.Calls()))
+	})
+	t.Run("an account that lacks one role", func(t *testing.T) {
+		env := newTestEnv(t, nil)
+		env.fake.AddAccount(grafanafake.Account{Name: AccountName("u1"), Roles: []string{wantRoles()[1]}})
+		_, err := env.service.Create(t.Context(), owner("u1"), 0)
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			"GET /api/user", "GET /api/access-control/status",
+			"GET /api/serviceaccounts/search",
+			"GET /api/access-control/users/101/roles", "POST /api/access-control/users/101/roles",
+			"GET /api/serviceaccounts/101/tokens", "POST /api/serviceaccounts/101/tokens",
+		}, normalizeCalls(env.fake.Calls()))
+		assert.ElementsMatch(t, wantRoles(), env.fake.Accounts()[AccountName("u1")].Roles)
 	})
 	t.Run("an account that is already right", func(t *testing.T) {
 		env := newTestEnv(t, nil)
