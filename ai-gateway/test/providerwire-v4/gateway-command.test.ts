@@ -46,6 +46,7 @@ let hostBinaryPath: string;
 let nativeProxyBinaryPath: string;
 let goClientBinaryPath: string;
 let goStreamTextBinaryPath: string;
+let vertexWitnessCompleted = false;
 
 before(() => {
   buildDirectory = mkdtempSync(join(tmpdir(), "grafana-ai-gateway-build-"));
@@ -67,7 +68,10 @@ before(() => {
 });
 
 after(() => {
-  rmSync(buildDirectory, { recursive: true, force: true });
+  if (buildDirectory) rmSync(buildDirectory, { recursive: true, force: true });
+  if (process.env.GATEWAY_REQUIRE_VERTEX_WITNESS === "1") {
+    assert.ok(vertexWitnessCompleted, "required Vertex Gateway witness did not complete");
+  }
 });
 
 registerBedrockCommandTests({
@@ -346,6 +350,7 @@ describe("Vertex shared fixture replay", () => {
         return new Promise<void>(resolve => fake.close(() => resolve()));
       });
     }
+    vertexWitnessCompleted = true;
   });
 });
 

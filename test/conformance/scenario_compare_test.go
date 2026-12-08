@@ -66,6 +66,21 @@ func TestCompareScenario_Artifacts(t *testing.T) {
 	}
 }
 
+func TestCompareScenario_RequiresRegisteredProviderPartsGolden(t *testing.T) {
+	dir := t.TempDir()
+	for file, contents := range map[string]string{
+		"config.yaml":             "model: test\n",
+		"expected.jsonl":          "",
+		"expected-requests.jsonl": "",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(contents), 0o600))
+	}
+	tc := TestCase{Dir: dir, Provider: "bedrock"}
+	_, err := CompareScenario(tc, ScenarioResult{}, nil, true)
+	require.ErrorContains(t, err, providerPartsFile)
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
 func TestCompareScenario_ExpectedSchemaRejection(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

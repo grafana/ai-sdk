@@ -90,11 +90,13 @@ export async function startReplayServer(provider: string, host = "127.0.0.1", ch
         res.writeHead(400).end("Invalid request snapshot");
         return;
       }
-      const response = current.fixture.responses[current.index++];
+      const response = current.fixture.responses[current.index];
       if (!response) {
+        current.session.errors.push(`${provider} replay received an extra request for ${previous}`);
         res.writeHead(500).end("No more fixtures");
         return;
       }
+      current.index++;
       res.writeHead(200, {
         "Content-Type": current.fixture.unary ? "application/json" : adapter.framing === "bedrock" ? "application/vnd.amazon.eventstream" : "text/event-stream",
         "Cache-Control": "no-cache",
@@ -118,7 +120,12 @@ export async function startReplayServer(provider: string, host = "127.0.0.1", ch
       previous = row;
       return session;
     },
-    deactivate() { active = undefined; },
+    deactivate() {
+      if (active && active.index !== active.fixture.responses.length) {
+        active.session.errors.push(`${provider} replay consumed ${active.index} of ${active.fixture.responses.length} inputs for ${previous}`);
+      }
+      active = undefined;
+    },
     close: () => new Promise<void>((resolve, reject) => {
       server.close(error => error ? reject(error) : resolve());
       server.closeAllConnections();
@@ -132,5 +139,5 @@ export async function startReplay(tc: TestCase, host = "127.0.0.1") {
   const fixture = loadReplayFixture(tc);
   const server = await startReplayServer(tc.provider, host);
   const session = server.activate(tc.name, fixture);
-  return { url: server.url, requests: session.requests, errors: session.errors, close: server.close };
+  return { url: server.url, requests: session.requests, errors: session.errors, deactivate: server.deactivate, close: server.close };
 }

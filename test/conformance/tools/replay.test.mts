@@ -22,6 +22,10 @@ test("replay isolates multi-step attempts and captures extra requests", async ()
       assert.equal((await call(first.url)).status, 500);
       assert.equal(first.requests.length, 3);
       assert.equal(second.requests.length, 1);
+      first.deactivate();
+      second.deactivate();
+      assert.deepEqual(first.errors, ["anthropic replay received an extra request for unit"]);
+      assert.deepEqual(second.errors, ["anthropic replay consumed 1 of 2 inputs for unit"]);
       assert.equal(first.requests[0].path, "/v1/messages");
       assert.equal(first.requests[0].headers["x-api-key"], "<redacted>");
     } finally { await first.close(); await second.close(); }
@@ -75,6 +79,8 @@ test("shared replay serves only the active row and reports requests outside it",
     server.deactivate();
     assert.equal(a.requests.length, 2);
     assert.equal(b.requests.length, 1);
+    assert.deepEqual(a.errors, ["anthropic replay received an extra request for row-a"]);
+    assert.deepEqual(b.errors, []);
     assert.equal(server.stray.length, 2);
     assert.match(server.stray[0], /outside its row \(after no row\)/);
     assert.match(server.stray[1], /outside its row \(after row-a\)/);

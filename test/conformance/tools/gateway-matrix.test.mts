@@ -55,6 +55,7 @@ test("matrix rejects empty, missing, duplicate and foreign results", () => {
     assert.match(reconcile(rows, results.slice(1)).join(), /missing/);
     assert.match(reconcile(rows, [...results, results[0]]).join(), /duplicate/);
     assert.match(reconcile(rows, [{ ...results[0], id: "foreign" }]).join(), /unexpected/);
+    assert.match(reconcile(rows, [{ ...results[0], invoked: false }, results[1]]).join(), /passed without client invocation/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
