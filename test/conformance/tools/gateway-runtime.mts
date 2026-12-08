@@ -1,5 +1,4 @@
-import { spawn } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,18 +6,20 @@ import { setTimeout as delay } from "node:timers/promises";
 import { stringify } from "yaml";
 import type { Config } from "./common.mts";
 import { replayAdapter } from "./replay.mts";
+import { command, maxLogBytes, type Run } from "./gateway-command.mts";
+import { imageArgs, type Image } from "./gateway-image.mts";
 
-const commandTimeout = 30_000;
-const maxCommandOutput = 4 * 1024 * 1024;
-const maxLogBytes = 64 * 1024;
+export { command, type Run } from "./gateway-command.mts";
+
 const startupTimeout = 180_000;
 const catalogTimeout = 60_000;
 const pollInterval = 500;
-const containerPort = "3000/tcp";
+export const grafanaHost = "grafana";
+export const grafanaPort = 3000;
 const pluginSection = "plugin.grafana-aigateway-app";
 export const pluginID = "grafana-aigateway-app";
 export const routePrefix = "/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/default";
-export const containerHost = "host.docker.internal";
+export const replayHost = "replay";
 export const backendKey = "conformance-backend-key";
 export const bedrockRegion = "us-east-2";
 export const bedrockAuthority = `bedrock-runtime.${bedrockRegion}.amazonaws.com:443`;
@@ -29,61 +30,11 @@ const settingsMount = "/etc/grafana/conformance.ini";
 const catalogMount = "/etc/grafana/aigateway";
 const provisioningMount = "/etc/grafana/provisioning";
 
-export type Run = typeof command;
-
 export function buildModuleEvidence(output: string) {
   return output.split("\n").slice(1).flatMap(line => {
     if (line.startsWith("\t=>\t") && !/^v\d/.test(line.split("\t")[3] ?? "")) return ["\t=>\t<local replacement>\t(devel)"];
     return /^\t(?:(?:path|mod|dep|=>)\t|build\t(?:vcs\.|GOOS=|GOARCH=))/.test(line) ? [line] : [];
   }).join("\n");
-}
-
-export function command(file: string, args: string[], options: { cwd?: string; input?: unknown; timeout?: number; signal?: AbortSignal; includeStderr?: boolean; onSpawn?: () => void } = {}): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const env = Object.fromEntries(["PATH", "HOME", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "GOTOOLCHAIN", "GOCACHE", "GOMODCACHE"].flatMap(key => process.env[key] ? [[key, process.env[key]!]] : []));
-    const child = spawn(file, args, { cwd: options.cwd, detached: process.platform !== "win32", env: { ...env, GOWORK: "off" }, stdio: ["pipe", "pipe", "pipe"] });
-    if (options.onSpawn) child.once("spawn", options.onSpawn);
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
-    let failure: Error | undefined;
-    const kill = (error: Error) => {
-      failure ??= error;
-      if (child.pid) {
-        try {
-          if (process.platform === "win32") child.kill("SIGKILL");
-          else process.kill(-child.pid, "SIGKILL");
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ESRCH") failure = new Error(`process cleanup failed: ${error}`);
-        }
-      }
-    };
-    const abort = () => kill(new Error("command canceled"));
-    const timer = setTimeout(() => kill(new Error(`command timed out: ${file}`)), options.timeout ?? commandTimeout);
-    options.signal?.addEventListener("abort", abort, { once: true });
-    if (options.signal?.aborted) abort();
-    child.stdout.on("data", (data: Buffer) => {
-      stdoutBytes += data.length;
-      if (stdoutBytes > maxCommandOutput) kill(new Error("command stdout exceeded limit"));
-      else stdout.push(data);
-    });
-    child.stderr.on("data", (data: Buffer) => {
-      stderrBytes += data.length;
-      if (stderrBytes > maxCommandOutput) kill(new Error("command stderr exceeded limit"));
-      else stderr.push(data);
-    });
-    child.on("error", error => { failure = error; });
-    child.stdin.on("error", error => { failure ??= error; });
-    child.on("close", code => {
-      clearTimeout(timer);
-      options.signal?.removeEventListener("abort", abort);
-      const diagnostics = Buffer.concat(stderr).toString("utf8");
-      if (failure || code !== 0) reject(new Error(`${failure?.message ?? `${file} exited ${code}`}\n${diagnostics.slice(-maxLogBytes)}`));
-      else resolve(Buffer.concat(stdout).toString("utf8") + (options.includeStderr ? diagnostics : ""));
-    });
-    child.stdin.end(options.input === undefined ? undefined : JSON.stringify(options.input));
-  });
 }
 
 export interface AllowedSkill {
@@ -112,7 +63,7 @@ export function route(rowID: string, provider: string, config: Pick<Config, "mod
     rowID, provider, model: config.model,
     instance: provider,
     modelID: `conformance/${provider}/${config.model}`,
-    replayURL: `http://${containerHost}:${replayPort}${replayAdapter(provider).basePath}`,
+    replayURL: `http://${replayHost}:${replayPort}${replayAdapter(provider).basePath}`,
     policy: candidatePolicy(provider, config.providerOptions),
   };
 }
@@ -201,8 +152,11 @@ export class StackError extends Error {
 }
 
 export interface StackOptions {
-  image: string;
+  image: Image;
+  network: string;
+  url: string;
   pluginDirectory: string;
+  boots?: Stack["boots"];
   settingsSource: string;
   provisioningSource: string;
   routes: Route[];
@@ -231,9 +185,9 @@ export async function startStack(options: StackOptions): Promise<Stack> {
   const adminPassword = randomUUID();
   const adminBasic = Buffer.from(`admin:${adminPassword}`).toString("base64");
   options.trackSecrets?.(adminPassword, adminBasic);
-  const directory = mkdtempSync(join(tmpdir(), "gateway-conformance-stack-"));
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), "gateway-conformance-stack-")));
   const rejected = new Map<string, ProviderRejection>();
-  const boots: Stack["boots"] = [];
+  const boots: Stack["boots"] = options.boots ?? [];
   let admitted = options.routes;
   let running = false;
   const remove = async () => {
@@ -257,13 +211,15 @@ export async function startStack(options: StackOptions): Promise<Stack> {
       }
       writeFileSync(join(directory, "aigateway/models.yaml"), catalog(admitted), { mode: 0o644 });
       running = true;
-      await run("docker", ["run", "--detach", "--name", name, "--add-host", `${containerHost}:host-gateway`, "--publish", `127.0.0.1::${containerPort.split("/")[0]}`,
+      const boot = { providers, outcome: "failed" };
+      boots.push(boot);
+      await run("docker", ["run", "--detach", "--name", name, ...imageArgs(options.image), "--network", options.network, "--network-alias", grafanaHost,
         "--env", `GF_PATHS_CONFIG=${settingsMount}`, "--env", `GF_SECURITY_ADMIN_PASSWORD=${adminPassword}`,
         "--env", "HTTP_PROXY=", "--env", "http_proxy=", "--env", "https_proxy=",
         "--env", "ALL_PROXY=", "--env", "all_proxy=",
         "--env", `HTTPS_PROXY=${options.native?.proxy ?? ""}`,
-        "--env", `NO_PROXY=127.0.0.1,localhost,${containerHost}`,
-        "--env", `no_proxy=127.0.0.1,localhost,${containerHost}`,
+        "--env", `NO_PROXY=127.0.0.1,localhost,${replayHost}`,
+        "--env", `no_proxy=127.0.0.1,localhost,${replayHost}`,
         ...(options.native ? [
           "--env", `GF_PLUGINS_FORWARD_HOST_ENV_VARS=${pluginID}`,
           "--env", `SSL_CERT_FILE=${catalogMount}/replay-ca.pem`,
@@ -274,14 +230,14 @@ export async function startStack(options: StackOptions): Promise<Stack> {
         "--volume", `${join(directory, "conformance.ini")}:${settingsMount}:ro,z`,
         "--volume", `${join(directory, "provisioning")}:${provisioningMount}:ro,z`,
         "--volume", `${join(directory, "aigateway")}:${catalogMount}:ro,z`,
-        "--volume", `${join(directory, "plugin")}:${pluginMount}:ro,z`,
-        options.image], { signal: options.signal });
-      const url = await waitForGrafana(name, run, http, options.signal);
-      if (url) {
-        boots.push({ providers, outcome: "ready" });
+        "--volume", `${options.pluginDirectory}:${pluginMount}:ro,z`,
+        options.image.id], { signal: options.signal });
+      const url = options.url;
+      if (await waitForGrafana(name, url, run, http, options.signal)) {
         const token = await serviceAccountToken(url, adminBasic, http);
         options.trackSecrets?.(token);
         await waitForCatalog(url, token, admitted, http, options.signal);
+        boot.outcome = "ready";
         const alive = async () => {
           try {
             const state = await inspect(name, run);
@@ -300,10 +256,9 @@ export async function startStack(options: StackOptions): Promise<Stack> {
       await remove();
       const rejection = !state.OOMKilled && !state.Error ? providerRejection(output, admitted) : undefined;
       if (!rejection) {
-        boots.push({ providers, outcome: "failed" });
         throw new StackError(`grafana exited before readiness (exit ${state.ExitCode}); startup cause unclassified`, { state, logs: bounded(output), catalog: catalog(admitted) });
       }
-      boots.push({ providers, outcome: `rejected ${rejection.provider}` });
+      boot.outcome = `rejected ${rejection.provider}`;
       rejected.set(rejection.provider, rejection);
       admitted = admitted.filter(r => r.provider !== rejection.provider);
     }
@@ -330,14 +285,13 @@ function stage(directory: string, options: StackOptions) {
   if (options.native) cpSync(options.native.ca, join(directory, "aigateway/replay-ca.pem"));
   writeFileSync(join(directory, "conformance.ini"), grafanaSettings(options.settingsSource), { mode: 0o644 });
   writeFileSync(join(directory, "provisioning/plugins/apps.yaml"), options.provisioningSource, { mode: 0o644 });
-  cpSync(options.pluginDirectory, join(directory, "plugin"), { recursive: true });
 }
 
 async function inspect(name: string, run: Run): Promise<ContainerState> {
   return JSON.parse(await run("docker", ["inspect", "--format", "{{json .State}}", name])) as ContainerState;
 }
 
-async function removeContainer(name: string, run: Run) {
+export async function removeContainer(name: string, run: Run) {
   try {
     await run("docker", ["rm", "--force", name]);
   } catch (error) {
@@ -345,15 +299,15 @@ async function removeContainer(name: string, run: Run) {
   }
 }
 
-async function waitForGrafana(name: string, run: Run, http: typeof fetch, signal: AbortSignal): Promise<string | undefined> {
+async function waitForGrafana(name: string, url: string, run: Run, http: typeof fetch, signal: AbortSignal): Promise<boolean> {
   const deadline = Date.now() + startupTimeout;
-  let url = "";
   while (Date.now() < deadline) {
     signal.throwIfAborted();
-    if (!(await inspect(name, run)).Running) return undefined;
-    url ||= `http://${(await run("docker", ["port", name, containerPort])).trim().split("\n")[0]}`;
+    if (!(await inspect(name, run)).Running) return false;
     try {
-      if ((await http(`${url}/api/health`, { signal: AbortSignal.timeout(2_000) })).ok) return url;
+      const response = await http(`${url}/api/health`, { signal: AbortSignal.timeout(2_000) });
+      await response.body?.cancel();
+      if (response.ok) return true;
     } catch (error) {
       if (signal.aborted) throw error;
     }

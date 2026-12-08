@@ -167,7 +167,12 @@ orchestration run in the calling SDK. Gateway runs never record inputs or update
 expectations. Provider-independent `ui/` mock-model cases remain in the direct
 suite, not the gateway matrix.
 
-Run on Linux with a local Docker daemon, Go, and the workspace Node dependencies.
+Run from the repository root on native Linux Docker or macOS Docker Desktop.
+Use Docker Engine 28 or later in Linux-container mode (Engine API 1.49+
+for explicit platform selection) and the repository tools and dependencies
+managed by `mise`. The Docker daemon must be able to bind-mount the host temp
+folder. No provider accounts or credentials are needed. Cold setup can fetch
+build dependencies and the Grafana and `node:24-alpine` images.
 `GRAFANA_VERSION` selects the Grafana image; CI uses the digest pinned for the
 plugin end-to-end tests in `ai-gateway/docker-compose.yaml`:
 
@@ -181,10 +186,41 @@ AI_GATEWAY_PLUGIN_DIR=ai-gateway/dist SCENARIO=anthropic/recorded/simple-text \
 ```
 
 `CLIENT` accepts `typescript` or `go`; omit selectors for the full matrix.
+`GRAFANA_PLATFORM` optionally selects `linux/amd64` or `linux/arm64`; omit it
+for Docker's default selection. Docker Desktop may emulate the selected image
+if the pin has no native variant. The plugin package must come from the tested
+checkout and include the selected Linux backend. Locally built packages carry
+an unverified package marker, not a release attestation; the report records it
+separately from the checkout revision and the staged backend hash.
+
+For a representative cross-host check, run the following on the same committed
+revision on both hosts. It selects two unchanged streaming recordings, one
+ordinary Anthropic request and one signed Bedrock request, with both clients
+for each. Start from a clean checkout without a `CLIENT` environment override.
+The example explicitly selects the same Grafana architecture on both hosts.
+
+```bash
+unset CLIENT GRAFANA_IMAGE
+export GRAFANA_VERSION="$(awk '/grafana_version:/ { sub(/^.*:-/, ""); sub(/}.*/, ""); print; exit }' ai-gateway/docker-compose.yaml)"
+export GRAFANA_PLATFORM=linux/amd64
+mise run build-ai-gateway-plugin || exit 1
+for provider in anthropic bedrock; do
+  AI_GATEWAY_PLUGIN_DIR=ai-gateway/dist SCENARIO="$provider/recorded/simple-text" \
+    GATEWAY_CONFORMANCE_OUTPUT="$PWD/test/conformance/gateway-results/$provider" \
+    mise run test-conformance-gateway || exit 1
+done
+```
+
+Retain both reports and summaries with the Docker server version and host OS,
+source revision, Grafana image ID/digest and platform, and selected backend name
+and SHA-256. Each report must show two passed, invoked rows and no harness errors.
+Only a run on an actual Mac with Docker Desktop establishes Desktop evidence;
+Linux CI still runs the complete matrix. This does not validate production
+networking, live provider access, or a full Desktop matrix.
 
 How a run works:
 
-1. Each provider type gets one replay server on the Docker bridge and one
+1. Each provider type gets one replay listener in a shared Node sidecar and one
    provider instance in the generated catalog, with one public model per
    backend model, so the catalog stays small as fixtures are added. Instances
    mirror the direct baseline's provider setup (structured outputs for
@@ -196,9 +232,13 @@ How a run works:
    refused and fails the run.
 3. One Grafana container loads the plugin package with that catalog, the
    feature toggles from `ai-gateway/provisioning/grafana.ini`, a dummy backend
-   key and `access_mode = self-hosted`. Plugin preinstallation and update checks
-   are disabled; replay is reached through `host.docker.internal`. No live model
-   API is contacted.
+   key and `access_mode = self-hosted`. Grafana and the sidecar share a dedicated
+   internal Docker network in isolated bridge mode and resolve each other by
+   service name. No container publishes ports or receives a Docker socket. The
+   host runner uses Docker exec
+   for replay control and forwards a loopback-only TCP listener to Grafana.
+   Plugin preinstallation and update checks are disabled; no live model API is
+   contacted.
 4. If the plugin rejects a provider type at startup (Grafana then exits), every
    row of that provider fails at `provider-setup` with the logged reason, and the
    stack boots again without it. Any other startup exit fails the run as a
@@ -209,9 +249,10 @@ How a run works:
 Results are written to the ignored `test/conformance/gateway-results/` directory:
 
 - `summary.md`: per-provider/client totals, invocation counts, and evidence filenames.
-- `report.json`: every fixture/client row, scope, source revision, Grafana
-  image digest, plugin revision and backend modules, stack boots, rejected
-  providers, stages, outcomes, and infrastructure errors.
+- `report.json`: every fixture/client row, scope, source revision, host and Docker
+  server versions, selected Grafana and replay image identities/platforms,
+  plugin revision and backend digest/modules, stack boots, rejected providers,
+  stages, outcomes, and infrastructure errors.
 - `row-*.json`: route, client capture, backend requests, comparison diffs, and
   bounded, credential-redacted plugin logs for the row's time window.
 - `stack-startup.json`: only when the stack failed to start.

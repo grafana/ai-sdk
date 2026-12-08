@@ -472,8 +472,15 @@ if [ -z "$plugin_dir" ]; then
   plugin_dir=ai-gateway/dist
 fi
 set -- --plugin-dir "$(cd "$plugin_dir" && pwd)" --grafana-image "grafana/${GRAFANA_IMAGE:-grafana}:$GRAFANA_VERSION"
+if [ -n "${GRAFANA_PLATFORM:-}" ]; then set -- "$@" --grafana-platform "$GRAFANA_PLATFORM"; fi
 if [ -n "${SCENARIO:-}" ]; then set -- "$@" --scenario "$SCENARIO"; fi
 if [ -n "${CLIENT:-}" ]; then set -- "$@" --client "$CLIENT"; fi
+if [ -n "${GATEWAY_CONFORMANCE_OUTPUT:-}" ]; then
+  case "$GATEWAY_CONFORMANCE_OUTPUT" in
+    /*) set -- "$@" --output "$GATEWAY_CONFORMANCE_OUTPUT" ;;
+    *) echo 'GATEWAY_CONFORMANCE_OUTPUT must be absolute' >&2; exit 1 ;;
+  esac
+fi
 cd test && pnpm --filter @ai-sdk/conformance-tools gateway "$@"
 """
 

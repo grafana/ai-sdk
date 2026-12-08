@@ -68,7 +68,7 @@ test("catalog shares one instance per provider and one model per backend model",
     if (provider === "bedrock") assert.deepEqual(backend, { type: "bedrock", region: "us-east-2" });
     else {
       assert.equal(backend.apiKeyEnv, "GF_PLUGIN_CONFORMANCE_PROVIDER_KEY");
-      assert.equal(backend.baseURL, `http://host.docker.internal:${4000 + index}${["openai", "openai-compatible"].includes(provider) ? "/v1" : ""}`);
+      assert.equal(backend.baseURL, `http://replay:${4000 + index}${["openai", "openai-compatible"].includes(provider) ? "/v1" : ""}`);
       assert.equal(backend.providerName, provider === "openai-compatible" ? "openai-compatible" : undefined);
       assert.equal(backend.supportsStructuredOutputs, provider === "openai-compatible" ? true : undefined);
     }
@@ -125,7 +125,6 @@ function fakeStack(boots: Array<{ running: boolean; logs?: string }>) {
     switch (args[0]) {
       case "run": boot++; return "";
       case "inspect": return JSON.stringify({ Running: boots[boot].running, Status: "", ExitCode: boots[boot].running ? 0 : 1, OOMKilled: false, Error: "" });
-      case "port": return "127.0.0.1:43210\n";
       case "logs": return boots[boot].logs ?? "";
       default: return "";
     }
@@ -147,6 +146,10 @@ function withPlugin<T>(body: (directory: string) => Promise<T>) {
   return body(directory).finally(() => rmSync(directory, { recursive: true, force: true }));
 }
 
+const stackOptions = {
+  image: { requested: "grafana", id: "sha256:fixture-grafana", digests: [], platform: "linux/amd64" as const },
+  network: "conformance-test", url: "http://127.0.0.1:43210",
+};
 const settingsSource = "[feature_toggles]\n[plugin.grafana-aigateway-app]\n";
 const routes = [route("anthropic/recorded/a/go", "anthropic", { model: "m" }, 1), route("bedrock/recorded/b/go", "bedrock", { model: "m" }, 2), route("bedrock/recorded/c/go", "bedrock", { model: "n" }, 2)];
 const rejectionLog = 'msg="gateway plugin failed to start" reason="config: providers.bedrock.type \\"bedrock\\" is unsupported"';
@@ -165,7 +168,7 @@ test("a rejected secret registration leaves no stack staging", async () => {
 test("stack drops an explicitly rejected provider and boots once more", () => withPlugin(async pluginDirectory => {
   const fake = fakeStack([{ running: false, logs: rejectionLog }, { running: true }]);
   fake.setCatalog(routes.slice(0, 1));
-  const stack = await startStack({ image: "grafana", pluginDirectory, settingsSource, provisioningSource: "apps", routes, signal: new AbortController().signal, run: fake.run, fetch: fake.http });
+  const stack = await startStack({ ...stackOptions, pluginDirectory, settingsSource, provisioningSource: "apps", routes, signal: new AbortController().signal, run: fake.run, fetch: fake.http });
   try {
     assert.equal(stack.url, "http://127.0.0.1:43210");
     assert.equal(stack.token, "service-token");
@@ -176,7 +179,9 @@ test("stack drops an explicitly rejected provider and boots once more", () => wi
     const firstRemove = fake.calls.findIndex(args => args[0] === "rm");
     assert.ok(firstRemove > fake.calls.findIndex(args => args[0] === "logs"), "startup logs are read before removal");
     const run = fake.calls.find(args => args[0] === "run")!;
-    for (const flag of ["GF_PLUGINS_PREINSTALL_DISABLED=true", "GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=grafana-aigateway-app", "host.docker.internal:host-gateway", "127.0.0.1::3000"]) assert.ok(run.includes(flag), flag);
+    for (const flag of ["GF_PLUGINS_PREINSTALL_DISABLED=true", "GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=grafana-aigateway-app", "--network", stackOptions.network, "--network-alias", "grafana", "--platform", "linux/amd64", "--pull", "never"]) assert.ok(run.includes(flag), flag);
+    assert.equal(run.at(-1), stackOptions.image.id);
+    assert.ok(!run.some(arg => ["--publish", "--add-host"].includes(arg) || arg.includes("docker.sock")));
   } finally { await stack.close(); }
   assert.equal(fake.calls.filter(args => args[0] === "rm").length, 2);
 }));
@@ -184,14 +189,14 @@ test("stack drops an explicitly rejected provider and boots once more", () => wi
 test("rejection evidence survives verbose shutdown logs", () => withPlugin(async pluginDirectory => {
   const fake = fakeStack([{ running: false, logs: `${rejectionLog}\n${"shutdown noise\n".repeat(20_000)}` }, { running: true }]);
   fake.setCatalog(routes.slice(0, 1));
-  const stack = await startStack({ image: "grafana", pluginDirectory, settingsSource, provisioningSource: "apps", routes, signal: new AbortController().signal, run: fake.run, fetch: fake.http });
+  const stack = await startStack({ ...stackOptions, pluginDirectory, settingsSource, provisioningSource: "apps", routes, signal: new AbortController().signal, run: fake.run, fetch: fake.http });
   try { assert.deepEqual([...stack.rejected.keys()], ["bedrock"]); } finally { await stack.close(); }
 }));
 
 test("unclassified startup exits fail the whole stack with evidence", () => withPlugin(async pluginDirectory => {
   const fake = fakeStack([{ running: false, logs: "panic: something else" }]);
   await assert.rejects(
-    startStack({ image: "grafana", pluginDirectory, settingsSource, provisioningSource: "apps", routes, signal: new AbortController().signal, run: fake.run, fetch: fake.http }),
+    startStack({ ...stackOptions, pluginDirectory, settingsSource, provisioningSource: "apps", routes, signal: new AbortController().signal, run: fake.run, fetch: fake.http }),
     (error: unknown) => error instanceof StackError && /startup cause unclassified/.test(error.message) && error.evidence.logs === "panic: something else",
   );
   assert.equal(fake.calls.filter(args => args[0] === "rm").length, 1);
@@ -202,13 +207,13 @@ test("native replay overrides Docker proxy bypass rules", () => withPlugin(async
   fake.setCatalog(routes);
   const ca = join(pluginDirectory, "fixture-ca.pem");
   writeFileSync(ca, "fixture");
-  const native = { proxy: "http://host.docker.internal:1234", ca, env: { AWS_EC2_METADATA_DISABLED: "true" } };
-  const stack = await startStack({ image: "grafana", pluginDirectory, settingsSource, provisioningSource: "apps", routes, native, signal: new AbortController().signal, run: fake.run, fetch: fake.http });
+  const native = { proxy: "http://replay:1234", ca, env: { AWS_EC2_METADATA_DISABLED: "true" } };
+  const stack = await startStack({ ...stackOptions, pluginDirectory, settingsSource, provisioningSource: "apps", routes, native, signal: new AbortController().signal, run: fake.run, fetch: fake.http });
   try {
     const run = fake.calls.find(args => args[0] === "run")!;
     for (const item of [
       "GF_PLUGINS_FORWARD_HOST_ENV_VARS=grafana-aigateway-app",
-      `HTTPS_PROXY=${native.proxy}`, "NO_PROXY=127.0.0.1,localhost,host.docker.internal", "AWS_EC2_METADATA_DISABLED=true",
+      `HTTPS_PROXY=${native.proxy}`, "NO_PROXY=127.0.0.1,localhost,replay", "SSL_CERT_FILE=/etc/grafana/aigateway/replay-ca.pem", "AWS_EC2_METADATA_DISABLED=true",
     ]) assert.ok(run.includes(item), item);
   } finally { await stack.close(); }
 }));
@@ -225,14 +230,14 @@ test("filtered replay avoids ambient proxies and probes mounted plugin liveness"
     }
     return fake.http(input, init);
   };
-  const stack = await startStack({ image: "grafana", pluginDirectory, settingsSource, provisioningSource: "apps", routes: selected, signal: new AbortController().signal, run: fake.run, fetch: http });
+  const stack = await startStack({ ...stackOptions, pluginDirectory, settingsSource, provisioningSource: "apps", routes: selected, signal: new AbortController().signal, run: fake.run, fetch: http });
   try {
     const run = fake.calls.find(args => args[0] === "run")!;
     const vars = run.flatMap((arg, index) => arg === "--env" ? [run[index + 1]] : []);
     for (const proxy of ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]) {
       assert.ok(vars.includes(`${proxy}=`), proxy);
     }
-    for (const bypass of ["NO_PROXY", "no_proxy"]) assert.ok(vars.includes(`${bypass}=127.0.0.1,localhost,host.docker.internal`));
+    for (const bypass of ["NO_PROXY", "no_proxy"]) assert.ok(vars.includes(`${bypass}=127.0.0.1,localhost,replay`));
     assert.equal(await stack.alive(), true);
     online = false;
     assert.equal(await stack.alive(), false);
@@ -264,7 +269,7 @@ test("credentials are registered before startup errors are saved", () => withPlu
     return fake.http(input, init);
   };
   await assert.rejects(
-    startStack({ image: "grafana", pluginDirectory, settingsSource, provisioningSource: "apps", routes, trackSecrets: (...values) => { secrets.push(...values); }, signal: controller.signal, run, fetch: http }),
+    startStack({ ...stackOptions, pluginDirectory, settingsSource, provisioningSource: "apps", routes, trackSecrets: (...values) => { secrets.push(...values); }, signal: controller.signal, run, fetch: http }),
     error => {
       assert.ok(error instanceof StackError);
       assert.ok(password && basic);
@@ -278,7 +283,7 @@ test("credentials are registered before startup errors are saved", () => withPlu
 
 test("stack with every provider rejected does not boot again", () => withPlugin(async pluginDirectory => {
   const fake = fakeStack([{ running: false, logs: rejectionLog }]);
-  const stack = await startStack({ image: "grafana", pluginDirectory, settingsSource, provisioningSource: "apps", routes: routes.slice(1), signal: new AbortController().signal, run: fake.run, fetch: fake.http });
+  const stack = await startStack({ ...stackOptions, pluginDirectory, settingsSource, provisioningSource: "apps", routes: routes.slice(1), signal: new AbortController().signal, run: fake.run, fetch: fake.http });
   assert.deepEqual(stack.admitted, []);
   assert.equal(await stack.alive(), false);
   assert.equal(fake.calls.filter(args => args[0] === "run").length, 1);
@@ -291,18 +296,20 @@ test("an ambiguous container creation failure still removes the named container"
     if (args[0] === "run") { await fake.run(file, args, options); throw new Error("command timed out: docker"); }
     return fake.run(file, args, options);
   };
-  await assert.rejects(startStack({ image: "grafana", pluginDirectory, settingsSource, provisioningSource: "apps", routes, signal: new AbortController().signal, run, fetch: fake.http }), /timed out/);
+  await assert.rejects(startStack({ ...stackOptions, pluginDirectory, settingsSource, provisioningSource: "apps", routes, signal: new AbortController().signal, run, fetch: fake.http }), /timed out/);
   const name = fake.calls.find(args => args[0] === "run")![3];
   assert.ok(fake.calls.some(args => args[0] === "rm" && args.includes(name)));
 }));
 
-test("cancellation during readiness removes the container and keeps logs", () => withPlugin(async pluginDirectory => {
-  const fake = fakeStack([{ running: true, logs: "booting" }]);
+test("cancellation after a rejected boot keeps both boot outcomes and removes the container", () => withPlugin(async pluginDirectory => {
+  const fake = fakeStack([{ running: false, logs: rejectionLog }, { running: true, logs: "booting" }]);
+  const boots: import("./gateway-runtime.mts").Stack["boots"] = [];
   const controller = new AbortController();
   const http = (async () => { controller.abort(); throw new Error("connection refused"); }) as typeof fetch;
   await assert.rejects(
-    startStack({ image: "grafana", pluginDirectory, settingsSource, provisioningSource: "apps", routes, signal: controller.signal, run: fake.run, fetch: http }),
+    startStack({ ...stackOptions, pluginDirectory, settingsSource, provisioningSource: "apps", routes, boots, signal: controller.signal, run: fake.run, fetch: http }),
     (error: unknown) => error instanceof StackError && error.evidence.logs === "booting",
   );
-  assert.ok(fake.calls.some(args => args[0] === "rm"));
+  assert.deepEqual(boots, [{ providers: ["anthropic", "bedrock"], outcome: "rejected bedrock" }, { providers: ["anthropic"], outcome: "failed" }]);
+  assert.equal(fake.calls.filter(args => args[0] === "rm").length, 2);
 }));
