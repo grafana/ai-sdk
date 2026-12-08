@@ -4,6 +4,7 @@ import type { RequestSnapshot } from "./common.mts";
 import type { InboundScenario } from "./gateway-inbound-scenarios.mts";
 import { checkNativeWeatherTool, nativeReply, type Target } from "./gateway-chat-native.mts";
 import { jsonReply, startNativeScript, type NativeReply } from "./gateway-inbound-native.mts";
+import { checkMode, checkNoToolResult } from "./gateway-chat-protocol.mts";
 import type { ProtocolCapture } from "./gateway-chat-outcome.mts";
 
 export const privateFailureMarker = "private-upstream-secret";
@@ -44,7 +45,7 @@ function checkAttempts(requests: RequestSnapshot[], expected: readonly (readonly
     const [target, stream] = expected[i];
     const body = request.body as Record<string, unknown>;
     assert.equal(body.model, target.model, `native model on attempt ${i + 1}`);
-    assert.equal(body.stream === true, stream, `native streaming mode on attempt ${i + 1}`);
+    checkMode(body, stream, i);
     if (target.provider !== "anthropic") assert.equal(body.store, false, `native storage on attempt ${i + 1}`);
   }
 }
@@ -146,6 +147,7 @@ const preOutput = row("chat-pre-output-fallback", node, A, {
   checkRequests(requests) {
     checkAttempts(requests, [[A, false], [haiku, false], [A, false]]);
     requests.forEach(({ body }, i) => checkNativeWeatherTool(body, i === 2));
+    checkNoToolResult("anthropic", requests[2].body as Record<string, unknown>);
   },
   checkOutcome(value) {
     const { turns: [recovered, tool] } = outcome(value, 2);

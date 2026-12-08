@@ -58,7 +58,7 @@ function row(id: string, driver: Driver, legs: [Target, ...Target[]], replies: C
   };
 }
 
-function checkMode(body: Record<string, unknown>, stream: boolean, index: number) {
+export function checkMode(body: Record<string, unknown>, stream: boolean, index: number) {
   assert.ok(stream ? body.stream === true : !Object.hasOwn(body, "stream") || body.stream === false,
     `native streaming mode on attempt ${index + 1}`);
 }
@@ -66,7 +66,7 @@ function checkMode(body: Record<string, unknown>, stream: boolean, index: number
 type NativeBlock = { type: string; id?: string; tool_use_id?: string; content?: string | { text: string }[] };
 type NativeMessage = { role: string; content?: NativeBlock[] | string; tool_calls?: { id: string }[]; tool_call_id?: string };
 
-function checkNoToolResult(provider: Dialect, body: Record<string, unknown>) {
+export function checkNoToolResult(provider: Dialect, body: Record<string, unknown>) {
   const input = provider === "openai" ? body.input : body.messages;
   assert.ok(Array.isArray(input), "native first-turn input");
   if (provider === "openai") {

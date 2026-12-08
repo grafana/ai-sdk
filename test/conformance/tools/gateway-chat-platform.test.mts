@@ -30,6 +30,21 @@ test("same-dialect Anthropic fallback uses one configured provider instance", as
   }
 });
 
+test("successful fallback SDK output cannot hide malformed native mode or fresh tool history", () => {
+  const row = chatPlatformScenarios.find(row => row.id === "chat-pre-output-fallback")!;
+  row.checkOutcome({ completed: true, turns: [
+    { model: "claude-3-5-haiku-20241022", text: "hello" }, { finishes: ["tool_calls"] },
+  ] });
+  const request = (body: object): RequestSnapshot => ({ method: "POST", path: "/v1/messages", headers: {}, body });
+  const sonnet = { model: "claude-sonnet-4-20250514", messages: [{ role: "user", content: "hello" }] };
+  const haiku = { ...sonnet, model: "claude-3-5-haiku-20241022" };
+  const tool = { ...sonnet, tools: [{ name: "weather" }] };
+  row.checkRequests([request(sonnet), request(haiku), request(tool)]);
+  assert.throws(() => row.checkRequests([request(sonnet), request({ ...haiku, stream: "true" }), request(tool)]), /native streaming mode/);
+  const stale = { ...tool, messages: [{ role: "user", content: [{ type: "tool_result" }] }] };
+  assert.throws(() => row.checkRequests([request(sonnet), request(haiku), request(stale)]), /no result on first turn/);
+});
+
 test("an unauthenticated route probe returning 500 cannot pass the auth oracle", () => {
   const { checkOutcome } = chatPlatformScenarios.find(row => row.id === "chat-auth-route-safe-failure")!;
   const capture = { completed: true, attemptsBeforeAllowed: 0, turns: [{ status: 401 }, { status: 404 }, { status: 503, private: false }],
