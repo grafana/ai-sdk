@@ -201,8 +201,9 @@ func TestStreamRecorder_ToolCallDeltas(t *testing.T) {
 		ID:       "tc-1",
 		ToolName: "lookup",
 	})
-	r.Observe(provider.StreamPart{Type: provider.PartToolInputDelta, ID: "tc-1", Delta: `{"q":`})
-	r.Observe(provider.StreamPart{Type: provider.PartToolInputDelta, ID: "tc-1", Delta: `"sf"}`})
+	split := len(formattedToolJSON) / 2
+	r.Observe(provider.StreamPart{Type: provider.PartToolInputDelta, ID: "tc-1", Delta: formattedToolJSON[:split]})
+	r.Observe(provider.StreamPart{Type: provider.PartToolInputDelta, ID: "tc-1", Delta: formattedToolJSON[split:]})
 	r.Observe(provider.StreamPart{Type: provider.PartToolInputEnd, ID: "tc-1"})
 
 	gen := r.Generation()
@@ -213,7 +214,7 @@ func TestStreamRecorder_ToolCallDeltas(t *testing.T) {
 	require.NotNil(t, call.ToolCall)
 	assert.Equal(t, "tc-1", call.ToolCall.ID)
 	assert.Equal(t, "lookup", call.ToolCall.Name)
-	assert.JSONEq(t, `{"q":"sf"}`, string(call.ToolCall.InputJSON))
+	assert.Equal(t, normalizedToolJSON, string(call.ToolCall.InputJSON))
 }
 
 func TestStreamRecorder_ProviderExecutedToolCall(t *testing.T) {
@@ -423,19 +424,21 @@ func TestStreamRecorder_ToolResult_PreservesRepeatedFinalResults(t *testing.T) {
 }
 
 func TestStreamRecorder_ToolCallFinalEvent(t *testing.T) {
-	// Some providers send PartToolCall with the consolidated Input instead of
-	// per-delta accumulation.
 	r := newRecorderForStreamTest()
+	r.Observe(provider.StreamPart{Type: provider.PartToolInputStart, ID: "tc-1", ToolName: "lookup"})
+	r.Observe(provider.StreamPart{Type: provider.PartToolInputDelta, ID: "tc-1", Delta: `{"q":"sf"}`})
+	r.Observe(provider.StreamPart{Type: provider.PartToolInputEnd, ID: "tc-1"})
 	r.Observe(provider.StreamPart{
 		Type:       provider.PartToolCall,
 		ToolCallID: "tc-1",
 		ToolName:   "lookup",
-		Input:      `{"q":"sf"}`,
+		Input:      formattedToolJSON,
 	})
 	gen := r.Generation()
 	require.Len(t, gen.Output, 1)
 	require.Len(t, gen.Output[0].Parts, 1)
-	assert.JSONEq(t, `{"q":"sf"}`, string(gen.Output[0].Parts[0].ToolCall.InputJSON))
+	require.NotNil(t, gen.Output[0].Parts[0].ToolCall)
+	assert.Equal(t, normalizedToolJSON, string(gen.Output[0].Parts[0].ToolCall.InputJSON))
 }
 
 func TestStreamRecorder_FirstChunkAt(t *testing.T) {
