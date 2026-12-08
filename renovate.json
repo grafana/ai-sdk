@@ -153,14 +153,6 @@
         "enabled": false
       },
       {
-        "description": "Hold major updates of the AI Gateway frontend lint stack: typescript-eslint supports TypeScript below 6.1, eslint-plugin-react supports ESLint up to 9, and @grafana/eslint-config sets a rule option that @stylistic/eslint-plugin 6 rejects",
-        "matchManagers": ["npm"],
-        "matchFileNames": ["ai-gateway/package.json"],
-        "matchPackageNames": ["typescript", "eslint", "@stylistic/eslint-plugin"],
-        "matchUpdateTypes": ["major"],
-        "enabled": false
-      },
-      {
         "description": "agento11y SDK bumps must rerun the middleware/agentobservability conformance suite. Disable auto-merge to force a human-reviewed CI check when the wire-format mapper changes.",
         "matchManagers": ["gomod"],
         "matchPackageNames": [
