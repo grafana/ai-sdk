@@ -53,13 +53,15 @@ export function parseComparisonErrors(output: string): string[] {
   return errors;
 }
 
-export function addRowErrors(result: RowResult, stage: Stage, errors: string[]) {
+export function addRowErrors(result: Pick<RowResult, "errors" | "stage">, stage: Stage, errors: string[]) {
   if (!errors.length) return;
   if (!result.errors.length) result.stage = stage;
   result.errors.push(...errors);
 }
 
-export function reconcile(rows: Row[], results: RowResult[]): string[] {
+export function reconcile(
+  rows: readonly { id: string }[], results: readonly Pick<RowResult, "id" | "outcome" | "invoked">[],
+): string[] {
   const expected = new Set(rows.map(row => row.id));
   const seen = new Set<string>();
   const errors: string[] = [];

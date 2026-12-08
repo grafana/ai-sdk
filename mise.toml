@@ -446,6 +446,10 @@ mise deps install --only test
 cd ai-gateway/test/providerwire-v4 && GATEWAY_REQUIRE_VERTEX_WITNESS=1 pnpm exec tsx --test --test-name-pattern='Vertex shared fixture replay' gateway-command.test.ts
 """
 
+[tasks.gateway-conformance]
+description = "Run and report selected Gateway conformance lanes (or all lanes with no selectors)"
+run = "pnpm --filter @ai-sdk/conformance-tools gateway:conformance"
+
 [tasks.test-conformance-gateway]
 description = "Run the full conformance matrix through the AI Gateway plugin in one Grafana stack"
 run = """

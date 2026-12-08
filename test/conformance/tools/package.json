@@ -12,6 +12,7 @@
     "test:ci": "tsx --test ci-workflow.test.mts",
     "test:gateway": "tsx --test gateway-*.test.mts generate.test.mts scenario.test.mts replay.test.mts",
     "gateway": "tsx gateway.mts",
+    "gateway:conformance": "tsx gateway-conformance.mts",
     "generate": "tsx generate.mts",
     "record": "tsx record.mts"
   },
@@ -27,6 +28,7 @@
     "@smithy/eventstream-codec": "4.5.2",
     "ai": "7.1.1",
     "ajv": "8.20.0",
+    "openai": "7.65.0",
     "yaml": "^2.7.0",
     "zod": "4.6.7"
   },
