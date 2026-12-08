@@ -3,10 +3,7 @@
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createAnthropic } from "@ai-sdk/anthropic";
-import { createOpenAI } from "@ai-sdk/openai";
-import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
-import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { createModel } from "./direct-model.mts";
 import { generateAnthropicStreamParts } from "./anthropic-stream-parts.mts";
 import { generateAnthropicUnary } from "./anthropic-unary.mts";
 import { generateOpenAICompatibleToolArguments } from "./openai-compatible-tool-arguments.mts";
@@ -18,21 +15,6 @@ import { replayRequestErrors, startReplay } from "./replay.mts";
 import { executeScenario } from "./scenario.mts";
 
 const CONFORMANCE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-
-export function createModel(providerName: string, modelID: string, baseURL: string) {
-  switch (providerName) {
-    case "anthropic":
-      return createAnthropic({ baseURL: `${baseURL}/v1`, apiKey: "test-api-key" })(modelID);
-    case "openai":
-      return createOpenAI({ baseURL: `${baseURL}/v1`, apiKey: "test-api-key" }).responses(modelID);
-    case "bedrock":
-      return createAmazonBedrock({ baseURL, apiKey: "test-api-key", region: "us-east-1" })(modelID);
-    case "openai-compatible":
-      return createOpenAICompatible({ name: "openai-compatible", baseURL: `${baseURL}/v1`, apiKey: "test-api-key", includeUsage: true, supportsStructuredOutputs: true })(modelID);
-    default:
-      throw new Error(`Unknown provider: ${providerName}`);
-  }
-}
 
 async function generateExpected(tc: TestCase) {
   const cfg = loadConfig(tc.dir);
@@ -103,6 +85,4 @@ async function main() {
   if (errors) throw new Error(`${errors} error(s) encountered`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch(error => { console.error(error); process.exitCode = 1; });
-}
+main().catch(error => { console.error(error); process.exitCode = 1; });

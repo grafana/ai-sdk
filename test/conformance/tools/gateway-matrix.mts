@@ -45,6 +45,20 @@ export function discoverMatrix(root: string, filter: { scenario?: string; client
   };
 }
 
+export function parseComparisonErrors(output: string): string[] {
+  const errors: unknown = JSON.parse(output);
+  if (!Array.isArray(errors) || !errors.every(error => typeof error === "string")) {
+    throw new Error("invalid comparison output: expected an array of strings");
+  }
+  return errors;
+}
+
+export function addRowErrors(result: RowResult, stage: Stage, errors: string[]) {
+  if (!errors.length) return;
+  if (!result.errors.length) result.stage = stage;
+  result.errors.push(...errors);
+}
+
 export function reconcile(rows: Row[], results: RowResult[]): string[] {
   const expected = new Set(rows.map(row => row.id));
   const seen = new Set<string>();

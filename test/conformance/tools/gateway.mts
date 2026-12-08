@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { parse } from "yaml";
 import { createSourceIdNormalizer, loadConfig } from "./common.mts";
-import { discoverMatrix, reconcile, runMatrix, summarize, type Client, type Row, type RowResult, type Stage } from "./gateway-matrix.mts";
+import { addRowErrors, discoverMatrix, parseComparisonErrors, reconcile, runMatrix, summarize, type Client, type Row, type RowResult, type Stage } from "./gateway-matrix.mts";
 import { backendKey, command, route, routePrefix, StackError, startStack, type Route, type Stack } from "./gateway-runtime.mts";
 import { loadReplayFixture, replayRequestErrors, startReplayServer, type ReplayFixture, type ReplayServer, type ReplaySession } from "./replay.mts";
 import { normalizeOpenAIApprovalToolCallIds, type ScenarioResult } from "./scenario.mts";
@@ -91,58 +91,57 @@ async function main() {
       const target = routes.get(row.id);
       const evidence: Record<string, unknown> = { route: target };
       let capture: ScenarioResult = { chunks: [], usage: [], object: null };
-      let stage: Stage = "harness";
+      let failureStage: Stage = "harness";
       const started = new Date();
       try {
         if (!replay || !fixture || !target) throw new Error(unrouted.get(row.id) ?? "row has no replay route");
         const rejection = stack!.rejected.get(row.provider);
         if (rejection) {
-          stage = "provider-setup";
+          failureStage = "provider-setup";
           evidence.startupLogs = rejection.evidence;
           throw new Error(`gateway rejected the ${row.provider} provider configuration at startup; client not invoked`);
         }
         if (!admitted.has(row.id)) throw new Error("row is missing from the admitted gateway catalog");
         session = replay.activate(row.id, fixture);
-        stage = "execution";
+        failureStage = "execution";
         const input = { operation: "execute", directory: row.dir, testCase: row, baseURL: `${stack!.url}${routePrefix}`, token: stack!.token, modelID: target.modelID };
         const options = { input, timeout: clientTimeout, signal: controller.signal, onSpawn: () => { result.invoked = true; } };
         const captured = row.client === "go"
           ? await command(binary, [], options)
           : await command(process.execPath, ["--import", "tsx", join(tools, "gateway-typescript.mts")], { ...options, cwd: tools });
-        stage = "harness";
+        failureStage = "harness";
         capture = JSON.parse(captured) as ScenarioResult;
         if (!Array.isArray(capture.chunks) || !Array.isArray(capture.usage)) throw new Error("invalid client capture");
         if (row.client === "go" && row.provider === "openai") {
           capture.chunks = normalizeOpenAIApprovalToolCallIds(row.provider, capture.chunks.map(createSourceIdNormalizer()));
         }
-        stage = "comparison";
       } catch (error) {
-        result.errors.push(String(error));
+        addRowErrors(result, failureStage, [String(error)]);
       } finally {
-        if (session) replay!.deactivate();
+        let replayCleanupError: string | undefined;
+        try { if (session) replay!.deactivate(); }
+        catch (error) { replayCleanupError = `deactivating replay: ${error}`; }
         evidence.capture = capture;
         evidence.requestCount = session?.requestCount ?? 0;
         evidence.requests = session?.requests ?? [];
         try {
-          const errors = JSON.parse(await command(binary, [], { input: { operation: "compare", testCase: row, result: capture, requests: session?.requests ?? [], gateway: true } })) as string[];
-          result.errors.push(...errors);
+          const output = await command(binary, [], { input: { operation: "compare", testCase: row, result: capture, requests: session?.requests ?? [], gateway: true } });
+          addRowErrors(result, "comparison", parseComparisonErrors(output));
         } catch (error) {
-          stage = "harness";
-          result.errors.push(`comparison failed: ${error}`);
+          addRowErrors(result, "harness", [`comparison failed: ${error}`]);
         }
-        const replayErrors = session ? replayRequestErrors(session) : [];
-        if (replayErrors.length) {
-          stage = "harness";
-          result.errors.push(...replayErrors);
-        }
+        if (replayCleanupError) addRowErrors(result, "harness", [replayCleanupError]);
+        if (session) addRowErrors(result, "harness", replayRequestErrors(session));
         if (result.invoked) {
           try { evidence.gatewayLogs = await stack!.logs(started, new Date()); }
-          catch (error) { result.errors.push(`collecting gateway logs: ${error}`); stage = "harness"; }
+          catch (error) { addRowErrors(result, "harness", [`collecting gateway logs: ${error}`]); }
           if (result.errors.length && !stopped && !(await stack!.alive())) stopped = `gateway stack stopped while running ${row.id}`;
         }
       }
-      result.stage = stage;
-      result.outcome = result.errors.length ? "failed" : "passed";
+      if (!result.errors.length) {
+        result.stage = "comparison";
+        result.outcome = "passed";
+      }
       save(result.artifact!, { result, ...evidence });
       return result;
     };

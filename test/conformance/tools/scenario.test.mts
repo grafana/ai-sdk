@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { command } from "./gateway-runtime.mts";
 import { discoverCases } from "./gateway-matrix.mts";
 import { loadConfig } from "./common.mts";
-import { createModel } from "./generate.mts";
+import { createModel } from "./direct-model.mts";
 import { replayRequestErrors, startReplay } from "./replay.mts";
 import { executeScenario } from "./scenario.mts";
 
