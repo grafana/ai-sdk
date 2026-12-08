@@ -5,10 +5,10 @@
 // A [Client] calls Grafana through the generated Grafana OpenAPI client and
 // adds what that client leaves to its user. Its transport authenticates each
 // request with a [Credentials] for the route namespace, never follows a
-// redirect, bounds the response, and turns every refusal, whether Grafana or a
-// proxy in front of it worded it as JSON or as short plain text, into a
-// document the generated client decodes, so that a status keeps its meaning.
-// The Client maps refusals to this package's sentinel errors.
+// redirect, and bounds the response. The Client maps the generated client's
+// typed refusals to this package's sentinel errors. An answer that is not a
+// Grafana JSON document, as a proxy's page is not, has no status the Client
+// can read, and is an error that is none of the sentinels.
 //
 // [ManagedAccount] sends the plugin's managed service account token, which
 // Grafana gives a plugin that declares `iam` permissions. [TokenExchange] sends

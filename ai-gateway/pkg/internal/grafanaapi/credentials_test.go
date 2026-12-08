@@ -22,7 +22,7 @@ func TestManagedAccount_ServesOnlyItsOrganization(t *testing.T) {
 		lookups.Add(1)
 		assert.Equal(t, "/api/user", r.URL.Path)
 		assert.Equal(t, "Bearer "+managedToken, r.Header.Get("Authorization"))
-		_, _ = w.Write([]byte(`{"orgId":1,"uid":"service-account:managed"}`))
+		writeJSON(w, `{"orgId":1,"uid":"service-account:managed"}`)
 	}))
 	defer server.Close()
 	credentials, err := grafanaapi.NewManagedAccount(server.URL, managedToken)
@@ -63,7 +63,7 @@ func TestManagedAccount_RetriesTheOrganizationLookupAfterAFailure(t *testing.T) 
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		_, _ = w.Write([]byte(`{"orgId":1}`))
+		writeJSON(w, `{"orgId":1}`)
 	}))
 	defer server.Close()
 	credentials, err := grafanaapi.NewManagedAccount(server.URL, managedToken)
@@ -87,7 +87,7 @@ func TestManagedAccount_ASlowLookupDoesNotBlockOtherRequests(t *testing.T) {
 		case <-r.Context().Done():
 			return
 		}
-		_, _ = w.Write([]byte(`{"orgId":1}`))
+		writeJSON(w, `{"orgId":1}`)
 	}))
 	defer server.Close()
 	defer close(release)
@@ -114,7 +114,7 @@ func TestManagedAccount_ASlowLookupDoesNotBlockOtherRequests(t *testing.T) {
 }
 
 func TestManagedAccount_RejectsAnOrganizationlessAnswer(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"uid":"x"}`)) }))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, `{"uid":"x"}`) }))
 	defer server.Close()
 	credentials, err := grafanaapi.NewManagedAccount(server.URL, managedToken)
 	require.NoError(t, err)

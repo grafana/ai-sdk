@@ -122,11 +122,15 @@ The Gateway SHALL cap live keys at ten per user, counting tokens that have neith
 - **THEN** the request SHALL be refused as invalid before any Grafana call
 
 ### Requirement: Grafana's expiry limits are surfaced
-When Grafana refuses a token with a `400` whose message names the token's expiration, because of its instance limits on token lifetime, the Gateway SHALL answer `400` `expiry_refused` with Grafana's own message, whether Grafana words it as JSON or as short plain text. Any other Grafana refusal of a token SHALL NOT be reported as an expiry refusal. The Gateway SHALL create no token.
+When Grafana refuses a token with a `400` whose message names the token's expiration, because of its instance limits on token lifetime, the Gateway SHALL answer `400` `expiry_refused` with Grafana's own message, bounded and with no markup or control characters. A refusal that Grafana does not word as a JSON document, as an error page of a proxy in front of Grafana or the one expiry refusal that Grafana words as plain text, SHALL be reported as a failure of Grafana, `502` `grafana_unavailable`, not as an expiry refusal. Any other Grafana refusal of a token SHALL NOT be reported as an expiry refusal. The Gateway SHALL create no token.
 
 #### Scenario: Instance requires an expiry
-- **WHEN** Grafana requires an expiry that the request did not set, or caps it below the request's
+- **WHEN** Grafana requires an expiry that the request did not set, or caps it below the request's, and words the refusal as a JSON document
 - **THEN** the user SHALL see Grafana's message and no key SHALL exist
+
+#### Scenario: Refusal that is not a JSON document
+- **WHEN** Grafana, or a proxy in front of it, refuses a request with a body that is not a JSON document
+- **THEN** the user SHALL get a `502` `grafana_unavailable` document without Grafana's text, and no key SHALL exist
 
 ### Requirement: Creation and revocation are audited
 Each creation and revocation SHALL be logged as a structured event with the actor's typed user UID, the namespace, the service account's name and ID and the token ID. Failed creation and revocation SHALL be logged with a closed failure class and without Grafana's message. No record SHALL contain a token or a Grafana credential.

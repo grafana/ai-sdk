@@ -69,7 +69,8 @@ type Grafana struct {
 	MaxSecondsToLive int64
 	// TokenExpirationDayLimit, when positive, is the instance's token
 	// expiration day limit: a token without a life, or with a longer one, is
-	// refused with the plain-text body Grafana answers with.
+	// refused, the first with a JSON document and the second, as Grafana does,
+	// with plain text.
 	TokenExpirationDayLimit int
 	// Now returns the time; nil means time.Now.
 	Now func() time.Time
@@ -409,7 +410,7 @@ func (g *Grafana) createToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if g.TokenExpirationDayLimit > 0 {
 		if body.SecondsToLive == 0 {
-			plain(w, http.StatusBadRequest, "Cannot create token with no expiration date when service_accounts.token_expiration_day_limit is set")
+			message(w, http.StatusBadRequest, "Cannot create token with no expiration date when service_accounts.token_expiration_day_limit is set")
 			return
 		}
 		if body.SecondsToLive > int64(g.TokenExpirationDayLimit)*24*3600 {

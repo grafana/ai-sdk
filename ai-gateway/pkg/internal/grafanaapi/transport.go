@@ -1,12 +1,9 @@
 package grafanaapi
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"path"
@@ -21,8 +18,6 @@ import (
 	"github.com/grafana/grafana-openapi-client-go/client/access_control"
 	"github.com/grafana/grafana-openapi-client-go/models"
 )
-
-var errResponseTooLarge = errors.New("the response is too large")
 
 type namespaceKey struct{}
 
@@ -64,11 +59,10 @@ func newAPI(baseURL string, httpClient *http.Client, authenticate func(*http.Req
 	return gclient.New(api, nil, strfmt.Default), nil
 }
 
-// transport authenticates each request and bounds the response. The generated
-// client picks its decoder by Content-Type and decodes a refusal into a JSON
-// document, so the transport answers every request as JSON, whatever Grafana, or
-// a proxy in front of it, said: a body that is not JSON is a failure to decode,
-// and a refusal in plain text keeps its status and short message.
+// transport authenticates each request and bounds the response. It leaves the
+// answer as it is: the generated client decodes Grafana's JSON documents, and
+// an answer that is not one, as from a proxy in front of Grafana, is a failure
+// to decode.
 type transport struct {
 	next         http.RoundTripper
 	authenticate func(*http.Request) error
@@ -83,87 +77,31 @@ func (t *transport) RoundTrip(request *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return refusalDocument(response), nil
-	}
-	response.Body = &limitedBody{ReadCloser: response.Body, left: maxResponseBytes}
-	response.Header.Set("Content-Type", runtime.JSONMime)
+	response.Body = http.MaxBytesReader(nil, response.Body, maxResponseBytes)
 	return response, nil
 }
 
-// limitedBody fails, rather than truncates, a body that is longer than the
-// limit.
-type limitedBody struct {
-	io.ReadCloser
-	left int64
-}
-
-func (b *limitedBody) Read(p []byte) (int, error) {
-	if b.left <= 0 {
-		var extra [1]byte
-		n, err := b.ReadCloser.Read(extra[:])
-		if n > 0 {
-			return 0, errResponseTooLarge
-		}
-		return 0, err
-	}
-	if int64(len(p)) > b.left {
-		p = p[:b.left]
-	}
-	n, err := b.ReadCloser.Read(p)
-	b.left -= int64(n)
-	return n, err
-}
-
-// refusalDocument replaces the body of a response that is not a success with
-// {"message": ...}, holding the short plain text Grafana gave, if any.
-func refusalDocument(response *http.Response) *http.Response {
-	raw, _ := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes))
-	_ = response.Body.Close()
-	message := errorMessage(raw)
-	document, _ := json.Marshal(models.ErrorResponseBody{Message: &message})
-	response.Body = io.NopCloser(bytes.NewReader(document))
-	response.ContentLength = int64(len(document))
-	response.Header.Set("Content-Type", runtime.JSONMime)
-	response.Header.Del("Content-Length")
-	response.Header.Del("Content-Encoding")
-	return response
-}
-
-// errorMessage is Grafana's short message: the message of a JSON error
-// document, or a short plain-text body, which is how Grafana, or a proxy in
-// front of it, words some refusals. Markup and control characters are never a
-// message, whichever way it is worded.
-func errorMessage(raw []byte) string {
-	var parsed struct {
-		Message string `json:"message"`
-	}
-	message := strings.TrimSpace(string(raw))
-	if json.Unmarshal(raw, &parsed) == nil {
-		message = strings.TrimSpace(parsed.Message)
-	}
-	if !isPlainText(message) {
+// relayable is Grafana's short message as the Gateway may pass it on: markup
+// and control characters are never a message, and it is cut at a bound.
+func relayable(text string) string {
+	text = strings.TrimSpace(text)
+	if !utf8.ValidString(text) || strings.ContainsFunc(text, func(r rune) bool { return r == '<' || unicode.IsControl(r) }) {
 		return ""
 	}
-	if len(message) > maxErrorMessageBytes {
-		message = strings.ToValidUTF8(message[:maxErrorMessageBytes], "")
+	if len(text) > maxErrorMessageBytes {
+		text = strings.ToValidUTF8(text[:maxErrorMessageBytes], "")
 	}
-	return message
+	return text
 }
 
-func isPlainText(text string) bool {
-	return utf8.ValidString(text) && !strings.ContainsFunc(text, func(r rune) bool { return r == '<' || unicode.IsControl(r) })
-}
-
-// statusOnly makes an operation succeed on any success status without
-// decoding the body, and leaves the generated reader to the failures.
+// statusOnly makes an operation read nothing but the status: any success is a
+// success, whatever its body, and any other status is a failure of that status.
 func statusOnly(operation *runtime.ClientOperation) {
-	failures := operation.Reader
-	operation.Reader = runtime.ClientResponseReaderFunc(func(response runtime.ClientResponse, consumer runtime.Consumer) (any, error) {
+	operation.Reader = runtime.ClientResponseReaderFunc(func(response runtime.ClientResponse, _ runtime.Consumer) (any, error) {
 		if response.Code() >= http.StatusOK && response.Code() < http.StatusMultipleChoices {
 			return access_control.NewGetAccessControlStatusOK(), nil
 		}
-		return failures.ReadResponse(response, consumer)
+		return nil, runtime.NewAPIError(operation.ID, response, response.Code())
 	})
 }
 
@@ -211,7 +149,7 @@ func mapError(err error, known refusal) error {
 	case errors.As(err, &refused):
 		message := ""
 		if payload := refused.GetPayload(); payload != nil {
-			message = value(payload.Message)
+			message = relayable(value(payload.Message))
 		}
 		return statusError(refused.Code(), message, known)
 	case errors.As(err, &unexpected):

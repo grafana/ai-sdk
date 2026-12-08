@@ -27,6 +27,11 @@ const (
 
 var invokerRole = grafanafake.KnownRoles[0]
 
+func writeJSON(w http.ResponseWriter, body string) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(body))
+}
+
 func newClient(t *testing.T, fake *grafanafake.Grafana) *grafanaapi.Client {
 	t.Helper()
 	return newClientAt(t, fake.URL())
@@ -143,7 +148,7 @@ func TestClient_RoleAssignmentAvailable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/user" {
-					_, _ = w.Write([]byte(`{"orgId":1}`))
+					writeJSON(w, `{"orgId":1}`)
 					return
 				}
 				w.WriteHeader(tc.status)
@@ -169,6 +174,7 @@ func TestClient_RoleAssignmentAvailableIgnoresTheBody(t *testing.T) {
 		{name: "a number", status: http.StatusOK, contentType: "application/json", body: `1`, want: true},
 		{name: "text", status: http.StatusOK, contentType: "text/plain", body: `ok`, want: true},
 		{name: "no content", status: http.StatusNoContent, want: true},
+		{name: "Grafana OSS, which answers a JSON 404", status: http.StatusNotFound, contentType: "application/json", body: `{"message":"Not found"}`},
 		{name: "a plain-text 404 from a proxy", status: http.StatusNotFound, contentType: "text/plain", body: "404 page not found\n"},
 		{name: "an HTML 404 from a proxy", status: http.StatusNotFound, contentType: "text/html", body: "<html>not found</html>"},
 		{name: "a plain-text 403 from a proxy", status: http.StatusForbidden, contentType: "text/plain", body: "RBAC: access denied", want: true},
@@ -200,14 +206,14 @@ func TestClient_ReadsWhatTheChecksNeed(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/serviceaccounts/search"):
-			_, _ = w.Write([]byte(`{"totalCount":1,"serviceAccounts":[{"id":7,"uid":"u","name":"n","login":"sa-1-n","orgId":2,"role":"Editor","isDisabled":true,"isExternal":true,"tokens":1}]}`))
+			writeJSON(w, `{"totalCount":1,"serviceAccounts":[{"id":7,"uid":"u","name":"n","login":"sa-1-n","orgId":2,"role":"Editor","isDisabled":true,"isExternal":true,"tokens":1}]}`)
 		case strings.HasSuffix(r.URL.Path, "/tokens"):
 			_, _ = w.Write([]byte(`[
 				{"id":1,"name":"used","created":"2026-01-01T00:00:00Z","lastUsedAt":"2026-01-02T03:04:05Z","expiration":"2026-02-01T00:00:00Z","hasExpired":true,"isRevoked":true},
 				{"id":2,"name":"unused","created":"2026-01-01T00:00:00Z","lastUsedAt":null,"expiration":null,"hasExpired":false,"isRevoked":null}
 			]`))
 		case strings.HasSuffix(r.URL.Path, "/roles"):
-			_, _ = w.Write([]byte(`[{"uid":"fixed_abc","name":"fixed:aigateway:modelinvoker","version":1,"created":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z"}]`))
+			writeJSON(w, `[{"uid":"fixed_abc","name":"fixed:aigateway:modelinvoker","version":1,"created":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z"}]`)
 		}
 	}))
 	defer server.Close()
@@ -310,7 +316,7 @@ func TestClient_DoesNotFollowRedirectsOrLeakTheToken(t *testing.T) {
 	defer target.Close()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/user" {
-			_, _ = w.Write([]byte(`{"orgId":1}`))
+			writeJSON(w, `{"orgId":1}`)
 			return
 		}
 		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusTemporaryRedirect)
@@ -333,8 +339,9 @@ func TestClient_DoesNotFollowRedirectsOrLeakTheToken(t *testing.T) {
 }
 
 func TestClient_BoundsAndDescribesFailures(t *testing.T) {
-	respond := func(status int, body string) *grafanaapi.Client {
+	answer := func(contentType string, status int, body string) *grafanaapi.Client {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", contentType)
 			w.WriteHeader(status)
 			_, _ = w.Write([]byte(body))
 		}))
@@ -343,6 +350,7 @@ func TestClient_BoundsAndDescribesFailures(t *testing.T) {
 		require.NoError(t, err)
 		return client
 	}
+	respond := func(status int, body string) *grafanaapi.Client { return answer("application/json", status, body) }
 	t.Run("Grafana's message is relayed, bounded", func(t *testing.T) {
 		client := respond(http.StatusBadRequest, `{"message":"`+strings.Repeat("x", 1000)+`"}`)
 		_, err := client.CreateToken(t.Context(), namespace, 1, "key", 0)
@@ -362,15 +370,29 @@ func TestClient_BoundsAndDescribesFailures(t *testing.T) {
 		_, err := client.ListTokens(t.Context(), namespace, 1)
 		require.EqualError(t, err, "grafanaapi: Grafana answered 500")
 	})
-	t.Run("markup is never a message", func(t *testing.T) {
-		client := respond(http.StatusInternalServerError, "<html>private</html>")
-		_, err := client.ListTokens(t.Context(), namespace, 1)
-		require.EqualError(t, err, "grafanaapi: Grafana answered 500")
+	t.Run("an answer that is not a JSON document has no status of its own", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, contentType, body string
+			status                  int
+		}{
+			{"a proxy's HTML page", "text/html", "<html>private</html>", http.StatusNotFound},
+			{"plain text", "text/plain", "RBAC: access denied", http.StatusForbidden},
+			{"text that Grafana words as a refusal of the expiry", "text/plain; charset=utf-8", "The expiration date input exceeds the limit for service account access tokens expiration date", http.StatusBadRequest},
+			{"JSON without its type", "text/plain", `{"message":"private detail"}`, http.StatusUnauthorized},
+		} {
+			_, err := answer(tc.contentType, tc.status, tc.body).CreateToken(t.Context(), namespace, 1, "key", 0)
+			require.Error(t, err, tc.name)
+			for _, sentinel := range []error{grafanaapi.ErrNotFound, grafanaapi.ErrForbidden, grafanaapi.ErrUnauthorized, grafanaapi.ErrExpiryRefused, grafanaapi.ErrAlreadyExists} {
+				assert.NotErrorIs(t, err, sentinel, tc.name)
+			}
+			assert.NotContains(t, err.Error(), "private", tc.name)
+		}
 	})
-	t.Run("a refusal over the bound keeps its status", func(t *testing.T) {
-		client := respond(http.StatusForbidden, strings.Repeat("x", 2<<20))
+	t.Run("a refusal over the bound is a failure of the bound", func(t *testing.T) {
+		client := respond(http.StatusForbidden, `{"message":"`+strings.Repeat("x", 2<<20)+`"}`)
 		_, err := client.ListTokens(t.Context(), namespace, 1)
-		require.ErrorIs(t, err, grafanaapi.ErrForbidden)
+		var tooLarge *http.MaxBytesError
+		require.ErrorAs(t, err, &tooLarge)
 		assert.Less(t, len(err.Error()), 1024)
 	})
 	t.Run("a response of exactly the bound is read", func(t *testing.T) {
@@ -379,13 +401,6 @@ func TestClient_BoundsAndDescribesFailures(t *testing.T) {
 		client := respond(http.StatusOK, `{"totalCount":0,"serviceAccounts":[]}`+padding)
 		_, err := client.SearchServiceAccounts(t.Context(), namespace, "x")
 		require.NoError(t, err)
-	})
-	t.Run("a short plain-text refusal of the expiry", func(t *testing.T) {
-		const message = "Cannot create token with no expiration date when service_accounts.token_expiration_day_limit is set"
-		client := respond(http.StatusBadRequest, message+"\n")
-		_, err := client.CreateToken(t.Context(), namespace, 1, "key", 0)
-		require.ErrorIs(t, err, grafanaapi.ErrExpiryRefused)
-		assert.EqualError(t, err, grafanaapi.ErrExpiryRefused.Error()+": "+message)
 	})
 	t.Run("a JSON refusal of the expiry", func(t *testing.T) {
 		client := respond(http.StatusBadRequest, `{"message":"Number of seconds before expiration should be set"}`)
@@ -426,14 +441,15 @@ func TestClient_BoundsAndDescribesFailures(t *testing.T) {
 		require.EqualError(t, err, "grafanaapi: Grafana answered 400")
 	})
 	t.Run("control characters are never a message", func(t *testing.T) {
-		client := respond(http.StatusBadRequest, "bad\x00request")
+		client := respond(http.StatusBadRequest, `{"message":"bad\u0000request expiration"}`)
 		_, err := client.CreateToken(t.Context(), namespace, 1, "key", 0)
 		require.EqualError(t, err, "grafanaapi: Grafana answered 400")
 	})
 	t.Run("an oversized response", func(t *testing.T) {
 		client := respond(http.StatusOK, `{"serviceAccounts":[],"x":"`+strings.Repeat("y", 2<<20)+`"}`)
 		_, err := client.SearchServiceAccounts(t.Context(), namespace, "x")
-		require.ErrorContains(t, err, "the response is too large")
+		var tooLarge *http.MaxBytesError
+		require.ErrorAs(t, err, &tooLarge)
 	})
 	t.Run("a response that is not JSON", func(t *testing.T) {
 		client := respond(http.StatusOK, `not json`)
@@ -493,7 +509,7 @@ func TestClient_BaseURLPathPrefixesEveryRequest(t *testing.T) {
 			var path atomic.Value
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				path.Store(r.URL.Path)
-				_, _ = w.Write([]byte(`{"totalCount":0,"serviceAccounts":[]}`))
+				writeJSON(w, `{"totalCount":0,"serviceAccounts":[]}`)
 			}))
 			defer server.Close()
 			client, err := grafanaapi.NewClient(server.URL+tc.prefix, nil, stubCredentials{})
@@ -509,7 +525,7 @@ func TestManagedAccount_LooksUpItsOrganizationUnderAPathPrefix(t *testing.T) {
 	var path atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path.Store(r.URL.Path)
-		_, _ = w.Write([]byte(`{"orgId":1}`))
+		writeJSON(w, `{"orgId":1}`)
 	}))
 	defer server.Close()
 	credentials, err := grafanaapi.NewManagedAccount(server.URL+"/grafana/", managedToken)

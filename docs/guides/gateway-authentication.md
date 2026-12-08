@@ -529,7 +529,10 @@ creates keys; the cap bounds how many they hold.
 If your Grafana limits how long tokens may live (`api_key_max_seconds_to_live`
 or `[service_accounts] token_expiration_day_limit`), Grafana may refuse a key
 without an expiry or with a long one. The Gateway then answers `400`
-`expiry_refused` with Grafana's message and creates nothing.
+`expiry_refused` with Grafana's message and creates nothing. Grafana words one
+of these refusals, an expiry beyond `token_expiration_day_limit`, as plain text
+that the Gateway cannot read as a refusal, so it answers `502`
+`grafana_unavailable`; choose a shorter expiry.
 
 ### Keys outlive their owner's access
 
@@ -632,6 +635,7 @@ that discovery is unsupported with your own key.
 | `403` `forbidden` on a key route | The caller is not a signed-in user, or the namespace is not the organization or stack the Gateway's credentials serve. |
 | `409` `key_limit` or `account_unusable` | The user holds the most live keys, or the user's service account cannot be used: an administrator changed or disabled it or gave it another role, or Grafana refused its name because another account has the same login once lowercased. The Gateway does not touch such an account. |
 | `502` `grafana_denied` on a key route | Grafana refused the Gateway's own service account. Check the permissions its plugin declares. |
+| `502` `grafana_unavailable` on a key route | Grafana could not complete the request: it did not answer, answered with something that is not a Grafana JSON document (a wrong `grafana_api_url` or a proxy's page), or refused an expiry beyond `token_expiration_day_limit` in plain text. |
 
 Grafana answers some of these before the request reaches the Gateway, in its own
 error format rather than a Gateway error. The Go client reports them as
