@@ -57,6 +57,31 @@
       "addToNav": true
     }
   ],
+  "iam": {
+    "permissions": [
+      { "action": "serviceaccounts:create" },
+      { "action": "serviceaccounts:read", "scope": "serviceaccounts:*" },
+      { "action": "serviceaccounts:write", "scope": "serviceaccounts:*" },
+      { "action": "users.roles:read", "scope": "users:*" },
+      { "action": "users.roles:add", "scope": "permissions:type:delegate" },
+      { "action": "plugins.app:access", "scope": "plugins:id:%PLUGIN_ID%" },
+      { "action": "aigateway.ext.grafana.app/modelcatalogs:get" },
+      { "action": "aigateway.ext.grafana.app/modelcatalogs/chat-completions:get" },
+      { "action": "aigateway.ext.grafana.app/modelcatalogs/config:get" },
+      { "action": "aigateway.ext.grafana.app/modelcatalogs/language-model:get" },
+      { "action": "aigateway.ext.grafana.app/modelcatalogs/messages:get" }
+    ]
+  },
+  "roles": [
+    {
+      "role": {
+        "name": "Coding agent access",
+        "description": "Access the AI Gateway app API as a coding-agent service account.",
+        "permissions": [{ "action": "plugins.app:access", "scope": "plugins:id:%PLUGIN_ID%" }]
+      },
+      "grants": []
+    }
+  ],
   "dependencies": {
     "grafanaDependency": ">=13.3.0-0",
     "plugins": []

@@ -34,6 +34,7 @@ func TestManifest_DeclaresGatewayRoutesAndKinds(t *testing.T) {
 	assert.Equal(t, "v1alpha1", version.Name)
 	assert.True(t, version.Served)
 	assert.Equal(t, map[string][]string{
+		"/namespaces/{namespace}/coding-agent-keys":                        {http.MethodGet, http.MethodPost, http.MethodDelete},
 		"/namespaces/{namespace}/config":                                   {http.MethodGet},
 		"/namespaces/{namespace}/language-model":                           {http.MethodPost},
 		"/namespaces/{namespace}/v1/chat/completions":                      {http.MethodPost},

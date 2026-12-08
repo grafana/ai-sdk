@@ -1,0 +1,183 @@
+package codingagentkeys
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"log/slog"
+	"slices"
+	"time"
+)
+
+const basicRoleNone = "None"
+
+var (
+	// ErrPermissionDenied means the issuer cannot serve the requested namespace.
+	ErrPermissionDenied = errors.New("coding agent keys: permission denied")
+	// ErrAccountUnusable means the account does not match the required identity or roles.
+	ErrAccountUnusable = errors.New("coding agent keys: service account has an unexpected name or role")
+	// ErrUnsupported means the environment cannot issue coding-agent keys.
+	ErrUnsupported = errors.New("coding agent keys: unsupported")
+)
+
+// Issuer resolves the Grafana credentials for an authorized route namespace.
+type Issuer func(ctx context.Context, namespace string) (Grafana, error)
+
+// Grafana is the issuer's account, role and token API in one organization.
+type Grafana interface {
+	FindAccount(context.Context, string) (Account, error)
+	CreateAccount(context.Context, string) (Account, error)
+	Roles(context.Context, int64) ([]string, error)
+	AddRole(context.Context, int64, string) error
+	Tokens(context.Context, int64) ([]Token, error)
+	CreateToken(context.Context, int64, string) (string, error)
+	DeleteToken(context.Context, int64, int64) error
+}
+
+// Account is the identity and basic role of a Grafana service account.
+type Account struct {
+	ID         int64
+	Name, Role string
+}
+
+// Key is the public metadata for the current token.
+type Key struct {
+	CreatedAt  time.Time  `json:"createdAt"`
+	LastUsedAt *time.Time `json:"lastUsedAt"`
+}
+
+// Token is Grafana's token record without the secret.
+type Token struct {
+	Key
+	ID               int64
+	Expired, Revoked bool
+}
+
+// Service manages a verified user's coding-agent key.
+type Service struct {
+	issuer Issuer
+	roles  [2]string
+	logger *slog.Logger
+}
+
+// New creates a key service. A nil issuer means key management is unsupported.
+func New(issuer Issuer, group, pluginID string, logger *slog.Logger) *Service {
+	return &Service{issuer: issuer, logger: logger, roles: [2]string{
+		"fixed:" + group + ":aigateway:modelinvoker",
+		"plugins:" + pluginID + ":coding-agent-access",
+	}}
+}
+
+func (s *Service) account(ctx context.Context, namespace, uid string, create bool) (Grafana, Account, error) {
+	if s.issuer == nil {
+		return nil, Account{}, ErrUnsupported
+	}
+	api, err := s.issuer(ctx, namespace)
+	if err != nil {
+		return nil, Account{}, err
+	}
+	name := "coding-agent-" + uid
+	account, err := api.FindAccount(ctx, name)
+	if err != nil {
+		return nil, Account{}, err
+	}
+	if account.ID == 0 {
+		if !create {
+			return api, Account{}, nil
+		}
+		account, err = api.CreateAccount(ctx, name)
+		if err != nil {
+			return nil, Account{}, err
+		}
+	}
+	if account.ID < 1 || account.Name != name || account.Role != basicRoleNone {
+		return nil, Account{}, ErrAccountUnusable
+	}
+	roles, err := api.Roles(ctx, account.ID)
+	if err != nil {
+		return nil, Account{}, err
+	}
+	for _, role := range roles {
+		if !slices.Contains(s.roles[:], role) {
+			return nil, Account{}, ErrAccountUnusable
+		}
+	}
+	if create {
+		for _, role := range s.roles {
+			if !slices.Contains(roles, role) {
+				if err := api.AddRole(ctx, account.ID, roleUID(role)); err != nil {
+					return nil, Account{}, err
+				}
+			}
+		}
+	}
+	return api, account, nil
+}
+
+// View returns the newest unexpired, unrevoked key, or nil if none exists.
+func (s *Service) View(ctx context.Context, namespace, uid string) (*Key, error) {
+	api, account, err := s.account(ctx, namespace, uid, false)
+	if err != nil || account.ID == 0 {
+		return nil, err
+	}
+	tokens, err := api.Tokens(ctx, account.ID)
+	if err != nil {
+		return nil, err
+	}
+	var newest *Token
+	for _, token := range tokens {
+		if !token.Expired && !token.Revoked && (newest == nil || token.CreatedAt.After(newest.CreatedAt) ||
+			(token.CreatedAt.Equal(newest.CreatedAt) && token.ID > newest.ID)) {
+			newest = &token
+		}
+	}
+	if newest == nil {
+		return nil, nil
+	}
+	return &newest.Key, nil
+}
+
+// Create revokes prior tokens before issuing a replacement. It returns the secret once.
+func (s *Service) Create(ctx context.Context, namespace, uid string) (string, error) {
+	api, account, err := s.account(ctx, namespace, uid, true)
+	if err != nil {
+		return "", err
+	}
+	if err := deleteTokens(ctx, api, account.ID); err != nil {
+		return "", err
+	}
+	token, err := api.CreateToken(ctx, account.ID, "coding-agent-"+rand.Text())
+	if err != nil {
+		return "", err
+	}
+	s.logger.InfoContext(ctx, "coding agent key created", "actor", "user:"+uid, "namespace", namespace, "account", account.Name)
+	return token, nil
+}
+
+// Revoke deletes all tokens for the caller's key without deleting the account.
+func (s *Service) Revoke(ctx context.Context, namespace, uid string) error {
+	api, account, err := s.account(ctx, namespace, uid, false)
+	if err != nil {
+		return err
+	}
+	if account.ID != 0 {
+		if err := deleteTokens(ctx, api, account.ID); err != nil {
+			return err
+		}
+	}
+	s.logger.InfoContext(ctx, "coding agent key revoked", "actor", "user:"+uid, "namespace", namespace, "account", "coding-agent-"+uid)
+	return nil
+}
+
+func deleteTokens(ctx context.Context, api Grafana, accountID int64) error {
+	tokens, err := api.Tokens(ctx, accountID)
+	if err != nil {
+		return err
+	}
+	for _, token := range tokens {
+		if err := api.DeleteToken(ctx, accountID, token.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}

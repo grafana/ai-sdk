@@ -1,0 +1,48 @@
+## ADDED Requirements
+
+### Requirement: Own coding-agent key
+
+The Gateway SHALL expose GET, POST and DELETE on `/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/{namespace}/coding-agent-keys`. Grafana SHALL check catalog invoke permission before the route runs. The Gateway SHALL only accept a verified user whose identity covers the namespace. It SHALL derive the service account name `coding-agent-<user UID>` within the issuing stack and organization, without accepting an owner, account or token ID from the caller.
+
+#### Scenario: No key or existing key
+
+- **WHEN** an authorized user views their key
+- **THEN** GET SHALL return 200 with `{"key":null}` if there is no usable key, or a key object with `createdAt` and nullable `lastUsedAt` timestamps
+- **AND** the result SHALL expose no token secret
+
+#### Scenario: Refused caller
+
+- **WHEN** the caller lacks catalog invoke permission or is not a verified user
+- **THEN** the request SHALL be refused before issuer work
+
+### Requirement: Least-privilege issuance and rotation
+
+The Gateway SHALL use a Grafana service account with basic role None, the model invoker fixed role and the Gateway-only app-access role. It SHALL refuse accounts with another basic or assigned role. On create it SHALL add missing roles, remove no roles, and delete existing tokens before minting a non-expiring replacement. POST SHALL return the token once with 201 and `Cache-Control: no-store`. The Gateway SHALL NOT store or log the minted token and SHALL audit each successful create.
+
+#### Scenario: Rotation
+
+- **WHEN** an authorized user successfully creates a key
+- **THEN** the response SHALL contain the new credential as `{"token":"…"}` and previously listed tokens SHALL no longer work
+
+#### Scenario: Overlapping creates
+
+- **WHEN** concurrent creates leave multiple tokens
+- **THEN** GET SHALL show the newest usable token's metadata and the next successful create or revoke SHALL remove the old tokens
+
+### Requirement: Key revocation
+
+DELETE SHALL remove all tokens on the caller's account and return 204 even if none exist. The Gateway SHALL audit each successful revoke and SHALL NOT delete the account.
+
+#### Scenario: Revoking twice
+
+- **WHEN** the caller successfully revokes their key and then repeats the request
+- **THEN** both requests SHALL return 204 and the service account SHALL remain
+
+### Requirement: Issuer availability and errors
+
+Self-hosted issuance SHALL use the plugin's managed service account and refuse other organizations. Cloud issuance SHALL use the stack URL obtained from Grafana.com and a credential exchanged from the Gateway's access policy for that namespace. Gateway error responses SHALL be JSON `{code,message}`: 403 `permission_denied`, 409 `account_unusable`, 501 `unsupported`, or 502 `grafana_error`. Grafana's own refusal response is independent of this contract.
+
+#### Scenario: Issuance is not configured or not supported
+
+- **WHEN** an authorized user calls an environment without issuer configuration or in Grafana OSS
+- **THEN** the Gateway SHALL return 501 `unsupported` and issue no token

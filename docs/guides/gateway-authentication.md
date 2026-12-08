@@ -450,6 +450,49 @@ can also show a qualified hint when an observed publisher row maps to a
 documented Claude ID at the saved location. Eligible qualified selectors work
 even if discovery can't list them.
 
+## Manage a coding-agent key
+
+A signed-in user who can invoke a stack catalog can manage their key at
+`/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/{namespace}/coding-agent-keys`.
+GET shows whether a key exists and its creation and last-used times. POST
+returns the new token once; save it securely and send it as the Grafana bearer
+token on catalog requests. DELETE revokes the key. Neither mutation takes a
+body. The account has basic role None, the model invoker role and access to the
+Gateway app. The key isn't restricted to one catalog. Namespace inference still
+follows the existing policy for service accounts: configured models on
+self-hosted Grafana, or request-supplied provider keys on Grafana Cloud.
+
+Rotation revokes the old token before minting the new one. If minting fails,
+retry creation; the old token no longer works. Avoid overlapping creates; the
+next successful create replaces any tokens they leave behind. Keys don't expire
+and losing catalog access doesn't revoke them. For offboarding, an
+administrator should find `coding-agent-<user UID>` in Grafana and revoke its
+tokens. Successful create and revoke operations are logged without the secret.
+
+### Enable key issuance
+
+On self-hosted Enterprise, enable `externalServiceAccounts` and
+`[auth] managed_service_accounts_enabled` so Grafana provides the Gateway its
+managed service account. That account only manages keys in the default org.
+An instance that requires tokens to expire cannot mint these non-expiring keys.
+OSS cannot assign the required roles and returns `501 unsupported`; use a
+manually provisioned Grafana service account instead.
+
+In Cloud, the Gateway deployment must configure `grafana_com_api_url`
+(`GF_PLUGIN_GRAFANA_COM_API_URL`, base URL including `/api`) and
+`grafana_com_api_token` (`GF_PLUGIN_GRAFANA_COM_API_TOKEN`, read-only instance
+lookup credential). It also needs `GF_API_ACCESS_TOKEN_EXCHANGE_URL` and
+`GF_API_ACCESS_CAP_TOKEN` with exchange audience `grafana`. Without this
+configuration, key management returns `501 unsupported`.
+
+The issuer needs `serviceaccounts:create`, `serviceaccounts:read` and
+`serviceaccounts:write` on `serviceaccounts:*`, `users.roles:read` on
+`users:*`, and `users.roles:add` with `permissions:type:delegate`. To
+delegate the two roles, it also needs all of the model invoker's permissions
+and `plugins.app:access` on `plugins:id:grafana-aigateway-app`. The plugin
+declares these for its self-hosted identity; the Cloud deployment grants the
+equivalent. Neither issuer needs to remove roles or delete service accounts.
+
 ## Get your service allowed in Grafana Cloud
 
 In Grafana Cloud, the Gateway gives its configured models only to the services
