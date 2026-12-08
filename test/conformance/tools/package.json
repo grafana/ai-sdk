@@ -14,15 +14,15 @@
     "record": "tsx record.mts"
   },
   "dependencies": {
-    "@ai-sdk/amazon-bedrock": "5.0.150",
-    "@ai-sdk/anthropic": "4.0.111",
-    "@ai-sdk/google-vertex": "5.0.149",
-    "@ai-sdk/openai": "4.0.125",
-    "@ai-sdk/openai-compatible": "3.0.96",
+    "@ai-sdk/amazon-bedrock": "5.0.151",
+    "@ai-sdk/anthropic": "4.0.112",
+    "@ai-sdk/google-vertex": "5.0.150",
+    "@ai-sdk/openai": "4.0.126",
+    "@ai-sdk/openai-compatible": "3.0.97",
     "@ai-sdk/provider": "4.0.39",
-    "@ai-sdk/provider-utils": "5.0.85",
+    "@ai-sdk/provider-utils": "5.0.86",
     "@smithy/eventstream-codec": "4.5.2",
-    "ai": "7.0.184",
+    "ai": "7.0.186",
     "yaml": "^2.7.0",
     "zod": "4.6.7"
   },
