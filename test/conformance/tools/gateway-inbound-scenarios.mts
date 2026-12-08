@@ -3,6 +3,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import type { RequestSnapshot } from "./common.mts";
 import { fixtureResponse, type ReplayFixture } from "./replay.mts";
 import type { PreparedNativeBackend } from "./gateway-inbound-native.mts";
+import { chatPlatformScenarios } from "./gateway-chat-platform.mts";
 import { chatProtocolScenarios } from "./gateway-chat-protocol.mts";
 
 export interface DriverInput {
@@ -11,6 +12,10 @@ export interface DriverInput {
   model: string;
   prompt: string;
   scenario: string;
+  backendKey: string;
+  hostOrigin: string;
+  disconnectURL?: string;
+  catalogKey?: string;
 }
 
 export interface ChatCapture {
@@ -33,14 +38,16 @@ export type InboundScenario = {
   alias: string;
   prompt: string;
   drivers: readonly ("openai-go" | "openai-node")[];
-  checkRequests: (requests: RequestSnapshot[]) => void;
+  topology?: "self-hosted" | "cloud";
+  catalog?: boolean;
+  checkRequests: (requests: RequestSnapshot[], native?: unknown) => void;
   checkOutcome: (capture: unknown) => void;
 } & ({
   fixture: () => ReplayFixture;
   checkHeaders: (headers: IncomingHttpHeaders, key: string) => void;
   prepareBackend?: never;
 } | {
-  prepareBackend: (key: string) => Promise<PreparedNativeBackend>;
+  prepareBackend: (key: string, catalogKey?: string) => Promise<PreparedNativeBackend>;
 });
 
 const model = "gpt-4.1";
@@ -103,4 +110,4 @@ export const chatTextStream = {
   },
 } satisfies InboundScenario;
 
-export const inboundScenarios: readonly InboundScenario[] = [chatTextStream, ...chatProtocolScenarios];
+export const inboundScenarios: readonly InboundScenario[] = [chatTextStream, ...chatProtocolScenarios, ...chatPlatformScenarios];

@@ -90,8 +90,6 @@ jobs:
 
       - name: Test
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        env:
-          GOFLAGS: -tags=ci_separate_chat_completions_contract
         run: mise run test-short
 
       - name: Save Go module downloads
@@ -184,16 +182,22 @@ jobs:
 
       - name: Test with the race detector
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        env:
-          GOFLAGS: -tags=ci_separate_chat_completions_contract
         run: mise run test-race
 
       - uses: ./.github/actions/restore-pnpm-store
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
 
-      - name: Official Gateway Chat Completions command contracts
+      - name: Require full Gateway inbound conformance
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        run: mise run test-openai-chat-completions-adapter
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile --filter @ai-sdk/conformance-tools
+          checkout="$(git rev-parse HEAD)"
+          evidence="$(mktemp -d "$RUNNER_TEMP/gateway-inbound-race-XXXXXX")"
+          trap 'rm -rf -- "$evidence"' EXIT
+          time mise run gateway-conformance -- --lane inbound --output "$evidence"
+          test "$(git rev-parse HEAD)" = "$checkout"
+          pnpm --filter @ai-sdk/conformance-tools exec tsx gateway-inbound-verification.mts "$evidence" "$checkout"
 
       - name: Save Go build seed
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' && steps.go-cache.outputs.build-hit != 'true' }}
@@ -391,8 +395,6 @@ jobs:
 
       - name: Gateway tests
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        env:
-          GOFLAGS: -tags=ci_separate_chat_completions_contract
         run: mise run test-ai-gateway
 
   plugin-build:
@@ -722,10 +724,10 @@ jobs:
         run: |
           pnpm install --frozen-lockfile --filter @ai-sdk/conformance-tools
           printf 'GOCACHE=%s\n' "$(mktemp -d "$RUNNER_TEMP/gateway-inbound-cache-XXXXXX")" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/inbound-evidence"/{full,exact,legacy}
+          mkdir -p "$RUNNER_TEMP/inbound-evidence"/{full,exact,cancellation}
 
       - name: Inbound inventory and oracle regression tests
-        run: pnpm --filter @ai-sdk/conformance-tools exec tsx --test gateway-conformance.test.mts gateway-inbound-native.test.mts gateway-chat-protocol.test.mts
+        run: pnpm --filter @ai-sdk/conformance-tools exec tsx --test gateway-conformance.test.mts gateway-inbound-native.test.mts gateway-inbound-verification.test.mts gateway-chat-protocol.test.mts gateway-chat-platform.test.mts
 
       - name: Full inbound inventory (cold Go build cache)
         if: ${{ !cancelled() && steps.inbound-setup.outcome == 'success' }}
@@ -744,15 +746,18 @@ jobs:
               --output "$CHAT_CONTINUATION_EVIDENCE"
           pnpm --filter @ai-sdk/conformance-tools exec tsx --test gateway-chat-protocol.test.mts
 
-      - name: Standalone Chat shadow run on the same candidate checkout
+      - name: Exact compatible cancellation row and mounted platform witnesses
         if: ${{ !cancelled() && steps.inbound-setup.outcome == 'success' }}
+        env:
+          CHAT_CANDIDATE_REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
-          evidence="$RUNNER_TEMP/inbound-evidence/legacy"
-          status=0
+          export CHAT_PLATFORM_EVIDENCE="$RUNNER_TEMP/inbound-evidence/full"
+          evidence="$RUNNER_TEMP/inbound-evidence/cancellation"
           /usr/bin/time -f 'Go build cache: reused; wall_seconds=%e; max_rss_kib=%M' -o "$evidence/timing.txt" \
-            mise run test-openai-chat-completions-adapter || status=$?
-          printf 'candidate_revision=%s\nexit_status=%d\n' "$(git rev-parse HEAD)" "$status" > "$evidence/result.txt"
-          exit "$status"
+            mise run gateway-conformance -- \
+              --row inbound/chat-cancellation/openai-chat-completions/openai-node \
+              --output "$evidence"
+          pnpm --filter @ai-sdk/conformance-tools exec tsx --test gateway-chat-platform.test.mts
 
       - name: Sanitized inbound reports and setup timings
         if: ${{ !cancelled() && steps.inbound-setup.outcome == 'success' }}

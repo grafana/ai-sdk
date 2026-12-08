@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { stringify } from "yaml";
+import { reconcile } from "./gateway-matrix.mts";
 import { selector, type Identity, type Result } from "./gateway-conformance-report.mts";
 import { inboundScenarios, type InboundScenario, type DriverInput } from "./gateway-inbound-scenarios.mts";
+import { startCatalogProxy } from "./gateway-catalog-proxy.mts";
+import { privateFailureMarker } from "./gateway-chat-platform.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
 import { command } from "./gateway-runtime.mts";
 import { replayAdapter, replayRequestErrors, startReplayServer, type ReplaySession } from "./replay.mts";
@@ -30,10 +33,10 @@ export async function captureInboundDriver(
   return capture;
 }
 
-export function checkInboundRequests(contract: InboundScenario, session: ReplaySession) {
+export function checkInboundRequests(contract: InboundScenario, session: ReplaySession, native?: unknown) {
   const errors = replayRequestErrors(session);
   if (errors.length) throw new Error(errors.join("; "));
-  contract.checkRequests(session.requests);
+  contract.checkRequests(session.requests, native);
 }
 
 export function buildModuleEvidence(output: string) {
@@ -56,6 +59,13 @@ export function inboundInventory(pins: Record<Driver, string>): InboundRow[] {
   })));
 }
 
+const requiredChatRows = readFileSync(new URL("./gateway-chat-required-ids.txt", import.meta.url), "utf8")
+  .trim().split("\n").map(id => ({ id }));
+
+export function checkChatInventory(rows: readonly Pick<Identity, "id" | "inboundAPI">[]): string[] {
+  return reconcile(requiredChatRows, rows.filter(row => row.inboundAPI === "openai-chat-completions"));
+}
+
 export async function runInbound(
   rows: InboundRow[], gateway: string, tools: string, signal: AbortSignal,
   save: (path: string, value: unknown) => void, record: (row: Result) => void, protect: (secret: string) => void,
@@ -63,6 +73,8 @@ export async function runInbound(
   const binaries = mkdtempSync(join(tmpdir(), "gateway-inbound-"));
   protect(binaries);
   const driverFile = join(binaries, "sdk-driver");
+  const catalogBuild = rows.some(row => row.contract.catalog);
+  protect(privateFailureMarker);
   const metadata: Record<string, unknown> = { host: "platform-test-host", image: null, buildMode: "race plugin/host; GOWORK=off" };
   const errors: string[] = [];
   let stage = "setup";
@@ -70,14 +82,21 @@ export async function runInbound(
     const started = performance.now();
     await command("bash", ["scripts/build-command-contract.sh", binaries], { cwd: gateway, signal, timeout: 300_000 });
     metadata.pluginHostBuildMs = performance.now() - started;
+    if (catalogBuild) {
+      const catalogStarted = performance.now();
+      await command("go", ["build", "-race", "-mod=readonly", "-tags=gatewaytest", "-o", join(binaries, "gateway-catalog"), "./pkg"],
+        { cwd: gateway, signal, timeout: 180_000 });
+      metadata.catalogPluginBuildMs = performance.now() - catalogStarted;
+    }
     if (rows.some(row => row.driver === "openai-go")) {
       const driverStarted = performance.now();
-      await command("go", ["build", "-mod=readonly", "-o", driverFile, "./test/conformance-driver"], { cwd: gateway, signal, timeout: 180_000 });
+      await command("go", ["build", "-race", "-mod=readonly", "-o", driverFile, "./test/conformance-driver"], { cwd: gateway, signal, timeout: 180_000 });
       metadata.goDriverBuildMs = performance.now() - driverStarted;
     }
     const buildInfo = async (name: string) => buildModuleEvidence(await command("go", ["version", "-m", join(binaries, name)], { signal }));
     metadata.pluginBuildInfo = await buildInfo("gateway");
     metadata.hostBuildInfo = await buildInfo("plugin-host");
+    if (catalogBuild) metadata.catalogPluginBuildInfo = await buildInfo("gateway-catalog");
     if (rows.some(row => row.driver === "openai-go")) metadata.goDriverBuildInfo = await buildInfo("sdk-driver");
     save("inbound-build.json", metadata);
     stage = "execution";
@@ -102,6 +121,7 @@ export async function runInbound(
     };
     let backend: PreparedNativeBackend | undefined;
     let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
+    let proxy: Awaited<ReturnType<typeof startCatalogProxy>> | undefined;
     let capture: unknown;
     const timings: Record<string, number> = {};
     const started = performance.now();
@@ -109,15 +129,24 @@ export async function runInbound(
     const token = `glsa_${randomUUID()}`;
     protect(key);
     protect(token);
+    const catalogKey = contract.catalog ? `catalog-${randomUUID()}` : undefined;
+    if (catalogKey) protect(catalogKey);
     try {
       signal.throwIfAborted();
-      backend = await prepareBackend(contract, identity.id, key);
+      backend = await prepareBackend(contract, identity.id, key, catalogKey);
+      if (catalogKey) {
+        const origin = backend.origins?.[0];
+        if (!origin) throw new Error("missing native catalog fixture origin");
+        proxy = await startCatalogProxy(driverFile, origin, join(binaries, `native-ca-${index}.pem`), catalogKey, signal);
+      }
       timings.fixtureStartupMs = performance.now() - started;
       const hostStarted = performance.now();
-      host = await startPlatformHost({ binaries, gateway, catalog: backend.catalog, token, key, signal });
+      host = await startPlatformHost({ binaries, gateway, catalog: backend.catalog, token, key, signal,
+        topology: contract.topology, plugin: catalogKey ? "gateway-catalog" : "gateway", proxy });
       timings.hostStartupMs = performance.now() - hostStarted;
       result.failedStage = "client-invocation";
-      const input: DriverInput = { baseURL: host.url, token, model: contract.alias, prompt: contract.prompt, scenario: contract.id };
+      const input: DriverInput = { baseURL: host.url, hostOrigin: host.origin, token, backendKey: key,
+        model: contract.alias, prompt: contract.prompt, scenario: contract.id, disconnectURL: backend.disconnectURL, catalogKey };
       const clientStarted = performance.now();
       const options = { input, signal, timeout: 20_000, cwd: tools };
       try {
@@ -136,6 +165,7 @@ export async function runInbound(
       catch (error) { cleanupErrors.push(String(error)); }
     };
     if (host) await cleanup(host.close);
+    if (proxy) await cleanup(proxy.close);
     if (backend) await cleanup(backend.close);
     const stray = backend?.stray ?? [];
     if (stray.length) {
@@ -146,7 +176,7 @@ export async function runInbound(
     if (!result.errors.length && session) {
       try {
         result.failedStage = "native-request";
-        checkInboundRequests(contract, session);
+        checkInboundRequests(contract, session, backend?.evidence?.());
         result.failedStage = "sdk-outcome";
         contract.checkOutcome(capture);
         result.failedStage = null;
@@ -161,7 +191,7 @@ export async function runInbound(
     if (!result.errors.length) result.outcome = "passed";
     timings.totalMs = performance.now() - started;
     save(result.artifact!, {
-      result, timings, capture,
+      result, timings, capture, topology: contract.topology ?? "self-hosted", native: backend?.evidence?.(),
       requestCount: session?.requestCount ?? 0, requests: session?.requests ?? [],
       nativeErrors: [...(session ? replayRequestErrors(session) : []), ...stray],
       credentialMatched: backend?.credentialMatched() ?? false,
@@ -171,8 +201,8 @@ export async function runInbound(
   }
 }
 
-async function prepareBackend(contract: InboundScenario, id: string, key: string): Promise<PreparedNativeBackend> {
-  if (contract.prepareBackend) return contract.prepareBackend(key);
+async function prepareBackend(contract: InboundScenario, id: string, key: string, catalogKey?: string): Promise<PreparedNativeBackend> {
+  if (contract.prepareBackend) return contract.prepareBackend(key, catalogKey);
 
   const fixture = contract.fixture();
   const adapter = replayAdapter(contract.provider);

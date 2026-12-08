@@ -12,11 +12,15 @@ import (
 )
 
 type input struct {
-	BaseURL  string       `json:"baseURL"`
-	Token    string       `json:"token"`
-	Model    string       `json:"model"`
-	Prompt   string       `json:"prompt"`
-	Scenario chatScenario `json:"scenario"`
+	BaseURL       string       `json:"baseURL"`
+	Token         string       `json:"token"`
+	Model         string       `json:"model"`
+	Prompt        string       `json:"prompt"`
+	Scenario      chatScenario `json:"scenario"`
+	BackendKey    string       `json:"backendKey"`
+	HostOrigin    string       `json:"hostOrigin"`
+	DisconnectURL string       `json:"disconnectURL"`
+	CatalogKey    string       `json:"catalogKey"`
 }
 
 type capture struct {
@@ -64,6 +68,9 @@ func streamChat(ctx context.Context, in input) capture {
 }
 
 func run() error {
+	if len(os.Args) == 4 && os.Args[1] == "catalog-proxy" {
+		return runCatalogProxy(os.Args[2], os.Args[3])
+	}
 	var in input
 	if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
 		return fmt.Errorf("decode driver input: %w", err)
@@ -72,6 +79,14 @@ func run() error {
 	defer cancel()
 	if in.Scenario == chatTextStreamScenario {
 		return json.NewEncoder(os.Stdout).Encode(streamChat(ctx, in))
+	}
+	switch in.Scenario {
+	case chatCancellationScenario, chatCatalogSelfHosted, chatCatalogCloud, chatCloudAccess, chatHostDeadline, chatAuthRouteSafeFailure:
+		result, err := runChatPlatform(ctx, in)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
 	}
 	result, err := runChatProtocol(ctx, in)
 	if err != nil {

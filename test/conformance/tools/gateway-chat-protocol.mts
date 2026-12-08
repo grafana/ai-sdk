@@ -190,7 +190,7 @@ export const nodeResponsesContinuation = continuation(node, nodeR);
 
 const unaryRows = directTargets.map(([driver, target]) => row("chat-unary-identity", driver, [target], [nativeReply(target)], capture => {
   const [turn] = turns(capture, 1);
-  success(turn, { id: target.id, model: target.model, usage: [5], text: "hello", ...(driver === go ? { created: 1 } : {}) });
+  success(turn, { id: target.id, model: target.model, usage: [5], text: "hello", ...(driver === go ? { created: 1 } : { private: false }) });
 }));
 
 const warningRows = warningTargets.map(([driver, target]) => row("chat-warnings", driver, [target], [nativeReply(target), nativeReply(target, "text", true)], capture => {
