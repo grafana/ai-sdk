@@ -56,6 +56,7 @@ flowchart LR
       pw[ProviderWire V4 decoder and response encoder]
       chat[Chat Completions decoder and response encoder]
       messages[Anthropic Messages decoder and response encoder]
+      anthropicmodels[Anthropic model list: paging and response encoder]
     end
     subgraph shared[Model selection and execution]
       runtime[Execution runtime]
@@ -100,6 +101,9 @@ flowchart LR
   host -->|namespace inference| pw
   host -->|namespace inference| chat --> runtime
   host -->|namespace inference| messages --> runtime
+  host -->|catalog model list| anthropicmodels
+  anthropicmodels -->|same listing as discovery| stack
+  anthropicmodels --> inventory
   host -->|catalog inference after parent and access checks| catalogIngress
   catalogIngress --> pw
   catalogIngress --> chat
@@ -154,13 +158,14 @@ The manifest also declares two kinds, `ModelCatalog` and `Middleware`. Grafana
 stores their objects, and catalog provider keys, itself, and asks the plugin's
 admission validators to accept or refuse each create and update. Under
 `.../modelcatalogs/{name}` the same route table serves `GET /config`,
-`POST /language-model`, `POST /v1/messages`, `POST /v1/chat/completions` and
-`POST /health` and `POST /available-models`.
+`GET /v1/models`, `POST /language-model`, `POST /v1/messages`,
+`POST /v1/chat/completions`, `POST /health` and `POST /available-models`.
 Grafana reads the catalog as the caller, runs the route's declared access check
 (`get` on the declared `modelcatalogs` subresource). The
 `aigateway:modelinvoker` role grants discovery and invocation;
 `aigateway:catalogwriter` grants health and provider inventory. Chat checks `modelcatalogs/chat-completions`
-even though its route tail is `v1/chat/completions`. Grafana then decrypts the
+even though its route tail is `v1/chat/completions`, and the Anthropic model
+list (`v1/models`) checks `modelcatalogs/config`, the check discovery declares. Grafana then decrypts the
 keys and passes the object, its resource
 version and the keys with the call. The Gateway checks that this parent is the
 catalog the path names before anything else, then decides catalog access. Its
@@ -189,7 +194,11 @@ Host failures use a closed set of categories (permission, internal, and BYOK
 discovery unsupported), which each adapter writes in its own format. Discovery
 is host-owned: the host lists the catalog for configured callers and returns the
 BYOK-discovery error for BYOK callers, and the adapter only projects the listed
-models into its document. The
+models into its document. The Anthropic model list is the one adapter that also
+takes the host's stack-catalog lister: it pages and encodes the listing that
+`config` uses, so Claude Code's `GET v1/models?limit=1000` gets the IDs `config`
+lists, plus an entry for each alias, from the same inventory cache. It does not
+redirect that request. The
 [host contract](../../ai-gateway/internal/host/doc.go) lists what an adapter
 supplies and what the host provides. The plugin host owns transport and any
 operational endpoints, so there are no separate listeners and no `/live`,

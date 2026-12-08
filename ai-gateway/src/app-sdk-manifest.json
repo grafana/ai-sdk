@@ -503,6 +503,61 @@
                                     "x-grafana-declared-authz-subresource": "messages",
                                     "x-grafana-declared-authz-verb": "get"
                                 }
+                            },
+                            "/v1/models": {
+                                "get": {
+                                    "operationId": "listModelCatalogAnthropicModels",
+                                    "parameters": [
+                                        {
+                                            "name": "limit",
+                                            "in": "query",
+                                            "description": "Number of models per page, from 1 to 1000. Defaults to 20",
+                                            "schema": {
+                                                "type": "integer"
+                                            }
+                                        },
+                                        {
+                                            "name": "after_id",
+                                            "in": "query",
+                                            "description": "Return the page after this model ID",
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
+                                            "name": "before_id",
+                                            "in": "query",
+                                            "description": "Return the page before this model ID",
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
+                                            "name": "namespace",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
+                                            "name": "name",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        }
+                                    ],
+                                    "responses": {
+                                        "default": {
+                                            "description": "Anthropic List Models response for the catalog"
+                                        }
+                                    },
+                                    "x-grafana-declared-authz-resource": "modelcatalogs",
+                                    "x-grafana-declared-authz-subresource": "config",
+                                    "x-grafana-declared-authz-verb": "get"
+                                }
                             }
                         }
                     },
@@ -1210,6 +1265,79 @@
                                 "x-grafana-declared-authz-subresource": "messages",
                                 "x-grafana-declared-authz-verb": "get"
                             }
+                        },
+                        "/namespaces/{namespace}/modelcatalogs/{name}/v1/models": {
+                            "get": {
+                                "operationId": "listModelCatalogAnthropicModels",
+                                "parameters": [
+                                    {
+                                        "description": "Number of models per page, from 1 to 1000. Defaults to 20",
+                                        "in": "query",
+                                        "name": "limit",
+                                        "schema": {
+                                            "type": "integer"
+                                        }
+                                    },
+                                    {
+                                        "description": "Return the page after this model ID",
+                                        "in": "query",
+                                        "name": "after_id",
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "description": "Return the page before this model ID",
+                                        "in": "query",
+                                        "name": "before_id",
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "in": "path",
+                                        "name": "name",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "Anthropic List Models response for the catalog"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "config",
+                                "x-grafana-declared-authz-verb": "get"
+                            },
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                },
+                                {
+                                    "in": "path",
+                                    "name": "name",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ]
                         },
                         "/namespaces/{namespace}/v1/chat/completions": {
                             "parameters": [

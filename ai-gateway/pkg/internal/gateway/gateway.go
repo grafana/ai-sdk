@@ -292,8 +292,13 @@ func newRouteHandler(providerLifetime context.Context, settings config.Settings,
 	}
 	probeTransport := outbound.NewProbeTransport(config.ProviderResponseHeaderTimeout)
 	listings := service.NewCatalogHealthChecker(probeTransport, settings.Endpoints)
-	discoveryHandler := discovery.New(catalog.DiscoveryLister(probeTransport), service.NewStackCatalogLister(probeTransport, settings.Endpoints), providerv4.DiscoveryProjection{}, providerv4.NewHostErrorWriter())
-	routes := productionRoutes(discoveryHandler, language, chat, messages, catalogHealth(listings), catalogAvailableModels(listings))
+	stackLister := service.NewStackCatalogLister(probeTransport, settings.Endpoints)
+	discoveryHandler := discovery.New(catalog.DiscoveryLister(probeTransport), stackLister, providerv4.DiscoveryProjection{}, providerv4.NewHostErrorWriter())
+	anthropicModels, err := anthropicmessages.NewModels(stackLister)
+	if err != nil {
+		return nil, err
+	}
+	routes := productionRoutes(discoveryHandler, language, chat, messages, catalogHealth(listings), catalogAvailableModels(listings), anthropicModels)
 	return newHandler(settings.Access, sinks.telemetry, append(routes, codingAgentKeyRoutes(keysHandler)...))
 }
 
