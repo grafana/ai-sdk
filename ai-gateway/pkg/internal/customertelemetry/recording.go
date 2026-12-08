@@ -10,6 +10,7 @@ import (
 
 	"github.com/grafana/agento11y/go/agento11y"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
@@ -41,6 +42,10 @@ func (r *Recording) MarkCanceled() { r.canceled.Store(true) }
 // independently authorized pools. Complete belongs to the middleware's end
 // callback, including when cancellation finishes a stream after the route exits.
 func (d *OTLPDelivery) RecordingClient(ctx context.Context, stack Stack) *Recording {
+	caller, _ := auth.CallerFromContext(ctx)
+	if d.sigilEvalService != "" && caller.AccountAccess() == auth.CatalogAccounts && caller.AttributedService() == d.sigilEvalService {
+		return nil
+	}
 	cache := d.controller.cache
 	result := cache.Lookup(ctx, stack)
 	if ctx.Err() != nil {

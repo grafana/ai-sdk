@@ -36,6 +36,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+const recordingEvalService = "eval-service-canary"
+
 const recordingWriteToken = "dummy-recording-write-canary"
 
 type recordingReceiver struct {
@@ -198,17 +200,18 @@ func newRecordingHarnessWithOtherStacks(t *testing.T, operatorEnabled bool, sett
 	cert := filepath.Join(dir, "router.pem")
 	require.NoError(t, os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: endpointCertificate.Leaf.Raw}), 0600))
 	h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{env: map[string]string{
-		"GF_PLUGIN_CUSTOMER_TELEMETRY_TOKEN":        recordingWriteToken,
-		"GF_PLUGIN_CUSTOMER_TELEMETRY_OTLP_ORIGINS": strings.Join(allowed, ","),
-		plugin.EnvVarAPIAccessRouterURL:             router.URL,
-		plugin.EnvVarAPIAccessCAFile:                cert,
-		plugin.EnvVarAPIAccessTokenExchangeURL:      signer.URL + "/v1/sign-access-token",
-		plugin.EnvVarAPIAccessCAPToken:              "read-canary",
-		"GF_PLUGIN_AGENTO11Y_ENABLED":               strconv.FormatBool(operatorEnabled),
-		"GF_PLUGIN_AGENTO11Y_PROTOCOL":              "http",
-		"GF_PLUGIN_AGENTO11Y_TLS":                   "false",
-		"GF_PLUGIN_AGENTO11Y_ENDPOINT":              operator.URL,
-		"GF_PLUGIN_AGENTO11Y_TOKEN":                 "operator-canary",
+		"GF_PLUGIN_CUSTOMER_TELEMETRY_TOKEN":              recordingWriteToken,
+		"GF_PLUGIN_CUSTOMER_TELEMETRY_SIGIL_EVAL_SERVICE": recordingEvalService,
+		"GF_PLUGIN_CUSTOMER_TELEMETRY_OTLP_ORIGINS":       strings.Join(allowed, ","),
+		plugin.EnvVarAPIAccessRouterURL:                   router.URL,
+		plugin.EnvVarAPIAccessCAFile:                      cert,
+		plugin.EnvVarAPIAccessTokenExchangeURL:            signer.URL + "/v1/sign-access-token",
+		plugin.EnvVarAPIAccessCAPToken:                    "read-canary",
+		"GF_PLUGIN_AGENTO11Y_ENABLED":                     strconv.FormatBool(operatorEnabled),
+		"GF_PLUGIN_AGENTO11Y_PROTOCOL":                    "http",
+		"GF_PLUGIN_AGENTO11Y_TLS":                         "false",
+		"GF_PLUGIN_AGENTO11Y_ENDPOINT":                    operator.URL,
+		"GF_PLUGIN_AGENTO11Y_TOKEN":                       "operator-canary",
 	}})
 	useNativeAnthropic(t, h.anthropic)
 	require.NotNil(t, h.gateway.sinks.customer)
@@ -242,6 +245,42 @@ func recordingBYOKRequest(t *testing.T, h *harness, ns string, stream bool) *htt
 	route := strings.Replace(h.url("language-model"), testNamespace, ns, 1)
 	user := bearer(h.host.AddServiceAccount("identity-canary", ns))
 	return catalogLanguageRequest(t, route, "anthropic/claude-request", recordingBYOKBody, stream, user)
+}
+
+func TestGateway_SigilEvalCatalogSkipsCustomerRecording(t *testing.T) {
+	h, recv := newRecordingHarness(t, true)
+	h.createTeamCatalog(t)
+	call := func(auth credential) {
+		t.Helper()
+		req := chatRequest(t, h.catalogURL("v1/chat/completions"), `{"model":"team","max_completion_tokens":16,"messages":[{"role":"user","content":"hello"}]}`, auth)
+		status, body := do(t, req)
+		require.Equal(t, http.StatusOK, status, body)
+		require.Contains(t, body, "hello")
+	}
+	interactive := accessToken(h.onBehalfOf(t, recordingEvalService, types.TypeUser, "editor"))
+	worker := accessToken(h.serviceToken(t, recordingEvalService))
+	call(interactive)
+	call(worker)
+	recv.mu.Lock()
+	assert.Empty(t, recv.reads, "neither judge should trigger settings discovery")
+	recv.mu.Unlock()
+
+	// The same user, catalog and model through a different service must still record.
+	call(accessToken(h.onBehalfOf(t, "other-service", types.TypeUser, "editor")))
+	call(interactive)
+	call(worker)
+	flushRecording(t, h, "1")
+	require.Eventually(t, func() bool {
+		recv.mu.Lock()
+		defer recv.mu.Unlock()
+		return len(recv.operatorIDs) == 5
+	}, 8*time.Second, 10*time.Millisecond)
+	recv.mu.Lock()
+	defer recv.mu.Unlock()
+	assert.Len(t, recv.spans["1"], 1)
+	assert.Equal(t, map[string]uint64{"": 1}, recv.durations["1"])
+	points := collectCatalogPoints(t, recv.catalogMetrics["1"])
+	assert.Equal(t, int64(1), points[catalogPoint{"grafana.gateway.catalog.call.count", testCatalogName, 1, "selected"}])
 }
 
 func TestGateway_ConfiguredCallsSkipCustomerRecording(t *testing.T) {

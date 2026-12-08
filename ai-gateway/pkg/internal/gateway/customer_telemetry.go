@@ -53,6 +53,7 @@ func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *sl
 	for i := range sources {
 		sources[i] = strings.TrimSpace(sources[i])
 	}
+	evalService, _ := env(config.SettingName("customer_telemetry_sigil_eval_service"))
 	delivery, err := customertelemetry.NewOTLPDelivery(customertelemetry.OTLPDeliveryOptions{
 		Settings: customertelemetry.AgentO11ySettingsOptions{
 			Router: rest.Config{Host: router, TLSClientConfig: rest.TLSClientConfig{
@@ -66,7 +67,8 @@ func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *sl
 			},
 			Timeout: time.Second, Validity: time.Minute,
 		},
-		WriteCredential: credential, Logger: logger, ObserveOmission: observeOmission,
+		SigilEvalService: strings.TrimSpace(evalService),
+		WriteCredential:  credential, Logger: logger, ObserveOmission: observeOmission,
 	})
 	if err != nil {
 		logger.Warn("customer telemetry delivery unavailable", "reason", "invalid settings or OTLP configuration")

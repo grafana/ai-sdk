@@ -745,6 +745,15 @@ the plugin environment in Grafana with
 `gf_plugin_customer_telemetry_token = $__file{/path/to/token}`.
 Grafana resolves the file before launching the plugin. The host supplies a comma-separated list of trusted
 HTTPS OTLP gateway origins in `GF_PLUGIN_CUSTOMER_TELEMETRY_OTLP_ORIGINS`.
+Before enabling Sigil catalog judges, set
+`GF_PLUGIN_CUSTOMER_TELEMETRY_SIGIL_EVAL_SERVICE` to the signed service identity
+of the credential dedicated to those judges. Supply its identity string, never
+the credential itself. Both delegated interactive tests and service-only worker
+calls use this identity. The Gateway skips customer settings lookup and recording
+for their stack catalog calls. They still use the selected catalog's models and
+keys and follow the operator observation policy. Other callers of the same catalog
+retain normal customer recording. An empty setting applies no exclusion.
+
 The settings reader uses the App Platform router and API-access token
 exchange settings. That service authority is used only to read settings.
 

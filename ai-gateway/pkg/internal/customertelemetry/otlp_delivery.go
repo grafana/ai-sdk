@@ -10,22 +10,25 @@ import (
 // OTLPDeliveryOptions supplies host-owned destinations, settings read authority,
 // and the independently loaded startup write credential.
 type OTLPDeliveryOptions struct {
-	Settings        AgentO11ySettingsOptions
-	WriteCredential *WriteCredential
-	Roots           *x509.CertPool
-	Logger          *slog.Logger
+	// SigilEvalService identifies the dedicated service credential used for catalog judges.
+	SigilEvalService string
+	Settings         AgentO11ySettingsOptions
+	WriteCredential  *WriteCredential
+	Roots            *x509.CertPool
+	Logger           *slog.Logger
 	// ObserveOmission receives a fixed signal (or "all" for lookup) and reason.
 	ObserveOmission func(signal, reason string)
 }
 
 // OTLPDelivery owns the controller and the trace and metric pipelines it leases.
 type OTLPDelivery struct {
-	Generations     *Delivery[TracePipeline]
-	Traces          *Delivery[TracePipeline]
-	Metrics         *Delivery[MetricPipeline]
-	observeOmission func(signal, reason string)
-	controller      *Controller
-	settings        *AgentO11ySettings
+	sigilEvalService string
+	Generations      *Delivery[TracePipeline]
+	Traces           *Delivery[TracePipeline]
+	Metrics          *Delivery[MetricPipeline]
+	observeOmission  func(signal, reason string)
+	controller       *Controller
+	settings         *AgentO11ySettings
 }
 
 // NewOTLPDelivery creates a cold controller. It does not discover stacks or
@@ -82,7 +85,11 @@ func NewOTLPDelivery(options OTLPDeliveryOptions) (*OTLPDelivery, error) {
 		closeOTLPComposition(resolver, poolTraces.Close, poolMetrics.Close, poolGenerations.Close)
 		return nil, err
 	}
-	return &OTLPDelivery{Generations: generations, Traces: traces, Metrics: metrics, controller: controller, settings: resolver, observeOmission: options.ObserveOmission}, nil
+	return &OTLPDelivery{
+		Generations: generations, Traces: traces, Metrics: metrics,
+		controller: controller, settings: resolver, observeOmission: options.ObserveOmission,
+		sigilEvalService: options.SigilEvalService,
+	}, nil
 }
 
 type otlpSettingsSource struct {
