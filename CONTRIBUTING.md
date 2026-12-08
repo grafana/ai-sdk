@@ -553,6 +553,15 @@ SDK's Go module dependency graph.
   failure blocks merging without a separate required check. CI no longer builds
   or publishes Gateway container images. The App Platform migration and its
   plugin validation are tracked separately in #428.
+- **Merge queue:** A merge queue validates each entry on a temporary
+  `gh-readonly-queue/main/...` branch that combines the current tip of `main` with
+  the entries ahead of it. Every workflow that reports a required check therefore
+  also triggers on `merge_group`: a required check that never reports there stalls
+  the entry until the queue's check timeout. A merge group always runs the full
+  source checks, because the narrative-only path applies to pull requests only.
+  The title, OpenSpec and release readiness checks validate the pull request and
+  only report on a merge group; the CLA assistant app reports `license/cla`.
+  Release, publication and cache-saving jobs run on pushes to `main` only.
 - **Go module releases:** Libraries are released from one release pull request,
   whose CI is the release evidence. Readiness additionally checks current-base
   metadata and that first-party requirements are tagged or released together, and
