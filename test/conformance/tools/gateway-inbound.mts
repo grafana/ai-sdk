@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -106,6 +106,12 @@ export async function runInbound(
     metadata.hostBuildInfo = await buildInfo("plugin-host");
     if (catalogBuild) metadata.catalogPluginBuildInfo = await buildInfo("gateway-catalog");
     if (rows.some(row => row.driver === "openai-go")) metadata.goDriverBuildInfo = await buildInfo("sdk-driver");
+    const overlapBinaries = process.env.GATEWAY_OVERLAP_BIN_DIR;
+    if (overlapBinaries) {
+      for (const binary of ["gateway", "plugin-host", "gateway-catalog", "sdk-driver"]) {
+        copyFileSync(join(binaries, binary), join(overlapBinaries, binary));
+      }
+    }
     save("inbound-build.json", metadata);
     stage = "execution";
     for (const [index, row] of rows.entries()) {

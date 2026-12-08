@@ -1,0 +1,143 @@
+name: Chat cutover overlap proof
+
+on:
+  push:
+    branches: [nrbrd/1062-overlap-proof-20261208]
+
+permissions:
+  contents: read
+
+jobs:
+  overlap:
+    if: ${{ github.repository == 'grafana/ai-sdk' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      LEGACY_PARENT: 3239ca9ca6bc83f69178c5e6b5809db7f94a8f15
+      CUTOVER_HEAD: 3784f6b8916ff55aecc3e9653c337a4c8ec720c7
+      LEGACY_PATH: ai-gateway/test/openai-chat-completions-adapter
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          cache: false
+          version: '2026.5.4'
+          experimental: true
+
+      - name: Verify the clean snapshot and frozen dependency importers
+        id: setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$CUTOVER_HEAD"
+          test "$(git merge-base "$LEGACY_PARENT" "$CUTOVER_HEAD")" = "$LEGACY_PARENT"
+          test -z "$(git status --porcelain)"
+          git diff --exit-code "$LEGACY_PARENT" HEAD -- "$LEGACY_PATH"
+          test "$(git ls-files "$LEGACY_PATH" | wc -l)" -eq 5
+          git grep -q 'public/token-fallback' HEAD -- "$LEGACY_PATH/command.test.ts"
+          importer() {
+            git show "$1:pnpm-lock.yaml" | awk -v entry="  $LEGACY_PATH:" '
+              $0 == entry { found=1; print; next }
+              found && /^  [^ ]/ { found=0 }
+              found { print }
+            '
+          }
+          proof="$(mktemp -d "$RUNNER_TEMP/chat-overlap-XXXXXX")"
+          mkdir "$proof"/{full,exact,metadata,binaries}
+          importer "$LEGACY_PARENT" > "$proof/metadata/legacy-importer-expected.txt"
+          importer HEAD > "$proof/metadata/legacy-importer-actual.txt"
+          test -s "$proof/metadata/legacy-importer-expected.txt"
+          cmp "$proof/metadata/legacy-importer-expected.txt" "$proof/metadata/legacy-importer-actual.txt"
+          pnpm install --frozen-lockfile --filter @ai-sdk/conformance-tools --filter @ai-sdk/openai-chat-completions-adapter-contract
+          test -z "$(git status --porcelain)"
+          {
+            printf 'candidate=%s\ncutover=%s\nlegacy_source=%s\nhost=platform-test-host\nGOWORK=%s\n' "$GITHUB_SHA" "$CUTOVER_HEAD" "$LEGACY_PARENT" "$GOWORK"
+            git ls-tree -r HEAD -- "$LEGACY_PATH"
+            go version
+            node --version
+            pnpm --version
+          } > "$proof/metadata/source.txt"
+          printf 'CHAT_OVERLAP_PROOF=%s\n' "$proof" >> "$GITHUB_ENV"
+
+      - name: Run and reconcile all 43 inbound rows
+        id: inbound
+        shell: bash
+        run: |
+          export GATEWAY_OVERLAP_BIN_DIR="$CHAT_OVERLAP_PROOF/binaries"
+          status=0
+          mise run gateway-conformance -- --lane inbound --output "$CHAT_OVERLAP_PROOF/full" || status=$?
+          printf 'exit_status=%d\n' "$status" > "$CHAT_OVERLAP_PROOF/metadata/inbound-status.txt"
+          exit "$status"
+
+      - name: Verify build provenance for the shared binaries and tagged inbound plugin
+        id: build-proof
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
+        run: |
+          for bin in gateway plugin-host gateway-catalog sdk-driver; do
+            test -x "$CHAT_OVERLAP_PROOF/binaries/$bin"
+            info="$CHAT_OVERLAP_PROOF/metadata/$bin-build.txt"
+            go version -m "$CHAT_OVERLAP_PROOF/binaries/$bin" | tail -n +2 > "$info"
+            grep -Fq "vcs.revision=$GITHUB_SHA" "$info"
+            grep -Fq 'vcs.modified=false' "$info"
+            grep -Fq 'GOOS=linux' "$info"
+            grep -Fq -- '-race=true' "$info"
+            if [[ "$bin" == gateway-catalog ]]; then
+              grep -Fq -- '-tags=gatewaytest' "$info"
+            elif grep -Fq -- '-tags=gatewaytest' "$info"; then
+              exit 1
+            fi
+          done
+          (cd "$CHAT_OVERLAP_PROOF/binaries" && sha256sum gateway plugin-host gateway-catalog sdk-driver) > "$CHAT_OVERLAP_PROOF/metadata/binaries.sha256"
+
+      - name: Run the byte-identical legacy Go and Node contracts on the same checkout
+        if: ${{ !cancelled() && steps.build-proof.outcome == 'success' }}
+        shell: bash
+        run: |
+          export AI_SDK_CHAT_CONTRACT_BIN_DIR="$CHAT_OVERLAP_PROOF/binaries"
+          go_status=0
+          type_status=0
+          node_status=0
+          (cd ai-gateway && go test -mod=readonly -race -v -count=1 ./test/openai-chat-completions-adapter) || go_status=$?
+          pnpm --filter @ai-sdk/openai-chat-completions-adapter-contract typecheck || type_status=$?
+          pnpm --filter @ai-sdk/openai-chat-completions-adapter-contract test || node_status=$?
+          {
+            printf 'candidate=%s\ngo_exit=%d\nnode_typecheck_exit=%d\nnode_exit=%d\n' "$GITHUB_SHA" "$go_status" "$type_status" "$node_status"
+            printf '%s\n' 'Ordinary plugin and host shared with inbound. Legacy catalog builds separately on the same SHA with -race and -tags=gatewaytest; exact tagged binary identity was not checked.'
+          } > "$CHAT_OVERLAP_PROOF/metadata/legacy-status.txt"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          (cd "$AI_SDK_CHAT_CONTRACT_BIN_DIR" && sha256sum --check "$CHAT_OVERLAP_PROOF/metadata/binaries.sha256")
+          test "$go_status" -eq 0 && test "$type_status" -eq 0 && test "$node_status" -eq 0
+
+      - name: Verify the fresh report and exercise negative witnesses
+        if: ${{ !cancelled() && steps.inbound.outcome == 'success' }}
+        shell: bash
+        run: |
+          export CHAT_CANDIDATE_REVISION="$GITHUB_SHA"
+          export CHAT_PLATFORM_EVIDENCE="$CHAT_OVERLAP_PROOF/full"
+          pnpm --filter @ai-sdk/conformance-tools exec tsx gateway-inbound-verification.mts "$CHAT_PLATFORM_EVIDENCE" "$GITHUB_SHA" | tee "$CHAT_OVERLAP_PROOF/metadata/verified.txt"
+          grep -Fx "Verified 43/43 full inbound rows for checkout $GITHUB_SHA" "$CHAT_OVERLAP_PROOF/metadata/verified.txt"
+          export CHAT_CONTINUATION_EVIDENCE="$CHAT_OVERLAP_PROOF/exact"
+          mise run gateway-conformance -- --row inbound/chat-tool-continuation/openai-responses/openai-node --output "$CHAT_CONTINUATION_EVIDENCE"
+          pnpm --filter @ai-sdk/conformance-tools exec tsx --test gateway-chat-platform.test.mts gateway-chat-protocol.test.mts gateway-inbound-verification.test.mts gateway-inbound-native.test.mts
+          (cd ai-gateway && go test -mod=readonly -race -count=1 -run TestObserveChatAbort ./test/platformhost/cmd/plugin-host)
+          test -z "$(git status --porcelain)"
+          printf 'candidate=%s\nmounted_witnesses=passed\ngo_abort_observer=passed\n' "$GITHUB_SHA" > "$CHAT_OVERLAP_PROOF/metadata/witness-status.txt"
+
+      - name: Upload sanitized reports and provenance (no executable or CA files)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chat-1062-overlap-proof
+          path: |
+            ${{ env.CHAT_OVERLAP_PROOF }}/full/
+            ${{ env.CHAT_OVERLAP_PROOF }}/exact/
+            ${{ env.CHAT_OVERLAP_PROOF }}/metadata/
+          if-no-files-found: error
+          retention-days: 14
