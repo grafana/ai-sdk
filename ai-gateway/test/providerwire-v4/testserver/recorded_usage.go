@@ -3,8 +3,10 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,17 +16,24 @@ import (
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/provider"
 	anthropicprovider "github.com/grafana/ai-sdk/providers/anthropic"
+	bedrockprovider "github.com/grafana/ai-sdk/providers/bedrock"
 	openaiprovider "github.com/grafana/ai-sdk/providers/openai"
 	openaisdk "github.com/openai/openai-go/v3"
 	openaioption "github.com/openai/openai-go/v3/option"
 	"go.yaml.in/yaml/v4"
 )
 
-const conformanceDefaultPrompt = "test"
+const (
+	conformanceDefaultPrompt = "test"
+	familyAnthropic          = "anthropic"
+	familyBedrock            = "bedrock"
+	bedrockEventStreamType   = "application/vnd.amazon.eventstream"
+)
 
 type recordedUsageEvent struct {
 	line []byte
@@ -59,6 +68,10 @@ func registerRecordedUsage(mux *http.ServeMux, root string) (func(), error) {
 		{"anthropic-tool-search-deferred-regex", filepath.Join(root, "..", "upstream", "tool-search-deferred-regex"), "anthropic"},
 		{"openai-reasoning-encrypted-content", filepath.Join(root, "..", "..", "openai", "upstream", "reasoning-encrypted-content"), "openai"},
 		{"openai-shell", filepath.Join(root, "..", "..", "openai", "upstream", "shell"), "openai"},
+		{"bedrock-json-tool-with-preamble", filepath.Join(root, "..", "..", "bedrock", "upstream", "json-tool-with-preamble"), familyBedrock},
+		{"bedrock-json-tool-with-multiple-preamble-blocks", filepath.Join(root, "..", "..", "bedrock", "upstream", "json-tool-with-multiple-preamble-blocks"), familyBedrock},
+		{"bedrock-json-with-tool", filepath.Join(root, "..", "..", "bedrock", "upstream", "json-with-tool"), familyBedrock},
+		{"bedrock-json-with-tools", filepath.Join(root, "..", "..", "bedrock", "upstream", "json-with-tools"), familyBedrock},
 	}
 	for _, fixture := range fixtures {
 		configBytes, err := os.ReadFile(filepath.Join(fixture.dir, "config.yaml"))
@@ -97,14 +110,12 @@ func registerRecordedUsage(mux *http.ServeMux, root string) (func(), error) {
 				if len(line) == 0 {
 					continue
 				}
-				var event struct {
-					Type string `json:"type"`
-				}
-				if json.Unmarshal(line, &event) != nil || event.Type == "" {
+				kind, err := recordedEventKind(fixture.family, line)
+				if err != nil {
 					closeServers()
-					return nil, fmt.Errorf("invalid recorded event for %s", fixture.name)
+					return nil, fmt.Errorf("invalid recorded event for %s: %w", fixture.name, err)
 				}
-				events = append(events, recordedUsageEvent{line: bytes.Clone(line), kind: event.Type})
+				events = append(events, recordedUsageEvent{line: bytes.Clone(line), kind: kind})
 			}
 			if err := scanner.Err(); err != nil || len(events) == 0 {
 				closeServers()
@@ -124,11 +135,16 @@ func registerRecordedUsage(mux *http.ServeMux, root string) (func(), error) {
 			events := streams[len(requests)%len(streams)]
 			requests = append(requests, recordedNativeRequest{Method: r.Method, URL: r.URL.RequestURI(), Headers: r.Header.Clone(), Body: string(body)})
 			mu.Unlock()
-			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-cache")
+			if fixture.family == familyBedrock {
+				w.Header().Set("Content-Type", bedrockEventStreamType)
+				w.Header()["Date"] = nil
+			} else {
+				w.Header().Set("Content-Type", "text/event-stream")
+			}
 			w.WriteHeader(http.StatusOK)
 			for _, event := range events {
-				if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.kind, event.line); err != nil {
+				if err := writeRecordedEvent(w, fixture.family, event); err != nil {
 					return
 				}
 				w.(http.Flusher).Flush()
@@ -136,9 +152,16 @@ func registerRecordedUsage(mux *http.ServeMux, root string) (func(), error) {
 		}))
 		servers = append(servers, backend)
 		var model provider.LanguageModel
-		if fixture.family == "anthropic" {
+		switch fixture.family {
+		case "anthropic":
 			model = anthropicprovider.New("test-api-key", config.Model, anthropicprovider.WithRequestOptions(option.WithBaseURL(backend.URL), option.WithMaxRetries(0)))
-		} else {
+		case familyBedrock:
+			model = bedrockprovider.New(config.Model,
+				bedrockprovider.WithBaseURL(backend.URL),
+				bedrockprovider.WithRegion("us-east-1"),
+				bedrockprovider.WithCredentials(credentials.NewStaticCredentialsProvider("AKID-test", "secret-test", "")),
+			)
+		default:
 			model = openaiprovider.NewResponsesWithClient(openaisdk.NewClient(openaioption.WithAPIKey("test-api-key"), openaioption.WithBaseURL(backend.URL+"/v1"), openaioption.WithMaxRetries(0)), config.Model)
 		}
 		entries = append(entries, catalog.StaticEntry{Info: catalog.ModelInfo{ID: fixture.name}, Model: model})
@@ -162,4 +185,56 @@ func registerRecordedUsage(mux *http.ServeMux, root string) (func(), error) {
 	}
 	mux.Handle("/recorded-usage/language-model", http.StripPrefix("/recorded-usage", created))
 	return closeServers, nil
+}
+
+func recordedEventKind(family string, line []byte) (string, error) {
+	if family == familyBedrock {
+		var event map[string]json.RawMessage
+		if err := json.Unmarshal(line, &event); err != nil || len(event) != 1 {
+			return "", fmt.Errorf("expected one Bedrock event type")
+		}
+		for kind := range event {
+			return kind, nil
+		}
+	}
+	var event struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(line, &event) != nil || event.Type == "" {
+		return "", fmt.Errorf("expected a typed event")
+	}
+	return event.Type, nil
+}
+
+func writeRecordedEvent(w io.Writer, family string, event recordedUsageEvent) error {
+	if family != familyBedrock {
+		_, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.kind, event.line)
+		return err
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(event.line, &payload); err != nil {
+		return err
+	}
+	_, err := w.Write(bedrockEventStreamFrame(event.kind, payload[event.kind]))
+	return err
+}
+
+func bedrockEventStreamFrame(eventType string, payload []byte) []byte {
+	const stringHeaderType = 7
+	var headers bytes.Buffer
+	for _, header := range [][2]string{{":message-type", "event"}, {":event-type", eventType}, {":content-type", "application/json"}} {
+		headers.WriteByte(byte(len(header[0])))
+		headers.WriteString(header[0])
+		headers.WriteByte(stringHeaderType)
+		_ = binary.Write(&headers, binary.BigEndian, uint16(len(header[1])))
+		headers.WriteString(header[1])
+	}
+	const preludeLength, checksumLength = 12, 4
+	frame := make([]byte, 0, preludeLength+headers.Len()+len(payload)+checksumLength)
+	frame = binary.BigEndian.AppendUint32(frame, uint32(preludeLength+headers.Len()+len(payload)+checksumLength))
+	frame = binary.BigEndian.AppendUint32(frame, uint32(headers.Len()))
+	frame = binary.BigEndian.AppendUint32(frame, crc32.ChecksumIEEE(frame))
+	frame = append(frame, headers.Bytes()...)
+	frame = append(frame, payload...)
+	return binary.BigEndian.AppendUint32(frame, crc32.ChecksumIEEE(frame))
 }

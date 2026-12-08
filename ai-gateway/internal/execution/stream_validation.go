@@ -37,14 +37,16 @@ type streamTool struct {
 // error parts may follow.
 //
 // The other rules are: a stream-start only as the first part; text that never
-// overlaps and never reuses an ID within its segment; reasoning blocks that may
-// run concurrently but never reuse an ID within their segment; the tool input,
-// call, preview, result and approval phases, with tool and approval IDs unique
-// within the stream; and a finish with no warnings, a finish reason, usage and
-// a registered unified finish reason. Error and raw parts change no lifecycle
-// state other than the start position.
+// reuses an ID within its segment and never overlaps, unless the call opts into
+// [WithSupersededText]; reasoning blocks that may run concurrently but never
+// reuse an ID within their segment; the tool input, call, preview, result and
+// approval phases, with tool and approval IDs unique within the stream; and a
+// finish with no warnings, a finish reason, usage and a registered unified
+// finish reason. Error and raw parts change no lifecycle state other than the
+// start position.
 type StreamValidator struct {
 	allowInterruptedBlocks bool
+	allowSupersededText    bool
 	started                bool
 	segmentFinished        bool
 	trailingError          bool
@@ -59,6 +61,7 @@ type StreamValidator struct {
 
 type streamPolicy struct {
 	allowInterruptedBlocks bool
+	allowSupersededText    bool
 }
 
 type streamPolicyKey struct{}
@@ -70,6 +73,14 @@ type StreamOption func(*streamPolicy)
 // reasoning and tool input without releasing any tool IDs.
 func WithInterruptedBlocks() StreamOption {
 	return func(policy *streamPolicy) { policy.allowInterruptedBlocks = true }
+}
+
+// WithSupersededText lets a text start with an unused ID retire the text block
+// still open, without synthesizing its end. The retired ID stays reserved for
+// the segment and accepts no further delta or end, and the newest block must
+// still end before a finish or response metadata.
+func WithSupersededText() StreamOption {
+	return func(policy *streamPolicy) { policy.allowSupersededText = true }
 }
 
 func withStreamOptions(ctx context.Context, options ...StreamOption) context.Context {
@@ -85,6 +96,7 @@ func NewStreamValidator(ctx context.Context, history ToolHistory) *StreamValidat
 	policy, _ := ctx.Value(streamPolicyKey{}).(streamPolicy)
 	validator := &StreamValidator{
 		allowInterruptedBlocks: policy.allowInterruptedBlocks,
+		allowSupersededText:    policy.allowSupersededText,
 		textIDs:                make(map[string]struct{}),
 		reasoning:              make(map[string]struct{}),
 		reasoningIDs:           make(map[string]struct{}),
@@ -138,7 +150,7 @@ func (v *StreamValidator) check(part provider.StreamPart) bool {
 		}
 		v.startSegment()
 	case provider.PartTextStart:
-		if _, used := v.textIDs[part.ID]; used || v.activeText != "" || part.ID == "" {
+		if _, used := v.textIDs[part.ID]; used || (v.activeText != "" && !v.allowSupersededText) || part.ID == "" {
 			return false
 		}
 		v.textIDs[part.ID] = struct{}{}

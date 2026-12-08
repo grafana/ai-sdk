@@ -160,8 +160,8 @@ Streaming SHALL preserve represented native identity and sequential text-block s
 
 #### Scenario: Native response metadata and text block state policy
 - **WHEN** the activated Gateway enforces this contract
-- **THEN** After public start, the state machine SHALL accept response-metadata and finish parts under the sequential response segment rules, sequential text blocks, independent tool events under gateway-streaming-function-tools, supported reasoning/sources/custom under their capabilities and non-terminal provider errors. Response metadata SHALL copy representable native ResponseID, ModelID and Timestamp at registered id, modelId and timestamp fields. Nonempty native strings SHALL remain unchanged; optional empty Go strings and zero timestamps SHALL be omitted as documented unrepresentable-presence adaptations. A nonzero timestamp SHALL encode a validated UTC RFC3339Nano instant. A provider metadata part with no identity SHALL contain only its type. The runtime SHALL NOT synthesize missing metadata or substitute requested/canonical route identity. Provider identity, headers and opaque metadata remain outside this scoped identity change.
-- **AND** Configured canonical identity SHALL remain authoritative for configured resolution and operator logical metrics, separately from returned identity. BYOK selection and observation SHALL instead follow the request-scoped identity and bounded-cardinality rules in gateway-text-observability, without catalog lookup or response-derived logical identity. Each text-start ID SHALL remain nonempty, valid UTF-8 and unique within its response segment, opening the only active text block. Deltas/ends SHALL use its active ID and required empty deltas SHALL survive. Provider errors SHALL not change text/segment state. Reasoning, source, custom and tool output SHALL NOT prevent a later response-metadata part once no block is open. New native identity strings and timestamps SHALL be validated before any write.
+- **THEN** After public start, the state machine SHALL accept response-metadata and finish parts under the sequential response segment rules, sequential or superseded text blocks, independent tool events under gateway-streaming-function-tools, supported reasoning/sources/custom under their capabilities and non-terminal provider errors. Response metadata SHALL copy representable native ResponseID, ModelID and Timestamp at registered id, modelId and timestamp fields. Nonempty native strings SHALL remain unchanged; optional empty Go strings and zero timestamps SHALL be omitted as documented unrepresentable-presence adaptations. A nonzero timestamp SHALL encode a validated UTC RFC3339Nano instant. A provider metadata part with no identity SHALL contain only its type. The runtime SHALL NOT synthesize missing metadata or substitute requested/canonical route identity. Provider identity, headers and opaque metadata remain outside this scoped identity change.
+- **AND** Configured canonical identity SHALL remain authoritative for configured resolution and operator logical metrics, separately from returned identity. BYOK selection and observation SHALL instead follow the request-scoped identity and bounded-cardinality rules in gateway-text-observability, without catalog lookup or response-derived logical identity. Each text-start ID SHALL remain nonempty, valid UTF-8 and unique within its response segment, opening the active text block, retiring an open one. Deltas/ends SHALL use its active ID and required empty deltas SHALL survive. Provider errors SHALL not change text/segment state. Reasoning, source, custom and tool output SHALL NOT prevent a later response-metadata part once no block is open. New native identity strings and timestamps SHALL be validated before any write.
 
 #### Scenario: Native metadata precedes output
 - **WHEN** a configured provider emits native response identity different from requested alias and canonical route before payload output
@@ -188,8 +188,17 @@ Each text-start, text-delta and text-end SHALL preserve supported opaque provide
 - **THEN** all events SHALL be emitted in order and empty delta strings SHALL remain present
 
 #### Scenario: Text lifecycle is invalid
-- **WHEN** a text ID is empty, invalid UTF-8, reused within its segment, mismatched, opened while another text block is active, or ended without an active matching block
+- **WHEN** a text ID is empty, invalid UTF-8, reused within its segment, mismatched with the active block (including a retired block's ID), or ended without an active matching block
 - **THEN** the handler SHALL cancel provider work and attempt at most one synthetic terminal internal error
+
+#### Scenario: Superseded text is forwarded
+- **WHEN** a provider emits a text start with an unused ID while another text block is open, whatever the provider, and then deltas and an end for the new block before a valid finish
+- **THEN** every part SHALL be written in provider order, including both starts and without a synthesized end for the earlier block, and the response SHALL end at clean EOF
+- **AND** the retired ID SHALL remain reserved for its segment and SHALL be free again in a later segment
+
+#### Scenario: Superseded text stays strict
+- **WHEN** a retired block receives a delta or end, a retired or ended ID is reused within its segment, a superseding start has an empty ID, or a finish, response metadata, reasoning, tool-input or preview rule is broken after a retirement
+- **THEN** the part SHALL NOT be written, provider work SHALL be canceled and at most one synthetic terminal internal error SHALL be attempted
 
 #### Scenario: Metadata placement is invalid
 - **WHEN** metadata arrives while a text, reasoning or tool-input block is open or a tool preview series lacks its final result
@@ -219,7 +228,7 @@ Nonempty native strings SHALL remain unchanged; optional empty Go strings and ze
 
 ### Requirement: Canonical telemetry and sequential text lifecycle
 
-Canonical identity SHALL remain authoritative for resolution and operator logical metrics, separately from returned identity. Each text-start ID SHALL remain nonempty, valid UTF-8 and unique within its response segment, opening the only active text block. Deltas/ends SHALL use its active ID and required empty deltas SHALL survive. Provider errors SHALL not change text/segment state. Reasoning, source, custom and tool output SHALL follow the sequential response segment rules.
+Canonical identity SHALL remain authoritative for resolution and operator logical metrics, separately from returned identity. Each text-start ID SHALL remain nonempty, valid UTF-8 and unique within its response segment, opening the active text block, retiring an open one. Deltas/ends SHALL use its active ID and required empty deltas SHALL survive. Provider errors SHALL not change text/segment state. Reasoning, source, custom and tool output SHALL follow the sequential response segment rules.
 
 #### Scenario: Canonical telemetry and sequential text lifecycle
 - **WHEN** a provider error interleaves with a text block whose ID differs from native model identity

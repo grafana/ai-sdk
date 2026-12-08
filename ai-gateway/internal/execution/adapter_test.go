@@ -596,7 +596,7 @@ func TestTestAdapter_MatchesProviderWire(t *testing.T) {
 		invalidStream("content after finish", 3, streamPart(provider.PartTextStart, "t"), streamPart(provider.PartTextEnd, "t"), finishPart(), streamPart(provider.PartTextStart, "late")),
 		invalidStream("second finish", 2, finishPart(), provider.StreamPart{Type: provider.PartRaw}, finishPart()),
 		invalidStream("text delta first", 0, streamPart(provider.PartTextDelta, "t")),
-		invalidStream("overlapping text", 1, streamPart(provider.PartTextStart, "t"), streamPart(provider.PartTextStart, "u")),
+		invalidStream("reused text ID", 2, streamPart(provider.PartTextStart, "t"), streamPart(provider.PartTextEnd, "t"), streamPart(provider.PartTextStart, "t")),
 		invalidStream("reasoning delta first", 0, streamPart(provider.PartReasoningDelta, "r")),
 		invalidStream("reused reasoning ID", 2, streamPart(provider.PartReasoningStart, "r"), streamPart(provider.PartReasoningEnd, "r"), streamPart(provider.PartReasoningStart, "r")),
 		invalidStream("tool result first", 0, toolResult("c")),
@@ -713,6 +713,30 @@ func TestTestAdapter_MatchesProviderWire(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTestAdapter_SupersededTextOnlyForProviderWire(t *testing.T) {
+	sc := streamed("superseded text", outcome{Committed: true},
+		streamPart(provider.PartTextStart, "t"), streamPart(provider.PartTextDelta, "t"),
+		streamPart(provider.PartTextStart, "u"), streamPart(provider.PartTextEnd, "u"), finishPart())
+
+	models := sc.models()
+	native := testadapter.New(sc.runtime(t, models), nil).Run(sc.context(t), "alias", sc.callOptions(), sc.streaming)
+	assert.True(t, native.InvalidOutput)
+	assert.Equal(t, execution.CategoryInternal, native.Category)
+	assert.Equal(t, 2, native.Parts, "the native adapter stops at the second text start")
+
+	models = sc.models()
+	handler, err := v4.New(sc.runtime(t, models))
+	require.NoError(t, err)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, sc.request(t, sc.context(t)))
+	require.Equal(t, http.StatusOK, response.Code)
+	body := response.Body.String()
+	assert.Contains(t, body, `"type":"text-start","id":"u"`)
+	assert.Contains(t, body, `"type":"finish"`)
+	assert.NotContains(t, body, `"type":"error"`)
+	assert.NotContains(t, body, `"type":"text-end","id":"t"`)
 }
 
 func TestTestAdapter_TranslatesEachAttempt(t *testing.T) {

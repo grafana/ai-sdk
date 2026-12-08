@@ -2,6 +2,8 @@ package execution
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -292,6 +294,157 @@ func TestStreamValidator_InterruptedFinish(t *testing.T) {
 			require.NoError(t, v.Check(part), part.Type)
 		}
 	})
+}
+
+func TestStreamValidator_SupersededText(t *testing.T) {
+	text := func(kind provider.StreamPartType, id string) provider.StreamPart { return streamPart(kind, id) }
+	start, delta, end := provider.PartTextStart, provider.PartTextDelta, provider.PartTextEnd
+	metadata := provider.StreamPart{Type: provider.PartResponseMeta}
+	raw := provider.StreamPart{Type: provider.PartRaw}
+	failure := provider.StreamPart{Type: provider.PartError}
+	interrupted := withPart(validFinish(), func(p *provider.StreamPart) {
+		p.FinishReason = &provider.FinishReason{Unified: provider.FinishReasonInterrupted}
+	})
+	superseded := []StreamOption{WithSupersededText()}
+	both := []StreamOption{WithInterruptedBlocks(), WithSupersededText()}
+	for _, tc := range []struct {
+		name     string
+		options  []StreamOption
+		history  ToolHistory
+		parts    []provider.StreamPart
+		rejectAt int
+	}{
+		{name: "a later start retires the open block", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(delta, "0"), text(start, "1"), text(delta, "1"), text(end, "1"), validFinish()}, rejectAt: -1},
+		{name: "the same sequence is invalid by default", parts: []provider.StreamPart{text(start, "0"), text(delta, "0"), text(start, "1")}, rejectAt: 2},
+		{name: "interruption alone does not retire text", options: []StreamOption{WithInterruptedBlocks()}, parts: []provider.StreamPart{text(start, "0"), text(start, "1")}, rejectAt: 1},
+		{name: "a chain of retired blocks", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), text(start, "2"), text(delta, "2"), text(end, "2"), validFinish()}, rejectAt: -1},
+		{name: "retired blocks need no end before the next segment", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), text(end, "1"), metadata, text(start, "0"), text(end, "0"), validFinish()}, rejectAt: -1},
+		{name: "raw and error parts keep text state", options: superseded, parts: []provider.StreamPart{text(start, "0"), raw, text(start, "1"), failure, text(delta, "1"), raw, text(end, "1"), validFinish()}, rejectAt: -1},
+		{name: "retired block takes no delta", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), text(delta, "0")}, rejectAt: 2},
+		{name: "retired block takes no end", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), text(end, "0")}, rejectAt: 2},
+		{name: "retired block takes nothing after the newest ends", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), text(end, "1"), text(delta, "0")}, rejectAt: 3},
+		{name: "retired block ID stays reserved while the newest is open", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), text(start, "0")}, rejectAt: 2},
+		{name: "retired block ID stays reserved after the newest ends", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), text(end, "1"), text(start, "0")}, rejectAt: 3},
+		{name: "ended block ID stays reserved", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(end, "0"), text(start, "1"), text(start, "0")}, rejectAt: 3},
+		{name: "open block ID is not reused", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(start, "0")}, rejectAt: 1},
+		{name: "empty ID cannot retire a block", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(start, "")}, rejectAt: 1},
+		{name: "empty ID is invalid without an open block", options: superseded, parts: []provider.StreamPart{text(start, "")}, rejectAt: 0},
+		{name: "finish with the newest block open", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), validFinish()}, rejectAt: 2},
+		{name: "finish with an unended block and no newer one", options: superseded, parts: []provider.StreamPart{text(start, "0"), validFinish()}, rejectAt: 1},
+		{name: "metadata with the newest block open", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), metadata}, rejectAt: 2},
+		{name: "delta for a block never started", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), text(delta, "2")}, rejectAt: 2},
+		{name: "end for a block never started", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), text(end, "2")}, rejectAt: 2},
+		{name: "second end of the newest block", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), text(end, "1"), text(end, "1")}, rejectAt: 3},
+		{name: "content after finish", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), text(end, "1"), validFinish(), text(start, "2")}, rejectAt: 4},
+		{name: "retired block takes nothing in the next segment", options: superseded, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), text(end, "1"), validFinish(), metadata, text(end, "0")}, rejectAt: 5},
+		{name: "reasoning keeps its own rules", options: superseded, parts: []provider.StreamPart{
+			streamPart(provider.PartReasoningStart, "r"), text(start, "0"), text(start, "1"), streamPart(provider.PartReasoningDelta, "r"), text(end, "1"), streamPart(provider.PartReasoningEnd, "r"), validFinish(),
+		}, rejectAt: -1},
+		{name: "finish with open reasoning after retirement", options: superseded, parts: []provider.StreamPart{
+			text(start, "0"), text(start, "1"), text(end, "1"), streamPart(provider.PartReasoningStart, "r"), validFinish(),
+		}, rejectAt: 4},
+		{name: "reused reasoning ID after retirement", options: superseded, parts: []provider.StreamPart{
+			streamPart(provider.PartReasoningStart, "r"), streamPart(provider.PartReasoningEnd, "r"), text(start, "0"), text(start, "1"), streamPart(provider.PartReasoningStart, "r"),
+		}, rejectAt: 4},
+		{name: "streamed tool call between retired blocks", options: superseded, parts: []provider.StreamPart{
+			text(start, "0"), toolInput(provider.PartToolInputStart, "c", "f"), toolInput(provider.PartToolInputDelta, "c", ""), toolInput(provider.PartToolInputEnd, "c", ""), toolCall("c", "f", false),
+			text(start, "1"), text(delta, "1"), text(end, "1"), validFinish(),
+		}, rejectAt: -1},
+		{name: "finish with open tool input after retirement", options: superseded, parts: []provider.StreamPart{
+			text(start, "0"), text(start, "1"), text(end, "1"), toolInput(provider.PartToolInputStart, "c", "f"), validFinish(),
+		}, rejectAt: 4},
+		{name: "tool phases keep their rules", options: superseded, parts: []provider.StreamPart{
+			text(start, "0"), toolCall("c", "f", false), text(start, "1"), toolCall("c", "f", false),
+		}, rejectAt: 3},
+		{name: "finish with a pending preview after retirement", options: superseded, parts: []provider.StreamPart{
+			text(start, "0"), text(start, "1"), text(end, "1"), toolCall("c", "f", true), previewResult("c", "f"), validFinish(),
+		}, rejectAt: 5},
+		{name: "finish preconditions still apply", options: superseded, parts: []provider.StreamPart{
+			text(start, "0"), text(start, "1"), text(end, "1"), withPart(validFinish(), func(p *provider.StreamPart) { p.Usage = nil }),
+		}, rejectAt: 3},
+		{name: "a non-interrupted finish does not retire the open block", options: both, parts: []provider.StreamPart{text(start, "0"), validFinish()}, rejectAt: 1},
+		{name: "interrupted finish after retirement", options: both, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), interrupted, metadata, text(start, "0"), text(end, "0"), validFinish()}, rejectAt: -1},
+		{name: "retired ID stays inactive after an interrupted finish and metadata", options: both, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), interrupted, metadata, text(delta, "0")}, rejectAt: 4},
+		{name: "interrupted finish discards the active block", options: both, parts: []provider.StreamPart{text(start, "0"), text(start, "1"), interrupted, metadata, text(end, "1")}, rejectAt: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			validator := NewStreamValidator(withStreamOptions(t.Context(), tc.options...), tc.history)
+			rejected := -1
+			for i, part := range tc.parts {
+				if err := validator.Check(part); err != nil {
+					assert.ErrorIs(t, err, ErrInvalidOutput)
+					rejected = i
+					break
+				}
+			}
+			assert.Equal(t, tc.rejectAt, rejected)
+		})
+	}
+
+	t.Run("a refused start retires nothing", func(t *testing.T) {
+		v := NewStreamValidator(withStreamOptions(t.Context(), superseded...), nil)
+		require.NoError(t, v.Check(text(start, "0")))
+		require.ErrorIs(t, v.Check(text(start, "")), ErrInvalidOutput)
+		require.NoError(t, v.Check(text(delta, "0")))
+		require.NoError(t, v.Check(text(end, "0")))
+		require.NoError(t, v.Check(validFinish()))
+	})
+
+	t.Run("validators do not share the policy", func(t *testing.T) {
+		retiring := NewStreamValidator(withStreamOptions(t.Context(), superseded...), nil)
+		strict := NewStreamValidator(t.Context(), nil)
+		for _, v := range []*StreamValidator{retiring, strict} {
+			require.NoError(t, v.Check(text(start, "0")))
+		}
+		require.NoError(t, retiring.Check(text(start, "1")))
+		require.ErrorIs(t, strict.Check(text(start, "1")), ErrInvalidOutput)
+	})
+}
+
+func TestStreamValidator_UpstreamBedrockPreambleFixtures(t *testing.T) {
+	for _, tc := range []struct {
+		fixture  string
+		rejectAt int
+	}{
+		{fixture: "json-tool-with-multiple-preamble-blocks", rejectAt: 6},
+		{fixture: "json-tool-with-preamble", rejectAt: 10},
+		{fixture: "json-with-tool", rejectAt: 13},
+		{fixture: "json-with-tools", rejectAt: 20},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "conformance", "bedrock", "upstream", tc.fixture, "expected-provider-parts.jsonl"))
+			require.NoError(t, err)
+			var direct struct {
+				Parts []provider.StreamPart `json:"parts"`
+			}
+			require.NoError(t, json.Unmarshal(data, &direct))
+			for _, options := range []struct {
+				name     string
+				options  []StreamOption
+				rejectAt int
+			}{
+				{name: "strict", rejectAt: tc.rejectAt},
+				{name: "interruption only", options: []StreamOption{WithInterruptedBlocks()}, rejectAt: tc.rejectAt},
+				{name: "superseded text", options: []StreamOption{WithSupersededText()}, rejectAt: -1},
+				{name: "superseded text with interruption", options: []StreamOption{WithInterruptedBlocks(), WithSupersededText()}, rejectAt: -1},
+			} {
+				validator := NewStreamValidator(withStreamOptions(t.Context(), options.options...), nil)
+				rejected := -1
+				for i, part := range direct.Parts {
+					if err := validator.Check(part); err != nil {
+						rejected = i
+						break
+					}
+				}
+				assert.Equal(t, options.rejectAt, rejected, options.name)
+				if options.rejectAt == -1 {
+					assert.True(t, validator.SegmentFinished(), options.name)
+				} else {
+					assert.Equal(t, provider.PartTextStart, direct.Parts[rejected].Type, options.name)
+				}
+			}
+		})
+	}
 }
 
 func TestStreamValidator_SegmentFinished(t *testing.T) {
