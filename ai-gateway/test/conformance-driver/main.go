@@ -12,10 +12,11 @@ import (
 )
 
 type input struct {
-	BaseURL string `json:"baseURL"`
-	Token   string `json:"token"`
-	Model   string `json:"model"`
-	Prompt  string `json:"prompt"`
+	BaseURL  string       `json:"baseURL"`
+	Token    string       `json:"token"`
+	Model    string       `json:"model"`
+	Prompt   string       `json:"prompt"`
+	Scenario chatScenario `json:"scenario"`
 }
 
 type capture struct {
@@ -69,7 +70,14 @@ func run() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	return json.NewEncoder(os.Stdout).Encode(streamChat(ctx, in))
+	if in.Scenario == chatTextStreamScenario {
+		return json.NewEncoder(os.Stdout).Encode(streamChat(ctx, in))
+	}
+	result, err := runChatProtocol(ctx, in)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(result)
 }
 
 func main() {

@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import { createServer, type Server } from "node:http";
+import { stringify } from "yaml";
+import { normalizeRequestSnapshot } from "./common.mts";
+import { replayAdapter, type ReplaySession } from "./replay.mts";
+
+export interface PreparedNativeBackend {
+  catalog: string;
+  session: ReplaySession;
+  stray?: readonly string[];
+  credentialMatched: () => boolean;
+  close: () => Promise<void>;
+}
+
+type NativeProvider = "openai" | "openai-compatible" | "anthropic";
+interface NativeLeg {
+  provider: NativeProvider;
+  model: string;
+  providerName?: string;
+  useMaxCompletionTokens?: boolean;
+}
+
+export interface NativeReply {
+  leg: number;
+  status: number;
+  contentType: "application/json" | "text/event-stream";
+  body: string;
+}
+
+const paths = { openai: "/v1/responses", "openai-compatible": "/v1/chat/completions", anthropic: "/v1/messages" };
+const maxBodyBytes = 256 * 1024;
+
+export function jsonReply(body: unknown, leg = 0, status = 200): NativeReply {
+  return { leg, status, contentType: "application/json", body: JSON.stringify(body) };
+}
+
+export function sseReply(body: string, leg = 0): NativeReply {
+  return { leg, status: 200, contentType: "text/event-stream", body };
+}
+
+export async function startNativeScript({ legs, replies, key, alias }: {
+  legs: readonly [NativeLeg, ...NativeLeg[]]; replies: readonly NativeReply[]; key: string; alias: string;
+}): Promise<PreparedNativeBackend> {
+  for (const reply of replies) assert.ok(legs[reply.leg], `unknown native leg ${reply.leg}`);
+  const servers: Server[] = [];
+  const session: ReplaySession = { requestCount: 0, requests: [], errors: [] };
+  let matches = 0;
+  let served = 0;
+  const close = async () => {
+    await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+      server.closeAllConnections();
+    })));
+  };
+
+  try {
+    const providers: Record<string, object> = {};
+    for (const [index, { provider, providerName, useMaxCompletionTokens }] of legs.entries()) {
+      const server = createServer({ requestTimeout: 10_000 }, async (req, res) => {
+        const attempt = ++session.requestCount;
+        try {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          for await (const chunk of req) {
+            size += chunk.length;
+            assert.ok(size <= maxBodyBytes, "native request exceeded size limit");
+            chunks.push(chunk);
+          }
+          const bodyJSON = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
+          const request = normalizeRequestSnapshot(provider, req, bodyJSON);
+          session.requests.push({ ...request, bodyJSON });
+          assert.equal(request.method, "POST", `native method on attempt ${attempt}`);
+          assert.equal(request.path, paths[provider], `native path on attempt ${attempt}`);
+          const credential = provider === "anthropic" ? req.headers["x-api-key"] : req.headers.authorization;
+          assert.ok(credential === (provider === "anthropic" ? key : `Bearer ${key}`), `native credential role on attempt ${attempt}`);
+          matches++;
+          const reply = replies[attempt - 1];
+          assert.ok(reply, `unexpected native attempt ${attempt}`);
+          assert.equal(index, reply.leg, `native backend on attempt ${attempt}`);
+          served++;
+          res.writeHead(reply.status, { "Content-Type": reply.contentType, "Cache-Control": "no-cache" });
+          res.end(reply.body);
+        } catch (error) {
+          session.errors.push(String(error));
+          res.writeHead(400).end("Unexpected native request");
+        }
+      });
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => { server.removeListener("error", reject); resolve(); });
+      });
+      servers.push(server);
+      const address = server.address();
+      assert.ok(address && typeof address !== "string", "missing native listener address");
+      providers[`replay${index}`] = {
+        type: provider, ...(providerName ? { providerName } : {}), ...(useMaxCompletionTokens ? { useMaxCompletionTokens } : {}),
+        apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY",
+        baseURL: `http://127.0.0.1:${address.port}${replayAdapter(provider).basePath}`,
+      };
+    }
+    const [primary, ...fallback] = legs.map(({ model }, index) => ({ provider: `replay${index}`, model }));
+    const catalog = stringify({
+      providers,
+      models: { "public/conformance": { name: "Conformance", primary, ...(fallback.length ? { fallback } : {}), aliases: [alias] } },
+    });
+    return {
+      catalog, session,
+      credentialMatched: () => matches > 0 && matches === session.requestCount,
+      close: async () => {
+        await close();
+        if (served !== replies.length) session.errors.push(`served ${served} of ${replies.length} native replies`);
+      },
+    };
+  } catch (error) {
+    try { await close(); }
+    catch (cleanupError) { throw new Error(`${error}\nnative script setup cleanup: ${cleanupError}`, { cause: error }); }
+    throw error;
+  }
+}

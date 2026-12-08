@@ -9,6 +9,7 @@ import { inboundScenarios, type InboundScenario, type DriverInput } from "./gate
 import { startPlatformHost } from "./gateway-platform-host.mts";
 import { command } from "./gateway-runtime.mts";
 import { replayAdapter, replayRequestErrors, startReplayServer, type ReplaySession } from "./replay.mts";
+import type { PreparedNativeBackend } from "./gateway-inbound-native.mts";
 
 type Driver = InboundScenario["drivers"][number];
 export interface InboundRow extends Identity {
@@ -99,12 +100,10 @@ export async function runInbound(
       outcome: "not-executed", failedStage: "setup", errors: [],
       artifact: `inbound-${index}.json`,
     };
-    let replay: Awaited<ReturnType<typeof startReplayServer>> | undefined;
-    let session: ReplaySession | undefined;
+    let backend: PreparedNativeBackend | undefined;
     let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
     let capture: unknown;
     const timings: Record<string, number> = {};
-    let credentialMatched = false;
     const started = performance.now();
     const key = `backend-${randomUUID()}`;
     const token = `glsa_${randomUUID()}`;
@@ -112,26 +111,13 @@ export async function runInbound(
     protect(token);
     try {
       signal.throwIfAborted();
-      const fixture = contract.fixture();
-      replay = await startReplayServer(contract.provider, undefined, request => {
-        contract.checkHeaders(request.headers, key);
-        credentialMatched = true;
-      });
-      session = replay.activate(identity.id, fixture);
+      backend = await prepareBackend(contract, identity.id, key);
       timings.fixtureStartupMs = performance.now() - started;
-      const catalog = stringify({
-        providers: {
-          replay: { type: contract.provider, apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY", baseURL: replay.url + replayAdapter(contract.provider).basePath },
-        },
-        models: {
-          "public/conformance": { name: "Conformance", primary: { provider: "replay", model: contract.model }, aliases: [contract.alias] },
-        },
-      });
       const hostStarted = performance.now();
-      host = await startPlatformHost({ binaries, gateway, catalog, token, key, signal });
+      host = await startPlatformHost({ binaries, gateway, catalog: backend.catalog, token, key, signal });
       timings.hostStartupMs = performance.now() - hostStarted;
       result.failedStage = "client-invocation";
-      const input: DriverInput = { baseURL: host.url, token, model: contract.alias, prompt: contract.prompt };
+      const input: DriverInput = { baseURL: host.url, token, model: contract.alias, prompt: contract.prompt, scenario: contract.id };
       const clientStarted = performance.now();
       const options = { input, signal, timeout: 20_000, cwd: tools };
       try {
@@ -150,14 +136,13 @@ export async function runInbound(
       catch (error) { cleanupErrors.push(String(error)); }
     };
     if (host) await cleanup(host.close);
-    if (replay) {
-      replay.deactivate();
-      await cleanup(replay.close);
-      if (replay.stray.length) {
-        if (!result.errors.length) result.failedStage = "native-request";
-        result.errors.push(...replay.stray);
-      }
+    if (backend) await cleanup(backend.close);
+    const stray = backend?.stray ?? [];
+    if (stray.length) {
+      if (!result.errors.length) result.failedStage = "native-request";
+      result.errors.push(...stray);
     }
+    const session = backend?.session;
     if (!result.errors.length && session) {
       try {
         result.failedStage = "native-request";
@@ -177,9 +162,40 @@ export async function runInbound(
     timings.totalMs = performance.now() - started;
     save(result.artifact!, {
       result, timings, capture,
-      requestCount: session?.requestCount ?? 0, requests: session?.requests ?? [], credentialMatched,
+      requestCount: session?.requestCount ?? 0, requests: session?.requests ?? [],
+      nativeErrors: [...(session ? replayRequestErrors(session) : []), ...stray],
+      credentialMatched: backend?.credentialMatched() ?? false,
       ...(result.errors.length && host ? { hostLogs: host.logs() } : {}),
     });
     return result;
   }
+}
+
+async function prepareBackend(contract: InboundScenario, id: string, key: string): Promise<PreparedNativeBackend> {
+  if (contract.prepareBackend) return contract.prepareBackend(key);
+
+  const fixture = contract.fixture();
+  const adapter = replayAdapter(contract.provider);
+  let matches = 0;
+  const replay = await startReplayServer(contract.provider, undefined, request => {
+    contract.checkHeaders(request.headers, key);
+    matches++;
+  });
+  const session = replay.activate(id, fixture);
+  const catalog = stringify({
+    providers: {
+      replay: { type: contract.provider, apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY", baseURL: replay.url + adapter.basePath },
+    },
+    models: {
+      "public/conformance": { name: "Conformance", primary: { provider: "replay", model: contract.model }, aliases: [contract.alias] },
+    },
+  });
+  return {
+    catalog, session, stray: replay.stray,
+    credentialMatched: () => matches > 0 && matches === session.requestCount,
+    close: async () => {
+      replay.deactivate();
+      await replay.close();
+    },
+  };
 }
