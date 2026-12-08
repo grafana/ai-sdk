@@ -1,7 +1,7 @@
 #!/usr/bin/env tsx
 
 import { randomUUID } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -10,7 +10,7 @@ import { createSourceIdNormalizer, loadConfig, type TestCase } from "./common.mt
 import { addRowErrors, discoverMatrix, inventoryErrors, invokeClient, parseComparisonErrors, runMatrix, summarize, type Execution, type Row, type RowResult, type Stage } from "./gateway-matrix.mts";
 import { backendKey, buildModuleEvidence, command, route, routePrefix, StackError, startStack, type Route, type Stack } from "./gateway-runtime.mts";
 import { replayImage, startReplayStack } from "./gateway-replay-stack.mts";
-import { pluginIdentity, selectImage } from "./gateway-image.mts";
+import { pluginIdentity, selectImage, stagePlugin } from "./gateway-image.mts";
 import { loadReplayFixture, replayRequestErrors, type ReplayFixture, type ReplaySession } from "./replay.mts";
 import { normalizeOpenAIApprovalToolCallIds, type ScenarioResult } from "./scenario.mts";
 import { bedrockReplayCredentials, redactReplaySecrets } from "./gateway-native-replay.mts";
@@ -123,7 +123,7 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
       const grafana = await selectImage(image, platform, signal);
       metadata.grafanaImage = grafana;
       const stagedPlugin = join(buildDirectory, "plugin");
-      cpSync(pluginDirectory, stagedPlugin, { recursive: true });
+      stagePlugin(pluginDirectory, stagedPlugin);
       const plugin = await pluginIdentity(stagedPlugin, grafana, host.sourceRevision, signal);
       metadata.plugin = { ...plugin, directory: pluginDirectory, backendModules: buildModuleEvidence(plugin.backendModules) };
       const sidecar = await selectImage(replayImage, undefined, signal);

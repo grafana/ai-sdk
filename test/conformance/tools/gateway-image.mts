@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createReadStream, lstatSync, readFileSync } from "node:fs";
+import { cpSync, createReadStream, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { command, type Run } from "./gateway-command.mts";
 
@@ -34,6 +34,10 @@ export async function selectImage(image: string, platform: string | undefined, s
 
 export function imageArgs(image: Image): string[] {
   return ["--pull", "never", "--platform", image.platform];
+}
+
+export function stagePlugin(source: string, destination: string) {
+  cpSync(realpathSync(source), destination, { recursive: true });
 }
 
 function packageFile(directory: string, name: string): string {
