@@ -59,7 +59,7 @@ The runtime SHALL validate each provider part before an adapter receives it. The
 Tests SHALL include a minimal HTTP adapter, not ProviderWire, built only on the runtime and the host contract, with its own response and host-error format. For identical fake models under the same stream validation policy, it SHALL show the same deadline, cancellation, drain, classification, policy, attempt-view and invalid-output outcomes as ProviderWire, with invalid output at the same part. It SHALL NOT be shipped.
 
 #### Scenario: Matching outcomes
-- **WHEN** the same fake model scenarios run through the test adapter and ProviderWire
+- **WHEN** the same fake model scenarios run through the test adapter and ProviderWire under the same stream validation policy
 - **THEN** both SHALL report the same category, reason, model-call count, drains and attempt view for every scenario
 
 #### Scenario: Invalid output at the same part
