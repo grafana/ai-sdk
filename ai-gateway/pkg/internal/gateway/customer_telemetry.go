@@ -44,11 +44,11 @@ func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *sl
 	}
 
 	origins, _ := env(config.SettingName("customer_telemetry_otlp_origins"))
-	router, _ := env(plugin.EnvVarAPIAccessRouterURL)
-	routerCA, _ := env(plugin.EnvVarAPIAccessCAFile)
-	insecure, _ := env(plugin.EnvVarAPIAccessInsecureTLS)
-	exchange, _ := env(plugin.EnvVarAPIAccessTokenExchangeURL)
-	serviceCAP, _ := env(plugin.EnvVarAPIAccessCAPToken)
+	router := apiAccessEnv(env, plugin.EnvVarAPIAccessRouterURL)
+	routerCA := apiAccessEnv(env, plugin.EnvVarAPIAccessCAFile)
+	insecure := apiAccessEnv(env, plugin.EnvVarAPIAccessInsecureTLS)
+	exchange := apiAccessEnv(env, plugin.EnvVarAPIAccessTokenExchangeURL)
+	serviceCAP := apiAccessEnv(env, plugin.EnvVarAPIAccessCAPToken)
 	sources := strings.Split(origins, ",")
 	for i := range sources {
 		sources[i] = strings.TrimSpace(sources[i])
@@ -73,6 +73,14 @@ func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *sl
 		return nil
 	}
 	return delivery
+}
+
+func apiAccessEnv(env config.LookupEnv, name string) string {
+	if value, _ := env(name); value != "" {
+		return value
+	}
+	value, _ := env(strings.TrimPrefix(name, "GF_"))
+	return value
 }
 
 func reportCustomerClose(logger *slog.Logger, err error) {
