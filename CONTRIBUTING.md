@@ -548,9 +548,20 @@ SDK's Go module dependency graph.
   client, and Gateway from the proposed source. It also verifies first-party
   requirements and dependency and license boundaries. See
   [CI](.github/workflows/ci.yml) for the seven required source checks. The `ci`
-  check requires both the parallel `build-test` and `lint` jobs to succeed. CI no
-  longer builds or publishes Gateway container images. The App Platform migration
-  and its plugin validation are tracked separately in #428.
+  check requires the parallel `build-test`, `lint`, `plugin-build` and
+  `gateway-test` jobs to succeed, so a Gateway plugin or Gateway source test
+  failure blocks merging without a separate required check. CI no longer builds
+  or publishes Gateway container images. The App Platform migration and its
+  plugin validation are tracked separately in #428.
+- **Merge queue:** A merge queue validates each entry on a temporary
+  `gh-readonly-queue/main/...` branch that combines the current tip of `main` with
+  the entries ahead of it. Every workflow that reports a required check therefore
+  also triggers on `merge_group`: a required check that never reports there stalls
+  the entry until the queue's check timeout. A merge group always runs the full
+  source checks, because the narrative-only path applies to pull requests only.
+  The title, OpenSpec and release readiness checks validate the pull request and
+  only report on a merge group; the CLA assistant app reports `license/cla`.
+  Release, publication and cache-saving jobs run on pushes to `main` only.
 - **Go module releases:** Libraries are released from one release pull request,
   whose CI is the release evidence. Readiness additionally checks current-base
   metadata and that first-party requirements are tagged or released together, and
@@ -660,7 +671,11 @@ The pnpm test workspace is supply-chain hardened: `blockExoticSubdeps`,
 `strictDepBuilds`, and a `minimumReleaseAge` gate in
 `pnpm-workspace.yaml`. Do not bypass those settings to land a version bump.
 Third-party dependency updates are otherwise automated via Renovate
-([`renovate.json`](renovate.json)); first-party modules are excluded.
+([`renovate.json`](renovate.json)); first-party modules are excluded. Major
+updates of `typescript`, `eslint`, `@typescript-eslint/*`, `typescript-eslint`
+and `@stylistic/eslint-plugin` in `ai-gateway/package.json` arrive as one pull
+request that is not automerged, because the Gateway frontend lint toolchain
+must move together and needs human review.
 
 ### Add notices to a custom Gateway distribution
 

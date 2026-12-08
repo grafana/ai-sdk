@@ -2,6 +2,8 @@ name: OpenSpec
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
 
 permissions: {}
 
@@ -17,6 +19,7 @@ jobs:
     steps:
       - name: Check for OpenSpec file changes
         id: files
+        if: ${{ github.event_name == 'pull_request' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
@@ -87,6 +90,7 @@ jobs:
           fi
 
       - name: Post PR comment
+        if: ${{ github.event_name == 'pull_request' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
@@ -179,3 +183,7 @@ jobs:
         run: |
           echo "::error::Active OpenSpec changes must be archived before merge. Ask your AI coding agent to archive the OpenSpec change and push."
           exit 1
+
+      - name: Report merge queue handling
+        if: ${{ github.event_name == 'merge_group' }}
+        run: echo "OpenSpec status is validated on the pull request before it can be queued."

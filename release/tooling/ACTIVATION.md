@@ -29,6 +29,13 @@ Review the offline preview, pending App PRs and existing protections first.
 - Keep strict current-base checks and approval on `main`, squash-only merging,
   and the `PR_TITLE` / `PR_BODY` squash defaults. The release workflow verifies
   the required GitHub Actions checks and their App identity.
+- With a merge queue on `main`, queue the shared release PR alone: nothing queued
+  ahead of it, `main` unchanged since its readiness check, and nothing in its group
+  after it. Authorization needs the squash parent to equal the validated base and
+  a `push` CI run at the release commit, which a group landing several entries
+  produces only for its last commit. `verifyProtections` asserts the strict
+  current-base setting that a merge queue replaces; make it accept a merge queue
+  rule before enabling `RELEASE_MODE=all` on a queued `main`.
 - Keep the active tag ruleset covering all tags with no exclusions or bypass
   actors, restricting updates and deletions but not creation.
   `RELEASE_TAG_RULESET` records the reviewed ruleset's numeric `id` and exact

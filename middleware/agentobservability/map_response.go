@@ -89,7 +89,7 @@ func generateContentPartToAgento11yWithTools(part provider.GenerateContentPart, 
 		call := agento11y.ToolCall{
 			ID:        part.ToolCallID,
 			Name:      part.ToolName,
-			InputJSON: normalizeJSONObject(part.Input),
+			InputJSON: normalizeJSONValue(part.Input),
 		}
 		out := agento11y.ToolCallPart(call)
 		out.Metadata.ProviderType = providerTypeForGenerateToolCall(part, tools)
