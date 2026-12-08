@@ -1,0 +1,914 @@
+{
+  "reference": {
+    "client": "anthropic-node",
+    "version": "1.14.0"
+  },
+  "inputs": {
+    "config.yaml": "2a73a79e56557977ff3d27ca5cc7289ead1fdab8f4d0582b71571e50b22e6a61",
+    "expected-requests.jsonl": "f40100be4a83622ffbcd3aae8637766baafabc3d1eec61422ae5a3aa75d7e45d",
+    "input-1.chunks.txt": "fc22226dd6fb3e068a687f33c37463427a15253f59bd5470575b9f24b44b04c0",
+    "input-2.chunks.txt": "89eac28882271a76a5a8dbfd29a6a4ad80c1c34dac25025f4246c1d21b247ffb",
+    "input-3.chunks.txt": "a54152ea90a95ca78d8dbb8266a852cc18a0b6d59d1e07ec4c388f1f5db956ef",
+    "input-4.chunks.txt": "4b7e71da65efe9941a279eb4c879b41679c93cdcbfd596208c8a4b5c650231c3"
+  },
+  "nativeRequests": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-version": "2026-10-21",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-sonnet-4-5-20250929",
+        "max_tokens": 64000,
+        "stream": true,
+        "messages": [
+          {
+            "content": [
+              {
+                "text": "Look up the population of France, then convert that number to millions, and finally format it as a short report. Use the tools in sequence — one at a time.",
+                "type": "text"
+              }
+            ],
+            "role": "user"
+          }
+        ],
+        "tool_choice": {
+          "type": "auto"
+        },
+        "tools": [
+          {
+            "description": "Convert a number to a different unit or format",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "properties": {
+                "target_format": {
+                  "description": "Target format or unit",
+                  "type": "string"
+                },
+                "value": {
+                  "description": "The number to convert",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "value",
+                "target_format"
+              ],
+              "type": "object"
+            },
+            "name": "convert_number"
+          },
+          {
+            "description": "Format data into a structured report",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "properties": {
+                "data": {
+                  "description": "Data to include in the report",
+                  "type": "object"
+                },
+                "title": {
+                  "description": "Report title",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "title",
+                "data"
+              ],
+              "type": "object"
+            },
+            "name": "format_report"
+          },
+          {
+            "description": "Look up a factual data point",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "properties": {
+                "query": {
+                  "description": "What to look up",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "query"
+              ],
+              "type": "object"
+            },
+            "name": "lookup_data"
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-version": "2026-10-21",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-sonnet-4-5-20250929",
+        "max_tokens": 64000,
+        "stream": true,
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "text": "Look up the population of France, then convert that number to millions, and finally format it as a short report. Use the tools in sequence — one at a time.",
+                "type": "text"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "I'll help you with this step by step. Let me start by looking up the population of France."
+              },
+              {
+                "type": "tool_use",
+                "id": "toolu_01BPKY6YUaeYhQjjNxUTdEkQ",
+                "name": "lookup_data",
+                "input": {
+                  "query": "population of France"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_01BPKY6YUaeYhQjjNxUTdEkQ",
+                "content": "{\"source\":\"2024 census estimate\",\"unit\":\"people\",\"value\":68042591}"
+              }
+            ]
+          }
+        ],
+        "tool_choice": {
+          "type": "auto"
+        },
+        "tools": [
+          {
+            "description": "Convert a number to a different unit or format",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "properties": {
+                "target_format": {
+                  "description": "Target format or unit",
+                  "type": "string"
+                },
+                "value": {
+                  "description": "The number to convert",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "value",
+                "target_format"
+              ],
+              "type": "object"
+            },
+            "name": "convert_number"
+          },
+          {
+            "description": "Format data into a structured report",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "properties": {
+                "data": {
+                  "description": "Data to include in the report",
+                  "type": "object"
+                },
+                "title": {
+                  "description": "Report title",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "title",
+                "data"
+              ],
+              "type": "object"
+            },
+            "name": "format_report"
+          },
+          {
+            "description": "Look up a factual data point",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "properties": {
+                "query": {
+                  "description": "What to look up",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "query"
+              ],
+              "type": "object"
+            },
+            "name": "lookup_data"
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-version": "2026-10-21",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-sonnet-4-5-20250929",
+        "max_tokens": 64000,
+        "stream": true,
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "text": "Look up the population of France, then convert that number to millions, and finally format it as a short report. Use the tools in sequence — one at a time.",
+                "type": "text"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "I'll help you with this step by step. Let me start by looking up the population of France."
+              },
+              {
+                "type": "tool_use",
+                "id": "toolu_01BPKY6YUaeYhQjjNxUTdEkQ",
+                "name": "lookup_data",
+                "input": {
+                  "query": "population of France"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_01BPKY6YUaeYhQjjNxUTdEkQ",
+                "content": "{\"source\":\"2024 census estimate\",\"unit\":\"people\",\"value\":68042591}"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Now let me convert that number to millions."
+              },
+              {
+                "type": "tool_use",
+                "id": "toolu_01Wd4TkQrSLMEgREW2PfWDXX",
+                "name": "convert_number",
+                "input": {
+                  "value": 68042591,
+                  "target_format": "millions"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_01Wd4TkQrSLMEgREW2PfWDXX",
+                "content": "{\"result\":68.04,\"unit\":\"million\"}"
+              }
+            ]
+          }
+        ],
+        "tool_choice": {
+          "type": "auto"
+        },
+        "tools": [
+          {
+            "description": "Convert a number to a different unit or format",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "properties": {
+                "target_format": {
+                  "description": "Target format or unit",
+                  "type": "string"
+                },
+                "value": {
+                  "description": "The number to convert",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "value",
+                "target_format"
+              ],
+              "type": "object"
+            },
+            "name": "convert_number"
+          },
+          {
+            "description": "Format data into a structured report",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "properties": {
+                "data": {
+                  "description": "Data to include in the report",
+                  "type": "object"
+                },
+                "title": {
+                  "description": "Report title",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "title",
+                "data"
+              ],
+              "type": "object"
+            },
+            "name": "format_report"
+          },
+          {
+            "description": "Look up a factual data point",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "properties": {
+                "query": {
+                  "description": "What to look up",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "query"
+              ],
+              "type": "object"
+            },
+            "name": "lookup_data"
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-version": "2026-10-21",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-sonnet-4-5-20250929",
+        "max_tokens": 64000,
+        "stream": true,
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "text": "Look up the population of France, then convert that number to millions, and finally format it as a short report. Use the tools in sequence — one at a time.",
+                "type": "text"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "I'll help you with this step by step. Let me start by looking up the population of France."
+              },
+              {
+                "type": "tool_use",
+                "id": "toolu_01BPKY6YUaeYhQjjNxUTdEkQ",
+                "name": "lookup_data",
+                "input": {
+                  "query": "population of France"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_01BPKY6YUaeYhQjjNxUTdEkQ",
+                "content": "{\"source\":\"2024 census estimate\",\"unit\":\"people\",\"value\":68042591}"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Now let me convert that number to millions."
+              },
+              {
+                "type": "tool_use",
+                "id": "toolu_01Wd4TkQrSLMEgREW2PfWDXX",
+                "name": "convert_number",
+                "input": {
+                  "value": 68042591,
+                  "target_format": "millions"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_01Wd4TkQrSLMEgREW2PfWDXX",
+                "content": "{\"result\":68.04,\"unit\":\"million\"}"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Now let me format this information as a short report."
+              },
+              {
+                "type": "tool_use",
+                "id": "toolu_017g9vLaM9BN7XXWfuTsUQ4R",
+                "name": "format_report",
+                "input": {
+                  "title": "France Population Report",
+                  "data": {
+                    "Country": "France",
+                    "Population": "68.04 million",
+                    "Exact Population": "68,042,591 people",
+                    "Source": "2024 census estimate"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_017g9vLaM9BN7XXWfuTsUQ4R",
+                "content": "{\"report\":\"Population of France: 68.04 million (2024 census estimate)\"}"
+              }
+            ]
+          }
+        ],
+        "tool_choice": {
+          "type": "auto"
+        },
+        "tools": [
+          {
+            "description": "Convert a number to a different unit or format",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "properties": {
+                "target_format": {
+                  "description": "Target format or unit",
+                  "type": "string"
+                },
+                "value": {
+                  "description": "The number to convert",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "value",
+                "target_format"
+              ],
+              "type": "object"
+            },
+            "name": "convert_number"
+          },
+          {
+            "description": "Format data into a structured report",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "properties": {
+                "data": {
+                  "description": "Data to include in the report",
+                  "type": "object"
+                },
+                "title": {
+                  "description": "Report title",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "title",
+                "data"
+              ],
+              "type": "object"
+            },
+            "name": "format_report"
+          },
+          {
+            "description": "Look up a factual data point",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "properties": {
+                "query": {
+                  "description": "What to look up",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "query"
+              ],
+              "type": "object"
+            },
+            "name": "lookup_data"
+          }
+        ]
+      }
+    }
+  ],
+  "captures": [
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-sonnet-4-5-20250929",
+        "id": "msg_011CdaZ75AyLDyEE3U5hA6Pk",
+        "role": "assistant",
+        "stopReason": "tool_use",
+        "stopSequence": null,
+        "usage": [
+          778,
+          77,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "text",
+            "text": "I'll help you with this step by step. Let me start by looking up the population of France."
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_01BPKY6YUaeYhQjjNxUTdEkQ",
+            "name": "lookup_data",
+            "input": {
+              "query": "population of France"
+            }
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "I'll help you with this"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " step by step. Let me start by looking up the population of France."
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "content_block_start",
+          "index": 1
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1,
+          "delta": "{\"query\": \"population of France"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1,
+          "delta": "\"}"
+        },
+        {
+          "type": "content_block_stop",
+          "index": 1
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-sonnet-4-5-20250929"
+        }
+      ]
+    },
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-sonnet-4-5-20250929",
+        "id": "msg_011CdaZ7DpdQCpgKBhAS4kFN",
+        "role": "assistant",
+        "stopReason": "tool_use",
+        "stopSequence": null,
+        "usage": [
+          886,
+          84,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "text",
+            "text": "Now let me convert that number to millions."
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_01Wd4TkQrSLMEgREW2PfWDXX",
+            "name": "convert_number",
+            "input": {
+              "value": 68042591,
+              "target_format": "millions"
+            }
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "Now let"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " me convert that number to millions."
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "content_block_start",
+          "index": 1
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1,
+          "delta": "{\"value\": 68042591"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1,
+          "delta": ", \"target_format\": \"millions"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1,
+          "delta": "\"}"
+        },
+        {
+          "type": "content_block_stop",
+          "index": 1
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-sonnet-4-5-20250929"
+        }
+      ]
+    },
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-sonnet-4-5-20250929",
+        "id": "msg_011CdaZ7Q2nvACrMGMF3b4p3",
+        "role": "assistant",
+        "stopReason": "tool_use",
+        "stopSequence": null,
+        "usage": [
+          993,
+          133,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "text",
+            "text": "Now let me format this information as a short report."
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_017g9vLaM9BN7XXWfuTsUQ4R",
+            "name": "format_report",
+            "input": {
+              "title": "France Population Report",
+              "data": {
+                "Country": "France",
+                "Population": "68.04 million",
+                "Exact Population": "68,042,591 people",
+                "Source": "2024 census estimate"
+              }
+            }
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "Now let me format this information"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " as a short report."
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "content_block_start",
+          "index": 1
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1,
+          "delta": "{\"title\": \"France Population Report"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1,
+          "delta": "\", \"data\": {\n  \"Country"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1,
+          "delta": "\": \"France\",\n  \"Population\": \"68.04 million\",\n  \"Exact Population\": \"68,042,591 people\","
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1,
+          "delta": "\n  \"Source\": \"2024 census estimate\"\n}"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1,
+          "delta": "}"
+        },
+        {
+          "type": "content_block_stop",
+          "index": 1
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-sonnet-4-5-20250929"
+        }
+      ]
+    },
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-sonnet-4-5-20250929",
+        "id": "msg_011CdaZ7cDmPA4oGZLQQeaXE",
+        "role": "assistant",
+        "stopReason": "end_turn",
+        "stopSequence": null,
+        "usage": [
+          1148,
+          85,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "text",
+            "text": "Perfect! I've completed all three steps:\n\n1. **Looked up** the population of France: 68,042,591 people (2024 census estimate)\n2. **Converted** to millions: 68.04 million\n3. **Formatted** as a report: \"Population of France: 68.04 million (2024 census estimate)\""
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "Perfect! I've completed"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " all three steps:\n\n1. **Looked up** the population of France: 68,042,591 people (2024 census estimate)\n2. **Converted** to millions: 68.04 million"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "\n3. **Formatted** as a report: \"Population of France: 68.04 million (2024 census estimate)\""
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-sonnet-4-5-20250929"
+        }
+      ]
+    }
+  ]
+}

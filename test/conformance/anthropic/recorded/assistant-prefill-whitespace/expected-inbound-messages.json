@@ -1,0 +1,126 @@
+{
+  "reference": {
+    "client": "anthropic-node",
+    "version": "1.14.0"
+  },
+  "inputs": {
+    "config.yaml": "8563b6d0381beaaceee4eccbbfc0b00f38b5361c3351ef4b5c28aa01a82670bd",
+    "expected-requests.jsonl": "dad04e3ba1cbdc618c3559ba5e072f0e41ae188ea359c6dca27b29681f7ed369",
+    "input.chunks.txt": "168a67b1bc2be8a12c5192492e678f4f60e4c467be76a54a0e36dc2a9dcba3c0"
+  },
+  "nativeRequests": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-version": "2026-10-21",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-sonnet-4-5-20250929",
+        "max_tokens": 64000,
+        "stream": true,
+        "messages": [
+          {
+            "content": [
+              {
+                "text": "First question",
+                "type": "text"
+              }
+            ],
+            "role": "user"
+          },
+          {
+            "content": [
+              {
+                "text": "Earlier assistant text  \n",
+                "type": "text"
+              }
+            ],
+            "role": "assistant"
+          },
+          {
+            "content": [
+              {
+                "text": "Follow-up question",
+                "type": "text"
+              }
+            ],
+            "role": "user"
+          },
+          {
+            "content": [
+              {
+                "text": "Prefill prefix  \n",
+                "type": "text"
+              },
+              {
+                "text": "Final assistant prefill",
+                "type": "text"
+              }
+            ],
+            "role": "assistant"
+          }
+        ]
+      }
+    }
+  ],
+  "captures": [
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-sonnet-4-5-20250929",
+        "id": "msg_011CdbFFWwtvAaiiMtP9aUHu",
+        "role": "assistant",
+        "stopReason": "end_turn",
+        "stopSequence": null,
+        "usage": [
+          33,
+          4,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "text",
+            "text": " text"
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " text"
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-sonnet-4-5-20250929"
+        }
+      ]
+    }
+  ]
+}

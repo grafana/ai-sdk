@@ -12,13 +12,70 @@ import { compareWireRow, invokeWireDriver, readWireCapture } from "./gateway.mts
 import { parseComparisonErrors, type RowResult } from "./gateway-matrix.mts";
 import { command } from "./gateway-runtime.mts";
 import { chatAlias, chatAPI, chatExpectedFile, checkBackendBearer, checkChatCapture, discoverChatCases, loadChatCase, loadChatExpectation, mountedChatRequest } from "./gateway-inbound-scenarios.mts";
-import { generateChatExpectation } from "./gateway-generate-inbound.mts";
+import { generateChatExpectation, generateMessagesExpectation } from "./gateway-generate-inbound.mts";
+import { checkMessagesNativeRequests, discoverMessagesCases, loadMessagesCase, loadMessagesExpectation, messagesExpectedFile } from "./gateway-messages-fixtures.mts";
+import { continueMessagesRequest } from "./gateway-messages-continuation.mts";
 import { startReplayServer, type ReplaySession } from "./replay.mts";
 const root = resolve(import.meta.dirname, "..");
-const pins = { "openai-go": "go-test-pin", "openai-node": JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).dependencies.openai };
-const [go, node] = inboundInventory(root, pins).filter(row => row.scenario.endsWith("/simple-text"));
+const deps = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).dependencies;
+const pins = { "openai-go": "go-test-pin", "openai-node": deps.openai, "anthropic-go": "go-test-pin", "anthropic-node": deps["@anthropic-ai/sdk"] };
+const [go, node] = inboundInventory(root, pins).filter(row => row.scenario === "openai-compatible/recorded/simple-text");
 const recording = loadChatCase(go.tc);
 const { nativeRequest: request, capture } = loadChatExpectation(recording, pins["openai-node"]);
+test("direct Messages expectations reproduce every applicable recording", async t => {
+  const cases = discoverMessagesCases(root);
+  const supported = cases.filter(tc => !tc.unsupported);
+  assert.ok(supported.length && cases.some(tc => tc.unsupported), "expected both supported and explicitly excluded profiles");
+  const actualIDs = inboundInventory(root, pins, cases).filter(row => row.inboundAPI === "anthropic-messages").map(row => row.id);
+  assert.equal(actualIDs.length, supported.length * 2);
+  assert.equal(new Set(actualIDs).size, actualIDs.length);
+  for (const tc of supported) {
+    const fixture = loadMessagesCase(tc);
+    const version = pins["anthropic-node"];
+    const expected = loadMessagesExpectation(fixture, version);
+    assert.deepEqual(await generateMessagesExpectation(fixture, version, t.signal), expected, tc.name);
+  }
+});
+
+test("recorded Messages continuation depends on observed calls and an independent native request contract", () => {
+  const fixture = discoverMessagesCases(root).filter(tc => !tc.unsupported).map(loadMessagesCase).find(tc =>
+    tc.requests.length > 1 && Array.isArray(tc.requests[0].tools) && tc.requests[0].tools.some(tool => tool.strict === true));
+  assert.ok(fixture, "need a recorded multi-tool case with explicit strictness");
+  const expected = loadMessagesExpectation(fixture, pins["anthropic-node"]);
+  const capture = structuredClone(expected.captures[0]);
+  const call = capture.message.content.find(block => block.type === "tool_use");
+  assert.ok(call);
+  call.id += "-witness";
+  const request = continueMessagesRequest(fixture.requests[0], capture, fixture.requests[1]);
+  const results = request.messages.at(-1)?.content as { tool_use_id: string }[];
+  assert.ok(results.some(result => result.tool_use_id === call.id), "tool result uses the SDK-observed ID, not the snapshot ID");
+  call.input = { unexpected: true };
+  assert.throws(() => continueMessagesRequest(fixture.requests[0], capture, fixture.requests[1]), /tool arguments differ/);
+
+  const malformed = structuredClone(expected.nativeRequests);
+  const requestBody = malformed[0].body as { tools: { strict?: boolean }[] };
+  requestBody.tools.find(tool => tool.strict === true)!.strict = false;
+  assert.throws(() => checkMessagesNativeRequests(malformed, expected.nativeRequests, fixture.recorded, true), /Messages native request at exchange 1/);
+});
+
+test("an applicable Messages case is discovered without an expectation and fails closed when it is absent", () => {
+  const source = discoverMessagesCases(root).find(tc => !tc.unsupported);
+  assert.ok(source);
+  const recording = loadMessagesCase(source);
+  const directory = mkdtempSync(join(tmpdir(), "inbound-messages-discovery-"));
+  try {
+    const fixture = join(directory, source.name);
+    mkdirSync(fixture, { recursive: true });
+    for (const file of Object.keys(recording.inputs)) copyFileSync(join(source.dir, file), join(fixture, file));
+    const [only] = discoverMessagesCases(directory);
+    assert.equal(only.name, source.name);
+    assert.equal(only.unsupported, undefined);
+    assert.throws(() => loadMessagesExpectation(loadMessagesCase(only), pins["anthropic-node"]), new RegExp(messagesExpectedFile));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 function passed(row: Result | typeof go): Result {
   return { ...row, selector: selector(row), failedStage: null, outcome: "passed", invoked: true, errors: [] };
 }
@@ -160,7 +217,7 @@ test("recorded case discovery and direct generation do not require case code or 
     const fixture = join(directory, "openai-compatible", "recorded", "additional");
     mkdirSync(fixture, { recursive: true });
     const [tc] = discoverChatCases(directory);
-    assert.deepEqual(inboundInventory(directory, pins).map(row => row.scenario), [tc.name, tc.name]);
+    assert.deepEqual(inboundInventory(directory, pins, []).map(row => row.scenario), [tc.name, tc.name]);
     assert.throws(() => loadChatCase(tc), /streaming input|no replay inputs/);
     for (const file of Object.keys(recording.inputs)) copyFileSync(join(recording.tc.dir, file), join(fixture, file));
     const copied = loadChatCase(tc);
@@ -172,7 +229,7 @@ test("recorded case discovery and direct generation do not require case code or 
     assert.throws(() => loadChatExpectation(copied, "wrong-pin"), /stale Chat reference SDK/);
     appendFileSync(join(fixture, "config.yaml"), "\n");
     assert.throws(() => loadChatExpectation(loadChatCase(tc), pins["openai-node"]), /stale Chat recording/);
-    assert.throws(() => inboundInventory(directory, { ...pins, "openai-go": "" }), /missing pin/);
+    assert.throws(() => inboundInventory(directory, { ...pins, "openai-go": "" }, []), /missing pin/);
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }

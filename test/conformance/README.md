@@ -330,6 +330,42 @@ recorded omissions and changes only the model to a catalog alias. The
 translated native request must resolve to the original model.
 No UI golden is read, and the separate ProviderWire oracle is unchanged.
 
+### Recorded Messages compatibility
+
+The same inbound lane discovers the text and client-tool profile under
+`anthropic/recorded/`, independent of its expectation files. The report lists
+excluded profiles and the reason for each exclusion. The original numbered
+responses stay unchanged, including sequences with multiple client tool turns.
+Each next request combines the previous SDK message and its observed tool IDs
+with the corresponding result data from the fixture, not an already assembled
+second request.
+
+```bash
+mise x -- pnpm --filter @ai-sdk/conformance-tools gateway:generate-inbound --inbound-api anthropic-messages
+mise x -- pnpm --filter @ai-sdk/conformance-tools gateway:generate-inbound --inbound-api anthropic-messages --check
+mise run gateway-conformance -- --row inbound/anthropic/recorded/tool-call/anthropic-messages/anthropic-node
+```
+
+The pinned Anthropic Node SDK generates `expected-inbound-messages.json`
+directly against native replay, never through the Gateway. This records the
+source digests and the consumed responses and requests. The mounted Go and
+Node SDKs must send the alias, consume each response, and preserve assembled
+content, tool IDs, usage and terminal lifecycle. The native calls must match
+the direct SDK requests and the registered backend header contract, with
+credential roles checked before redaction. SSE delta fragmentation isn't a
+comparison criterion. Neither stage rewrites recorded provider inputs.
+The official direct SDK uses its own API-version default and bearer header;
+the Gateway's Anthropic backend uses the recorded native API version and beta
+flags with a separate API key.
+
+This profile does not replace focused auth, refused image, cancellation,
+post-content error, interleaved-block or cross-provider tests. Multiple tool
+IDs in one recording are not evidence of interleaved frames. Recordings named
+for usage features are evidence only for the observed text and token counts.
+The existing upstream unary import is not a live recording and is not in this
+profile. Deployed Grafana, live-provider and Claude Code support are not
+established by these rows.
+
 ## Structure
 
 ```text

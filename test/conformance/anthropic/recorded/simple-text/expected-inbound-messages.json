@@ -1,0 +1,100 @@
+{
+  "reference": {
+    "client": "anthropic-node",
+    "version": "1.14.0"
+  },
+  "inputs": {
+    "config.yaml": "03bb15c265f65d40c5407456e136d4d0875ab23f036cb66c5ad10df31ecc9e22",
+    "expected-requests.jsonl": "52517370e40043a6528ceac3f945d24b7a8a66074dd5f3cc4119b440f1586e0c",
+    "input.chunks.txt": "0ad08273d55e9bc12df39d9bc6e8b1166abe9591d14ee13ff1f4f9d5a3876262"
+  },
+  "nativeRequests": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-version": "2026-10-21",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-sonnet-4-5-20250929",
+        "max_tokens": 64000,
+        "stream": true,
+        "messages": [
+          {
+            "content": [
+              {
+                "text": "Say hello in exactly 3 words.",
+                "type": "text"
+              }
+            ],
+            "role": "user"
+          }
+        ]
+      }
+    }
+  ],
+  "captures": [
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-sonnet-4-5-20250929",
+        "id": "msg_011CdaZ8jZ52nBLBoAvwcAe8",
+        "role": "assistant",
+        "stopReason": "end_turn",
+        "stopSequence": null,
+        "usage": [
+          16,
+          7,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello to you."
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "Hello"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " to you."
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-sonnet-4-5-20250929"
+        }
+      ]
+    }
+  ]
+}

@@ -24,6 +24,7 @@
     "@ai-sdk/google-vertex": "5.0.155",
     "@ai-sdk/openai": "4.0.130",
     "@ai-sdk/openai-compatible": "3.0.100",
+    "@anthropic-ai/sdk": "1.14.0",
     "@ai-sdk/provider": "4.0.40",
     "@ai-sdk/provider-utils": "5.0.88",
     "@smithy/eventstream-codec": "4.5.2",

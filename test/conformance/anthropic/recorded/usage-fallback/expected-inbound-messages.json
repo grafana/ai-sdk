@@ -1,0 +1,125 @@
+{
+  "reference": {
+    "client": "anthropic-node",
+    "version": "1.14.0"
+  },
+  "inputs": {
+    "config.yaml": "3e8447de722dd6b49ca0e1a8b394b4b9bce0153b23e2bd3142663c0c3c0c9bae",
+    "expected-requests.jsonl": "82f3c7a90796c9ce44888a5633de0f8362d9b37865308cb6bea259540497b79e",
+    "input.chunks.txt": "948e33d931b7139a8cbcb17a4050a3d1e232cdf20840b4ac672f61e5a041d665"
+  },
+  "nativeRequests": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-version": "2026-10-21",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-sonnet-4-6",
+        "max_tokens": 128000,
+        "stream": true,
+        "messages": [
+          {
+            "content": [
+              {
+                "text": "Test fallback usage.",
+                "type": "text"
+              }
+            ],
+            "role": "user"
+          }
+        ]
+      }
+    }
+  ],
+  "captures": [
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-sonnet-4-6",
+        "id": "msg_011CdaZGApYdETVUhwZ4fjp8",
+        "role": "assistant",
+        "stopReason": "end_turn",
+        "stopSequence": null,
+        "usage": [
+          12,
+          150,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "text",
+            "text": "I'm not sure what you mean by \"test fallback usage.\" Could you clarify what you're referring to? For example, are you asking about:\n\n1. **Software/Code** – Testing fallback mechanisms in an application (e.g., fallback functions, error handling, default values)?\n2. **AI/LLM** – Testing how an AI model responds when it can't answer a question?\n3. **Networking** – Testing fallback servers or connections?\n4. **CSS/UI** – Testing fallback fonts, colors, or styles?\n5. **Something else entirely?**\n\nPlease provide more context and I'll be happy to help! 😊"
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "I'm"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " not sure what you mean by \"test fallback usage.\" Could you clarify what you're referring to? For example,"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " are you asking about:\n\n1. **Software/Code** – Testing fall"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "back mechanisms in an application (e.g., fallback functions, error handling, default values)?\n2. **AI"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "/LLM** – Testing how an AI model responds when it can't answer"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " a question?\n3. **Networking** – Testing fallback servers or connections?\n4. **CSS/UI** – Testing fallback fonts, colors, or styles"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "?\n5. **Something else entirely?**\n\nPlease provide more context and I'll be happy to help! 😊"
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-sonnet-4-6"
+        }
+      ]
+    }
+  ]
+}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/grafana/ai-sdk/ai-gateway/test/conformance-driver/messages"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 )
@@ -105,8 +106,26 @@ func run() error {
 	return json.NewEncoder(os.Stdout).Encode(streamChat(ctx, in))
 }
 
+func runMessages() error {
+	var in messages.Input
+	if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+		return fmt.Errorf("decode Messages driver input: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := messages.Run(ctx, in)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(out)
+}
+
 func main() {
-	if err := run(); err != nil {
+	start := run
+	if len(os.Args) == 2 && os.Args[1] == "messages" {
+		start = runMessages
+	}
+	if err := start(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

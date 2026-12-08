@@ -1,0 +1,323 @@
+{
+  "reference": {
+    "client": "anthropic-node",
+    "version": "1.14.0"
+  },
+  "inputs": {
+    "config.yaml": "8f7a95b07297035994ca7cb73f3760fbaabab0b1cd30d89b18ac2984f653d27c",
+    "expected-requests.jsonl": "8b584d6115da9daf027c9668c76d5f2bb10fcd14a3473eab7b5a8d9a425f87c7",
+    "input-1.chunks.txt": "918a6435b1eba459229725df5b60da269505cecd929f403914c046b26ed0ad6e",
+    "input-2.chunks.txt": "35a1aea43ea622fd3c896d232e6cbfaa59f0b45898d3e3e3a65a8e0b49f8f43d"
+  },
+  "nativeRequests": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-version": "2026-10-21",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-sonnet-4-5-20250929",
+        "max_tokens": 64000,
+        "stream": true,
+        "messages": [
+          {
+            "content": [
+              {
+                "text": "Compare the weather in Tokyo and London right now. Get both at the same time.",
+                "type": "text"
+              }
+            ],
+            "role": "user"
+          }
+        ],
+        "tool_choice": {
+          "type": "auto"
+        },
+        "tools": [
+          {
+            "description": "Get current weather conditions for a city",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "additionalProperties": false,
+              "properties": {
+                "city": {
+                  "description": "City name",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ],
+              "type": "object"
+            },
+            "name": "get_weather",
+            "strict": true
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-version": "2026-10-21",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-sonnet-4-5-20250929",
+        "max_tokens": 64000,
+        "stream": true,
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "text": "Compare the weather in Tokyo and London right now. Get both at the same time.",
+                "type": "text"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "toolu_01FjqgqXvrM3bvHtemg38P7f",
+                "name": "get_weather",
+                "input": {
+                  "city": "Tokyo"
+                }
+              },
+              {
+                "type": "tool_use",
+                "id": "toolu_01R4ryjRY9tg1p6k7BiwFByZ",
+                "name": "get_weather",
+                "input": {
+                  "city": "London"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_01FjqgqXvrM3bvHtemg38P7f",
+                "content": "{\"conditions\":\"humid and partly cloudy\",\"temperature\":28}"
+              },
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_01R4ryjRY9tg1p6k7BiwFByZ",
+                "content": "{\"conditions\":\"mild and overcast\",\"temperature\":16}"
+              }
+            ]
+          }
+        ],
+        "tool_choice": {
+          "type": "auto"
+        },
+        "tools": [
+          {
+            "description": "Get current weather conditions for a city",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "additionalProperties": false,
+              "properties": {
+                "city": {
+                  "description": "City name",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ],
+              "type": "object"
+            },
+            "name": "get_weather",
+            "strict": true
+          }
+        ]
+      }
+    }
+  ],
+  "captures": [
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-sonnet-4-5-20250929",
+        "id": "msg_011CdbEwYQwrQto25R773YRq",
+        "role": "assistant",
+        "stopReason": "tool_use",
+        "stopSequence": null,
+        "usage": [
+          589,
+          89,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_01FjqgqXvrM3bvHtemg38P7f",
+            "name": "get_weather",
+            "input": {
+              "city": "Tokyo"
+            }
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_01R4ryjRY9tg1p6k7BiwFByZ",
+            "name": "get_weather",
+            "input": {
+              "city": "London"
+            }
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "{\"city\": \"Tokyo"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "\"}"
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "content_block_start",
+          "index": 1
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1,
+          "delta": "{\"city\": \"London"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 1,
+          "delta": "\"}"
+        },
+        {
+          "type": "content_block_stop",
+          "index": 1
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-sonnet-4-5-20250929"
+        }
+      ]
+    },
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-sonnet-4-5-20250929",
+        "id": "msg_011CdbEwhnm3pV96AYJLbHFR",
+        "role": "assistant",
+        "stopReason": "end_turn",
+        "stopSequence": null,
+        "usage": [
+          767,
+          101,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "text",
+            "text": "Here's the current weather comparison:\n\n**Tokyo:**\n- Temperature: 28°C\n- Conditions: Humid and partly cloudy\n\n**London:**\n- Temperature: 16°C\n- Conditions: Mild and overcast\n\nTokyo is significantly warmer at 28°C compared to London's 16°C (a 12-degree difference). Tokyo is experiencing humid conditions with some clouds, while London has cooler, overcast weather."
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "Here"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "'s the current weather comparison:\n\n**Tokyo:**\n- Temperature: 28°C\n- Conditions: Humid and partly cloudy\n\n**London:**\n- Temperature: 16°C\n- Conditions: Mild and overcast\n\nTokyo"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " is significantly warmer at 28°C compared to London's 16°C (a 12-degree difference). Tokyo is"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " experiencing humid conditions with some clouds, while London has cooler, overcast weather"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "."
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-sonnet-4-5-20250929"
+        }
+      ]
+    }
+  ]
+}

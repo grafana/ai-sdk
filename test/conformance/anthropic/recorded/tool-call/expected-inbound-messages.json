@@ -1,0 +1,263 @@
+{
+  "reference": {
+    "client": "anthropic-node",
+    "version": "1.14.0"
+  },
+  "inputs": {
+    "config.yaml": "ed8eb88ac0e996fafd35174178dd7ac8ea6d3448de068463251454febe06a6be",
+    "expected-requests.jsonl": "1108052e2e2c07bc3fa7fdc83aae11514dee7be9c1f62164179452018d40d672",
+    "input-1.chunks.txt": "2eb859f0af2d59ab1d93bdda8547b4a0176b44ed2a116e27e7538d931eb435e8",
+    "input-2.chunks.txt": "bc8d042e600bcabb6e629355a97cd1e49d542019da421a9d106a7abbbfb600c8"
+  },
+  "nativeRequests": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-version": "2026-10-21",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-sonnet-4-5-20250929",
+        "max_tokens": 64000,
+        "stream": true,
+        "messages": [
+          {
+            "content": [
+              {
+                "text": "What is the weather in San Francisco?",
+                "type": "text"
+              }
+            ],
+            "role": "user"
+          }
+        ],
+        "tool_choice": {
+          "type": "auto"
+        },
+        "tools": [
+          {
+            "description": "Get the current weather for a location",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "properties": {
+                "location": {
+                  "description": "City name",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "location"
+              ],
+              "type": "object"
+            },
+            "name": "get_weather",
+            "strict": false
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-version": "2026-10-21",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-sonnet-4-5-20250929",
+        "max_tokens": 64000,
+        "stream": true,
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "text": "What is the weather in San Francisco?",
+                "type": "text"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "toolu_01HYP2aQ4zmqz8g8greomeyW",
+                "name": "get_weather",
+                "input": {
+                  "location": "San Francisco"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_01HYP2aQ4zmqz8g8greomeyW",
+                "content": "{\"conditions\":\"foggy\",\"temperature\":62}"
+              }
+            ]
+          }
+        ],
+        "tool_choice": {
+          "type": "auto"
+        },
+        "tools": [
+          {
+            "description": "Get the current weather for a location",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "properties": {
+                "location": {
+                  "description": "City name",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "location"
+              ],
+              "type": "object"
+            },
+            "name": "get_weather",
+            "strict": false
+          }
+        ]
+      }
+    }
+  ],
+  "captures": [
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-sonnet-4-5-20250929",
+        "id": "msg_011CdaZE6fxay14Wy4PeN2w5",
+        "role": "assistant",
+        "stopReason": "tool_use",
+        "stopSequence": null,
+        "usage": [
+          573,
+          54,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_01HYP2aQ4zmqz8g8greomeyW",
+            "name": "get_weather",
+            "input": {
+              "location": "San Francisco"
+            }
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "{\"location\": \"San Francisco"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "\"}"
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-sonnet-4-5-20250929"
+        }
+      ]
+    },
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-sonnet-4-5-20250929",
+        "id": "msg_011CdaZEHCUMH32Fe5gGNcyo",
+        "role": "assistant",
+        "stopReason": "end_turn",
+        "stopSequence": null,
+        "usage": [
+          650,
+          18,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "text",
+            "text": "The current weather in San Francisco is **62°F and foggy**."
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "The"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " current weather in San Francisco is **62°F and foggy**."
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-sonnet-4-5-20250929"
+        }
+      ]
+    }
+  ]
+}

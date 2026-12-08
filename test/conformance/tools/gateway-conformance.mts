@@ -6,6 +6,7 @@ import { runProviderWire } from "./gateway.mts";
 import { discoverMatrix } from "./gateway-matrix.mts";
 import { command } from "./gateway-runtime.mts";
 import { inboundInventory, runInbound, type InboundRow } from "./gateway-inbound.mts";
+import { discoverMessagesCases } from "./gateway-messages-fixtures.mts";
 import { checkResults, scope, selectRows, selector, type Identity, type Result, type Selection } from "./gateway-conformance-report.mts";
 
 const tools = import.meta.dirname;
@@ -50,10 +51,16 @@ async function main() {
     inboundAPI: "providerwire-v4", nativeBackend: backends[row.provider] ?? row.provider,
     host: "grafana-container", source: row.name.includes("/upstream/") ? "upstream" : "recorded",
   }));
+  const messages = discoverMessagesCases(root);
+  const unsupportedMessages = messages.flatMap(tc => tc.unsupported ? [{ scenario: tc.name, reason: tc.unsupported }] : []);
+  const missingProfile = unsupportedMessages.find(tc => tc.scenario === filter.scenario || filter.id?.startsWith(`inbound/${tc.scenario}/`));
+  if (missingProfile && filter.lane !== "providerwire") throw new Error(`unsupported Messages profile: ${missingProfile.scenario}: ${missingProfile.reason}`);
   const inbound = inboundInventory(root, {
     "openai-go": pinnedModule(gateway, "github.com/openai/openai-go/v3"),
     "openai-node": deps.openai,
-  });
+    "anthropic-go": pinnedModule(gateway, "github.com/anthropics/anthropic-sdk-go/v2"),
+    "anthropic-node": deps["@anthropic-ai/sdk"],
+  }, messages);
   const rows = selectRows<Identity>([...wireIdentities, ...inbound], filter);
   const controller = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => controller.abort(new Error(signal)));
@@ -85,7 +92,7 @@ async function main() {
     const selectedInbound: InboundRow[] = inbound.filter(row => inboundIDs.has(row.id));
     if (selectedInbound.length) {
       const evidence = await runInbound(selectedInbound, gateway, tools, controller.signal, save, record, secret => secrets.add(secret));
-      report.laneEvidence.inbound = evidence.metadata;
+      report.laneEvidence.inbound = { ...evidence.metadata, unsupportedMessages };
       report.errors.push(...evidence.errors.map(error => `inbound ${evidence.stage}: ${error}`));
     }
     const selectedWire = rows.filter(row => row.lane === "providerwire");
