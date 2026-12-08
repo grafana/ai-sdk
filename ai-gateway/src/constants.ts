@@ -10,6 +10,7 @@ export enum ROUTES {
   Catalogs = 'catalogs',
   NewCatalog = 'catalogs/new',
   EditCatalog = 'catalogs/edit',
+  ConnectCodingAgent = 'connect-coding-agent',
 }
 
 /** prefixRoute returns the app URL of a route. */

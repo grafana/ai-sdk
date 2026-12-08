@@ -1,0 +1,195 @@
+import React, { useState } from 'react';
+import { css } from '@emotion/css';
+import { GrafanaTheme2 } from '@grafana/data';
+import { config, PluginPage } from '@grafana/runtime';
+import { Alert, Badge, Button, Field, Input, LinkButton, RadioButtonGroup, Stack, Text, useStyles2 } from '@grafana/ui';
+import { CodeSnippet } from '../components/CodeSnippet/CodeSnippet';
+import { CatalogPicker } from '../components/ConnectAgent/CatalogPicker';
+import { ClaudeCodeSetup, StartClaudeCode } from '../components/ConnectAgent/ClaudeCodeSetup';
+import { useCodingAgentKey } from '../components/ConnectAgent/useCodingAgentKey';
+import { YourKey } from '../components/ConnectAgent/YourKey';
+import { SetupStep } from '../components/SetupStep/SetupStep';
+import { catalogBaseURL, gatewayEndpoint } from '../constants';
+import { CatalogPermissions, catalogPermissions } from '../permissions';
+import { LINKS } from './overview/content';
+
+const AGENTS = [
+  { value: 'claude', label: 'Claude Code' },
+  { value: 'opencode', label: 'OpenCode' },
+  { value: 'pi', label: 'Pi' },
+  { value: 'codex', label: 'Codex' },
+];
+
+export default function ConnectCodingAgent() {
+  const permissions = catalogPermissions();
+
+  return (
+    <PluginPage
+      subTitle="Send model requests from your coding agent through an AI Gateway catalog."
+      renderTitle={(title) => (
+        <Stack gap={1.5} alignItems="center">
+          <Text element="h1">{title}</Text>
+          <Badge text="Preview" color="blue" />
+        </Stack>
+      )}
+      actions={
+        <LinkButton href={LINKS.codingAgents} target="_blank" rel="noopener noreferrer" icon="book" variant="secondary">
+          Documentation
+        </LinkButton>
+      }
+    >
+      {permissions.invoke ? <Setup permissions={permissions} /> : <NoInvokeAccess />}
+    </PluginPage>
+  );
+}
+
+function NoInvokeAccess() {
+  return (
+    <Alert severity="info" title="You can't connect a coding agent">
+      Ask a Grafana administrator for the Model invoker role so you can use model catalogs.
+    </Alert>
+  );
+}
+
+function Setup({ permissions }: { permissions: CatalogPermissions }) {
+  const styles = useStyles2(getStyles);
+  const [catalog, setCatalog] = useState<string>();
+  const { state, credential, setCredential, pending, failure, refresh, change } = useCodingAgentKey();
+
+  if (state.kind === 'denied') {
+    return <NoInvokeAccess />;
+  }
+
+  const key = state.kind === 'ready' ? state.key : null;
+  const unsupported = state.kind === 'unsupported';
+  const usingExisting = unsupported || credential?.kind === 'existing';
+  const token = usingExisting ? (credential?.kind === 'existing' ? credential.token.trim() : '') : credential?.token;
+  const catalogURL = catalog && catalogBaseURL(gatewayEndpoint(config.appUrl, config.namespace), catalog);
+
+  return (
+    <div className={styles.page}>
+      <ol className={styles.steps} aria-label="Set up a coding agent">
+        <SetupStep index={1} title="Choose your agent" headingElement="h2">
+          <Stack direction="column" gap={1} alignItems="flex-start">
+            <RadioButtonGroup
+              aria-label="Coding agent"
+              options={AGENTS}
+              value="claude"
+              disabledOptions={['opencode', 'pi', 'codex']}
+            />
+            <Text variant="bodySmall" color="secondary">
+              OpenCode, Pi and Codex are coming soon.
+            </Text>
+          </Stack>
+        </SetupStep>
+        <SetupStep index={2} title="Choose a catalog" headingElement="h2">
+          <CatalogPicker
+            canRead={permissions.read}
+            canCreate={permissions.create}
+            selected={catalog}
+            onChange={setCatalog}
+          />
+        </SetupStep>
+        <SetupStep index={3} title="Add a key" headingElement="h2">
+          {!catalog ? (
+            <Text color="secondary">Choose a catalog first.</Text>
+          ) : (
+            <>
+              {unsupported && (
+                <Alert title="Key creation isn't available here" severity="info" topSpacing={0} bottomSpacing={0}>
+                  Use a service account token that can invoke model catalogs instead.
+                </Alert>
+              )}
+              {failure === 'create' && (
+                <Alert title="Could not create a key. Try again." severity="error" topSpacing={0} bottomSpacing={0} />
+              )}
+              {usingExisting ? (
+                <Stack direction="column" gap={1} alignItems="flex-start">
+                  <Field label="Service account token" noMargin>
+                    <Input
+                      id="coding-agent-token"
+                      type="password"
+                      autoComplete="off"
+                      value={credential?.kind === 'existing' ? credential.token : ''}
+                      onChange={(event) => setCredential({ kind: 'existing', token: event.currentTarget.value })}
+                      disabled={pending !== undefined}
+                    />
+                  </Field>
+                  {!unsupported && (
+                    <Button variant="secondary" fill="text" size="sm" onClick={() => setCredential(undefined)}>
+                      Use a Gateway-issued key instead
+                    </Button>
+                  )}
+                </Stack>
+              ) : (
+                <>
+                  {credential?.kind === 'issued' && (
+                    <>
+                      <Text element="p">
+                        Copy your key now. It won&apos;t be shown again after you leave this page.
+                      </Text>
+                      <CodeSnippet code={credential.token} label="key" wrap />
+                    </>
+                  )}
+                  <Text element="p" color="secondary">
+                    This key works with every catalog you can invoke.
+                  </Text>
+                  {key && (
+                    <Text element="p">
+                      Replacing your key stops the old one from working immediately. If replacement fails, you may be
+                      left without a key; try again.
+                    </Text>
+                  )}
+                  <Stack gap={1} wrap="wrap">
+                    <Button disabled={state.kind !== 'ready' || pending !== undefined} onClick={() => change('create')}>
+                      {pending === 'create' ? 'Creating key…' : key ? 'Replace key' : 'Create key'}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      disabled={state.kind === 'loading' || pending !== undefined}
+                      onClick={() => setCredential({ kind: 'existing', token: '' })}
+                    >
+                      Use an existing token
+                    </Button>
+                  </Stack>
+                </>
+              )}
+            </>
+          )}
+        </SetupStep>
+        <SetupStep index={4} title="Configure Claude Code" headingElement="h2">
+          {catalog && catalogURL && token ? (
+            <ClaudeCodeSetup catalog={catalog} catalogURL={catalogURL} token={token} />
+          ) : (
+            <Text color="secondary">Your configuration appears here once you add a key.</Text>
+          )}
+        </SetupStep>
+        <SetupStep index={5} title="Start Claude Code" headingElement="h2">
+          {catalogURL && token ? <StartClaudeCode /> : <Text color="secondary">Configure Claude Code first.</Text>}
+        </SetupStep>
+      </ol>
+      <YourKey
+        state={state}
+        disabled={pending !== undefined}
+        revokeFailed={failure === 'revoke'}
+        onRevoke={() => change('revoke')}
+        onRetry={refresh}
+      />
+    </div>
+  );
+}
+
+const getStyles = (theme: GrafanaTheme2) => ({
+  page: css({
+    maxWidth: theme.spacing(96),
+    display: 'grid',
+    gap: theme.spacing(4),
+  }),
+  steps: css({
+    listStyle: 'none',
+    margin: 0,
+    padding: 0,
+    display: 'grid',
+    gap: theme.spacing(3),
+  }),
+});

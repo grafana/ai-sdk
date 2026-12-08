@@ -1,0 +1,254 @@
+import React from 'react';
+import { OrgRole } from '@grafana/data';
+import { getBackendSrv, PluginPageProps } from '@grafana/runtime';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import ConnectCodingAgent from './ConnectCodingAgent';
+import { CatalogActions } from '../permissions';
+import { chooseOption, signInAs } from '../testUtils';
+
+jest.mock('@grafana/runtime', () => ({
+  ...jest.requireActual('@grafana/runtime'),
+  config: { appUrl: 'https://grafana.example/grafana/', appSubUrl: '/grafana', namespace: 'stacks-123' },
+  getBackendSrv: jest.fn(),
+  PluginPage: ({ renderTitle, subTitle, actions, children }: PluginPageProps) => (
+    <>
+      {renderTitle?.('Connect coding agent')}
+      {subTitle}
+      {actions}
+      {children}
+    </>
+  ),
+}));
+
+const NAMESPACE = '/grafana/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/stacks-123';
+const KEY_URL = `${NAMESPACE}/coding-agent-keys`;
+const CATALOGS_URL = `${NAMESPACE}/modelcatalogs`;
+const TEAM_URL = `https://grafana.example${CATALOGS_URL}/team`;
+const KEY = { createdAt: '2026-10-01T12:04:00Z', lastUsedAt: '2026-10-02T12:40:00Z' };
+const ISSUED_TOKEN = 'example-new-token';
+const UNSUPPORTED = { status: 501, data: { code: 'unsupported' } };
+
+const view = jest.fn();
+const list = jest.fn();
+const backend = { get: jest.fn(), post: jest.fn(), delete: jest.fn() };
+const clipboard = jest.fn();
+
+beforeEach(() => {
+  [view, list, clipboard, ...Object.values(backend)].forEach((mock) => mock.mockReset());
+  signInAs(OrgRole.Editor, [CatalogActions.Read, CatalogActions.Invoke]);
+  view.mockResolvedValue({ key: null });
+  list.mockResolvedValue({ items: [{ metadata: { name: 'team' } }, { metadata: { name: 'sandbox' } }] });
+  backend.get.mockImplementation((url) => {
+    switch (url) {
+      case KEY_URL:
+        return view();
+      case CATALOGS_URL:
+        return list();
+      default:
+        throw new Error(`Unexpected GET ${url}`);
+    }
+  });
+  jest.mocked(getBackendSrv).mockReturnValue(backend as unknown as ReturnType<typeof getBackendSrv>);
+  Object.defineProperty(document, 'execCommand', {
+    configurable: true,
+    value: (command: string) => {
+      if (command === 'copy' && document.activeElement instanceof HTMLTextAreaElement) {
+        clipboard(document.activeElement.value);
+      }
+    },
+  });
+});
+
+afterEach(() => {
+  Reflect.deleteProperty(document, 'execCommand');
+});
+
+async function selectCatalog(name = 'team') {
+  chooseOption(await screen.findByRole('combobox', { name: 'Catalog' }), name);
+}
+
+async function copy(name: string, expected: string) {
+  fireEvent.click(screen.getByRole('button', { name: `Copy ${name}` }));
+  await waitFor(() => expect(clipboard).toHaveBeenLastCalledWith(expected));
+}
+
+function yourKey() {
+  return screen.getByRole('region', { name: 'Your key' });
+}
+
+test('creates a key and copies the exact Claude Code configuration for the selected catalog', async () => {
+  view.mockResolvedValueOnce({ key: null }).mockResolvedValue({ key: { ...KEY, lastUsedAt: null } });
+  backend.post.mockResolvedValue({ token: ISSUED_TOKEN });
+  const page = render(<ConnectCodingAgent />);
+
+  expect(screen.getByRole('heading', { name: 'Connect coding agent' })).toBeInTheDocument();
+  expect(screen.getByText('Preview')).toBeInTheDocument();
+  expect(screen.getByRole('radio', { name: 'Claude Code' })).toBeChecked();
+  for (const name of ['OpenCode', 'Pi', 'Codex']) {
+    expect(screen.getByRole('radio', { name })).toBeDisabled();
+  }
+  expect(await within(yourKey()).findByText('You have no key.')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Create key' })).not.toBeInTheDocument();
+
+  await selectCatalog();
+  fireEvent.click(screen.getByRole('button', { name: 'Create key' }));
+  expect(await screen.findByText(/Copy your key now/)).toBeInTheDocument();
+  expect(backend.post).toHaveBeenCalledWith(
+    KEY_URL,
+    undefined,
+    expect.objectContaining({ showErrorAlert: false, hideFromInspector: true, retry: 0 })
+  );
+  await copy('key', ISSUED_TOKEN);
+  await copy(
+    'environment variables',
+    `export ANTHROPIC_BASE_URL='${TEAM_URL}'\nexport ANTHROPIC_AUTH_TOKEN='${ISSUED_TOKEN}'\nexport ANTHROPIC_API_KEY=""\nexport CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1'`
+  );
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Settings file' }));
+  await copy(
+    'settings',
+    `{
+  "env": {
+    "ANTHROPIC_BASE_URL": "${TEAM_URL}",
+    "ANTHROPIC_AUTH_TOKEN": "${ISSUED_TOKEN}",
+    "ANTHROPIC_API_KEY": "",
+    "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1"
+  }
+}`
+  );
+  expect(screen.getByText('/status')).toBeInTheDocument();
+  expect(await within(yourKey()).findByText(/Last used: Never/)).toBeInTheDocument();
+
+  await selectCatalog('sandbox');
+  expect(screen.getByText(new RegExp(`${CATALOGS_URL}/sandbox`))).toBeInTheDocument();
+  expect(backend.post).toHaveBeenCalledTimes(1);
+  expect(backend.delete).not.toHaveBeenCalled();
+  expect(new Set(backend.get.mock.calls.map(([url]) => url))).toEqual(new Set([KEY_URL, CATALOGS_URL]));
+
+  page.unmount();
+  render(<ConnectCodingAgent />);
+  await selectCatalog();
+  expect(await screen.findByRole('button', { name: 'Replace key' })).toBeEnabled();
+  expect(document.body).not.toHaveTextContent(ISSUED_TOKEN);
+});
+
+test('warns before replacement, then revokes with confirmation and clears the issued token', async () => {
+  const replacement = { createdAt: '2026-10-03T11:00:00Z', lastUsedAt: null };
+  view.mockResolvedValueOnce({ key: KEY }).mockResolvedValueOnce({ key: replacement }).mockResolvedValue({ key: null });
+  backend.post.mockResolvedValue({ token: ISSUED_TOKEN });
+  backend.delete.mockResolvedValue(undefined);
+  render(<ConnectCodingAgent />);
+
+  expect((await within(yourKey()).findByText(/Created:/)).querySelector('time')).toHaveAttribute(
+    'datetime',
+    KEY.createdAt
+  );
+  expect(
+    within(yourKey())
+      .getByText(/Last used:/)
+      .querySelector('time')
+  ).toHaveAttribute('datetime', KEY.lastUsedAt);
+  await selectCatalog();
+  expect(screen.getByText(/stops the old one from working immediately.+without a key; try again/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Replace key' }));
+  expect(await screen.findByRole('button', { name: 'Copy key' })).toBeEnabled();
+  await waitFor(() =>
+    expect(
+      within(yourKey())
+        .getByText(/Created:/)
+        .querySelector('time')
+    ).toHaveAttribute('datetime', replacement.createdAt)
+  );
+
+  fireEvent.click(within(yourKey()).getByRole('button', { name: 'Revoke' }));
+  expect(backend.delete).not.toHaveBeenCalled();
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke key' }));
+  expect(await within(yourKey()).findByText('You have no key.')).toBeInTheDocument();
+  expect(backend.delete).toHaveBeenCalledWith(
+    KEY_URL,
+    undefined,
+    expect.objectContaining({ hideFromInspector: true, retry: 0 })
+  );
+  expect(screen.queryByRole('button', { name: 'Copy key' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('tab', { name: 'Settings file' })).not.toBeInTheDocument();
+  expect(document.body).not.toHaveTextContent(ISSUED_TOKEN);
+});
+
+test('does not load setup for a Viewer without invoke permission', () => {
+  signInAs(OrgRole.Viewer, [CatalogActions.Read]);
+  render(<ConnectCodingAgent />);
+  expect(screen.getByText(/Ask a Grafana administrator for the Model invoker role/)).toBeInTheDocument();
+  expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  expect(backend.get).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['Grafana', { kind: 'Status' }],
+  ['the Gateway', { code: 'permission_denied' }],
+])('stops setup when %s refuses the key request', async (_, data) => {
+  view.mockRejectedValue({ status: 403, data });
+  render(<ConnectCodingAgent />);
+  expect(await screen.findByText(/Ask a Grafana administrator for the Model invoker role/)).toBeInTheDocument();
+  expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Use an existing token' })).not.toBeInTheDocument();
+});
+
+test.each(['read', 'create', 'revoke'])('falls back to a pasted token when %s returns 501', async (action) => {
+  if (action === 'read') {
+    view.mockRejectedValue(UNSUPPORTED);
+  } else if (action === 'create') {
+    backend.post.mockRejectedValue(UNSUPPORTED);
+  } else {
+    view.mockResolvedValue({ key: KEY });
+    backend.delete.mockRejectedValue(UNSUPPORTED);
+  }
+  render(<ConnectCodingAgent />);
+  await selectCatalog();
+  if (action === 'create') {
+    fireEvent.click(await screen.findByRole('button', { name: 'Create key' }));
+  } else if (action === 'revoke') {
+    fireEvent.click(await within(yourKey()).findByRole('button', { name: 'Revoke' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke key' }));
+  }
+  expect(await screen.findByText("Key creation isn't available here")).toBeInTheDocument();
+  const input = screen.getByLabelText('Service account token');
+  expect(input).toHaveAttribute('type', 'password');
+  fireEvent.change(input, { target: { value: 'example-existing-token' } });
+  await copy(
+    'environment variables',
+    `export ANTHROPIC_BASE_URL='${TEAM_URL}'\nexport ANTHROPIC_AUTH_TOKEN='example-existing-token'\nexport ANTHROPIC_API_KEY=""\nexport CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1'`
+  );
+  expect(screen.queryByRole('button', { name: /Create key|Replace key|Revoke/ })).not.toBeInTheDocument();
+  expect(backend.post).toHaveBeenCalledTimes(action === 'create' ? 1 : 0);
+});
+
+test('uses a pasted token without creating a key and safely quotes it for the shell', async () => {
+  render(<ConnectCodingAgent />);
+  await selectCatalog();
+  fireEvent.click(await screen.findByRole('button', { name: 'Use an existing token' }));
+  fireEvent.change(screen.getByLabelText('Service account token'), { target: { value: `example-'$value!` } });
+  await copy(
+    'environment variables',
+    `export ANTHROPIC_BASE_URL='${TEAM_URL}'\nexport ANTHROPIC_AUTH_TOKEN='example-'\\''$value!'\nexport ANTHROPIC_API_KEY=""\nexport CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1'`
+  );
+  expect(backend.post).not.toHaveBeenCalled();
+});
+
+test('reloads metadata after a failed replacement that removed the previous key', async () => {
+  view.mockResolvedValueOnce({ key: KEY }).mockResolvedValue({ key: null });
+  backend.post.mockRejectedValue({ status: 502, data: { code: 'grafana_error', message: 'upstream diagnostic' } });
+  render(<ConnectCodingAgent />);
+  await selectCatalog();
+  fireEvent.click(await screen.findByRole('button', { name: 'Replace key' }));
+  expect(await screen.findByText('Could not create a key. Try again.')).toBeInTheDocument();
+  expect(await within(yourKey()).findByText('You have no key.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Create key' })).toBeEnabled();
+  expect(document.body).not.toHaveTextContent('upstream diagnostic');
+});
+
+test('explains what an admin must fix if the key account has unexpected roles', async () => {
+  view.mockRejectedValue({ status: 409, data: { code: 'account_unusable' } });
+  render(<ConnectCodingAgent />);
+  expect(await screen.findByText(/unexpected roles on the coding-agent-<uid> service account/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Revoke' })).not.toBeInTheDocument();
+});

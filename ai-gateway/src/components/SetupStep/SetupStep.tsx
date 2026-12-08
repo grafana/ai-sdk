@@ -6,10 +6,11 @@ import { Stack, Text, useStyles2 } from '@grafana/ui';
 interface Props {
   index: number;
   title: string;
+  headingElement?: 'h2' | 'h3';
   children: React.ReactNode;
 }
 
-export function SetupStep({ index, title, children }: Props) {
+export function SetupStep({ index, title, headingElement = 'h3', children }: Props) {
   const s = useStyles2(getStyles);
 
   return (
@@ -17,8 +18,8 @@ export function SetupStep({ index, title, children }: Props) {
       <span className={s.index} aria-hidden>
         {index}
       </span>
-      <Stack direction="column" gap={1} grow={1}>
-        <Text element="h3" variant="h5">
+      <Stack direction="column" gap={1} grow={1} minWidth={0}>
+        <Text element={headingElement} variant="h5">
           {title}
         </Text>
         {children}

@@ -1,0 +1,86 @@
+import { useEffect, useState } from 'react';
+import {
+  classifyKeyError,
+  CodingAgentKey,
+  createCodingAgentKey,
+  getCodingAgentKey,
+  KeyError,
+  revokeCodingAgentKey,
+} from '../../api/codingAgentKeys';
+
+export type KeyState = { kind: 'loading' | KeyError } | { kind: 'ready'; key: CodingAgentKey | null };
+type KeyAction = 'create' | 'revoke';
+type Credential = { kind: 'issued' | 'existing'; token: string };
+
+export function useCodingAgentKey() {
+  const [state, setState] = useState<KeyState>({ kind: 'loading' });
+  const [revision, setRevision] = useState(0);
+  const [credential, setCredential] = useState<Credential>();
+  const [pending, setPending] = useState<KeyAction>();
+  const [failure, setFailure] = useState<KeyAction>();
+
+  function applyError(kind: KeyError) {
+    setState({ kind });
+    if (kind === 'denied') {
+      setCredential(undefined);
+    } else if (kind === 'unsupported') {
+      setCredential((current) => (current?.kind === 'existing' ? current : undefined));
+    }
+  }
+
+  useEffect(() => {
+    let current = true;
+    getCodingAgentKey().then(
+      (key) => {
+        if (current) {
+          setState({ kind: 'ready', key });
+          if (!key) {
+            setCredential((value) => (value?.kind === 'issued' ? undefined : value));
+          }
+        }
+      },
+      (error) => {
+        if (current) {
+          applyError(classifyKeyError(error));
+        }
+      }
+    );
+    return () => {
+      current = false;
+    };
+  }, [revision]);
+
+  function refresh() {
+    setState({ kind: 'loading' });
+    setRevision((value) => value + 1);
+  }
+
+  async function change(action: KeyAction) {
+    setPending(action);
+    setFailure(undefined);
+    if (action === 'create') {
+      setCredential(undefined);
+    }
+    try {
+      if (action === 'create') {
+        setCredential({ kind: 'issued', token: await createCodingAgentKey() });
+      } else {
+        await revokeCodingAgentKey();
+        setCredential(undefined);
+      }
+      refresh();
+    } catch (error) {
+      const kind = classifyKeyError(error);
+      if (kind === 'unavailable') {
+        setFailure(action);
+        refresh();
+      } else {
+        applyError(kind);
+      }
+    } finally {
+      setPending(undefined);
+    }
+  }
+
+  return { state, credential, setCredential, pending, failure, refresh, change };
+}

@@ -452,6 +452,10 @@ even if discovery can't list them.
 
 ## Manage a coding-agent key
 
+To set up Claude Code and manage your key in Grafana, see
+[Connect a coding agent](connect-coding-agents.md). The underlying key API also
+lets a signed-in user manage their key directly.
+
 A signed-in user who can invoke a stack catalog can manage their key at
 `/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/{namespace}/coding-agent-keys`.
 GET shows the creation and last-used times for an unexpired, non-revoked

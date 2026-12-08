@@ -9,6 +9,7 @@ export const LINKS = {
   accessMode: `${BLOB_URL}/ai-gateway/README.md#choose-who-can-use-it`,
   storedCatalogs: `${BLOB_URL}/ai-gateway/README.md#store-model-catalogs-in-grafana`,
   authentication: `${BLOB_URL}/docs/guides/gateway-authentication.md`,
+  codingAgents: `${BLOB_URL}/docs/guides/connect-coding-agents.md`,
   findGatewayURL: `${BLOB_URL}/docs/guides/gateway-authentication.md#find-your-gateway-url`,
   byok: `${BLOB_URL}/docs/guides/gateway-authentication.md#bring-your-own-provider-key-in-grafana-cloud`,
   grafanaService: `${BLOB_URL}/docs/guides/gateway-authentication.md#call-from-a-grafana-service-in-grafana-cloud`,
