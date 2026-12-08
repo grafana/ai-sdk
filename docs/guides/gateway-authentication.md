@@ -583,7 +583,7 @@ for that reason, and nothing is created:
 |---|---|
 | `not_configured` | The Gateway has no Grafana credentials for keys: the managed service account is not enabled, or Cloud issuance is not configured. |
 | `no_role_assignment` | Grafana answered that it has no API to assign roles to service accounts, as in Grafana OSS. A wrong `grafana_api_url` that answers `404` shows the same reason. |
-| `namespace_not_served` | The credentials serve another organization or stack. |
+| `namespace_not_served` | Reported by the list route only: the credentials serve another organization or stack. Create and revoke answer `403` `forbidden` for that namespace. |
 
 Create a service account with the Editor role and a token in Grafana by hand,
 and use that token as the key. It has the access of any Editor, which is much

@@ -1,7 +1,7 @@
 # gateway-coding-agent-keys Specification
 
 ## Purpose
-Let a signed-in user who can already call stored catalogs create, list and revoke their own coding-agent keys: Grafana service account tokens that carry only the model invoker permissions. The Gateway issues them through the plugin's own managed credentials, keeps its delegation boundary narrow, and never stores or logs a token.
+Let a signed-in user who can already call stored catalogs create, list and revoke their own coding-agent keys: Grafana service account tokens that carry only the model invoker permissions and app access to the Gateway plugin. The Gateway issues them through the plugin's own managed credentials, keeps its delegation boundary narrow, and never stores or logs a token.
 
 ## Requirements
 
@@ -84,7 +84,7 @@ List and revoke SHALL consider only the service accounts whose names are derived
 - **THEN** each SHALL show its ID, agent, creation time, last use where Grafana reports it, and expiry, newest first, without its token
 
 ### Requirement: One organization
-The Gateway SHALL issue keys only in the organization of the Grafana credentials it holds. With the plugin's managed service account, the route namespace SHALL resolve to that account's organization; with an access policy, it SHALL be a stack namespace the token exchange serves. For any other namespace the Gateway SHALL send no credential and make no change, and SHALL answer create and revoke with `403` `forbidden` and list with creation unavailable for that reason.
+The Gateway SHALL issue keys only in the organization of the Grafana credentials it holds. With the plugin's managed service account, the route namespace SHALL resolve to that account's organization; with an access policy, it SHALL be a stack namespace the token exchange serves. For any other namespace the Gateway SHALL send no credential with the request and make no change, apart from the one-time lookup of the managed account's own organization, and SHALL answer create and revoke with `403` `forbidden` and list with creation unavailable for that reason.
 
 #### Scenario: Other organization
 - **WHEN** a user in another organization's namespace calls a key route
@@ -120,7 +120,7 @@ Each creation and revocation SHALL be logged as a structured event with the acto
 - **THEN** two events SHALL name the same actor, agent, account and token ID
 
 ### Requirement: Unsupported without credentials or role assignment
-Without Grafana credentials for its access mode, or on a Grafana that has no role assignment API, key creation SHALL be unsupported: the create route SHALL answer `501` with the `unsupported` type and a reason, the list route SHALL answer `200` with no keys and creation unavailable for that reason, and nothing SHALL be created. The Gateway SHALL probe the role assignment API before it creates an account, and SHALL delete an account its own request created when a later step fails. The reasons SHALL be `not_configured`, `no_role_assignment` and `namespace_not_served`.
+Without Grafana credentials for its access mode, or on a Grafana that has no role assignment API, key creation SHALL be unsupported: the create route SHALL answer `501` with the `unsupported` type and a reason, the list route SHALL answer `200` with no keys and creation unavailable for that reason, and nothing SHALL be created. The Gateway SHALL probe the role assignment API before it creates an account, and SHALL delete an account its own request created when a later step fails. The create route's reasons SHALL be `not_configured` and `no_role_assignment`, and the list route SHALL also report `namespace_not_served`.
 
 #### Scenario: Grafana OSS
 - **WHEN** Grafana answers that its role assignment API does not exist

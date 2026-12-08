@@ -9,7 +9,7 @@ A developer who can already call a stack's model catalogs has no way to connect 
 - Issue the keys through the plugin's own Grafana credentials. Self-hosted Grafana gives the plugin a managed service account. In Grafana Cloud the Gateway exchanges its access policy token for each stack, and does so only when the operator configures it.
 - Declare the delegation boundary in `plugin.json`: the plugin's `iam` permissions and the Gateway-only role.
 - Answer a typed `unsupported` and create nothing where Grafana cannot assign roles to service accounts, as in Grafana OSS, or where the Gateway has no credentials for it.
-- Verify the account before every token, scope list and revoke to the caller's own accounts, return the token once, never store or log it, audit each creation and revocation, and apply named limits and an optional expiry.
+- Verify the account before every token, and scope list and revoke to the caller's own accounts. Return the token once, never store or log it, audit each creation and revocation, and apply named limits and an optional expiry.
 - Document the routes, the offboarding step and the setup per environment.
 
 ## Non-goals
