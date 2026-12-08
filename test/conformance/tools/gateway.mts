@@ -9,7 +9,7 @@ import { parse } from "yaml";
 import { createSourceIdNormalizer, loadConfig } from "./common.mts";
 import { discoverMatrix, reconcile, runMatrix, summarize, type Client, type Row, type RowResult, type Stage } from "./gateway-matrix.mts";
 import { backendKey, command, route, routePrefix, StackError, startStack, type Route, type Stack } from "./gateway-runtime.mts";
-import { loadReplayFixture, startReplayServer, type ReplayFixture, type ReplayServer, type ReplaySession } from "./replay.mts";
+import { loadReplayFixture, replayRequestErrors, startReplayServer, type ReplayFixture, type ReplayServer, type ReplaySession } from "./replay.mts";
 import { normalizeOpenAIApprovalToolCallIds, type ScenarioResult } from "./scenario.mts";
 import { bedrockReplayCredentials, checkBedrockRequest, redactReplaySecrets, startBedrockProxy } from "./gateway-native-replay.mts";
 
@@ -121,6 +121,7 @@ async function main() {
       } finally {
         if (session) replay!.deactivate();
         evidence.capture = capture;
+        evidence.requestCount = session?.requestCount ?? 0;
         evidence.requests = session?.requests ?? [];
         try {
           const errors = JSON.parse(await command(binary, [], { input: { operation: "compare", testCase: row, result: capture, requests: session?.requests ?? [], gateway: true } })) as string[];
@@ -129,9 +130,10 @@ async function main() {
           stage = "harness";
           result.errors.push(`comparison failed: ${error}`);
         }
-        if (session?.errors.length) {
+        const replayErrors = session ? replayRequestErrors(session) : [];
+        if (replayErrors.length) {
           stage = "harness";
-          result.errors.push(...session.errors);
+          result.errors.push(...replayErrors);
         }
         if (result.invoked) {
           try { evidence.gatewayLogs = await stack!.logs(started, new Date()); }
