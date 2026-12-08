@@ -33,8 +33,9 @@ type streamTool struct {
 // Response metadata and finish require no pending tool result previews,
 // including for calls in the prompt's [ToolHistory]. They also require all
 // text, reasoning and tool input blocks to be closed unless configured with
-// [WithInterruptedBlocks]. After a finish, only response metadata, raw and
-// error parts may follow.
+// [WithInterruptedBlocks]; a text block retired under [WithSupersededText]
+// is not required to be, since it is no longer active. After a finish, only
+// response metadata, raw and error parts may follow.
 //
 // The other rules are: a stream-start only as the first part; text that never
 // reuses an ID within its segment and never overlaps, unless the call opts into

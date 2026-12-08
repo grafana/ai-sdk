@@ -297,7 +297,7 @@ func TestStreamValidator_InterruptedFinish(t *testing.T) {
 }
 
 func TestStreamValidator_SupersededText(t *testing.T) {
-	text := func(kind provider.StreamPartType, id string) provider.StreamPart { return streamPart(kind, id) }
+	text := streamPart
 	start, delta, end := provider.PartTextStart, provider.PartTextDelta, provider.PartTextEnd
 	metadata := provider.StreamPart{Type: provider.PartResponseMeta}
 	raw := provider.StreamPart{Type: provider.PartRaw}

@@ -55,17 +55,17 @@ func registerRecordedUsage(mux *http.ServeMux, root string) (func(), error) {
 		}
 	}
 	fixtures := []struct{ name, dir, family string }{
-		{"usage-compaction-advisor", filepath.Join(root, "usage-compaction-advisor"), "anthropic"},
-		{"usage-fallback", filepath.Join(root, "usage-fallback"), "anthropic"},
-		{"simple-text", filepath.Join(root, "simple-text"), "anthropic"},
-		{"tool-call", filepath.Join(root, "tool-call"), "anthropic"},
-		{"thinking-tool-signature-roundtrip", filepath.Join(root, "thinking-tool-signature-roundtrip"), "anthropic"},
+		{"usage-compaction-advisor", filepath.Join(root, "usage-compaction-advisor"), familyAnthropic},
+		{"usage-fallback", filepath.Join(root, "usage-fallback"), familyAnthropic},
+		{"simple-text", filepath.Join(root, "simple-text"), familyAnthropic},
+		{"tool-call", filepath.Join(root, "tool-call"), familyAnthropic},
+		{"thinking-tool-signature-roundtrip", filepath.Join(root, "thinking-tool-signature-roundtrip"), familyAnthropic},
 		{"openai-reasoning-text", filepath.Join(root, "..", "..", "openai", "recorded", "reasoning-text"), "openai"},
-		{"anthropic-programmatic-tool-calling", filepath.Join(root, "..", "upstream", "programmatic-tool-calling"), "anthropic"},
-		{"anthropic-tool-search-bm25", filepath.Join(root, "..", "upstream", "tool-search-bm25"), "anthropic"},
-		{"anthropic-tool-search-regex", filepath.Join(root, "..", "upstream", "tool-search-regex"), "anthropic"},
-		{"anthropic-tool-search-deferred-bm25", filepath.Join(root, "..", "upstream", "tool-search-deferred-bm25"), "anthropic"},
-		{"anthropic-tool-search-deferred-regex", filepath.Join(root, "..", "upstream", "tool-search-deferred-regex"), "anthropic"},
+		{"anthropic-programmatic-tool-calling", filepath.Join(root, "..", "upstream", "programmatic-tool-calling"), familyAnthropic},
+		{"anthropic-tool-search-bm25", filepath.Join(root, "..", "upstream", "tool-search-bm25"), familyAnthropic},
+		{"anthropic-tool-search-regex", filepath.Join(root, "..", "upstream", "tool-search-regex"), familyAnthropic},
+		{"anthropic-tool-search-deferred-bm25", filepath.Join(root, "..", "upstream", "tool-search-deferred-bm25"), familyAnthropic},
+		{"anthropic-tool-search-deferred-regex", filepath.Join(root, "..", "upstream", "tool-search-deferred-regex"), familyAnthropic},
 		{"openai-reasoning-encrypted-content", filepath.Join(root, "..", "..", "openai", "upstream", "reasoning-encrypted-content"), "openai"},
 		{"openai-shell", filepath.Join(root, "..", "..", "openai", "upstream", "shell"), "openai"},
 		{"bedrock-json-tool-with-preamble", filepath.Join(root, "..", "..", "bedrock", "upstream", "json-tool-with-preamble"), familyBedrock},
@@ -153,7 +153,7 @@ func registerRecordedUsage(mux *http.ServeMux, root string) (func(), error) {
 		servers = append(servers, backend)
 		var model provider.LanguageModel
 		switch fixture.family {
-		case "anthropic":
+		case familyAnthropic:
 			model = anthropicprovider.New("test-api-key", config.Model, anthropicprovider.WithRequestOptions(option.WithBaseURL(backend.URL), option.WithMaxRetries(0)))
 		case familyBedrock:
 			model = bedrockprovider.New(config.Model,

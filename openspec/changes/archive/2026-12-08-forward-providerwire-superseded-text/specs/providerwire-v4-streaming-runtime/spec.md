@@ -43,7 +43,7 @@ Each text-start, text-delta and text-end SHALL preserve supported opaque provide
 
 #### Scenario: Superseded text stays strict
 - **WHEN** a retired block receives a delta or end, a retired or ended ID is reused within its segment, a superseding start has an empty ID, or a finish, response metadata, reasoning, tool-input or preview rule is broken after a retirement
-- **THEN** the part SHALL NOT be written, provider work SHALL be canceled and at most one synthetic terminal internal error SHALL be attempted
+- **THEN** the part SHALL NOT be written, even where a direct provider stream would carry it, provider work SHALL be canceled and at most one synthetic terminal internal error SHALL be attempted
 
 #### Scenario: Metadata placement is invalid
 - **WHEN** metadata arrives while a text, reasoning or tool-input block is open or a tool preview series lacks its final result

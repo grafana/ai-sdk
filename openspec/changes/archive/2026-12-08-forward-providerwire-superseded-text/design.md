@@ -15,11 +15,11 @@ Rejected alternatives:
 - Synthesizing a text end in the Gateway or in the Bedrock provider: it changes the provider parts against the pinned oracle and claims a block completed that the provider never ended.
 - Keying the policy on the provider: the policy belongs to a call, validation is provider-agnostic, and a fallback chain commits to one candidate's stream.
 
-The policy covers every provider and fallback candidate behind ProviderWire, and no ingress other than ProviderWire. A provider that forgets a text end, which used to end the stream with an internal error, is now forwarded with that block unended.
+The policy covers every provider and fallback candidate behind ProviderWire, and no ingress other than ProviderWire. A provider that forgets a text end, which used to end the stream with an internal error, is now forwarded with that block unended when a new text start follows. An unended block before a finish or response metadata is still rejected.
 
-A late delta or end for a retired block is rejected, although the direct Bedrock converter would forward a delta for an index it never stopped. No imported or recorded stream contains that sequence; the Gateway keeps its one-active-block model rather than admit interleaved blocks. Client middleware that holds a text start until its end, such as extract-reasoning, behaves for a retired block as it does on the direct stream.
+A late delta or end for a retired block is rejected, although the direct Bedrock converter would forward a delta for an index it never stopped. No imported or recorded stream contains that sequence; the Gateway keeps its one-active-block model rather than admit interleaved blocks. Client middleware that holds a text start or buffered text until its end, such as extract-reasoning and extract-json, behaves for a retired block as it does on the direct stream.
 
-The provider-part comparisons cover the Go and TypeScript clients. The TypeScript client also assembles the four fixtures' UI chunks identically to the direct provider; the Go client's UI assembly for them belongs to the Gateway compatibility matrix.
+The provider-part comparisons cover the Go and TypeScript clients. The TypeScript client also assembles the four fixtures' UI chunks identically to the direct provider; the Go client's UI assembly for them is not compared here.
 
 ## Evidence
 
