@@ -71,6 +71,16 @@ discriminators are discarded also fail closed rather than becoming ordinary
 tool calls. The client adds available conversation and trace correlation to hook
 requests; media remains excluded.
 
+Recording and hook requests normalize tool-call inputs and tool input schemas
+without rounding numbers. When matching retained tools and parts, whitespace
+outside strings and object member order can differ. Numbers in the decoded
+values are compared by their original spelling: `1` does not match `1.0` or
+`1e0`. A match keeps the original payload and provider fields. When the hook
+client discards a tool-call discriminator, only ordinary calls can be rebuilt
+from the normalized response. The mapper copies opaque bytes unchanged.
+Original signed-reasoning metadata still requires one non-empty signature and
+no other members.
+
 ## Record media
 
 Recording maps provider `file` and `reasoning-file` content to Agent

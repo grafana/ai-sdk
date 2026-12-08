@@ -46,7 +46,12 @@ func TestHooksMiddleware_WireResponses(t *testing.T) {
 		{name: "decode error fails closed", body: `{"action":"allow","transformed_input":{"messages":[{"role":{}}]}}`, wantErr: agento11y.ErrHookTransportFailed},
 		{name: "deny wins over transform", body: `{"action":"deny","reason":"blocked","transformed_input":{"messages":[{"role":"user","parts":[]}]}}`, wantErr: ErrHookDenied},
 		{name: "deny survives invalid tool schema encoding", body: `{"action":"deny","transformed_input":{"tools":[{"name":"lookup","input_schema_json":false}]}}`, wantErr: ErrHookDenied},
-		{name: "base64 tool input", body: `{"action":"allow","transformed_input":{"messages":[{"role":2,"parts":[{"kind":"tool_call","tool_call":{"id":"call-1","name":"lookup","input_json":"eyJuIjo5MDA3MTk5MjU0NzQwOTkzfQ=="}}]}]}}`, want: []provider.Message{provider.NewAssistantMessage(provider.ToolCallPart("call-1", "lookup", json.RawMessage(`{"n":9007199254740993}`)))}},
+		{
+			name:   "ordinary tool call rebuilt from base64 input when discriminator is discarded",
+			body:   `{"action":"allow","transformed_input":{"messages":[{"role":2,"parts":[{"kind":"tool_call","metadata":{"provider_type":"tool_use"},"tool_call":{"id":"call-1","name":"lookup","input_json":"eyJuIjo5MDA3MTk5MjU0NzQwOTkzfQ=="}}]}]}}`,
+			prompt: []provider.Message{provider.NewAssistantMessage(provider.ToolCallPart("call-1", "lookup", json.RawMessage(`{ "n": 9007199254740993 }`)))},
+			want:   []provider.Message{provider.NewAssistantMessage(provider.ToolCallPart("call-1", "lookup", json.RawMessage(`{"n":9007199254740993}`)))},
+		},
 		{name: "base64 tool result", body: `{"action":"allow","transformed_input":{"messages":[{"role":"tool","parts":[{"kind":"tool_result","tool_result":{"tool_call_id":"call-1","name":"lookup","content_json":"eyJuIjoxfQ=="}}]}]}}`, want: []provider.Message{provider.NewToolMessage(provider.ToolResultPart("call-1", "lookup", &provider.ToolResultOutput{Type: provider.ToolOutputJSON, JSON: json.RawMessage(`{"n":1}`)}))}},
 		{name: "signed reasoning retained without omitted parts", body: `{"action":"allow","transformed_input":{"messages":[{"role":"assistant","parts":[{"kind":"thinking","thinking":"thinking"}]}]}}`, prompt: []provider.Message{provider.NewAssistantMessage(signed, provider.TextPart("omitted"))}, want: []provider.Message{provider.NewAssistantMessage(signed)}},
 		{name: "changed signed reasoning fails closed", body: `{"action":"allow","transformed_input":{"messages":[{"role":"assistant","parts":[{"kind":"thinking","thinking":"changed"}]}]}}`, prompt: []provider.Message{provider.NewAssistantMessage(signed)}, wantErr: ErrHookTransformFailed},
