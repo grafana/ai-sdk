@@ -187,7 +187,6 @@ func TestSigningKeys(t *testing.T) {
 		{name: "private key", env: map[string]string{plugin.EnvVarGrafanaJWKS: keySet(jose.JSONWebKey{Key: private, KeyID: "private", Algorithm: string(jose.ES256)})}},
 		{name: "missing key ID", env: map[string]string{plugin.EnvVarGrafanaJWKS: keySet(jose.JSONWebKey{Key: &private.PublicKey, Algorithm: string(jose.ES256)})}},
 		{name: "encryption key", env: map[string]string{plugin.EnvVarGrafanaJWKS: keySet(jose.JSONWebKey{Key: &private.PublicKey, KeyID: "enc", Algorithm: string(jose.ES256), Use: "enc"})}},
-		{name: "duplicate key IDs", env: map[string]string{plugin.EnvVarGrafanaJWKS: keySet(jose.JSONWebKey{Key: &private.PublicKey, KeyID: "a", Algorithm: string(jose.ES256)}, jose.JSONWebKey{Key: &private.PublicKey, KeyID: "a", Algorithm: string(jose.ES256)})}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -203,6 +202,54 @@ func TestSigningKeys(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+func TestSigningKeys_InlineKeySelection(t *testing.T) {
+	host := newHost(t, platformhost.TopologyCloud)
+	raw, err := host.JWKS()
+	require.NoError(t, err)
+	var set jose.JSONWebKeySet
+	require.NoError(t, json.Unmarshal(raw, &set))
+	require.Len(t, set.Keys, 1)
+	hostKey := set.Keys[0]
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	otherKey := jose.JSONWebKey{Key: &other.PublicKey, KeyID: "other", Algorithm: string(jose.ES256), Use: "sig"}
+
+	load := func(t *testing.T, keys ...jose.JSONWebKey) (authn.KeyRetriever, error) {
+		t.Helper()
+		raw, err := json.Marshal(jose.JSONWebKeySet{Keys: keys})
+		require.NoError(t, err)
+		return SigningKeys(func(name string) (string, bool) {
+			if name == plugin.EnvVarGrafanaJWKS {
+				return string(raw), true
+			}
+			return "", false
+		})
+	}
+	t.Run("selects the token signer from multiple keys", func(t *testing.T) {
+		keys, err := load(t, otherKey, hostKey)
+		require.NoError(t, err)
+		authenticator, err := NewPlatformAuthenticator(PlatformConfig{PluginID: testPluginID, Group: testGroup, Keys: keys})
+		require.NoError(t, err)
+		c := chains{t: t, host: host}
+		token := c.cloud(c.service("svc-a", testNamespace))
+		info, err := authenticator.Authenticate(t.Context(), platformTokens{access: token})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"svc-a"}, info.GetExtra()[DirectCallerServiceKey])
+
+		keysWithoutSigner, err := load(t, otherKey)
+		require.NoError(t, err)
+		authenticator, err = NewPlatformAuthenticator(PlatformConfig{PluginID: testPluginID, Group: testGroup, Keys: keysWithoutSigner})
+		require.NoError(t, err)
+		_, err = authenticator.Authenticate(t.Context(), platformTokens{access: token})
+		require.ErrorIs(t, err, authn.ErrInvalidSigningKey)
+	})
+	t.Run("refuses distinct keys with the same id", func(t *testing.T) {
+		otherKey.KeyID = hostKey.KeyID
+		_, err := load(t, hostKey, otherKey)
+		require.ErrorContains(t, err, "duplicate key IDs")
+	})
 }
 
 func optional(value string) []string {

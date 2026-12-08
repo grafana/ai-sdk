@@ -243,8 +243,8 @@ Recording SHALL map supported prompt, generated, and streamed `file` / `reasonin
 #### Scenario: Tool-call deltas accumulate by tool-call ID
 
 - **GIVEN** a stream emits multiple `PartToolInputDelta` events for the same tool-call ID with incremental JSON argument fragments
-- **WHEN** the recorder is observed
-- **THEN** the resulting tool-call part SHALL have the concatenated argument JSON
+- **WHEN** the recorder builds generation output
+- **THEN** it SHALL normalize the non-empty final `PartToolCall.Input` if present, otherwise normalize the concatenated argument fragments
 
 #### Scenario: Streamed media preserves observed assistant-part order
 
@@ -480,7 +480,7 @@ Middleware SHALL adopt the pinned client's normalized hook semantics and SHALL N
 #### Scenario: Client normalization may discard wire distinctions
 - **WHEN** the pinned client normalizes a wire transform before middleware validation
 - **THEN** unknown roles may become user roles, unsupported or empty parts may be dropped or normalized to text, JSON payloads may be recovered from base64 or strings, and part metadata may be discarded
-- **AND** middleware SHALL validate only the remaining normalized content
+- **AND** the client SHALL supply valid JSON or absence for tool JSON fields; middleware SHALL check reconstruction without revalidating their syntax
 
 #### Scenario: Non-empty transformed system prompt becomes one system message
 - **WHEN** a non-nil normalized transform has a non-empty `SystemPrompt`
@@ -491,7 +491,7 @@ Middleware SHALL adopt the pinned client's normalized hook semantics and SHALL N
 - **THEN** no original system message SHALL be carried forward
 
 #### Scenario: Invalid normalized prompt content is rejected
-- **WHEN** normalized transformed messages still contain invalid roles, part kinds, empty payloads, or malformed tool payloads after client normalization
+- **WHEN** normalized transformed messages still contain invalid roles, part kinds, empty payloads, or unusable tool associations after client normalization
 - **THEN** reconstruction SHALL fail with `ErrHookTransformFailed`
 
 #### Scenario: Valid transformed messages retain order and omissions
@@ -859,3 +859,30 @@ When the request context ends after at least one `PartFinish` was observed, canc
 - **WHEN** a consumer stops reading after a `PartFinish` without canceling the context
 - **THEN** the recorder SHALL NOT end at that finish
 - **AND** it SHALL end once upstream closes and the remaining parts have been handed to the bounded downstream channel, or when the request context ends, whichever comes first
+
+### Requirement: Number-preserving normalization for tool JSON
+
+Agent Observability SHALL normalize tool-call inputs and tool input schemas with ordinary JSON decoding for recording and hook requests without rounding numbers or mutating the original input.
+
+#### Scenario: Opaque payload stays opaque
+
+- **WHEN** the mapper receives bytes that do not represent a complete JSON value
+- **THEN** it SHALL return a copy of those bytes unchanged
+
+### Requirement: Ordinary tool JSON comparison for hook reconstruction
+
+Agent Observability SHALL compare normalized hook tool payloads as JSON values without rounding numbers. Provider discriminator and reconstruction checks SHALL still apply.
+
+#### Scenario: Equivalent tool schema or payload retains the original
+
+- **WHEN** a normalized tool schema or part payload differs only in whitespace outside strings or object member order, with the same number literal spellings, and exactly one original passes all reconstruction checks, including any applicable provider discriminator match
+- **THEN** reconstruction SHALL keep the matched original tool or part unchanged, including its original bytes and provider fields
+
+### Requirement: Signed reasoning metadata is unambiguous before reattachment
+
+Reconstruction SHALL accept original Anthropic reasoning options only if the JSON object’s sole member is `signature`, with a non-empty string value.
+
+#### Scenario: Repeated signature member fails closed
+
+- **WHEN** reconstruction would reattach original Anthropic reasoning options with repeated spellings of the signature member after JSON unescaping
+- **THEN** middleware SHALL return `ErrHookTransformFailed` without invoking the model
