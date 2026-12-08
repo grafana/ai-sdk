@@ -13,7 +13,7 @@ ProviderWire replaces a direct provider's stream with a terminal internal error 
 
 ### Modified capabilities
 
-- `gateway-execution-runtime`: Define the superseded-text transition in the shared stream validator as an adapter opt-in.
+- `gateway-execution-runtime`: Define the superseded-text transition in the shared stream validator as an adapter opt-in, and qualify test-adapter equivalence with ProviderWire by the stream validation policy.
 - `providerwire-v4-streaming-runtime`: Forward a superseded text block as emitted and keep the remaining text lifecycle strict.
 
 ## Impact

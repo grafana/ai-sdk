@@ -464,8 +464,9 @@ inspected; adapter-specific representation checks still run separately.
 ProviderWire also forwards a text block that a provider leaves open when it
 starts another one with a new ID, as the pinned Bedrock provider does for its
 imported JSON-tool fixtures. It adds no `text-end` for the earlier block. That
-ID stays reserved for the segment and accepts no further delta or end, and the
-newer block must still end before a `finish` or response metadata. The rule
+ID stays reserved for the segment and accepts no further delta or end. The newer
+block must still end before a `finish` or response metadata, unless an
+`interrupted` finish discards it as described above. The rule
 applies to every provider and fallback candidate behind ProviderWire, never to
 the native Chat Completions and Messages adapters, and reasoning, tool and
 segment rules are unchanged.

@@ -54,3 +54,30 @@ The runtime SHALL validate each provider part before an adapter receives it. The
 #### Scenario: Pass-through parts
 - **WHEN** an error or raw part arrives, in a segment or after a `finish`
 - **THEN** the runtime SHALL deliver it without changing segment, text, reasoning or tool state, and it SHALL still consume the start position, so a later `stream-start` SHALL return invalid output
+
+### Requirement: Test-only adapter evidence
+Tests SHALL include a minimal HTTP adapter, not ProviderWire, built only on the runtime and the host contract, with its own response and host-error format. For identical fake models under the same stream validation policy, it SHALL show the same deadline, cancellation, drain, classification, policy, attempt-view and invalid-output outcomes as ProviderWire, with invalid output at the same part. It SHALL NOT be shipped.
+
+#### Scenario: Matching outcomes
+- **WHEN** the same fake model scenarios run through the test adapter and ProviderWire
+- **THEN** both SHALL report the same category, reason, model-call count, drains and attempt view for every scenario
+
+#### Scenario: Invalid output at the same part
+- **WHEN** the same fake model emits a part that violates a stream lifecycle rule of any class under both policies, or returns a unary result that violates a unary rule
+- **THEN** the test adapter SHALL receive invalid output after as many accepted parts as the provider parts ProviderWire processed before its internal terminal error, or SHALL receive the unary invalid-output error
+
+#### Scenario: ProviderWire opt-in policies
+- **WHEN** a fake model emits a finish with unified reason `interrupted` while text is open, or a text start with an unused ID while another text block is open
+- **THEN** ProviderWire SHALL forward the output under its opt-in policies, and the test adapter, which uses the strict default policy, SHALL receive invalid output at the first part the strict policy rejects
+
+#### Scenario: Stream end through the test adapter
+- **WHEN** the fake model closes after a finish, closes after a later response-metadata, or stalls after a finish until the request is canceled
+- **THEN** the test adapter SHALL report success, an internal failure or cancellation respectively, as ProviderWire does
+
+#### Scenario: Inconsistent history through the test adapter
+- **WHEN** the test adapter makes a call whose prompt history is inconsistent
+- **THEN** it SHALL receive the invalid-request category with zero model calls, as ProviderWire does
+
+#### Scenario: Translation through the test adapter
+- **WHEN** the test adapter supplies a translator on a call over a fallback model
+- **THEN** each attempt SHALL see the translation for its own target, as specified for per-attempt translation

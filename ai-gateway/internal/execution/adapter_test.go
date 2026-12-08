@@ -715,28 +715,60 @@ func TestTestAdapter_MatchesProviderWire(t *testing.T) {
 	}
 }
 
-func TestTestAdapter_SupersededTextOnlyForProviderWire(t *testing.T) {
-	sc := streamed("superseded text", outcome{Committed: true},
-		streamPart(provider.PartTextStart, "t"), streamPart(provider.PartTextDelta, "t"),
-		streamPart(provider.PartTextStart, "u"), streamPart(provider.PartTextEnd, "u"), finishPart())
+func TestTestAdapter_OptInPoliciesOnlyForProviderWire(t *testing.T) {
+	interrupted := finishPart()
+	interrupted.FinishReason = &provider.FinishReason{Unified: provider.FinishReasonInterrupted}
+	for _, tc := range []struct {
+		name     string
+		parts    []provider.StreamPart
+		accepted int
+		frames   []string
+		absent   []string
+	}{
+		{
+			name: "superseded text",
+			parts: []provider.StreamPart{
+				streamPart(provider.PartTextStart, "t"), streamPart(provider.PartTextDelta, "t"),
+				streamPart(provider.PartTextStart, "u"), streamPart(provider.PartTextEnd, "u"), finishPart(),
+			},
+			accepted: 2,
+			frames:   []string{`"type":"text-start","id":"u"`, `"type":"finish"`},
+			absent:   []string{`"type":"error"`, `"type":"text-end","id":"t"`},
+		},
+		{
+			name: "interrupted finish with open text",
+			parts: []provider.StreamPart{
+				streamPart(provider.PartTextStart, "t"), streamPart(provider.PartTextDelta, "t"), interrupted,
+			},
+			accepted: 2,
+			frames:   []string{`"type":"text-delta","id":"t"`, `"unified":"interrupted"`},
+			absent:   []string{`"type":"error"`, `"type":"text-end"`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sc := streamed(tc.name, outcome{Committed: true}, tc.parts...)
 
-	models := sc.models()
-	native := testadapter.New(sc.runtime(t, models), nil).Run(sc.context(t), "alias", sc.callOptions(), sc.streaming)
-	assert.True(t, native.InvalidOutput)
-	assert.Equal(t, execution.CategoryInternal, native.Category)
-	assert.Equal(t, 2, native.Parts, "the native adapter stops at the second text start")
+			models := sc.models()
+			native := testadapter.New(sc.runtime(t, models), nil).Run(sc.context(t), "alias", sc.callOptions(), sc.streaming)
+			assert.True(t, native.InvalidOutput)
+			assert.Equal(t, execution.CategoryInternal, native.Category)
+			assert.Equal(t, tc.accepted, native.Parts, "the strict test adapter stops at the first part ProviderWire's opt-in policies accept")
 
-	models = sc.models()
-	handler, err := v4.New(sc.runtime(t, models))
-	require.NoError(t, err)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, sc.request(t, sc.context(t)))
-	require.Equal(t, http.StatusOK, response.Code)
-	body := response.Body.String()
-	assert.Contains(t, body, `"type":"text-start","id":"u"`)
-	assert.Contains(t, body, `"type":"finish"`)
-	assert.NotContains(t, body, `"type":"error"`)
-	assert.NotContains(t, body, `"type":"text-end","id":"t"`)
+			models = sc.models()
+			handler, err := v4.New(sc.runtime(t, models))
+			require.NoError(t, err)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, sc.request(t, sc.context(t)))
+			require.Equal(t, http.StatusOK, response.Code)
+			body := response.Body.String()
+			for _, frame := range tc.frames {
+				assert.Contains(t, body, frame)
+			}
+			for _, frame := range tc.absent {
+				assert.NotContains(t, body, frame)
+			}
+		})
+	}
 }
 
 func TestTestAdapter_TranslatesEachAttempt(t *testing.T) {

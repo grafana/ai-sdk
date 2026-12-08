@@ -6,5 +6,5 @@
 ## 2. Runtime and consumers
 
 - [x] 2.1 Add the superseded-text policy to the shared validator and opt ProviderWire in.
-- [x] 2.2 Verify the extension pipeline, both native adapters, a fallback chain and both public Gateway clients.
+- [x] 2.2 Verify the extension pipeline, both native adapters, the test adapter, a fallback chain and both public Gateway clients.
 - [x] 2.3 Update Gateway architecture and validate the module, integration and parity checks.

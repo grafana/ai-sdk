@@ -844,13 +844,11 @@ describe("unchanged Bedrock preamble fixtures through the real handler", () => {
       const cfg = loadConfig(dir);
       const expectedChunks = readFileSync(join(dir, "expected.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
       const output = buildOutput(cfg) as Parameters<typeof streamText>[0]["output"];
-      const sortedTools = buildTools(cfg.tools, cfg.providerTools) ?? {};
-      const tools = Object.fromEntries([...Object.keys(cfg.tools ?? {}), ...Object.keys(cfg.providerTools ?? {})].map(name => [name, sortedTools[name]]));
       const result = streamText(buildStreamTextOptions(cfg, {
         model: createGateway({ apiKey: "runtime-test-key", baseURL: `${baseURL}/recorded-usage` })(fixture.id),
         messages: buildMessages(cfg, cfg.prompt ?? CONFORMANCE_DEFAULT_PROMPT),
         prompt: cfg.prompt ?? CONFORMANCE_DEFAULT_PROMPT,
-        tools,
+        tools: buildTools(cfg.tools, cfg.providerTools),
         output,
         stopWhen: stepCountIs(cfg.stopWhenStepCount ?? 1),
         generateId: mockId("id"),
