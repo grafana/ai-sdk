@@ -258,6 +258,51 @@ from the checkout and uses the same pinned Grafana image as the plugin
 end-to-end tests; it is not a prerequisite of plugin package validation.
 Existing direct parity commands remain unchanged.
 
+## Mounted inbound API conformance
+
+Use the shared Gateway entry point for explicit lane or row selection. Install
+the test dependencies first (`mise deps install --only test`).
+
+```bash
+mise run gateway-conformance -- --lane inbound
+mise run gateway-conformance -- --row inbound/chat-text-stream/openai-responses/openai-node
+```
+
+Select by exact `--lane`, `--scenario`, `--client`, `--backend` or `--row`.
+A lane alone reports `full-lane`; additional selectors report `filtered`.
+With no selectors the command requires both lanes and reports `full-gateway`.
+For ProviderWire, use Linux with Docker and the same `GRAFANA_VERSION` and
+optional `AI_GATEWAY_PLUGIN_DIR` settings as the required matrix, or pass
+`--grafana-image` and `--plugin-dir` explicitly. The direct suite and its
+ProviderWire companion gate do not depend on the inbound lane.
+
+The initial inbound inventory covers a namespaced Chat Completions stream via
+the built plugin under the **platform test host**, with a synthetic OpenAI
+Responses backend. Both pinned official clients must assemble the text,
+observe one terminal `stop` and the requested usage, then finish without an
+SDK error. The backend must observe exactly one translated Responses request
+with the expected backend credential, method, route, model, input, streaming
+and storage flags. SDK completion does not on its own prove a raw `[DONE]`
+frame, incremental delivery, image-backed Grafana or live provider behavior.
+
+Each invocation creates a separate report directory under `gateway-results/`
+(or `--output`). Relative output and plugin paths resolve from the directory
+where you launched the task. `report.json` gives the checkout revision/status, the registered
+upstream baseline (separate from the vendor pins), selected inventory, actual
+outcomes and links to evidence. The inbound build artifact identifies the
+plugin and host binaries and resolved Go dependencies, including replacements;
+this lane has no candidate image. Missing, duplicate, failed or never-invoked
+rows fail the selected run. The Linux PR evidence job records cold and reused
+Go **build-cache** timings for the same two rows, separately from the exact
+row rerun. The module and package stores are not part of the cold-cache claim.
+
+To extend the lane, add a registration in
+[`gateway-inbound-scenarios.mts`](tools/gateway-inbound-scenarios.mts) and name
+the client, native backend, host and evidence kind. Keep the vendor driver
+responsible for requests and captures, and keep SDK and native expectations in
+the scenario. Do not change the ProviderWire oracle for an inbound case. See the
+[Chat assertion ledger](CHAT-MIGRATION.md) before migrating legacy coverage.
+
 ## Structure
 
 ```text
