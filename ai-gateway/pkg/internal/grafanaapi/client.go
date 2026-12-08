@@ -1,22 +1,20 @@
 package grafanaapi
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha1"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/go-openapi/strfmt"
+	gclient "github.com/grafana/grafana-openapi-client-go/client"
+	"github.com/grafana/grafana-openapi-client-go/client/access_control"
+	"github.com/grafana/grafana-openapi-client-go/client/service_accounts"
+	"github.com/grafana/grafana-openapi-client-go/models"
 	"k8s.io/client-go/rest"
 )
 
@@ -29,6 +27,8 @@ const (
 	maxErrorMessageBytes = 256
 	// searchPageSize is the number of service accounts one search returns.
 	searchPageSize = 1000
+	// basicRoleNone is the basic role of the accounts the Gateway creates.
+	basicRoleNone = "None"
 )
 
 // Errors a caller can act on. Each wraps Grafana's own short message when it
@@ -91,11 +91,11 @@ type NewToken struct {
 	Secret string
 }
 
-// Client calls the Grafana HTTP API with credentials per namespace.
+// Client calls the Grafana HTTP API with credentials per namespace. It wraps
+// the generated Grafana OpenAPI client, adding what it does not: credentials
+// per namespace, no redirects, bounded responses, and the sentinel errors above.
 type Client struct {
-	base        string
-	http        *http.Client
-	credentials Credentials
+	api *gclient.GrafanaHTTPAPI
 }
 
 // ValidateURL returns the canonical form of an URL the Gateway sends a
@@ -116,14 +116,16 @@ func ValidateURL(raw string) (string, error) {
 // NewClient returns a client for the Grafana API at baseURL. A nil HTTP client
 // gets the defaults of [NewHTTPClient].
 func NewClient(baseURL string, httpClient *http.Client, credentials Credentials) (*Client, error) {
-	base, err := ValidateURL(baseURL)
-	if err != nil {
-		return nil, err
-	}
 	if credentials == nil {
 		return nil, errors.New("grafanaapi: credentials are required")
 	}
-	return &Client{base: base, http: noRedirects(httpClient), credentials: credentials}, nil
+	api, err := newAPI(baseURL, httpClient, func(request *http.Request) error {
+		return credentials.Authenticate(request.Context(), namespaceOf(request.Context()), request)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Client{api: api}, nil
 }
 
 // NewHTTPClient returns an HTTP client for requests that carry a credential: it
@@ -154,37 +156,26 @@ func noRedirects(client *http.Client) *http.Client {
 	return &copied
 }
 
-type accountJSON struct {
-	ID         int64  `json:"id"`
-	Name       string `json:"name"`
-	OrgID      int64  `json:"orgId"`
-	Role       string `json:"role"`
-	IsDisabled bool   `json:"isDisabled"`
-	IsExternal bool   `json:"isExternal"`
-}
-
-func (a accountJSON) account() Account {
-	return Account{ID: a.ID, Name: a.Name, OrgID: a.OrgID, Role: a.Role, Disabled: a.IsDisabled, External: a.IsExternal}
-}
-
 // SearchServiceAccounts returns the service accounts whose name or login
 // contains query. A search that matches more accounts than one page holds is
 // an error, never a partial answer.
 func (c *Client) SearchServiceAccounts(ctx context.Context, namespace, query string) ([]Account, error) {
-	var found struct {
-		TotalCount      int64         `json:"totalCount"`
-		ServiceAccounts []accountJSON `json:"serviceAccounts"`
+	perPage := int64(searchPageSize)
+	params := service_accounts.NewSearchOrgServiceAccountsWithPagingParamsWithContext(withNamespace(ctx, namespace)).
+		WithQuery(&query).WithPerpage(&perPage)
+	response, err := c.api.ServiceAccounts.SearchOrgServiceAccountsWithPaging(params)
+	if err != nil {
+		return nil, mapError(err, nil)
 	}
-	values := url.Values{"query": {query}, "perpage": {strconv.Itoa(searchPageSize)}}
-	if err := c.do(ctx, namespace, http.MethodGet, "/api/serviceaccounts/search?"+values.Encode(), nil, &found, nil); err != nil {
-		return nil, err
-	}
+	found := response.GetPayload()
 	if found.TotalCount > int64(len(found.ServiceAccounts)) {
 		return nil, errors.New("grafanaapi: the service account search has more matches than one page")
 	}
-	accounts := make([]Account, len(found.ServiceAccounts))
-	for i, account := range found.ServiceAccounts {
-		accounts[i] = account.account()
+	accounts := make([]Account, 0, len(found.ServiceAccounts))
+	for _, account := range found.ServiceAccounts {
+		if account != nil {
+			accounts = append(accounts, accountOf(account))
+		}
 	}
 	return accounts, nil
 }
@@ -194,45 +185,54 @@ func (c *Client) SearchServiceAccounts(ctx context.Context, namespace, query str
 // returns [ErrAlreadyExists] when Grafana refuses the name because another
 // account has the same login.
 func (c *Client) CreateServiceAccount(ctx context.Context, namespace, name string) (Account, error) {
-	var account accountJSON
-	if err := c.do(ctx, namespace, http.MethodPost, "/api/serviceaccounts", map[string]any{"name": name, "role": "None"}, &account, refusedAsExisting); err != nil {
-		return Account{}, err
+	params := service_accounts.NewCreateServiceAccountParamsWithContext(withNamespace(ctx, namespace)).
+		WithBody(&models.CreateServiceAccountForm{Name: name, Role: basicRoleNone})
+	response, err := c.api.ServiceAccounts.CreateServiceAccount(params)
+	if err != nil {
+		return Account{}, mapError(err, refusedAsExisting)
 	}
+	account := response.GetPayload()
 	if account.ID < 1 {
 		return Account{}, errors.New("grafanaapi: Grafana returned no service account ID")
 	}
-	return account.account(), nil
+	return accountOf(account), nil
 }
 
 // ServiceAccountRoles returns the roles assigned to the service account
 // directly. Basic roles are not among them.
 func (c *Client) ServiceAccountRoles(ctx context.Context, namespace string, id int64) ([]Role, error) {
-	var roles []struct {
-		UID  string `json:"uid"`
-		Name string `json:"name"`
+	params := access_control.NewListUserRolesParamsWithContext(withNamespace(ctx, namespace)).WithUserID(id)
+	response, err := c.api.AccessControl.ListUserRoles(params)
+	if err != nil {
+		return nil, mapError(err, nil)
 	}
-	if err := c.do(ctx, namespace, http.MethodGet, "/api/access-control/users/"+strconv.FormatInt(id, 10)+"/roles", nil, &roles, nil); err != nil {
-		return nil, err
+	roles := make([]Role, 0, len(response.GetPayload()))
+	for _, role := range response.GetPayload() {
+		if role != nil {
+			roles = append(roles, Role{UID: value(role.UID), Name: value(role.Name)})
+		}
 	}
-	result := make([]Role, len(roles))
-	for i, role := range roles {
-		result[i] = Role{UID: role.UID, Name: role.Name}
-	}
-	return result, nil
+	return roles, nil
 }
 
 // SetServiceAccountRoles makes the roles with these UIDs the service
 // account's directly assigned roles, removing every other one.
 func (c *Client) SetServiceAccountRoles(ctx context.Context, namespace string, id int64, roleUIDs []string) error {
-	return c.do(ctx, namespace, http.MethodPut, "/api/access-control/users/"+strconv.FormatInt(id, 10)+"/roles",
-		map[string]any{"global": false, "roleUids": roleUIDs}, nil, nil)
+	params := access_control.NewSetUserRolesParamsWithContext(withNamespace(ctx, namespace)).
+		WithUserID(id).WithBody(&models.SetUserRolesCommand{RoleUids: roleUIDs})
+	_, err := c.api.AccessControl.SetUserRoles(params)
+	return mapError(err, nil)
 }
 
 // RoleAssignmentAvailable reports whether Grafana has the role assignment API.
 // Grafana OSS answers 404; Enterprise and Cloud answer, or refuse the
-// Gateway's account, which still proves the endpoint exists.
+// Gateway's account, which still proves the endpoint exists. Only the status
+// of the answer counts, so a body of a shape the generated model does not
+// expect is not a failure.
 func (c *Client) RoleAssignmentAvailable(ctx context.Context, namespace string) (bool, error) {
-	err := c.do(ctx, namespace, http.MethodGet, "/api/access-control/status", nil, nil, nil)
+	_, err := c.api.AccessControl.GetAccessControlStatusWithParams(
+		access_control.NewGetAccessControlStatusParamsWithContext(withNamespace(ctx, namespace)), statusOnly)
+	err = mapError(err, nil)
 	switch {
 	case err == nil, errors.Is(err, ErrForbidden):
 		return true, nil
@@ -245,26 +245,23 @@ func (c *Client) RoleAssignmentAvailable(ctx context.Context, namespace string) 
 
 // ListTokens returns the tokens of a service account.
 func (c *Client) ListTokens(ctx context.Context, namespace string, id int64) ([]Token, error) {
-	var tokens []struct {
-		ID         int64      `json:"id"`
-		Name       string     `json:"name"`
-		Created    time.Time  `json:"created"`
-		LastUsedAt *time.Time `json:"lastUsedAt"`
-		Expiration *time.Time `json:"expiration"`
-		HasExpired bool       `json:"hasExpired"`
-		IsRevoked  *bool      `json:"isRevoked"`
+	params := service_accounts.NewListTokensParamsWithContext(withNamespace(ctx, namespace)).WithServiceAccountID(id)
+	response, err := c.api.ServiceAccounts.ListTokensWithParams(params)
+	if err != nil {
+		return nil, mapError(err, nil)
 	}
-	if err := c.do(ctx, namespace, http.MethodGet, "/api/serviceaccounts/"+strconv.FormatInt(id, 10)+"/tokens", nil, &tokens, nil); err != nil {
-		return nil, err
-	}
-	result := make([]Token, len(tokens))
-	for i, token := range tokens {
-		result[i] = Token{
-			ID: token.ID, Name: token.Name, Created: token.Created, LastUsedAt: token.LastUsedAt,
-			Expiration: token.Expiration, Expired: token.HasExpired, Revoked: token.IsRevoked != nil && *token.IsRevoked,
+	tokens := make([]Token, 0, len(response.GetPayload()))
+	for _, token := range response.GetPayload() {
+		if token == nil {
+			continue
 		}
+		tokens = append(tokens, Token{
+			ID: token.ID, Name: token.Name, Created: time.Time(token.Created),
+			LastUsedAt: timeOf(token.LastUsedAt), Expiration: timeOf(token.Expiration),
+			Expired: token.HasExpired, Revoked: token.IsRevoked,
+		})
 	}
-	return result, nil
+	return tokens, nil
 }
 
 // CreateToken creates a token that expires after expiresIn, or never when it
@@ -272,18 +269,14 @@ func (c *Client) ListTokens(ctx context.Context, namespace string, id int64) ([]
 // instance's limits on token lifetime refuse the token. The secret is returned
 // once and is never logged.
 func (c *Client) CreateToken(ctx context.Context, namespace string, id int64, name string, expiresIn time.Duration) (NewToken, error) {
-	body := map[string]any{"name": name}
-	if expiresIn > 0 {
-		body["secondsToLive"] = int64(expiresIn / time.Second)
+	params := service_accounts.NewCreateTokenParamsWithContext(withNamespace(ctx, namespace)).
+		WithServiceAccountID(id).
+		WithBody(&models.AddServiceAccountTokenCommand{Name: name, SecondsToLive: int64(expiresIn / time.Second)})
+	response, err := c.api.ServiceAccounts.CreateToken(params)
+	if err != nil {
+		return NewToken{}, mapError(err, refusedExpiry)
 	}
-	var created struct {
-		ID   int64  `json:"id"`
-		Name string `json:"name"`
-		Key  string `json:"key"`
-	}
-	if err := c.do(ctx, namespace, http.MethodPost, "/api/serviceaccounts/"+strconv.FormatInt(id, 10)+"/tokens", body, &created, refusedExpiry); err != nil {
-		return NewToken{}, err
-	}
+	created := response.GetPayload()
 	if created.ID < 1 || created.Key == "" {
 		return NewToken{}, errors.New("grafanaapi: Grafana returned no token")
 	}
@@ -292,127 +285,34 @@ func (c *Client) CreateToken(ctx context.Context, namespace string, id int64, na
 
 // DeleteToken revokes a token by deleting it.
 func (c *Client) DeleteToken(ctx context.Context, namespace string, id, tokenID int64) error {
-	return c.do(ctx, namespace, http.MethodDelete, "/api/serviceaccounts/"+strconv.FormatInt(id, 10)+"/tokens/"+strconv.FormatInt(tokenID, 10), nil, nil, nil)
+	params := service_accounts.NewDeleteTokenParamsWithContext(withNamespace(ctx, namespace)).
+		WithServiceAccountID(id).WithTokenID(tokenID)
+	_, err := c.api.ServiceAccounts.DeleteTokenWithParams(params)
+	return mapError(err, nil)
 }
 
-// refusal maps a refusal Grafana words in its message to an error, or returns
-// nil when it is none the caller knows.
-type refusal func(status int, message string) error
-
-func refusedAsExisting(status int, message string) error {
-	if status == http.StatusConflict || (status == http.StatusBadRequest && strings.Contains(strings.ToLower(message), "already exists")) {
-		return fmt.Errorf("%w: %s", ErrAlreadyExists, message)
+func accountOf(account *models.ServiceAccountDTO) Account {
+	return Account{
+		ID: account.ID, Name: account.Name, OrgID: account.OrgID, Role: account.Role,
+		Disabled: account.IsDisabled, External: account.IsExternal,
 	}
-	return nil
 }
 
-func refusedExpiry(status int, message string) error {
-	if status == http.StatusBadRequest && strings.Contains(strings.ToLower(message), "expiration") {
-		return fmt.Errorf("%w: %s", ErrExpiryRefused, message)
-	}
-	return nil
-}
-
-func (c *Client) do(ctx context.Context, namespace, method, path string, body, out any, known refusal) error {
-	var reader io.Reader
-	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("grafanaapi: encoding the request: %w", err)
-		}
-		reader = bytes.NewReader(encoded)
-	}
-	request, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
-	if err != nil {
-		return fmt.Errorf("grafanaapi: building the request: %w", err)
-	}
-	request.Header.Set("Accept", "application/json")
-	if body != nil {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	if err := c.credentials.Authenticate(ctx, namespace, request); err != nil {
-		return err
-	}
-	return doJSON(c.http, request, out, known)
-}
-
-// doJSON sends the authenticated request and decodes a successful JSON
-// response into out, which may be nil.
-func doJSON(client *http.Client, request *http.Request, out any, known refusal) error {
-	response, err := client.Do(request)
-	if err != nil {
-		var failure *url.Error
-		if errors.As(err, &failure) {
-			err = failure.Err
-		}
-		return fmt.Errorf("grafanaapi: %s %s: %w", request.Method, request.URL.Path, err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	limited := io.LimitReader(response.Body, maxResponseBytes+1)
-	if response.StatusCode < 200 || response.StatusCode > 299 {
-		raw, _ := io.ReadAll(limited)
-		return statusError(response.StatusCode, raw, known)
-	}
-	if out == nil {
-		_, _ = io.Copy(io.Discard, limited)
+// timeOf returns nil for the zero time, which is how the generated model
+// holds a timestamp that Grafana answers as null.
+func timeOf(at strfmt.DateTime) *time.Time {
+	if at.IsZero() {
 		return nil
 	}
-	raw, err := io.ReadAll(limited)
-	if err != nil {
-		return fmt.Errorf("grafanaapi: reading the response: %w", err)
-	}
-	if len(raw) > maxResponseBytes {
-		return errors.New("grafanaapi: the response is too large")
-	}
-	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("grafanaapi: decoding the response: %w", err)
-	}
-	return nil
+	converted := time.Time(at)
+	return &converted
 }
 
-// statusError describes a refusal by its status and Grafana's short message:
-// the message of a JSON error document, or a short plain-text body, which is
-// how Grafana words some refusals. Markup and control characters are never a
-// message, whichever way Grafana words it. The error wraps the sentinel for its
-// status, or the caller's own for a refusal it knows by its message.
-func statusError(status int, raw []byte, known refusal) error {
-	var parsed struct {
-		Message string `json:"message"`
+func value(text *string) string {
+	if text == nil {
+		return ""
 	}
-	message := strings.TrimSpace(string(raw))
-	if json.Unmarshal(raw, &parsed) == nil {
-		message = strings.TrimSpace(parsed.Message)
-	}
-	if !isPlainText(message) {
-		message = ""
-	}
-	if len(message) > maxErrorMessageBytes {
-		message = strings.ToValidUTF8(message[:maxErrorMessageBytes], "")
-	}
-	if known != nil {
-		if err := known(status, message); err != nil {
-			return err
-		}
-	}
-	var sentinel error
-	switch status {
-	case http.StatusUnauthorized:
-		sentinel = ErrUnauthorized
-	case http.StatusForbidden:
-		sentinel = ErrForbidden
-	case http.StatusNotFound:
-		sentinel = ErrNotFound
-	default:
-		sentinel = fmt.Errorf("grafanaapi: Grafana answered %d", status)
-	}
-	if message == "" {
-		return sentinel
-	}
-	return fmt.Errorf("%w: %s", sentinel, message)
-}
-
-func isPlainText(text string) bool {
-	return utf8.ValidString(text) && !strings.ContainsFunc(text, func(r rune) bool { return r == '<' || unicode.IsControl(r) })
+	return *text
 }
 
 // RoleUID is the UID Grafana gives a registered role: the name's first

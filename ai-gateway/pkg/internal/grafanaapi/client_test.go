@@ -152,6 +152,108 @@ func TestClient_RoleAssignmentAvailable(t *testing.T) {
 	}
 }
 
+func TestClient_RoleAssignmentAvailableIgnoresTheBody(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+		want        bool
+		err         bool
+	}{
+		{name: "an object", status: http.StatusOK, contentType: "application/json", body: `{"enabled":true}`, want: true},
+		{name: "a number", status: http.StatusOK, contentType: "application/json", body: `1`, want: true},
+		{name: "text", status: http.StatusOK, contentType: "text/plain", body: `ok`, want: true},
+		{name: "no content", status: http.StatusNoContent, want: true},
+		{name: "a plain-text 404 from a proxy", status: http.StatusNotFound, contentType: "text/plain", body: "404 page not found\n"},
+		{name: "an HTML 404 from a proxy", status: http.StatusNotFound, contentType: "text/html", body: "<html>not found</html>"},
+		{name: "a plain-text 403 from a proxy", status: http.StatusForbidden, contentType: "text/plain", body: "RBAC: access denied", want: true},
+		{name: "an HTML 502", status: http.StatusBadGateway, contentType: "text/html", body: "<html>bad gateway</html>", err: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/user" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"orgId":1}`))
+					return
+				}
+				if tc.contentType != "" {
+					w.Header().Set("Content-Type", tc.contentType)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			available, err := newClientAt(t, server.URL).RoleAssignmentAvailable(t.Context(), namespace)
+			assert.Equal(t, tc.want, available)
+			assert.Equal(t, tc.err, err != nil, "%v", err)
+		})
+	}
+}
+
+func TestClient_ReadsWhatTheChecksNeed(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/serviceaccounts/search"):
+			_, _ = w.Write([]byte(`{"totalCount":1,"serviceAccounts":[{"id":7,"uid":"u","name":"n","login":"sa-1-n","orgId":2,"role":"Editor","isDisabled":true,"isExternal":true,"tokens":1}]}`))
+		case strings.HasSuffix(r.URL.Path, "/tokens"):
+			_, _ = w.Write([]byte(`[
+				{"id":1,"name":"used","created":"2026-01-01T00:00:00Z","lastUsedAt":"2026-01-02T03:04:05Z","expiration":"2026-02-01T00:00:00Z","hasExpired":true,"isRevoked":true},
+				{"id":2,"name":"unused","created":"2026-01-01T00:00:00Z","lastUsedAt":null,"expiration":null,"hasExpired":false,"isRevoked":null}
+			]`))
+		case strings.HasSuffix(r.URL.Path, "/roles"):
+			_, _ = w.Write([]byte(`[{"uid":"fixed_abc","name":"fixed:aigateway:modelinvoker","version":1,"created":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z"}]`))
+		}
+	}))
+	defer server.Close()
+	client, err := grafanaapi.NewClient(server.URL, nil, stubCredentials{})
+	require.NoError(t, err)
+
+	accounts, err := client.SearchServiceAccounts(t.Context(), namespace, "n")
+	require.NoError(t, err)
+	assert.Equal(t, []grafanaapi.Account{{ID: 7, Name: "n", OrgID: 2, Role: "Editor", Disabled: true, External: true}}, accounts)
+
+	tokens, err := client.ListTokens(t.Context(), namespace, 7)
+	require.NoError(t, err)
+	require.Len(t, tokens, 2)
+	assert.Equal(t, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), tokens[0].LastUsedAt.UTC())
+	assert.Equal(t, time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC), tokens[0].Expiration.UTC())
+	assert.True(t, tokens[0].Expired)
+	assert.True(t, tokens[0].Revoked)
+	assert.Nil(t, tokens[1].LastUsedAt, "null is no time")
+	assert.Nil(t, tokens[1].Expiration)
+	assert.False(t, tokens[1].Expired)
+	assert.False(t, tokens[1].Revoked)
+
+	roles, err := client.ServiceAccountRoles(t.Context(), namespace, 7)
+	require.NoError(t, err)
+	assert.Equal(t, []grafanaapi.Role{{UID: "fixed_abc", Name: "fixed:aigateway:modelinvoker"}}, roles)
+}
+
+func TestClient_NeverLogsATokenWhateverTheEnvironment(t *testing.T) {
+	t.Setenv("DEBUG", "1")
+	t.Setenv("SWAGGER_DEBUG", "1")
+	stderr, err := os.CreateTemp(t.TempDir(), "stderr")
+	require.NoError(t, err)
+	original := os.Stderr
+	os.Stderr = stderr
+	t.Cleanup(func() { os.Stderr = original })
+
+	fake := grafanafake.New(t, managedToken, 1)
+	client := newClient(t, fake)
+	account, err := client.CreateServiceAccount(t.Context(), namespace, "coding-agent-u1")
+	require.NoError(t, err)
+	created, err := client.CreateToken(t.Context(), namespace, account.ID, "key", 0)
+	require.NoError(t, err)
+	require.NotEmpty(t, created.Secret)
+
+	logged, err := os.ReadFile(stderr.Name())
+	require.NoError(t, err)
+	assert.NotContains(t, string(logged), created.Secret)
+	assert.Empty(t, string(logged), "the runtime's debug output stays off")
+}
+
 func TestClient_DoesNotFollowRedirectsOrLeakTheToken(t *testing.T) {
 	var leaked atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { leaked.Add(1) }))
@@ -200,9 +302,11 @@ func TestClient_BoundsAndDescribesFailures(t *testing.T) {
 	t.Run("a status has its sentinel", func(t *testing.T) {
 		for status, want := range map[int]error{http.StatusUnauthorized: grafanaapi.ErrUnauthorized, http.StatusForbidden: grafanaapi.ErrForbidden, http.StatusNotFound: grafanaapi.ErrNotFound} {
 			client := respond(status, `{"message":"private detail"}`)
-			_, err := client.ListTokens(t.Context(), namespace, 1)
+			_, err := client.CreateToken(t.Context(), namespace, 1, "key", 0)
 			require.ErrorIs(t, err, want, status)
 			assert.ErrorContains(t, err, "private detail", "Grafana's own message is kept for the caller")
+			_, err = client.ListTokens(t.Context(), namespace, 1)
+			require.ErrorIs(t, err, want, "a status the operation does not list has its sentinel too")
 		}
 		client := respond(http.StatusInternalServerError, ``)
 		_, err := client.ListTokens(t.Context(), namespace, 1)
@@ -266,7 +370,7 @@ func TestClient_BoundsAndDescribesFailures(t *testing.T) {
 	t.Run("an oversized response", func(t *testing.T) {
 		client := respond(http.StatusOK, `{"serviceAccounts":[],"x":"`+strings.Repeat("y", 2<<20)+`"}`)
 		_, err := client.SearchServiceAccounts(t.Context(), namespace, "x")
-		require.Error(t, err)
+		require.ErrorContains(t, err, "the response is too large")
 	})
 	t.Run("a response that is not JSON", func(t *testing.T) {
 		client := respond(http.StatusOK, `not json`)
@@ -313,17 +417,29 @@ func (refusingCredentials) Authenticate(context.Context, string, *http.Request) 
 }
 
 func TestClient_BaseURLPathPrefixesEveryRequest(t *testing.T) {
-	var path atomic.Value
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path.Store(r.URL.Path)
-		_, _ = w.Write([]byte(`{"totalCount":0,"serviceAccounts":[]}`))
-	}))
-	defer server.Close()
-	client, err := grafanaapi.NewClient(server.URL+"/grafana/", nil, stubCredentials{})
-	require.NoError(t, err)
-	_, err = client.SearchServiceAccounts(t.Context(), namespace, "x")
-	require.NoError(t, err)
-	assert.Equal(t, "/grafana/api/serviceaccounts/search", path.Load())
+	for _, tc := range []struct {
+		prefix string
+		want   string
+	}{
+		{prefix: "/grafana/", want: "/grafana/api/serviceaccounts/search"},
+		{prefix: "/sub/path", want: "/sub/path/api/serviceaccounts/search"},
+		{prefix: "/with%20space", want: "/with space/api/serviceaccounts/search"},
+		{prefix: "/100%25", want: "/100%/api/serviceaccounts/search"},
+	} {
+		t.Run(tc.prefix, func(t *testing.T) {
+			var path atomic.Value
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path.Store(r.URL.Path)
+				_, _ = w.Write([]byte(`{"totalCount":0,"serviceAccounts":[]}`))
+			}))
+			defer server.Close()
+			client, err := grafanaapi.NewClient(server.URL+tc.prefix, nil, stubCredentials{})
+			require.NoError(t, err)
+			_, err = client.SearchServiceAccounts(t.Context(), namespace, "x")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, path.Load())
+		})
+	}
 }
 
 func TestNewHTTPClient(t *testing.T) {

@@ -10,6 +10,8 @@ import (
 
 	"github.com/grafana/authlib/authn"
 	"github.com/grafana/authlib/types"
+	gclient "github.com/grafana/grafana-openapi-client-go/client"
+	"github.com/grafana/grafana-openapi-client-go/client/signed_in_user"
 )
 
 // AccessTokenHeader carries an exchanged access token to the Grafana API.
@@ -21,8 +23,7 @@ const AccessTokenHeader = "X-Access-Token"
 // namespace.
 type ManagedAccount struct {
 	token  string
-	lookup *http.Client
-	base   string
+	lookup *gclient.GrafanaHTTPAPI
 
 	mu    sync.Mutex
 	orgID int64
@@ -38,7 +39,14 @@ func NewManagedAccount(baseURL, token string) (*ManagedAccount, error) {
 	if strings.TrimSpace(token) == "" || strings.TrimSpace(token) != token {
 		return nil, errors.New("grafanaapi: the managed account token is invalid")
 	}
-	return &ManagedAccount{token: token, base: canonical, lookup: noRedirects(nil)}, nil
+	lookup, err := newAPI(canonical, nil, func(request *http.Request) error {
+		request.Header.Set("Authorization", "Bearer "+token)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &ManagedAccount{token: token, lookup: lookup}, nil
 }
 
 // Authenticate sends the token when the route namespace is the managed
@@ -66,18 +74,11 @@ func (m *ManagedAccount) organization(ctx context.Context) (int64, error) {
 	if orgID != 0 {
 		return orgID, nil
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, m.base+"/api/user", nil)
+	response, err := m.lookup.SignedInUser.GetSignedInUserWithParams(signed_in_user.NewGetSignedInUserParamsWithContext(ctx))
 	if err != nil {
-		return 0, fmt.Errorf("grafanaapi: building the request: %w", err)
+		return 0, mapError(err, nil)
 	}
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("Authorization", "Bearer "+m.token)
-	var profile struct {
-		OrgID int64 `json:"orgId"`
-	}
-	if err := doJSON(m.lookup, request, &profile, nil); err != nil {
-		return 0, err
-	}
+	profile := response.GetPayload()
 	if profile.OrgID < 1 {
 		return 0, errors.New("grafanaapi: Grafana returned no organization for the managed account")
 	}
