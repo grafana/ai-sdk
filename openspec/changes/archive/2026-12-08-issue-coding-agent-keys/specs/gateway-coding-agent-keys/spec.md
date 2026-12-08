@@ -33,8 +33,8 @@ A key SHALL be a token of the user's service account, which the Gateway names `c
 - **WHEN** a user creates two keys and uses them with different coding agents
 - **THEN** both SHALL be tokens of the same service account, and the create response, the listing and the audit record SHALL name no agent
 
-### Requirement: Account shape and verification before each token
-The Gateway SHALL create the service account with the basic role `None`, and SHALL hold it to exactly two directly assigned roles: the model invoker role and a Gateway-only role that holds only the app access permission for the Gateway plugin. It SHALL set the roles with one assignment that replaces the account's role set. Immediately before it creates a token, it SHALL verify that the account has exactly the derived name, the basic role `None`, no disabled state, no app-managed state and exactly those two roles. It SHALL refuse an account that fails, and SHALL check the name, the basic role, the enabled state and the app-managed state before it changes the account's roles, so that a refused account is left exactly as it is. A key SHALL therefore hold no basic role and no permission beyond the model invoker permissions and app access to the Gateway plugin. App access opens the whole plugin API, so a key can also reach the plugin's namespace routes and the settings reads that any caller with app access reaches.
+### Requirement: Account shape and checks before each token
+The Gateway SHALL create the service account with the basic role `None`, and SHALL hold it to exactly two directly assigned roles: the model invoker role and a Gateway-only role that holds only the app access permission for the Gateway plugin. It SHALL check the account it found or created for exactly the derived name, the basic role `None`, no disabled state and no app-managed state before it changes the account's roles or creates a token, and SHALL refuse an account that fails, so that a refused account is left exactly as it is. It SHALL then read the account's roles and, when they are not exactly those two, replace them with one assignment, which Grafana applies as the whole set. A key SHALL therefore hold no basic role and no permission beyond the model invoker permissions and app access to the Gateway plugin. App access opens the whole plugin API, so a key can also reach the plugin's namespace routes and the settings reads that any caller with app access reaches.
 
 #### Scenario: New account
 - **WHEN** a user creates their first key
@@ -45,8 +45,12 @@ The Gateway SHALL create the service account with the basic role `None`, and SHA
 - **THEN** no token SHALL be created, the account and its roles SHALL be left as they are, no role assignment SHALL be attempted, and the user SHALL get a `409` `account_unusable` document
 
 #### Scenario: Name conflict
-- **WHEN** Grafana refuses to create the account because another account has the same login
+- **WHEN** Grafana refuses to create the account because another account has the same login, and a lookup by the derived name finds none
 - **THEN** the user SHALL get the same `409` `account_unusable` document and nothing SHALL be created
+
+#### Scenario: Concurrent creation
+- **WHEN** Grafana refuses to create the account because a concurrent request of the same user just created it
+- **THEN** the Gateway SHALL look the account up again and apply the same checks to it before it changes its roles or creates a token
 
 #### Scenario: Extra or missing roles
 - **WHEN** the account holds other roles, or lacks one of the two
@@ -86,7 +90,7 @@ The Gateway SHALL issue keys only in the organization of the Grafana credentials
 - **THEN** no service account SHALL be created or read, and no credential SHALL be sent for it
 
 ### Requirement: Named limits
-The Gateway SHALL cap live keys at ten per user, counting tokens that have neither expired nor been revoked, and SHALL answer the next creation with `409` `key_limit`. It SHALL allow each user ten creation attempts per hour in one Gateway process, counting failed attempts, and SHALL answer more with `429` `rate_limited` and `Retry-After`. It SHALL serialize creations for one user within a process, so that concurrent requests stay within the cap. The cap, the serialization and the creation limit SHALL be per Gateway process and best effort, and the documentation SHALL say so. A full table of tracked users SHALL forget the oldest user rather than refuse another. A key SHALL not expire unless the user chooses an expiry of 1 to 365 whole days.
+The Gateway SHALL cap live keys at ten per user, counting tokens that have neither expired nor been revoked, and SHALL answer the next creation with `409` `key_limit`. The Gateway SHALL check the cap before it creates a key, so keys created at the same moment can exceed it briefly, and the documentation SHALL say so. It SHALL NOT limit how often a user creates keys. A key SHALL not expire unless the user chooses an expiry of 1 to 365 whole days.
 
 #### Scenario: Key cap
 - **WHEN** a user holds ten live keys and creates another
@@ -96,12 +100,16 @@ The Gateway SHALL cap live keys at ten per user, counting tokens that have neith
 - **WHEN** some of the user's tokens have expired or been revoked
 - **THEN** they SHALL NOT count toward the cap
 
+#### Scenario: Creations at the same moment
+- **WHEN** one user creates several keys at the same moment
+- **THEN** each request SHALL get its key or the cap refusal, all keys SHALL be tokens of the one service account, and the keys created together MAY exceed the cap
+
 #### Scenario: Expiry outside the range
 - **WHEN** `expiresInDays` is below 1, above 365 or not a whole number
 - **THEN** the request SHALL be refused as invalid before any Grafana call
 
 ### Requirement: Grafana's expiry limits are surfaced
-When Grafana refuses a token with a `400` whose message names the token's expiration, because of its instance limits on token lifetime, the Gateway SHALL answer `400` `expiry_refused` with Grafana's own message, whether Grafana words it as JSON or as short plain text. Any other Grafana refusal of a token SHALL NOT be reported as an expiry refusal. The Gateway SHALL create no token, and SHALL remove a service account that the request created.
+When Grafana refuses a token with a `400` whose message names the token's expiration, because of its instance limits on token lifetime, the Gateway SHALL answer `400` `expiry_refused` with Grafana's own message, whether Grafana words it as JSON or as short plain text. Any other Grafana refusal of a token SHALL NOT be reported as an expiry refusal. The Gateway SHALL create no token.
 
 #### Scenario: Instance requires an expiry
 - **WHEN** Grafana requires an expiry that the request did not set, or caps it below the request's
@@ -115,7 +123,7 @@ Each creation and revocation SHALL be logged as a structured event with the acto
 - **THEN** two events SHALL name the same actor, account and token ID
 
 ### Requirement: Unsupported without credentials or role assignment
-Without Grafana credentials for its access mode, or on a Grafana that has no role assignment API, key creation SHALL be unsupported: the create route SHALL answer `501` with the `unsupported` type and a reason, the list route SHALL answer `200` with no keys and creation unavailable for that reason, and nothing SHALL be created. The Gateway SHALL probe the role assignment API before it creates an account, and SHALL delete an account its own request created when a later step fails. The create route's reasons SHALL be `not_configured` and `no_role_assignment`, and the list route SHALL also report `namespace_not_served`.
+Without Grafana credentials for its access mode, or on a Grafana that has no role assignment API, key creation SHALL be unsupported: the create route SHALL answer `501` with the `unsupported` type and a reason, the list route SHALL answer `200` with no keys and creation unavailable for that reason, and nothing SHALL be created. The Gateway SHALL probe the role assignment API before it creates an account. An account that a request created SHALL stay when a later step fails, because concurrent requests of the user share it and no request deletes it; the next creation SHALL check and complete it. The create route's reasons SHALL be `not_configured` and `no_role_assignment`, and the list route SHALL also report `namespace_not_served`.
 
 #### Scenario: Grafana OSS
 - **WHEN** Grafana answers that its role assignment API does not exist
@@ -123,7 +131,7 @@ Without Grafana credentials for its access mode, or on a Grafana that has no rol
 
 #### Scenario: Failure after creating an account
 - **WHEN** role assignment or the token creation fails for an account the request created
-- **THEN** that account SHALL be deleted, and an account that existed before SHALL be kept
+- **THEN** the account SHALL stay with no token from that request, and the next creation SHALL apply the same checks to it and complete it
 
 ### Requirement: Grafana credentials by access mode
 In `self-hosted` mode the Gateway SHALL call the Grafana API with the plugin's managed service account token and Grafana URL that the plugin host provides, with the `grafana_api_url` setting overriding the URL. In `cloud` mode it SHALL issue keys only when `grafana_api_url` is set and the host provides the access policy token and its exchange, and SHALL then call that URL with an access token exchanged for the route's stack namespace, for the `grafana` audience. Otherwise creation SHALL be unsupported. The Gateway SHALL NOT follow redirects, send a credential to another host, or log, return or store a credential. The setting SHALL be an absolute `http` or `https` URL without credentials, query or fragment, or startup SHALL fail with a secret-safe error.
@@ -137,7 +145,7 @@ In `self-hosted` mode the Gateway SHALL call the Grafana API with the plugin's m
 - **THEN** the Gateway SHALL NOT follow it, and the redirect target SHALL receive nothing
 
 ### Requirement: Delegation boundary declared by the plugin
-The plugin's `plugin.json` SHALL declare the `iam` permissions its managed account needs, and nothing broader: create, read, write and delete service accounts, read the roles of users, add and remove roles on the delegate scope, the app access permission for this plugin, and exactly the five model invoker actions. It SHALL declare the Gateway-only role with only the app access permission for this plugin and no basic role grants. The role names, the role UIDs the Gateway assigns and the `iam` list SHALL agree with the manifest's model invoker role.
+The plugin's `plugin.json` SHALL declare the `iam` permissions its managed account needs, and nothing broader: create, read and write service accounts, read the roles of users, add and remove roles on the delegate scope, the app access permission for this plugin, and exactly the five model invoker actions. It SHALL declare the Gateway-only role with only the app access permission for this plugin and no basic role grants. The role names, the role UIDs the Gateway assigns and the `iam` list SHALL agree with the manifest's model invoker role.
 
 #### Scenario: Contract test
 - **WHEN** `plugin.json`, the manifest and the role names are compared

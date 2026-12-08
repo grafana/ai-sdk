@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,7 +55,7 @@ func newTestEnv(t *testing.T, configure func(*grafanafake.Grafana, *Config)) *te
 	fake := grafanafake.New(t, testManagedToken, 1)
 	fake.Now = clock.Now
 	logs := &bytes.Buffer{}
-	config := Config{Roles: NewRoles(testPluginID, testGroup), Limits: DefaultLimits, Logger: slog.New(slog.NewJSONHandler(&lockedWriter{w: logs}, nil)), Now: clock.Now}
+	config := Config{Roles: NewRoles(testPluginID, testGroup), Logger: slog.New(slog.NewJSONHandler(&lockedWriter{w: logs}, nil)), Now: clock.Now}
 	if configure != nil {
 		configure(fake, &config)
 	}
@@ -121,7 +122,7 @@ func TestService_Create_IssuesAKeyOnTheUsersOwnAccount(t *testing.T) {
 }
 
 func TestService_Create_RefusesInvalidRequestsBeforeCallingGrafana(t *testing.T) {
-	maxDays := DefaultLimits.MaxExpiryDays()
+	maxDays := maxExpiryDays
 	for _, tc := range []struct {
 		name      string
 		uid       string
@@ -149,7 +150,7 @@ func TestService_Create_RefusesInvalidRequestsBeforeCallingGrafana(t *testing.T)
 		created, err := env.service.Create(t.Context(), owner("u1"), time.Duration(maxDays)*day)
 		require.NoError(t, err)
 		require.NotNil(t, created.ExpiresAt)
-		assert.Equal(t, env.clock.Now().Add(DefaultLimits.MaxExpiry), *created.ExpiresAt)
+		assert.Equal(t, env.clock.Now().Add(maxExpiryDays*day), *created.ExpiresAt)
 		tokens := env.fake.Tokens("coding-agent-u1")
 		require.Len(t, tokens, 1)
 		require.NotNil(t, tokens[0].Expiration)
@@ -230,25 +231,6 @@ func TestService_Create_RefusesAUserWhoseAccountNameConflicts(t *testing.T) {
 	assert.Empty(t, env.fake.Tokens("coding-agent-Alice"))
 }
 
-func TestRefusedAsExisting(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{name: "Grafana's refusal of a login that exists", err: &grafanaapi.StatusError{Status: 400, Message: "service account already exists"}, want: true},
-		{name: "a conflict", err: &grafanaapi.StatusError{Status: 409}, want: true},
-		{name: "another bad request", err: &grafanaapi.StatusError{Status: 400, Message: "Bad request data"}},
-		{name: "a bad request without a message", err: &grafanaapi.StatusError{Status: 400}},
-		{name: "a server error that says it", err: &grafanaapi.StatusError{Status: 500, Message: "already exists"}},
-		{name: "not a status", err: assert.AnError},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, refusedAsExisting(tc.err))
-		})
-	}
-}
-
 func TestService_Create_NeverTouchesAnotherUsersAccount(t *testing.T) {
 	env := newTestEnv(t, nil)
 	other := env.fake.AddAccount(grafanafake.Account{Name: AccountName("u12"), Roles: wantRoles()})
@@ -261,62 +243,65 @@ func TestService_Create_NeverTouchesAnotherUsersAccount(t *testing.T) {
 	assert.Empty(t, env.fake.Tokens(admin.Name))
 }
 
-func TestService_Create_CleansUpAnAccountItCreatedWhenAStepFails(t *testing.T) {
-	t.Run("role assignment refused", func(t *testing.T) {
+func TestService_Create_LeavesTheAccountWhenALaterStepFails(t *testing.T) {
+	name := AccountName("u1")
+	t.Run("role assignment refused, then accepted", func(t *testing.T) {
 		env := newTestEnv(t, func(fake *grafanafake.Grafana, _ *Config) { fake.RefuseRoleChanges = true })
 		_, err := env.service.Create(t.Context(), owner("u1"), 0)
-		var status *grafanaapi.StatusError
-		require.ErrorAs(t, err, &status)
-		assert.Equal(t, 403, status.Status)
-		assert.Empty(t, env.fake.Accounts(), "the account this call created is removed")
+		require.ErrorIs(t, err, grafanaapi.ErrForbidden)
+		account, ok := env.fake.Accounts()[name]
+		require.True(t, ok, "no request deletes the account, which concurrent requests of the user share")
+		assert.Equal(t, "None", account.Role)
+		assert.Empty(t, account.Roles, "it holds no permission")
+		assert.Empty(t, env.fake.Tokens(name))
+
+		env.fake.RefuseRoleChanges = false
+		created, err := env.service.Create(t.Context(), owner("u1"), 0)
+		require.NoError(t, err, "the next creation completes the account it left")
+		assert.ElementsMatch(t, wantRoles(), env.fake.Accounts()[name].Roles)
+		assert.True(t, env.fake.Authenticates(created.Secret))
+		assert.Len(t, env.fake.Accounts(), 1)
 	})
-	t.Run("an existing account is kept", func(t *testing.T) {
+	t.Run("an account that was there is kept", func(t *testing.T) {
 		env := newTestEnv(t, func(fake *grafanafake.Grafana, _ *Config) { fake.RefuseRoleChanges = true })
-		env.fake.AddAccount(grafanafake.Account{Name: AccountName("u1"), Roles: []string{"fixed:dashboards:writer"}})
+		env.fake.AddAccount(grafanafake.Account{Name: name, Roles: []string{"fixed:dashboards:writer"}})
 		_, err := env.service.Create(t.Context(), owner("u1"), 0)
 		require.Error(t, err)
-		assert.Len(t, env.fake.Accounts(), 1, "an account this call did not create is not deleted")
-		assert.Empty(t, env.fake.Tokens(AccountName("u1")))
+		assert.Len(t, env.fake.Accounts(), 1)
+		assert.Empty(t, env.fake.Tokens(name))
 	})
 	t.Run("the instance refuses the expiry", func(t *testing.T) {
 		env := newTestEnv(t, func(fake *grafanafake.Grafana, _ *Config) { fake.MaxSecondsToLive = int64(7 * 24 * 3600) })
 		_, err := env.service.Create(t.Context(), owner("u1"), 0)
-		var refused *ExpiryRefusedError
-		require.ErrorAs(t, err, &refused)
-		assert.Equal(t, "Number of seconds before expiration should be set", refused.Message)
-		assert.Empty(t, env.fake.Accounts(), "a new account left without a key is removed")
+		require.ErrorIs(t, err, grafanaapi.ErrExpiryRefused)
+		assert.ErrorContains(t, err, "Number of seconds before expiration should be set")
+		assert.Contains(t, env.fake.Accounts(), name)
+		assert.Empty(t, env.fake.Tokens(name), "no key is created")
 	})
 }
 
-func TestService_Create_SurfacesTheDayLimitRefusalAndOnlyExpiryRefusals(t *testing.T) {
-	env := newTestEnv(t, func(fake *grafanafake.Grafana, _ *Config) { fake.TokenExpirationDayLimit = 30 })
-	_, err := env.service.Create(t.Context(), owner("u1"), 0)
-	var refused *ExpiryRefusedError
-	require.ErrorAs(t, err, &refused)
-	assert.Equal(t, "Cannot create token with no expiration date when service_accounts.token_expiration_day_limit is set", refused.Message)
-	_, err = env.service.Create(t.Context(), owner("u1"), 90*day)
-	require.ErrorAs(t, err, &refused)
-	assert.Equal(t, "The expiration date input exceeds the limit for service account access tokens expiration date", refused.Message)
-	_, err = env.service.Create(t.Context(), owner("u1"), 30*day)
-	require.NoError(t, err)
+func TestService_Create_SurfacesTheInstanceExpiryLimits(t *testing.T) {
+	t.Run("a limit on the token lifetime", func(t *testing.T) {
+		env := newTestEnv(t, func(fake *grafanafake.Grafana, _ *Config) { fake.MaxSecondsToLive = int64(7 * 24 * 3600) })
+		_, err := env.service.Create(t.Context(), owner("u1"), 30*day)
+		require.ErrorIs(t, err, grafanaapi.ErrExpiryRefused)
+		assert.ErrorContains(t, err, "Number of seconds before expiration is greater than the global limit")
 
-	t.Run("another 400 is not an expiry refusal", func(t *testing.T) {
-		assert.NotErrorAs(t, classifyToken(&grafanaapi.StatusError{Status: 400, Message: "Bad request data"}), &refused)
-		assert.NotErrorAs(t, classifyToken(&grafanaapi.StatusError{Status: 500, Message: "expiration"}), &refused)
-		assert.NotErrorAs(t, classifyToken(&grafanaapi.StatusError{Status: 400}), &refused)
+		created, err := env.service.Create(t.Context(), owner("u1"), 7*day)
+		require.NoError(t, err)
+		assert.True(t, env.fake.Authenticates(created.Secret))
 	})
-}
-
-func TestService_Create_SurfacesTheInstanceExpiryLimit(t *testing.T) {
-	env := newTestEnv(t, func(fake *grafanafake.Grafana, _ *Config) { fake.MaxSecondsToLive = int64(7 * 24 * 3600) })
-	_, err := env.service.Create(t.Context(), owner("u1"), 30*day)
-	var refused *ExpiryRefusedError
-	require.ErrorAs(t, err, &refused)
-	assert.Equal(t, "Number of seconds before expiration is greater than the global limit", refused.Message)
-
-	created, err := env.service.Create(t.Context(), owner("u1"), 7*day)
-	require.NoError(t, err)
-	assert.True(t, env.fake.Authenticates(created.Secret))
+	t.Run("a limit in days, which Grafana words as plain text", func(t *testing.T) {
+		env := newTestEnv(t, func(fake *grafanafake.Grafana, _ *Config) { fake.TokenExpirationDayLimit = 30 })
+		_, err := env.service.Create(t.Context(), owner("u1"), 0)
+		require.ErrorIs(t, err, grafanaapi.ErrExpiryRefused)
+		assert.ErrorContains(t, err, "Cannot create token with no expiration date when service_accounts.token_expiration_day_limit is set")
+		_, err = env.service.Create(t.Context(), owner("u1"), 90*day)
+		require.ErrorIs(t, err, grafanaapi.ErrExpiryRefused)
+		assert.ErrorContains(t, err, "The expiration date input exceeds the limit for service account access tokens expiration date")
+		_, err = env.service.Create(t.Context(), owner("u1"), 30*day)
+		require.NoError(t, err)
+	})
 }
 
 func TestService_Create_IsUnsupportedWithoutRoleAssignmentAndCreatesNothing(t *testing.T) {
@@ -329,7 +314,7 @@ func TestService_Create_IsUnsupportedWithoutRoleAssignmentAndCreatesNothing(t *t
 		assert.Equal(t, []string{"GET /api/user", "GET /api/access-control/status"}, env.fake.Calls(), "only the capability probe reaches Grafana")
 	})
 	t.Run("no Grafana credentials", func(t *testing.T) {
-		service, err := NewService(Config{Roles: NewRoles(testPluginID, testGroup), Limits: DefaultLimits, Logger: slog.New(slog.DiscardHandler)})
+		service, err := NewService(Config{Roles: NewRoles(testPluginID, testGroup), Logger: slog.New(slog.DiscardHandler)})
 		require.NoError(t, err)
 		_, err = service.Create(t.Context(), owner("u1"), 0)
 		require.ErrorIs(t, err, ErrNotConfigured)
@@ -344,14 +329,13 @@ func TestService_Create_IsUnsupportedWithoutRoleAssignmentAndCreatesNothing(t *t
 func TestService_Create_AppliesTheNamedLimits(t *testing.T) {
 	t.Run("live keys per user", func(t *testing.T) {
 		env := newTestEnv(t, nil)
-		for range DefaultLimits.MaxKeys {
+		for range maxKeys {
 			_, err := env.service.Create(t.Context(), owner("u1"), 0)
 			require.NoError(t, err)
-			env.clock.Advance(10 * time.Minute)
 		}
 		_, err := env.service.Create(t.Context(), owner("u1"), 0)
 		require.ErrorIs(t, err, ErrKeyLimit)
-		assert.Len(t, env.fake.Tokens("coding-agent-u1"), DefaultLimits.MaxKeys)
+		assert.Len(t, env.fake.Tokens("coding-agent-u1"), maxKeys)
 		_, err = env.service.Create(t.Context(), owner("u2"), 0)
 		require.NoError(t, err, "the cap is per user")
 	})
@@ -360,7 +344,7 @@ func TestService_Create_AppliesTheNamedLimits(t *testing.T) {
 		name := AccountName("u1")
 		env.fake.AddAccount(grafanafake.Account{Name: name, Roles: wantRoles()})
 		past := env.clock.Now().Add(-time.Hour)
-		for range DefaultLimits.MaxKeys - 1 {
+		for range maxKeys - 1 {
 			env.fake.AddToken(name, func(token *grafanafake.Token) { token.Expiration = &past })
 		}
 		env.fake.AddToken(name, func(token *grafanafake.Token) { token.Revoked = true })
@@ -368,56 +352,126 @@ func TestService_Create_AppliesTheNamedLimits(t *testing.T) {
 		_, err := env.service.Create(t.Context(), owner("u1"), 0)
 		require.NoError(t, err)
 	})
-	t.Run("creations per window", func(t *testing.T) {
-		env := newTestEnv(t, func(_ *grafanafake.Grafana, config *Config) { config.Limits.MaxKeys = 100 })
-		for range DefaultLimits.MaxCreationsPerWindow {
-			_, err := env.service.Create(t.Context(), owner("u1"), 0)
-			require.NoError(t, err)
-		}
-		_, err := env.service.Create(t.Context(), owner("u1"), 0)
-		var limited *RateLimitedError
-		require.ErrorAs(t, err, &limited)
-		assert.Positive(t, limited.RetryAfter)
-		assert.LessOrEqual(t, limited.RetryAfter, DefaultLimits.CreationWindow)
-		_, err = env.service.Create(t.Context(), owner("u2"), 0)
-		require.NoError(t, err, "another user has their own window")
-		env.clock.Advance(DefaultLimits.CreationWindow)
-		_, err = env.service.Create(t.Context(), owner("u1"), 0)
-		require.NoError(t, err, "the window ends")
-	})
-	t.Run("a failed attempt counts", func(t *testing.T) {
-		env := newTestEnv(t, func(fake *grafanafake.Grafana, _ *Config) { fake.NoRoleAssignment = true })
-		for range DefaultLimits.MaxCreationsPerWindow {
-			_, err := env.service.Create(t.Context(), owner("u1"), 0)
-			require.ErrorIs(t, err, ErrNoRoleAssignment)
-		}
-		_, err := env.service.Create(t.Context(), owner("u1"), 0)
-		var limited *RateLimitedError
-		require.ErrorAs(t, err, &limited)
-	})
 }
 
-func TestService_Create_ConcurrentRequestsStayWithinTheKeyCap(t *testing.T) {
-	env := newTestEnv(t, func(_ *grafanafake.Grafana, config *Config) { config.Limits.MaxCreationsPerWindow = 100 })
+func TestService_Create_ConcurrentFirstCreationsShareOneAccount(t *testing.T) {
+	env := newTestEnv(t, nil)
 	var wg sync.WaitGroup
-	var succeeded, capped atomic.Int32
+	var created, capped atomic.Int32
 	for range 16 {
 		wg.Go(func() {
 			_, err := env.service.Create(context.Background(), owner("u1"), 0)
 			switch {
 			case err == nil:
-				succeeded.Add(1)
+				created.Add(1)
 			case assert.ErrorIs(t, err, ErrKeyLimit):
 				capped.Add(1)
 			}
 		})
 	}
 	wg.Wait()
-	assert.EqualValues(t, DefaultLimits.MaxKeys, succeeded.Load())
-	assert.EqualValues(t, 16-DefaultLimits.MaxKeys, capped.Load())
-	assert.Len(t, env.fake.Accounts(), 1)
-	assert.Len(t, env.fake.Tokens("coding-agent-u1"), DefaultLimits.MaxKeys)
+	assert.GreaterOrEqual(t, int(created.Load()), maxKeys, "the cap is checked before creation, so requests that ran together can exceed it")
+	assert.EqualValues(t, 16, created.Load()+capped.Load())
+	accounts := env.fake.Accounts()
+	require.Len(t, accounts, 1, "concurrent requests share the one account")
+	account := accounts["coding-agent-u1"]
+	assert.Equal(t, "None", account.Role)
+	assert.ElementsMatch(t, wantRoles(), account.Roles)
+	assert.Len(t, env.fake.Tokens("coding-agent-u1"), int(created.Load()))
 }
+
+// racingGrafana makes another request create the account between the
+// Gateway's search and its creation: it adds the account to Grafana first, so
+// that Grafana refuses the Gateway's creation as a name conflict.
+type racingGrafana struct {
+	Grafana
+	fake    *grafanafake.Grafana
+	account grafanafake.Account
+}
+
+func (r racingGrafana) CreateServiceAccount(ctx context.Context, namespace, name string) (grafanaapi.Account, error) {
+	r.fake.AddAccount(r.account)
+	return r.Grafana.CreateServiceAccount(ctx, namespace, name)
+}
+
+func TestService_Create_ALostCreationRaceChecksTheAccountThatWon(t *testing.T) {
+	name := AccountName("u1")
+	race := func(account grafanafake.Account) func(*grafanafake.Grafana, *Config) {
+		return func(fake *grafanafake.Grafana, config *Config) {
+			config.Grafana = racingGrafana{Grafana: newTestClient(t, fake), fake: fake, account: account}
+		}
+	}
+	t.Run("a usable account is used, completed and left in place", func(t *testing.T) {
+		env := newTestEnv(t, race(grafanafake.Account{Name: name}))
+		created, err := env.service.Create(t.Context(), owner("u1"), 0)
+		require.NoError(t, err)
+		assert.True(t, env.fake.Authenticates(created.Secret))
+		account := env.fake.Accounts()[name]
+		assert.Equal(t, "None", account.Role)
+		assert.ElementsMatch(t, wantRoles(), account.Roles, "the account the other request made gets the same roles")
+		assert.Len(t, env.fake.Accounts(), 1)
+	})
+	t.Run("an account with other roles gets exactly the two", func(t *testing.T) {
+		env := newTestEnv(t, race(grafanafake.Account{Name: name, Roles: []string{"fixed:dashboards:writer"}}))
+		_, err := env.service.Create(t.Context(), owner("u1"), 0)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, wantRoles(), env.fake.Accounts()[name].Roles)
+	})
+	for _, tc := range []struct {
+		name    string
+		account grafanafake.Account
+	}{
+		{name: "an Editor account", account: grafanafake.Account{Name: name, Role: "Editor"}},
+		{name: "a disabled account", account: grafanafake.Account{Name: name, Disabled: true}},
+	} {
+		t.Run("an unusable account is refused and left alone: "+tc.name, func(t *testing.T) {
+			env := newTestEnv(t, race(tc.account))
+			_, err := env.service.Create(t.Context(), owner("u1"), 0)
+			require.ErrorIs(t, err, ErrAccountUnusable)
+			assert.Empty(t, env.fake.Tokens(name))
+			assert.Contains(t, env.fake.Accounts(), name, "the account is not the one this request created, so it is not deleted")
+			assert.NotContains(t, strings.Join(env.fake.Calls(), " "), "PUT", "no role assignment is attempted")
+		})
+	}
+}
+
+func TestService_Create_UsesAsFewGrafanaCallsAsTheChecksNeed(t *testing.T) {
+	t.Run("a new account", func(t *testing.T) {
+		env := newTestEnv(t, nil)
+		_, err := env.service.Create(t.Context(), owner("u1"), 0)
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			"GET /api/user", "GET /api/access-control/status",
+			"GET /api/serviceaccounts/search", "POST /api/serviceaccounts",
+			"GET /api/access-control/users/101/roles", "PUT /api/access-control/users/101/roles",
+			"GET /api/serviceaccounts/101/tokens", "POST /api/serviceaccounts/101/tokens",
+		}, normalizeCalls(env.fake.Calls()))
+	})
+	t.Run("an account that is already right", func(t *testing.T) {
+		env := newTestEnv(t, nil)
+		env.fake.AddAccount(grafanafake.Account{Name: AccountName("u1"), Roles: wantRoles()})
+		_, err := env.service.Create(t.Context(), owner("u1"), 0)
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			"GET /api/user", "GET /api/access-control/status",
+			"GET /api/serviceaccounts/search",
+			"GET /api/access-control/users/101/roles",
+			"GET /api/serviceaccounts/101/tokens", "POST /api/serviceaccounts/101/tokens",
+		}, normalizeCalls(env.fake.Calls()))
+	})
+}
+
+// normalizeCalls replaces the IDs the fake assigns, which differ with the
+// order of tests, with the ones of a new fake's first account.
+func normalizeCalls(calls []string) []string {
+	normalized := make([]string, len(calls))
+	for i, call := range calls {
+		normalized[i] = accountIDPattern.ReplaceAllString(call, "/101/")
+	}
+	return normalized
+}
+
+var accountIDPattern = regexp.MustCompile(`/\d+/`)
 
 func TestService_ListAndRevoke_AreScopedToTheUsersOwnAccounts(t *testing.T) {
 	env := newTestEnv(t, nil)
@@ -563,20 +617,16 @@ func TestService_FailureLogsNameTheClassOnly(t *testing.T) {
 	require.NotEmpty(t, entries)
 	last := entries[len(entries)-1]
 	assert.Equal(t, "coding_agent_key_create_failed", last["event"])
-	assert.Equal(t, "grafana_403", last["class"])
+	assert.Equal(t, "grafana_denied", last["class"])
 	assert.NotContains(t, env.logs.String(), "Permissions needed", "Grafana's message is not logged")
 }
 
 func TestNewService_RequiresItsConfiguration(t *testing.T) {
-	valid := Config{Roles: NewRoles(testPluginID, testGroup), Limits: DefaultLimits, Logger: slog.New(slog.DiscardHandler)}
+	valid := Config{Roles: NewRoles(testPluginID, testGroup), Logger: slog.New(slog.DiscardHandler)}
 	for name, mutate := range map[string]func(*Config){
 		"logger":          func(c *Config) { c.Logger = nil },
 		"invoker role":    func(c *Config) { c.Roles.Invoker = "" },
 		"app access role": func(c *Config) { c.Roles.AppAccess = "" },
-		"key cap":         func(c *Config) { c.Limits.MaxKeys = 0 },
-		"creation cap":    func(c *Config) { c.Limits.MaxCreationsPerWindow = 0 },
-		"creation window": func(c *Config) { c.Limits.CreationWindow = 0 },
-		"maximum expiry":  func(c *Config) { c.Limits.MaxExpiry = time.Hour },
 	} {
 		t.Run(name, func(t *testing.T) {
 			config := valid

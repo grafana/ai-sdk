@@ -7,11 +7,12 @@
 ## 2. Key issuance
 
 - [x] 2.1 Derive the account name from the verified UID alone, with one account for each user whatever the agent, and test that no two UIDs collide.
-- [x] 2.2 Find or create the account, set exactly the two roles, verify the account before each token, and leave a refused account untouched.
+- [x] 2.2 Find or create the account, check it, make its roles exactly the two, and leave a refused account untouched.
 - [x] 2.3 Scope list and revoke to the caller's own accounts by exact name, and test other users, unrelated accounts and unknown IDs.
-- [x] 2.4 Apply the key cap, the creation limit, per-user serialization and the expiry range, and surface Grafana's expiry refusals.
-- [x] 2.5 Probe for role assignment, answer unsupported without creating anything, and delete an account the request created when a later step fails.
-- [x] 2.6 Return the token once, audit creation and revocation without it, and test that no log, metric or later response contains it.
+- [x] 2.4 Apply the key cap and the expiry range, and surface Grafana's expiry refusals.
+- [x] 2.5 Probe for role assignment and answer unsupported without creating anything, and leave an account a request created in place when a later step fails.
+- [x] 2.6 Handle concurrent creations without a lock: look an account up again when Grafana refuses its name, and apply the same checks.
+- [x] 2.7 Return the token once, audit creation and revocation without it, and test that no log, metric or later response contains it.
 
 ## 3. Grafana credentials
 

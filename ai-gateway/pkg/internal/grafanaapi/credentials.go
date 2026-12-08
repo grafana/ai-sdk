@@ -31,7 +31,7 @@ type ManagedAccount struct {
 // NewManagedAccount returns credentials for the managed account's token. The
 // base URL is only used to learn the account's organization.
 func NewManagedAccount(baseURL, token string) (*ManagedAccount, error) {
-	canonical, err := ValidateBaseURL(baseURL)
+	canonical, err := ValidateURL(baseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +75,7 @@ func (m *ManagedAccount) organization(ctx context.Context) (int64, error) {
 	var profile struct {
 		OrgID int64 `json:"orgId"`
 	}
-	if err := doJSON(m.lookup, request, &profile); err != nil {
+	if err := doJSON(m.lookup, request, &profile, nil); err != nil {
 		return 0, err
 	}
 	if profile.OrgID < 1 {

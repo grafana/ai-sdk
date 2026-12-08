@@ -841,10 +841,10 @@ sequenceDiagram
   G->>G: Declared check: modelcatalogs messages get
   G->>P: Delegated token for the user
   P->>P: DecideUser: users only, namespace covered
-  P->>P: Limits: creation rate, live keys
   P->>A: Find or create coding-agent-UID, basic role None
-  P->>A: Set exactly the invoker role and the app access role
-  P->>A: Verify name, role None, enabled, not app-managed, two roles
+  P->>P: Check name, role None, enabled, not app-managed
+  P->>A: Make the roles exactly the invoker role and the app access role
+  P->>P: Cap: live keys
   P->>A: Create token, optional expiry
   P-->>U: Token, once. Audit event without it
 ```

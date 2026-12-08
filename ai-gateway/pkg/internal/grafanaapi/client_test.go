@@ -2,8 +2,12 @@ package grafanaapi_test
 
 import (
 	"context"
+	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -37,19 +41,19 @@ func newClientAt(t *testing.T, url string) *grafanaapi.Client {
 	return client
 }
 
-func TestValidateBaseURL(t *testing.T) {
+func TestValidateURL(t *testing.T) {
 	for raw, want := range map[string]string{
 		"https://grafana.example.com":       "https://grafana.example.com",
 		"https://grafana.example.com/":      "https://grafana.example.com",
 		"https://grafana.example.com/sub//": "https://grafana.example.com/sub",
 		"http://127.0.0.1:3000":             "http://127.0.0.1:3000",
 	} {
-		got, err := grafanaapi.ValidateBaseURL(raw)
+		got, err := grafanaapi.ValidateURL(raw)
 		require.NoError(t, err, raw)
 		assert.Equal(t, want, got)
 	}
 	for _, raw := range []string{"", "grafana.example.com", "ftp://grafana.example.com", "https://", "https://u:p@grafana.example.com", "https://grafana.example.com?x=1", "https://grafana.example.com#x", "https://grafana.example.com?", "https://grafana.example.com#"} {
-		_, err := grafanaapi.ValidateBaseURL(raw)
+		_, err := grafanaapi.ValidateURL(raw)
 		require.Error(t, err, raw)
 		assert.NotContains(t, err.Error(), "example.com", "the URL is not echoed")
 	}
@@ -87,9 +91,7 @@ func TestClient_ServiceAccountsTokensAndRoles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, none)
 
-	got, err := client.GetServiceAccount(ctx, namespace, account.ID)
-	require.NoError(t, err)
-	assert.Equal(t, account, got)
+	assert.Equal(t, account, found[0], "a search result carries what a check of the account needs")
 
 	require.NoError(t, client.SetServiceAccountRoles(ctx, namespace, account.ID, []string{grafanaapi.RoleUID(invokerRole)}))
 	roles, err := client.ServiceAccountRoles(ctx, namespace, account.ID)
@@ -120,10 +122,7 @@ func TestClient_ServiceAccountsTokensAndRoles(t *testing.T) {
 	assert.False(t, fake.Authenticates(forever.Secret))
 	require.ErrorIs(t, client.DeleteToken(ctx, namespace, account.ID, forever.ID), grafanaapi.ErrNotFound)
 
-	require.NoError(t, client.DeleteServiceAccount(ctx, namespace, account.ID))
-	_, err = client.GetServiceAccount(ctx, namespace, account.ID)
-	require.ErrorIs(t, err, grafanaapi.ErrNotFound)
-	assert.False(t, fake.Authenticates(week.Secret), "deleting the account deletes its tokens")
+	assert.True(t, fake.Authenticates(week.Secret))
 }
 
 func TestClient_RoleAssignmentAvailable(t *testing.T) {
@@ -170,9 +169,7 @@ func TestClient_DoesNotFollowRedirectsOrLeakTheToken(t *testing.T) {
 	client := newClientAt(t, server.URL)
 
 	_, err := client.SearchServiceAccounts(t.Context(), namespace, "x")
-	var status *grafanaapi.StatusError
-	require.ErrorAs(t, err, &status)
-	assert.Equal(t, http.StatusTemporaryRedirect, status.Status)
+	require.ErrorContains(t, err, "Grafana answered 307")
 	assert.Zero(t, leaked.Load(), "the redirect target receives nothing")
 
 	lookup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -199,39 +196,74 @@ func TestClient_BoundsAndDescribesFailures(t *testing.T) {
 	t.Run("Grafana's message is relayed, bounded", func(t *testing.T) {
 		client := respond(http.StatusBadRequest, `{"message":"`+strings.Repeat("x", 1000)+`"}`)
 		_, err := client.CreateToken(t.Context(), namespace, 1, "key", 0)
-		var status *grafanaapi.StatusError
-		require.ErrorAs(t, err, &status)
-		assert.Equal(t, http.StatusBadRequest, status.Status)
-		assert.Len(t, status.Message, 256)
+		require.ErrorContains(t, err, "Grafana answered 400: "+strings.Repeat("x", 256))
+		assert.NotContains(t, err.Error(), strings.Repeat("x", 257))
+	})
+	t.Run("a status has its sentinel", func(t *testing.T) {
+		for status, want := range map[int]error{http.StatusUnauthorized: grafanaapi.ErrUnauthorized, http.StatusForbidden: grafanaapi.ErrForbidden, http.StatusNotFound: grafanaapi.ErrNotFound} {
+			client := respond(status, `{"message":"private detail"}`)
+			_, err := client.ListTokens(t.Context(), namespace, 1)
+			require.ErrorIs(t, err, want, status)
+			assert.ErrorContains(t, err, "private detail", "Grafana's own message is kept for the caller")
+		}
+		client := respond(http.StatusInternalServerError, ``)
+		_, err := client.ListTokens(t.Context(), namespace, 1)
+		require.EqualError(t, err, "grafanaapi: Grafana answered 500")
 	})
 	t.Run("markup is never a message", func(t *testing.T) {
 		client := respond(http.StatusBadGateway, "<html>private</html>")
 		_, err := client.ListTokens(t.Context(), namespace, 1)
-		var status *grafanaapi.StatusError
-		require.ErrorAs(t, err, &status)
-		assert.Empty(t, status.Message)
-		assert.NotContains(t, err.Error(), "private")
+		require.EqualError(t, err, "grafanaapi: Grafana answered 502")
 	})
-	t.Run("a short plain-text refusal is the message", func(t *testing.T) {
-		client := respond(http.StatusBadRequest, "Cannot create token with no expiration date when service_accounts.token_expiration_day_limit is set\n")
+	t.Run("a short plain-text refusal of the expiry", func(t *testing.T) {
+		const message = "Cannot create token with no expiration date when service_accounts.token_expiration_day_limit is set"
+		client := respond(http.StatusBadRequest, message+"\n")
 		_, err := client.CreateToken(t.Context(), namespace, 1, "key", 0)
-		var status *grafanaapi.StatusError
-		require.ErrorAs(t, err, &status)
-		assert.Equal(t, "Cannot create token with no expiration date when service_accounts.token_expiration_day_limit is set", status.Message)
+		require.ErrorIs(t, err, grafanaapi.ErrExpiryRefused)
+		assert.EqualError(t, err, grafanaapi.ErrExpiryRefused.Error()+": "+message)
+	})
+	t.Run("a JSON refusal of the expiry", func(t *testing.T) {
+		client := respond(http.StatusBadRequest, `{"message":"Number of seconds before expiration should be set"}`)
+		_, err := client.CreateToken(t.Context(), namespace, 1, "key", 0)
+		require.ErrorIs(t, err, grafanaapi.ErrExpiryRefused)
+	})
+	t.Run("only a token request can be an expiry refusal", func(t *testing.T) {
+		client := respond(http.StatusBadRequest, `{"message":"expiration"}`)
+		_, err := client.CreateServiceAccount(t.Context(), namespace, "x")
+		require.NotErrorIs(t, err, grafanaapi.ErrExpiryRefused)
+		for _, body := range []string{`{"message":"Bad request data"}`, `{"message":"expiration"}`} {
+			status := http.StatusInternalServerError
+			_, err := respond(status, body).CreateToken(t.Context(), namespace, 1, "key", 0)
+			require.NotErrorIs(t, err, grafanaapi.ErrExpiryRefused, "a refusal that is not a 400")
+		}
+		_, err = respond(http.StatusBadRequest, `{"message":"Bad request data"}`).CreateToken(t.Context(), namespace, 1, "key", 0)
+		require.NotErrorIs(t, err, grafanaapi.ErrExpiryRefused, "a 400 that names no expiration")
+	})
+	t.Run("a refused account name", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			status  int
+			body    string
+			refused bool
+		}{
+			{"a bad request that says it exists", http.StatusBadRequest, `{"message":"service account already exists"}`, true},
+			{"a conflict", http.StatusConflict, ``, true},
+			{"another bad request", http.StatusBadRequest, `{"message":"Bad request data"}`, false},
+			{"a server error that says it", http.StatusInternalServerError, `{"message":"already exists"}`, false},
+		} {
+			_, err := respond(tc.status, tc.body).CreateServiceAccount(t.Context(), namespace, "x")
+			require.Equal(t, tc.refused, errors.Is(err, grafanaapi.ErrAlreadyExists), tc.name)
+		}
 	})
 	t.Run("markup in a JSON message is never a message", func(t *testing.T) {
 		client := respond(http.StatusBadRequest, `{"message":"<img src=x> expiration"}`)
 		_, err := client.CreateToken(t.Context(), namespace, 1, "key", 0)
-		var status *grafanaapi.StatusError
-		require.ErrorAs(t, err, &status)
-		assert.Empty(t, status.Message)
+		require.EqualError(t, err, "grafanaapi: Grafana answered 400")
 	})
 	t.Run("control characters are never a message", func(t *testing.T) {
 		client := respond(http.StatusBadRequest, "bad\x00request")
 		_, err := client.CreateToken(t.Context(), namespace, 1, "key", 0)
-		var status *grafanaapi.StatusError
-		require.ErrorAs(t, err, &status)
-		assert.Empty(t, status.Message)
+		require.EqualError(t, err, "grafanaapi: Grafana answered 400")
 	})
 	t.Run("an oversized response", func(t *testing.T) {
 		client := respond(http.StatusOK, `{"serviceAccounts":[],"x":"`+strings.Repeat("y", 2<<20)+`"}`)
@@ -240,12 +272,7 @@ func TestClient_BoundsAndDescribesFailures(t *testing.T) {
 	})
 	t.Run("a response that is not JSON", func(t *testing.T) {
 		client := respond(http.StatusOK, `not json`)
-		_, err := client.GetServiceAccount(t.Context(), namespace, 1)
-		require.Error(t, err)
-	})
-	t.Run("another account than asked for", func(t *testing.T) {
-		client := respond(http.StatusOK, `{"id":2,"name":"x"}`)
-		_, err := client.GetServiceAccount(t.Context(), namespace, 1)
+		_, err := client.SearchServiceAccounts(t.Context(), namespace, "x")
 		require.Error(t, err)
 	})
 	t.Run("a search with more matches than a page", func(t *testing.T) {
@@ -299,4 +326,45 @@ func TestClient_BaseURLPathPrefixesEveryRequest(t *testing.T) {
 	_, err = client.SearchServiceAccounts(t.Context(), namespace, "x")
 	require.NoError(t, err)
 	assert.Equal(t, "/grafana/api/serviceaccounts/search", path.Load())
+}
+
+func TestNewHTTPClient(t *testing.T) {
+	t.Run("never follows a redirect and has a timeout", func(t *testing.T) {
+		var leaked atomic.Int32
+		target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { leaked.Add(1) }))
+		defer target.Close()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+		}))
+		defer server.Close()
+		client, err := grafanaapi.NewHTTPClient("")
+		require.NoError(t, err)
+		assert.Equal(t, grafanaapi.RequestTimeout, client.Timeout)
+		response, err := client.Get(server.URL)
+		require.NoError(t, err)
+		_ = response.Body.Close()
+		assert.Equal(t, http.StatusTemporaryRedirect, response.StatusCode)
+		assert.Zero(t, leaked.Load())
+	})
+	t.Run("trusts the certificate authority file", func(t *testing.T) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		defer server.Close()
+		caFile := filepath.Join(t.TempDir(), "ca.pem")
+		require.NoError(t, os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
+
+		trusting, err := grafanaapi.NewHTTPClient(caFile)
+		require.NoError(t, err)
+		response, err := trusting.Get(server.URL)
+		require.NoError(t, err)
+		_ = response.Body.Close()
+
+		system, err := grafanaapi.NewHTTPClient("")
+		require.NoError(t, err)
+		_, err = system.Get(server.URL)
+		require.Error(t, err, "without the file the certificate is not trusted")
+	})
+	t.Run("refuses a missing file", func(t *testing.T) {
+		_, err := grafanaapi.NewHTTPClient(filepath.Join(t.TempDir(), "missing.pem"))
+		require.Error(t, err)
+	})
 }

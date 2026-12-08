@@ -161,7 +161,7 @@ func ParseSettings(lookupEnv LookupEnv) (Settings, error) {
 	}
 	settings.Endpoints = endpoints
 	if raw := env.string(GrafanaAPIURLSetting, ""); raw != "" {
-		canonical, err := grafanaapi.ValidateBaseURL(raw)
+		canonical, err := grafanaapi.ValidateURL(raw)
 		if err != nil {
 			return Settings{}, fmt.Errorf("config: %s must be an absolute http or https URL without credentials, query or fragment", SettingName(GrafanaAPIURLSetting))
 		}

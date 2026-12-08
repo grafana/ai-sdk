@@ -62,7 +62,6 @@
       { "action": "serviceaccounts:create" },
       { "action": "serviceaccounts:read", "scope": "serviceaccounts:*" },
       { "action": "serviceaccounts:write", "scope": "serviceaccounts:*" },
-      { "action": "serviceaccounts:delete", "scope": "serviceaccounts:*" },
       { "action": "users.roles:read", "scope": "users:*" },
       { "action": "users.roles:add", "scope": "permissions:type:delegate" },
       { "action": "users.roles:remove", "scope": "permissions:type:delegate" },

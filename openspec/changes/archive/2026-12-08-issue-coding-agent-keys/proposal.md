@@ -9,13 +9,14 @@ A developer who can already call a stack's model catalogs has no way to connect 
 - Issue the keys through the plugin's own Grafana credentials. Self-hosted Grafana gives the plugin a managed service account. In Grafana Cloud the Gateway exchanges its access policy token for each stack, and does so only when the operator configures it.
 - Declare the delegation boundary in `plugin.json`: the plugin's `iam` permissions and the Gateway-only role.
 - Answer a typed `unsupported` and create nothing where Grafana cannot assign roles to service accounts, as in Grafana OSS, or where the Gateway has no credentials for it.
-- Verify the account before every token, and scope list and revoke to the caller's own accounts. Return the token once, never store or log it, audit each creation and revocation, and apply named limits and an optional expiry.
+- Verify the account before every token, and scope list and revoke to the caller's own accounts. Return the token once, never store or log it, audit each creation and revocation, and apply a cap on live keys and an optional expiry.
 - Document the routes, the offboarding step and the setup per environment.
 
 ## Non-goals
 
 - The page that uses the routes, and the agent setup files it generates.
 - A cleanup sweep for keys whose owners lost access, and a per-request check of the owner. Revocation, optional expiry and an administrator's runbook cover offboarding for now.
+- A limit on how often a user creates keys. The cap on live keys bounds what a user holds, and a counter in one process would not hold across replicas.
 - Keys limited to one catalog. No catalog-level permission exists.
 - Keys tied to one coding agent, and a per-agent breakdown of usage. A key works for every agent.
 - Role assignment on Grafana OSS. It offers manual setup with an existing token.

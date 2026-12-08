@@ -14,7 +14,6 @@ import (
 
 	"github.com/grafana/ai-sdk/ai-gateway/internal/host"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
-	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/grafanaapi"
 )
 
 const (
@@ -33,7 +32,6 @@ const (
 	errorNotFound        errorType = "not_found"
 	errorUnsupported     errorType = "unsupported"
 	errorKeyLimit        errorType = "key_limit"
-	errorRateLimited     errorType = "rate_limited"
 	errorExpiryRefused   errorType = "expiry_refused"
 	errorAccountUnusable errorType = "account_unusable"
 	errorGrafanaDenied   errorType = "grafana_denied"
@@ -69,10 +67,8 @@ type createdDocument struct {
 }
 
 type limitsDocument struct {
-	MaxKeys               int `json:"maxKeys"`
-	MaxExpiryDays         int `json:"maxExpiryDays"`
-	MaxCreationsPerWindow int `json:"maxCreationsPerWindow"`
-	CreationWindowMinutes int `json:"creationWindowMinutes"`
+	MaxKeys       int `json:"maxKeys"`
+	MaxExpiryDays int `json:"maxExpiryDays"`
 }
 
 type listDocument struct {
@@ -111,13 +107,9 @@ func (h Handlers) List() http.Handler {
 		for i, key := range listing.Keys {
 			keys[i] = documentOf(key)
 		}
-		limits := h.service.Limits()
 		writeJSON(w, http.StatusOK, listDocument{
-			Keys: keys,
-			Limits: limitsDocument{
-				MaxKeys: limits.MaxKeys, MaxExpiryDays: limits.MaxExpiryDays(),
-				MaxCreationsPerWindow: limits.MaxCreationsPerWindow, CreationWindowMinutes: int(limits.CreationWindow / time.Minute),
-			},
+			Keys:     keys,
+			Limits:   limitsDocument{MaxKeys: maxKeys, MaxExpiryDays: maxExpiryDays},
 			Creation: listing.Creation,
 		})
 	})
@@ -140,7 +132,7 @@ func (h Handlers) Create() http.Handler {
 		}
 		var expiresIn time.Duration
 		if body.ExpiresInDays != nil {
-			if *body.ExpiresInDays < 1 || *body.ExpiresInDays > h.service.Limits().MaxExpiryDays() {
+			if *body.ExpiresInDays < 1 || *body.ExpiresInDays > maxExpiryDays {
 				writeError(w, ErrInvalidExpiry)
 				return
 			}
@@ -210,34 +202,8 @@ func ownerOf(w http.ResponseWriter, r *http.Request) (Owner, bool) {
 }
 
 func writeError(w http.ResponseWriter, err error) {
-	var rate *RateLimitedError
-	var expiry *ExpiryRefusedError
-	var status *grafanaapi.StatusError
-	switch {
-	case errors.Is(err, ErrNotConfigured):
-		writeJSON(w, http.StatusNotImplemented, errorDocument{Type: errorUnsupported, Reason: ReasonNotConfigured, Message: "coding-agent keys are not enabled on this Gateway; create a service account token manually"})
-	case errors.Is(err, ErrNoRoleAssignment):
-		writeJSON(w, http.StatusNotImplemented, errorDocument{Type: errorUnsupported, Reason: ReasonNoRoleAssignment, Message: "this Grafana cannot assign roles to service accounts; create a service account token manually"})
-	case errors.Is(err, grafanaapi.ErrNamespace), errors.Is(err, ErrInvalidUser):
-		writeJSON(w, http.StatusForbidden, errorDocument{Type: errorForbidden, Message: "coding-agent keys are not available to this caller in this namespace"})
-	case errors.Is(err, ErrInvalidExpiry):
-		writeJSON(w, http.StatusBadRequest, errorDocument{Type: errorInvalidRequest, Message: "expiresInDays must be a whole number of days within the maximum"})
-	case errors.Is(err, ErrKeyLimit):
-		writeJSON(w, http.StatusConflict, errorDocument{Type: errorKeyLimit, Message: "too many live keys; revoke one first"})
-	case errors.Is(err, ErrKeyNotFound):
-		writeJSON(w, http.StatusNotFound, errorDocument{Type: errorNotFound, Message: "no such key"})
-	case errors.Is(err, ErrAccountUnusable):
-		writeJSON(w, http.StatusConflict, errorDocument{Type: errorAccountUnusable, Message: "your service account for keys cannot be used because an administrator changed or disabled it, or another account conflicts with its name; ask an administrator to check it"})
-	case errors.As(err, &rate):
-		w.Header().Set("Retry-After", strconv.Itoa(int(rate.RetryAfter.Seconds())+1))
-		writeJSON(w, http.StatusTooManyRequests, errorDocument{Type: errorRateLimited, Message: "too many keys were created recently; try again later"})
-	case errors.As(err, &expiry):
-		writeJSON(w, http.StatusBadRequest, errorDocument{Type: errorExpiryRefused, Message: "Grafana refused the key's expiry: " + expiry.Message})
-	case errors.As(err, &status) && (status.Status == http.StatusUnauthorized || status.Status == http.StatusForbidden):
-		writeJSON(w, http.StatusBadGateway, errorDocument{Type: errorGrafanaDenied, Message: "Grafana refused the Gateway's own account; ask an administrator to check its permissions"})
-	default:
-		writeJSON(w, http.StatusBadGateway, errorDocument{Type: errorGrafana, Message: "Grafana could not complete the request"})
-	}
+	f := classify(err)
+	writeJSON(w, f.status, errorDocument{Type: f.typ, Message: f.message, Reason: f.reason})
 }
 
 // HostErrors writes the key routes' fixed documents for host failures: the

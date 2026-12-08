@@ -5,69 +5,19 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 	"sort"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/grafanaapi"
 )
 
-// Errors a caller can act on. Every other error is a failure of Grafana.
-var (
-	// ErrUnsupported reports that keys cannot be issued: the Gateway has no
-	// Grafana credentials for them, or Grafana has no role assignment API.
-	ErrUnsupported = errors.New("codingagentkeys: key issuance is unsupported")
-	// ErrNotConfigured is [ErrUnsupported] without Grafana credentials.
-	ErrNotConfigured = fmt.Errorf("%w: the Gateway has no Grafana credentials for it", ErrUnsupported)
-	// ErrNoRoleAssignment is [ErrUnsupported] on a Grafana without the role
-	// assignment API, such as Grafana OSS.
-	ErrNoRoleAssignment = fmt.Errorf("%w: this Grafana cannot assign roles to service accounts", ErrUnsupported)
-	// ErrInvalidUser reports a user UID Grafana cannot have issued.
-	ErrInvalidUser = errors.New("codingagentkeys: the user UID is invalid")
-	// ErrInvalidExpiry reports an expiry outside the allowed range.
-	ErrInvalidExpiry = errors.New("codingagentkeys: invalid expiry")
-	// ErrKeyLimit reports that the user has the most live keys.
-	ErrKeyLimit = errors.New("codingagentkeys: too many live keys")
-	// ErrKeyNotFound reports that the user has no such key.
-	ErrKeyNotFound = errors.New("codingagentkeys: key not found")
-	// ErrAccountUnusable reports a service account that cannot be used for
-	// keys: one that fails verification, for example because an administrator
-	// changed its basic role or disabled it, or one whose name Grafana
-	// refuses because another account has the same login.
-	ErrAccountUnusable = errors.New("codingagentkeys: the user's service account cannot be used")
-)
-
-// RateLimitedError reports that the user created too many keys recently.
-type RateLimitedError struct {
-	RetryAfter time.Duration
-}
-
-func (e *RateLimitedError) Error() string {
-	return "codingagentkeys: too many key creations; retry after " + e.RetryAfter.Round(time.Second).String()
-}
-
-// ExpiryRefusedError reports that Grafana refused the token's expiry, for
-// example because the instance limits token lifetimes. Message is Grafana's.
-type ExpiryRefusedError struct {
-	Message string
-}
-
-func (e *ExpiryRefusedError) Error() string {
-	return "codingagentkeys: Grafana refused the expiry: " + e.Message
-}
-
 // Grafana is the part of the Grafana API key issuance uses, per namespace.
 type Grafana interface {
 	RoleAssignmentAvailable(ctx context.Context, namespace string) (bool, error)
 	SearchServiceAccounts(ctx context.Context, namespace, query string) ([]grafanaapi.Account, error)
-	GetServiceAccount(ctx context.Context, namespace string, id int64) (grafanaapi.Account, error)
 	CreateServiceAccount(ctx context.Context, namespace, name string) (grafanaapi.Account, error)
-	DeleteServiceAccount(ctx context.Context, namespace string, id int64) error
 	ServiceAccountRoles(ctx context.Context, namespace string, id int64) ([]grafanaapi.Role, error)
 	SetServiceAccountRoles(ctx context.Context, namespace string, id int64, roleUIDs []string) error
 	ListTokens(ctx context.Context, namespace string, id int64) ([]grafanaapi.Token, error)
@@ -83,7 +33,6 @@ type Config struct {
 	// Grafana credentials, so keys are unsupported.
 	Grafana Grafana
 	Roles   Roles
-	Limits  Limits
 	Logger  *slog.Logger
 	// Now returns the current time; nil means [time.Now].
 	Now func() time.Time
@@ -93,33 +42,23 @@ type Config struct {
 type Service struct {
 	grafana Grafana
 	roles   Roles
-	limits  Limits
 	logger  *slog.Logger
 	now     func() time.Time
-	limiter *creationLimiter
-	locks   keyedMutex
 }
 
-// NewService returns a service. Every field of the configuration but Grafana
-// and Now is required.
+// NewService returns a service. The logger and the roles are required.
 func NewService(config Config) (*Service, error) {
-	if config.Logger == nil || config.Roles.Invoker == "" || config.Roles.AppAccess == "" ||
-		config.Limits.MaxKeys < 1 || config.Limits.MaxCreationsPerWindow < 1 ||
-		config.Limits.CreationWindow <= 0 || config.Limits.MaxExpiry < day {
-		return nil, errors.New("codingagentkeys: the logger, roles and limits are required")
+	if config.Logger == nil || config.Roles.Invoker == "" || config.Roles.AppAccess == "" {
+		return nil, errors.New("codingagentkeys: the logger and roles are required")
 	}
 	now := config.Now
 	if now == nil {
 		now = time.Now
 	}
 	return &Service{
-		grafana: config.Grafana, roles: config.Roles, limits: config.Limits, logger: config.Logger, now: now,
-		limiter: newCreationLimiter(config.Limits, now),
+		grafana: config.Grafana, roles: config.Roles, logger: config.Logger, now: now,
 	}, nil
 }
-
-// Limits returns the limits the service applies.
-func (s *Service) Limits() Limits { return s.limits }
 
 // Owner is the verified user whose keys an operation touches, and the
 // namespace the request names.
@@ -169,29 +108,27 @@ type Listing struct {
 }
 
 // Create issues a new key on the user's account. A zero expiresIn means the
-// key does not expire. It creates the service account when the user has none,
-// and removes an account it created when a later step fails.
+// key does not expire. It creates the service account when the user has none.
+// An account stays when a later step fails: requests of the same user share
+// it, so no request deletes it, and the next creation checks it and completes
+// it. The cap on live keys is checked before the token is created, so
+// concurrent creations can exceed it briefly.
 func (s *Service) Create(ctx context.Context, owner Owner, expiresIn time.Duration) (created Created, err error) {
 	defer func() {
 		if err != nil {
 			s.logger.WarnContext(ctx, "coding agent key creation failed", "event", "coding_agent_key_create_failed",
-				"actor", actorOf(owner), "namespace", owner.Namespace, "class", failureClass(err))
+				"actor", actorOf(owner), "namespace", owner.Namespace, "class", classify(err).class)
 		}
 	}()
 	if !ValidUserUID(owner.UID) {
 		return Created{}, ErrInvalidUser
 	}
-	if expiresIn != 0 && (expiresIn < day || expiresIn > s.limits.MaxExpiry || expiresIn%day != 0) {
+	if expiresIn != 0 && (expiresIn < day || expiresIn > maxExpiryDays*day || expiresIn%day != 0) {
 		return Created{}, ErrInvalidExpiry
 	}
 	if s.grafana == nil {
 		return Created{}, ErrNotConfigured
 	}
-	if allowed, retry := s.limiter.allow(owner.Namespace + "/" + owner.UID); !allowed {
-		return Created{}, &RateLimitedError{RetryAfter: retry}
-	}
-	unlock := s.locks.lock(owner.Namespace + "/" + owner.UID)
-	defer unlock()
 
 	available, err := s.grafana.RoleAssignmentAvailable(ctx, owner.Namespace)
 	if err != nil {
@@ -201,34 +138,26 @@ func (s *Service) Create(ctx context.Context, owner Owner, expiresIn time.Durati
 		return Created{}, ErrNoRoleAssignment
 	}
 	name := AccountName(owner.UID)
-	account, newAccount, err := s.findOrCreate(ctx, owner.Namespace, name)
+	account, err := s.findOrCreate(ctx, owner.Namespace, name)
 	if err != nil {
 		return Created{}, err
 	}
-	defer func() {
-		if err != nil && newAccount {
-			s.removeAccount(ctx, owner.Namespace, account.ID)
-		}
-	}()
-	if !newAccount && !usable(account, name) {
+	if !usable(account, name) {
 		return Created{}, ErrAccountUnusable
 	}
 	if err := s.ensureRoles(ctx, owner.Namespace, account.ID); err != nil {
-		return Created{}, err
-	}
-	if err := s.verify(ctx, owner.Namespace, account.ID, name); err != nil {
 		return Created{}, err
 	}
 	tokens, err := s.grafana.ListTokens(ctx, owner.Namespace, account.ID)
 	if err != nil {
 		return Created{}, err
 	}
-	if liveKeys(tokens) >= s.limits.MaxKeys {
+	if liveKeys(tokens) >= maxKeys {
 		return Created{}, ErrKeyLimit
 	}
 	token, err := s.grafana.CreateToken(ctx, owner.Namespace, account.ID, s.tokenName(), expiresIn)
 	if err != nil {
-		return Created{}, classifyToken(err)
+		return Created{}, err
 	}
 	createdAt := s.now()
 	key := Key{ID: token.ID, CreatedAt: createdAt}
@@ -292,7 +221,7 @@ func (s *Service) Revoke(ctx context.Context, owner Owner, tokenID int64) (err e
 	defer func() {
 		if err != nil {
 			s.logger.WarnContext(ctx, "coding agent key revocation failed", "event", "coding_agent_key_revoke_failed",
-				"actor", actorOf(owner), "namespace", owner.Namespace, "token_id", tokenID, "class", failureClass(err))
+				"actor", actorOf(owner), "namespace", owner.Namespace, "token_id", tokenID, "class", classify(err).class)
 		}
 	}()
 	if !ValidUserUID(owner.UID) {
@@ -340,43 +269,36 @@ func (s *Service) findAccount(ctx context.Context, namespace, name string) (graf
 }
 
 // findOrCreate returns the account named name, creating it when it does not
-// exist. An account another Gateway process created between the search and the
-// creation is found by a second search. When Grafana refuses the name because
-// another account has the same login, the account cannot be used.
-func (s *Service) findOrCreate(ctx context.Context, namespace, name string) (account grafanaapi.Account, created bool, err error) {
+// exist. When Grafana refuses the name because an account with that login
+// exists, as when a concurrent request just created it, the account is looked up
+// again; the caller applies the same checks to it as to any account it finds.
+// If the lookup finds no account of that name, another account has the login,
+// and this one cannot be used.
+func (s *Service) findOrCreate(ctx context.Context, namespace, name string) (grafanaapi.Account, error) {
 	account, found, err := s.findAccount(ctx, namespace, name)
 	if err != nil || found {
-		return account, false, err
+		return account, err
 	}
 	account, err = s.grafana.CreateServiceAccount(ctx, namespace, name)
 	if err == nil {
-		return account, true, nil
+		return account, nil
 	}
-	again, found, searchErr := s.findAccount(ctx, namespace, name)
+	if !errors.Is(err, grafanaapi.ErrAlreadyExists) {
+		return grafanaapi.Account{}, err
+	}
+	account, found, err = s.findAccount(ctx, namespace, name)
 	switch {
-	case searchErr != nil:
-		return grafanaapi.Account{}, false, searchErr
-	case found:
-		return again, false, nil
-	case refusedAsExisting(err):
-		return grafanaapi.Account{}, false, ErrAccountUnusable
+	case err != nil:
+		return grafanaapi.Account{}, err
+	case !found:
+		return grafanaapi.Account{}, ErrAccountUnusable
 	}
-	return grafanaapi.Account{}, false, err
+	return account, nil
 }
 
-// refusedAsExisting reports whether Grafana refused to create an account
-// because one with the same login exists. It answers 400 with that message;
-// a 409 means the same.
-func refusedAsExisting(err error) bool {
-	var status *grafanaapi.StatusError
-	if !errors.As(err, &status) {
-		return false
-	}
-	return status.Status == http.StatusConflict || (status.Status == http.StatusBadRequest && strings.Contains(status.Message, "already exists"))
-}
-
-// ensureRoles sets the account's roles to exactly the expected two when they
-// differ.
+// ensureRoles makes the account's directly assigned roles exactly the expected
+// two: it reads them and, when they differ, replaces them with one assignment,
+// which Grafana applies as the whole set.
 func (s *Service) ensureRoles(ctx context.Context, namespace string, id int64) error {
 	current, err := s.grafana.ServiceAccountRoles(ctx, namespace, id)
 	if err != nil {
@@ -388,27 +310,10 @@ func (s *Service) ensureRoles(ctx context.Context, namespace string, id int64) e
 	return s.grafana.SetServiceAccountRoles(ctx, namespace, id, s.roles.UIDs())
 }
 
-// verify checks the account just before a token is created: exactly the
-// derived name, the basic role None, enabled, not managed for an app, and
-// exactly the two roles.
-func (s *Service) verify(ctx context.Context, namespace string, id int64, name string) error {
-	account, err := s.grafana.GetServiceAccount(ctx, namespace, id)
-	if err != nil {
-		return err
-	}
-	roles, err := s.grafana.ServiceAccountRoles(ctx, namespace, id)
-	if err != nil {
-		return err
-	}
-	if account.ID != id || !usable(account, name) || !slices.Equal(roleNames(roles), s.roles.Names()) {
-		return ErrAccountUnusable
-	}
-	return nil
-}
-
 // usable reports whether an account has the derived name, the basic role None,
-// and is enabled and not managed for an app. The Gateway checks it before it
-// changes the account's roles, so an account that fails is left as it is.
+// and is enabled and not managed for an app. The Gateway checks it on the
+// account it found or created, before it changes the account's roles, so an
+// account that fails is left as it is.
 func usable(account grafanaapi.Account, name string) bool {
 	return account.Name == name && account.Role == basicRoleNone && !account.Disabled && !account.External
 }
@@ -434,19 +339,6 @@ func liveKeys(tokens []grafanaapi.Token) int {
 	return live
 }
 
-const cleanupTimeout = 10 * time.Second
-
-// removeAccount deletes an account this call created, after the request's own
-// context may have ended.
-func (s *Service) removeAccount(ctx context.Context, namespace string, id int64) {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-	defer cancel()
-	if err := s.grafana.DeleteServiceAccount(cleanup, namespace, id); err != nil {
-		s.logger.WarnContext(ctx, "coding agent service account cleanup failed", "event", "coding_agent_key_cleanup_failed",
-			"namespace", namespace, "service_account_id", id, "class", failureClass(err))
-	}
-}
-
 func (s *Service) tokenName() string {
 	var suffix [4]byte
 	_, _ = rand.Read(suffix[:])
@@ -454,42 +346,3 @@ func (s *Service) tokenName() string {
 }
 
 func actorOf(owner Owner) string { return "user:" + owner.UID }
-
-// classifyToken maps Grafana's 400 on a token request that names the token's
-// expiration, which is its refusal of the expiry, to [ExpiryRefusedError].
-func classifyToken(err error) error {
-	var status *grafanaapi.StatusError
-	if errors.As(err, &status) && status.Status == http.StatusBadRequest && strings.Contains(strings.ToLower(status.Message), "expiration") {
-		return &ExpiryRefusedError{Message: status.Message}
-	}
-	return err
-}
-
-// failureClass names a failure without any of its detail, for logs.
-func failureClass(err error) string {
-	var rate *RateLimitedError
-	var expiry *ExpiryRefusedError
-	var status *grafanaapi.StatusError
-	switch {
-	case errors.Is(err, ErrUnsupported):
-		return "unsupported"
-	case errors.Is(err, grafanaapi.ErrNamespace):
-		return "namespace"
-	case errors.Is(err, ErrInvalidUser), errors.Is(err, ErrInvalidExpiry):
-		return "invalid"
-	case errors.Is(err, ErrKeyLimit):
-		return "key_limit"
-	case errors.Is(err, ErrKeyNotFound):
-		return "not_found"
-	case errors.Is(err, ErrAccountUnusable):
-		return "account_unusable"
-	case errors.As(err, &rate):
-		return "rate_limited"
-	case errors.As(err, &expiry):
-		return "expiry_refused"
-	case errors.As(err, &status):
-		return "grafana_" + strconv.Itoa(status.Status)
-	default:
-		return "grafana_unavailable"
-	}
-}

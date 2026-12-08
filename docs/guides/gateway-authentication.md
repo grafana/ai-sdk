@@ -474,8 +474,9 @@ The Gateway does not bind a key to an agent, and it cannot authenticate which
 agent uses one. The account has the basic role None and exactly two roles:
 `aigateway:modelinvoker`, and a Gateway-only role that holds the app access
 permission for the Gateway plugin, which every call to the plugin needs.
-Before it creates a token, the Gateway checks the account's name, basic role,
-enabled state and roles, and refuses one an administrator changed.
+Before it changes the account's roles or creates a token, the Gateway checks the
+account's name, basic role and enabled state, and refuses one an administrator
+changed. It then makes the account's roles exactly those two.
 
 A key can call the catalogs that the invoker role covers, and read the catalog
 objects themselves, without their provider keys. Grafana refuses it on catalog
@@ -518,11 +519,11 @@ Limits, which the Gateway enforces for each user:
 | Limit | Value | Answer when exceeded |
 |---|---|---|
 | Live keys for one user | 10; expired and revoked keys do not count | `409` `key_limit` |
-| Creations | 10 an hour per user and Gateway process, failed attempts included | `429` `rate_limited` with `Retry-After` |
 | Expiry | 1 to 365 days, or none | `400` `invalid_request` |
 
-The creation limit and the key cap are per Gateway process and best effort:
-with several replicas, concurrent creations can exceed them by a few.
+The Gateway checks the key cap before it creates a key, so keys created at the
+same moment can exceed it briefly. The Gateway does not limit how often a user
+creates keys; the cap bounds how many they hold.
 
 If your Grafana limits how long tokens may live (`api_key_max_seconds_to_live`
 or `[service_accounts] token_expiration_day_limit`), Grafana may refuse a key
@@ -569,7 +570,7 @@ policy's token for each stack, for the `grafana` audience, and sends it in the
 | Action | Scope |
 |---|---|
 | `serviceaccounts:create` | |
-| `serviceaccounts:read`, `serviceaccounts:write`, `serviceaccounts:delete` | `serviceaccounts:*` |
+| `serviceaccounts:read`, `serviceaccounts:write` | `serviceaccounts:*` |
 | `users.roles:read` | `users:*` |
 | `users.roles:add`, `users.roles:remove` | `permissions:type:delegate` |
 | `plugins.app:access` | `plugins:id:grafana-aigateway-app` |

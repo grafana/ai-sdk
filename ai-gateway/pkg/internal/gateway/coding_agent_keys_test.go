@@ -104,7 +104,7 @@ func TestCodingAgentKeys_UserCreatesListsAndRevokesOwnKeys(t *testing.T) {
 	assert.Contains(t, entry, "lastUsedAt")
 	assert.Equal(t, false, entry["expired"])
 	assert.ElementsMatch(t, []string{"keys", "limits", "creation"}, mapKeys(listed))
-	assert.Equal(t, map[string]any{"maxKeys": 10.0, "maxExpiryDays": 365.0, "maxCreationsPerWindow": 10.0, "creationWindowMinutes": 60.0}, listed["limits"])
+	assert.Equal(t, map[string]any{"maxKeys": 10.0, "maxExpiryDays": 365.0}, listed["limits"])
 	assert.Equal(t, map[string]any{"available": true}, listed["creation"])
 
 	status, _, bobsList := client.send(http.MethodGet, "coding-agent-keys", "", bob)

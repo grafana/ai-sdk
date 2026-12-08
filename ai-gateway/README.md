@@ -514,7 +514,7 @@ format, not the Gateway's.
 | Request size: 16 MiB | Grafana's plugin message size |
 | Requests running at once | Grafana |
 | Process memory | The container memory limit |
-| 10 live coding-agent keys per user; 10 key creations an hour per user and Gateway process; key expiry up to 365 days | Gateway |
+| 10 live coding-agent keys per user, checked before a key is created; key expiry up to 365 days | Gateway |
 | 8 provider attempts per request: a model's primary and fallbacks, or the provider keys a request brings for the selected provider | Gateway |
 | 16 MiB per decoded non-streamed provider response; for Bedrock, also applies to every error response | Gateway |
 | 16 MiB per native Bedrock ConverseStream event frame | Bedrock adapter |

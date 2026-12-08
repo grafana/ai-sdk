@@ -91,8 +91,6 @@ func New(t testing.TB, managedToken string, orgID int64) *Grafana {
 	mux.HandleFunc("GET /api/access-control/status", g.handle(g.status))
 	mux.HandleFunc("GET /api/serviceaccounts/search", g.handle(g.search))
 	mux.HandleFunc("POST /api/serviceaccounts", g.handle(g.createAccount))
-	mux.HandleFunc("GET /api/serviceaccounts/{id}", g.handle(g.getAccount))
-	mux.HandleFunc("DELETE /api/serviceaccounts/{id}", g.handle(g.deleteAccount))
 	mux.HandleFunc("GET /api/access-control/users/{id}/roles", g.handle(g.getRoles))
 	mux.HandleFunc("PUT /api/access-control/users/{id}/roles", g.handle(g.putRoles))
 	mux.HandleFunc("GET /api/serviceaccounts/{id}/tokens", g.handle(g.listTokens))
@@ -314,30 +312,6 @@ func (g *Grafana) account(w http.ResponseWriter, r *http.Request) (*Account, boo
 		return nil, false
 	}
 	return account, true
-}
-
-func (g *Grafana) getAccount(w http.ResponseWriter, r *http.Request) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if account, ok := g.account(w, r); ok {
-		respond(w, http.StatusOK, accountBody(account))
-	}
-}
-
-func (g *Grafana) deleteAccount(w http.ResponseWriter, r *http.Request) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	account, ok := g.account(w, r)
-	if !ok {
-		return
-	}
-	delete(g.accounts, account.ID)
-	for id, token := range g.tokens {
-		if token.AccountID == account.ID {
-			delete(g.tokens, id)
-		}
-	}
-	message(w, http.StatusOK, "Service account deleted")
 }
 
 func (g *Grafana) getRoles(w http.ResponseWriter, r *http.Request) {
