@@ -469,10 +469,11 @@ service accounts, including the keys it issues, anonymous viewers and services.
 
 For each user, the Gateway keeps one service account named
 `coding-agent-<user UID>`. A key is not tied to an agent: the same key works for
-Claude Code, OpenCode, Pi, Codex or any other client that sends a bearer token,
-and the Gateway does not know which one uses it. The account has the basic role
-None and exactly two roles: `aigateway:modelinvoker`, and a Gateway-only role that holds the app
-access permission for the Gateway plugin, which every call to the plugin needs.
+Claude Code, OpenCode, Pi, Codex or any other client that sends a bearer token.
+The Gateway does not bind a key to an agent, and it cannot authenticate which
+agent uses one. The account has the basic role None and exactly two roles:
+`aigateway:modelinvoker`, and a Gateway-only role that holds the app access
+permission for the Gateway plugin, which every call to the plugin needs.
 Before it creates a token, the Gateway checks the account's name, basic role,
 enabled state and roles, and refuses one an administrator changed.
 
@@ -496,7 +497,7 @@ response `no-store`.
 
 | Route | Purpose |
 |---|---|
-| `POST .../coding-agent-keys` | Create a key. The body is an optional JSON object with an optional `expiresInDays`, a whole number from 1 to 365. Without it the key does not expire. The `201` response carries the token in `key`, once, with the key's `id`, `createdAt`, `expiresAt` and `expired`, and the `serviceAccount`. |
+| `POST .../coding-agent-keys` | Create a key. The body is an optional JSON object with an optional `expiresInDays`, a whole number from 1 to 365. Without it the key does not expire. The `201` response carries the token in `key`, once, with the key's `id`, `createdAt`, `lastUsedAt` (always `null`), `expiresAt` and `expired`, and the `serviceAccount`. |
 | `GET .../coding-agent-keys` | List your own keys, newest first: `id`, `createdAt`, `lastUsedAt` where Grafana reports it, `expiresAt` and `expired`. The response also gives the `limits` and says in `creation` whether keys can be created and, if not, `reason`. |
 | `DELETE .../coding-agent-keys/{id}` | Revoke one of your keys, by the `id` from the list. `204` on success, `404` for any other ID, `400` for an ID that is not a positive number. |
 
@@ -505,7 +506,8 @@ response `no-store`.
 ```
 
 Send the create request with the content type `application/json`, and either an
-empty body or a JSON object; any other content type gets `415`.
+empty body or one JSON object; any other body gets `400` and any other content
+type gets `415`.
 
 Grafana updates a token's last use at most every five minutes. The Gateway
 never stores a token, so a lost key cannot be shown again: revoke it and create

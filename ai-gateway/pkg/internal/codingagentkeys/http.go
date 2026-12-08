@@ -1,6 +1,7 @@
 package codingagentkeys
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -133,9 +134,8 @@ func (h Handlers) Create() http.Handler {
 			writeJSON(w, http.StatusUnsupportedMediaType, errorDocument{Type: errorInvalidRequest, Message: "the request body must be application/json"})
 			return
 		}
-		var body createRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCreateBodyBytes)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, errorDocument{Type: errorInvalidRequest, Message: "the request body must be a JSON object with an optional expiresInDays"})
+		body, ok := readCreateRequest(w, r)
+		if !ok {
 			return
 		}
 		var expiresIn time.Duration
@@ -153,6 +153,26 @@ func (h Handlers) Create() http.Handler {
 		}
 		writeJSON(w, http.StatusCreated, createdDocument{keyDocument: documentOf(created.Key), Key: created.Secret, ServiceAccount: created.ServiceAccount})
 	})
+}
+
+// readCreateRequest reads the create body: empty, or one JSON object. Anything
+// else, such as whitespace alone, a value that is not an object or content after
+// the object, is refused.
+func readCreateRequest(w http.ResponseWriter, r *http.Request) (createRequest, bool) {
+	var body createRequest
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCreateBodyBytes))
+	if err == nil && len(raw) > 0 {
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || trimmed[0] != '{' {
+			err = errors.New("not an object")
+		} else {
+			err = json.Unmarshal(trimmed, &body)
+		}
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, errorDocument{Type: errorInvalidRequest, Message: "the request body must be empty or a JSON object with an optional expiresInDays"})
+		return createRequest{}, false
+	}
+	return body, true
 }
 
 // Revoke serves DELETE of one key by its ID.

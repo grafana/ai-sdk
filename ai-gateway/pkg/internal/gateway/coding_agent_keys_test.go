@@ -152,6 +152,11 @@ func TestCodingAgentKeys_ExpiryChoice(t *testing.T) {
 		"not whole":        `{"expiresInDays":1.5}`,
 		"not a number":     `{"expiresInDays":"30"}`,
 		"not JSON":         `expiresInDays=30`,
+		"whitespace only":  ` `,
+		"null":             `null`,
+		"an array":         `[]`,
+		"after the object": `{} x`,
+		"two objects":      `{}{}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			status, _, document := client.send(http.MethodPost, "coding-agent-keys", body, alice)
