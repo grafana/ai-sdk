@@ -17,10 +17,10 @@ from Claude Code.
    key; try again and update any agent using the old token.
 
 If you already have a Grafana service account token from this stack, select
-**Use an existing token** and paste it into **Service account token**. If key
-creation is unavailable, paste it directly into that field. The service account
-needs access to the Gateway app and permission to invoke catalogs. The page
-doesn't store a pasted token.
+**Use an existing token** and paste it into **Service account token**. If the
+page says **Key creation isn't available here**, paste it directly into that
+field. The service account needs access to the Gateway app and permission to
+invoke catalogs. The page doesn't store a pasted token.
 
 ## Configure and start Claude Code
 
