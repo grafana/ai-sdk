@@ -12,7 +12,7 @@
 {"type":"tool-input-delta","toolCallId":"call_5oreVR9RfE0Pzjat7wAJzFVz","inputTextDelta":"3"}
 {"type":"tool-input-delta","toolCallId":"call_5oreVR9RfE0Pzjat7wAJzFVz","inputTextDelta":"\"}"}
 {"type":"tool-input-available","toolCallId":"call_5oreVR9RfE0Pzjat7wAJzFVz","toolName":"lookup_data","input":{"query":"population of France 2023"},"providerMetadata":{"openai":{"itemId":"fc_0faba6d02c83bca2016a6ce04a0b9881a2908fdb6822fb37c2"}}}
-{"type":"tool-output-available","toolCallId":"call_5oreVR9RfE0Pzjat7wAJzFVz","output":{"value":68042591,"unit":"people","source":"2024 census estimate"},"providerMetadata":{"openai":{"itemId":"fc_0faba6d02c83bca2016a6ce04a0b9881a2908fdb6822fb37c2"}}}
+{"type":"tool-output-available","toolCallId":"call_5oreVR9RfE0Pzjat7wAJzFVz","output":{"source":"2024 census estimate","unit":"people","value":68042591},"providerMetadata":{"openai":{"itemId":"fc_0faba6d02c83bca2016a6ce04a0b9881a2908fdb6822fb37c2"}}}
 {"type":"finish-step"}
 {"type":"start-step"}
 {"type":"tool-input-start","toolCallId":"call_QFxf9QH6aPd6XTVcqjC5iGYV","toolName":"convert_number"}

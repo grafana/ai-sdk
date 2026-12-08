@@ -5,7 +5,7 @@
 {"type":"tool-input-delta","toolCallId":"toolu_01Us4QQMAxKPDVGJxK6YVLiK","inputTextDelta":"{\"city\": \"Berlin"}
 {"type":"tool-input-delta","toolCallId":"toolu_01Us4QQMAxKPDVGJxK6YVLiK","inputTextDelta":"\"}"}
 {"type":"tool-input-available","toolCallId":"toolu_01Us4QQMAxKPDVGJxK6YVLiK","toolName":"get_weather","input":{"city":"Berlin"},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
-{"type":"tool-output-available","toolCallId":"toolu_01Us4QQMAxKPDVGJxK6YVLiK","output":{"temperature":20,"conditions":"clear sky"},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
+{"type":"tool-output-available","toolCallId":"toolu_01Us4QQMAxKPDVGJxK6YVLiK","output":{"conditions":"clear sky","temperature":20},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
 {"type":"finish-step"}
 {"type":"start-step"}
 {"type":"custom","kind":"anthropic.message_start","providerMetadata":{"anthropic":{"id":"msg_011CdaZ9y1EBB2GwzBk5Csbi","model":"claude-sonnet-4-5-20250929","usage":{"service_tier":"standard","input_tokens":861,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":1,"inference_geo":"not_available"}}}}

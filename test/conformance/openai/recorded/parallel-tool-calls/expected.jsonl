@@ -6,8 +6,8 @@
 {"type":"tool-input-start","toolCallId":"call_77OXoVmgtBvmSoxoXoeD1PLj","toolName":"get_weather"}
 {"type":"tool-input-delta","toolCallId":"call_77OXoVmgtBvmSoxoXoeD1PLj","inputTextDelta":"{\"city\":\"London\"}"}
 {"type":"tool-input-available","toolCallId":"call_77OXoVmgtBvmSoxoXoeD1PLj","toolName":"get_weather","input":{"city":"London"},"providerMetadata":{"openai":{"itemId":"fc_0ba8840d156a7eaa016a6ce05202788192a11963b2a0dadb51"}}}
-{"type":"tool-output-available","toolCallId":"call_i2prFozWQPKmzkjYCTOyBzhm","output":{"temperature":28,"conditions":"humid and partly cloudy"},"providerMetadata":{"openai":{"itemId":"fc_0ba8840d156a7eaa016a6ce052026481929374f01d9e2906a1"}}}
-{"type":"tool-output-available","toolCallId":"call_77OXoVmgtBvmSoxoXoeD1PLj","output":{"temperature":16,"conditions":"mild and overcast"},"providerMetadata":{"openai":{"itemId":"fc_0ba8840d156a7eaa016a6ce05202788192a11963b2a0dadb51"}}}
+{"type":"tool-output-available","toolCallId":"call_i2prFozWQPKmzkjYCTOyBzhm","output":{"conditions":"humid and partly cloudy","temperature":28},"providerMetadata":{"openai":{"itemId":"fc_0ba8840d156a7eaa016a6ce052026481929374f01d9e2906a1"}}}
+{"type":"tool-output-available","toolCallId":"call_77OXoVmgtBvmSoxoXoeD1PLj","output":{"conditions":"mild and overcast","temperature":16},"providerMetadata":{"openai":{"itemId":"fc_0ba8840d156a7eaa016a6ce05202788192a11963b2a0dadb51"}}}
 {"type":"finish-step"}
 {"type":"start-step"}
 {"type":"text-start","id":"msg_0b10b6178926421c016a6ce0532420819fb144770c01e9ec53","providerMetadata":{"openai":{"itemId":"msg_0b10b6178926421c016a6ce0532420819fb144770c01e9ec53"}}}

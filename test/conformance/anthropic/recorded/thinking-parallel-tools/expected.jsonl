@@ -19,8 +19,8 @@
 {"type":"tool-input-delta","toolCallId":"toolu_01H4PmG4vKw4pE6gPU7NnZEK","inputTextDelta":"{\"city\": \"Rome"}
 {"type":"tool-input-delta","toolCallId":"toolu_01H4PmG4vKw4pE6gPU7NnZEK","inputTextDelta":"\"}"}
 {"type":"tool-input-available","toolCallId":"toolu_01H4PmG4vKw4pE6gPU7NnZEK","toolName":"get_weather","input":{"city":"Rome"},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
-{"type":"tool-output-available","toolCallId":"toolu_01Kpx6fhtzbVUhTLpK5xK5hw","output":{"temperature":32,"conditions":"sunny","weekend_forecast":"clear skies, 30-34C"},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
-{"type":"tool-output-available","toolCallId":"toolu_01H4PmG4vKw4pE6gPU7NnZEK","output":{"temperature":29,"conditions":"partly cloudy","weekend_forecast":"scattered showers, 25-30C"},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
+{"type":"tool-output-available","toolCallId":"toolu_01Kpx6fhtzbVUhTLpK5xK5hw","output":{"conditions":"sunny","temperature":32,"weekend_forecast":"clear skies, 30-34C"},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
+{"type":"tool-output-available","toolCallId":"toolu_01H4PmG4vKw4pE6gPU7NnZEK","output":{"conditions":"partly cloudy","temperature":29,"weekend_forecast":"scattered showers, 25-30C"},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
 {"type":"finish-step"}
 {"type":"start-step"}
 {"type":"custom","kind":"anthropic.message_start","providerMetadata":{"anthropic":{"id":"msg_011CdaZAU9g5betcxcg7Ebzz","model":"claude-sonnet-4-5-20250929","usage":{"service_tier":"standard","input_tokens":915,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":1,"inference_geo":"not_available"}}}}
