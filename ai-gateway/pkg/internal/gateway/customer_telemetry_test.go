@@ -3,9 +3,12 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/pem"
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -85,6 +88,40 @@ func TestGateway_CustomerTelemetryStartupPreservesInference(t *testing.T) {
 			for _, value := range []string{tokenCanary, readCanary} {
 				assert.NotContains(t, logs, value)
 			}
+		})
+	}
+}
+
+func TestGateway_CustomerTelemetryAPIAccessEnvironment(t *testing.T) {
+	cert := filepath.Join(t.TempDir(), "router.pem")
+	require.NoError(t, os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: endpointCertificate.Leaf.Raw}), 0600))
+
+	for _, tc := range []struct {
+		name      string
+		overrides map[string]string
+		active    bool
+	}{
+		{name: "DEV manifest", active: true},
+		{name: "empty preferred value uses legacy", overrides: map[string]string{"GF_API_ACCESS_ROUTER_URL": ""}, active: true},
+		{name: "preferred router wins", overrides: map[string]string{"GF_API_ACCESS_ROUTER_URL": "https://router.example", "API_ACCESS_ROUTER_URL": "invalid"}, active: true},
+		{name: "invalid preferred router fails closed", overrides: map[string]string{"GF_API_ACCESS_ROUTER_URL": "invalid"}},
+		{name: "legacy CA is required when configured", overrides: map[string]string{"API_ACCESS_CA_FILE": filepath.Join(t.TempDir(), "missing.pem")}},
+		{name: "legacy insecure TLS is rejected", overrides: map[string]string{"API_ACCESS_INSECURE_TLS": "true"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{
+				"GF_PLUGIN_CUSTOMER_TELEMETRY_TOKEN":        "fake-host-write-canary",
+				"GF_PLUGIN_CUSTOMER_TELEMETRY_OTLP_ORIGINS": "https://otlp.example",
+				"API_ACCESS_ROUTER_URL":                     "https://router.example",
+				"API_ACCESS_CA_FILE":                        cert,
+				"API_ACCESS_TOKEN_EXCHANGE_URL":             "http://signer.example/v1/sign-access-token",
+				"API_ACCESS_CAP_TOKEN":                      "fake-api-access-read-canary",
+			}
+			for key, value := range tc.overrides {
+				env[key] = value
+			}
+			h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{env: env})
+			assert.Equal(t, tc.active, h.gateway.sinks.customer != nil)
 		})
 	}
 }
