@@ -1,19 +1,19 @@
 upstream:
   repository: https://github.com/vercel/ai
-  commit: ed1948c4d7161029bbf053f118646d92d0447b50
+  commit: 768cd3ac4d4940cfe989a32d48dd3701d2ab835e
   packageSource: npm
-  verifiedAt: 2026-12-04
+  verifiedAt: 2026-12-08
 packages:
-  ai: 7.0.186
-  "@ai-sdk/anthropic": 4.0.112
-  "@ai-sdk/amazon-bedrock": 5.0.151
-  "@ai-sdk/gateway": 4.0.159
-  "@ai-sdk/google-vertex": 5.0.150
-  "@ai-sdk/openai": 4.0.126
-  "@ai-sdk/openai-compatible": 3.0.97
-  "@ai-sdk/provider": 4.0.39
-  "@ai-sdk/provider-utils": 5.0.86
-  "@ai-sdk/react": 4.0.191
+  ai: 7.1.1
+  "@ai-sdk/anthropic": 4.0.115
+  "@ai-sdk/amazon-bedrock": 5.0.155
+  "@ai-sdk/gateway": 4.0.163
+  "@ai-sdk/google-vertex": 5.0.155
+  "@ai-sdk/openai": 4.0.130
+  "@ai-sdk/openai-compatible": 3.0.100
+  "@ai-sdk/provider": 4.0.40
+  "@ai-sdk/provider-utils": 5.0.88
+  "@ai-sdk/react": 4.0.196
 verification:
   status: enforced
   conformanceScope: full
@@ -380,7 +380,7 @@ knownGaps:
     description: Go does not yet expose upstream's opt-in provider stream keep-alive
       part. Tracked by grafana/ai-sdk#810.
     providerShapeException:
-      version: 4.0.39
+      version: 4.0.40
       check: stream part
       direction: upstream-only
       value: ping
