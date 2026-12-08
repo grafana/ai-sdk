@@ -153,7 +153,7 @@
         "enabled": false
       },
       {
-        "description": "The AI Gateway frontend lint stack requires TypeScript below 6.1 (typescript-eslint), ESLint 9 (eslint-plugin-react) and @stylistic/eslint-plugin 5 (@grafana/eslint-config); hold these majors until it supports newer ones",
+        "description": "Hold major updates of the AI Gateway frontend lint stack: typescript-eslint supports TypeScript below 6.1, eslint-plugin-react supports ESLint up to 9, and @grafana/eslint-config sets a rule option that @stylistic/eslint-plugin 6 rejects",
         "matchManagers": ["npm"],
         "matchFileNames": ["ai-gateway/package.json"],
         "matchPackageNames": ["typescript", "eslint", "@stylistic/eslint-plugin"],
