@@ -454,7 +454,8 @@ even if discovery can't list them.
 
 A signed-in user who can invoke a stack catalog can manage their key at
 `/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/{namespace}/coding-agent-keys`.
-GET shows whether a key exists and its creation and last-used times. POST
+GET shows the creation and last-used times for an unexpired, non-revoked
+key. It does not check whether Grafana still lets the key invoke models. POST
 returns the new token once; save it securely and send it as the Grafana bearer
 token on catalog requests. DELETE revokes the key. Neither mutation takes a
 body. The account has basic role None, the model invoker role and access to the
@@ -467,7 +468,9 @@ retry creation; the old token no longer works. Avoid overlapping creates; the
 next successful create replaces any tokens they leave behind. Keys don't expire
 and losing catalog access doesn't revoke them. For offboarding, an
 administrator should find `coding-agent-<user UID>` in Grafana and revoke its
-tokens. Successful create and revoke operations are logged without the secret.
+tokens. Administrators can also revoke directly in Grafana if key management
+refuses an account because its roles changed. Successful create and revoke
+operations are logged without the secret.
 
 ### Enable key issuance
 
@@ -479,14 +482,15 @@ OSS cannot assign the required roles and returns `501 unsupported`; use a
 manually provisioned Grafana service account instead.
 
 In Cloud, the Gateway deployment must configure `grafana_com_api_url`
-(`GF_PLUGIN_GRAFANA_COM_API_URL`, base URL including `/api`) and
+(`GF_PLUGIN_GRAFANA_COM_API_URL`, HTTPS base URL including `/api`) and
 `grafana_com_api_token` (`GF_PLUGIN_GRAFANA_COM_API_TOKEN`, read-only instance
-lookup credential). It also needs `GF_API_ACCESS_TOKEN_EXCHANGE_URL` and
+lookup credential). The lookup must return an HTTPS stack URL. The Gateway
+also needs `GF_API_ACCESS_TOKEN_EXCHANGE_URL` and
 `GF_API_ACCESS_CAP_TOKEN` with exchange audience `grafana`. Without this
 configuration, key management returns `501 unsupported`.
 
-The issuer needs `serviceaccounts:create`, `serviceaccounts:read` and
-`serviceaccounts:write` on `serviceaccounts:*`, `users.roles:read` on
+The issuer needs unscoped `serviceaccounts:create`, plus
+`serviceaccounts:read` and `serviceaccounts:write` scoped to `serviceaccounts:*`, `users.roles:read` on
 `users:*`, and `users.roles:add` with `permissions:type:delegate`. To
 delegate the two roles, it also needs all of the model invoker's permissions
 and `plugins.app:access` on `plugins:id:grafana-aigateway-app`. The plugin

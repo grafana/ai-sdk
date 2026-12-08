@@ -17,7 +17,7 @@ import (
 )
 
 func TestManagedIssuer_AccountAndTokenOperations(t *testing.T) {
-	const prefix = "/grafana/api"
+	const prefix = "/grafana%20team/api"
 	var profileCalls atomic.Int32
 	mux := http.NewServeMux()
 	respond := func(pattern, document string) {
@@ -47,7 +47,7 @@ func TestManagedIssuer_AccountAndTokenOperations(t *testing.T) {
 		mux.ServeHTTP(w, r)
 	}))
 	defer server.Close()
-	s := New(ManagedIssuer(server.URL+"/grafana", "synthetic-managed", NewHTTPClient()), testGroup, testPlugin, slog.New(slog.DiscardHandler))
+	s := New(ManagedIssuer(server.URL+"/grafana%20team", "synthetic-managed", NewHTTPClient()), testGroup, testPlugin, slog.New(slog.DiscardHandler))
 	for _, ns := range []string{"default", "stacks-2"} {
 		_, err := s.View(t.Context(), ns, "alice")
 		require.ErrorIs(t, err, ErrPermissionDenied)

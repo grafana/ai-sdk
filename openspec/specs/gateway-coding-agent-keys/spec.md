@@ -13,8 +13,8 @@ The Gateway SHALL expose GET, POST and DELETE on `/apis/aigateway.ext.grafana.ap
 #### Scenario: No key or existing key
 
 - **WHEN** an authorized user views their key
-- **THEN** GET SHALL return 200 with `{"key":null}` if there is no usable key, or a key object with `createdAt` and nullable `lastUsedAt` timestamps
-- **AND** the result SHALL expose no token secret
+- **THEN** GET SHALL return 200 with `{"key":null}` if there is no unexpired, non-revoked token, or a key object with `createdAt` and nullable `lastUsedAt` timestamps
+- **AND** the result SHALL NOT expose a token secret or imply that the credential can currently invoke the Gateway
 
 #### Scenario: Refused caller
 
@@ -33,7 +33,7 @@ The Gateway SHALL use a Grafana service account with basic role None, the model 
 #### Scenario: Overlapping creates
 
 - **WHEN** concurrent creates leave multiple tokens
-- **THEN** GET SHALL show the newest usable token's metadata and the next successful create or revoke SHALL remove the old tokens
+- **THEN** GET SHALL show the newest unexpired, non-revoked token's metadata and the next successful create or revoke SHALL remove the old tokens
 
 ### Requirement: Key revocation
 
