@@ -60,7 +60,7 @@ func CompareScenario(tc TestCase, result ScenarioResult, requests []RequestSnaps
 		if gateway {
 			actualParts = withoutGatewayFinishOverview(actualParts)
 		}
-		if err := compareProviderParts(log, filepath.Join(dir, providerPartsFile), actualParts); err != nil {
+		if err := compareProviderParts(log, filepath.Join(dir, providerPartsFile), actualParts, providerPartsProviders[tc.Provider]); err != nil {
 			return nil, err
 		}
 	}
@@ -181,13 +181,11 @@ func withoutGatewayOverview(result map[string]any) map[string]any {
 	return result
 }
 
-func compareProviderParts(log *comparisonLog, path string, actual []providerPartsCall) error {
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return nil
-	} else if err != nil {
-		return err
-	}
+func compareProviderParts(log *comparisonLog, path string, actual []providerPartsCall, required bool) error {
 	expected, err := loadExpectedProviderParts(path)
+	if !required && os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

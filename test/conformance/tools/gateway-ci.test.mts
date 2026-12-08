@@ -17,6 +17,8 @@ test("gateway CI blocks the required conformance check without gating the plugin
   assert.equal(mise?.with?.cache, true);
   const vertex = job.steps.find((step: { run?: string }) => step.run === "mise run test-conformance-gateway-vertex");
   assert.equal(vertex?.name, "Vertex Gateway fixture replay");
+  const vertexTask = readFileSync(resolve(repository, "mise.toml"), "utf8").split("[tasks.test-conformance-gateway-vertex]")[1]?.split(/\n\[/)[0];
+  assert.match(vertexTask ?? "", /GATEWAY_REQUIRE_VERTEX_WITNESS=1/);
   const matrix = job.steps.find((step: { run?: string }) => step.run === "mise run test-conformance-gateway");
   assert.ok(matrix, "gateway job runs the full matrix");
   assert.equal(matrix.env?.AI_GATEWAY_VCS_REF, "${{ github.sha }}");

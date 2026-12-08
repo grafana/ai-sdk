@@ -54,6 +54,7 @@ export function reconcile(rows: Row[], results: RowResult[]): string[] {
   for (const result of results) {
     if (!expected.has(result.id)) errors.push(`unexpected result: ${result.id}`);
     if (seen.has(result.id)) errors.push(`duplicate result: ${result.id}`);
+    if (result.outcome === "passed" && !result.invoked) errors.push(`passed without client invocation: ${result.id}`);
     seen.add(result.id);
   }
   for (const id of expected) if (!seen.has(id)) errors.push(`missing result: ${id}`);

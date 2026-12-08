@@ -73,10 +73,10 @@ async function main() {
     if (bedrock) native = await startBedrockProxy(bridge, bedrock.url, bedrockCredentials);
     stack = await startStack({
       image, pluginDirectory, routes: [...routes.values()], native, signal: controller.signal,
+      trackSecrets: (...values) => { secrets.push(...values); },
       settingsSource: readFileSync(join(repository, "ai-gateway/provisioning/grafana.ini"), "utf8"),
       provisioningSource: readFileSync(join(repository, "ai-gateway/provisioning/plugins/apps.yaml"), "utf8"),
     });
-    secrets.push(stack.token, stack.adminPassword);
     report.metadata.boots = stack.boots;
     report.metadata.rejectedProviders = Object.fromEntries(stack.rejected);
     const admitted = new Set(stack.admitted.map(r => r.rowID));
@@ -104,11 +104,11 @@ async function main() {
         if (!admitted.has(row.id)) throw new Error("row is missing from the admitted gateway catalog");
         session = replay.activate(row.id, fixture);
         stage = "execution";
-        result.invoked = true;
         const input = { operation: "execute", directory: row.dir, testCase: row, baseURL: `${stack!.url}${routePrefix}`, token: stack!.token, modelID: target.modelID };
+        const options = { input, timeout: clientTimeout, signal: controller.signal, onSpawn: () => { result.invoked = true; } };
         const captured = row.client === "go"
-          ? await command(binary, [], { input, timeout: clientTimeout, signal: controller.signal })
-          : await command(process.execPath, ["--import", "tsx", join(tools, "gateway-typescript.mts")], { cwd: tools, input, timeout: clientTimeout, signal: controller.signal });
+          ? await command(binary, [], options)
+          : await command(process.execPath, ["--import", "tsx", join(tools, "gateway-typescript.mts")], { ...options, cwd: tools });
         stage = "harness";
         capture = JSON.parse(captured) as ScenarioResult;
         if (!Array.isArray(capture.chunks) || !Array.isArray(capture.usage)) throw new Error("invalid client capture");

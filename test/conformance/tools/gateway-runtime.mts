@@ -31,10 +31,11 @@ const provisioningMount = "/etc/grafana/provisioning";
 
 export type Run = typeof command;
 
-export function command(file: string, args: string[], options: { cwd?: string; input?: unknown; timeout?: number; signal?: AbortSignal; includeStderr?: boolean } = {}): Promise<string> {
+export function command(file: string, args: string[], options: { cwd?: string; input?: unknown; timeout?: number; signal?: AbortSignal; includeStderr?: boolean; onSpawn?: () => void } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const env = Object.fromEntries(["PATH", "HOME", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "GOTOOLCHAIN", "GOCACHE", "GOMODCACHE"].flatMap(key => process.env[key] ? [[key, process.env[key]!]] : []));
     const child = spawn(file, args, { cwd: options.cwd, detached: process.platform !== "win32", env: { ...env, GOWORK: "off" }, stdio: ["pipe", "pipe", "pipe"] });
+    if (options.onSpawn) child.once("spawn", options.onSpawn);
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let stdoutBytes = 0;
@@ -199,6 +200,7 @@ export interface StackOptions {
   provisioningSource: string;
   routes: Route[];
   native?: { proxy: string; ca: string; env: Record<string, string> };
+  trackSecrets?: (...secrets: string[]) => void;
   signal: AbortSignal;
   run?: Run;
   fetch?: typeof fetch;
@@ -207,7 +209,6 @@ export interface StackOptions {
 export interface Stack {
   url: string;
   token: string;
-  adminPassword: string;
   admitted: Route[];
   rejected: Map<string, ProviderRejection>;
   boots: Array<{ providers: string[]; outcome: string }>;
@@ -222,6 +223,8 @@ export async function startStack(options: StackOptions): Promise<Stack> {
   const directory = mkdtempSync(join(tmpdir(), "gateway-conformance-stack-"));
   const name = `conformance-grafana-${randomUUID()}`;
   const adminPassword = randomUUID();
+  const adminBasic = Buffer.from(`admin:${adminPassword}`).toString("base64");
+  options.trackSecrets?.(adminPassword, adminBasic);
   const rejected = new Map<string, ProviderRejection>();
   const boots: Stack["boots"] = [];
   let admitted = options.routes;
@@ -243,16 +246,19 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     for (;;) {
       const providers = [...new Set(admitted.map(r => r.provider))];
       if (!admitted.length) {
-        return { url: "", token: "", adminPassword, admitted, rejected, boots, logs: async () => "", alive: async () => false, close };
+        return { url: "", token: "", admitted, rejected, boots, logs: async () => "", alive: async () => false, close };
       }
       writeFileSync(join(directory, "aigateway/models.yaml"), catalog(admitted), { mode: 0o644 });
       running = true;
       await run("docker", ["run", "--detach", "--name", name, "--add-host", `${containerHost}:host-gateway`, "--publish", `127.0.0.1::${containerPort.split("/")[0]}`,
         "--env", `GF_PATHS_CONFIG=${settingsMount}`, "--env", `GF_SECURITY_ADMIN_PASSWORD=${adminPassword}`,
+        "--env", "HTTP_PROXY=", "--env", "http_proxy=", "--env", "https_proxy=",
+        "--env", "ALL_PROXY=", "--env", "all_proxy=",
+        "--env", `HTTPS_PROXY=${options.native?.proxy ?? ""}`,
+        "--env", `NO_PROXY=127.0.0.1,localhost,${containerHost}`,
+        "--env", `no_proxy=127.0.0.1,localhost,${containerHost}`,
         ...(options.native ? [
           "--env", `GF_PLUGINS_FORWARD_HOST_ENV_VARS=${pluginID}`,
-          "--env", `HTTPS_PROXY=${options.native.proxy}`,
-          "--env", `NO_PROXY=127.0.0.1,localhost,${containerHost}`,
           "--env", `SSL_CERT_FILE=${catalogMount}/replay-ca.pem`,
           ...Object.entries(options.native.env).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
         ] : []),
@@ -266,15 +272,21 @@ export async function startStack(options: StackOptions): Promise<Stack> {
       const url = await waitForGrafana(name, run, http, options.signal);
       if (url) {
         boots.push({ providers, outcome: "ready" });
-        const token = await serviceAccountToken(url, adminPassword, http);
+        const token = await serviceAccountToken(url, adminBasic, http);
+        options.trackSecrets?.(token);
         await waitForCatalog(url, token, admitted, http, options.signal);
         const alive = async () => {
           try {
             const state = await inspect(name, run);
-            return state.Running && (await http(`${url}/api/health`, { signal: AbortSignal.timeout(2_000) })).ok;
+            if (!state.Running) return false;
+            const response = await http(`${url}${routePrefix}/config`, {
+              headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(2_000),
+            });
+            await response.body?.cancel();
+            return response.ok;
           } catch { return false; }
         };
-        return { url, token, adminPassword, admitted, rejected, boots, logs: async (since, until) => bounded(await logs(since, until)), alive, close };
+        return { url, token, admitted, rejected, boots, logs: async (since, until) => bounded(await logs(since, until)), alive, close };
       }
       const output = await logs();
       const state = await inspect(name, run);
@@ -343,8 +355,8 @@ async function waitForGrafana(name: string, run: Run, http: typeof fetch, signal
   throw new Error("grafana readiness timed out");
 }
 
-async function serviceAccountToken(url: string, adminPassword: string, http: typeof fetch): Promise<string> {
-  const authorization = `Basic ${Buffer.from(`admin:${adminPassword}`).toString("base64")}`;
+async function serviceAccountToken(url: string, adminBasic: string, http: typeof fetch): Promise<string> {
+  const authorization = `Basic ${adminBasic}`;
   const post = async (path: string, body: unknown) => {
     const response = await http(`${url}${path}`, { method: "POST", headers: { authorization, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
     const text = await response.text();
@@ -352,7 +364,9 @@ async function serviceAccountToken(url: string, adminPassword: string, http: typ
     return JSON.parse(text);
   };
   const account = await post("/api/serviceaccounts", { name: "conformance", role: "Viewer" }) as { id: number };
-  return (await post(`/api/serviceaccounts/${account.id}/tokens`, { name: "conformance" }) as { key: string }).key;
+  const { key } = await post(`/api/serviceaccounts/${account.id}/tokens`, { name: "conformance" }) as { key?: string };
+  if (typeof key !== "string" || !key) throw new Error("Grafana did not issue a service-account token");
+  return key;
 }
 
 async function waitForCatalog(url: string, token: string, routes: Route[], http: typeof fetch, signal: AbortSignal) {

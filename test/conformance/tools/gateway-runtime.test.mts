@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
 import { catalog, command, grafanaSettings, providerRejection, route, routePrefix, StackError, startStack, type Route, type Run } from "./gateway-runtime.mts";
+import { redactReplaySecrets } from "./gateway-native-replay.mts";
 
 test("commands fail on exit, timeout, cancellation and excessive output", async () => {
   assert.equal(await command(process.execPath, ["-e", "process.stdout.write('ok')"]), "ok");
@@ -15,6 +16,15 @@ test("commands fail on exit, timeout, cancellation and excessive output", async 
   await assert.rejects(command(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { signal: controller.signal }), /canceled/);
   await assert.rejects(command(process.execPath, ["-e", "process.stdout.write('x'.repeat(5*1024*1024))"]), /exceeded limit/);
   assert.equal(await command(process.execPath, ["-e", "process.stderr.write('evidence')"], { includeStderr: true }), "evidence");
+});
+
+test("only a successfully spawned subprocess counts as a client invocation", async () => {
+  let invoked = 0;
+  const onSpawn = () => { invoked++; };
+  await assert.rejects(command("missing-gateway-replay-executable", [], { onSpawn }), /ENOENT/);
+  assert.equal(invoked, 0);
+  await assert.rejects(command(process.execPath, ["-e", "process.exit(7)"], { onSpawn }), /exited 7/);
+  assert.equal(invoked, 1);
 });
 
 test("command captures UTF-8 across subprocess writes", async () => {
@@ -169,6 +179,69 @@ test("native replay overrides Docker proxy bypass rules", () => withPlugin(async
       `HTTPS_PROXY=${native.proxy}`, "NO_PROXY=127.0.0.1,localhost,host.docker.internal", "AWS_EC2_METADATA_DISABLED=true",
     ]) assert.ok(run.includes(item), item);
   } finally { await stack.close(); }
+}));
+
+test("filtered replay avoids ambient proxies and probes mounted plugin liveness", () => withPlugin(async pluginDirectory => {
+  const fake = fakeStack([{ running: true }]);
+  const selected = routes.slice(0, 1);
+  fake.setCatalog(selected);
+  let online = true;
+  const http: typeof fetch = async (input, init) => {
+    if (new URL(String(input)).pathname === `${routePrefix}/config`) {
+      assert.deepEqual(init?.headers, { authorization: "Bearer service-token" });
+      if (!online) return new Response(null, { status: 503 });
+    }
+    return fake.http(input, init);
+  };
+  const stack = await startStack({ image: "grafana", pluginDirectory, settingsSource, provisioningSource: "apps", routes: selected, signal: new AbortController().signal, run: fake.run, fetch: http });
+  try {
+    const run = fake.calls.find(args => args[0] === "run")!;
+    const vars = run.flatMap((arg, index) => arg === "--env" ? [run[index + 1]] : []);
+    for (const proxy of ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]) {
+      assert.ok(vars.includes(`${proxy}=`), proxy);
+    }
+    for (const bypass of ["NO_PROXY", "no_proxy"]) assert.ok(vars.includes(`${bypass}=127.0.0.1,localhost,host.docker.internal`));
+    assert.equal(await stack.alive(), true);
+    online = false;
+    assert.equal(await stack.alive(), false);
+  } finally { await stack.close(); }
+}));
+
+test("credentials are registered before startup errors are saved", () => withPlugin(async pluginDirectory => {
+  const fake = fakeStack([{ running: true }]);
+  const controller = new AbortController();
+  const secrets: string[] = [];
+  let password = "";
+  let basic = "";
+  const token = "service-token";
+  const run: Run = async (file, args, options) => {
+    if (args[0] === "run") {
+      const flag = args.find(value => value.startsWith("GF_SECURITY_ADMIN_PASSWORD="));
+      password = flag!.slice("GF_SECURITY_ADMIN_PASSWORD=".length);
+    }
+    if (args[0] === "logs") return `${password} Basic ${basic} Bearer ${token}`;
+    return fake.run(file, args, options);
+  };
+  const http: typeof fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/api/serviceaccounts") basic = (init?.headers as Record<string, string>).authorization.slice("Basic ".length);
+    if (path === `${routePrefix}/config`) {
+      controller.abort();
+      throw new Error(`catalog failed with Bearer ${token}`);
+    }
+    return fake.http(input, init);
+  };
+  await assert.rejects(
+    startStack({ image: "grafana", pluginDirectory, settingsSource, provisioningSource: "apps", routes, trackSecrets: (...values) => { secrets.push(...values); }, signal: controller.signal, run, fetch: http }),
+    error => {
+      assert.ok(error instanceof StackError);
+      assert.ok(password && basic);
+      const sanitized = redactReplaySecrets(JSON.stringify({ error: error.message, ...error.evidence }), secrets);
+      assert.ok(!sanitized.includes(password) && !sanitized.includes(basic) && !sanitized.includes(token));
+      assert.match(sanitized, /catalog failed with Bearer <redacted>/);
+      return true;
+    },
+  );
 }));
 
 test("stack with every provider rejected does not boot again", () => withPlugin(async pluginDirectory => {

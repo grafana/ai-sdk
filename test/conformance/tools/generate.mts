@@ -42,6 +42,7 @@ async function generateExpected(tc: TestCase) {
   const replay = await startReplay(tc);
   try {
     const result = await executeScenario(tc, createModel(tc.provider, cfg.model, replay.url));
+    replay.deactivate();
     if (replay.errors.length) throw new Error(replay.errors.join("\n"));
     if (Boolean(result.error) !== Boolean(cfg.expectStreamError)) throw new Error(result.error ?? "expected a stream error");
     if (cfg.expectOutputValidationError && (result.outputFailure !== "schema-validation" || result.object !== null)) {

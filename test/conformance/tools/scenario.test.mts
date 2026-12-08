@@ -41,6 +41,7 @@ test("extracted TypeScript execution reproduces all direct goldens without writi
         const cfg = loadConfig(tc.dir);
         const result = await executeScenario(tc, createModel(tc.provider, cfg.model, replay.url), AbortSignal.timeout(15_000));
         const errors = JSON.parse(await command(binary, [], { input: { operation: "compare", testCase: tc, result, requests: replay.requests } }));
+        replay.deactivate();
         assert.deepEqual(errors, []);
         assert.deepEqual(replay.errors, []);
         assert.equal(digest(), before);

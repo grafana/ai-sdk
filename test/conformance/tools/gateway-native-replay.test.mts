@@ -17,6 +17,14 @@ test("Bedrock replay requires the regional SigV4 scope and fixture session token
   const body = Buffer.from("{}");
   checkBedrockRequest(request, body, credentials);
   assert.throws(() => checkBedrockRequest(request, Buffer.from('{"changed":true}'), credentials), /Bedrock replay expected/);
+  for (const [date, signedHeaders, signature] of [
+    ["20261207bad", "host;x-amz-date;x-amz-security-token", "c555d1f40fd4cb529d9b6698d9c1170a92d36f7f828200b229f5533371347610"],
+    ["20261207T120000Z", "x-amz-security-token;host;x-amz-date", "1753aaf2bba747cefd6b142384ddc0dd446b99ec3e444bae046626b6faf7d17f"],
+    ["20261207T120000Z", "host;host;x-amz-date;x-amz-security-token", "e07adffa6c0fd197f92613999cb6db67abd75d99d67136611c5ac324b8210a26"],
+  ]) {
+    const authorization = headers.authorization.replace(/SignedHeaders=.*$/, `SignedHeaders=${signedHeaders}, Signature=${signature}`);
+    assert.throws(() => checkBedrockRequest({ ...request, headers: { ...headers, authorization, "x-amz-date": date } }, body, credentials), /Bedrock replay expected/);
+  }
   for (const change of [
     { host: "bedrock.us-east-2.amazonaws.com" },
     { authorization: `Bearer ${credentials.AWS_SESSION_TOKEN}` },
