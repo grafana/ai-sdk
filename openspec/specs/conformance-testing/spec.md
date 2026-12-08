@@ -1179,6 +1179,7 @@ The gateway suite SHALL produce a machine-readable report and human-readable sum
 - **WHEN** several scenarios fail for different reasons
 - **THEN** the suite attempts all independently runnable rows without fail-fast
 - **AND** reports totals and per-provider/per-client results with available diffs
+- **AND** replay, comparator, and log diagnostics SHALL be retained without replacing an earlier primary row failure stage
 
 #### Scenario: Global infrastructure failure
 - **WHEN** stack startup infrastructure or the runner fails before all rows can execute

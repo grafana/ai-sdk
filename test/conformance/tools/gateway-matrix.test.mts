@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { discoverMatrix, reconcile, runMatrix, type RowResult } from "./gateway-matrix.mts";
+import { addRowErrors, discoverMatrix, parseComparisonErrors, reconcile, runMatrix, type RowResult, type Stage } from "./gateway-matrix.mts";
 
 test("matrix discovers all providers and categories without a capabilities list", () => {
   const root = mkdtempSync(join(tmpdir(), "gateway-inventory-"));
@@ -58,6 +58,30 @@ test("matrix rejects empty, missing, duplicate and foreign results", () => {
     assert.match(reconcile(rows, [{ ...results[0], invoked: false }, results[1]]).join(), /passed without client invocation/);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("comparator output must be an array of diagnostic strings", () => {
+  assert.deepEqual(parseComparisonErrors("[]"), []);
+  assert.deepEqual(parseComparisonErrors('["request differs"]'), ["request differs"]);
+  for (const malformed of ["{}", "null", '"[]"', "[1]", "[null]"]) {
+    assert.throws(() => parseComparisonErrors(malformed), /invalid comparison output/);
+  }
+});
+
+test("row summary keeps its primary failure stage and all later diagnostics", () => {
+  for (const tc of [
+    { cause: "provider-setup", first: "catalog rejected" },
+    { cause: "execution", first: "client exited" },
+    { cause: "comparison", first: "request differs from golden" },
+    { cause: "harness", first: "comparator did not run" },
+  ] satisfies Array<{ cause: Stage; first: string }>) {
+    const row: RowResult = { id: "unit/go", name: "unit", dir: ".", provider: "bedrock", client: "go", outcome: "failed", stage: "harness", invoked: false, errors: [] };
+    addRowErrors(row, "comparison", []);
+    addRowErrors(row, tc.cause, [tc.first]);
+    addRowErrors(row, "harness", ["replay incomplete", "log collection failed"]);
+    assert.equal(row.stage, tc.cause);
+    assert.deepEqual(row.errors, [tc.first, "replay incomplete", "log collection failed"]);
   }
 });
 
