@@ -1,22 +1,27 @@
 #!/usr/bin/env tsx
 
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import {
   createServer,
   request as httpRequest,
+  type IncomingHttpHeaders,
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
 import { request as httpsRequest } from "node:https";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
@@ -24,6 +29,9 @@ import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { convertToModelMessages, streamText, stepCountIs } from "ai";
 import { captureBedrockFixture } from "./bedrock-framing.mts";
+import { replayInputFiles } from "./replay.mts";
+import { discoverChatCases, checkChatCapture } from "./gateway-inbound-scenarios.mts";
+import { acquisitionFiles, acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile, digest, officialProfile, officialProfileRoot, profile } from "./official-profile.mts";
 import {
   type RequestSnapshot,
   type TestCase,
@@ -43,10 +51,12 @@ const CONFORMANCE_ROOT = resolve(__dirname, "..");
 
 // --- Provider Base URLs ---
 
+const openAIOrigin = "https://api.openai.com";
+
 const PROVIDER_BASE_URLS: Record<string, string> = {
   anthropic: "https://api.anthropic.com",
-  openai: "https://api.openai.com",
-  "openai-compatible": process.env.OPENAI_COMPATIBLE_BASE_URL ?? "https://api.openai.com",
+  openai: openAIOrigin,
+  "openai-compatible": openAIOrigin,
   // Bedrock uses a different recording path (custom fetch wrapper) because
   // SigV4 signing depends on the exact URL hostname. The proxy approach
   // breaks signing; see startBedrockFetchCapture below.
@@ -54,78 +64,127 @@ const PROVIDER_BASE_URLS: Record<string, string> = {
 
 // --- Recording Proxy ---
 
-async function startRecordingProxy(
-  providerName: string,
-  onResponse: (index: number, body: string) => void,
-  onRequest: (index: number, request: RequestSnapshot) => void,
-): Promise<{ port: number; close: () => Promise<void> }> {
-  let callIndex = 0;
-  const targetBase = PROVIDER_BASE_URLS[providerName];
-  if (!targetBase) throw new Error(`No base URL for provider: ${providerName}`);
+export function compatibleRecordingEndpoint(env: NodeJS.ProcessEnv) {
+  let url: URL;
+  try { url = new URL(env.OPENAI_COMPATIBLE_BASE_URL ?? openAIOrigin); }
+  catch { throw new Error("invalid OpenAI-compatible recording endpoint"); }
+  if (url.protocol !== "https:" || url.username || url.password || !["/", "/v1", "/v1/"].includes(url.pathname) || url.search || url.hash) {
+    throw new Error("OpenAI-compatible recording requires an HTTPS provider origin, optionally ending in /v1, without query, fragment or credentials");
+  }
+  const apiKey = env.OPENAI_COMPATIBLE_API_KEY || (url.origin === openAIOrigin ? env.OPENAI_API_KEY : undefined);
+  if (!apiKey) throw new Error("OpenAI-compatible recording requires OPENAI_COMPATIBLE_API_KEY (OPENAI_API_KEY is only valid for api.openai.com)");
+  return { target: url.origin, apiKey };
+}
 
-  const targetURL = new URL(targetBase);
+export async function startRecordingProxy({ provider, onResponse, onRequest, target = PROVIDER_BASE_URLS[provider], official }: {
+  provider: string;
+  onResponse: (index: number, body: Buffer) => void;
+  onRequest: (index: number, request: RequestSnapshot) => void;
+  target?: string;
+  official?: { proxyToken: string; apiKey: string; request: Record<string, unknown> };
+}) {
+  let callIndex = 0;
+  let providerStatus: number | undefined;
+  const errors: string[] = [];
+  if (!target) throw new Error(`No base URL for provider: ${provider}`);
+  const targetURL = new URL(target);
+  if (targetURL.protocol !== "https:" && targetURL.protocol !== "http:") throw new Error("recording requires an HTTP(S) provider endpoint");
+  if (official && (targetURL.href !== openAIOrigin + "/" || provider !== "openai-compatible")) {
+    throw new Error("official Chat capture requires the approved OpenAI HTTPS endpoint");
+  }
 
   const server = createServer(
     (clientReq: IncomingMessage, clientRes: ServerResponse) => {
       const currentIndex = callIndex++;
       const requestChunks: Buffer[] = [];
 
+      clientReq.on("error", () => { errors.push(`recording request ${currentIndex + 1} was interrupted`); clientRes.destroy(); });
       clientReq.on("data", (chunk: Buffer) => requestChunks.push(chunk));
       clientReq.on("end", () => {
-        const requestBody = Buffer.concat(requestChunks);
+        const sdkBody = Buffer.concat(requestChunks);
+        const requestBody = official ? Buffer.from(JSON.stringify(official.request)) : sdkBody;
 
+        const headers: IncomingHttpHeaders = official ? {
+          authorization: `Bearer ${official.apiKey}`, "content-type": "application/json", "content-length": String(requestBody.length),
+        } : { ...clientReq.headers };
+        delete headers.host;
+        delete headers["accept-encoding"];
+        headers.host = targetURL.host;
         try {
-          onRequest(
-            currentIndex,
-            normalizeRequestSnapshot(providerName, clientReq, requestBody.toString("utf8")),
-          );
+          const snapshot = normalizeRequestSnapshot(provider, { method: clientReq.method, url: clientReq.url, headers }, requestBody.toString("utf8"));
+          if (official && (currentIndex !== 0 || clientReq.method !== "POST" || clientReq.url !== "/v1/chat/completions" ||
+              clientReq.headers.authorization !== `Bearer ${official.proxyToken}` || !isDeepStrictEqual(JSON.parse(sdkBody.toString("utf8")), official.request))) {
+            throw new Error("official Chat request did not match the authorized single request");
+          }
+          onRequest(currentIndex, snapshot);
         } catch (err) {
+          errors.push(String(err));
           clientRes.writeHead(400);
-          clientRes.end(`Invalid request snapshot: ${err}`);
+          clientRes.end("Invalid request snapshot");
           return;
         }
 
         const isHttps = targetURL.protocol === "https:";
         const reqFn = isHttps ? httpsRequest : httpRequest;
 
-        const headers = { ...clientReq.headers };
-        delete headers.host;
-        delete headers["accept-encoding"];
-        headers.host = targetURL.host;
-
         const proxyReq = reqFn(
           {
             hostname: targetURL.hostname,
             port: targetURL.port || (isHttps ? 443 : 80),
-            path: clientReq.url ?? "",
+            path: official ? "/v1/chat/completions" : clientReq.url ?? "",
             method: clientReq.method,
             headers,
+            ...(official ? { rejectUnauthorized: true } : {}),
           },
           (proxyRes) => {
+            const status = proxyRes.statusCode ?? 0;
+            if (official) providerStatus = status;
+            if (status >= 300 && status < 400) {
+              errors.push(`provider redirect refused (HTTP ${status})`);
+              proxyRes.destroy();
+              clientRes.writeHead(502).end("Provider redirect refused");
+              return;
+            }
+            if (official && (status !== 200 || proxyRes.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() !== "text/event-stream")) {
+              errors.push("provider did not return a successful Chat stream");
+              proxyRes.destroy();
+              clientRes.writeHead(502).end("Provider did not return a successful Chat stream");
+              return;
+            }
             const responseChunks: Buffer[] = [];
 
             clientRes.writeHead(
-              proxyRes.statusCode ?? 200,
+              proxyRes.statusCode ?? 502,
               proxyRes.headers
             );
+            proxyRes.on("error", () => { errors.push(`provider response ${currentIndex + 1} was interrupted`); clientRes.destroy(); });
 
+            if (official) {
+              relayOfficialStream(proxyRes, clientRes, body => onResponse(currentIndex, body), error => errors.push(error));
+              return;
+            }
             proxyRes.on("data", (chunk: Buffer) => {
               responseChunks.push(chunk);
               clientRes.write(chunk);
             });
 
             proxyRes.on("end", () => {
+              const body = Buffer.concat(responseChunks);
+              const lines = extractDataLines(body.toString("utf8"));
+              onResponse(currentIndex, Buffer.from(lines.join("\n") + "\n"));
               clientRes.end();
-              const lines = extractDataLines(Buffer.concat(responseChunks).toString("utf8"));
-              onResponse(currentIndex, lines.join("\n") + "\n");
             });
           }
         );
 
-        proxyReq.on("error", (err) => {
-          console.error(`  Proxy error: ${err.message}`);
-          clientRes.writeHead(502);
-          clientRes.end("Proxy error");
+        proxyReq.on("error", err => {
+          const code = (err as NodeJS.ErrnoException).code;
+          errors.push(`provider connection failed${code && /^[A-Z0-9_]+$/.test(code) ? ` (${code})` : ""}`);
+          if (clientRes.headersSent) clientRes.destroy();
+          else clientRes.writeHead(502).end("Proxy error");
+        });
+        clientRes.on("close", () => {
+          if (!clientRes.writableFinished) proxyReq.destroy();
         });
 
         proxyReq.write(requestBody);
@@ -134,23 +193,68 @@ async function startRecordingProxy(
     }
   );
 
-  return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address() as { port: number };
-      resolve({
-        port: addr.port,
-        close: () => new Promise<void>((r) => server.close(() => r())),
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => { server.removeListener("error", reject); resolve(); });
+  });
+  const { port } = server.address() as { port: number };
+  let closed: Promise<void> | undefined;
+  return {
+    port, errors,
+    get requestCount() { return callIndex; },
+    get providerStatus() { return providerStatus; },
+    close: () => closed ??= new Promise<void>((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+      if (official) server.closeAllConnections();
+    }),
+  };
+}
+
+export function relayOfficialStream(upstream: IncomingMessage, sdk: ServerResponse, capture: (body: Buffer) => void, fail: (error: string) => void) {
+  const chunks: Buffer[] = [];
+  let length = 0;
+  upstream.on("data", (chunk: Buffer) => {
+    length += chunk.length;
+    if (length > 128 * 1024) {
+      fail("official Chat response exceeded the capture limit");
+      upstream.destroy();
+      sdk.destroy();
+      return;
+    }
+    chunks.push(chunk);
+  });
+  upstream.on("end", () => {
+    const body = Buffer.concat(chunks);
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body);
+      const blocks = text.split(/\r?\n\r?\n/);
+      if (/\r(?!\n)|(?:^|\n)\uFEFF/.test(text) || blocks.pop() !== "") throw new Error("unsupported Chat SSE framing");
+      const data = blocks.flatMap(block => {
+        const fields = block.split(/\r?\n/).filter(line => line === "data" || line.startsWith("data:"));
+        if (!fields.length) return [];
+        if (fields.length !== 1 || !fields[0].startsWith("data: ")) throw new Error("unsupported Chat SSE data event");
+        return [fields[0].slice(6).trim()];
       });
-    });
+      if (!upstream.complete || data.length < 2 || data.at(-1) !== "[DONE]" || data.indexOf("[DONE]") !== data.length - 1) {
+        throw new Error("expected one terminal Chat SSE sentinel");
+      }
+      const lines = data.slice(0, -1);
+      for (const line of lines) JSON.parse(line);
+      capture(Buffer.from(lines.join("\n") + "\n"));
+      sdk.end(body);
+    } catch {
+      fail("official Chat stream did not complete native SSE capture");
+      sdk.destroy();
+    }
   });
 }
 
+function sseDataLines(sseBody: string): string[] {
+  return sseBody.split("\n").filter(line => line.startsWith("data: ")).map(line => line.slice(6).trim()).filter(Boolean);
+}
+
 function extractDataLines(sseBody: string): string[] {
-  return sseBody
-    .split("\n")
-    .filter((line) => line.startsWith("data: "))
-    .map((line) => line.slice(6).trim())
-    .filter((line) => line !== "[DONE]" && line !== "");
+  return sseDataLines(sseBody).filter(line => line !== "[DONE]");
 }
 
 // makeBedrockFetchTap returns a fetch implementation that delegates to the
@@ -328,37 +432,35 @@ function normalizeRecordingSnapshot(
   return normalizeRecordingValue(snapshot, replacements) as RequestSnapshot;
 }
 
-export function commitRecording(dir: string, writeStagedFiles: (stageDir: string) => void): void {
+export function commitRecording(dir: string, writeStagedFiles: (stageDir: string) => void, operation: "stream" | "acquisition" = "stream"): void {
   const stageDir = mkdtempSync(join(dir, ".recording-"));
   const backupDir = join(stageDir, "backup");
   const managedFilePattern = /^(?:input(?:-\d+)?\.chunks\.txt|expected\.jsonl|expected-requests\.jsonl)$/;
+  const managed = (name: string) => operation === "acquisition" ? acquisitionFiles.includes(name) : managedFilePattern.test(name);
   let removeStage = true;
 
   try {
     writeStagedFiles(stageDir);
-    const stagedNames = readdirSync(stageDir).filter(name => managedFilePattern.test(name));
-    const stagedInputs = stagedNames.filter(name => /^input(?:-\d+)?\.chunks\.txt$/.test(name));
-    const hasSingleInput = stagedInputs.includes("input.chunks.txt");
-    const numberedInputs = stagedInputs
-      .map(name => /^input-(\d+)\.chunks\.txt$/.exec(name))
-      .filter((match): match is RegExpExecArray => match !== null)
-      .map(match => Number(match[1]))
-      .sort((a, b) => a - b);
-    const hasContiguousNumberedInputs =
-      numberedInputs.length > 0 &&
-      numberedInputs.every((number, index) => number === index + 1);
-    if (
-      !stagedNames.includes("expected.jsonl") ||
-      !stagedNames.includes("expected-requests.jsonl") ||
-      stagedInputs.length === 0 ||
-      (hasSingleInput && numberedInputs.length > 0) ||
-      (!hasSingleInput && !hasContiguousNumberedInputs)
-    ) {
-      throw new Error("recording did not stage a complete fixture set");
+    const staged = readdirSync(stageDir, { withFileTypes: true }).filter(entry => managed(entry.name));
+    const stagedNames = staged.map(entry => entry.name);
+    try {
+      const inputs = replayInputFiles(stageDir);
+      const complete = operation === "acquisition"
+        ? acquisitionFiles.every(name => stagedNames.includes(name))
+        : stagedNames.includes("expected.jsonl") && stagedNames.includes("expected-requests.jsonl");
+      if (inputs[0] === "input.response.json" || staged.some(entry => !entry.isFile()) || !complete) {
+        throw new Error(`fixture inputs or expectations do not match operation: ${operation}`);
+      }
+    } catch (cause) {
+      throw new Error("recording did not stage a complete fixture set", { cause });
     }
 
     mkdirSync(backupDir);
-    const existingNames = readdirSync(dir).filter(name => managedFilePattern.test(name));
+    const existing = readdirSync(dir);
+    if (operation === "acquisition" && existing.some(name => name !== "config.yaml" && name !== basename(stageDir))) {
+      throw new Error("official acquisition requires a fresh case directory; refusing to replace evidence");
+    }
+    const existingNames = existing.filter(managed);
     const movedBackups: string[] = [];
     const committed: string[] = [];
     try {
@@ -397,33 +499,34 @@ export function commitRecording(dir: string, writeStagedFiles: (stageDir: string
     }
   } finally {
     if (removeStage) {
-      rmSync(stageDir, { force: true, recursive: true });
+      try { rmSync(stageDir, { force: true, recursive: true }); }
+      catch { console.warn(`recording staging cleanup failed; files remain in ${stageDir}`); }
     }
   }
 }
 
-export async function recordTestCase(tc: TestCase): Promise<void> {
-  const resolved = resolveRecordingPlaceholders(loadConfig(tc.dir));
-  const cfg = {
-    ...resolved.value,
-    maxRetries: resolved.value.maxRetries ?? 0,
-  };
-
-  if (cfg.operation === "generate") {
-    throw new Error("recording operation: generate is not supported");
+export async function recordTestCase(tc: TestCase, env = process.env): Promise<void> {
+  const config = loadConfig(tc.dir);
+  if (tc.provider === "openai-compatible" && Object.keys(config.headers ?? {}).some(name => name.toLowerCase() === "authorization")) {
+    throw new Error("compatible recording does not accept Authorization overrides in fixture headers");
   }
+  const resolved = resolveRecordingPlaceholders(config);
+  if (resolved.value.operation === "generate") throw new Error("recording operation: generate is not supported");
+  const cfg = { ...resolved.value, maxRetries: resolved.value.maxRetries ?? 0 };
   if (!cfg.prompt && !cfg.messages && !cfg.uiMessages) {
     console.error(`  SKIP: no prompt or messages in config (required for recording)`);
     return;
   }
 
-  const fixtures: Map<number, string> = new Map();
+  const compatible = tc.provider === "openai-compatible" ? compatibleRecordingEndpoint(env) : undefined;
+  const fixtures = new Map<number, Buffer>();
   const requestSnapshots: Map<number, RequestSnapshot> = new Map();
 
   let port = 0;
   let close: () => Promise<void> = async () => {};
   let waitForCaptures: () => Promise<void> = async () => {};
   let bedrockFetch: typeof fetch | undefined;
+  let proxy: Awaited<ReturnType<typeof startRecordingProxy>> | undefined;
   const bedrockAbort = tc.provider === "bedrock" ? new AbortController() : undefined;
   const captureFailure = bedrockAbort ? Promise.withResolvers<never>() : undefined;
   if (bedrockAbort && captureFailure) {
@@ -431,7 +534,7 @@ export async function recordTestCase(tc: TestCase): Promise<void> {
     // the signature to the URL host. Use a fetch tap instead.
     const tap = makeBedrockFetchTap(
       (index, body) => {
-        fixtures.set(index, body);
+        fixtures.set(index, Buffer.from(body));
       },
       (index, request) => {
         requestSnapshots.set(
@@ -448,18 +551,11 @@ export async function recordTestCase(tc: TestCase): Promise<void> {
     bedrockFetch = tap.fetch;
     waitForCaptures = tap.waitForCaptures;
   } else {
-    const proxy = await startRecordingProxy(
-      tc.provider,
-      (index, body) => {
-        fixtures.set(index, body);
-      },
-      (index, request) => {
-        requestSnapshots.set(
-          index,
-          normalizeRecordingSnapshot(request, resolved.replacements),
-        );
-      }
-    );
+    proxy = await startRecordingProxy({
+      provider: tc.provider, target: compatible?.target,
+      onResponse: (index, body) => { fixtures.set(index, body); },
+      onRequest: (index, request) => { requestSnapshots.set(index, normalizeRecordingSnapshot(request, resolved.replacements)); },
+    });
     port = proxy.port;
     close = proxy.close;
   }
@@ -495,7 +591,7 @@ export async function recordTestCase(tc: TestCase): Promise<void> {
         const provider = createOpenAICompatible({
           name: "openai-compatible",
           baseURL: `http://127.0.0.1:${p}/v1`,
-          apiKey: process.env.OPENAI_COMPATIBLE_API_KEY ?? process.env.OPENAI_API_KEY ?? "",
+          apiKey: compatible?.apiKey ?? "",
           includeUsage: true,
           supportsStructuredOutputs: true,
         });
@@ -542,10 +638,10 @@ export async function recordTestCase(tc: TestCase): Promise<void> {
     if (captureFailure) await Promise.race([collect(), captureFailure.promise]);
     else await collect();
 
-    if (fixtures.size !== requestSnapshots.size) {
-      throw new Error(
-        `Captured ${fixtures.size} response(s) for ${requestSnapshots.size} request(s)`,
-      );
+    if (proxy?.errors.length) throw new Error(proxy.errors.join("; "));
+    const arrived = proxy?.requestCount ?? requestSnapshots.size;
+    if (fixtures.size !== requestSnapshots.size || arrived !== requestSnapshots.size) {
+      throw new Error(`Recording observed ${arrived} arrivals, ${requestSnapshots.size} requests, and ${fixtures.size} responses`);
     }
     const sortedKeys = [...fixtures.keys()].sort((a, b) => a - b);
     for (let i = 0; i < sortedKeys.length; i++) {
@@ -556,7 +652,7 @@ export async function recordTestCase(tc: TestCase): Promise<void> {
 
     for (const key of sortedKeys) {
       const content = fixtures.get(key)!;
-      if (content.trim() === "") {
+      if (content.toString("utf8").trim() === "") {
         throw new Error(
           `Empty fixture captured for step ${key + 1} — the API likely returned an error`
         );
@@ -618,9 +714,8 @@ function checkAPIKeys(providers: Set<string>): void {
       continue;
     }
     if (p === "openai-compatible") {
-      if (!process.env.OPENAI_COMPATIBLE_API_KEY && !process.env.OPENAI_API_KEY) {
-        missing.push("OPENAI_COMPATIBLE_API_KEY or OPENAI_API_KEY (for openai-compatible)");
-      }
+      try { compatibleRecordingEndpoint(process.env); }
+      catch (error) { missing.push(String(error)); }
       continue;
     }
     const envVar = keyEnvVars[p];
@@ -634,11 +729,113 @@ function checkAPIKeys(providers: Set<string>): void {
   }
 }
 
-async function main() {
-  const scenarioIdx = process.argv.indexOf("--scenario");
-  const scenarioFilter =
-    scenarioIdx !== -1 ? process.argv[scenarioIdx + 1] : null;
+class AcquisitionError extends Error {}
 
+async function recordOfficialChat(selector: string | null, preflight: boolean) {
+  if (!selector) throw new AcquisitionError("official Chat recording requires one exact --scenario");
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) throw new AcquisitionError("OPENAI_API_KEY is absent or empty");
+  const tc = discoverChatCases(officialProfileRoot(CONFORMANCE_ROOT)).find(candidate => candidate.name === selector);
+  if (!tc || readdirSync(tc.dir).some(name => name !== "config.yaml")) {
+    throw new AcquisitionError("official Chat recording requires one existing fresh config-only case directory");
+  }
+  const configPath = join(tc.dir, "config.yaml");
+  if (!lstatSync(configPath).isFile()) throw new AcquisitionError("official Chat config must be a regular file");
+  const configBytes = readFileSync(configPath);
+  const config = loadConfig(tc.dir);
+  const { captureChat, chatRequestForRecording, verifyChatReferenceVersion } = await import("./gateway-chat-client.mts");
+  const version = JSON.parse(readFileSync(join(__dirname, "package.json"), "utf8")).dependencies.openai;
+  verifyChatReferenceVersion(version);
+  const request = chatRequestForRecording(config);
+  if (config.model !== "gpt-4.1-mini" || request.model !== config.model ||
+      !Number.isSafeInteger(request.max_tokens) || request.max_tokens <= 0 || request.max_tokens > 32 ||
+      request.stream !== true || request.stream_options.include_usage !== true || request.store !== false ||
+      Object.keys(request).some(name => !["model", "messages", "stream", "stream_options", "store", "max_tokens"].includes(name))) {
+    throw new AcquisitionError("official Chat request does not match the authorized single-stream recording profile");
+  }
+  if (preflight) {
+    console.log(`Official Chat recording preflight passed: ${tc.name}; no request sent`);
+    return;
+  }
+  const proxyToken = `recording-${randomUUID()}`;
+  const responses = new Map<number, Buffer>();
+  const requests = new Map<number, RequestSnapshot>();
+  const proxy = await startRecordingProxy({ provider: tc.provider, target: openAIOrigin,
+    official: { apiKey, proxyToken, request },
+    onResponse: (index, body) => { responses.set(index, body); },
+    onRequest: (index, request) => { requests.set(index, request); },
+  });
+  const capture = await captureChat({ baseURL: `http://127.0.0.1:${proxy.port}/v1/`, token: proxyToken, request },
+    AbortSignal.timeout(30_000)).finally(proxy.close);
+  const status = proxy.providerStatus;
+  if (status === 401 || status === 403) throw new AcquisitionError(`OpenAI rejected authentication or access (HTTP ${status})`);
+  if (status === 429) throw new AcquisitionError("OpenAI rejected the request due to quota or rate limiting (HTTP 429)");
+  if (status !== undefined && status !== 200) throw new AcquisitionError(`OpenAI rejected the request (HTTP ${status})`);
+  if (proxy.errors.length) {
+    const transport = proxy.errors.find(error => /^provider connection failed(?: \([A-Z0-9_]+\))?$/.test(error));
+    throw new AcquisitionError(transport ?? "official Chat capture failed proxy validation; no evidence published");
+  }
+  if (!capture.completed || status !== 200) throw new AcquisitionError("official Chat SDK did not complete a live native stream");
+  checkChatCapture(capture);
+  const input = responses.get(0), observed = requests.get(0);
+  if (proxy.requestCount !== 1 || responses.size !== 1 || requests.size !== 1 || !input?.toString("utf8").trim() || !observed) {
+    throw new AcquisitionError("official Chat capture requires one complete native request and response");
+  }
+  for (const line of input.toString("utf8").trimEnd().split("\n")) JSON.parse(line);
+  const files = {
+    ["input.chunks.txt"]: input,
+    [acquisitionRequestFile]: Buffer.from(JSON.stringify(observed) + "\n"),
+    [acquisitionSDKFile]: Buffer.from(JSON.stringify(capture, null, 2) + "\n"),
+  };
+  for (const bytes of [configBytes, ...Object.values(files)]) {
+    const content = bytes.toString("utf8");
+    if (content.includes(apiKey) || content.includes(proxyToken) || /[\w.+-]+@[\w.-]+\.[a-z]{2,}|sk-(?:proj-|svcacct-)?[\w-]{16,}|eyJ[\w-]+\.[\w-]+\.[\w-]+/i.test(content)) {
+      throw new AcquisitionError("acquisition failed the local sensitive-content guard; no evidence published");
+    }
+  }
+  if (!readFileSync(configPath).equals(configBytes)) throw new AcquisitionError("recording config changed during acquisition");
+  commitRecording(tc.dir, stage => {
+    for (const [name, bytes] of Object.entries(files)) writeFileSync(join(stage, name), bytes);
+    const inputs = Object.fromEntries(Object.entries({ "config.yaml": configBytes, ...files }).map(([name, value]) => [name, digest(value)]));
+    writeFileSync(join(stage, acquisitionMetadataFile), JSON.stringify({ profile, source: "live", origin: openAIOrigin,
+      client: { name: "openai-node", version }, model: config.model, inputs }, null, 2) + "\n");
+  }, "acquisition");
+  console.log("Recorded one completed OpenAI Chat stream and its observed SDK and native request evidence");
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  if (args[0] === "--") args.shift();
+  const { values, tokens } = parseArgs({ args, tokens: true, options: {
+    profile: { type: "string" }, scenario: { type: "string" }, preflight: { type: "boolean" },
+  } });
+  for (const name of ["profile", "scenario"]) {
+    if (tokens.filter(token => token.kind === "option" && token.name === name).length > 1) {
+      throw new AcquisitionError(`duplicate recording option: --${name}`);
+    }
+  }
+  const envProfile = process.env.CONFORMANCE_PROFILE;
+  if (values.profile !== undefined && envProfile !== undefined && values.profile !== envProfile) {
+    throw new AcquisitionError("explicit recording profile differs from CONFORMANCE_PROFILE");
+  }
+  const scenarioFilter = values.scenario ?? null;
+  const profileRoot = officialProfileRoot(CONFORMANCE_ROOT);
+  if (values.profile === undefined && envProfile === undefined && scenarioFilter !== null &&
+      existsSync(join(profileRoot, "openai-compatible", "recorded")) &&
+      discoverChatCases(profileRoot).some(caseFile => caseFile.name === scenarioFilter)) {
+    throw new AcquisitionError("official Chat recording requires --profile openai-chat");
+  }
+
+  if (officialProfile({ CONFORMANCE_PROFILE: values.profile ?? envProfile })) {
+    try { await recordOfficialChat(scenarioFilter, values.preflight === true); }
+    catch (error) {
+      console.error(error instanceof AcquisitionError ? error.message : "official Chat recording failed validation or setup; no evidence authorized");
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (values.preflight) throw new AcquisitionError("recording preflight requires --profile openai-chat");
   let cases = discoverRecordedCases();
 
   if (scenarioFilter) {

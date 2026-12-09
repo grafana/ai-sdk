@@ -33,6 +33,7 @@ export type Run = typeof command;
 
 export function command(file: string, args: string[], options: { cwd?: string; input?: unknown; timeout?: number; signal?: AbortSignal; includeStderr?: boolean; onSpawn?: () => void } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) throw new Error("command canceled", { cause: options.signal.reason });
     const env = Object.fromEntries(["PATH", "HOME", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "GOTOOLCHAIN", "GOCACHE", "GOMODCACHE"].flatMap(key => process.env[key] ? [[key, process.env[key]!]] : []));
     const child = spawn(file, args, { cwd: options.cwd, detached: process.platform !== "win32", env: { ...env, GOWORK: "off" }, stdio: ["pipe", "pipe", "pipe"] });
     if (options.onSpawn) child.once("spawn", options.onSpawn);

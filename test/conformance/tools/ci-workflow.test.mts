@@ -467,7 +467,7 @@ describe("candidate-source workflow gates", () => {
   });
 
   it("keeps the required source checks and workers without image automation", () => {
-    assert.deepEqual(Object.keys(jobs).sort(), [...source, "build-test", "lint", "plugin-validation", "plugin-build", "gateway-test", "changes", "direct-conformance-test", "gateway-conformance-test"].sort());
+    assert.deepEqual(Object.keys(jobs).sort(), [...source, "build-test", "lint", "plugin-validation", "plugin-build", "gateway-test", "changes", "direct-conformance-test", "gateway-conformance-test", "gateway-inbound-validation"].sort());
     assert.deepEqual(workflow.on.push, { branches: ["main"] });
     assert.ok(Object.hasOwn(workflow.on, "pull_request"));
     assert.deepEqual(Object.keys(workflow.on).sort(), ["merge_group", "pull_request", "push"]);
@@ -607,6 +607,7 @@ describe("candidate-source workflow gates", () => {
       "module-resolution": "mise run test-ci-workflow",
       "parity-baseline": "mise run validate-parity-baseline",
       "gateway-conformance-test": "mise run test-conformance-gateway-harness",
+      "gateway-inbound-validation": "pnpm install --frozen-lockfile --filter @ai-sdk/conformance-tools",
     };
     const consumers = Object.keys(jobs).filter((job) => steps(job).some((step) => step.uses === actionPath));
     assert.deepEqual(consumers, Object.keys(installs));
@@ -614,7 +615,7 @@ describe("candidate-source workflow gates", () => {
       const jobSteps = steps(job);
       const index = jobSteps.findIndex((step) => step.uses === actionPath);
       assert.ok(index > jobSteps.findIndex((step) => step.uses?.startsWith("jdx/mise-action@")), job);
-      assert.ok(index < jobSteps.findIndex((step) => step.run === install), job);
+      assert.ok(index < jobSteps.findIndex((step) => step.run?.split("\n", 1)[0] === install), job);
     }
     for (const job of ["integration-test", "plugin-build", "direct-conformance-test"]) {
       const producer = steps(job).find((step) => step.uses?.startsWith("actions/cache@") && step.with?.path === restore?.with?.path);
@@ -623,6 +624,50 @@ describe("candidate-source workflow gates", () => {
     }
     const mise = readFileSync(resolve(root, "mise.toml"), "utf8");
     assert.match(mise.split("[deps.test]")[1]!.split(/\n\[/)[0]!, /run = "pnpm install --frozen-lockfile"/);
+  });
+
+  it("runs optional inbound validation for active PRs unless docs-only is confirmed", () => {
+    const job = "gateway-inbound-validation";
+    assert.deepEqual(needs(job), ["changes"]);
+    assert.deepEqual(Object.keys(jobs).filter(name => needs(name).includes(job)), []);
+    const condition = normalize(jobs[job]!.if);
+    assert.equal(condition, "${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}");
+    const expression = condition.slice(3, -2)
+      .replaceAll("github.event_name", "event").replaceAll("needs.changes.result", "result")
+      .replaceAll("needs.changes.outputs.docs_only", "output");
+    const run = new Function("event", "result", "output", "cancelled", `return ${expression}`);
+    for (const [event, result, output, cancelled, expected] of [
+      ["pull_request", "success", "false", false, true],
+      ["pull_request", "success", "true", false, false],
+      ["pull_request", "success", undefined, false, true],
+      ["pull_request", "success", "unknown", false, true],
+      ["pull_request", "failure", "true", false, true],
+      ["pull_request", "skipped", undefined, false, true],
+      ["pull_request", "", undefined, false, true],
+      ["pull_request", "cancelled", undefined, false, true],
+      ["pull_request", "cancelled", undefined, true, false],
+      ["pull_request", "success", "false", true, false],
+      ["push", "success", "false", false, false],
+      ["pull_request_target", "success", "false", false, false],
+    ] as const) {
+      assert.equal(run(event, result, output, () => cancelled), expected, `${event}/${result}/${output}/${cancelled}`);
+    }
+  });
+
+  it("validates the full inbound lane and an exact row in independent candidate-source PR CI", () => {
+    const job = "gateway-inbound-validation";
+    assert.deepEqual(jobs[job]!.permissions, { contents: "read" });
+    assert.notEqual(jobs[job]!["continue-on-error"], true);
+    assert.ok(steps(job).every(step => step["continue-on-error"] !== true));
+    assert.equal(steps(job)[0]?.with?.ref, "${{ github.event.pull_request.head.sha }}");
+    assert.doesNotMatch(commands(job), /secrets\.|docker|test-conformance-gateway\b/);
+    assert.equal(Array.from(commands(job).matchAll(/--lane inbound/g)).length, 2);
+    assert.match(commands(job), /CONFORMANCE_PROFILE=openai-chat CONFORMANCE_CHECK=1 mise run generate-conformance/);
+    assert.match(commands(job), /--row inbound\/openai-compatible\/recorded\/chat-text\/openai-chat-completions\/openai-node/);
+    const upload = steps(job).find(step => step.uses?.startsWith("actions/upload-artifact@"));
+    assert.equal(upload?.with?.path, "${{ runner.temp }}/inbound-evidence/");
+    assert.match(upload?.if ?? "", /!cancelled/);
+    assert.deepEqual(needs("conformance-test"), ["direct-conformance-test", "gateway-conformance-test"]);
   });
 
   it("runs both official Chat Completions client suites exactly once in the required race job", () => {

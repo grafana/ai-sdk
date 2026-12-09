@@ -13,6 +13,7 @@ import { discoverCases } from "./gateway-matrix.mts";
 import { formatProviderParts, PROVIDER_PARTS_FILE } from "./provider-parts.mts";
 import { replayRequestErrors, startReplay } from "./replay.mts";
 import { executeScenario } from "./scenario.mts";
+import { officialProfile, officialProfileRoot } from "./official-profile.mts";
 
 const CONFORMANCE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -60,6 +61,12 @@ async function generateExpected(tc: TestCase) {
 async function main() {
   const index = process.argv.indexOf("--scenario");
   const filter = index === -1 ? undefined : process.argv[index + 1];
+  if (officialProfile()) {
+    const { generateChatCases } = await import("./gateway-generate-inbound.mts");
+    await generateChatCases(officialProfileRoot(CONFORMANCE_ROOT), { scenario: filter ?? process.env.SCENARIO,
+      check: process.argv.includes("--check") || process.env.CONFORMANCE_CHECK === "1" });
+    return;
+  }
   const matchesFilter = (generator: string) => !filter || generator.includes(filter);
   const includeStreamParts = matchesFilter("anthropic-stream-parts");
   const includeUnary = matchesFilter("anthropic-unary");
