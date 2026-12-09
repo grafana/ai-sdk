@@ -1,8 +1,12 @@
 package messages
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -23,6 +27,46 @@ func TestRun_LoopbackBoundary(t *testing.T) {
 			require.ErrorContains(t, err, "requires a loopback URL")
 		})
 	}
+}
+
+func TestRun_ObservesRecordedToolInput(t *testing.T) {
+	input, err := os.ReadFile("../../../../test/conformance/anthropic/recorded/tool-call/input-1.chunks.txt")
+	require.NoError(t, err)
+	var frames strings.Builder
+	for _, line := range strings.Split(strings.TrimSpace(string(input)), "\n") {
+		var event struct{ Type string }
+		require.NoError(t, json.Unmarshal([]byte(line), &event))
+		_, err := fmt.Fprintf(&frames, "event: %s\ndata: %s\n\n", event.Type, line)
+		require.NoError(t, err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(frames.String()))
+	}))
+	t.Cleanup(server.Close)
+	out, err := Run(t.Context(), Input{BaseURL: server.URL, Token: "loopback-test",
+		Request: []byte(`{"model":"fixture","max_tokens":32,"messages":[{"role":"user","content":"hello"}],"stream":true}`)})
+	require.NoError(t, err)
+	observed, ok := out.(capture)
+	require.True(t, ok)
+	require.True(t, observed.Completed)
+	require.NotNil(t, observed.Message)
+	require.Len(t, observed.Message.Content, 1)
+	tool := observed.Message.Content[0]
+	var start *toolStart
+	var fragments strings.Builder
+	for _, event := range observed.Events {
+		if event.ToolStart != nil {
+			start = event.ToolStart
+		}
+		if event.InputJSONDelta != nil {
+			fragments.WriteString(*event.InputJSONDelta)
+		}
+	}
+	require.NotNil(t, start)
+	assert.Equal(t, tool.ID, start.ID)
+	assert.Equal(t, tool.Name, start.Name)
+	assert.JSONEq(t, string(tool.Input), fragments.String())
 }
 
 func TestRun_ExplicitVersionWithoutRedirect(t *testing.T) {

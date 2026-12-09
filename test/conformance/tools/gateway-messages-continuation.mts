@@ -3,7 +3,7 @@ import Ajv from "ajv";
 import { z } from "zod";
 import type { Config } from "./common.mts";
 import { checkMessagesToolResultDeclaration, messagesExchangeCount } from "./gateway-messages-client.mts";
-import { checkMessagesStreamEnd, messagesScenarioProfile } from "./gateway-messages-profile.mts";
+import { checkMessagesStreamEnd, checkMessagesToolInputs, messagesEvent, messagesScenarioProfile } from "./gateway-messages-profile.mts";
 
 const message = z.object({
   role: z.literal("assistant"), stopReason: z.literal("tool_use"),
@@ -23,9 +23,10 @@ export function createMessagesContinuation(config: Config) {
   let turnIndex = 0;
   let previousResults: { name: string; value: unknown; isError: boolean }[] = [];
   return (request: Record<string, unknown>, capture: unknown, final: boolean) => {
-    const observed = z.object({ completed: z.literal(true), message, events: z.array(z.object({ type: z.string() })) }).parse(capture);
+    const observed = z.object({ completed: z.literal(true), message, events: z.array(messagesEvent) }).parse(capture);
     checkMessagesStreamEnd(observed.events);
     const { content } = observed.message;
+    checkMessagesToolInputs(content, observed.events);
     const calls = content.filter(block => block.type === "tool_use");
     assert.ok(calls.length > 0 && calls.length <= 4, "Messages tool turn must contain one to four observed tool calls");
     const turn = toolTurns?.[turnIndex++];

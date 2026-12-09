@@ -45,9 +45,17 @@ type message struct {
 }
 
 type event struct {
-	Type  string `json:"type"`
-	Index *int64 `json:"index,omitempty"`
-	Delta string `json:"delta,omitempty"`
+	Type           string     `json:"type"`
+	Index          *int64     `json:"index,omitempty"`
+	Delta          string     `json:"delta,omitempty"`
+	ToolStart      *toolStart `json:"toolStart,omitempty"`
+	InputJSONDelta *string    `json:"inputJSONDelta,omitempty"`
+}
+
+type toolStart struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Input any    `json:"input"`
 }
 
 type failure struct {
@@ -196,7 +204,12 @@ func Run(ctx context.Context, in Input) (any, error) {
 		e := stream.Current()
 		seen := event{Type: e.Type}
 		switch e.Type {
-		case "content_block_start", "content_block_stop", "content_block_delta":
+		case "content_block_start":
+			seen.Index = &e.Index
+			if e.ContentBlock.Type == "tool_use" {
+				seen.ToolStart = &toolStart{ID: e.ContentBlock.ID, Name: e.ContentBlock.Name, Input: e.ContentBlock.Input}
+			}
+		case "content_block_stop", "content_block_delta":
 			seen.Index = &e.Index
 		case "message_stop":
 			stops++
@@ -205,7 +218,7 @@ func Run(ctx context.Context, in Input) (any, error) {
 		case "text_delta":
 			seen.Delta = e.Delta.Text
 		case "input_json_delta":
-			seen.Delta = e.Delta.PartialJSON
+			seen.InputJSONDelta = &e.Delta.PartialJSON
 		}
 		out.Events = append(out.Events, seen)
 		if err := msg.Accumulate(e); err != nil {

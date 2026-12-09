@@ -90,14 +90,19 @@ test("test-only genuine parallel capture reverses actual result IDs and rejects 
   (broken[1].body as typeof next).messages.at(-1)!.content[0].tool_use_id = a;
   assert.throws(() => checkMountedMessagesRequests(broken, promised), /native request differs/);
 
-  const mutate = (change: (blocks: NonNullable<SDKCapture["message"]>["content"]) => void) => {
+  const mutate = (change: (capture: SDKCapture) => void) => {
     const invalid = structuredClone(turn);
-    change(invalid.message!.content);
+    change(invalid);
     return () => createMessagesContinuation(config)(first, invalid, true);
   };
-  assert.throws(mutate(blocks => blocks.pop()), /did not observe the declared calls/);
-  assert.throws(mutate(blocks => {
-    const block = blocks.find(block => block.type === "tool_use");
+  assert.throws(mutate(invalid => {
+    const blocks = invalid.message!.content;
+    const missing = blocks.length - 1;
+    blocks.pop();
+    invalid.events = invalid.events.filter(event => !("index" in event) || event.index !== missing);
+  }), /did not observe the declared calls/);
+  assert.throws(mutate(invalid => {
+    const block = invalid.message!.content.find(block => block.type === "tool_use");
     assert.ok(block && "id" in block);
     Reflect.deleteProperty(block, "id");
   }));
@@ -113,10 +118,22 @@ test("test-only genuine dependent capture requires the preceding result field, n
   const { capture } = await testReplay("multi-tool-chain", t, invoke => runMessagesExchanges(config, first, invoke));
   assert.ok(Array.isArray(capture) && capture.length === 4);
 
+  const incomplete = structuredClone(capture[1]) as SDKCapture;
+  const last = incomplete.events.findLast(event => "inputJSONDelta" in event && event.inputJSONDelta?.endsWith("}"));
+  assert.ok(last && "inputJSONDelta" in last && last.inputJSONDelta !== undefined);
+  last.inputJSONDelta = last.inputJSONDelta.slice(0, -1);
+  const incompleteNext = createMessagesContinuation(config);
+  const afterFirst = incompleteNext(first, capture[0], false);
+  assert.throws(() => incompleteNext(afterFirst, incomplete, false), /tool input fragments do not form complete JSON/);
+
   const changed = structuredClone(capture[1]) as SDKCapture;
   const call = changed.message?.content.find(block => block.type === "tool_use");
   assert.ok(call && "input" in call && call.input && typeof call.input === "object");
   Object.assign(call.input, { value: 0 });
+  const fragments = changed.events.filter(event => "inputJSONDelta" in event);
+  assert.ok(fragments.length);
+  for (const fragment of fragments) fragment.inputJSONDelta = "";
+  fragments[fragments.length - 1].inputJSONDelta = JSON.stringify(call.input);
   const next = createMessagesContinuation(config);
   const second = next(first, capture[0], false);
   assert.throws(() => next(second, changed, false), /dependent Messages tool argument differs/);

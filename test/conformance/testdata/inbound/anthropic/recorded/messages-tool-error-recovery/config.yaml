@@ -14,6 +14,7 @@ tools:
       properties:
         city:
           type: string
+          const: Oslo
       required: [city]
       additionalProperties: false
     mockError: "Weather lookup is temporarily unavailable."

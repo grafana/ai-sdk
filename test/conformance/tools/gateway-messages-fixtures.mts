@@ -6,7 +6,7 @@ import { z } from "zod";
 import { parseConfig, parseRequestSnapshots, type Config, type RequestSnapshot, type TestCase } from "./common.mts";
 import { messagesExchangeCount, messagesPath, messagesProtocolForRequest, messagesRequestForRecording } from "./gateway-messages-client.mts";
 import { createMessagesContinuation } from "./gateway-messages-continuation.mts";
-import { checkMessagesStreamEnd, messagesScenarioProfile } from "./gateway-messages-profile.mts";
+import { checkMessagesStreamEnd, checkMessagesToolInputs, messagesEvent, messagesScenarioProfile } from "./gateway-messages-profile.mts";
 import { acquisitionRequestFile, anthropicMessages, readAcquisition } from "./official-profile.mts";
 import { fixtureResponse, replayInputFiles } from "./replay.mts";
 
@@ -36,7 +36,7 @@ const stableMessage = z.object({
 });
 const messagesCapture = z.object({
   completed: z.literal(true), error: z.undefined().optional(), message: stableMessage,
-  events: z.array(z.object({ type: z.string().min(1), index: z.number().int().nonnegative().optional(), delta: z.string().optional() })),
+  events: z.array(messagesEvent),
   requests: z.array(z.object({ method: z.literal("POST"), path: z.string(), credential: z.literal("bearer"), status: z.literal(200), model: z.string() })).length(1),
 });
 
@@ -65,6 +65,7 @@ function observeMessagesCapture(value: unknown, config: Config, prefix: string, 
     return capture;
   }
   checkMessagesStreamEnd(capture.events);
+  checkMessagesToolInputs(capture.message.content, capture.events);
   const open = new Set<number>();
   let next = 0;
   let finishing = false;
@@ -117,7 +118,8 @@ export function checkMountedMessagesExchanges(config: Config, value: unknown, re
   const actual = messagesCaptures(config, value, prefix, messagesAlias, catalogID);
   const captures = Array.isArray(actual) ? actual : [actual];
   const expected = Array.isArray(reference) ? reference : [reference];
-  const lifecycle = (capture: MessagesCapture) => capture.events.filter(event => event.type !== "content_block_delta");
+  const lifecycle = (capture: MessagesCapture) => capture.events.filter(event => event.type !== "content_block_delta")
+    .map(({ type, index }) => ({ type, ...(index === undefined ? {} : { index }) }));
   assert.equal(captures.length, expected.length, "Messages mounted exchange count differs from direct SDK observation");
   for (const [i, capture] of captures.entries()) {
     const message = { ...expected[i].message, model: catalogID, ...(config.operation === "generate" ? { stopSequence: null } : {}) };

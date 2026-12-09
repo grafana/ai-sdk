@@ -116,10 +116,14 @@ function project(message: Anthropic.Message) {
 }
 
 function observe(event: Anthropic.RawMessageStreamEvent) {
+  if (event.type === "content_block_start" && event.content_block.type === "tool_use") {
+    const { id, name, input } = event.content_block;
+    return { type: event.type, index: event.index, toolStart: { id, name, input: structuredClone(input) } };
+  }
   if (event.type === "content_block_delta") {
     const { type, index, delta } = event;
     if (delta.type === "text_delta" && delta.text) return { type, index, delta: delta.text };
-    if (delta.type === "input_json_delta" && delta.partial_json) return { type, index, delta: delta.partial_json };
+    if (delta.type === "input_json_delta") return { type, index, inputJSONDelta: delta.partial_json };
     return { type, index };
   }
   return "index" in event ? { type: event.type, index: event.index } : { type: event.type };
