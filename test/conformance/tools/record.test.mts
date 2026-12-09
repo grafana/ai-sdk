@@ -11,6 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { captureBedrockFixture, replayBedrockFixture } from "./bedrock-framing.mts";
 import { fixtureResponse } from "./replay.mts";
+import { captureChat, chatRequestForRecording } from "./gateway-chat-client.mts";
 import { acquisitionFiles, officialProfile, openAIChat } from "./official-profile.mts";
 import {
   commitRecording,
@@ -254,6 +255,71 @@ test("official capture rejects sensitive config and materialized requests before
     assert.equal(result.status, 400);
     assert.ok(!(await result.text()).includes(key));
     assert.deepEqual(proxy.errors, ["official Chat request failed local admission"]);
+  } finally {
+    await proxy.close();
+  }
+  assert.equal(external.mock.callCount(), 0);
+  assert.equal(captured, 0);
+});
+
+test("official unary SDK transport retains complete imported JSON and rejects transport outside the envelope", async t => {
+  const dir = join(import.meta.dirname, "..", "openai-compatible", "upstream", "unary-xai-tool-call");
+  const imported = readFileSync(join(dir, "input.response.json"));
+  const request = chatRequestForRecording({ model: "gpt-4.1-mini", operation: "generate", prompt: "Public offline probe" });
+  for (const [name, body, encoding, accepted] of [
+    ["exact JSON", imported, undefined, true],
+    ["encoded response", imported, "gzip", false],
+    ["over-limit body", Buffer.concat([imported, Buffer.alloc(128 * 1024, 32)]), undefined, false],
+  ] as const) {
+    await t.test(name, async t => {
+      const captured: Buffer[] = [];
+      const external = t.mock.method(https, "request", (_options: unknown, respond: (response: IncomingMessage) => void) => {
+        const req = new PassThrough();
+        req.once("finish", () => {
+          const inbound = Object.assign(new PassThrough(), { statusCode: 200, complete: true,
+            headers: { "content-type": "application/json", ...(encoding ? { "content-encoding": encoding } : {}) } });
+          respond(inbound as unknown as IncomingMessage);
+          inbound.end(body);
+        });
+        return req;
+      });
+      syncBuiltinESMExports();
+      t.after(() => { external.mock.restore(); syncBuiltinESMExports(); });
+      const proxy = await startRecordingProxy({ provider: openAIChat.provider, operation: "generate", target: openAIChat.origin,
+        official: { protocol: openAIChat, proxyToken: "dummy-loopback-token", apiKey: "dummy-operator-key", requests: [request] },
+        onRequest: () => {}, onResponse: (_, bytes) => { captured.push(bytes); },
+      });
+      try {
+        const result = await captureChat({ baseURL: `http://127.0.0.1:${proxy.port}/v1/`, token: "dummy-loopback-token", request }, AbortSignal.timeout(4_000));
+        assert.equal(result.completed, accepted);
+        assert.equal(external.mock.callCount(), 1);
+        assert.deepEqual(captured, accepted ? [imported] : []);
+      } finally {
+        await proxy.close();
+      }
+    });
+  }
+});
+
+test("official proxy rejects even allowlisted tool history with sensitive content appended after startup", async t => {
+  const key = "dummy-operator-key";
+  const approval: Record<string, unknown>[] = [];
+  const external = t.mock.method(https, "request", () => { throw new Error("test HTTPS egress prohibited"); });
+  syncBuiltinESMExports();
+  t.after(() => { external.mock.restore(); syncBuiltinESMExports(); });
+  let captured = 0;
+  const proxy = await startRecordingProxy({ provider: openAIChat.provider, target: openAIChat.origin,
+    official: { protocol: openAIChat, proxyToken: "dummy-loopback-token", apiKey: key, requests: approval },
+    onRequest: () => { captured++; }, onResponse: () => { captured++; },
+  });
+  try {
+    const late = { messages: [{ role: "tool", tool_call_id: "local-call", content: JSON.stringify({ receipt: key }) }] };
+    approval.push(late);
+    const response = await fetch(`http://127.0.0.1:${proxy.port}${openAIChat.path}`, {
+      method: "POST", headers: { authorization: "Bearer dummy-loopback-token" }, body: JSON.stringify(late),
+    });
+    assert.equal(response.status, 400);
+    assert.ok(!(await response.text()).includes(key));
   } finally {
     await proxy.close();
   }
