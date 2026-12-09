@@ -33,13 +33,15 @@ export function discoverChatCases(root: string): TestCase[] {
 }
 
 export function loadChatCase(tc: TestCase, version: string) {
-  const input = "input.chunks.txt";
   assert.ok(lstatSync(tc.dir).isDirectory(), "not a regular recorded Chat case directory");
   assert.equal(tc.provider, backend);
-  assert.deepEqual(replayInputFiles(tc.dir), [input], `expected one recorded streaming input for ${tc.name}`);
-  const acquisition = readAcquisition(tc.dir, version);
+  const files = replayInputFiles(tc.dir);
+  const acquisition = readAcquisition(tc.dir, version, files);
   const { bytes, inputs, observedSDK, model } = acquisition;
   const config = parseConfig(bytes["config.yaml"].toString("utf8"), join(tc.dir, "config.yaml"));
+  const unary = config.operation === "generate";
+  const input = unary ? "input.response.json" : "input.chunks.txt";
+  assert.deepEqual(files, [input], `expected one recorded ${unary ? "unary" : "streaming"} input for ${tc.name}`);
   const request = chatRequestForRecording(config);
   assert.equal(model, config.model, "acquisition model differs from the config");
   const requests = parseRequestSnapshots(bytes[acquisitionRequestFile].toString("utf8"));
@@ -48,9 +50,9 @@ export function loadChatCase(tc: TestCase, version: string) {
   assert.deepEqual(nativeRequest, {
     method: "POST", path: "/v1/chat/completions", headers: { authorization: "<redacted>", "content-type": "application/json" }, body: request,
   }, "acquired native request differs from the declared Chat request");
-  const fixture = { unary: false, responses: [fixtureResponse(bytes[input], tc.provider, join(tc.dir, input))] };
+  const fixture = { unary, responses: [unary ? bytes[input] : fixtureResponse(bytes[input], tc.provider, join(tc.dir, input))] };
   checkChatCapture(observedSDK);
-  return { tc, model, inputs, observedSDK, request, nativeRequest, fixture };
+  return { tc, model, inputs, observedSDK, request, nativeRequest, fixture, supportsStructuredOutputs: config.responseFormat !== undefined };
 }
 
 export function checkBackendBearer(headers: IncomingHttpHeaders, key: string) {
@@ -71,7 +73,7 @@ export function checkChatCapture(value: unknown): asserts value is ChatCapture {
   assert.ok(choice?.index === 0 && typeof choice.text === "string" && choice.text.trim() && Array.isArray(choice.tools) && !choice.tools.length,
     "expected one nonempty text choice with no tool calls");
   const [terminal] = capture.finishes;
-  assert.ok(terminal?.index === choice.index && terminal.reason === "stop", "expected one stop for the text choice");
+  assert.ok(terminal?.index === choice.index && (terminal.reason === "stop" || terminal.reason === "length"), "expected a recorded Chat text terminal reason");
   const { prompt, completion, total } = capture.usage[0];
   assert.ok([prompt, completion, total].every(n => Number.isSafeInteger(n) && n >= 0) && total === prompt + completion, "invalid Chat usage");
 }

@@ -11,7 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { captureBedrockFixture, replayBedrockFixture } from "./bedrock-framing.mts";
 import { fixtureResponse } from "./replay.mts";
-import { acquisitionFiles, officialProfile } from "./official-profile.mts";
+import { acquisitionFiles, officialProfile, openAIChat } from "./official-profile.mts";
 import {
   commitRecording,
   compatibleRecordingEndpoint,
@@ -266,14 +266,21 @@ test("official profile is explicit and rejects replacement before publishing evi
   assert.equal(officialProfile({ CONFORMANCE_PROFILE: "openai-chat" }), true);
   assert.throws(() => officialProfile({ CONFORMANCE_PROFILE: "other" }), /unsupported conformance profile/);
   await assert.rejects(startRecordingProxy({ provider: "openai-compatible", target: "https://other.example.invalid",
-    official: { proxyToken: "dummy-loopback-token", apiKey: "dummy-openai-token", request: {} }, onResponse: () => {}, onRequest: () => {},
+    official: { protocol: openAIChat, proxyToken: "dummy-loopback-token", apiKey: "dummy-openai-token", requests: [{}] }, onResponse: () => {}, onRequest: () => {},
   }), /requires the approved OpenAI HTTPS endpoint/);
+  for (const headers of [{ Authorization: "dummy-override" }, { "x-api-key": "dummy-override" }, { "Content-Length": "0" },
+    { "Anthropic-Version": "a", "anthropic-version": "b" }] as Record<string, string>[]) {
+    await assert.rejects(startRecordingProxy({ provider: "openai-compatible", operation: "stream", target: openAIChat.origin,
+      official: { protocol: { ...openAIChat, requestHeaders: headers }, proxyToken: "dummy", apiKey: "dummy", requests: [{}] },
+      onResponse: () => {}, onRequest: () => {},
+    }), /conflict with proxy-owned headers or each other/);
+  }
   const dir = mkdtempSync(join(tmpdir(), "offline-acquisition-staging-test-"));
   t.after(() => rmSync(dir, { force: true, recursive: true }));
   const original = readFileSync(join(import.meta.dirname, "..", "openai-compatible", "recorded", "simple-text", "input.chunks.txt"));
   writeFileSync(join(dir, "input.chunks.txt"), original);
   assert.throws(() => commitRecording(dir, stage => {
-    for (const name of acquisitionFiles) {
+    for (const name of ["input.chunks.txt", ...acquisitionFiles]) {
       writeFileSync(join(stage, name), name === "input.chunks.txt" ? original : "offline staging test\n");
     }
   }, "acquisition"), /fresh case directory/);

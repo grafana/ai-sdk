@@ -31,7 +31,7 @@ import { convertToModelMessages, streamText, stepCountIs } from "ai";
 import { captureBedrockFixture } from "./bedrock-framing.mts";
 import { replayInputFiles } from "./replay.mts";
 import { discoverChatCases, checkChatCapture } from "./gateway-inbound-scenarios.mts";
-import { acquisitionFiles, acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile, digest, officialProfile, officialProfileRoot, profile } from "./official-profile.mts";
+import { acquisitionFiles, acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile, digest, officialProfile, officialProfileRoot, openAIChat, type OfficialProtocol } from "./official-profile.mts";
 import {
   type RequestSnapshot,
   type TestCase,
@@ -53,6 +53,8 @@ const CONFORMANCE_ROOT = resolve(__dirname, "..");
 // --- Provider Base URLs ---
 
 const openAIOrigin = "https://api.openai.com";
+const officialResponseLimit = 128 * 1024;
+const proxyOwnedHeaders = new Set(["authorization", "x-api-key", "host", "content-type", "content-length", "transfer-encoding", "connection", "accept-encoding"]);
 
 const PROVIDER_BASE_URLS: Record<string, string> = {
   anthropic: "https://api.anthropic.com",
@@ -77,12 +79,13 @@ export function compatibleRecordingEndpoint(env: NodeJS.ProcessEnv) {
   return { target: url.origin, apiKey };
 }
 
-export async function startRecordingProxy({ provider, onResponse, onRequest, target = PROVIDER_BASE_URLS[provider], official }: {
+export async function startRecordingProxy({ provider, operation = "stream", onResponse, onRequest, target = PROVIDER_BASE_URLS[provider], official }: {
   provider: string;
+  operation?: "stream" | "generate";
   onResponse: (index: number, body: Buffer) => void;
   onRequest: (index: number, request: RequestSnapshot) => void;
   target?: string;
-  official?: { proxyToken: string; apiKey: string; request: Record<string, unknown> };
+  official?: { protocol: OfficialProtocol; proxyToken: string; apiKey: string; requests: readonly Record<string, unknown>[] };
 }) {
   let callIndex = 0;
   let providerStatus: number | undefined;
@@ -90,11 +93,17 @@ export async function startRecordingProxy({ provider, onResponse, onRequest, tar
   if (!target) throw new Error(`No base URL for provider: ${provider}`);
   const targetURL = new URL(target);
   if (targetURL.protocol !== "https:" && targetURL.protocol !== "http:") throw new Error("recording requires an HTTP(S) provider endpoint");
+  const unary = operation === "generate";
+  if (unary && (!official || provider !== "openai-compatible")) throw new Error("unsupported official unary recording operation");
   if (official) {
-    if (targetURL.href !== openAIOrigin + "/" || provider !== "openai-compatible") {
-      throw new Error("official Chat capture requires the approved OpenAI HTTPS endpoint");
+    if (targetURL.protocol !== "https:" || targetURL.href !== official.protocol.origin + "/" || provider !== official.protocol.provider) {
+      throw new Error("official recording requires the approved provider HTTPS endpoint");
     }
-    assertPublicRecordingContent(official.request, [official.apiKey, official.proxyToken]);
+    assertPublicRecordingContent(official.requests, [official.apiKey, official.proxyToken]);
+  }
+  const protocolHeaders = Object.entries(official?.protocol.requestHeaders ?? {}).map(([name, value]) => [name.toLowerCase(), value] as const);
+  if (protocolHeaders.some(([name]) => proxyOwnedHeaders.has(name)) || new Set(protocolHeaders.map(([name]) => name)).size !== protocolHeaders.length) {
+    throw new Error("official recording protocol headers conflict with proxy-owned headers or each other");
   }
 
   const server = createServer(
@@ -106,25 +115,29 @@ export async function startRecordingProxy({ provider, onResponse, onRequest, tar
       clientReq.on("data", (chunk: Buffer) => requestChunks.push(chunk));
       clientReq.on("end", () => {
         const sdkBody = Buffer.concat(requestChunks);
-        const requestBody = official ? Buffer.from(JSON.stringify(official.request)) : sdkBody;
-
+        const approved = official?.requests[currentIndex];
+        const requestBody = approved ? Buffer.from(JSON.stringify(approved)) : sdkBody;
         const headers: IncomingHttpHeaders = official ? {
-          authorization: `Bearer ${official.apiKey}`, "content-type": "application/json", "content-length": String(requestBody.length),
+          [official.protocol.credential]: official.protocol.credential === "authorization" ? `Bearer ${official.apiKey}` : official.apiKey,
+          "content-type": "application/json", "content-length": String(requestBody.length),
         } : { ...clientReq.headers };
         delete headers.host;
         delete headers["accept-encoding"];
         headers.host = targetURL.host;
         try {
-          const snapshot = normalizeRequestSnapshot(provider, { method: clientReq.method, url: clientReq.url, headers }, requestBody.toString("utf8"));
           if (official) {
             const received = JSON.parse(sdkBody.toString("utf8"));
             assertPublicRecordingContent(received, [official.apiKey, official.proxyToken]);
-            if (currentIndex !== 0 || clientReq.method !== "POST" || clientReq.url !== "/v1/chat/completions" ||
-                clientReq.headers.authorization !== `Bearer ${official.proxyToken}` || !isDeepStrictEqual(received, official.request)) {
-              throw new Error("official Chat request did not match the authorized single request");
+            if (!approved || clientReq.method !== "POST" || clientReq.url !== official.protocol.path ||
+                clientReq.headers.authorization !== `Bearer ${official.proxyToken}` || !isDeepStrictEqual(received, approved)) {
+              throw new Error("official SDK request did not match the authorized request");
+            }
+            for (const [name, expected] of protocolHeaders) {
+              if (clientReq.headers[name] !== expected) throw new Error("official SDK request did not match the required protocol headers");
+              headers[name] = clientReq.headers[name];
             }
           }
-          onRequest(currentIndex, snapshot);
+          onRequest(currentIndex, normalizeRequestSnapshot(provider, { method: clientReq.method, url: clientReq.url, headers }, requestBody.toString("utf8")));
         } catch (err) {
           errors.push(official ? "official Chat request failed local admission" : String(err));
           clientRes.writeHead(400);
@@ -139,7 +152,7 @@ export async function startRecordingProxy({ provider, onResponse, onRequest, tar
           {
             hostname: targetURL.hostname,
             port: targetURL.port || (isHttps ? 443 : 80),
-            path: official ? "/v1/chat/completions" : clientReq.url ?? "",
+            path: official?.protocol.path ?? clientReq.url ?? "",
             method: clientReq.method,
             headers,
             ...(official ? { rejectUnauthorized: true } : {}),
@@ -153,10 +166,14 @@ export async function startRecordingProxy({ provider, onResponse, onRequest, tar
               clientRes.writeHead(502).end("Provider redirect refused");
               return;
             }
-            if (official && (status !== 200 || proxyRes.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() !== "text/event-stream")) {
-              errors.push("provider did not return a successful Chat stream");
+            const contentType = unary ? "application/json" : "text/event-stream";
+            const encoding = proxyRes.headers["content-encoding"];
+            if (official && (status !== 200 || proxyRes.headers["content-range"] !== undefined ||
+                (encoding !== undefined && encoding.toLowerCase() !== "identity") ||
+                proxyRes.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() !== contentType)) {
+              errors.push("provider did not return a successful native response");
               proxyRes.destroy();
-              clientRes.writeHead(502).end("Provider did not return a successful Chat stream");
+              clientRes.writeHead(502).end("Provider did not return a successful native response");
               return;
             }
             const responseChunks: Buffer[] = [];
@@ -167,19 +184,34 @@ export async function startRecordingProxy({ provider, onResponse, onRequest, tar
             );
             proxyRes.on("error", () => { errors.push(`provider response ${currentIndex + 1} was interrupted`); clientRes.destroy(); });
 
-            if (official) {
-              relayOfficialStream(proxyRes, clientRes, body => onResponse(currentIndex, body), error => errors.push(error));
+            if (official && !unary) {
+              relayOfficialStream(proxyRes, clientRes, body => onResponse(currentIndex, body), error => errors.push(error), official.protocol.terminal);
               return;
             }
+            let received = 0;
             proxyRes.on("data", (chunk: Buffer) => {
+              received += chunk.length;
+              if (official && received > officialResponseLimit) {
+                errors.push("official unary response exceeded the capture limit");
+                proxyRes.destroy();
+                clientRes.destroy();
+                return;
+              }
               responseChunks.push(chunk);
-              clientRes.write(chunk);
+              if (!unary) clientRes.write(chunk);
             });
 
             proxyRes.on("end", () => {
               const body = Buffer.concat(responseChunks);
-              const lines = extractDataLines(body.toString("utf8"));
-              onResponse(currentIndex, Buffer.from(lines.join("\n") + "\n"));
+              if (unary) {
+                try { validateOfficialUnary(proxyRes, body); onResponse(currentIndex, body); }
+                catch { errors.push("provider did not return a complete native unary response"); clientRes.destroy(); return; }
+                clientRes.end(body);
+                return;
+              } else {
+                const lines = extractDataLines(body.toString("utf8"));
+                onResponse(currentIndex, Buffer.from(lines.join("\n") + "\n"));
+              }
               clientRes.end();
             });
           }
@@ -218,12 +250,12 @@ export async function startRecordingProxy({ provider, onResponse, onRequest, tar
   };
 }
 
-export function relayOfficialStream(upstream: IncomingMessage, sdk: ServerResponse, capture: (body: Buffer) => void, fail: (error: string) => void) {
+export function relayOfficialStream(upstream: IncomingMessage, sdk: ServerResponse, capture: (body: Buffer) => void, fail: (error: string) => void, terminal: OfficialProtocol["terminal"] = "done") {
   const chunks: Buffer[] = [];
   let length = 0;
   upstream.on("data", (chunk: Buffer) => {
     length += chunk.length;
-    if (length > 128 * 1024) {
+    if (length > officialResponseLimit) {
       fail("official Chat response exceeded the capture limit");
       upstream.destroy();
       sdk.destroy();
@@ -243,10 +275,11 @@ export function relayOfficialStream(upstream: IncomingMessage, sdk: ServerRespon
         if (fields.length !== 1 || !fields[0].startsWith("data: ")) throw new Error("unsupported Chat SSE data event");
         return [fields[0].slice(6)];
       });
-      if (!upstream.complete || data.length < 2 || data.at(-1) !== "[DONE]" || data.indexOf("[DONE]") !== data.length - 1) {
-        throw new Error("expected one terminal Chat SSE sentinel");
+      const isTerminal = (line: string) => terminal === "done" ? line === "[DONE]" : JSON.parse(line)?.type === terminal;
+      if (!upstream.complete || data.length < 2 || !isTerminal(data.at(-1)!) || data.findIndex(isTerminal) !== data.length - 1) {
+        throw new Error("expected one terminal SSE event");
       }
-      const lines = data.slice(0, -1);
+      const lines = terminal === "done" ? data.slice(0, -1) : data;
       for (const line of lines) JSON.parse(line);
       capture(Buffer.from(lines.join("\n") + "\n"));
       sdk.end(body);
@@ -255,6 +288,15 @@ export function relayOfficialStream(upstream: IncomingMessage, sdk: ServerRespon
       sdk.destroy();
     }
   });
+}
+
+function validateOfficialUnary(res: IncomingMessage, body: Buffer) {
+  const decoded = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body));
+  if (!res.complete || (decoded?.object !== undefined && decoded.object !== "chat.completion") ||
+      !Array.isArray(decoded?.choices) || !decoded.choices.length || decoded.choices.some((choice: { message?: unknown }) =>
+        !choice?.message || typeof choice.message !== "object" || Array.isArray(choice.message))) {
+    throw new Error("not a complete native unary Chat completion");
+  }
 }
 
 function sseDataLines(sseBody: string): string[] {
@@ -444,7 +486,9 @@ export function commitRecording(dir: string, writeStagedFiles: (stageDir: string
   const stageDir = mkdtempSync(join(dir, ".recording-"));
   const backupDir = join(stageDir, "backup");
   const managedFilePattern = /^(?:input(?:-\d+)?\.chunks\.txt|expected\.jsonl|expected-requests\.jsonl)$/;
-  const managed = (name: string) => operation === "acquisition" ? acquisitionFiles.includes(name) : managedFilePattern.test(name);
+  const managed = (name: string) => operation === "acquisition"
+    ? acquisitionFiles.includes(name) || name === "input.response.json" || /^input(?:-\d+)?\.chunks\.txt$/.test(name)
+    : managedFilePattern.test(name);
   let removeStage = true;
 
   try {
@@ -456,7 +500,7 @@ export function commitRecording(dir: string, writeStagedFiles: (stageDir: string
       const complete = operation === "acquisition"
         ? acquisitionFiles.every(name => stagedNames.includes(name))
         : stagedNames.includes("expected.jsonl") && stagedNames.includes("expected-requests.jsonl");
-      if (inputs[0] === "input.response.json" || staged.some(entry => !entry.isFile()) || !complete) {
+      if ((operation !== "acquisition" && inputs[0] === "input.response.json") || staged.some(entry => !entry.isFile()) || !complete) {
         throw new Error(`fixture inputs or expectations do not match operation: ${operation}`);
       }
     } catch (cause) {
@@ -780,9 +824,8 @@ async function recordOfficialChat(selector: string | null, preflight: boolean) {
   assertPublicRecordingContent(request, [apiKey]);
   if (config.model !== "gpt-4.1-mini" || request.model !== config.model ||
       !Number.isSafeInteger(request.max_tokens) || request.max_tokens <= 0 || request.max_tokens > 32 ||
-      request.stream !== true || request.stream_options.include_usage !== true || request.store !== false ||
-      Object.keys(request).some(name => !["model", "messages", "stream", "stream_options", "store", "max_tokens"].includes(name))) {
-    throw new AcquisitionError("official Chat request does not match the authorized single-stream recording profile");
+      request.store !== false) {
+    throw new AcquisitionError("official Chat request does not match the authorized recording profile");
   }
   if (preflight) {
     console.log(`Official Chat recording preflight passed: ${tc.name}; no request sent`);
@@ -791,8 +834,9 @@ async function recordOfficialChat(selector: string | null, preflight: boolean) {
   const proxyToken = `recording-${randomUUID()}`;
   const responses = new Map<number, Buffer>();
   const requests = new Map<number, RequestSnapshot>();
-  const proxy = await startRecordingProxy({ provider: tc.provider, target: openAIOrigin,
-    official: { apiKey, proxyToken, request },
+  const operation = config.operation === "generate" ? "generate" : "stream";
+  const proxy = await startRecordingProxy({ provider: tc.provider, operation, target: openAIOrigin,
+    official: { protocol: openAIChat, apiKey, proxyToken, requests: [request] },
     onResponse: (index, body) => { responses.set(index, body); },
     onRequest: (index, request) => { requests.set(index, request); },
   });
@@ -806,14 +850,14 @@ async function recordOfficialChat(selector: string | null, preflight: boolean) {
     const transport = proxy.errors.find(error => /^provider connection failed(?: \([A-Z0-9_]+\))?$/.test(error));
     throw new AcquisitionError(transport ?? "official Chat capture failed proxy validation; no evidence published");
   }
-  if (!capture.completed || status !== 200) throw new AcquisitionError("official Chat SDK did not complete a live native stream");
+  if (!capture.completed || status !== 200) throw new AcquisitionError("official Chat SDK did not complete a live native exchange");
   checkChatCapture(capture);
   const input = responses.get(0), observed = requests.get(0);
   if (proxy.requestCount !== 1 || responses.size !== 1 || requests.size !== 1 || !input?.toString("utf8").trim() || !observed) {
     throw new AcquisitionError("official Chat capture requires one complete native request and response");
   }
   const files = {
-    ["input.chunks.txt"]: input,
+    [operation === "generate" ? "input.response.json" : "input.chunks.txt"]: input,
     [acquisitionRequestFile]: Buffer.from(JSON.stringify(observed) + "\n"),
     [acquisitionSDKFile]: Buffer.from(JSON.stringify(capture, null, 2) + "\n"),
   };
@@ -824,10 +868,10 @@ async function recordOfficialChat(selector: string | null, preflight: boolean) {
   commitRecording(tc.dir, stage => {
     for (const [name, bytes] of Object.entries(files)) writeFileSync(join(stage, name), bytes);
     const inputs = Object.fromEntries(Object.entries({ "config.yaml": configBytes, ...files }).map(([name, value]) => [name, digest(value)]));
-    writeFileSync(join(stage, acquisitionMetadataFile), JSON.stringify({ profile, source: "live", origin: openAIOrigin,
+    writeFileSync(join(stage, acquisitionMetadataFile), JSON.stringify({ profile: openAIChat.name, source: "live", origin: openAIOrigin,
       client: { name: "openai-node", version }, model: config.model, inputs }, null, 2) + "\n");
   }, "acquisition");
-  console.log("Recorded one completed OpenAI Chat stream and its observed SDK and native request evidence");
+  console.log(`Recorded one completed OpenAI Chat ${operation === "generate" ? "unary response" : "stream"} and its observed SDK and native request evidence`);
 }
 
 async function main() {

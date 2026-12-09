@@ -7,7 +7,7 @@ import type { Config } from "./common.mts";
 const chatTimeoutMs = 15_000;
 const recordingMaxCompletionTokens = 32;
 const recordingMaxPromptBytes = 1_024;
-const recordingConfigKeys = new Set(["model", "prompt", "operation", "maxRetries"]);
+const recordingConfigKeys = new Set(["model", "prompt", "operation", "maxRetries", "responseFormat", "providerOptions"]);
 
 export interface DriverInput {
   baseURL: string;
@@ -37,20 +37,37 @@ export function verifyChatReferenceVersion(version: string) {
 
 export function chatRequestForRecording(config: Config) {
   for (const key of Object.keys(config)) assert.ok(recordingConfigKeys.has(key), `unsupported Chat recording config field: ${key}`);
-  assert.ok(config.operation === undefined || config.operation === "stream", "Chat acquisition only supports streaming");
+  assert.ok(config.operation === undefined || config.operation === "stream" || config.operation === "generate", "unsupported Chat recording operation");
+  const stream = config.operation !== "generate";
   assert.ok(config.maxRetries === undefined || config.maxRetries === 0, "Chat acquisition does not retry");
   assert.ok(typeof config.model === "string" && config.model.trim(), "Chat acquisition requires a model");
   assert.ok(typeof config.prompt === "string" && config.prompt.trim(), "Chat acquisition requires a public text prompt");
   assert.ok(!/\$\{/.test(config.prompt) && Buffer.byteLength(config.prompt, "utf8") <= recordingMaxPromptBytes,
     "Chat acquisition requires a bounded prompt without environment placeholders");
-  return {
+  const native = config.providerOptions?.["openai-compatible"];
+  assert.ok(!config.providerOptions || Object.keys(config.providerOptions).every(key => key === "openai-compatible"), "unsupported Chat recording provider options");
+  assert.ok(!native || Object.keys(native).every(key => key === "max_tokens"), "unsupported Chat recording options");
+  const limit = native?.max_tokens ?? recordingMaxCompletionTokens;
+  assert.ok(typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 && limit <= recordingMaxCompletionTokens,
+    "Chat recording token cap is out of bounds");
+  const shape = config.responseFormat;
+  if (shape !== undefined) assert.ok(shape !== null && typeof shape === "object" && !Array.isArray(shape) &&
+    shape.type === "json" && typeof shape.name === "string" && /^[\w-]{1,64}$/.test(shape.name) &&
+    shape.schema && typeof shape.schema === "object" && !Array.isArray(shape.schema) &&
+    (shape.description === undefined || typeof shape.description === "string") && shape.outputMode === undefined && shape.choices === undefined,
+  "unsupported Chat recording response format");
+  const request = {
     model: config.model,
     messages: [{ role: "user", content: config.prompt }],
-    stream: true,
-    stream_options: { include_usage: true },
+    ...(stream ? { stream: true, stream_options: { include_usage: true } } : {}),
+    ...(shape ? { response_format: { type: "json_schema", json_schema: {
+      name: shape.name, ...(shape.description ? { description: shape.description } : {}), schema: shape.schema, strict: true,
+    } } } : {}),
     store: false,
-    max_tokens: recordingMaxCompletionTokens,
-  } satisfies OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming;
+    max_tokens: limit,
+  } satisfies Record<string, unknown>;
+  assert.ok(Buffer.byteLength(JSON.stringify(request), "utf8") <= 4_096, "Chat recording request exceeded the configured byte limit");
+  return request;
 }
 
 function chatFailure(error: unknown, signal: AbortSignal, deadline: AbortSignal): ChatFailure {
@@ -70,7 +87,7 @@ export async function captureChat({ baseURL, token, request }: DriverInput, sign
   assert.ok(typeof token === "string" && token.trim(), "Chat SDK requires a credential");
   const { model, messages, stream: streaming } = request;
   assert.ok(typeof model === "string" && model && Array.isArray(messages) && messages.length, "Chat SDK requires a model and messages");
-  assert.equal(streaming, true, "Chat SDK requires a streaming request");
+  assert.ok(streaming === true || streaming === false || streaming === undefined, "invalid Chat SDK request mode");
   assert.ok(!process.env.OPENAI_CUSTOM_HEADERS, "Chat SDK does not accept ambient custom headers");
   const dispatcher = new Agent();
   const deadline = AbortSignal.timeout(chatTimeoutMs);
@@ -84,6 +101,26 @@ export async function captureChat({ baseURL, token, request }: DriverInput, sign
       baseURL: endpoint.href, apiKey: token, adminAPIKey: null, organization: null, project: null, webhookSecret: null,
       maxRetries: 0, timeout: chatTimeoutMs, logLevel: "off", fetchOptions: { dispatcher, redirect: "error" },
     });
+    if (streaming !== true) {
+      const response = await client.chat.completions.create({ ...request, model, messages }, { signal: invocation });
+      result.id = response.id;
+      result.model = response.model;
+      result.created = response.created;
+      for (const choice of response.choices) {
+        result.choices.push({ index: choice.index, text: choice.message.content ?? "", tools: (choice.message.tool_calls ?? []).map(call => {
+          if (call.type !== "function") throw new Error("unsupported Chat tool call type");
+          return { id: call.id, name: call.function.name, arguments: call.function.arguments };
+        }) });
+        result.finishes.push({ index: choice.index, reason: choice.finish_reason });
+      }
+      if (response.usage) {
+        const { prompt_tokens: prompt, completion_tokens: completion, total_tokens: total } = response.usage;
+        result.usage.push({ prompt, completion, total });
+      }
+      invocation.throwIfAborted();
+      result.completed = true;
+      return result;
+    }
     const stream = await client.chat.completions.create(
       { ...request, model, messages, stream: streaming },
       { signal: invocation },

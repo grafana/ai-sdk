@@ -134,6 +134,7 @@ export async function runInbound(
         providers: {
           replay: {
             type: tc.provider, apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY", baseURL: replay.url + replayAdapter(tc.provider).basePath,
+            supportsStructuredOutputs: recording.supportsStructuredOutputs,
           },
         },
         models: {

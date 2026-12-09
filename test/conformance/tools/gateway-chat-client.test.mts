@@ -7,6 +7,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { getGlobalDispatcher, ProxyAgent, setGlobalDispatcher } from "undici";
 import { captureChat, chatRequestForRecording, type DriverInput } from "./gateway-chat-client.mts";
+import { parseConfig } from "./common.mts";
 
 const config = { model: "gpt-4.1-mini", prompt: "Say hello in three words." };
 const token = "local-sdk-test-token";
@@ -33,7 +34,18 @@ test("Chat acquisition uses only the single bounded config-driven request", () =
     store: false,
     max_tokens: 32,
   });
-  assert.throws(() => chatRequestForRecording({ ...config, operation: "generate" }), /only supports streaming/);
+  const unary = chatRequestForRecording({ ...config, operation: "generate" });
+  assert.ok(!Object.hasOwn(unary, "stream") && !Object.hasOwn(unary, "stream_options"));
+  assert.throws(() => chatRequestForRecording({ ...config, providerOptions: { "openai-compatible": { max_tokens: 33 } } }), /out of bounds/);
+  assert.throws(() => chatRequestForRecording({ ...config, operation: "generat" as never }), /unsupported Chat recording operation/);
+  assert.throws(() => chatRequestForRecording({ ...config, responseFormat: { type: "json", name: "answer", schema: null! } }), /unsupported Chat recording response format/);
+  for (const malformed of ["false", "null", "[]"]) {
+    const parsed = parseConfig(`model: gpt-4.1-mini\nprompt: hello\nresponseFormat: ${malformed}\n`, "local config test");
+    assert.throws(() => chatRequestForRecording(parsed), /unsupported Chat recording response format/);
+  }
+  assert.throws(() => chatRequestForRecording({ ...config, responseFormat: { type: "json", name: "answer", schema: { description: "x".repeat(4096) } } }), /byte limit/);
+  const badDescription = parseConfig("model: gpt-4.1-mini\nprompt: hello\nresponseFormat: {type: json, name: answer, description: 42, schema: {type: object}}\n", "local config test");
+  assert.throws(() => chatRequestForRecording(badDescription), /unsupported Chat recording response format/);
   assert.throws(() => chatRequestForRecording({ ...config, maxRetries: 1 }), /does not retry/);
   assert.throws(() => chatRequestForRecording({ ...config, headers: {} }), /unsupported Chat recording config field/);
   assert.throws(() => chatRequestForRecording({ ...config, prompt: "${ENV_SECRET}" }), /without environment placeholders/);

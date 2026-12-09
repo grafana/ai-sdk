@@ -12,9 +12,9 @@ import (
 )
 
 type input struct {
-	BaseURL string                         `json:"baseURL"`
-	Token   string                         `json:"token"`
-	Request openai.ChatCompletionNewParams `json:"request"`
+	BaseURL string          `json:"baseURL"`
+	Token   string          `json:"token"`
+	Request json.RawMessage `json:"request"`
 }
 
 type toolCapture struct {
@@ -51,10 +51,46 @@ type capture struct {
 	Error     string          `json:"error,omitempty"`
 }
 
-func streamChat(ctx context.Context, in input) capture {
-	client := openai.NewClient(option.WithBaseURL(in.BaseURL), option.WithAPIKey(in.Token), option.WithMaxRetries(0))
-	stream := client.Chat.Completions.NewStreaming(ctx, in.Request)
-	result := capture{Choices: []choiceCapture{}, Finishes: []finishCapture{}, Usage: []usageCapture{}}
+func emptyCapture() capture {
+	return capture{Choices: []choiceCapture{}, Finishes: []finishCapture{}, Usage: []usageCapture{}}
+}
+
+func captureToolChoices(result *capture, response *openai.ChatCompletion) {
+	for _, choice := range response.Choices {
+		tools := make([]toolCapture, 0, len(choice.Message.ToolCalls))
+		for _, call := range choice.Message.ToolCalls {
+			tools = append(tools, toolCapture{call.ID, call.Function.Name, call.Function.Arguments})
+		}
+		result.Choices = append(result.Choices, choiceCapture{choice.Index, choice.Message.Content, tools})
+	}
+}
+
+func unaryChat(ctx context.Context, client openai.Client, params openai.ChatCompletionNewParams, explicitMode bool) capture {
+	result := emptyCapture()
+	var options []option.RequestOption
+	if explicitMode {
+		options = append(options, option.WithJSONSet("stream", false))
+	}
+	response, err := client.Chat.Completions.New(ctx, params, options...)
+	if err != nil {
+		result.Error = err.Error()
+		return result
+	}
+	result.ID, result.Model, result.Created = response.ID, response.Model, response.Created
+	captureToolChoices(&result, response)
+	for _, choice := range response.Choices {
+		result.Finishes = append(result.Finishes, finishCapture{choice.Index, choice.FinishReason})
+	}
+	if response.JSON.Usage.Valid() {
+		result.Usage = append(result.Usage, usageCapture{response.Usage.PromptTokens, response.Usage.CompletionTokens, response.Usage.TotalTokens})
+	}
+	result.Completed = true
+	return result
+}
+
+func streamChat(ctx context.Context, client openai.Client, params openai.ChatCompletionNewParams) capture {
+	stream := client.Chat.Completions.NewStreaming(ctx, params)
+	result := emptyCapture()
 	var acc openai.ChatCompletionAccumulator
 	for stream.Next() {
 		chunk := stream.Current()
@@ -78,13 +114,7 @@ func streamChat(ctx context.Context, in input) capture {
 			}
 		}
 	}
-	for _, choice := range acc.Choices {
-		tools := make([]toolCapture, 0, len(choice.Message.ToolCalls))
-		for _, call := range choice.Message.ToolCalls {
-			tools = append(tools, toolCapture{call.ID, call.Function.Name, call.Function.Arguments})
-		}
-		result.Choices = append(result.Choices, choiceCapture{choice.Index, choice.Message.Content, tools})
-	}
+	captureToolChoices(&result, &acc.ChatCompletion)
 	if err := stream.Err(); err != nil {
 		result.Error = err.Error()
 	}
@@ -100,9 +130,28 @@ func run() error {
 	if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
 		return fmt.Errorf("decode driver input: %w", err)
 	}
+	var params openai.ChatCompletionNewParams
+	if err := json.Unmarshal(in.Request, &params); err != nil {
+		return fmt.Errorf("decode Chat request: %w", err)
+	}
+	var mode struct {
+		Stream json.RawMessage `json:"stream"`
+	}
+	if err := json.Unmarshal(in.Request, &mode); err != nil {
+		return fmt.Errorf("decode Chat request mode: %w", err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	return json.NewEncoder(os.Stdout).Encode(streamChat(ctx, in))
+	client := openai.NewClient(option.WithBaseURL(in.BaseURL), option.WithAPIKey(in.Token), option.WithMaxRetries(0))
+	output := json.NewEncoder(os.Stdout)
+	switch stream := string(mode.Stream); stream {
+	case "true":
+		return output.Encode(streamChat(ctx, client, params))
+	case "", "false":
+		return output.Encode(unaryChat(ctx, client, params, stream == "false"))
+	default:
+		return fmt.Errorf("invalid Chat request stream option: %q", stream)
+	}
 }
 
 func main() {
