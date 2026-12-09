@@ -197,6 +197,7 @@ func TestStream_Failures(t *testing.T) {
 		{"strict schema violation", strictTool, []provider.StreamPart{{Type: provider.PartToolCall, ToolCallID: "c", ToolName: "weather", Input: `{"city":1}`}, finishPart(provider.FinishReasonToolCalls)}, "upstream_error"},
 		{"parallel calls refused", `,"parallel_tool_calls":false,"tools":[` + weatherTool + `]`, twoCalls, "upstream_error"},
 		{"tool choice none", `,"tool_choice":"none","tools":[` + weatherTool + `]`, twoCalls, "upstream_error"},
+		{"truncated tool call under length finish", `,"tools":[` + weatherTool + `]`, []provider.StreamPart{{Type: provider.PartToolCall, ToolCallID: "c", ToolName: "weather", Input: `{"city":"Ri`}, finishPart(provider.FinishReasonLength)}, "upstream_error"},
 		{"no finish", "", []provider.StreamPart{{Type: provider.PartTextStart, ID: "t"}}, "upstream_error"},
 		{"runtime lifecycle violation", "", []provider.StreamPart{{Type: provider.PartTextStart, ID: "t"}, finishPart(provider.FinishReasonStop)}, "internal_error"},
 	} {
@@ -306,6 +307,10 @@ func TestUnary(t *testing.T) {
 		assert.Contains(t, w.Body.String(), `"code":"upstream_error"`, tc.name)
 	}
 
+	truncated := &provider.GenerateResult{Content: []provider.GenerateContentPart{{Type: provider.ContentToolCall, ToolCallID: "c", ToolName: "weather", Input: json.RawMessage(`{"city":"Ri`)}}, FinishReason: provider.FinishReason{Unified: provider.FinishReasonLength}}
+	w = serve(t, &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) { return truncated, nil }}, body(`,"tools":[`+weatherTool+`]`))
+	assert.Equal(t, 502, w.Code, "truncated tool call under length finish")
+
 	w = serve(t, &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
 		return nil, &provider.APICallError{StatusCode: 429, Message: secret}
 	}}, body(""))
@@ -377,4 +382,31 @@ func must[T any](v T, err error) T {
 		panic(err)
 	}
 	return v
+}
+
+func TestWriteError_HostStatuses(t *testing.T) {
+	for status, code := range map[int]string{401: "invalid_api_key", 413: "request_too_large", 403: "permission_denied", 418: "internal_error"} {
+		w := httptest.NewRecorder()
+		WriteError(w, status)
+		want := status
+		if status == 418 {
+			want = 500
+		}
+		assert.Equal(t, want, w.Code)
+		assert.Contains(t, w.Body.String(), `"code":"`+code+`"`)
+	}
+}
+
+func TestHandler_StoreRefusalNamesField(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, param string
+	}{
+		{"absent store", `{"model":"alias","input":"hi"}`, `"param":"store"`},
+		{"store true", `{"model":"alias","input":"hi","store":true}`, `"param":"store"`},
+		{"other refusal", `{"model":"alias","store":false,"input":"hi","instructions":"x"}`, `"param":null`},
+	} {
+		w := serve(t, &fakeModel{}, tc.raw)
+		assert.Equal(t, 400, w.Code, tc.name)
+		assert.Contains(t, w.Body.String(), tc.param, tc.name)
+	}
 }

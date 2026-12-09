@@ -32,31 +32,35 @@ func New(runtime *execution.Runtime) (http.Handler, error) {
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if req.URL.Path != Path || req.URL.RawPath != "" || req.URL.RawQuery != "" {
-		writeError(w, 404)
+		writeError(w, 404, "")
 		return
 	}
 	if req.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, 405)
+		writeError(w, 405, "")
 		return
 	}
 	media, _, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" {
-		writeError(w, 415)
+		writeError(w, 415, "")
 		return
 	}
 	if req.Header.Get("Content-Encoding") != "" {
-		writeError(w, 400)
+		writeError(w, 400, "")
 		return
 	}
 	body, err := io.ReadAll(req.Body)
 	if err != nil || !utf8.Valid(body) {
-		writeError(w, 400)
+		writeError(w, 400, "")
 		return
 	}
 	r, err := mapRequest(body)
 	if err != nil {
-		writeError(w, 400)
+		if errors.Is(err, errStoreRequired) {
+			writeError(w, 400, "store")
+			return
+		}
+		writeError(w, 400, "")
 		return
 	}
 	call, err := h.runtime.Call(req.Context(), r.Model, r.options, execution.WithTranslator(translator(r)))
@@ -65,13 +69,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		category, _ := execution.ClassifySelection(err)
-		writeError(w, categoryStatus(category))
+		writeError(w, categoryStatus(category), "")
 		return
 	}
 	defer call.Close()
 	random := make([]byte, 16)
 	if _, err = rand.Read(random); err != nil {
-		writeError(w, 500)
+		writeError(w, 500, "")
 		return
 	}
 	resp := newResponse("resp_"+hex.EncodeToString(random), call.ModelID(), time.Now().Unix())
@@ -84,16 +88,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if req.Context().Err() == context.Canceled {
 			return
 		}
-		writeError(w, categoryStatus(execution.ClassifyProvider(err)))
+		writeError(w, categoryStatus(execution.ClassifyProvider(err)), "")
 		return
 	}
 	if mapGenerate(result, r, resp) != nil {
-		writeError(w, 502)
+		writeError(w, 502, "")
 		return
 	}
 	encoded, err := json.Marshal(resp)
 	if err != nil {
-		writeError(w, 502)
+		writeError(w, 502, "")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -105,7 +109,7 @@ func serveStream(ctx context.Context, w http.ResponseWriter, call *execution.Cal
 	stream, err := call.Stream()
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
-			writeError(w, categoryStatus(execution.ClassifyProvider(err)))
+			writeError(w, categoryStatus(execution.ClassifyProvider(err)), "")
 		}
 		return
 	}
@@ -113,7 +117,7 @@ func serveStream(ctx context.Context, w http.ResponseWriter, call *execution.Cal
 	controller := http.NewResponseController(w)
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := controller.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			writeError(w, 500)
+			writeError(w, 500, "")
 			return
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"regexp"
 	"strings"
@@ -35,6 +36,9 @@ const (
 
 var namePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 var errRequest = errors.New("responses: invalid request")
+
+// errStoreRequired marks a request whose store is absent or true.
+var errStoreRequired = fmt.Errorf("%w: store must be false", errRequest)
 
 type request struct {
 	Model          string          `json:"model"`
@@ -177,8 +181,11 @@ func oneOf(value string, allowed ...string) bool {
 
 func mapRequest(data []byte) (mappedRequest, error) {
 	var r mappedRequest
-	if decodeStrict(data, &r.request) != nil || r.Model == "" || len(r.Model) > 256 || len(r.Tools) > 128 || r.Store == nil || *r.Store {
+	if decodeStrict(data, &r.request) != nil || r.Model == "" || len(r.Model) > 256 || len(r.Tools) > 128 {
 		return r, errRequest
+	}
+	if r.Store == nil || *r.Store {
+		return r, errStoreRequired
 	}
 	if m := r.MaxOutputTokens; m != nil && (*m <= 0 || *m > 2147483647) {
 		return r, errRequest

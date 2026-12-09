@@ -157,7 +157,7 @@ func validateCall(id, name, arguments string, r mappedRequest) error {
 	if c := r.options.ToolChoice; c != nil && (c.Type == provider.ToolChoiceNone || c.Type == provider.ToolChoiceTool && c.ToolName != name) {
 		return errOutput
 	}
-	if r.toolValidators[name] == nil {
+	if r.toolValidators[name] == nil || !jsonObject([]byte(arguments)) {
 		return errOutput
 	}
 	return nil

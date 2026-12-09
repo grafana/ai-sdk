@@ -6,7 +6,7 @@ Define the OpenAI Responses API subset the Gateway codec accepts, how it encodes
 ## Requirements
 
 ### Requirement: Responses request subset
-The codec SHALL accept a `POST /v1/responses` JSON body with only these fields: `model`, `input`, `stream`, `tools`, `tool_choice`, `parallel_tool_calls`, `reasoning`, `text`, `max_output_tokens`, `temperature` (0 to 2), `top_p` (0 to 1), `store` (required, `false`, because OpenAI clients treat an absent `store` as `true` and replay items by reference, which the codec refuses), `include` (only `reasoning.encrypted_content`), `prompt_cache_key` and `client_metadata`. It SHALL refuse any other field with a fixed `400` error document and SHALL NOT drop a field silently.
+The codec SHALL accept a `POST /v1/responses` JSON body with only these fields: `model`, `input`, `stream`, `tools`, `tool_choice`, `parallel_tool_calls`, `reasoning`, `text`, `max_output_tokens`, `temperature` (0 to 2), `top_p` (0 to 1), `store` (required, `false`, because OpenAI clients treat an absent `store` as `true` and replay items by reference, which the codec refuses), `include` (only `reasoning.encrypted_content`), `prompt_cache_key` and `client_metadata`. It SHALL refuse any other field with a fixed `400` error document and SHALL NOT drop a field silently. A refusal because `store` is absent or `true` SHALL set `param` to `store`; every other refusal SHALL leave `param` null. The package SHALL export `WriteError` so a host can write the same envelope for `401` and `413`.
 
 #### Scenario: Codex request fields
 - **WHEN** a request carries `store: false`, `include: ["reasoning.encrypted_content"]`, `prompt_cache_key` and `client_metadata`
@@ -88,7 +88,7 @@ A stream SHALL end in `response.completed` for a stop or tool-calls finish, `res
 - **THEN** `response.completed` SHALL carry `input_tokens`, `input_tokens_details.cached_tokens`, `input_tokens_details.cache_write_tokens` (zero when the provider does not report it), `output_tokens`, `output_tokens_details.reasoning_tokens` and `total_tokens`, equal to input plus output tokens, in `usage`
 
 ### Requirement: Responses failure mapping
-Failures SHALL use a fixed mapping from `execution.Category` to an HTTP status and an error code with a fixed message. A failure before the stream starts SHALL be an HTTP error document. A failure after `response.created` SHALL be a `response.failed` event whose `response.error` carries the code. Provider error text SHALL NOT appear in any body or event.
+A tool call whose arguments are not a JSON object SHALL fail the response, including under a length or content-filter finish. Failures SHALL use a fixed mapping from `execution.Category` to an HTTP status and an error code with a fixed message. A failure before the stream starts SHALL be an HTTP error document. A failure after `response.created` SHALL be a `response.failed` event whose `response.error` carries the code. Provider error text SHALL NOT appear in any body or event.
 
 #### Scenario: Category mapping
 - **WHEN** the runtime classifies a failure
