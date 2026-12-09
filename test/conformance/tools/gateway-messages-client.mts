@@ -33,7 +33,8 @@ export function messagesRequestForRecording(config: Config) {
   assert.ok(typeof config.prompt === "string" && config.prompt.trim() && !/\$\{/.test(config.prompt) &&
     Buffer.byteLength(config.prompt, "utf8") <= recordingMaxPromptBytes, "Messages acquisition requires a bounded public prompt without environment placeholders");
   return {
-    model: config.model, messages: [{ role: "user", content: config.prompt }], max_tokens: recordingMaxTokens, stream: true,
+    model: config.model, messages: [{ role: "user", content: [{ type: "text", text: config.prompt }] }],
+    max_tokens: recordingMaxTokens, stream: true,
   } satisfies Anthropic.MessageCreateParamsStreaming;
 }
 

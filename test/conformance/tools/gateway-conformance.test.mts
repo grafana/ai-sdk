@@ -15,7 +15,8 @@ import { chatAPI, chatExpectedFile, checkBackendBearer, checkChatCapture, discov
 import { generateChatExpectation } from "./gateway-generate-inbound.mts";
 import { startReplayServer, type ReplaySession } from "./replay.mts";
 const root = resolve(import.meta.dirname, "../testdata/inbound");
-const pins = { "openai-go": "go-test-pin", "openai-node": JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).dependencies.openai };
+const deps = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).dependencies;
+const pins = { "openai-go": "go-test-pin", "openai-node": deps.openai, "anthropic-go": "go-test-pin", "anthropic-node": deps["@anthropic-ai/sdk"] };
 const [go, node] = inboundInventory(root, pins).filter(row => row.scenario === "openai-compatible/recorded/chat-text");
 const recording = loadChatCase(go.tc, pins["openai-node"]);
 const { nativeRequest: request, capture } = loadChatExpectation(recording, pins["openai-node"]);

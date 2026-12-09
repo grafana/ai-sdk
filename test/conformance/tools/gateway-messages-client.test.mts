@@ -12,7 +12,7 @@ const config: Config = { model: messagesRecordingModel, prompt: "Say hello in a 
 
 test("Messages live request projection limits the initial operation", () => {
   assert.deepEqual(messagesRequestForRecording(config), {
-    model: messagesRecordingModel, messages: [{ role: "user", content: config.prompt }], max_tokens: 32, stream: true,
+    model: messagesRecordingModel, messages: [{ role: "user", content: [{ type: "text", text: config.prompt }] }], max_tokens: 32, stream: true,
   });
   assert.throws(() => messagesRequestForRecording({ ...config, maxRetries: 1 }), /does not retry/);
   assert.throws(() => messagesRequestForRecording({ ...config, model: "another-model" }), /approved model/);
