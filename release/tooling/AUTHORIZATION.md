@@ -95,7 +95,9 @@ at the expected revision, this command blocks. The [publication integration](PUB
 a separate matching-state recovery path.
 Gateway module candidates use the same evidence and also require the successful
 `Test AI Gateway source` job at the squash SHA. Plugin validation and catalog
-results do not authorize or block Go module publication. Historical candidates
+results do not authorize or block Go module publication. The `ci` job also
+requires the plugin build and Gateway source test jobs, so a failure of either
+at the squash SHA fails `ci` and blocks every library. Historical candidates
 without retained evidence are not automatically grandfathered into authorization.
 
 An approved result is not standing permission to publish. The publisher must

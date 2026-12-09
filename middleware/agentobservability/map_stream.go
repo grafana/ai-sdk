@@ -489,9 +489,9 @@ func (r *StreamRecorder) buildOutput() []agento11y.Message {
 			acc := r.toolCalls[ref.toolIndex]
 			var input json.RawMessage
 			if len(acc.final) > 0 {
-				input = normalizeJSONObject(acc.final)
+				input = normalizeJSONValue(acc.final)
 			} else if acc.input.Len() > 0 {
-				input = normalizeJSONObject(json.RawMessage(acc.input.String()))
+				input = normalizeJSONValue(json.RawMessage(acc.input.String()))
 			}
 			part := agento11y.ToolCallPart(agento11y.ToolCall{
 				ID:        acc.id,

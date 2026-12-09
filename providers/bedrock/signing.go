@@ -111,6 +111,9 @@ func (m *model) signRequest(ctx context.Context, req *http.Request) error {
 
 	signer := v4.NewSigner()
 	if err := signer.SignHTTP(ctx, creds, req, payloadHash, m.resolveSigningService(), m.region, nowSigner()); err != nil {
+		if m.sigV4Only {
+			return fmt.Errorf("bedrock: could not sign request with AWS SigV4")
+		}
 		return fmt.Errorf("bedrock: signing request: %w", err)
 	}
 	return nil

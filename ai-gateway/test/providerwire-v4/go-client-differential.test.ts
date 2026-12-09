@@ -7,6 +7,7 @@ import { after, before, describe, it } from "node:test";
 import { generateText } from "ai";
 import { createGateway } from "@ai-sdk/gateway";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
+import { redactTelemetryValue } from "@ai-sdk/provider-utils";
 import { buildGoClientCapture, captureGoClient } from "./go-client-capture";
 import { comprehensiveGoldenCase, fileInputGoldenCase, routingGatewayOptions } from "./request-cases";
 import { assertValidRequest } from "./schema";
@@ -283,19 +284,31 @@ describe("Go and exact-pinned Gateway differential", () => {
     } finally { await server.stop(); }
   });
 
-  for (const [name, gateway] of [
+  for (const [name, gateway, modelID = "grafana/assistant"] of [
     ["routing and request-account controls", routingGatewayOptions],
+    ["Bedrock request accounts", { byok: { bedrock: [{ accessKeyId: "dummy-first", secretAccessKey: "dummy-secret-1" }, { accessKeyId: "dummy-next", secretAccessKey: "dummy-secret-2", region: "us-west-2" }], openai: [{ apiKey: "unchanged-direct" }] } }, "bedrock/profile"],
     ["explicit empty only", { only: [] }],
+    ["ordered Vertex and direct accounts", {
+      models: ["anthropic/fallback"],
+      byok: {
+        vertex: [
+          { project: "project-one", location: "us-east5", googleCredentials: { clientEmail: "first@example.test", privateKey: "dummy-key-one" } },
+          { project: "project-two", location: "global", googleCredentials: { clientEmail: "second@example.test", privateKey: "dummy-key-two" } },
+        ],
+        anthropic: [{ apiKey: "dummy-direct-key" }],
+        openai: [{ apiKey: "dummy-openai-key", organization: "fixture-org", project: "fixture-project" }],
+      },
+    }, "vertex/anthropic/claude-sonnet-4-6"],
   ] as const) {
     for (const streaming of [false, true]) it(`matches typed GatewayOptions with pinned GatewayProviderOptions for ${name} (streaming=${streaming})`, async () => {
       const body = streaming ? 'data: {"type":"stream-start","warnings":[]}\n\ndata: [DONE]\n\n' : JSON.stringify(unary);
       const server = await endpoint(body, 200, streaming ? "text/event-stream" : "application/json");
       try {
         const options: LanguageModelV4CallOptions = { prompt: [{ role: "user", content: [{ type: "text", text: "route" }] }], providerOptions: { gateway: structuredClone(gateway), anthropic: { sendReasoning: false } } };
-        const model = createGateway({ apiKey: "test-key", baseURL: server.baseURL, headers: { "x-access-token": "access-token" } })("grafana/assistant");
+        const model = createGateway({ apiKey: "test-key", baseURL: server.baseURL, headers: { "x-access-token": "access-token" } })(modelID);
         if (streaming) { for await (const _part of (await model.doStream(options)).stream) { /* drain */ } } else await model.doGenerate(options);
         const go = await captureGoClient(binary, {
-          baseURL: server.baseURL, accessToken: "access-token", modelID: "grafana/assistant", mode: streaming ? "stream" : "generate",
+          baseURL: server.baseURL, accessToken: "access-token", modelID, mode: streaming ? "stream" : "generate",
           options: { prompt: options.prompt, providerOptions: { anthropic: { sendReasoning: false } } }, gatewayOptions: gateway,
         });
         assert.equal(go.error, undefined);
@@ -305,6 +318,47 @@ describe("Go and exact-pinned Gateway differential", () => {
       } finally { await server.stop(); }
     });
   }
+
+  it("keeps Bedrock request metadata caller-owned and redacts the pinned telemetry view", async () => {
+    const account = { accessKeyId: "dummy-capture-id", secretAccessKey: "dummy-capture-secret", region: "us-east-2" };
+    const options: LanguageModelV4CallOptions = { prompt: [], providerOptions: { gateway: { byok: { bedrock: [account] } }, bedrock: { requestMetadata: { accessKeyId: "ordinary-metadata" } } } };
+    for (const streaming of [false, true]) {
+      for (const fails of [false, true]) {
+        const body = fails
+          ? JSON.stringify({ error: { type: "invalid_request_error", code: "invalid_request", message: "bad request" } })
+          : streaming ? 'data: {"type":"stream-start","warnings":[]}\n\ndata: [DONE]\n\n' : JSON.stringify(unary);
+        const server = await endpoint(body, fails ? 400 : 200, streaming && !fails ? "text/event-stream" : "application/json");
+        try {
+          const model = createGateway({ apiKey: "test-key", baseURL: server.baseURL })("bedrock/profile");
+          const call = () => streaming ? model.doStream(options) : model.doGenerate(options);
+          const retained: unknown[] = [];
+          if (fails) {
+            await assert.rejects(async () => call(), (err: unknown) => {
+              retained.push((err as { cause: { requestBodyValues: unknown } }).cause.requestBodyValues);
+              return true;
+            });
+          } else {
+            const result = await call();
+            if ("stream" in result) await collect(result.stream);
+            retained.push(result.request?.body);
+          }
+          assert.equal(server.requests.length, 1);
+          const [raw] = retained;
+          const captured = server.requests[0]!.body as LanguageModelV4CallOptions;
+          assert.deepEqual(raw, captured);
+          assert.deepEqual(captured.providerOptions?.gateway, options.providerOptions?.gateway);
+          assert.deepEqual(redactTelemetryValue(raw), {
+            ...captured,
+            providerOptions: {
+              ...captured.providerOptions,
+              gateway: { byok: { bedrock: [{ accessKeyId: "[redacted]", secretAccessKey: "[redacted]", region: "[redacted]" }] } },
+            },
+          });
+          assert.deepEqual(raw, captured);
+        } finally { await server.stop(); }
+      }
+    }
+  });
 
   it("decodes relevant variant fields without rejecting unrelated fields", async () => {
     const tools = [

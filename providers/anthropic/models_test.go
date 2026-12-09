@@ -27,7 +27,8 @@ func TestResolveVertexModelID(t *testing.T) {
 		{"claude-opus-4-0", "claude-opus-4@20250514"},
 		{"claude-3-opus", "claude-3-opus@20240229"},
 		{"claude-haiku-4-5", "claude-haiku-4-5@20251001"},
-		{"unknown-model", "unknown-model@latest"},
+		{"unknown-model", "unknown-model"},
+		{"unknown-model@latest", "unknown-model@latest"},
 		{"claude-sonnet-4-5@20250929", "claude-sonnet-4-5@20250929"},
 	}
 
@@ -94,7 +95,7 @@ func TestModelIDLists_Advisory(t *testing.T) {
 	directModel := New("test-api-key", directID)
 
 	assert.Equal(t, directID, directModel.ModelID())
-	assert.Equal(t, vertexID+"@latest", ResolveVertexModelID(vertexID))
+	assert.Equal(t, vertexID, ResolveVertexModelID(vertexID))
 }
 
 func stringSet(values []string) map[string]struct{} {

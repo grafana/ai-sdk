@@ -143,6 +143,53 @@ func TestCatalogAdmission_ThroughThePluginProtocol(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestCatalogAdmission_BedrockThroughPluginProtocol(t *testing.T) {
+	const before = `{"accessKeyId":"saved-access-before","secretAccessKey":"saved-secret-before"}`
+	const after = `{"accessKeyId":"saved-access-after","secretAccessKey":"saved-secret-after","sessionToken":"saved-session-after"}`
+	h := newHarness(t, platformhost.TopologyCloud)
+	token := h.serviceToken(t, testInternalService)
+	providers := map[string]any{"aws": map[string]any{"type": "bedrock", "region": "us-east-2"}}
+	create := func(raw string) map[string]any { return map[string]any{"aws": map[string]any{"create": raw}} }
+	endpoint := catalogURL(h.server.URL, "default")
+	ownedName := func(body string) string {
+		for _, key := range []string{"saved-access-", "saved-secret-", "saved-session-"} {
+			assert.NotContains(t, body, key)
+		}
+		var object struct {
+			Secure map[string]map[string]any `json:"secure"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(body), &object))
+		require.Len(t, object.Secure, 1)
+		require.Len(t, object.Secure["aws"], 1)
+		name, _ := object.Secure["aws"]["name"].(string)
+		require.NotEmpty(t, name)
+		return name
+	}
+	status, body := sendObject(t, t.Context(), http.MethodPost, catalogURL(h.server.URL, ""), token, catalogDocument(t, providers, create(before)))
+	require.Equal(t, http.StatusCreated, status)
+	name := ownedName(body)
+	stored, ok := h.host.SecureValue(testNamespace, name)
+	require.True(t, ok && stored == before)
+
+	for _, keep := range []map[string]any{nil, {"aws": map[string]any{"name": name}}} {
+		status, body := sendObject(t, t.Context(), http.MethodPut, endpoint, token, catalogDocument(t, providers, keep))
+		require.Equal(t, http.StatusOK, status)
+		assert.Equal(t, name, ownedName(body))
+	}
+	status, body = sendObject(t, t.Context(), http.MethodPut, endpoint, token, catalogDocument(t, providers, create(after)))
+	require.Equal(t, http.StatusOK, status)
+	replacement := ownedName(body)
+	assert.NotEqual(t, name, replacement)
+	stored, ok = h.host.SecureValue(testNamespace, replacement)
+	require.True(t, ok && stored == after)
+	status, body = sendObject(t, t.Context(), http.MethodGet, endpoint, token, "")
+	require.Equal(t, http.StatusOK, status)
+	assert.Equal(t, replacement, ownedName(body))
+	for _, key := range []string{"saved-access-", "saved-secret-", "saved-session-"} {
+		assert.NotContains(t, h.logs.String(), key)
+	}
+}
+
 func TestPluginProcess_ValidatesKindsWithoutLoggingSecrets(t *testing.T) {
 	p := launchPlugin(t, buildPlugin(t), nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

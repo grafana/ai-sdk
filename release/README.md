@@ -302,7 +302,8 @@ updated.
 the repository's squash defaults must be `PR_TITLE` for the commit title and
 `PR_BODY` for the message. Merge commits duplicate every changelog entry; a
 `COMMIT_OR_PR_TITLE` default makes the release subject depend on how many
-commits a branch happened to have.
+commits a branch happened to have. A merge queue on `main` must use the squash
+method too: publication authorization accepts only single-parent squash commits.
 
 **Renovate.** The final rule in [`renovate.json`](../renovate.json) disables
 first-party module updates; release pull requests update those requirements.

@@ -74,6 +74,7 @@ type fakeAnthropic struct {
 	blocked     chan error
 	release     chan struct{}
 	canceled    chan struct{}
+	cancelOnce  sync.Once
 	mu          sync.Mutex
 	bodies      []string
 	headers     []http.Header
@@ -137,7 +138,7 @@ func (fake *fakeAnthropic) handler() http.Handler {
 			select {
 			case <-release:
 			case <-r.Context().Done():
-				close(fake.canceled)
+				fake.cancelOnce.Do(func() { close(fake.canceled) })
 				return
 			}
 		}
@@ -237,13 +238,15 @@ func lookup(values map[string]string) func(string) (string, bool) {
 }
 
 type harnessOptions struct {
-	routeDeadline  time.Duration
-	fallback       bool
-	withoutCatalog bool
-	extensions     []extension.Definition
-	tenantTypes    []tenanttype.Type
-	env            map[string]string
-	host           *platformhost.Host
+	routeDeadline   time.Duration
+	fallback        bool
+	withoutCatalog  bool
+	extensions      []extension.Definition
+	tenantTypes     []tenanttype.Type
+	env             map[string]string
+	host            *platformhost.Host
+	configureRoutes func(*Gateway)
+	wrapLogHandler  func(slog.Handler) slog.Handler
 	// noAPIAccess builds the app without the host's API access
 	// configuration, as a self-hosted Grafana that gives the plugin none.
 	noAPIAccess bool
@@ -284,8 +287,15 @@ func newHarnessWithOptions(t *testing.T, topology platformhost.Topology, options
 	maps.Copy(env, options.env)
 	logs := &syncBuffer{}
 	registry := prometheus.NewRegistry()
-	gw, err := New(Options{LookupEnv: lookup(env), Logger: slog.New(slog.NewJSONHandler(logs, nil)), Registerer: registry, Extensions: options.extensions, TenantTypes: options.tenantTypes})
+	var handler slog.Handler = slog.NewJSONHandler(logs, nil)
+	if options.wrapLogHandler != nil {
+		handler = options.wrapLogHandler(handler)
+	}
+	gw, err := New(Options{LookupEnv: lookup(env), Logger: slog.New(handler), Registerer: registry, Extensions: options.extensions, TenantTypes: options.tenantTypes})
 	require.NoError(t, err)
+	if options.configureRoutes != nil {
+		options.configureRoutes(gw)
+	}
 	mux := http.NewServeMux()
 	server := httptest.NewServer(mux)
 	exchanges := &exchangeLog{}

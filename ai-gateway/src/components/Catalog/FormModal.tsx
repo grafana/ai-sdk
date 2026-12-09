@@ -6,7 +6,7 @@ import { errorMessage } from '../../api/modelCatalogs';
  * useWrite runs a form's write and keeps its state: whether it's saving, and
  * the message the platform returned for a refused write.
  */
-export function useWrite(write: () => Promise<void>) {
+export function useWrite(write: () => Promise<void>, formatError = errorMessage) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
 
@@ -16,7 +16,7 @@ export function useWrite(write: () => Promise<void>) {
     try {
       await write();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(formatError(err));
     } finally {
       setSaving(false);
     }
@@ -40,6 +40,7 @@ interface Props {
   onSubmit: () => Promise<void>;
   onDismiss: () => void;
   children: ReactNode;
+  formatError?: (error: unknown) => string;
 }
 
 /**
@@ -47,8 +48,8 @@ interface Props {
  * write shows the message the platform returned and keeps the input; the
  * caller closes the modal once the write succeeds.
  */
-export function FormModal({ title, submitLabel, onSubmit, onDismiss, children }: Props) {
-  const { saving, error, submit } = useWrite(onSubmit);
+export function FormModal({ title, submitLabel, onSubmit, onDismiss, children, formatError }: Props) {
+  const { saving, error, submit } = useWrite(onSubmit, formatError);
 
   return (
     <Modal title={title} isOpen onDismiss={onDismiss}>

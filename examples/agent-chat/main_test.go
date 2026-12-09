@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -53,6 +57,12 @@ func (m *scriptedModel) DoStream(_ context.Context, opts provider.CallOptions) (
 	)}, nil
 }
 
+type failingModel struct{ scriptedModel }
+
+func (m *failingModel) DoStream(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+	return nil, errors.New("provider rejected the request")
+}
+
 func streamParts(parts ...provider.StreamPart) <-chan provider.StreamPart {
 	stream := make(chan provider.StreamPart, len(parts))
 	for _, part := range parts {
@@ -94,18 +104,29 @@ func TestChatHandler(t *testing.T) {
 		assert.Equal(t, "invalid request\n", recorder.Body.String())
 	})
 
-	t.Run("rejects invalid messages", func(t *testing.T) {
+	t.Run("rejects invalid chat history", func(t *testing.T) {
 		tests := []struct {
 			name string
 			body string
+			want string
 		}{
-			{name: "empty history", body: `{"messages":[]}`},
-			{name: "unknown role", body: `{"messages":[{"id":"message-1","role":"unknown","parts":[]}]}`},
-			{name: "invalid tool state", body: `{"messages":[{"id":"assistant-1","role":"assistant","parts":[{"type":"tool-get_weather","toolCallId":"weather-1","state":"input-available"}]}]}`},
+			{name: "empty history", body: `{"messages":[]}`, want: "invalid messages\n"},
+			{name: "unknown role", body: `{"messages":[{"id":"message-1","role":"unknown","parts":[]}]}`, want: "invalid messages\n"},
+			{
+				name: "missing required tool input",
+				body: `{"messages":[{"id":"assistant-1","role":"assistant","parts":[{"type":"tool-get_weather","toolCallId":"weather-1","state":"input-available"}]}]}`,
+				want: "invalid request\n",
+			},
+			{
+				name: "tool input fails configured schema",
+				body: `{"messages":[{"id":"assistant-1","role":"assistant","parts":[{"type":"tool-get_weather","toolCallId":"weather-1","state":"input-available","input":{"city":42}}]}]}`,
+				want: "invalid messages\n",
+			},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
-				agent, err := newAgent(&scriptedModel{})
+				model := &scriptedModel{}
+				agent, err := newAgent(model)
 				require.NoError(t, err)
 
 				recorder := httptest.NewRecorder()
@@ -113,9 +134,28 @@ func TestChatHandler(t *testing.T) {
 				newChatHandler(agent).ServeHTTP(recorder, request)
 
 				assert.Equal(t, http.StatusBadRequest, recorder.Code)
-				assert.Equal(t, "invalid messages\n", recorder.Body.String())
+				assert.Equal(t, tc.want, recorder.Body.String())
+				assert.Zero(t, model.callCount)
 			})
 		}
+	})
+
+	t.Run("logs model errors", func(t *testing.T) {
+		var logs bytes.Buffer
+		log.SetOutput(&logs)
+		t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+		agent, err := newAgent(&failingModel{})
+		require.NoError(t, err)
+
+		body := `{"messages":[{"id":"user-1","role":"user","parts":[{"type":"text","text":"Hi"}]}]}`
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(body))
+		newChatHandler(agent).ServeHTTP(recorder, request)
+
+		assert.Equal(t, http.StatusOK, recorder.Code)
+		assert.Contains(t, recorder.Body.String(), `"type":"error"`)
+		assert.Contains(t, logs.String(), "agent stream: provider rejected the request")
 	})
 
 	t.Run("executes tool and streams final answer", func(t *testing.T) {

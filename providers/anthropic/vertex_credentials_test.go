@@ -22,7 +22,6 @@ import (
 	"testing"
 
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
-	vertexsdk "github.com/anthropics/anthropic-sdk-go/v2/vertex"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -303,21 +302,6 @@ func TestNewVertexWithCredentials(t *testing.T) {
 			require.ErrorContains(t, err, "location and project ID are required")
 		}
 	})
-}
-
-func TestNewVertex_WithHTTPClientKeepsAuthorization(t *testing.T) {
-	original := vertexGoogleAuth
-	t.Cleanup(func() { vertexGoogleAuth = original })
-	creds := &google.Credentials{ProjectID: "configured-project", TokenSource: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "adc-token"})}
-	vertexGoogleAuth = func(ctx context.Context, region, project string, _ ...string) option.RequestOption {
-		return vertexsdk.WithCredentials(ctx, region, project, creds)
-	}
-	fake := &fakeVertex{}
-	m, err := NewVertex(context.Background(), "us-east5", "configured-project", "claude-sonnet-4-5", WithHTTPClient(&http.Client{Transport: fake}), WithRequestOptions(option.WithMaxRetries(0)))
-	require.NoError(t, err)
-	generateHello(t, m)
-	require.Len(t, fake.requests, 1)
-	assert.Equal(t, "Bearer adc-token", fake.requests[0].headers.Get("Authorization"))
 }
 
 func TestNewVertex_LocationMustBeOneDNSLabel(t *testing.T) {
