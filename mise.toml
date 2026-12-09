@@ -76,6 +76,16 @@ pnpm --filter ./ai-gateway build
 (cd ai-gateway && mage -v buildPlugin)
 """
 
+[tasks.serve-ai-gateway]
+description = "Run the local AI Gateway plugin in Grafana OSS"
+dir = "ai-gateway"
+run = "docker compose up --build"
+
+[tasks.serve-ai-gateway-enterprise]
+description = "Run the local AI Gateway plugin in Grafana Enterprise"
+dir = "ai-gateway"
+run = "python scripts/serve-enterprise.py"
+
 [tasks.generate-ai-gateway-kinds]
 description = "Generate the AI Gateway app manifest and kind types from the CUE kinds"
 run = """
