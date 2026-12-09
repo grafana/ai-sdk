@@ -107,7 +107,7 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
         <SetupStep index={3} title={unsupported ? 'Add a service account token' : 'Add a key'} headingElement="h2">
           {initialLoading ? (
             <LoadingPlaceholder text="Loading key status…" />
-          ) : !catalog ? (
+          ) : !catalog && !unsupported ? (
             <Text color="secondary">Choose a catalog first.</Text>
           ) : (
             <>
@@ -178,6 +178,8 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
               token={token}
               credentialLabel={credentialLabel}
             />
+          ) : unsupported && token ? (
+            <Text color="secondary">Choose a catalog to see your configuration.</Text>
           ) : (
             <Text color="secondary">Your configuration appears here once you add a {credentialLabel}.</Text>
           )}

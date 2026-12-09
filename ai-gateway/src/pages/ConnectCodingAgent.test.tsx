@@ -258,6 +258,29 @@ test.each(['read', 'create', 'revoke'])('falls back to a pasted token when %s re
   expect(backend.post).toHaveBeenCalledTimes(action === 'create' ? 1 : 0);
 });
 
+test.each([false, true])(
+  'shows the token form before catalog selection with create permission %s',
+  async (canCreate) => {
+    view.mockRejectedValue(UNSUPPORTED);
+    signInAs(OrgRole.Editor, [
+      CatalogActions.Read,
+      CatalogActions.Invoke,
+      ...(canCreate ? ['serviceaccounts:create'] : []),
+    ]);
+    render(<ConnectCodingAgent />);
+
+    const input = await screen.findByLabelText('Service account token');
+    expect(screen.queryByRole('region', { name: 'Your key' })).not.toBeInTheDocument();
+    expect(Boolean(screen.queryByRole('link', { name: 'Create a service account' }))).toBe(canCreate);
+    expect(Boolean(screen.queryByText('Ask a Grafana administrator for a token.'))).toBe(!canCreate);
+    fireEvent.change(input, { target: { value: 'example-existing-token' } });
+    expect(screen.getByText('Choose a catalog to see your configuration.')).toBeInTheDocument();
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    await selectCatalog();
+    expect(screen.getByRole('tablist', { name: 'Configuration method' })).toBeInTheDocument();
+  }
+);
+
 test('waits for key status before showing the token-only form and authorized create shortcut', async () => {
   let rejectStatus!: (error: typeof UNSUPPORTED) => void;
   view.mockReturnValue(new Promise((_, reject) => (rejectStatus = reject)));
