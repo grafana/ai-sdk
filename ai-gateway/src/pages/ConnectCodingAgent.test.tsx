@@ -130,6 +130,9 @@ test('creates a key and copies the exact Claude Code configuration for the selec
 }`
   );
   expect(screen.getByText('/status')).toBeInTheDocument();
+  expect(screen.getByText(/choose a model from your catalog/)).toHaveTextContent(
+    'Run /model to choose a model from your catalog, then send a prompt.'
+  );
   expect(await within(yourKey()).findByText(/Last used: Never/)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /Create key|Replace key/ })).not.toBeInTheDocument();
   expect(screen.queryByText(REPLACE_WARNING)).not.toBeInTheDocument();

@@ -53,7 +53,8 @@ credential. The catalog base URL has no trailing slash, and the configuration
 opts in to Gateway model discovery.
 
 In a new terminal, run `claude`. In Claude Code, run `/status` and check that the
-Anthropic base URL is your catalog URL. Then send a prompt.
+Anthropic base URL is your catalog URL. Run `/model` to choose a model from your
+catalog, then send a prompt.
 
 - **401:** Check that you copied the complete token, that it has not been
   revoked, and that `ANTHROPIC_API_KEY` is empty.

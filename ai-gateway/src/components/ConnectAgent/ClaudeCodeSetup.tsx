@@ -105,7 +105,7 @@ export function StartClaudeCode() {
     <>
       <Text element="p">
         In a new terminal, run <code>claude</code>. Check that <code>/status</code> shows your catalog as the Anthropic
-        base URL, then send a prompt.
+        base URL. Run <code>/model</code> to choose a model from your catalog, then send a prompt.
       </Text>
       <details>
         <summary>Troubleshooting</summary>
