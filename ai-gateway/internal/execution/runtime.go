@@ -201,7 +201,7 @@ func (c *Call) generate(ctx context.Context) (result *provider.GenerateResult, e
 
 // Stream invokes the model's stream once. A failed setup, or a stream returned
 // after the context ended, is canceled and drained once. Validation is strict
-// unless the adapter opts into [WithInterruptedBlocks].
+// unless the adapter opts into [WithInterruptedBlocks] or [WithSupersededText].
 func (c *Call) Stream(options ...StreamOption) (*Stream, error) {
 	if err := c.ctx.Err(); err != nil {
 		return nil, err
