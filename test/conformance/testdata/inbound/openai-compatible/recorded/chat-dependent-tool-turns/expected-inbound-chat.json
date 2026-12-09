@@ -1,0 +1,316 @@
+{
+  "reference": {
+    "client": "openai-node",
+    "version": "7.65.0"
+  },
+  "inputs": {
+    "config.yaml": "49068bbbd44086c7b6d49d0817c457b27887ea067d932842e0926933404cdf93",
+    "input-1.chunks.txt": "f1e8d05c256955b14f85886f75c07420e0f6a26fde7c947275b1594144fa178c",
+    "input-2.chunks.txt": "a20d5c9340080d15388cb0abead85d20eeb44a8f1bc1b98e3e848b395675ad48",
+    "input-3.chunks.txt": "81bc28a71118927098f7e6f5718fa0f087f669b84281bd3cb6bdcb94c012aaf5",
+    "recorded-requests.jsonl": "c526e6402ed8ea9179467b4ead00b737010af2318a2afbe519e3f6157e7a88b2",
+    "recorded-sdk.json": "5d4fe6689ea3c2337b100a1a71aab2c420f2bb94fa9ead8bc64e2b4dca50cf0c",
+    "recording.json": "36bd24736160dd8a700fc046ab736f8301081f07a215369377dc7e9b3d259178"
+  },
+  "capture": [
+    {
+      "id": "chatcmpl-EtBEr4hwhcVU0IX6I4CGbjjUQkoSv",
+      "model": "gpt-4.1-mini-2025-04-14",
+      "created": 1796819949,
+      "choices": [
+        {
+          "index": 0,
+          "text": "",
+          "tools": [
+            {
+              "id": "call_5iT9iOV7e61Kv7nmSNpy6pnJ",
+              "name": "receipt_step",
+              "arguments": "{\"item\":\"toy train\"}"
+            }
+          ]
+        }
+      ],
+      "finishes": [
+        {
+          "index": 0,
+          "reason": "tool_calls"
+        }
+      ],
+      "usage": [
+        {
+          "prompt": 103,
+          "completion": 16,
+          "total": 119
+        }
+      ],
+      "completed": true
+    },
+    {
+      "id": "chatcmpl-EtBEs3pJCgjSNAwMBjZJmFB1iCXUb",
+      "model": "gpt-4.1-mini-2025-04-14",
+      "created": 1796819950,
+      "choices": [
+        {
+          "index": 0,
+          "text": "",
+          "tools": [
+            {
+              "id": "call_FJyQ4rms9a1cxNyfe0I9b8S2",
+              "name": "receipt_step",
+              "arguments": "{\"item\":\"toy track\",\"prior_receipt\":\"7efe5422\"}"
+            }
+          ]
+        }
+      ],
+      "finishes": [
+        {
+          "index": 0,
+          "reason": "tool_calls"
+        }
+      ],
+      "usage": [
+        {
+          "prompt": 143,
+          "completion": 25,
+          "total": 168
+        }
+      ],
+      "completed": true
+    },
+    {
+      "id": "chatcmpl-EtBEtUrbiHdj7zQ6XTauwj4c83eZE",
+      "model": "gpt-4.1-mini-2025-04-14",
+      "created": 1796819951,
+      "choices": [
+        {
+          "index": 0,
+          "text": "The second receipt for the item \"toy track,\" with the prior receipt included, is f20c25e1.",
+          "tools": []
+        }
+      ],
+      "finishes": [
+        {
+          "index": 0,
+          "reason": "stop"
+        }
+      ],
+      "usage": [
+        {
+          "prompt": 204,
+          "completion": 24,
+          "total": 228
+        }
+      ],
+      "completed": true
+    }
+  ],
+  "nativeRequest": [
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "headers": {
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "gpt-4.1-mini",
+        "messages": [
+          {
+            "role": "user",
+            "content": "First call receipt_step for the item toy train and omit prior_receipt. After that tool result, call receipt_step again for the item toy track with prior_receipt set to the receipt returned by the first tool. Then report the second receipt."
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "receipt_step",
+              "description": "Echo public arguments and return a receipt derived from them.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "item": {
+                    "type": "string"
+                  },
+                  "prior_receipt": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "item"
+                ],
+                "additionalProperties": false
+              },
+              "strict": false
+            }
+          }
+        ],
+        "tool_choice": "required",
+        "parallel_tool_calls": false,
+        "store": false,
+        "max_tokens": 112
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "headers": {
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "gpt-4.1-mini",
+        "messages": [
+          {
+            "role": "user",
+            "content": "First call receipt_step for the item toy train and omit prior_receipt. After that tool result, call receipt_step again for the item toy track with prior_receipt set to the receipt returned by the first tool. Then report the second receipt."
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "call_5iT9iOV7e61Kv7nmSNpy6pnJ",
+                "type": "function",
+                "function": {
+                  "name": "receipt_step",
+                  "arguments": "{\"item\":\"toy train\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_5iT9iOV7e61Kv7nmSNpy6pnJ",
+            "content": "{\"args\":{\"item\":\"toy train\"},\"receipt\":\"7efe5422\"}"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "receipt_step",
+              "description": "Echo public arguments and return a receipt derived from them.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "item": {
+                    "type": "string"
+                  },
+                  "prior_receipt": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "item"
+                ],
+                "additionalProperties": false
+              },
+              "strict": false
+            }
+          }
+        ],
+        "tool_choice": "required",
+        "parallel_tool_calls": false,
+        "store": false,
+        "max_tokens": 112
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "headers": {
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "gpt-4.1-mini",
+        "messages": [
+          {
+            "role": "user",
+            "content": "First call receipt_step for the item toy train and omit prior_receipt. After that tool result, call receipt_step again for the item toy track with prior_receipt set to the receipt returned by the first tool. Then report the second receipt."
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "call_5iT9iOV7e61Kv7nmSNpy6pnJ",
+                "type": "function",
+                "function": {
+                  "name": "receipt_step",
+                  "arguments": "{\"item\":\"toy train\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_5iT9iOV7e61Kv7nmSNpy6pnJ",
+            "content": "{\"args\":{\"item\":\"toy train\"},\"receipt\":\"7efe5422\"}"
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "call_FJyQ4rms9a1cxNyfe0I9b8S2",
+                "type": "function",
+                "function": {
+                  "name": "receipt_step",
+                  "arguments": "{\"item\":\"toy track\",\"prior_receipt\":\"7efe5422\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_FJyQ4rms9a1cxNyfe0I9b8S2",
+            "content": "{\"args\":{\"item\":\"toy track\",\"prior_receipt\":\"7efe5422\"},\"receipt\":\"f20c25e1\"}"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "receipt_step",
+              "description": "Echo public arguments and return a receipt derived from them.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "item": {
+                    "type": "string"
+                  },
+                  "prior_receipt": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "item"
+                ],
+                "additionalProperties": false
+              },
+              "strict": false
+            }
+          }
+        ],
+        "tool_choice": "none",
+        "parallel_tool_calls": false,
+        "store": false,
+        "max_tokens": 112
+      }
+    }
+  ]
+}

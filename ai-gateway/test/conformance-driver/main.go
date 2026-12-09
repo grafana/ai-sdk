@@ -17,6 +17,24 @@ type input struct {
 	Request json.RawMessage `json:"request"`
 }
 
+type chatRequestMode struct {
+	Stream   json.RawMessage `json:"stream"`
+	Messages []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	} `json:"messages"`
+}
+
+func (mode chatRequestMode) streamOptions() []option.RequestOption {
+	var options []option.RequestOption
+	for i, message := range mode.Messages {
+		if message.Role == "assistant" && string(message.Content) == "null" {
+			options = append(options, option.WithJSONSet(fmt.Sprintf("messages.%d.content", i), nil))
+		}
+	}
+	return options
+}
+
 type toolCapture struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -88,8 +106,8 @@ func unaryChat(ctx context.Context, client openai.Client, params openai.ChatComp
 	return result
 }
 
-func streamChat(ctx context.Context, client openai.Client, params openai.ChatCompletionNewParams) capture {
-	stream := client.Chat.Completions.NewStreaming(ctx, params)
+func streamChat(ctx context.Context, client openai.Client, params openai.ChatCompletionNewParams, options ...option.RequestOption) capture {
+	stream := client.Chat.Completions.NewStreaming(ctx, params, options...)
 	result := emptyCapture()
 	var acc openai.ChatCompletionAccumulator
 	for stream.Next() {
@@ -134,9 +152,7 @@ func run() error {
 	if err := json.Unmarshal(in.Request, &params); err != nil {
 		return fmt.Errorf("decode Chat request: %w", err)
 	}
-	var mode struct {
-		Stream json.RawMessage `json:"stream"`
-	}
+	var mode chatRequestMode
 	if err := json.Unmarshal(in.Request, &mode); err != nil {
 		return fmt.Errorf("decode Chat request mode: %w", err)
 	}
@@ -146,7 +162,7 @@ func run() error {
 	output := json.NewEncoder(os.Stdout)
 	switch stream := string(mode.Stream); stream {
 	case "true":
-		return output.Encode(streamChat(ctx, client, params))
+		return output.Encode(streamChat(ctx, client, params, mode.streamOptions()...))
 	case "", "false":
 		return output.Encode(unaryChat(ctx, client, params, stream == "false"))
 	default:

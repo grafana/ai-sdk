@@ -1,0 +1,255 @@
+{
+  "reference": {
+    "client": "openai-node",
+    "version": "7.65.0"
+  },
+  "inputs": {
+    "config.yaml": "27e33ab7c9fa3a4caafb00b26d64ef136adaef2b5ee59f544a6b9311690e1ef4",
+    "input-1.chunks.txt": "4e9f3f3e7cb6064b7b2b7d32d171b586933c91e3977af168ea319fd1bd39a562",
+    "input-2.chunks.txt": "6c64c36e4bc612d86b22375e2d0716711fe978d58d657679dacee6a4bd5d30d5",
+    "recorded-requests.jsonl": "0415b0f0cbaaf546577f73059c3eb419855f9dcabd7682643ee1a86fe8986081",
+    "recorded-sdk.json": "6215c049758c34c9fffc08b2f0638081194a9b627c0a5ecbac4b586c6d8856aa",
+    "recording.json": "e89dc17a68588ced57e14c0a571577c8919acc2fcad40af09ffa3e526f28257b"
+  },
+  "capture": [
+    {
+      "id": "chatcmpl-EtBDxfFqc5IfEnHOI8TOtXpLkfOEW",
+      "model": "gpt-4.1-mini-2025-04-14",
+      "created": 1796819893,
+      "choices": [
+        {
+          "index": 0,
+          "text": "",
+          "tools": [
+            {
+              "id": "call_QKe3V7FG0DCjISG0tAvlOGvA",
+              "name": "echo_palette",
+              "arguments": "{\"palette\":{\"name\":\"sunrise\",\"colors\":[\"orange\",\"pink\"],\"options\":{\"style\":\"matte\",\"label\":\"warm\"}}}"
+            }
+          ]
+        }
+      ],
+      "finishes": [
+        {
+          "index": 0,
+          "reason": "tool_calls"
+        }
+      ],
+      "usage": [
+        {
+          "prompt": 96,
+          "completion": 36,
+          "total": 132
+        }
+      ],
+      "completed": true
+    },
+    {
+      "id": "chatcmpl-EtBDysfvarFo8N6KEmYSOqU6QDr11",
+      "model": "gpt-4.1-mini-2025-04-14",
+      "created": 1796819894,
+      "choices": [
+        {
+          "index": 0,
+          "text": "The receipt for the sunrise palette with orange and pink colors, matte style, and warm label is \"5df401a5\".",
+          "tools": []
+        }
+      ],
+      "finishes": [
+        {
+          "index": 0,
+          "reason": "stop"
+        }
+      ],
+      "usage": [
+        {
+          "prompt": 178,
+          "completion": 26,
+          "total": 204
+        }
+      ],
+      "completed": true
+    }
+  ],
+  "nativeRequest": [
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "headers": {
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "gpt-4.1-mini",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Call echo_palette with a sunrise palette of orange and pink, matte style, and warm label. Then report the receipt from the tool result."
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "echo_palette",
+              "description": "Echo the supplied palette arguments and return a short receipt.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "palette": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "colors": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "options": {
+                        "type": "object",
+                        "properties": {
+                          "style": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "style",
+                          "label"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "colors",
+                      "options"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "palette"
+                ],
+                "additionalProperties": false
+              },
+              "strict": false
+            }
+          }
+        ],
+        "tool_choice": "required",
+        "parallel_tool_calls": false,
+        "store": false,
+        "max_tokens": 112
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "headers": {
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "gpt-4.1-mini",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Call echo_palette with a sunrise palette of orange and pink, matte style, and warm label. Then report the receipt from the tool result."
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "call_QKe3V7FG0DCjISG0tAvlOGvA",
+                "type": "function",
+                "function": {
+                  "name": "echo_palette",
+                  "arguments": "{\"palette\":{\"name\":\"sunrise\",\"colors\":[\"orange\",\"pink\"],\"options\":{\"style\":\"matte\",\"label\":\"warm\"}}}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_QKe3V7FG0DCjISG0tAvlOGvA",
+            "content": "{\"args\":{\"palette\":{\"name\":\"sunrise\",\"colors\":[\"orange\",\"pink\"],\"options\":{\"style\":\"matte\",\"label\":\"warm\"}}},\"receipt\":\"5df401a5\"}"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "echo_palette",
+              "description": "Echo the supplied palette arguments and return a short receipt.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "palette": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "colors": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "options": {
+                        "type": "object",
+                        "properties": {
+                          "style": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "style",
+                          "label"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "colors",
+                      "options"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "palette"
+                ],
+                "additionalProperties": false
+              },
+              "strict": false
+            }
+          }
+        ],
+        "tool_choice": "none",
+        "parallel_tool_calls": false,
+        "store": false,
+        "max_tokens": 112
+      }
+    }
+  ]
+}

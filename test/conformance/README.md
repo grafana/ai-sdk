@@ -260,10 +260,10 @@ Existing direct parity commands remain unchanged.
 
 ## Recorded mounted Chat conformance
 
-The first inbound profile checks one streaming text exchange through a built
-Gateway plugin under the platform test host. Its checked-in case is a fresh
-OpenAI acquisition made by the pinned official Node SDK, not an adaptation of
-a ProviderWire fixture. Review and replay need no provider credentials:
+The `openai-chat` profile checks unary, streaming, and multi-turn Chat through a
+built Gateway plugin under the platform test host. Its native OpenAI fixtures
+were acquired by the pinned official Node SDK, not adapted from ProviderWire.
+Review and replay need no provider credentials:
 
 ```bash
 CONFORMANCE_PROFILE=openai-chat CONFORMANCE_CHECK=1 mise run generate-conformance
@@ -277,21 +277,28 @@ SDK and native HTTP evidence. ProviderWire uses its existing suite, fixtures
 and oracle; the legacy Chat task remains required.
 
 Add an ordinary case by declaring `config.yaml` in a new directory under
-`testdata/inbound/openai-compatible/recorded/`. The supported profile takes
-one public text prompt and streams usage; it does not require case-specific
-code or a separate registry. With approved credentials and a fresh directory,
-use the existing recorder with an explicit profile and exact selector:
+`testdata/inbound/openai-compatible/recorded/`. Declare a public prompt or text
+history, optional strict JSON schema, and a bounded output budget. The tool
+profile declares one to three functions and two to four streamed exchanges.
+It validates the actual tool arguments, computes a local echo and receipt, and
+returns results in reverse order under the observed call IDs. A dependent
+turn must pass back the preceding receipt. No fixture-specific SDK code is
+needed. Before giving the recorder provider credentials, install the pinned
+local tools with `mise deps install --only test` in a credential-free shell.
+Recording never installs dependencies. With approved credentials and a fresh
+directory, use an explicit profile and exact selector:
 
 ```bash
 mise run record-conformance -- --profile openai-chat --scenario openai-compatible/recorded/<new-case>
 CONFORMANCE_PROFILE=openai-chat SCENARIO=openai-compatible/recorded/<new-case> mise run generate-conformance
 ```
 
-Replace `<new-case>` with the new case name. Do not rerecord the supplied
-`chat-text` case to review it. The recorder permits one bounded authenticated
-HTTPS request, validates the complete provider stream and publishes its
-ordered `input.chunks.txt`, sanitized `recorded-requests.jsonl`, observed
-`recorded-sdk.json`, and digest-bound `recording.json` as one fixture family.
+Replace `<new-case>` with the new case name. Do not rerecord an existing case
+to review it. The recorder admits only the declared bounded HTTPS exchanges.
+It preserves complete native unary JSON as `input.response.json`, or ordered
+stream data as `input.chunks.txt` or `input-<turn>.chunks.txt`. It publishes the
+inputs, sanitized `recorded-requests.jsonl`, observed `recorded-sdk.json`, and
+digest-bound `recording.json` as one fixture family.
 Use only approved public prompts. Local sensitive-content screening runs
 before forwarding and before publication; pattern checks are not a guarantee
 against arbitrary personal data. Offline generation sends the declared
@@ -300,10 +307,12 @@ loopback replay, validates it against those immutable files, and writes only
 `expected-inbound-chat.json`. Mounted replay reads and compares; it does not
 regenerate evidence. `CONFORMANCE_CHECK=1` verifies without writing.
 
-The reference characterizes this successful text/usage exchange only. Offline
-replay does not reproduce original SSE framing, disconnects or transport
-faults, and this profile does not cover unary, tool continuation, cross-dialect
-translation, or live Gateway use.
+The captured corpus covers text with history in both modes, strict streamed
+JSON, an observed `length` finish, nested fragmented arguments, parallel tool
+calls with reordered results, and dependent tool turns. Compare only features
+actually observed in each capture. Offline replay does not establish original
+SSE framing or timing, disconnects, transport faults, denial before native
+I/O, or cross-dialect translation. The legacy Chat gate remains required.
 
 ## Structure
 
@@ -792,11 +801,12 @@ model: claude-sonnet-4-5-20250929
 prompt: "Explain quicksort in one sentence"
 ```
 
-### 2. Set API key
+### 2. Install tools before setting an API key
 
-```bash
-export ANTHROPIC_API_KEY=sk-ant-...
-```
+Run `mise deps install --only test` without provider credentials. The recording
+command uses the installed local tools and does not install dependencies.
+After setup, provide the authorized key to the recording command only
+(`ANTHROPIC_API_KEY` for the example below).
 
 ### 3. Run the recording tool
 
@@ -848,7 +858,8 @@ The OpenAI provider lives at `test/conformance/openai/`. The Go factory appends
 openai-go SDK both target `/v1/responses`. The pinned upstream `createOpenAI` factory does not expose its internal source ID
 generator, so generated and recorded TypeScript expectations normalize source IDs.
 Go replay wires the matching deterministic generator via `openai.WithGenerateID`.
-Recording requires `OPENAI_API_KEY`:
+After the [credential-free setup](#2-install-tools-before-setting-an-api-key),
+recording requires `OPENAI_API_KEY`:
 
 ```bash
 SCENARIO=openai/recorded/<name> mise run record-conformance # record one case

@@ -193,6 +193,23 @@ test("a successful SDK capture cannot mask a wrong native request", () => {
   }
 });
 
+test("authentic parallel Chat replay rejects a mismatched result ID even when the SDK capture matches", () => {
+  const row = inboundInventory(root, pins).find(row => row.scenario === "openai-compatible/recorded/chat-parallel-results");
+  assert.ok(row);
+  const recording = loadChatCase(row.tc, pins["openai-node"]);
+  const expected = loadChatExpectation(recording, pins["openai-node"]);
+  assert.ok(Array.isArray(expected.nativeRequest) && expected.nativeRequest.length === 2);
+  assert.deepEqual(expected.capture, recording.observedSDK);
+  const requests = expected.nativeRequest.map(request => ({ ...structuredClone(request), bodyJSON: JSON.stringify(request.body) }));
+  const session = { requestCount: requests.length, requests, errors: [] };
+  checkInboundRequests(expected.nativeRequest, session);
+  const history = (requests[1].body as { messages: { role: string; tool_call_id?: string }[] }).messages;
+  const results = history.filter(message => message.role === "tool");
+  assert.equal(results.length, 2);
+  results[0].tool_call_id = results[1].tool_call_id;
+  assert.throws(() => checkInboundRequests(expected.nativeRequest, session), /differs from direct SDK/);
+});
+
 test("correct text cannot mask missing or duplicate terminal reasons", () => {
   assert.throws(() => checkChatCapture({ ...capture, finishes: [] }), /terminal choice/);
   assert.throws(() => checkChatCapture({ ...capture, finishes: [...capture.finishes, ...capture.finishes] }), /terminal choice/);
