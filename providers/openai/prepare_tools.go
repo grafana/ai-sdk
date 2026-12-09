@@ -604,7 +604,13 @@ func mcpTool(t provider.Tool) (*responses.ToolMcpParam, error) {
 	if allowedTools, ok := mcpAllowedToolsArg(t.Args); ok {
 		mcp.AllowedTools = allowedTools
 	}
-	if requireApproval, ok := mcpRequireApprovalArg(t.Args); ok {
+	if hasTunnel {
+		requireApproval, err := mcpTunnelRequireApproval(t.Args)
+		if err != nil {
+			return nil, err
+		}
+		mcp.RequireApproval = requireApproval
+	} else if requireApproval, ok := mcpRequireApprovalArg(t.Args); ok {
 		mcp.RequireApproval = requireApproval
 	} else {
 		mcp.RequireApproval = responses.ToolMcpRequireApprovalUnionParam{
@@ -889,6 +895,50 @@ func mcpAllowedToolsArg(args map[string]json.RawMessage) (responses.ToolMcpAllow
 		paramFilter.ReadOnly = param.NewOpt(*filter.ReadOnly)
 	}
 	return responses.ToolMcpAllowedToolsUnionParam{OfMcpToolFilter: &paramFilter}, true
+}
+
+func mcpTunnelRequireApproval(args map[string]json.RawMessage) (responses.ToolMcpRequireApprovalUnionParam, error) {
+	const path = "mcp.requireApproval"
+	result := responses.ToolMcpRequireApprovalUnionParam{
+		OfMcpToolApprovalSetting: param.NewOpt(string(responses.ToolMcpRequireApprovalMcpToolApprovalSettingNever)),
+	}
+	raw, supplied := args["requireApproval"]
+	if !supplied {
+		return result, nil
+	}
+	if setting, err := decodeHostedToolArg[responses.ToolMcpRequireApprovalMcpToolApprovalSetting](raw, path); err == nil {
+		switch setting {
+		case responses.ToolMcpRequireApprovalMcpToolApprovalSettingAlways, responses.ToolMcpRequireApprovalMcpToolApprovalSettingNever:
+			result.OfMcpToolApprovalSetting = param.NewOpt(string(setting))
+			return result, nil
+		default:
+			return responses.ToolMcpRequireApprovalUnionParam{}, fmt.Errorf("openai: invalid %s", path)
+		}
+	}
+	fields, err := decodeHostedToolArg[map[string]json.RawMessage](raw, path)
+	if err != nil {
+		return responses.ToolMcpRequireApprovalUnionParam{}, err
+	}
+	never, supplied := fields["never"]
+	if !supplied {
+		return result, nil
+	}
+	filter, err := decodeHostedToolArg[map[string]json.RawMessage](never, path+".never")
+	if err != nil {
+		return responses.ToolMcpRequireApprovalUnionParam{}, err
+	}
+	wire := responses.ToolMcpRequireApprovalMcpToolApprovalFilterNeverParam{}
+	if names, supplied := filter["toolNames"]; supplied {
+		wire.ToolNames, err = hostedToolStringArray(names, path+".never.toolNames")
+		if err != nil {
+			return responses.ToolMcpRequireApprovalUnionParam{}, err
+		}
+	} else {
+		wire = param.Override[responses.ToolMcpRequireApprovalMcpToolApprovalFilterNeverParam](json.RawMessage(`{}`))
+	}
+	return responses.ToolMcpRequireApprovalUnionParam{
+		OfMcpToolApprovalFilter: &responses.ToolMcpRequireApprovalMcpToolApprovalFilterParam{Never: wire},
+	}, nil
 }
 
 func mcpRequireApprovalArg(args map[string]json.RawMessage) (responses.ToolMcpRequireApprovalUnionParam, bool) {

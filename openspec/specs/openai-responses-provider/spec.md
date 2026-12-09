@@ -997,6 +997,20 @@ The Responses adapter SHALL accept `tunnelId` in `openai.mcp` arguments and emit
 - **THEN** the adapter SHALL reject the request before HTTP without including argument values
 - **AND** an explicitly supplied string, including an empty string, SHALL count as present
 
+#### Scenario: Validate a tunnel approval policy
+
+- **WHEN** a tunneled MCP declaration omits `requireApproval` or supplies an object with no recognized `never` field
+- **THEN** the declaration SHALL send `require_approval: "never"`
+- **AND** explicit `"always"` and `"never"` SHALL be sent unchanged
+- **AND** a supplied `never` object SHALL be sent as an object, mapping any `toolNames` string array to `tool_names` and preserving empty objects and arrays
+- **AND** additive object fields SHALL be ignored
+
+#### Scenario: Reject a malformed tunnel approval policy
+
+- **WHEN** a tunneled MCP declaration supplies a malformed approval policy, including explicit null, an unsupported string, or an invalid value in a recognized field
+- **THEN** unary and streaming calls SHALL reject it before HTTP without including argument values in the error
+- **AND** this validation SHALL NOT change the legacy URL or connector declaration paths
+
 ### Requirement: Credential-safe hosted-tool diagnostics
 
 The adapter SHALL transmit configured code interpreter and Secure MCP credentials unchanged. On requests bearing these credentials, it SHALL omit raw captures, provider finish metadata, and untrusted API error details while retaining normalized outcomes, numeric usage, HTTP status, retryability, and validated retry hints. The SDK logger SHALL omit the credential fields from captured tool arguments before invoking its redactor.
