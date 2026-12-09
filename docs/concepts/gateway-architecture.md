@@ -3,13 +3,14 @@
 Suppose your application asks the public model `assistant` to summarize an
 incident. The application knows the Gateway URL and its own access credentials.
 The operator decides whether `assistant` calls direct Anthropic, Claude on
-Vertex AI, Amazon Bedrock Converse, OpenAI Responses, or an OpenAI-compatible
-service, and whether it has backup models. On this configured-account path,
+Vertex AI or Microsoft Foundry, Amazon Bedrock Converse, OpenAI Responses,
+or an OpenAI-compatible service, and whether it has backup models. On this configured-account path,
 the application does not need the operator's provider credentials. A Vertex
 connection supplies the account and location; each model target supplies its
 publisher and native model ID. Bedrock uses the plugin deployment's AWS
-workload credentials for listed models only. Clients can keep using the same
-alias. The separate Cloud path accepts caller-supplied credentials for direct
+workload credentials for listed models only. Foundry uses an explicit HTTPS
+endpoint and operator key, with a deployment name on each listed Claude target.
+Clients can keep using the same alias. The separate Cloud path accepts caller-supplied credentials for direct
 Anthropic, OpenAI, Claude on Vertex AI, or Bedrock on each request (BYOK).
 
 The protocol the client speaks and the provider the Gateway calls are separate
@@ -70,6 +71,7 @@ flowchart LR
     subgraph outbound[Outbound provider adapters]
       anthropic[Anthropic Messages]
       vertex[Claude on Vertex AI]
+      foundry[Claude on Microsoft Foundry: shared Anthropic adapter]
       openai[OpenAI Responses]
       compatible[OpenAI-compatible Chat Completions]
       bedrock[Amazon Bedrock Converse with SigV4]
@@ -118,6 +120,7 @@ flowchart LR
   byok -->|request service-account key| vertex
   routing --> anthropic --> apis
   routing --> vertex --> apis
+  routing -->|Listed operator targets only| foundry --> apis
   routing --> openai --> apis
   routing --> compatible --> apis
   routing -->|Operator workload or saved credentials| bedrock --> apis
@@ -304,8 +307,10 @@ sequenceDiagram
    `only` and then moved to the front by `order`, with repeated models and
    destinations skipped and at most 8 attempts. Both catalogs try eligible
    direct-provider `instance/model` selectors only after listed lookup misses.
-   Operator Vertex stays listed-only; saved Vertex uses
-   `instance/anthropic/model`. Both the full selector and backend ID must fit
+   Operator Vertex and Foundry stay listed-only; saved Vertex uses
+   `instance/anthropic/model`. Foundry's `azure` routing slug and configured
+   Claude model ID describe the candidate; the native request uses its
+   deployment name, which is not used as normalized response identity. Both the full selector and backend ID must fit
    the shared public-ID rule. Unlisted candidates inherit neither Anthropic
    policies nor fallbacks from listed routes. The operator catalog reuses
    prebuilt listed candidates and builds only unlisted candidates retained by
@@ -323,9 +328,9 @@ sequenceDiagram
    service-account credential. No operator credential or deployment identity
    is used. Saved discovery can add qualified Vertex hints from observed rows with
    documented IDs at the saved location, after opt-in, shadow and blocklist
-   checks. Operator discovery does not probe Vertex or Bedrock. Providers that support
-   custom endpoints still require an entry in the operator's `custom_endpoints`
-   list before model construction.
+   checks. Operator discovery does not probe Vertex, Bedrock, or Foundry.
+   Stack-catalog providers that support custom endpoints still require an entry
+   in the operator's `custom_endpoints` list before model construction.
    Every selection names its
    source, `operator-catalog`,
    `stack-catalog` or `request-byok`. Invalid or unknown
@@ -367,7 +372,8 @@ sequenceDiagram
    fallback (`serverFallbacks`) policies and, on configured accounts, refuses
    caller container IDs, before its native I/O. Direct Anthropic request
    accounts forward native server-side fallback unchanged. Vertex does not
-   forward that option; the Gateway's ordered candidate fallback is separate.
+   forward that option. Foundry refuses active Anthropic server-side fallback
+   and skills. The Gateway's ordered candidate fallback is separate.
    An adapter converts common call
    options into its provider's HTTP request and converts the response back into
    SDK values. Native options remain provider-specific; not every candidate

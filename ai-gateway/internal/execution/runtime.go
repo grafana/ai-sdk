@@ -165,7 +165,7 @@ func (c *Call) ModelID() string { return c.modelID }
 // checked with [ValidateGenerateResult] against the call's tool history, fails
 // with [ErrInvalidOutput]. The model named by the result's last valid
 // Anthropic server-side fallback marker becomes the selected attempt's served
-// model.
+// model, except for Foundry.
 func (c *Call) Generate() (*provider.GenerateResult, error) {
 	if err := c.ctx.Err(); err != nil {
 		return nil, err
@@ -322,7 +322,7 @@ type Stream struct {
 // [WaitClosedAfterError] when an error part followed the last lifecycle part,
 // and [WaitClosed] otherwise. Invalid output and finished are sticky: later
 // calls return them again without reading. A delivered Anthropic server-side
-// fallback marker updates the served model of the call's view.
+// fallback marker updates the served model of the call's view, except for Foundry.
 func (s *Stream) Next() (provider.StreamPart, Wait) {
 	if s.terminal != 0 {
 		return provider.StreamPart{}, s.terminal
