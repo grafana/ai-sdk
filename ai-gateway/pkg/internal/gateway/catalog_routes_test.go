@@ -227,6 +227,10 @@ func TestCatalogRoutes_UnlistedModels(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, body)
 	assert.Contains(t, body, `"id":"claude/org/new"`)
 	assert.EqualValues(t, 2, probes.Load(), "the platform-supplied revision enables cache hits")
+	response, models := doWithoutRedirects(t, anthropicModelsRequest(t, h.catalogURL("v1/models")+"?limit=1000", user))
+	require.Equal(t, http.StatusOK, response.StatusCode, models)
+	assert.Equal(t, ids, modelIDs(t, models), "the model list serves the IDs that discovery lists")
+	assert.EqualValues(t, 2, probes.Load(), "the model list shares discovery's inventory cache")
 
 	status, body = sendObject(t, t.Context(), http.MethodPut, catalogURL(h.server.URL, testCatalogName), writer,
 		`{"metadata":{"name":"team"},"spec":{"providers":{"claude":{"type":"anthropic","serveAllModels":true,"modelBlocklist":["org/blocked"]},"`+instance+`":{"type":"anthropic","serveAllModels":true}},"models":{}},"secure":{"claude":{"create":"`+editedCatalogKey+`"}}}`)
