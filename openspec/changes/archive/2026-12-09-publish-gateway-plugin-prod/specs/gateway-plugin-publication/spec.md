@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Manual production catalog promotion
-A maintainer SHALL be able to publish the Gateway plugin to the production catalog only by manually dispatching production promotion from canonical `main` with the full SHA of a commit that passed the required source CI and plugin validation on a push to `main` and whose ops publication run succeeded. Ops evidence SHALL identify the promoted commit independently of the workflow dispatch head SHA and include a successful ops catalog publication job from the same run attempt.
+Production publication SHALL require manual dispatch from canonical `main` with the full SHA of a commit that includes production publication support, passed required CI and plugin validation on a push to `main`, and has a successful ops publication run. Ops evidence SHALL identify the promoted commit independently of the dispatch head SHA and include a successful catalog job from the same attempt.
 
 #### Scenario: Previously published commit is promoted
 - **WHEN** a maintainer dispatches production promotion for a source-checked commit with successful ops publication evidence for that commit
@@ -10,6 +10,10 @@ A maintainer SHALL be able to publish the Gateway plugin to the production catal
 #### Scenario: Missing or unsuccessful evidence blocks production
 - **WHEN** required source checks are missing or unsuccessful, or the exact commit has no successful ops publication run with a successful ops catalog publication job
 - **THEN** the plugin SHALL NOT be published to the production catalog
+
+#### Scenario: Commit predates production publication support
+- **WHEN** the selected commit predates the production publication workflow and its package source stamping
+- **THEN** the plugin SHALL NOT be published to the production catalog, even if that commit has a successful ops run
 
 #### Scenario: Dispatch head is not publication evidence
 - **WHEN** an ops run's dispatch head is the requested commit but its run name does not identify that commit as the promoted input

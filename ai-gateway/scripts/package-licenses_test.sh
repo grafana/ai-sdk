@@ -109,7 +109,7 @@ selected=$(git -C "$oss" rev-parse HEAD)
 dispatch=2222222222222222222222222222222222222222
 
 package_actions() {
-  jq -n --arg version "$1" '{executable: "example-backend", version: $version}' >"$gateway/dist/plugin.json"
+  jq --arg version "$1" '.info.version = $version' "$repo/ai-gateway/src/plugin.json" >"$gateway/dist/plugin.json"
   GOWORK=off GITHUB_ACTIONS=true GITHUB_EVENT_NAME="$2" GITHUB_SHA="$3" bash "$gateway/scripts/package-licenses.sh"
 }
 
@@ -121,6 +121,12 @@ grep -Fxq "$(printf 'example.com/gateway\t%s\t-' "$selected")" "$gateway/dist/li
 
 if package_actions "0.1.0+$dispatch" workflow_dispatch "$dispatch" >"$work/error" 2>&1; then
   echo 'packager accepted a version suffixed with the dispatch SHA instead of checkout HEAD' >&2
+  exit 1
+fi
+grep -Fq 'plugin version source revision does not match checkout HEAD' "$work/error"
+
+if package_actions "0.1.0+$(printf '%040d' 0 | tr 0 A)" push "$selected" >"$work/error" 2>&1; then
+  echo 'packager accepted a noncanonical uppercase SHA suffix' >&2
   exit 1
 fi
 grep -Fq 'plugin version source revision does not match checkout HEAD' "$work/error"

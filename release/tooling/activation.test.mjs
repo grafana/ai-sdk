@@ -397,6 +397,12 @@ function opsPromotionFixture() {
   const { getWorkflow } = github.octokit.actions;
   const paginate = github.octokit.paginate;
   const listCalls = [];
+  const opsRuns = [ops];
+  github.octokit.repos.getContent = async params => {
+    assert.deepEqual(params, { owner: 'grafana', repo: 'ai-sdk',
+      path: '.github/workflows/publish-ai-gateway-prod.yml', ref: sha });
+    return { data: { type: 'file' } };
+  };
   github.octokit.actions.getWorkflow = async params => {
     if (params.workflow_id === 'publish-ai-gateway-ops.yml') return { data: { id: 300 } };
     assert.equal(params.workflow_id, 'ci.yml');
@@ -409,7 +415,7 @@ function opsPromotionFixture() {
         assert.equal(params.event, 'workflow_dispatch');
         assert.equal(params.branch, 'main');
         assert.ok(!Object.hasOwn(params, 'head_sha'));
-        return [ops];
+        return opsRuns;
       }
     }
     if (params.run_id === ops.id) {
@@ -419,7 +425,7 @@ function opsPromotionFixture() {
     }
     return paginate(route, params);
   };
-  return { github, sha, ops, job, listCalls };
+  return { github, sha, ops, job, listCalls, opsRuns };
 }
 
 test('production promotion requires exact successful ops evidence independently of the dispatch head', async () => {
@@ -429,6 +435,18 @@ test('production promotion requires exact successful ops evidence independently 
     ops: { id: 7, attempt: 2, workflowId: 300, headSha: ops.head_sha },
   });
   assert.deepEqual(listCalls, [100, 300]);
+});
+
+test('production promotion requires the publication workflow in the selected source', async () => {
+  const { github, sha } = opsPromotionFixture();
+  github.octokit.repos.getContent = async () => { throw Object.assign(new Error('not found'), { status: 404 }); };
+  await assert.rejects(requirePromotion(github, sha, 'ops'), /includes the production publication workflow/);
+});
+
+test('production promotion does not fall back to an older successful ops run', async () => {
+  const { github, sha, ops, opsRuns } = opsPromotionFixture();
+  opsRuns.push({ ...ops, id: ops.id + 1, conclusion: 'failure' });
+  await assert.rejects(requirePromotion(github, sha, 'ops'), /usable job evidence/);
 });
 
 test('production promotion rejects incomplete or unrelated evidence', async () => {

@@ -34,8 +34,8 @@ fi
 [[ -f "$dist/plugin.json" && -f "$dist/module.js" ]] || fail "build the plugin package before packaging licenses"
 if [[ "$oss" == true && "${GITHUB_ACTIONS:-}" == true ]]; then
   head=$(git -C "$repo_root" rev-parse HEAD)
-  version=$(jq -er '.version' "$dist/plugin.json")
-  if [[ "$version" =~ \+([0-9a-f]{40})$ ]]; then
+  version=$(jq -er '.info.version | strings' "$dist/plugin.json")
+  if [[ "$version" =~ \+([0-9a-fA-F]{40})$ ]]; then
     [[ "${BASH_REMATCH[1]}" == "$head" ]] || fail "plugin version source revision does not match checkout HEAD"
     revision=$head
     source_revision=$head

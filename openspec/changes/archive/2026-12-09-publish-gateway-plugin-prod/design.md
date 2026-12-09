@@ -19,6 +19,6 @@ This is a Grafana plugin release workflow. The registered Vercel AI SDK baseline
 
 ## Risks / Trade-offs
 
-- Old ops dispatches lack the input SHA in the run name. Use a fresh commit published to dev and then ops after the change lands, rather than trusting a dispatch head or replaying a historical version.
+- Old ops dispatches lack the input SHA in the run name. Production also verifies that the selected revision has the production workflow, which first ships with the required packaging support. Use a fresh commit published to dev and then ops after the change lands, rather than trusting a dispatch head or replaying a historical version.
 - Matching the required release regex also updates the shared workflow's latest release artifact alias, in addition to its versioned artifact upload. This does not change deployment pins.
 - The gate checks workflow evidence, not whether an ops deployment has merged or is healthy. A maintainer verifies that before starting production rollout.

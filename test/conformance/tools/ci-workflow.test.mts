@@ -150,7 +150,7 @@ describe("candidate-source workflow gates", () => {
     assert.equal(normalize(clean.if), "${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (github.event_name == 'push') }}");
     assert.match(clean.run!, /git rev-parse HEAD.*GITHUB_SHA/);
     assert.match(clean.run!, /git status --porcelain --untracked-files=all/);
-    const order = ["generate:kinds", "mise run test-ai-gateway-frontend", "mise run build-ai-gateway-plugin", "mise run validate-ai-gateway-plugin", "mise run test-ai-gateway-e2e", "mise run test-ai-gateway-command"];
+    const order = ["generate:kinds", "mise run test-ai-gateway-frontend", "mise run test-ai-gateway-packaging", "mise run build-ai-gateway-plugin", "mise run validate-ai-gateway-plugin", "mise run test-ai-gateway-e2e", "mise run test-ai-gateway-command"];
     const script = `${commands("plugin-build")}\n`;
     let position = -1;
     for (const command of order) {
@@ -446,6 +446,7 @@ describe("candidate-source workflow gates", () => {
     assert.deepEqual(check.env, { ...opsGate.steps!.at(-1)!.env, GATEWAY_PREVIOUS_PUBLICATION: "ops" });
     const gateScript = readFileSync(resolve(root, "release/tooling/gateway-publication-gate.mjs"), "utf8");
     assert.ok(gateScript.includes(`'${promoteFile}'`));
+    assert.ok(gateScript.includes(`'${prodFile}'`));
     assert.ok(gateScript.includes(`'${promoting.jobs.publish!.name} / Publish to catalog (ops)'`));
 
     const job = production.jobs.publish!;

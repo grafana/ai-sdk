@@ -653,9 +653,10 @@ SDK's Go module dependency graph.
   published to dev, then run the ops promotion after its workflow starts
   recording the promoted SHA in its run name. Dispatch the [production publish
   workflow](.github/workflows/publish-ai-gateway-prod.yml) from `main` with that
-  same full SHA. The gate requires successful source CI and a successful ops
-  promotion for that SHA; a historical ops run without the SHA in its run name
-  does not count. The shared workflow rebuilds and signs the package, publishes
+  same full SHA. The gate requires successful source CI, a successful ops
+  promotion for that SHA, and a commit that includes the production workflow
+  and its source-stamping support. An older ops run without the SHA in its run
+  name does not count. The shared workflow rebuilds and signs the package, publishes
   the same `<version>+<sha>` to production, and tolerates duplicates in dev and
   ops. The shared workflow also uploads versioned and latest release artifacts.
   A production catalog stub for `grafana-aigateway-app` with the Grafana Labs

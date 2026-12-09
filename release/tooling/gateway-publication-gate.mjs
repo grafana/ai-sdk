@@ -9,6 +9,7 @@ import { waitForToolingCI } from './activation.mjs';
 export const DEV_PUBLICATION_WORKFLOW = 'publish-ai-gateway-dev.yml';
 export const DEV_PUBLICATION_JOB = 'Publish AI Gateway plugin to the dev catalog / Publish to catalog (dev)';
 const OPS_PUBLICATION_WORKFLOW = 'publish-ai-gateway-ops.yml';
+const PROD_PUBLICATION_WORKFLOW = 'publish-ai-gateway-prod.yml';
 const OPS_PUBLICATION_JOB = 'Publish AI Gateway plugin to the ops catalog / Publish to catalog (ops)';
 
 function canonicalMain(env) {
@@ -41,10 +42,17 @@ export async function requireDevPublication(github, sha) {
 export async function requirePromotion(github, sha, previous) {
   assert.ok(previous === 'dev' || previous === 'ops', 'the previous publication must be dev or ops');
   const source = await requireSourceCI(github, sha, { attempts: 1 });
-  const publication = previous === 'dev' ? await requireDevPublication(github, sha) :
-    await successfulRun(github, OPS_PUBLICATION_WORKFLOW, 'workflow_dispatch', sha, 'main', [OPS_PUBLICATION_JOB],
-      { displayTitle: `Publish AI Gateway plugin (ops) ${sha}` });
-  return { source, [previous]: publication };
+  if (previous === 'dev') return { source, dev: await requireDevPublication(github, sha) };
+
+  const ops = await successfulRun(github, OPS_PUBLICATION_WORKFLOW, 'workflow_dispatch', sha, 'main', [OPS_PUBLICATION_JOB],
+    { displayTitle: `Publish AI Gateway plugin (ops) ${sha}` });
+  const path = `.github/workflows/${PROD_PUBLICATION_WORKFLOW}`;
+  const { data } = await github.octokit.repos.getContent({ ...REPO, path, ref: sha }).catch(error => {
+    if (error.status !== 404) throw error;
+    throw new Error('choose a commit that includes the production publication workflow and its package source stamping', { cause: error });
+  });
+  assert.equal(data.type, 'file', `expected ${path} at ${sha}`);
+  return { source, ops };
 }
 
 export async function main(env = process.env) {
