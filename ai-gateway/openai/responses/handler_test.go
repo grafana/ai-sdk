@@ -107,7 +107,7 @@ func TestStream_EventOrder(t *testing.T) {
 			output := terminal["output"].([]any)
 			require.Len(t, output, 1)
 			assert.Equal(t, "Hello", output[0].(map[string]any)["content"].([]any)[0].(map[string]any)["text"])
-			assert.JSONEq(t, `{"input_tokens":10,"input_tokens_details":{"cached_tokens":4},"output_tokens":7,"output_tokens_details":{"reasoning_tokens":3},"total_tokens":17}`, string(must(json.Marshal(terminal["usage"]))))
+			assert.JSONEq(t, `{"input_tokens":10,"input_tokens_details":{"cached_tokens":4,"cache_write_tokens":0},"output_tokens":7,"output_tokens_details":{"reasoning_tokens":3},"total_tokens":17}`, string(must(json.Marshal(terminal["usage"]))))
 		}},
 		{"function call", `,"tools":[` + weatherTool + `]`, []provider.StreamPart{
 			{Type: provider.PartToolInputStart, ID: "call_1", ToolName: "weather"},
@@ -283,7 +283,7 @@ func TestUnary(t *testing.T) {
 	assert.Equal(t, "call_1", call["call_id"])
 	assert.Equal(t, "weather", call["name"])
 	assert.Equal(t, `{"city":"Rio"}`, call["arguments"])
-	assert.JSONEq(t, `{"input_tokens":3,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":1},"output_tokens":2,"total_tokens":5}`, string(must(json.Marshal(got["usage"]))))
+	assert.JSONEq(t, `{"input_tokens":3,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":1},"output_tokens":2,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":5}`, string(must(json.Marshal(got["usage"]))))
 
 	result.FinishReason.Unified = provider.FinishReasonLength
 	result.Content = result.Content[1:3]

@@ -52,16 +52,16 @@ type reasoningOutput struct {
 }
 
 type usage struct {
-	InputTokens   int            `json:"input_tokens"`
-	InputDetails  *inputDetails  `json:"input_tokens_details,omitempty"`
-	OutputTokens  int            `json:"output_tokens"`
-	OutputDetails *outputDetails `json:"output_tokens_details,omitempty"`
-	TotalTokens   int            `json:"total_tokens"`
+	InputTokens   int           `json:"input_tokens"`
+	InputDetails  inputDetails  `json:"input_tokens_details"`
+	OutputTokens  int           `json:"output_tokens"`
+	OutputDetails outputDetails `json:"output_tokens_details"`
+	TotalTokens   int           `json:"total_tokens"`
 }
 
 type inputDetails struct {
-	CachedTokens     int  `json:"cached_tokens"`
-	CacheWriteTokens *int `json:"cache_write_tokens,omitempty"`
+	CachedTokens     int `json:"cached_tokens"`
+	CacheWriteTokens int `json:"cache_write_tokens"`
 }
 
 type outputDetails struct {
@@ -120,14 +120,14 @@ func mapUsage(u provider.Usage) (*usage, error) {
 		return nil, errOutput
 	}
 	result := &usage{InputTokens: in, OutputTokens: out, TotalTokens: in + out}
-	if c, w := u.InputTokens.CacheRead, u.InputTokens.CacheWrite; c != nil || w != nil {
-		result.InputDetails = &inputDetails{CacheWriteTokens: w}
-		if c != nil {
-			result.InputDetails.CachedTokens = *c
-		}
+	if c := u.InputTokens.CacheRead; c != nil {
+		result.InputDetails.CachedTokens = *c
+	}
+	if w := u.InputTokens.CacheWrite; w != nil {
+		result.InputDetails.CacheWriteTokens = *w
 	}
 	if r := u.OutputTokens.Reasoning; r != nil {
-		result.OutputDetails = &outputDetails{*r}
+		result.OutputDetails.ReasoningTokens = *r
 	}
 	return result, nil
 }

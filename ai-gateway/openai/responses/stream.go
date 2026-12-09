@@ -43,6 +43,7 @@ type event struct {
 	Part           any       `json:"part,omitempty"`
 	Delta          *string   `json:"delta,omitempty"`
 	Text           *string   `json:"text,omitempty"`
+	Logprobs       *[]any    `json:"logprobs,omitempty"`
 	Name           string    `json:"name,omitempty"`
 	Arguments      *string   `json:"arguments,omitempty"`
 }
@@ -249,7 +250,7 @@ func (e *encoder) consume(p provider.StreamPart) error {
 			return nil
 		}
 		t.text.WriteString(p.Delta)
-		e.add(event{Type: eventTextDelta, OutputIndex: ptr(t.index), ItemID: t.item.ID, ContentIndex: ptr(0), Delta: ptr(p.Delta)})
+		e.add(event{Type: eventTextDelta, OutputIndex: ptr(t.index), ItemID: t.item.ID, ContentIndex: ptr(0), Delta: ptr(p.Delta), Logprobs: &[]any{}})
 		return nil
 	case provider.PartTextEnd:
 		t := e.texts[p.ID]
@@ -260,7 +261,7 @@ func (e *encoder) consume(p provider.StreamPart) error {
 		t.item.Status = statusCompleted
 		t.item.Content[0].Text = t.text.String()
 		part := t.item.Content[0]
-		e.add(event{Type: eventTextDone, OutputIndex: ptr(t.index), ItemID: t.item.ID, ContentIndex: ptr(0), Text: ptr(part.Text)})
+		e.add(event{Type: eventTextDone, OutputIndex: ptr(t.index), ItemID: t.item.ID, ContentIndex: ptr(0), Text: ptr(part.Text), Logprobs: &[]any{}})
 		e.add(event{Type: eventContentPartDone, OutputIndex: ptr(t.index), ItemID: t.item.ID, ContentIndex: ptr(0), Part: part})
 		e.add(event{Type: eventItemDone, OutputIndex: ptr(t.index), Item: clone(t.item)})
 		return nil

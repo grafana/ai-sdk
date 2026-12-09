@@ -85,7 +85,7 @@ A stream SHALL end in `response.completed` for a stop or tool-calls finish, `res
 
 #### Scenario: Usage
 - **WHEN** the provider reports input, cached, output and reasoning tokens
-- **THEN** `response.completed` SHALL carry `input_tokens`, `input_tokens_details.cached_tokens`, `input_tokens_details.cache_write_tokens` when the provider reports cache writes, `output_tokens`, `output_tokens_details.reasoning_tokens` and `total_tokens`, equal to input plus output tokens, in `usage`
+- **THEN** `response.completed` SHALL carry `input_tokens`, `input_tokens_details.cached_tokens`, `input_tokens_details.cache_write_tokens` (zero when the provider does not report it), `output_tokens`, `output_tokens_details.reasoning_tokens` and `total_tokens`, equal to input plus output tokens, in `usage`
 
 ### Requirement: Responses failure mapping
 Failures SHALL use a fixed mapping from `execution.Category` to an HTTP status and an error code with a fixed message. A failure before the stream starts SHALL be an HTTP error document. A failure after `response.created` SHALL be a `response.failed` event whose `response.error` carries the code. Provider error text SHALL NOT appear in any body or event.

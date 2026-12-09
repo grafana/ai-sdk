@@ -70,5 +70,5 @@ func TestMapUsage_CacheBounds(t *testing.T) {
 	require.Error(t, err)
 	got, err := mapUsage(provider.Usage{InputTokens: provider.InputTokenUsage{Total: ptr(10), CacheWrite: ptr(5)}, OutputTokens: provider.OutputTokenUsage{Total: ptr(1)}})
 	require.NoError(t, err)
-	require.Equal(t, 5, *got.InputDetails.CacheWriteTokens)
+	require.Equal(t, 5, got.InputDetails.CacheWriteTokens)
 }
