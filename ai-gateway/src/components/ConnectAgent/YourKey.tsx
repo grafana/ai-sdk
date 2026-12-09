@@ -66,6 +66,17 @@ export function YourKey({ state, disabled, revokeFailed, onRevoke, onRetry }: Pr
   );
 }
 
+export function AccountUnusableAlert() {
+  return (
+    <Alert
+      title="Ask a Grafana administrator to check the coding-agent-<uid> service account."
+      severity="error"
+      topSpacing={0}
+      bottomSpacing={0}
+    />
+  );
+}
+
 function KeyTime({ timestamp }: { timestamp: string }) {
   return <time dateTime={timestamp}>{dateTimeFormat(timestamp, { format: 'MMM D, YYYY HH:mm' })}</time>;
 }
@@ -75,14 +86,7 @@ function KeyStatus({ kind, onRetry }: { kind: Exclude<KeyState['kind'], 'ready'>
     case 'loading':
       return <LoadingPlaceholder text="Loading key status..." />;
     case 'account_unusable':
-      return (
-        <Alert
-          title="Ask a Grafana administrator to check the coding-agent-<uid> service account."
-          severity="error"
-          topSpacing={0}
-          bottomSpacing={0}
-        />
-      );
+      return <AccountUnusableAlert />;
     case 'unavailable':
       return (
         <Alert title="Could not load key status" severity="error" topSpacing={0} bottomSpacing={0}>

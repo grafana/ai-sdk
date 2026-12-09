@@ -397,6 +397,32 @@ test('explains what an admin must check when key creation returns account_unusab
   expect(screen.queryByRole('button', { name: 'Revoke' })).not.toBeInTheDocument();
 });
 
+test('can revoke an existing key after replacement returns account_unusable', async () => {
+  view.mockResolvedValueOnce({ key: KEY }).mockResolvedValue({ key: null });
+  backend.post.mockRejectedValue({ status: 409, data: { code: 'account_unusable' } });
+  backend.delete.mockResolvedValue(undefined);
+  render(<ConnectCodingAgent />);
+
+  await selectCatalog();
+  fireEvent.click(await screen.findByRole('button', { name: 'Replace key' }));
+  expect(await screen.findByText(UNUSABLE_ACCOUNT_MESSAGE)).toBeInTheDocument();
+  expect(
+    within(yourKey())
+      .getByText(/Created:/)
+      .querySelector('time')
+  ).toHaveAttribute('datetime', KEY.createdAt);
+  expect(
+    within(screen.getByRole('list', { name: 'Set up a coding agent' })).getByText(UNUSABLE_ACCOUNT_MESSAGE)
+  ).toBeInTheDocument();
+  expect(view).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(within(yourKey()).getByRole('button', { name: 'Revoke' }));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke key' }));
+  expect(await within(yourKey()).findByText('You have no key.')).toBeInTheDocument();
+  expect(backend.delete).toHaveBeenCalledWith(KEY_URL, undefined, expect.anything());
+  expect(screen.queryByText(UNUSABLE_ACCOUNT_MESSAGE)).not.toBeInTheDocument();
+});
+
 test('stops offering an issued token if revocation reports account_unusable', async () => {
   view.mockResolvedValueOnce({ key: null }).mockResolvedValue({ key: KEY });
   backend.post.mockResolvedValue({ token: ISSUED_TOKEN });

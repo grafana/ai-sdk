@@ -20,7 +20,7 @@ import { CodeSnippet } from '../components/CodeSnippet/CodeSnippet';
 import { CatalogPicker } from '../components/ConnectAgent/CatalogPicker';
 import { ClaudeCodeSetup, StartClaudeCode } from '../components/ConnectAgent/ClaudeCodeSetup';
 import { useCodingAgentKey } from '../components/ConnectAgent/useCodingAgentKey';
-import { YourKey } from '../components/ConnectAgent/YourKey';
+import { AccountUnusableAlert, YourKey } from '../components/ConnectAgent/YourKey';
 import { SetupStep } from '../components/SetupStep/SetupStep';
 import { catalogBaseURL, gatewayEndpoint } from '../constants';
 import { CatalogPermissions, catalogPermissions } from '../permissions';
@@ -112,6 +112,7 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
             <Text color="secondary">Choose a catalog first.</Text>
           ) : (
             <>
+              {failure === 'create_account_unusable' && <AccountUnusableAlert />}
               {!unsupported && failure === 'create' && (
                 <Alert title="Could not create a key. Try again." severity="error" topSpacing={0} bottomSpacing={0} />
               )}

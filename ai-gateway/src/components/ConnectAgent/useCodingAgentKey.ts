@@ -10,6 +10,7 @@ import {
 
 export type KeyState = { kind: 'loading' | KeyError } | { kind: 'ready'; key: CodingAgentKey | null };
 type KeyAction = 'create' | 'revoke';
+type KeyFailure = KeyAction | 'create_account_unusable';
 type Credential = { kind: 'issued'; token: string; justIssued: boolean } | { kind: 'existing'; token: string };
 
 export function useCodingAgentKey() {
@@ -17,7 +18,7 @@ export function useCodingAgentKey() {
   const [revision, setRevision] = useState(0);
   const [credential, setCredential] = useState<Credential>();
   const [pending, setPending] = useState<KeyAction>();
-  const [failure, setFailure] = useState<KeyAction>();
+  const [failure, setFailure] = useState<KeyFailure>();
 
   function applyError(kind: KeyError) {
     setState({ kind });
@@ -76,7 +77,9 @@ export function useCodingAgentKey() {
       refresh();
     } catch (error) {
       const kind = classifyKeyError(error);
-      if (kind === 'unavailable') {
+      if (action === 'create' && kind === 'account_unusable') {
+        setFailure('create_account_unusable');
+      } else if (kind === 'unavailable') {
         setFailure(action);
         refresh();
       } else {
