@@ -49,6 +49,10 @@ type request struct {
 	Include        []string        `json:"include"`
 	PromptCacheKey *string         `json:"prompt_cache_key"`
 	ClientMetadata json.RawMessage `json:"client_metadata"`
+
+	MaxOutputTokens *int     `json:"max_output_tokens"`
+	Temperature     *float64 `json:"temperature"`
+	TopP            *float64 `json:"top_p"`
 }
 
 type reasoning struct {
@@ -176,6 +180,18 @@ func mapRequest(data []byte) (mappedRequest, error) {
 	if decodeStrict(data, &r.request) != nil || r.Model == "" || len(r.Model) > 256 || len(r.Tools) > 128 || r.Store == nil || *r.Store {
 		return r, errRequest
 	}
+	if m := r.MaxOutputTokens; m != nil && (*m <= 0 || *m > 2147483647) {
+		return r, errRequest
+	}
+	for _, v := range []struct {
+		value     *float64
+		low, high float64
+	}{{r.Temperature, 0, 2}, {r.TopP, 0, 1}} {
+		if v.value != nil && (*v.value < v.low || *v.value > v.high) {
+			return r, errRequest
+		}
+	}
+	r.options = provider.CallOptions{MaxOutputTokens: r.MaxOutputTokens, Temperature: r.Temperature, TopP: r.TopP}
 	for _, include := range r.Include {
 		if include != "reasoning.encrypted_content" {
 			return r, errRequest

@@ -13,7 +13,7 @@ import (
 const weatherTool = `{"type":"function","name":"weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}`
 
 func body(extra string) string {
-	return `{"model":"alias","store":false,"input":[{"role":"user","content":"hello"}],"store":false` + extra + `}`
+	return `{"model":"alias","input":[{"role":"user","content":"hello"}],"store":false` + extra + `}`
 }
 
 func TestMapRequest_Accepted(t *testing.T) {
@@ -57,6 +57,11 @@ func TestMapRequest_Accepted(t *testing.T) {
 			last := r.options.Prompt[len(r.options.Prompt)-1]
 			assert.Equal(t, "ab", last.Content[0].Output.Text)
 		}},
+		{"sampling and token limit", body(`,"max_output_tokens":256,"temperature":0.5,"top_p":0.9`), func(t *testing.T, r mappedRequest) {
+			assert.Equal(t, 256, *r.options.MaxOutputTokens)
+			assert.Equal(t, 0.5, *r.options.Temperature)
+			assert.Equal(t, 0.9, *r.options.TopP)
+		}},
 		{"images", `{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"},{"type":"input_image","image_url":"https://example.com/a.png","detail":"auto"}]}]}`, func(t *testing.T, r mappedRequest) {
 			parts := r.options.Prompt[0].Content
 			require.Len(t, parts, 2)
@@ -90,12 +95,14 @@ func TestMapRequest_Refused(t *testing.T) {
 		`null`,
 		body(`,"previous_response_id":"resp_1"`),
 		body(`,"store":true`),
+		body(`,"max_output_tokens":0`),
+		body(`,"temperature":3`),
+		body(`,"top_p":-0.1`),
 		`{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://a/b.png","detail":"sharp"}]}]}`,
 		`{"model":"alias","store":false,"input":[{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]}],"tools":[` + weatherTool + `]}`,
 		`{"model":"alias","store":false,"input":[{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":null}],"tools":[` + weatherTool + `]}`,
 		`{"model":"alias","input":"hello"}`,
 		body(`,"instructions":"x"`),
-		body(`,"max_output_tokens":10`),
 		body(`,"include":["file_search_call.results"]`),
 		body(`,"client_metadata":"x"`),
 		body(`,"tools":[{"type":"web_search"}]`),

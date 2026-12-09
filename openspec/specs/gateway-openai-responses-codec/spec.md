@@ -6,7 +6,7 @@ Define the OpenAI Responses API subset the Gateway codec accepts, how it encodes
 ## Requirements
 
 ### Requirement: Responses request subset
-The codec SHALL accept a `POST /v1/responses` JSON body with only these fields: `model`, `input`, `stream`, `tools`, `tool_choice`, `parallel_tool_calls`, `reasoning`, `text`, `store` (required, `false`, because OpenAI clients treat an absent `store` as `true` and replay items by reference, which the codec refuses), `include` (only `reasoning.encrypted_content`), `prompt_cache_key` and `client_metadata`. It SHALL refuse any other field with a fixed `400` error document and SHALL NOT drop a field silently.
+The codec SHALL accept a `POST /v1/responses` JSON body with only these fields: `model`, `input`, `stream`, `tools`, `tool_choice`, `parallel_tool_calls`, `reasoning`, `text`, `max_output_tokens`, `temperature` (0 to 2), `top_p` (0 to 1), `store` (required, `false`, because OpenAI clients treat an absent `store` as `true` and replay items by reference, which the codec refuses), `include` (only `reasoning.encrypted_content`), `prompt_cache_key` and `client_metadata`. It SHALL refuse any other field with a fixed `400` error document and SHALL NOT drop a field silently.
 
 #### Scenario: Codex request fields
 - **WHEN** a request carries `store: false`, `include: ["reasoning.encrypted_content"]`, `prompt_cache_key` and `client_metadata`
