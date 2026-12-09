@@ -1,0 +1,230 @@
+[
+  {
+    "completed": true,
+    "message": {
+      "model": "claude-haiku-4-5-20251001",
+      "id": "msg_011ChrhjbzzzYh2uC6CtUBCV",
+      "role": "assistant",
+      "stopReason": "tool_use",
+      "stopSequence": null,
+      "usage": [
+        694,
+        33,
+        0,
+        0
+      ],
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "toolu_01Rd8naDEgm8PZ4uzLX7RZg4",
+          "name": "lookup_weather",
+          "input": {
+            "city": "Oslo"
+          }
+        }
+      ]
+    },
+    "events": [
+      {
+        "type": "message_start"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "toolStart": {
+          "id": "toolu_01Rd8naDEgm8PZ4uzLX7RZg4",
+          "name": "lookup_weather",
+          "input": {}
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "inputJSONDelta": ""
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "inputJSONDelta": "{\"city\": \"Oslo"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "inputJSONDelta": "\"}"
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta"
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/messages",
+        "credential": "bearer",
+        "status": 200,
+        "model": "claude-haiku-4-5-20251001"
+      }
+    ]
+  },
+  {
+    "completed": true,
+    "message": {
+      "model": "claude-haiku-4-5-20251001",
+      "id": "msg_011Chrhjhho7YFUStYo8gp95",
+      "role": "assistant",
+      "stopReason": "tool_use",
+      "stopSequence": null,
+      "usage": [
+        768,
+        38,
+        0,
+        0
+      ],
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "toolu_01B4stBZjT8xFz3fAASDyZJ9",
+          "name": "lookup_weather",
+          "input": {
+            "city": "Oslo"
+          }
+        }
+      ]
+    },
+    "events": [
+      {
+        "type": "message_start"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "toolStart": {
+          "id": "toolu_01B4stBZjT8xFz3fAASDyZJ9",
+          "name": "lookup_weather",
+          "input": {}
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "inputJSONDelta": ""
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "inputJSONDelta": "{\"city\": \"Oslo"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "inputJSONDelta": "\"}"
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta"
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/messages",
+        "credential": "bearer",
+        "status": 200,
+        "model": "claude-haiku-4-5-20251001"
+      }
+    ]
+  },
+  {
+    "completed": true,
+    "message": {
+      "model": "claude-haiku-4-5-20251001",
+      "id": "msg_011ChrhjmU1Z2vYukx1e31Bz",
+      "role": "assistant",
+      "stopReason": "end_turn",
+      "stopSequence": null,
+      "usage": [
+        752,
+        14,
+        0,
+        0
+      ],
+      "content": [
+        {
+          "type": "text",
+          "text": "The weather in Oslo is currently showing **light rain**."
+        }
+      ]
+    },
+    "events": [
+      {
+        "type": "message_start"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": "The"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": " weather in"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": " Oslo is"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": " currently"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": " showing **"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": "light rain**."
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta"
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/messages",
+        "credential": "bearer",
+        "status": 200,
+        "model": "claude-haiku-4-5-20251001"
+      }
+    ]
+  }
+]
