@@ -13,7 +13,7 @@ import (
 const weatherTool = `{"type":"function","name":"weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}`
 
 func body(extra string) string {
-	return `{"model":"alias","input":[{"role":"user","content":"hello"}]` + extra + `}`
+	return `{"model":"alias","store":false,"input":[{"role":"user","content":"hello"}],"store":false` + extra + `}`
 }
 
 func TestMapRequest_Accepted(t *testing.T) {
@@ -22,7 +22,7 @@ func TestMapRequest_Accepted(t *testing.T) {
 		body  string
 		check func(t *testing.T, r mappedRequest)
 	}{
-		{"string input", `{"model":"alias","input":"hello"}`, func(t *testing.T, r mappedRequest) {
+		{"string input", `{"model":"alias","store":false,"input":"hello"}`, func(t *testing.T, r mappedRequest) {
 			require.Len(t, r.options.Prompt, 1)
 			assert.Equal(t, provider.RoleUser, r.options.Prompt[0].Role)
 			assert.Equal(t, "hello", r.options.Prompt[0].Content[0].Text)
@@ -33,13 +33,13 @@ func TestMapRequest_Accepted(t *testing.T) {
 			require.Len(t, r.options.Tools, 1)
 			assert.Equal(t, provider.ToolChoiceAuto, r.options.ToolChoice.Type)
 		}},
-		{"developer and system messages", `{"model":"alias","input":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"be "},{"type":"input_text","text":"brief"}]},{"role":"user","content":"hi"},{"role":"system","content":"later"}]}`, func(t *testing.T, r mappedRequest) {
+		{"developer and system messages", `{"model":"alias","store":false,"input":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"be "},{"type":"input_text","text":"brief"}]},{"role":"user","content":"hi"},{"role":"system","content":"later"}]}`, func(t *testing.T, r mappedRequest) {
 			require.Len(t, r.options.Prompt, 3)
 			assert.Equal(t, provider.RoleSystem, r.options.Prompt[0].Role)
 			assert.Equal(t, "be brief", r.options.Prompt[0].Content[0].Text)
 			assert.Equal(t, provider.RoleSystem, r.options.Prompt[2].Role)
 		}},
-		{"function call continuation", `{"model":"alias","tools":[` + weatherTool + `],"input":[{"role":"user","content":"weather?"},{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"thinking"}],"encrypted_content":"opaque"},{"type":"function_call","id":"fc_1","call_id":"call_1","name":"weather","arguments":"{\"city\":\"Rio\"}","status":"completed"},{"type":"function_call_output","call_id":"call_1","output":"sunny"},{"role":"assistant","content":[{"type":"output_text","text":"Sunny.","annotations":[]}]}]}`, func(t *testing.T, r mappedRequest) {
+		{"function call continuation", `{"model":"alias","store":false,"tools":[` + weatherTool + `],"input":[{"role":"user","content":"weather?"},{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"thinking"}],"encrypted_content":"opaque"},{"type":"function_call","id":"fc_1","call_id":"call_1","name":"weather","arguments":"{\"city\":\"Rio\"}","status":"completed"},{"type":"function_call_output","call_id":"call_1","output":"sunny"},{"role":"assistant","content":[{"type":"output_text","text":"Sunny.","annotations":[]}]}]}`, func(t *testing.T, r mappedRequest) {
 			require.Len(t, r.options.Prompt, 4)
 			assistant := r.options.Prompt[1]
 			require.Len(t, assistant.Content, 1)
@@ -53,7 +53,7 @@ func TestMapRequest_Accepted(t *testing.T) {
 			require.Len(t, r.options.Tools, 1)
 			assert.Nil(t, r.options.Tools[0].Strict)
 		}},
-		{"images", `{"model":"alias","input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"},{"type":"input_image","image_url":"https://example.com/a.png","detail":"auto"}]}]}`, func(t *testing.T, r mappedRequest) {
+		{"images", `{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"},{"type":"input_image","image_url":"https://example.com/a.png","detail":"auto"}]}]}`, func(t *testing.T, r mappedRequest) {
 			parts := r.options.Prompt[0].Content
 			require.Len(t, parts, 2)
 			assert.Equal(t, "image/png", parts[0].MediaType)
@@ -86,6 +86,7 @@ func TestMapRequest_Refused(t *testing.T) {
 		`null`,
 		body(`,"previous_response_id":"resp_1"`),
 		body(`,"store":true`),
+		`{"model":"alias","input":"hello"}`,
 		body(`,"instructions":"x"`),
 		body(`,"max_output_tokens":10`),
 		body(`,"include":["file_search_call.results"]`),
@@ -100,24 +101,24 @@ func TestMapRequest_Refused(t *testing.T) {
 		body(`,"text":{"verbosity":"loud"}`),
 		body(`,"text":{"format":{"type":"json_schema","name":"x","schema":{"$ref":"https://private/"}}}`),
 		`{"model":"","input":"x"}`,
-		`{"model":"alias","input":[]}`,
-		`{"model":"alias","input":[{"type":"custom_tool_call","call_id":"c","name":"apply_patch","input":"x"}]}`,
-		`{"model":"alias","input":[{"type":"custom_tool_call_output","call_id":"c","output":"x"}]}`,
-		`{"model":"alias","input":[{"type":"function_call_output","call_id":"orphan","output":"x"}]}`,
-		`{"model":"alias","input":[{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"}]}`,
-		`{"model":"alias","input":[{"role":"user","content":[{"type":"input_file","file_id":"f"}]}]}`,
-		`{"model":"alias","input":[{"role":"user","content":[{"type":"output_text","text":"x"}]}]}`,
-		`{"model":"alias","input":[{"role":"user","content":[{"type":"input_image","image_url":"file:///etc/passwd"}]}]}`,
-		`{"model":"alias","input":[{"role":"user","content":[{"type":"input_image","image_url":"https://a/b.png","detail":"high"}]}]}`,
-		`{"model":"alias","input":[{"role":"developer","content":[{"type":"input_image","image_url":"https://a/b.png"}]}]}`,
-		`{"model":"alias","input":[{"role":"tool","content":"x"}]}`,
+		`{"model":"alias","store":false,"input":[]}`,
+		`{"model":"alias","store":false,"input":[{"type":"custom_tool_call","call_id":"c","name":"apply_patch","input":"x"}]}`,
+		`{"model":"alias","store":false,"input":[{"type":"custom_tool_call_output","call_id":"c","output":"x"}]}`,
+		`{"model":"alias","store":false,"input":[{"type":"function_call_output","call_id":"orphan","output":"x"}]}`,
+		`{"model":"alias","store":false,"input":[{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"}]}`,
+		`{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_file","file_id":"f"}]}]}`,
+		`{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"output_text","text":"x"}]}]}`,
+		`{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"file:///etc/passwd"}]}]}`,
+		`{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://a/b.png","detail":"high"}]}]}`,
+		`{"model":"alias","store":false,"input":[{"role":"developer","content":[{"type":"input_image","image_url":"https://a/b.png"}]}]}`,
+		`{"model":"alias","store":false,"input":[{"role":"tool","content":"x"}]}`,
 		`{"model":"alias","input":null}`,
-		`{"model":"alias","input":[{"role":"user","content":null}]}`,
-		`{"model":"alias","input":[{"role":"developer","content":null}]}`,
-		`{"model":"alias","input":[{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"},{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":"x"}]}`,
-		`{"model":"alias","input":[{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":"x"},{"type":"function_call_output","call_id":"c","output":"x"}]}`,
+		`{"model":"alias","store":false,"input":[{"role":"user","content":null}]}`,
+		`{"model":"alias","store":false,"input":[{"role":"developer","content":null}]}`,
+		`{"model":"alias","store":false,"input":[{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"},{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":"x"}]}`,
+		`{"model":"alias","store":false,"input":[{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":"x"},{"type":"function_call_output","call_id":"c","output":"x"}]}`,
 		body(`,"text":{"format":{"type":"json_object","schema":{"type":"object"}}}`),
-		`{"model":"alias","input":[{"type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"x"}]}]}`,
+		`{"model":"alias","store":false,"input":[{"type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"x"}]}]}`,
 	} {
 		t.Run(raw, func(t *testing.T) {
 			_, err := mapRequest([]byte(raw))

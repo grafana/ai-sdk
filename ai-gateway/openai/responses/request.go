@@ -171,7 +171,7 @@ func oneOf(value string, allowed ...string) bool {
 
 func mapRequest(data []byte) (mappedRequest, error) {
 	var r mappedRequest
-	if decodeStrict(data, &r.request) != nil || r.Model == "" || len(r.Model) > 256 || len(r.Tools) > 128 || boolValue(r.Store) {
+	if decodeStrict(data, &r.request) != nil || r.Model == "" || len(r.Model) > 256 || len(r.Tools) > 128 || r.Store == nil || *r.Store {
 		return r, errRequest
 	}
 	for _, include := range r.Include {
