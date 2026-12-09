@@ -213,7 +213,11 @@ func (file File) validate(operator bool) error {
 			}
 			continue
 		default:
-			return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, bedrock, bedrock-mantle, openai, openai-compatible or vertex)", name, provider.Type)
+			supported := "anthropic, bedrock, openai, openai-compatible or vertex"
+			if operator {
+				supported = "anthropic, bedrock, bedrock-mantle, openai, openai-compatible or vertex"
+			}
+			return fmt.Errorf("config: providers.%s.type %q is unsupported (want %s)", name, provider.Type, supported)
 		}
 		if provider.Project != "" || provider.Location != "" || provider.Auth != "" || provider.ServiceAccountKeyEnv != nil {
 			return fmt.Errorf("config: providers.%s sets Vertex fields on a non-Vertex provider", name)
