@@ -100,16 +100,20 @@ export function chatExchangeCount(config: Config) {
 }
 
 export function continueChatRequest(config: Config, previous: Record<string, unknown>, capture: ChatCapture, final: boolean) {
-  assert.ok(capture.completed && capture.finishes.length === 1 && capture.finishes[0].reason === "tool_calls" && capture.choices.length === 1,
-    "expected a completed Chat function turn");
+  checkChatCapture(capture, true);
   const [choice] = capture.choices;
-  assert.ok(choice.tools.length > 0 && choice.tools.length <= 3 && new Set(choice.tools.map(call => call.id)).size === choice.tools.length,
-    "invalid Chat function call count or ID uniqueness");
+  const declared = Object.keys(config.tools ?? {});
+  assert.deepEqual(choice.tools.map(call => call.name).sort(), declared.sort(), "Chat function turn did not call each declared function once");
+  assert.equal(new Set(choice.tools.map(call => call.id)).size, choice.tools.length, "Chat function call IDs must be unique");
   const calls = choice.tools.map(call => {
     assert.ok(call.id && Object.hasOwn(config.tools ?? {}, call.name) && Buffer.byteLength(call.arguments, "utf8") <= 1_024,
       "Chat function call does not match its declaration");
-    const parsed: unknown = JSON.parse(call.arguments);
+    const parsed = JSON.parse(call.arguments) as Record<string, unknown>;
     assert.ok(new Ajv().compile(config.tools![call.name].inputSchema)(parsed), "invalid Chat function arguments");
+    const last = (previous.messages as { role: string; content?: string }[]).at(-1);
+    if (chatExchangeCount(config) > 2 && last?.role === "tool") {
+      assert.equal(parsed.prior_receipt, JSON.parse(last.content!).receipt, "dependent Chat function argument must use the preceding tool receipt");
+    }
     const args = JSON.stringify(parsed);
     const receipt = createHash("sha256").update(args).digest("hex").slice(0, 8);
     return { call: { id: call.id, type: "function", function: { name: call.name, arguments: args } },
@@ -133,6 +137,26 @@ export async function runChatExchanges(config: Config, request: Record<string, u
     if (i + 1 < count) request = continueChatRequest(config, request, capture, i + 2 === count);
   }
   return count === 1 ? captures[0] : captures;
+}
+
+export function checkChatCapture(value: unknown, tool = false): asserts value is ChatCapture {
+  assert.ok(value && typeof value === "object", "invalid Chat SDK driver capture");
+  const capture = value as ChatCapture;
+  assert.equal(capture.error, undefined, "Chat SDK stream error");
+  assert.equal(capture.completed, true, "Chat SDK did not complete");
+  assert.ok(typeof capture.id === "string" && capture.id && typeof capture.model === "string" && capture.model &&
+    Number.isSafeInteger(capture.created) && capture.created > 0, "missing native response identity");
+  assert.ok(Array.isArray(capture.choices) && capture.choices.length === 1, "expected one assembled Chat choice");
+  assert.ok(Array.isArray(capture.finishes) && capture.finishes.length === 1, "expected one Chat terminal choice");
+  assert.ok(Array.isArray(capture.usage) && capture.usage.length === 1, "expected one Chat usage result");
+  const [choice] = capture.choices;
+  assert.ok(choice?.index === 0 && typeof choice.text === "string" && Array.isArray(choice.tools) &&
+    (tool ? choice.tools.length > 0 && choice.tools.length <= 3 : choice.text.trim() && !choice.tools.length), "unexpected Chat choice content");
+  const [terminal] = capture.finishes;
+  assert.ok(terminal?.index === choice.index && (tool ? terminal.reason === "tool_calls" : terminal.reason === "stop" || terminal.reason === "length"),
+    "unexpected Chat terminal reason");
+  const { prompt, completion, total } = capture.usage[0];
+  assert.ok([prompt, completion, total].every(n => Number.isSafeInteger(n) && n >= 0) && total === prompt + completion, "invalid Chat usage");
 }
 
 function chatFailure(error: unknown, signal: AbortSignal, deadline: AbortSignal): ChatFailure {

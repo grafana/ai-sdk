@@ -789,6 +789,12 @@ function assertPublicRecordingContent(content: unknown, secrets: readonly string
         /[\w.+-]+@[\w.-]+\.[a-z]{2,}|sk-(?:proj-|svcacct-)?[\w-]{16,}|eyJ[\w-]+\.[\w-]+\.[\w-]+/i.test(content)) {
       throw new AcquisitionError("acquisition failed the local sensitive-content guard");
     }
+    if (/^\s*[\[{]/.test(content)) {
+      let decoded: unknown;
+      try { decoded = JSON.parse(content); }
+      catch { return; }
+      assertPublicRecordingContent(decoded, secrets);
+    }
   } else if (content && typeof content === "object") {
     for (const [key, value] of Object.entries(content)) {
       assertPublicRecordingContent(key, secrets);
@@ -831,37 +837,63 @@ async function recordOfficialChat(selector: string | null, preflight: boolean) {
     console.log(`Official Chat recording preflight passed: ${tc.name}; no request sent`);
     return;
   }
+  await acquireOfficialCase({ tc, configBytes, protocol: openAIChat, model: config.model, apiKey, client: { name: "openai-node", version },
+    operation: config.operation === "generate" ? "generate" : "stream", count: chatExchangeCount(config),
+    async execute(invoke) {
+      const capture = await runChatExchanges(config, request, body => invoke(body, captureChat));
+      checkChatExchanges(config, capture);
+      return capture;
+    },
+  });
+}
+
+type OfficialDriver<T> = (input: { baseURL: string; token: string; request: Record<string, unknown> }, signal: AbortSignal) => Promise<T>;
+type OfficialInvoke = <T extends { completed: boolean }>(request: Record<string, unknown>, driver: OfficialDriver<T>) => Promise<T>;
+
+export async function acquireOfficialCase({ tc, configBytes, protocol, model, apiKey, client, operation, count, execute }: {
+  tc: TestCase; configBytes: Buffer; protocol: OfficialProtocol; model: string; apiKey: string;
+  client: { name: string; version: string }; operation: "stream" | "generate"; count: number;
+  execute: (invoke: OfficialInvoke) => Promise<unknown>;
+}) {
+  if (!Number.isSafeInteger(count) || count < 1 || count > 4 || (operation === "generate" && count !== 1)) {
+    throw new AcquisitionError("invalid official operation or exchange count");
+  }
   const proxyToken = `recording-${randomUUID()}`;
+  const secrets = [apiKey, proxyToken];
+  assertPublicRecordingContent(parseConfig(configBytes.toString("utf8"), "official recording config"), secrets);
+  assertPublicRecordingContent(configBytes.toString("utf8"), secrets);
+  const configPath = join(tc.dir, "config.yaml");
+  if (!lstatSync(configPath).isFile() || !readFileSync(configPath).equals(configBytes) || readdirSync(tc.dir).some(name => name !== "config.yaml")) {
+    throw new AcquisitionError("official recording requires a fresh unchanged config-only case");
+  }
   const responses = new Map<number, Buffer>();
   const requests = new Map<number, RequestSnapshot>();
-  const operation = config.operation === "generate" ? "generate" : "stream";
   const approved: Record<string, unknown>[] = [];
-  const proxy = await startRecordingProxy({ provider: tc.provider, operation, target: openAIOrigin,
-    official: { protocol: openAIChat, apiKey, proxyToken, requests: approved },
+  const proxy = await startRecordingProxy({ provider: tc.provider, operation, target: protocol.origin,
+    official: { protocol, apiKey, proxyToken, requests: approved },
     onResponse: (index, body) => { responses.set(index, body); },
     onRequest: (index, request) => { requests.set(index, request); },
   });
-  const signal = AbortSignal.timeout(35_000);
-  const capture = await runChatExchanges(config, request, async request => {
-    assertPublicRecordingContent(request, [apiKey, proxyToken]);
+  const signal = AbortSignal.timeout(60_000);
+  const capture = await execute(async (request, driver) => {
+    if (approved.length >= count) throw new AcquisitionError("official SDK exceeded the declared exchange count");
+    assertPublicRecordingContent(request, secrets);
     approved.push(request);
-    const result = await captureChat({ baseURL: `http://127.0.0.1:${proxy.port}/v1/`, token: proxyToken, request }, signal);
+    const result = await driver({ baseURL: `http://127.0.0.1:${proxy.port}/v1/`, token: proxyToken, request }, signal);
     const status = proxy.providerStatus;
-    if (status === 401 || status === 403) throw new AcquisitionError(`OpenAI rejected authentication or access (HTTP ${status})`);
-    if (status === 429) throw new AcquisitionError("OpenAI rejected the request due to quota or rate limiting (HTTP 429)");
-    if (status !== undefined && status !== 200) throw new AcquisitionError(`OpenAI rejected the request (HTTP ${status})`);
+    if (status === 401 || status === 403) throw new AcquisitionError(`Provider rejected authentication or access (HTTP ${status})`);
+    if (status === 429) throw new AcquisitionError("Provider rejected the request due to quota or rate limiting (HTTP 429)");
+    if (status !== undefined && status !== 200) throw new AcquisitionError(`Provider rejected the request (HTTP ${status})`);
     if (proxy.errors.length) {
       const transport = proxy.errors.find(error => /^provider connection failed(?: \([A-Z0-9_]+\))?$/.test(error));
-      throw new AcquisitionError(transport ?? "official Chat capture failed proxy validation; no evidence published");
+      throw new AcquisitionError(transport ?? "official capture failed proxy validation; no evidence published");
     }
     if (!result.completed || status !== 200 || !responses.has(approved.length - 1)) {
-      throw new AcquisitionError("official Chat SDK did not complete a live native exchange");
+      throw new AcquisitionError("official SDK did not complete a live native exchange");
     }
-    assertPublicRecordingContent(result, [apiKey, proxyToken]);
+    assertPublicRecordingContent(result, secrets);
     return result;
   }).finally(proxy.close);
-  checkChatExchanges(config, capture);
-  const count = chatExchangeCount(config);
   if (proxy.requestCount !== count || responses.size !== count || requests.size !== count) {
     throw new AcquisitionError("official Chat capture did not complete exactly the declared native exchanges");
   }
@@ -876,7 +908,6 @@ async function recordOfficialChat(selector: string | null, preflight: boolean) {
     [acquisitionRequestFile]: Buffer.from(Array.from({ length: count }, (_, index) => JSON.stringify(requests.get(index))).join("\n") + "\n"),
     [acquisitionSDKFile]: Buffer.from(JSON.stringify(capture, null, 2) + "\n"),
   };
-  const secrets = [apiKey, proxyToken];
   for (const bytes of Object.values(files)) assertPublicRecordingContent(bytes.toString("utf8"), secrets);
   for (const [, input] of inputs) {
     const raw = input.toString("utf8");
@@ -889,10 +920,10 @@ async function recordOfficialChat(selector: string | null, preflight: boolean) {
   commitRecording(tc.dir, stage => {
     for (const [name, bytes] of Object.entries(files)) writeFileSync(join(stage, name), bytes);
     const inputs = Object.fromEntries(Object.entries({ "config.yaml": configBytes, ...files }).map(([name, value]) => [name, digest(value)]));
-    writeFileSync(join(stage, acquisitionMetadataFile), JSON.stringify({ profile: openAIChat.name, source: "live", origin: openAIOrigin,
-      client: { name: "openai-node", version }, model: config.model, inputs }, null, 2) + "\n");
+    writeFileSync(join(stage, acquisitionMetadataFile), JSON.stringify({ profile: protocol.name, source: "live", origin: protocol.origin,
+      client, model, inputs }, null, 2) + "\n");
   }, "acquisition");
-  console.log(`Recorded ${count} completed OpenAI Chat exchange${count > 1 ? "s" : ""} and observed SDK and native request evidence`);
+  console.log(`Recorded ${count} completed ${protocol.name} exchange${count > 1 ? "s" : ""} and observed SDK and native request evidence`);
 }
 
 async function main() {

@@ -313,7 +313,7 @@ test("official proxy rejects even allowlisted tool history with sensitive conten
     onRequest: () => { captured++; }, onResponse: () => { captured++; },
   });
   try {
-    const late = { messages: [{ role: "tool", tool_call_id: "local-call", content: JSON.stringify({ receipt: key }) }] };
+    const late = { messages: [{ role: "tool", tool_call_id: "local-call", content: '{"receipt":"test\\u0040example.invalid"}' }] };
     approval.push(late);
     const response = await fetch(`http://127.0.0.1:${proxy.port}${openAIChat.path}`, {
       method: "POST", headers: { authorization: "Bearer dummy-loopback-token" }, body: JSON.stringify(late),

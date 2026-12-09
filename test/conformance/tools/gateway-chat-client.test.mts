@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { getGlobalDispatcher, ProxyAgent, setGlobalDispatcher } from "undici";
-import { captureChat, chatRequestForRecording, continueChatRequest, type DriverInput } from "./gateway-chat-client.mts";
+import { captureChat, chatRequestForRecording, continueChatRequest, runChatExchanges, type DriverInput } from "./gateway-chat-client.mts";
 import { loadConfig, parseConfig } from "./common.mts";
 import { startReplay, replayRequestErrors } from "./replay.mts";
 
@@ -71,7 +71,14 @@ test("Chat continuation uses the real historical tool call and a computed result
     assert.deepEqual(JSON.parse(tool.content).args, JSON.parse(call.arguments));
     assert.match(JSON.parse(tool.content).receipt, /^[a-f0-9]{8}$/);
     assert.equal(continued.tool_choice, "none");
+    let invocations = 0;
+    await assert.rejects(runChatExchanges(config, request, async () => {
+      invocations++;
+      return { ...capture, usage: [] };
+    }), /expected one Chat usage result/);
+    assert.equal(invocations, 1);
     await fixture.close();
+    assert.equal(fixture.requestCount, 1);
     assert.deepEqual(replayRequestErrors(fixture), []);
   } finally {
     await fixture.close();

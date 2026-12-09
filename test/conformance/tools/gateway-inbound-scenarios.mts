@@ -4,7 +4,8 @@ import type { IncomingHttpHeaders } from "node:http";
 import { join } from "node:path";
 import Ajv from "ajv";
 import { parseConfig, parseRequestSnapshots, type Config, type RequestSnapshot, type TestCase } from "./common.mts";
-import { chatExchangeCount, chatRequestForRecording, continueChatRequest, type ChatCapture } from "./gateway-chat-client.mts";
+import { chatExchangeCount, chatRequestForRecording, checkChatCapture, continueChatRequest, type ChatCapture } from "./gateway-chat-client.mts";
+export { checkChatCapture } from "./gateway-chat-client.mts";
 import { acquisitionRequestFile, readAcquisition } from "./official-profile.mts";
 import { fixtureResponse, replayInputFiles } from "./replay.mts";
 
@@ -64,26 +65,6 @@ export function loadChatCase(tc: TestCase, version: string) {
 
 export function checkBackendBearer(headers: IncomingHttpHeaders, key: string) {
   assert.ok(headers.authorization === `Bearer ${key}`, "native request did not use the backend bearer credential");
-}
-
-export function checkChatCapture(value: unknown, tool = false): asserts value is ChatCapture {
-  assert.ok(value && typeof value === "object", "invalid Chat SDK driver capture");
-  const capture = value as ChatCapture;
-  assert.equal(capture.error, undefined, "Chat SDK stream error");
-  assert.equal(capture.completed, true, "Chat SDK did not complete");
-  assert.ok(typeof capture.id === "string" && capture.id && typeof capture.model === "string" && capture.model &&
-    Number.isSafeInteger(capture.created) && capture.created > 0, "missing native response identity");
-  assert.ok(Array.isArray(capture.choices) && capture.choices.length === 1, "expected one assembled Chat choice");
-  assert.ok(Array.isArray(capture.finishes) && capture.finishes.length === 1, "expected one Chat terminal choice");
-  assert.ok(Array.isArray(capture.usage) && capture.usage.length === 1, "expected one Chat usage result");
-  const [choice] = capture.choices;
-  assert.ok(choice?.index === 0 && typeof choice.text === "string" && Array.isArray(choice.tools) &&
-    (tool ? choice.tools.length > 0 && choice.tools.length <= 3 : choice.text.trim() && !choice.tools.length), "unexpected Chat choice content");
-  const [terminal] = capture.finishes;
-  assert.ok(terminal?.index === choice.index && (tool ? terminal.reason === "tool_calls" : terminal.reason === "stop" || terminal.reason === "length"),
-    "unexpected Chat terminal reason");
-  const { prompt, completion, total } = capture.usage[0];
-  assert.ok([prompt, completion, total].every(n => Number.isSafeInteger(n) && n >= 0) && total === prompt + completion, "invalid Chat usage");
 }
 
 export function checkChatExchanges(config: Config, value: unknown): asserts value is ChatCapture | ChatCapture[] {
