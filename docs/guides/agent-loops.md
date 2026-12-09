@@ -29,6 +29,17 @@ Use `WithPrepareStep` when later steps need different active tools, messages,
 model settings, or runtime context. Keep ordinary loops simple; step preparation
 is most useful for staged workflows and policy enforcement.
 
+### Understand why a loop stopped
+
+Use the result's [StoppedBy](https://pkg.go.dev/github.com/grafana/ai-sdk#StoppedBy)
+cause to decide whether the model finished, a step limit ended the loop, a client
+tool needs a result, or a user must approve a call. The final model finish reason
+alone cannot distinguish these outcomes. For streaming calls, read the blocking
+[StoppedBy accessor](https://pkg.go.dev/github.com/grafana/ai-sdk#StreamTextResult.StoppedBy)
+after consuming the stream; cancellation returns an error and no cause. The same
+cause is available to completion callbacks and Agent results. UI message chunks
+keep their existing finish format.
+
 ### Migrate step-indexed telemetry
 
 Model step numbers now start at `0`, matching Vercel's SDK and Go's existing
