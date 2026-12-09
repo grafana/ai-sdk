@@ -18,7 +18,7 @@ The codec SHALL accept a `POST /v1/responses` JSON body with only these fields: 
 - **THEN** the codec SHALL respond `400` with the fixed `invalid_request` document and SHALL NOT call a provider
 
 ### Requirement: Responses input items
-The codec SHALL accept `input` as a string or as a list of `message`, `function_call`, `function_call_output` and `reasoning` items. Message content SHALL be `input_text`, `output_text` or `input_image` parts. `system` and `developer` messages SHALL become provider system messages in their input position. Every `function_call_output` SHALL answer an earlier `function_call` of the same `call_id`. Other items and parts SHALL be refused.
+The codec SHALL accept `input` as a string or as a list of `message`, `function_call`, `function_call_output` and `reasoning` items. Message content SHALL be `input_text`, `output_text` or `input_image` parts; an `input_image` `detail` of `auto`, `low`, `high` or `original` SHALL be accepted and not applied, a message `phase` and a function call `namespace` SHALL be accepted and ignored, and reasoning `content` SHALL be accepted and dropped. A `function_call_output` `output` SHALL be a string or a list of `input_text` parts, which the codec joins. `system` and `developer` messages SHALL become provider system messages in their input position. Every `function_call_output` SHALL answer an earlier `function_call` of the same `call_id`. Other items and parts SHALL be refused.
 
 #### Scenario: Developer message is the system prompt
 - **WHEN** the first input item is a `developer` message followed by a `user` message
@@ -30,7 +30,7 @@ The codec SHALL accept `input` as a string or as a list of `message`, `function_
 
 #### Scenario: Image parts
 - **WHEN** a user message holds an `input_image` part
-- **THEN** the codec SHALL accept an `https`, `http` or base64 image data URL with `detail` absent or `auto`, and refuse any other URL or detail
+- **THEN** the codec SHALL accept an `https`, `http` or base64 image data URL with `detail` absent or one of `auto`, `low`, `high` and `original`, and refuse any other URL or detail
 
 #### Scenario: Refused input items
 - **WHEN** input holds a `custom_tool_call`, a `custom_tool_call_output`, an `input_file` part or a `function_call_output` with no matching call

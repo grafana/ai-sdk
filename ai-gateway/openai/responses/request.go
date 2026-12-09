@@ -80,6 +80,7 @@ type messageItem struct {
 	ID      string          `json:"id"`
 	Status  string          `json:"status"`
 	Role    string          `json:"role"`
+	Phase   *string         `json:"phase"`
 	Content json.RawMessage `json:"content"`
 }
 
@@ -98,24 +99,25 @@ type functionCallItem struct {
 	Status    string   `json:"status"`
 	CallID    string   `json:"call_id"`
 	Name      string   `json:"name"`
+	Namespace *string  `json:"namespace"`
 	Arguments string   `json:"arguments"`
 }
 
 type functionCallOutputItem struct {
-	Type   itemType `json:"type"`
-	ID     string   `json:"id"`
-	Status string   `json:"status"`
-	CallID string   `json:"call_id"`
-	Output *string  `json:"output"`
+	Type   itemType        `json:"type"`
+	ID     string          `json:"id"`
+	Status string          `json:"status"`
+	CallID string          `json:"call_id"`
+	Output json.RawMessage `json:"output"`
 }
 
 type reasoningItem struct {
-	Type             itemType      `json:"type"`
-	ID               string        `json:"id"`
-	Status           string        `json:"status"`
-	Summary          []summaryPart `json:"summary"`
-	Content          []summaryPart `json:"content"`
-	EncryptedContent *string       `json:"encrypted_content"`
+	Type             itemType          `json:"type"`
+	ID               string            `json:"id"`
+	Status           string            `json:"status"`
+	Summary          []summaryPart     `json:"summary"`
+	Content          []json.RawMessage `json:"content"`
+	EncryptedContent *string           `json:"encrypted_content"`
 }
 
 type summaryPart struct {
@@ -265,11 +267,15 @@ func mapInput(raw json.RawMessage) ([]provider.Message, error) {
 			appendAssistant(provider.ToolCallPart(c.CallID, c.Name, json.RawMessage(c.Arguments)))
 		case itemFunctionCallOutput:
 			var o functionCallOutputItem
-			if decodeStrict(rawItem, &o) != nil || o.Output == nil || calls[o.CallID] == "" || answered[o.CallID] {
+			if decodeStrict(rawItem, &o) != nil {
+				return nil, errRequest
+			}
+			output, ok := toolOutputText(o.Output)
+			if !ok || calls[o.CallID] == "" || answered[o.CallID] {
 				return nil, errRequest
 			}
 			answered[o.CallID] = true
-			result := provider.ToolResultPart(o.CallID, calls[o.CallID], &provider.ToolResultOutput{Type: provider.ToolOutputText, Text: *o.Output})
+			result := provider.ToolResultPart(o.CallID, calls[o.CallID], &provider.ToolResultOutput{Type: provider.ToolOutputText, Text: output})
 			if n := len(prompt); n > 0 && prompt[n-1].Role == provider.RoleTool {
 				prompt[n-1].Content = append(prompt[n-1].Content, result)
 			} else {
@@ -277,7 +283,7 @@ func mapInput(raw json.RawMessage) ([]provider.Message, error) {
 			}
 		case itemReasoning:
 			var reasoning reasoningItem
-			if decodeStrict(rawItem, &reasoning) != nil || len(reasoning.Content) > 0 {
+			if decodeStrict(rawItem, &reasoning) != nil {
 				return nil, errRequest
 			}
 			for _, s := range reasoning.Summary {
@@ -327,7 +333,7 @@ func mapMessage(m messageItem) (provider.Message, error) {
 			part = provider.TextPart(*p.Text)
 		case p.Type == partOutputText && role == provider.RoleAssistant && p.Text != nil && p.ImageURL == nil && p.Detail == nil && len(p.Annotations) == 0 && len(p.Logprobs) == 0:
 			part = provider.TextPart(*p.Text)
-		case p.Type == partInputImage && role == provider.RoleUser && p.Text == nil && p.ImageURL != nil && (p.Detail == nil || *p.Detail == "auto") && p.Annotations == nil && p.Logprobs == nil:
+		case p.Type == partInputImage && role == provider.RoleUser && p.Text == nil && p.ImageURL != nil && (p.Detail == nil || oneOf(*p.Detail, "auto", "low", "high", "original")) && p.Annotations == nil && p.Logprobs == nil:
 			image, ok := imagePart(*p.ImageURL)
 			if !ok {
 				return message, errRequest
@@ -465,4 +471,28 @@ func compileSchema(raw json.RawMessage) (*schema.CompiledSchema, error) {
 		return nil, errRequest
 	}
 	return compiled, nil
+}
+
+// toolOutputText reads a function_call_output value, a string or a list of
+// input_text parts. It refuses every other part type.
+func toolOutputText(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", false
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text, true
+	}
+	var parts []contentPart
+	if decodeStrict(raw, &parts) != nil || len(parts) == 0 {
+		return "", false
+	}
+	var b strings.Builder
+	for _, p := range parts {
+		if p.Type != partInputText || p.Text == nil {
+			return "", false
+		}
+		b.WriteString(*p.Text)
+	}
+	return b.String(), true
 }

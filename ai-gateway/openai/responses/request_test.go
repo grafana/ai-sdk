@@ -53,6 +53,10 @@ func TestMapRequest_Accepted(t *testing.T) {
 			require.Len(t, r.options.Tools, 1)
 			assert.Nil(t, r.options.Tools[0].Strict)
 		}},
+		{"codex item fields", `{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA","detail":"high"}]},{"type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"x"}]},{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"ok","annotations":[]}]},{"type":"function_call","namespace":"ns","call_id":"c1","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":[{"type":"input_text","text":"a"},{"type":"input_text","text":"b"}]}],"tools":[` + weatherTool + `]}`, func(t *testing.T, r mappedRequest) {
+			last := r.options.Prompt[len(r.options.Prompt)-1]
+			assert.Equal(t, "ab", last.Content[0].Output.Text)
+		}},
 		{"images", `{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"},{"type":"input_image","image_url":"https://example.com/a.png","detail":"auto"}]}]}`, func(t *testing.T, r mappedRequest) {
 			parts := r.options.Prompt[0].Content
 			require.Len(t, parts, 2)
@@ -86,6 +90,9 @@ func TestMapRequest_Refused(t *testing.T) {
 		`null`,
 		body(`,"previous_response_id":"resp_1"`),
 		body(`,"store":true`),
+		`{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://a/b.png","detail":"sharp"}]}]}`,
+		`{"model":"alias","store":false,"input":[{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]}],"tools":[` + weatherTool + `]}`,
+		`{"model":"alias","store":false,"input":[{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":null}],"tools":[` + weatherTool + `]}`,
 		`{"model":"alias","input":"hello"}`,
 		body(`,"instructions":"x"`),
 		body(`,"max_output_tokens":10`),
@@ -109,7 +116,6 @@ func TestMapRequest_Refused(t *testing.T) {
 		`{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_file","file_id":"f"}]}]}`,
 		`{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"output_text","text":"x"}]}]}`,
 		`{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"file:///etc/passwd"}]}]}`,
-		`{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://a/b.png","detail":"high"}]}]}`,
 		`{"model":"alias","store":false,"input":[{"role":"developer","content":[{"type":"input_image","image_url":"https://a/b.png"}]}]}`,
 		`{"model":"alias","store":false,"input":[{"role":"tool","content":"x"}]}`,
 		`{"model":"alias","input":null}`,
@@ -118,7 +124,6 @@ func TestMapRequest_Refused(t *testing.T) {
 		`{"model":"alias","store":false,"input":[{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"},{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":"x"}]}`,
 		`{"model":"alias","store":false,"input":[{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":"x"},{"type":"function_call_output","call_id":"c","output":"x"}]}`,
 		body(`,"text":{"format":{"type":"json_object","schema":{"type":"object"}}}`),
-		`{"model":"alias","store":false,"input":[{"type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"x"}]}]}`,
 	} {
 		t.Run(raw, func(t *testing.T) {
 			_, err := mapRequest([]byte(raw))
