@@ -266,7 +266,7 @@ func TestUnary(t *testing.T) {
 			{Type: provider.ContentToolCall, ToolCallID: "call_1", ToolName: "weather", Input: json.RawMessage(`{"city":"Rio"}`)},
 		},
 		FinishReason: provider.FinishReason{Unified: provider.FinishReasonToolCalls},
-		Usage:        provider.Usage{InputTokens: provider.InputTokenUsage{Total: ptr(3)}, OutputTokens: provider.OutputTokenUsage{Total: ptr(2)}},
+		Usage:        provider.Usage{InputTokens: provider.InputTokenUsage{Total: ptr(3), CacheWrite: ptr(1)}, OutputTokens: provider.OutputTokenUsage{Total: ptr(2)}},
 	}
 	w := serve(t, &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) { return result, nil }}, body(`,"tools":[`+weatherTool+`]`))
 	require.Equal(t, 200, w.Code, w.Body.String())
@@ -274,15 +274,16 @@ func TestUnary(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
 	assert.Equal(t, "completed", got["status"])
 	output := got["output"].([]any)
-	require.Len(t, output, 3)
+	require.Len(t, output, 4)
 	assert.Equal(t, "reasoning", output[0].(map[string]any)["type"])
-	assert.Equal(t, "Let me check.", output[1].(map[string]any)["content"].([]any)[0].(map[string]any)["text"])
-	call := output[2].(map[string]any)
+	assert.Equal(t, "Let me ", output[1].(map[string]any)["content"].([]any)[0].(map[string]any)["text"])
+	assert.Equal(t, "check.", output[2].(map[string]any)["content"].([]any)[0].(map[string]any)["text"])
+	call := output[3].(map[string]any)
 	assert.Equal(t, "function_call", call["type"])
 	assert.Equal(t, "call_1", call["call_id"])
 	assert.Equal(t, "weather", call["name"])
 	assert.Equal(t, `{"city":"Rio"}`, call["arguments"])
-	assert.JSONEq(t, `{"input_tokens":3,"output_tokens":2,"total_tokens":5}`, string(must(json.Marshal(got["usage"]))))
+	assert.JSONEq(t, `{"input_tokens":3,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":1},"output_tokens":2,"total_tokens":5}`, string(must(json.Marshal(got["usage"]))))
 
 	result.FinishReason.Unified = provider.FinishReasonLength
 	result.Content = result.Content[1:3]

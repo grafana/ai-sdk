@@ -40,6 +40,7 @@ function normalizeUsage(u: any) {
     output_tokens: u.output_tokens,
     total_tokens: u.total_tokens,
     cached_tokens: u.input_tokens_details?.cached_tokens,
+    cache_write_tokens: u.input_tokens_details?.cache_write_tokens,
     reasoning_tokens: u.output_tokens_details?.reasoning_tokens,
   };
 }

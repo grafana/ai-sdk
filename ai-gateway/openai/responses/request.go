@@ -284,7 +284,6 @@ func mapInput(raw json.RawMessage) ([]provider.Message, error) {
 				if s.Type != partSummaryText {
 					return nil, errRequest
 				}
-				appendAssistant(provider.ReasoningPart(s.Text))
 			}
 		default:
 			return nil, errRequest
@@ -386,7 +385,7 @@ func (r *mappedRequest) mapTools() error {
 		if t.Description != nil {
 			description = *t.Description
 		}
-		r.options.Tools = append(r.options.Tools, provider.Tool{Type: provider.ToolTypeFunction, Name: t.Name, Description: description, InputSchema: parameters, Strict: ptr(boolValue(t.Strict))})
+		r.options.Tools = append(r.options.Tools, provider.Tool{Type: provider.ToolTypeFunction, Name: t.Name, Description: description, InputSchema: parameters, Strict: t.Strict})
 	}
 	if !present(r.ToolChoice) {
 		if len(r.Tools) > 0 {

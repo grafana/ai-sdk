@@ -27,7 +27,7 @@ func translator(r mappedRequest) execution.Translator {
 			if r.verbosity != "" {
 				values["textVerbosity"] = r.verbosity
 			}
-		case execution.TargetAnthropic:
+		case execution.TargetAnthropic, execution.TargetBedrock:
 			namespace = "anthropic"
 			if r.Parallel != nil {
 				values["disableParallelToolUse"] = !*r.Parallel

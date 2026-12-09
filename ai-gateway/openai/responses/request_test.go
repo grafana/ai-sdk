@@ -42,14 +42,16 @@ func TestMapRequest_Accepted(t *testing.T) {
 		{"function call continuation", `{"model":"alias","tools":[` + weatherTool + `],"input":[{"role":"user","content":"weather?"},{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"thinking"}],"encrypted_content":"opaque"},{"type":"function_call","id":"fc_1","call_id":"call_1","name":"weather","arguments":"{\"city\":\"Rio\"}","status":"completed"},{"type":"function_call_output","call_id":"call_1","output":"sunny"},{"role":"assistant","content":[{"type":"output_text","text":"Sunny.","annotations":[]}]}]}`, func(t *testing.T, r mappedRequest) {
 			require.Len(t, r.options.Prompt, 4)
 			assistant := r.options.Prompt[1]
-			require.Len(t, assistant.Content, 2)
-			assert.Equal(t, provider.ContentPartTypeReasoning, assistant.Content[0].Type)
-			assert.Equal(t, "thinking", assistant.Content[0].Text)
-			assert.Equal(t, "call_1", assistant.Content[1].ToolCallID)
+			require.Len(t, assistant.Content, 1)
+			assert.Equal(t, "call_1", assistant.Content[0].ToolCallID)
 			assert.Equal(t, provider.RoleTool, r.options.Prompt[2].Role)
 			assert.Equal(t, "weather", r.options.Prompt[2].Content[0].ToolName)
 			assert.Equal(t, "sunny", r.options.Prompt[2].Content[0].Output.Text)
 			assert.Equal(t, "Sunny.", r.options.Prompt[3].Content[0].Text)
+		}},
+		{"absent tool strict stays unset", body(`,"tools":[` + weatherTool + `]`), func(t *testing.T, r mappedRequest) {
+			require.Len(t, r.options.Tools, 1)
+			assert.Nil(t, r.options.Tools[0].Strict)
 		}},
 		{"images", `{"model":"alias","input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"},{"type":"input_image","image_url":"https://example.com/a.png","detail":"auto"}]}]}`, func(t *testing.T, r mappedRequest) {
 			parts := r.options.Prompt[0].Content
@@ -134,6 +136,7 @@ func TestTranslator_Targets(t *testing.T) {
 		{execution.Target{Type: execution.TargetOpenAI}, `{"openai":{"store":false,"strictJsonSchema":false,"parallelToolCalls":false,"reasoningSummary":"auto","textVerbosity":"low"}}`},
 		{execution.Target{Type: execution.TargetOpenAICompatible, ProviderName: "vendor.chat"}, `{"vendor":{"store":false,"strictJsonSchema":false,"parallel_tool_calls":false}}`},
 		{execution.Target{Type: execution.TargetAnthropic}, `{"anthropic":{"disableParallelToolUse":true}}`},
+		{execution.Target{Type: execution.TargetBedrock}, `{"anthropic":{"disableParallelToolUse":true}}`},
 	} {
 		t.Run(string(tc.target.Type), func(t *testing.T) {
 			options, err := translator(r)(tc.target, r.options)

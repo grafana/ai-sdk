@@ -38,10 +38,10 @@ The codec SHALL accept `input` as a string or as a list of `message`, `function_
 
 #### Scenario: Reasoning replay
 - **WHEN** input holds a `reasoning` item with summaries and `encrypted_content`
-- **THEN** the summaries SHALL become reasoning parts of an assistant message and `encrypted_content` SHALL NOT be applied
+- **THEN** the codec SHALL validate the item and SHALL NOT pass it to the provider, because summaries carry no signature a provider accepts and `encrypted_content` is not applied
 
 ### Requirement: Responses tools and settings
-The codec SHALL accept only `function` tools with a valid unique name, `tool_choice` of `auto`, `none`, `required` or a named declared function, `reasoning.effort` and `reasoning.summary`, and `text.format` of `text`, `json_object` or `json_schema` with `text.verbosity`. It SHALL refuse `custom` tools, hosted tools such as `web_search`, and every other tool type.
+The codec SHALL accept only `function` tools with a valid unique name, `tool_choice` of `auto`, `none`, `required` or a named declared function, `reasoning.effort` and `reasoning.summary`, and `text.format` of `text`, `json_object` or `json_schema` with `text.verbosity`. A tool without `strict` SHALL reach the provider with `strict` unset. It SHALL refuse `custom` tools, hosted tools such as `web_search`, and every other tool type.
 
 #### Scenario: Hosted and custom tools
 - **WHEN** a request declares a `web_search` tool or a `custom` tool such as `apply_patch`
@@ -85,7 +85,7 @@ A stream SHALL end in `response.completed` for a stop or tool-calls finish, `res
 
 #### Scenario: Usage
 - **WHEN** the provider reports input, cached, output and reasoning tokens
-- **THEN** `response.completed` SHALL carry `input_tokens`, `input_tokens_details.cached_tokens`, `output_tokens`, `output_tokens_details.reasoning_tokens` and `total_tokens`, equal to input plus output tokens, in `usage`
+- **THEN** `response.completed` SHALL carry `input_tokens`, `input_tokens_details.cached_tokens`, `input_tokens_details.cache_write_tokens` when the provider reports cache writes, `output_tokens`, `output_tokens_details.reasoning_tokens` and `total_tokens`, equal to input plus output tokens, in `usage`
 
 ### Requirement: Responses failure mapping
 Failures SHALL use a fixed mapping from `execution.Category` to an HTTP status and an error code with a fixed message. A failure before the stream starts SHALL be an HTTP error document. A failure after `response.created` SHALL be a `response.failed` event whose `response.error` carries the code. Provider error text SHALL NOT appear in any body or event.
@@ -117,7 +117,7 @@ Failures SHALL use a fixed mapping from `execution.Category` to an HTTP status a
 - **THEN** the stream SHALL end in `response.failed` with the code for the runtime's category, `internal_error`
 
 ### Requirement: Responses unary response
-A request without `stream: true` SHALL return one `response` object with `status`, the complete `output` items in provider order, `incomplete_details` for a length or content-filter finish, and `usage` when known, using the same item shapes as the stream's `response.output_item.done` events.
+A request without `stream: true` SHALL return one `response` object with `status`, the complete `output` items in provider order, `incomplete_details` for a length or content-filter finish, and `usage` when known, using the same item shapes as the stream's `response.output_item.done` events, so each provider text block is its own `message` item.
 
 #### Scenario: Unary text and function call
 - **WHEN** a provider returns text and a declared tool call

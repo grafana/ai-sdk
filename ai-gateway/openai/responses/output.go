@@ -60,7 +60,8 @@ type usage struct {
 }
 
 type inputDetails struct {
-	CachedTokens int `json:"cached_tokens"`
+	CachedTokens     int  `json:"cached_tokens"`
+	CacheWriteTokens *int `json:"cache_write_tokens,omitempty"`
 }
 
 type outputDetails struct {
@@ -112,12 +113,18 @@ func mapUsage(u provider.Usage) (*usage, error) {
 	if c := u.InputTokens.CacheRead; c != nil && *c > in {
 		return nil, errOutput
 	}
+	if w := u.InputTokens.CacheWrite; w != nil && *w > in {
+		return nil, errOutput
+	}
 	if r := u.OutputTokens.Reasoning; r != nil && *r > out {
 		return nil, errOutput
 	}
 	result := &usage{InputTokens: in, OutputTokens: out, TotalTokens: in + out}
-	if c := u.InputTokens.CacheRead; c != nil {
-		result.InputDetails = &inputDetails{*c}
+	if c, w := u.InputTokens.CacheRead, u.InputTokens.CacheWrite; c != nil || w != nil {
+		result.InputDetails = &inputDetails{CacheWriteTokens: w}
+		if c != nil {
+			result.InputDetails.CachedTokens = *c
+		}
 	}
 	if r := u.OutputTokens.Reasoning; r != nil {
 		result.OutputDetails = &outputDetails{*r}
@@ -203,9 +210,8 @@ func validateFinish(r mappedRequest, f provider.FinishReason, calls []functionCa
 	return nil
 }
 
-// mapGenerate builds a unary response. Consecutive text parts form one
-// message item and consecutive reasoning parts one reasoning item, as in a
-// stream.
+// mapGenerate builds a unary response. Each text part is one message item and
+// consecutive reasoning parts form one reasoning item, as in a stream.
 func mapGenerate(result *provider.GenerateResult, r mappedRequest, out *response) error {
 	if result == nil {
 		return errOutput
@@ -225,12 +231,6 @@ func mapGenerate(result *provider.GenerateResult, r mappedRequest, out *response
 				return errOutput
 			}
 			text.WriteString(p.Text)
-			if last >= 0 {
-				if m, ok := out.Output[last].(*messageOutput); ok {
-					m.Content[0].Text += p.Text
-					continue
-				}
-			}
 			out.Output = append(out.Output, &messageOutput{ID: itemID("msg", out.ID, last+1), Type: itemMessage, Status: statusCompleted, Role: "assistant", Content: []outputText{{Type: partOutputText, Text: p.Text, Annotations: []any{}}}})
 		case provider.ContentReasoning:
 			if !utf8.ValidString(p.Text) {

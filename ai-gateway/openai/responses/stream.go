@@ -51,6 +51,7 @@ type textState struct {
 	index int
 	item  *messageOutput
 	open  bool
+	text  strings.Builder
 }
 
 type toolState struct {
@@ -65,7 +66,8 @@ type reasoningState struct {
 	item  *reasoningOutput
 	// blocks maps a provider reasoning block to its summary index, or to
 	// reasoningBlockNoSummary until its first non-empty delta.
-	blocks map[string]int
+	blocks    map[string]int
+	summaries []*strings.Builder
 }
 
 // encoder turns provider stream parts into Responses events. Every event it
@@ -198,9 +200,10 @@ func (e *encoder) consume(p provider.StreamPart) error {
 			summary = len(s.item.Summary)
 			s.blocks[p.ID] = summary
 			s.item.Summary = append(s.item.Summary, summaryPart{Type: partSummaryText})
+			s.summaries = append(s.summaries, &strings.Builder{})
 			e.add(event{Type: eventSummaryPartAdded, OutputIndex: ptr(s.index), ItemID: s.item.ID, SummaryIndex: ptr(summary), Part: summaryPart{Type: partSummaryText}})
 		}
-		s.item.Summary[summary].Text += p.Delta
+		s.summaries[summary].WriteString(p.Delta)
 		e.add(event{Type: eventSummaryTextDelta, OutputIndex: ptr(s.index), ItemID: s.item.ID, SummaryIndex: ptr(summary), Delta: ptr(p.Delta)})
 		return nil
 	case provider.PartReasoningEnd:
@@ -214,6 +217,7 @@ func (e *encoder) consume(p provider.StreamPart) error {
 		}
 		s.blocks[p.ID] = reasoningBlockClosed
 		if summary >= 0 {
+			s.item.Summary[summary].Text = s.summaries[summary].String()
 			part := s.item.Summary[summary]
 			e.add(event{Type: eventSummaryTextDone, OutputIndex: ptr(s.index), ItemID: s.item.ID, SummaryIndex: ptr(summary), Text: ptr(part.Text)})
 			e.add(event{Type: eventSummaryPartDone, OutputIndex: ptr(s.index), ItemID: s.item.ID, SummaryIndex: ptr(summary), Part: part})
@@ -244,7 +248,7 @@ func (e *encoder) consume(p provider.StreamPart) error {
 		if p.Delta == "" {
 			return nil
 		}
-		t.item.Content[0].Text += p.Delta
+		t.text.WriteString(p.Delta)
 		e.add(event{Type: eventTextDelta, OutputIndex: ptr(t.index), ItemID: t.item.ID, ContentIndex: ptr(0), Delta: ptr(p.Delta)})
 		return nil
 	case provider.PartTextEnd:
@@ -254,6 +258,7 @@ func (e *encoder) consume(p provider.StreamPart) error {
 		}
 		t.open = false
 		t.item.Status = statusCompleted
+		t.item.Content[0].Text = t.text.String()
 		part := t.item.Content[0]
 		e.add(event{Type: eventTextDone, OutputIndex: ptr(t.index), ItemID: t.item.ID, ContentIndex: ptr(0), Text: ptr(part.Text)})
 		e.add(event{Type: eventContentPartDone, OutputIndex: ptr(t.index), ItemID: t.item.ID, ContentIndex: ptr(0), Part: part})
@@ -382,8 +387,24 @@ func (e *encoder) complete() {
 	e.add(event{Type: typ, Response: snapshot(e.resp)})
 }
 
+// materialize copies text still held in builders into the output items, for
+// items a failure leaves open.
+func (e *encoder) materialize() {
+	for _, t := range e.texts {
+		if t.open {
+			t.item.Content[0].Text = t.text.String()
+		}
+	}
+	if s := e.reasoning; s != nil {
+		for i, b := range s.summaries {
+			s.item.Summary[i].Text = b.String()
+		}
+	}
+}
+
 // fail adds a response.failed event with the fixed error for status.
 func (e *encoder) fail(status int) {
+	e.materialize()
 	apiErr := errorFor(status)
 	e.resp.Status = statusFailed
 	e.resp.IncompleteDetails = nil
