@@ -71,7 +71,7 @@ export function useCodingAgentKey() {
         setCredential({ kind: 'issued', token: await createCodingAgentKey(), justIssued: true });
       } else {
         await revokeCodingAgentKey();
-        setCredential(undefined);
+        setCredential((current) => (current?.kind === 'issued' ? undefined : current));
       }
       refresh();
     } catch (error) {

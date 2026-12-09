@@ -210,6 +210,31 @@ test('warns before replacement, then revokes with confirmation and clears the is
   expect(document.body).not.toHaveTextContent(ISSUED_TOKEN);
 });
 
+test('keeps a pasted token and the selected catalog after revoking the issued key', async () => {
+  view.mockResolvedValueOnce({ key: KEY }).mockResolvedValue({ key: null });
+  let finishRevoke!: () => void;
+  backend.delete.mockReturnValue(new Promise<void>((resolve) => (finishRevoke = resolve)));
+  render(<ConnectCodingAgent />);
+
+  await selectCatalog();
+  fireEvent.click(await screen.findByRole('button', { name: 'Use an existing token' }));
+  const token = 'example-manual-token';
+  fireEvent.change(screen.getByLabelText('Service account token'), { target: { value: token } });
+
+  fireEvent.click(within(yourKey()).getByRole('button', { name: 'Revoke' }));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke key' }));
+  await waitFor(() => expect(backend.delete).toHaveBeenCalledTimes(1));
+  await selectCatalog('sandbox');
+  await act(async () => finishRevoke());
+
+  expect(await within(yourKey()).findByText('You have no key.')).toBeInTheDocument();
+  expect(screen.getByLabelText('Service account token')).toHaveValue(token);
+  await copy(
+    'environment variables',
+    `export ANTHROPIC_BASE_URL='https://grafana.example${CATALOGS_URL}/sandbox'\nexport ANTHROPIC_AUTH_TOKEN='${token}'\nexport ANTHROPIC_API_KEY=""\nexport CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1'`
+  );
+});
+
 test('offers replacement only after explicitly retrying key status in the issued-key view', async () => {
   view
     .mockResolvedValueOnce({ key: null })
