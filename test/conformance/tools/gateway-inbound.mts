@@ -13,8 +13,11 @@ import { startPlatformHost } from "./gateway-platform-host.mts";
 import { command } from "./gateway-runtime.mts";
 import { runChatExchanges, verifyChatReferenceVersion, type ChatCapture, type DriverInput } from "./gateway-chat-client.mts";
 import { replayAdapter, replayRequestErrors, startReplayServer, type ReplaySession } from "./replay.mts";
+import { verifyMessagesReferenceVersion } from "./gateway-messages-client.mts";
+import { checkMessagesCredential, checkMountedMessagesCapture, discoverMessagesCases, loadMessagesCase, loadMessagesExpectation,
+  messagesAPI, messagesAlias, messagesDrivers } from "./gateway-messages-fixtures.mts";
 
-type Driver = typeof chatDrivers[number];
+type Driver = typeof chatDrivers[number] | typeof messagesDrivers[number];
 export interface InboundRow extends Identity {
   lane: "inbound";
   driver: Driver;
@@ -46,22 +49,26 @@ export function buildModuleEvidence(output: string) {
   return output.split("\n").slice(1).filter(line => /^\s*(path|mod|dep|=>|build\s+(vcs\.|GOOS=|GOARCH=|-race=))/.test(line));
 }
 
-export function inboundInventory(root: string, pins: Record<Driver, string>): InboundRow[] {
-  for (const driver of chatDrivers) assert.ok(pins[driver], `missing pin for required client ${driver}`);
-  return discoverChatCases(root).flatMap(tc => chatDrivers.map(driver => ({
-    id: `inbound/${tc.name}/${chatAPI}/${driver}`,
-    lane: "inbound",
-    scenario: tc.name,
-    driver,
-    tc,
-    referenceVersion: pins["openai-node"],
-    client: driver,
-    clientVersion: pins[driver],
-    inboundAPI: chatAPI,
-    nativeBackend: chatAPI,
-    source: "recorded",
-    host: "platform-test-host",
-  })));
+export function inboundInventory(root: string, pins: Record<typeof chatDrivers[number], string> & Partial<Record<typeof messagesDrivers[number], string>>): InboundRow[] {
+  const rows = (cases: TestCase[], api: string, drivers: readonly Driver[], reference: Driver): InboundRow[] => {
+    if (!cases.length) return [];
+    for (const driver of [...drivers, reference]) assert.ok(pins[driver], `missing pin for required client ${driver}`);
+    return cases.flatMap(tc => drivers.map(driver => ({
+      id: `inbound/${tc.name}/${api}/${driver}`, lane: "inbound", scenario: tc.name, driver, tc, referenceVersion: pins[reference]!,
+      client: driver, clientVersion: pins[driver]!, inboundAPI: api, nativeBackend: api, source: "recorded", host: "platform-test-host",
+    })));
+  };
+  return [...rows(discoverChatCases(root), chatAPI, chatDrivers, "openai-node"),
+    ...rows(discoverMessagesCases(root), messagesAPI, messagesDrivers, "anthropic-node")];
+}
+
+function prepare(row: InboundRow) {
+  if (row.inboundAPI === messagesAPI) {
+    const recording = loadMessagesCase(row.tc, row.referenceVersion);
+    return { api: "messages" as const, recording, expected: loadMessagesExpectation(recording, row.referenceVersion), alias: messagesAlias };
+  }
+  const recording = loadChatCase(row.tc, row.referenceVersion);
+  return { api: "chat" as const, recording, expected: loadChatExpectation(recording, row.referenceVersion), alias: chatAlias };
 }
 
 export async function runInbound(
@@ -75,11 +82,15 @@ export async function runInbound(
   const errors: string[] = [];
   let stage = "setup";
   try {
-    for (const version of new Set(rows.map(row => row.referenceVersion))) verifyChatReferenceVersion(version);
+    for (const row of rows) {
+      if (row.inboundAPI === messagesAPI) verifyMessagesReferenceVersion(row.referenceVersion);
+      else verifyChatReferenceVersion(row.referenceVersion);
+    }
     const started = performance.now();
     await command("bash", ["scripts/build-command-contract.sh", binaries], { cwd: gateway, signal, timeout: 300_000 });
     metadata.pluginHostBuildMs = performance.now() - started;
-    if (rows.some(row => row.driver === "openai-go")) {
+    const needsGo = rows.some(row => row.driver.endsWith("-go"));
+    if (needsGo) {
       const driverStarted = performance.now();
       await command("go", ["build", "-mod=readonly", "-o", driverFile, "./test/conformance-driver"], { cwd: gateway, signal, timeout: 180_000 });
       metadata.goDriverBuildMs = performance.now() - driverStarted;
@@ -87,7 +98,7 @@ export async function runInbound(
     const buildInfo = async (name: string) => buildModuleEvidence(await command("go", ["version", "-m", join(binaries, name)], { signal }));
     metadata.pluginBuildInfo = await buildInfo("gateway");
     metadata.hostBuildInfo = await buildInfo("plugin-host");
-    if (rows.some(row => row.driver === "openai-go")) metadata.goDriverBuildInfo = await buildInfo("sdk-driver");
+    if (needsGo) metadata.goDriverBuildInfo = await buildInfo("sdk-driver");
     save("inbound-build.json", metadata);
     stage = "execution";
     for (const [index, row] of rows.entries()) {
@@ -102,7 +113,8 @@ export async function runInbound(
   if (signal.aborted) errors.push("inbound run canceled");
   return { metadata, errors, stage };
 
-  async function attempt({ tc, driver, referenceVersion, ...identity }: InboundRow, index: number): Promise<Result> {
+  async function attempt(row: InboundRow, index: number): Promise<Result> {
+    const { tc, driver, referenceVersion: _, ...identity } = row;
     const result: Result = {
       ...identity, selector: selector(identity), invoked: false,
       outcome: "not-executed", failedStage: "setup", errors: [],
@@ -112,8 +124,7 @@ export async function runInbound(
     let session: ReplaySession | undefined;
     let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
     let capture: unknown;
-    let expected: ChatExpectation | undefined;
-    let recording: ReturnType<typeof loadChatCase> | undefined;
+    let prepared: ReturnType<typeof prepare> | undefined;
     const timings: Record<string, number> = {};
     let credentialMatched = false;
     const started = performance.now();
@@ -123,10 +134,11 @@ export async function runInbound(
     protect(token);
     try {
       signal.throwIfAborted();
-      recording = loadChatCase(tc, referenceVersion);
-      expected = loadChatExpectation(recording, referenceVersion);
+      prepared = prepare(row);
+      const { api, recording, alias } = prepared;
       replay = await startReplayServer(tc.provider, undefined, request => {
-        checkBackendBearer(request.headers, key);
+        if (api === "messages") checkMessagesCredential(request.headers, key, false);
+        else checkBackendBearer(request.headers, key);
         credentialMatched = true;
       });
       session = replay.activate(identity.id, recording.fixture);
@@ -135,28 +147,32 @@ export async function runInbound(
         providers: {
           replay: {
             type: tc.provider, apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY", baseURL: replay.url + replayAdapter(tc.provider).basePath,
-            supportsStructuredOutputs: recording.supportsStructuredOutputs,
+            ...(prepared.api === "chat" ? { supportsStructuredOutputs: prepared.recording.supportsStructuredOutputs } : {}),
           },
         },
         models: {
-          "public/conformance": { name: "Conformance", primary: { provider: "replay", model: recording.model }, aliases: [chatAlias] },
+          "public/conformance": { name: "Conformance", primary: { provider: "replay", model: recording.model }, aliases: [alias] },
         },
       });
       const hostStarted = performance.now();
       host = await startPlatformHost({ binaries, gateway, catalog, token, key, signal });
       timings.hostStartupMs = performance.now() - hostStarted;
       result.failedStage = "client-invocation";
-      const baseURL = host.url;
+      const baseURL = api === "messages" ? host.namespaceURL : host.url;
+      const mounted = { ...recording.request, model: alias };
       const clientStarted = performance.now();
       try {
-        capture = await runChatExchanges(recording.config, { ...recording.request, model: chatAlias }, async request => {
+        const invoke = async (request: Record<string, unknown>) => {
           const input: DriverInput = { baseURL, token, request };
           const options = { input, signal, timeout: 20_000, cwd: tools };
-          const partial = driver === "openai-go" ? await captureInboundDriver(result, driverFile, [], options)
-            : await captureInboundDriver(result, process.execPath, ["--import", "tsx", join(tools, "gateway-chat-node.mts")], options);
-          if (!partial || typeof partial !== "object" || !("completed" in partial)) throw new Error("invalid SDK driver capture");
-          return partial as ChatCapture;
-        });
+          const script = api === "messages" ? "gateway-messages-node.mts" : "gateway-chat-node.mts";
+          const output = driver.endsWith("-go") ? await captureInboundDriver(result, driverFile, api === "messages" ? ["messages"] : [], options)
+            : await captureInboundDriver(result, process.execPath, ["--import", "tsx", join(tools, script)], options);
+          if (!output || typeof output !== "object" || !("completed" in output)) throw new Error("invalid SDK driver capture");
+          return output;
+        };
+        capture = api === "messages" ? await invoke(mounted)
+          : await runChatExchanges(recording.config, mounted, async request => await invoke(request) as ChatCapture);
       } finally {
         timings.clientMs = performance.now() - clientStarted;
       }
@@ -177,13 +193,18 @@ export async function runInbound(
         result.errors.push(...replay.stray);
       }
     }
-    if (!result.errors.length && session && expected && recording) {
+    if (!result.errors.length && session && prepared && host) {
       try {
+        const { expected, recording } = prepared;
         result.failedStage = "native-request";
-        checkInboundRequests(expected.nativeRequest, session);
+        checkInboundRequests(prepared.api === "messages" ? recording.nativeRequest : expected.nativeRequest, session);
         result.failedStage = "sdk-outcome";
-        checkChatExchanges(recording.config, capture);
-        assert.deepEqual(capture, expected.capture, "mounted SDK capture differs from direct reference");
+        if (prepared.api === "messages") {
+          checkMountedMessagesCapture(capture, prepared.expected.capture, new URL(host.namespaceURL).pathname, "public/conformance");
+        } else {
+          checkChatExchanges(recording.config, capture);
+          assert.deepEqual(capture, expected.capture, "mounted SDK capture differs from direct reference");
+        }
         result.failedStage = null;
       } catch (error) {
         result.errors.push(String(error));
@@ -197,7 +218,8 @@ export async function runInbound(
     timings.totalMs = performance.now() - started;
     save(result.artifact!, {
       result, timings, capture,
-      reference: expected?.reference, inputs: expected?.inputs, referenceNativeRequest: expected?.nativeRequest,
+      reference: prepared?.expected.reference, inputs: prepared?.expected.inputs, referenceNativeRequest: prepared?.expected.nativeRequest,
+      ...(prepared?.api === "messages" ? { acquiredNativeRequest: prepared.recording.nativeRequest } : {}),
       requestCount: session?.requestCount ?? 0, requests: session?.requests ?? [], credentialMatched,
       ...(result.errors.length && host ? { hostLogs: host.logs() } : {}),
     });

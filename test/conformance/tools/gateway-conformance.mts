@@ -53,6 +53,8 @@ export function discoverGatewayInventory(root: string, gateway: string, deps: Re
   const inbound = includesLane("inbound") ? inboundInventory(officialProfileRoot(root), {
     "openai-go": pinnedModule(gateway, "github.com/openai/openai-go/v3"),
     "openai-node": deps.openai,
+    "anthropic-go": pinnedModule(gateway, "github.com/anthropics/anthropic-sdk-go/v2"),
+    "anthropic-node": deps["@anthropic-ai/sdk"],
   }) : [];
   return { rows: selectRows<Identity>([...wireIdentities, ...inbound], filter), wireRows, inbound };
 }
@@ -75,7 +77,7 @@ async function main() {
   };
   const save = (name: string, value: unknown) => writeFileSync(join(output, name), redact(JSON.stringify(value, null, 2)) + "\n");
   const report = {
-    scope: scope(filter), filter, profile,
+    scope: scope(filter), filter, profile: rows.every(row => row.inboundAPI === "anthropic-messages") ? "anthropic-messages" : profile,
     candidate: { revision: "unknown", checkoutStatus: "unknown" }, baseline,
     laneEvidence: {} as Record<string, unknown>, expectedRows: rows.map(row => row.id),
     rows: [] as Result[], errors: [] as string[],

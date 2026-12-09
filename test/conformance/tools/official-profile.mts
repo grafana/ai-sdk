@@ -10,6 +10,7 @@ export interface OfficialProtocol {
   path: string;
   credential: "authorization" | "x-api-key";
   terminal: "done" | "message_stop";
+  sdkBasePath?: string;
   requestHeaders?: Readonly<Record<string, string>>;
 }
 
@@ -22,6 +23,17 @@ export const openAIChat: OfficialProtocol = {
   terminal: "done",
 };
 
+export const anthropicMessages = {
+  name: "anthropic-messages",
+  provider: "anthropic",
+  origin: "https://api.anthropic.com",
+  path: "/v1/messages",
+  credential: "x-api-key",
+  terminal: "message_stop",
+  sdkBasePath: "/",
+  requestHeaders: { "anthropic-version": "2023-06-01" },
+} satisfies OfficialProtocol;
+
 export const profile = openAIChat.name;
 export const acquisitionRequestFile = "recorded-requests.jsonl";
 export const acquisitionSDKFile = "recorded-sdk.json";
@@ -31,7 +43,7 @@ export const acquisitionFiles = [acquisitionRequestFile, acquisitionSDKFile, acq
 export function officialProfile(env = process.env) {
   const name = env.CONFORMANCE_PROFILE;
   if (name === undefined) return false;
-  assert.equal(name, profile, "unsupported conformance profile");
+  assert.ok(name === profile || name === anthropicMessages.name, "unsupported conformance profile");
   return true;
 }
 
@@ -43,7 +55,8 @@ export function digest(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-export function readAcquisition(dir: string, version: string, inputFiles: readonly string[] = ["input.chunks.txt"]) {
+export function readAcquisition(dir: string, version: string, inputFiles: readonly string[] = ["input.chunks.txt"],
+  identity = { protocol: openAIChat, client: "openai-node" }) {
   const read = (name: string) => {
     const path = join(dir, name);
     assert.ok(lstatSync(path).isFile(), `not a regular acquisition file: ${name}`);
@@ -51,10 +64,11 @@ export function readAcquisition(dir: string, version: string, inputFiles: readon
   };
   const metadata = read(acquisitionMetadataFile);
   const record = JSON.parse(metadata.toString("utf8"));
-  assert.equal(record.profile, profile, "wrong acquisition profile");
+  assert.equal(record.profile, identity.protocol.name, "wrong acquisition profile");
   assert.equal(record.source, "live", "expected a live acquisition");
-  assert.equal(record.origin, "https://api.openai.com", "unexpected acquisition origin");
-  assert.deepEqual(record.client, { name: "openai-node", version }, "acquisition SDK pin differs from the reference");
+  assert.equal(record.origin, identity.protocol.origin, "unexpected acquisition origin");
+  assert.deepEqual(record.client, { name: identity.client, version }, "acquisition SDK pin differs from the reference");
+  assert.deepEqual(record.protocolHeaders, identity.protocol.requestHeaders, "unexpected acquisition protocol headers");
   const names = ["config.yaml", ...inputFiles, acquisitionRequestFile, acquisitionSDKFile];
   const bytes = Object.fromEntries(names.map(name => [name, read(name)]));
   const inputs = Object.fromEntries(names.map(name => [name, digest(bytes[name])]));

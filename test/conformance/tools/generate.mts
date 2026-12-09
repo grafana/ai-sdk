@@ -13,7 +13,7 @@ import { discoverCases } from "./gateway-matrix.mts";
 import { formatProviderParts, PROVIDER_PARTS_FILE } from "./provider-parts.mts";
 import { replayRequestErrors, startReplay } from "./replay.mts";
 import { executeScenario } from "./scenario.mts";
-import { officialProfile, officialProfileRoot } from "./official-profile.mts";
+import { anthropicMessages, officialProfile, officialProfileRoot } from "./official-profile.mts";
 
 const CONFORMANCE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -62,8 +62,11 @@ async function main() {
   const index = process.argv.indexOf("--scenario");
   const filter = index === -1 ? undefined : process.argv[index + 1];
   if (officialProfile()) {
-    const { generateChatCases } = await import("./gateway-generate-inbound.mts");
-    await generateChatCases(officialProfileRoot(CONFORMANCE_ROOT), { scenario: filter ?? process.env.SCENARIO,
+    const { generateChatCases, generateMessagesCases } = await import("./gateway-generate-inbound.mts");
+    const messages = process.env.CONFORMANCE_PROFILE === anthropicMessages.name;
+    if (messages && process.env.ANTHROPIC_API_KEY) throw new Error("unset ANTHROPIC_API_KEY before generating Messages expectations");
+    const generate = messages ? generateMessagesCases : generateChatCases;
+    await generate(officialProfileRoot(CONFORMANCE_ROOT), { scenario: filter ?? process.env.SCENARIO,
       check: process.argv.includes("--check") || process.env.CONFORMANCE_CHECK === "1" });
     return;
   }

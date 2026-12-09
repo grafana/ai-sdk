@@ -320,6 +320,29 @@ SSE framing or timing, causal disconnect, deadline ownership, transport
 faults, authorization before native I/O, catalog credential isolation,
 or cross-dialect translation. The legacy Chat gate remains required.
 
+### Official Anthropic Messages acquisition
+
+The first Messages profile calls `POST https://api.anthropic.com/v1/messages`
+with the pinned official Node SDK and explicitly requests `anthropic-version:
+2023-06-01`. It does not test the SDK's newer default. The SDK connects only
+to the local recording proxy, which verifies the actual method, path, version,
+and public payload before forwarding one bounded request.
+
+Use an approved credential scope and a fresh config-only case for recording.
+Unset the credential before independent generation:
+
+```bash
+mise run record-conformance -- --profile anthropic-messages --scenario anthropic/recorded/<new-case>
+CONFORMANCE_PROFILE=anthropic-messages SCENARIO=anthropic/recorded/<new-case> mise run generate-conformance
+```
+
+The profile preserves the native input, sanitized live request, observed SDK
+outcome and provenance separately from `expected-inbound-messages.json`.
+Mounted replay compares the independently generated expectation without
+rewriting the acquisition. `CONFORMANCE_CHECK=1` checks the expectation
+without writing. A successful text recording does not prove unary, tools,
+intentional failures, cancellation, deployed Grafana or Claude Code support.
+
 ## Structure
 
 ```text
