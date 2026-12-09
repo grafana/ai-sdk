@@ -225,7 +225,7 @@ test("official capture rejects sensitive config and materialized requests before
   let captured = 0;
   await assert.rejects(startRecordingProxy({
     provider: "openai-compatible", target: "https://api.openai.com",
-    official: { proxyToken: "dummy-loopback-token", apiKey: key, request: { messages: [{ role: "user", content: key }] } },
+    official: { protocol: openAIChat, proxyToken: "dummy-loopback-token", apiKey: key, requests: [{ messages: [{ role: "user", content: key }] }] },
     onRequest: () => { captured++; }, onResponse: () => { captured++; },
   }), error => {
     assert.match(String(error), guard);
@@ -238,12 +238,12 @@ test("official capture rejects sensitive config and materialized requests before
   const escapedKey = "dummy\\operator-key";
   await assert.rejects(startRecordingProxy({
     provider: "openai-compatible", target: "https://api.openai.com",
-    official: { proxyToken: "dummy-loopback-token", apiKey: escapedKey, request: { messages: [{ role: "user", content: escapedKey }] } },
+    official: { protocol: openAIChat, proxyToken: "dummy-loopback-token", apiKey: escapedKey, requests: [{ messages: [{ role: "user", content: escapedKey }] }] },
     onRequest: () => { captured++; }, onResponse: () => { captured++; },
   }), guard);
   const proxy = await startRecordingProxy({
     provider: "openai-compatible", target: "https://api.openai.com",
-    official: { proxyToken: "dummy-loopback-token", apiKey: key, request: { messages: [{ role: "user", content: "Public prompt" }] } },
+    official: { protocol: openAIChat, proxyToken: "dummy-loopback-token", apiKey: key, requests: [{ messages: [{ role: "user", content: "Public prompt" }] }] },
     onRequest: () => { captured++; }, onResponse: () => { captured++; },
   });
   try {
@@ -267,7 +267,7 @@ test("official profile is explicit and rejects replacement before publishing evi
   assert.throws(() => officialProfile({ CONFORMANCE_PROFILE: "other" }), /unsupported conformance profile/);
   await assert.rejects(startRecordingProxy({ provider: "openai-compatible", target: "https://other.example.invalid",
     official: { protocol: openAIChat, proxyToken: "dummy-loopback-token", apiKey: "dummy-openai-token", requests: [{}] }, onResponse: () => {}, onRequest: () => {},
-  }), /requires the approved OpenAI HTTPS endpoint/);
+  }), /requires the approved provider HTTPS endpoint/);
   for (const headers of [{ Authorization: "dummy-override" }, { "x-api-key": "dummy-override" }, { "Content-Length": "0" },
     { "Anthropic-Version": "a", "anthropic-version": "b" }] as Record<string, string>[]) {
     await assert.rejects(startRecordingProxy({ provider: "openai-compatible", operation: "stream", target: openAIChat.origin,

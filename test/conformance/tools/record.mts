@@ -30,7 +30,7 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { convertToModelMessages, streamText, stepCountIs } from "ai";
 import { captureBedrockFixture } from "./bedrock-framing.mts";
 import { replayInputFiles } from "./replay.mts";
-import { discoverChatCases, checkChatCapture } from "./gateway-inbound-scenarios.mts";
+import { discoverChatCases, checkChatExchanges } from "./gateway-inbound-scenarios.mts";
 import { acquisitionFiles, acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile, digest, officialProfile, officialProfileRoot, openAIChat, type OfficialProtocol } from "./official-profile.mts";
 import {
   type RequestSnapshot,
@@ -817,13 +817,13 @@ async function recordOfficialChat(selector: string | null, preflight: boolean) {
   if (!lstatSync(configPath).isFile()) throw new AcquisitionError("official Chat config must be a regular file");
   const configBytes = readFileSync(configPath);
   const config = parseOfficialChatConfig(configBytes, apiKey);
-  const { captureChat, chatRequestForRecording, verifyChatReferenceVersion } = await import("./gateway-chat-client.mts");
+  const { captureChat, chatExchangeCount, chatRequestForRecording, runChatExchanges, verifyChatReferenceVersion } = await import("./gateway-chat-client.mts");
   const version = JSON.parse(readFileSync(join(__dirname, "package.json"), "utf8")).dependencies.openai;
   verifyChatReferenceVersion(version);
   const request = chatRequestForRecording(config);
   assertPublicRecordingContent(request, [apiKey]);
   if (config.model !== "gpt-4.1-mini" || request.model !== config.model ||
-      !Number.isSafeInteger(request.max_tokens) || request.max_tokens <= 0 || request.max_tokens > 32 ||
+      !Number.isSafeInteger(request.max_tokens) || request.max_tokens <= 0 || request.max_tokens > 128 ||
       request.store !== false) {
     throw new AcquisitionError("official Chat request does not match the authorized recording profile");
   }
@@ -835,35 +835,56 @@ async function recordOfficialChat(selector: string | null, preflight: boolean) {
   const responses = new Map<number, Buffer>();
   const requests = new Map<number, RequestSnapshot>();
   const operation = config.operation === "generate" ? "generate" : "stream";
+  const approved: Record<string, unknown>[] = [];
   const proxy = await startRecordingProxy({ provider: tc.provider, operation, target: openAIOrigin,
-    official: { protocol: openAIChat, apiKey, proxyToken, requests: [request] },
+    official: { protocol: openAIChat, apiKey, proxyToken, requests: approved },
     onResponse: (index, body) => { responses.set(index, body); },
     onRequest: (index, request) => { requests.set(index, request); },
   });
-  const capture = await captureChat({ baseURL: `http://127.0.0.1:${proxy.port}/v1/`, token: proxyToken, request },
-    AbortSignal.timeout(30_000)).finally(proxy.close);
-  const status = proxy.providerStatus;
-  if (status === 401 || status === 403) throw new AcquisitionError(`OpenAI rejected authentication or access (HTTP ${status})`);
-  if (status === 429) throw new AcquisitionError("OpenAI rejected the request due to quota or rate limiting (HTTP 429)");
-  if (status !== undefined && status !== 200) throw new AcquisitionError(`OpenAI rejected the request (HTTP ${status})`);
-  if (proxy.errors.length) {
-    const transport = proxy.errors.find(error => /^provider connection failed(?: \([A-Z0-9_]+\))?$/.test(error));
-    throw new AcquisitionError(transport ?? "official Chat capture failed proxy validation; no evidence published");
+  const signal = AbortSignal.timeout(35_000);
+  const capture = await runChatExchanges(config, request, async request => {
+    assertPublicRecordingContent(request, [apiKey, proxyToken]);
+    approved.push(request);
+    const result = await captureChat({ baseURL: `http://127.0.0.1:${proxy.port}/v1/`, token: proxyToken, request }, signal);
+    const status = proxy.providerStatus;
+    if (status === 401 || status === 403) throw new AcquisitionError(`OpenAI rejected authentication or access (HTTP ${status})`);
+    if (status === 429) throw new AcquisitionError("OpenAI rejected the request due to quota or rate limiting (HTTP 429)");
+    if (status !== undefined && status !== 200) throw new AcquisitionError(`OpenAI rejected the request (HTTP ${status})`);
+    if (proxy.errors.length) {
+      const transport = proxy.errors.find(error => /^provider connection failed(?: \([A-Z0-9_]+\))?$/.test(error));
+      throw new AcquisitionError(transport ?? "official Chat capture failed proxy validation; no evidence published");
+    }
+    if (!result.completed || status !== 200 || !responses.has(approved.length - 1)) {
+      throw new AcquisitionError("official Chat SDK did not complete a live native exchange");
+    }
+    assertPublicRecordingContent(result, [apiKey, proxyToken]);
+    return result;
+  }).finally(proxy.close);
+  checkChatExchanges(config, capture);
+  const count = chatExchangeCount(config);
+  if (proxy.requestCount !== count || responses.size !== count || requests.size !== count) {
+    throw new AcquisitionError("official Chat capture did not complete exactly the declared native exchanges");
   }
-  if (!capture.completed || status !== 200) throw new AcquisitionError("official Chat SDK did not complete a live native exchange");
-  checkChatCapture(capture);
-  const input = responses.get(0), observed = requests.get(0);
-  if (proxy.requestCount !== 1 || responses.size !== 1 || requests.size !== 1 || !input?.toString("utf8").trim() || !observed) {
-    throw new AcquisitionError("official Chat capture requires one complete native request and response");
-  }
+  const inputs = Array.from({ length: count }, (_, index) => {
+    const input = responses.get(index);
+    if (!input?.toString("utf8").trim() || !requests.get(index)) throw new AcquisitionError("official Chat native exchange was incomplete");
+    const name = count > 1 ? `input-${index + 1}.chunks.txt` : operation === "generate" ? "input.response.json" : "input.chunks.txt";
+    return [name, input] as const;
+  });
   const files = {
-    [operation === "generate" ? "input.response.json" : "input.chunks.txt"]: input,
-    [acquisitionRequestFile]: Buffer.from(JSON.stringify(observed) + "\n"),
+    ...Object.fromEntries(inputs),
+    [acquisitionRequestFile]: Buffer.from(Array.from({ length: count }, (_, index) => JSON.stringify(requests.get(index))).join("\n") + "\n"),
     [acquisitionSDKFile]: Buffer.from(JSON.stringify(capture, null, 2) + "\n"),
   };
-  for (const bytes of Object.values(files)) assertPublicRecordingContent(bytes.toString("utf8"), [apiKey, proxyToken]);
-  for (const line of input.toString("utf8").trimEnd().split("\n")) assertPublicRecordingContent(JSON.parse(line), [apiKey, proxyToken]);
-  assertPublicRecordingContent([capture, observed], [apiKey, proxyToken]);
+  const secrets = [apiKey, proxyToken];
+  for (const bytes of Object.values(files)) assertPublicRecordingContent(bytes.toString("utf8"), secrets);
+  for (const [, input] of inputs) {
+    const raw = input.toString("utf8");
+    for (const value of operation === "generate" ? [raw] : raw.trimEnd().split("\n")) {
+      assertPublicRecordingContent(JSON.parse(value), secrets);
+    }
+  }
+  assertPublicRecordingContent([capture, [...requests.values()]], secrets);
   if (!readFileSync(configPath).equals(configBytes)) throw new AcquisitionError("recording config changed during acquisition");
   commitRecording(tc.dir, stage => {
     for (const [name, bytes] of Object.entries(files)) writeFileSync(join(stage, name), bytes);
@@ -871,7 +892,7 @@ async function recordOfficialChat(selector: string | null, preflight: boolean) {
     writeFileSync(join(stage, acquisitionMetadataFile), JSON.stringify({ profile: openAIChat.name, source: "live", origin: openAIOrigin,
       client: { name: "openai-node", version }, model: config.model, inputs }, null, 2) + "\n");
   }, "acquisition");
-  console.log(`Recorded one completed OpenAI Chat ${operation === "generate" ? "unary response" : "stream"} and its observed SDK and native request evidence`);
+  console.log(`Recorded ${count} completed OpenAI Chat exchange${count > 1 ? "s" : ""} and observed SDK and native request evidence`);
 }
 
 async function main() {

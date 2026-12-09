@@ -1,0 +1,10 @@
+model: gpt-4.1-mini
+operation: generate
+system: Keep the answer to one short phrase.
+messages:
+  - role: user
+    content: I am naming a toy robot with a color and a fruit.
+  - role: assistant
+    content: You chose blue.
+  - role: user
+    content: Add the fruit pear and give me the combined name.

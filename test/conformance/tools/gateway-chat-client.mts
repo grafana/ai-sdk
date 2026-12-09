@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import OpenAI from "openai";
 import { Agent } from "undici";
+import Ajv from "ajv";
 import type { Config } from "./common.mts";
 
 const chatTimeoutMs = 15_000;
-const recordingMaxCompletionTokens = 32;
+const defaultRecordingTokens = 32;
+const recordingMaxCompletionTokens = 128;
 const recordingMaxPromptBytes = 1_024;
-const recordingConfigKeys = new Set(["model", "prompt", "operation", "maxRetries", "responseFormat", "providerOptions"]);
+const recordingConfigKeys = new Set(["model", "prompt", "messages", "system", "operation", "maxRetries", "responseFormat", "providerOptions", "tools", "stopWhenStepCount"]);
 
 export interface DriverInput {
   baseURL: string;
@@ -41,13 +44,20 @@ export function chatRequestForRecording(config: Config) {
   const stream = config.operation !== "generate";
   assert.ok(config.maxRetries === undefined || config.maxRetries === 0, "Chat acquisition does not retry");
   assert.ok(typeof config.model === "string" && config.model.trim(), "Chat acquisition requires a model");
-  assert.ok(typeof config.prompt === "string" && config.prompt.trim(), "Chat acquisition requires a public text prompt");
-  assert.ok(!/\$\{/.test(config.prompt) && Buffer.byteLength(config.prompt, "utf8") <= recordingMaxPromptBytes,
-    "Chat acquisition requires a bounded prompt without environment placeholders");
+  assert.ok((config.prompt === undefined) !== (config.messages === undefined), "Chat acquisition requires exactly one prompt or message history");
+  const history = config.messages ?? [{ role: "user", content: config.prompt }];
+  assert.ok(Array.isArray(history) && history.length >= 1 && history.length <= 6 && history.at(-1)?.role === "user",
+    "Chat acquisition requires bounded text history ending with a user message");
+  const messages = [...(config.system === undefined ? [] : [{ role: "system", content: config.system }]), ...history];
+  for (const item of messages) {
+    assert.ok(item && ["system", "user", "assistant"].includes(item.role) && typeof item.content === "string" && item.content.trim() &&
+      Object.keys(item).every(key => key === "role" || key === "content") && !/\$\{/.test(item.content) &&
+      Buffer.byteLength(item.content, "utf8") <= recordingMaxPromptBytes, "Chat acquisition requires bounded plain text without environment placeholders");
+  }
   const native = config.providerOptions?.["openai-compatible"];
   assert.ok(!config.providerOptions || Object.keys(config.providerOptions).every(key => key === "openai-compatible"), "unsupported Chat recording provider options");
   assert.ok(!native || Object.keys(native).every(key => key === "max_tokens"), "unsupported Chat recording options");
-  const limit = native?.max_tokens ?? recordingMaxCompletionTokens;
+  const limit = native?.max_tokens ?? defaultRecordingTokens;
   assert.ok(typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 && limit <= recordingMaxCompletionTokens,
     "Chat recording token cap is out of bounds");
   const shape = config.responseFormat;
@@ -56,18 +66,73 @@ export function chatRequestForRecording(config: Config) {
     shape.schema && typeof shape.schema === "object" && !Array.isArray(shape.schema) &&
     (shape.description === undefined || typeof shape.description === "string") && shape.outputMode === undefined && shape.choices === undefined,
   "unsupported Chat recording response format");
+  const tools = Object.entries(config.tools ?? {});
+  const turns = chatExchangeCount(config);
+  const continuation = turns > 1;
+  assert.ok(continuation ? stream && tools.length > 0 && tools.length <= 3 && shape === undefined : tools.length === 0,
+    "official Chat tool recordings require streaming and one to three declared functions");
+  const declarations = tools.map(([name, tool]) => {
+    assert.ok(/^[\w-]{1,64}$/.test(name) && tool && typeof tool === "object" && typeof tool.description === "string" &&
+      tool.inputSchema && typeof tool.inputSchema === "object" && !Array.isArray(tool.inputSchema) &&
+      (tool.strict === undefined || typeof tool.strict === "boolean") &&
+      Object.keys(tool).every(key => key === "description" || key === "inputSchema" || key === "strict"), "invalid Chat function declaration");
+    return { type: "function", function: { name, description: tool.description, parameters: tool.inputSchema, strict: tool.strict ?? false } };
+  });
   const request = {
     model: config.model,
-    messages: [{ role: "user", content: config.prompt }],
+    messages,
     ...(stream ? { stream: true, stream_options: { include_usage: true } } : {}),
     ...(shape ? { response_format: { type: "json_schema", json_schema: {
       name: shape.name, ...(shape.description ? { description: shape.description } : {}), schema: shape.schema, strict: true,
     } } } : {}),
+    ...(continuation ? { tools: declarations, tool_choice: "required", parallel_tool_calls: declarations.length > 1 } : {}),
     store: false,
     max_tokens: limit,
   } satisfies Record<string, unknown>;
   assert.ok(Buffer.byteLength(JSON.stringify(request), "utf8") <= 4_096, "Chat recording request exceeded the configured byte limit");
   return request;
+}
+
+export function chatExchangeCount(config: Config) {
+  const count = config.stopWhenStepCount ?? 1;
+  assert.ok(Number.isSafeInteger(count) && count >= 1 && count <= 4, "Chat recording allows one to four exchanges");
+  return count;
+}
+
+export function continueChatRequest(config: Config, previous: Record<string, unknown>, capture: ChatCapture, final: boolean) {
+  assert.ok(capture.completed && capture.finishes.length === 1 && capture.finishes[0].reason === "tool_calls" && capture.choices.length === 1,
+    "expected a completed Chat function turn");
+  const [choice] = capture.choices;
+  assert.ok(choice.tools.length > 0 && choice.tools.length <= 3 && new Set(choice.tools.map(call => call.id)).size === choice.tools.length,
+    "invalid Chat function call count or ID uniqueness");
+  const calls = choice.tools.map(call => {
+    assert.ok(call.id && Object.hasOwn(config.tools ?? {}, call.name) && Buffer.byteLength(call.arguments, "utf8") <= 1_024,
+      "Chat function call does not match its declaration");
+    const parsed: unknown = JSON.parse(call.arguments);
+    assert.ok(new Ajv().compile(config.tools![call.name].inputSchema)(parsed), "invalid Chat function arguments");
+    const args = JSON.stringify(parsed);
+    const receipt = createHash("sha256").update(args).digest("hex").slice(0, 8);
+    return { call: { id: call.id, type: "function", function: { name: call.name, arguments: args } },
+      result: { role: "tool", tool_call_id: call.id, content: JSON.stringify({ args: parsed, receipt }) } };
+  });
+  const request = { ...previous, tool_choice: final ? "none" : "required", messages: [
+    ...previous.messages as unknown[],
+    { role: "assistant", content: choice.text || null, tool_calls: calls.map(item => item.call) },
+    ...calls.map(item => item.result).reverse(),
+  ] };
+  assert.ok(Buffer.byteLength(JSON.stringify(request), "utf8") <= 4_096, "Chat continuation exceeded the configured byte limit");
+  return request;
+}
+
+export async function runChatExchanges(config: Config, request: Record<string, unknown>, invoke: (request: Record<string, unknown>) => Promise<ChatCapture>) {
+  const count = chatExchangeCount(config);
+  const captures: ChatCapture[] = [];
+  for (let i = 0; i < count; i++) {
+    const capture = await invoke(request);
+    captures.push(capture);
+    if (i + 1 < count) request = continueChatRequest(config, request, capture, i + 2 === count);
+  }
+  return count === 1 ? captures[0] : captures;
 }
 
 function chatFailure(error: unknown, signal: AbortSignal, deadline: AbortSignal): ChatFailure {

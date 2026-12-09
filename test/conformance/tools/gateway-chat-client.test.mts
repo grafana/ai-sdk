@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { createServer, type RequestListener } from "node:http";
+import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { getGlobalDispatcher, ProxyAgent, setGlobalDispatcher } from "undici";
-import { captureChat, chatRequestForRecording, type DriverInput } from "./gateway-chat-client.mts";
-import { parseConfig } from "./common.mts";
+import { captureChat, chatRequestForRecording, continueChatRequest, type DriverInput } from "./gateway-chat-client.mts";
+import { loadConfig, parseConfig } from "./common.mts";
+import { startReplay, replayRequestErrors } from "./replay.mts";
 
 const config = { model: "gpt-4.1-mini", prompt: "Say hello in three words." };
 const token = "local-sdk-test-token";
@@ -36,7 +37,7 @@ test("Chat acquisition uses only the single bounded config-driven request", () =
   });
   const unary = chatRequestForRecording({ ...config, operation: "generate" });
   assert.ok(!Object.hasOwn(unary, "stream") && !Object.hasOwn(unary, "stream_options"));
-  assert.throws(() => chatRequestForRecording({ ...config, providerOptions: { "openai-compatible": { max_tokens: 33 } } }), /out of bounds/);
+  assert.throws(() => chatRequestForRecording({ ...config, providerOptions: { "openai-compatible": { max_tokens: 129 } } }), /out of bounds/);
   assert.throws(() => chatRequestForRecording({ ...config, operation: "generat" as never }), /unsupported Chat recording operation/);
   assert.throws(() => chatRequestForRecording({ ...config, responseFormat: { type: "json", name: "answer", schema: null! } }), /unsupported Chat recording response format/);
   for (const malformed of ["false", "null", "[]"]) {
@@ -49,7 +50,32 @@ test("Chat acquisition uses only the single bounded config-driven request", () =
   assert.throws(() => chatRequestForRecording({ ...config, maxRetries: 1 }), /does not retry/);
   assert.throws(() => chatRequestForRecording({ ...config, headers: {} }), /unsupported Chat recording config field/);
   assert.throws(() => chatRequestForRecording({ ...config, prompt: "${ENV_SECRET}" }), /without environment placeholders/);
-  assert.throws(() => chatRequestForRecording({ ...config, prompt: "ø".repeat(513) }), /bounded prompt/);
+  assert.throws(() => chatRequestForRecording({ ...config, prompt: "ø".repeat(513) }), /bounded plain text/);
+});
+
+test("Chat continuation uses the real historical tool call and a computed result", async () => {
+  const provider = "openai-compatible";
+  const name = `${provider}/recorded/tool-call-delta`;
+  const dir = join(import.meta.dirname, "..", name);
+  const fixture = await startReplay({ dir, provider, name });
+  try {
+    const config = { ...loadConfig(dir), stopWhenStepCount: 2 };
+    const request = chatRequestForRecording(config);
+    const capture = await captureChat({ baseURL: `${fixture.url}/v1/`, token, request }, AbortSignal.timeout(4_000));
+    const [call] = capture.choices[0].tools;
+    assert.ok(call.id && call.name === "get_weather");
+    const continued = continueChatRequest(config, request, capture, true);
+    const [assistant, tool] = continued.messages.slice(-2) as [{ tool_calls: { id: string }[] }, { tool_call_id: string; content: string }];
+    assert.equal(assistant.tool_calls[0].id, call.id);
+    assert.equal(tool.tool_call_id, call.id);
+    assert.deepEqual(JSON.parse(tool.content).args, JSON.parse(call.arguments));
+    assert.match(JSON.parse(tool.content).receipt, /^[a-f0-9]{8}$/);
+    assert.equal(continued.tool_choice, "none");
+    await fixture.close();
+    assert.deepEqual(replayRequestErrors(fixture), []);
+  } finally {
+    await fixture.close();
+  }
 });
 
 test("the official SDK sends one POST and reports only the HTTP status on failure", async () => {

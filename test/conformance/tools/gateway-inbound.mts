@@ -6,12 +6,12 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { stringify } from "yaml";
 import { selector, type Identity, type Result } from "./gateway-conformance-report.mts";
-import { chatAlias, chatAPI, chatDrivers, checkBackendBearer, checkChatCapture, discoverChatCases,
+import { chatAlias, chatAPI, chatDrivers, checkBackendBearer, checkChatExchanges, discoverChatCases,
   loadChatCase, loadChatExpectation, type ChatExpectation } from "./gateway-inbound-scenarios.mts";
 import type { TestCase } from "./common.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
 import { command } from "./gateway-runtime.mts";
-import { verifyChatReferenceVersion, type DriverInput } from "./gateway-chat-client.mts";
+import { runChatExchanges, verifyChatReferenceVersion, type ChatCapture, type DriverInput } from "./gateway-chat-client.mts";
 import { replayAdapter, replayRequestErrors, startReplayServer, type ReplaySession } from "./replay.mts";
 
 type Driver = typeof chatDrivers[number];
@@ -37,9 +37,9 @@ export async function captureInboundDriver(
 export function checkInboundRequests(expected: ChatExpectation["nativeRequest"], session: ReplaySession) {
   const errors = replayRequestErrors(session);
   if (errors.length) throw new Error(errors.join("; "));
-  assert.equal(session.requests.length, 1, "expected one native Chat request");
-  const { method, path, headers, body } = session.requests[0];
-  assert.deepEqual({ method, path, headers, body }, expected, "translated native request differs from direct SDK reference");
+  const requests = session.requests.map(({ method, path, headers, body }) => ({ method, path, headers, body }));
+  if (!Array.isArray(expected)) assert.equal(requests.length, 1, "expected one native Chat request");
+  assert.deepEqual(Array.isArray(expected) ? requests : requests[0], expected, "translated native request differs from direct SDK reference");
 }
 
 export function buildModuleEvidence(output: string) {
@@ -113,6 +113,7 @@ export async function runInbound(
     let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
     let capture: unknown;
     let expected: ChatExpectation | undefined;
+    let recording: ReturnType<typeof loadChatCase> | undefined;
     const timings: Record<string, number> = {};
     let credentialMatched = false;
     const started = performance.now();
@@ -122,7 +123,7 @@ export async function runInbound(
     protect(token);
     try {
       signal.throwIfAborted();
-      const recording = loadChatCase(tc, referenceVersion);
+      recording = loadChatCase(tc, referenceVersion);
       expected = loadChatExpectation(recording, referenceVersion);
       replay = await startReplayServer(tc.provider, undefined, request => {
         checkBackendBearer(request.headers, key);
@@ -145,13 +146,17 @@ export async function runInbound(
       host = await startPlatformHost({ binaries, gateway, catalog, token, key, signal });
       timings.hostStartupMs = performance.now() - hostStarted;
       result.failedStage = "client-invocation";
-      const input: DriverInput = { baseURL: host.url, token, request: { ...recording.request, model: chatAlias } };
+      const baseURL = host.url;
       const clientStarted = performance.now();
-      const options = { input, signal, timeout: 20_000, cwd: tools };
       try {
-        capture = driver === "openai-go" ? await captureInboundDriver(result, driverFile, [], options)
-          : await captureInboundDriver(result, process.execPath, ["--import", "tsx", join(tools, "gateway-chat-node.mts")], options);
-        if (!capture || typeof capture !== "object" || !("completed" in capture)) throw new Error("invalid SDK driver capture");
+        capture = await runChatExchanges(recording.config, { ...recording.request, model: chatAlias }, async request => {
+          const input: DriverInput = { baseURL, token, request };
+          const options = { input, signal, timeout: 20_000, cwd: tools };
+          const partial = driver === "openai-go" ? await captureInboundDriver(result, driverFile, [], options)
+            : await captureInboundDriver(result, process.execPath, ["--import", "tsx", join(tools, "gateway-chat-node.mts")], options);
+          if (!partial || typeof partial !== "object" || !("completed" in partial)) throw new Error("invalid SDK driver capture");
+          return partial as ChatCapture;
+        });
       } finally {
         timings.clientMs = performance.now() - clientStarted;
       }
@@ -172,12 +177,12 @@ export async function runInbound(
         result.errors.push(...replay.stray);
       }
     }
-    if (!result.errors.length && session && expected) {
+    if (!result.errors.length && session && expected && recording) {
       try {
         result.failedStage = "native-request";
         checkInboundRequests(expected.nativeRequest, session);
         result.failedStage = "sdk-outcome";
-        checkChatCapture(capture);
+        checkChatExchanges(recording.config, capture);
         assert.deepEqual(capture, expected.capture, "mounted SDK capture differs from direct reference");
         result.failedStage = null;
       } catch (error) {

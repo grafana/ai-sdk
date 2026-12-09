@@ -1,0 +1,16 @@
+model: gpt-4.1-mini
+prompt: Represent a completed toy robot check with status ok and count 2.
+responseFormat:
+  type: json
+  name: robot_check
+  description: Status and count from the public toy example.
+  schema:
+    type: object
+    properties:
+      status:
+        type: string
+        enum: [ok, pending]
+      count:
+        type: integer
+    required: [status, count]
+    additionalProperties: false
