@@ -139,7 +139,7 @@ export async function runInbound(
       prepared = prepare(row);
       const { api, recording, alias } = prepared;
       replay = await startReplayServer(tc.provider, undefined, request => {
-        if (api === "messages") checkMessagesCredential(request.headers, key, false);
+        if (prepared?.api === "messages") checkMessagesCredential(request.headers, key, false, prepared.recording.protocol);
         else checkBackendBearer(request.headers, key);
         credentialMatched = true;
       });

@@ -21,7 +21,10 @@ type Input struct {
 	Request json.RawMessage `json:"request"`
 }
 
-const apiVersion = "2023-06-01"
+const (
+	apiVersion          = "2023-06-01"
+	structuredToolsBeta = "structured-outputs-2025-11-13"
+)
 
 type block struct {
 	Type  string          `json:"type"`
@@ -97,7 +100,7 @@ func project(msg anthropic.Message) *message {
 	return out
 }
 
-func observe(r *http.Request, base *url.URL, token string) (exchange, error) {
+func observe(r *http.Request, base *url.URL, token string, toolBeta bool) (exchange, error) {
 	seen := exchange{Method: r.Method, Path: r.URL.Path, Credential: "unexpected"}
 	if r.URL.Scheme != base.Scheme || r.URL.Host != base.Host || r.URL.RawQuery != "" ||
 		r.URL.Path != strings.TrimSuffix(base.Path, "/")+"/v1/messages" || r.Method != http.MethodPost {
@@ -107,8 +110,12 @@ func observe(r *http.Request, base *url.URL, token string) (exchange, error) {
 		return seen, errors.New("unexpected Messages SDK authorization")
 	}
 	seen.Credential = "bearer"
-	if version := r.Header.Values("Anthropic-Version"); len(version) != 1 || version[0] != apiVersion || len(r.Header.Values("Anthropic-Beta")) != 0 {
-		return seen, errors.New("unexpected Messages SDK API version or beta")
+	if version := r.Header.Values("Anthropic-Version"); len(version) != 1 || version[0] != apiVersion {
+		return seen, errors.New("unexpected Messages SDK API version")
+	}
+	beta := r.Header.Values("Anthropic-Beta")
+	if (toolBeta && (len(beta) != 1 || beta[0] != structuredToolsBeta)) || (!toolBeta && len(beta) != 0) {
+		return seen, errors.New("unexpected Messages SDK beta header")
 	}
 	if r.GetBody == nil {
 		return seen, errors.New("messages request has no observable body")
@@ -136,6 +143,7 @@ func Run(ctx context.Context, in Input) (any, error) {
 		Model     string
 		MaxTokens int64 `json:"max_tokens"`
 		Stream    bool
+		Tools     []json.RawMessage
 	}
 	if err := json.Unmarshal(in.Request, &request); err != nil {
 		return nil, fmt.Errorf("decode fixture Messages request: %w", err)
@@ -148,12 +156,13 @@ func Run(ctx context.Context, in Input) (any, error) {
 	out := capture{Requests: []exchange{}, Events: []event{}}
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
-	client := anthropic.NewClient(
+	toolBeta := len(request.Tools) > 0
+	options := []option.RequestOption{
 		option.WithoutEnvironmentDefaults(), option.WithBaseURL(in.BaseURL), option.WithAuthToken(in.Token), option.WithMaxRetries(0),
 		option.WithHeader("Anthropic-Version", apiVersion),
 		option.WithHTTPClient(&http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}),
 		option.WithMiddleware(func(r *http.Request, next option.MiddlewareNext) (*http.Response, error) {
-			seen, err := observe(r, base, in.Token)
+			seen, err := observe(r, base, in.Token, toolBeta)
 			if err != nil {
 				return nil, err
 			}
@@ -164,7 +173,11 @@ func Run(ctx context.Context, in Input) (any, error) {
 			out.Requests = append(out.Requests, seen)
 			return resp, err
 		}),
-	)
+	}
+	if toolBeta {
+		options = append(options, option.WithHeader("Anthropic-Beta", structuredToolsBeta))
+	}
+	client := anthropic.NewClient(options...)
 	if !request.Stream {
 		msg, err := client.Messages.New(ctx, params)
 		if err != nil {

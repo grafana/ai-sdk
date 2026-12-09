@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import Anthropic, { APIError, APIConnectionError, APIConnectionTimeoutError } from "@anthropic-ai/sdk";
 import { Agent } from "undici";
-import type { Config } from "./common.mts";
+import { z } from "zod";
+import type { Config, ToolConfig } from "./common.mts";
 import { anthropicMessages } from "./official-profile.mts";
 
 export interface MessagesDriverInput {
@@ -19,11 +20,26 @@ const recordingConfigKeys = new Set(["model", "prompt", "messages", "system", "o
 export const messagesPath = anthropicMessages.path;
 export const messagesAPIVersion = anthropicMessages.requestHeaders["anthropic-version"];
 export const messagesRecordingModel = "claude-haiku-4-5-20251001";
+const structuredToolsBeta = "structured-outputs-2025-11-13";
 const recordingModels = new Set([messagesRecordingModel, "claude-sonnet-4-6"]);
 
 export function verifyMessagesReferenceVersion(version: string) {
   const { VERSION } = createRequire(import.meta.url)("@anthropic-ai/sdk/version");
   assert.equal(VERSION, version, "installed official Anthropic SDK must match the manifest pin");
+}
+
+export function messagesProtocolForRequest(request: Record<string, unknown>) {
+  if (!Array.isArray(request.tools) || !request.tools.length) return anthropicMessages;
+  return {
+    ...anthropicMessages, requestHeaders: { ...anthropicMessages.requestHeaders, "anthropic-beta": structuredToolsBeta },
+  };
+}
+
+const toolResults = z.array(z.json());
+
+export function checkMessagesToolResultDeclaration(tool: ToolConfig) {
+  assert.ok(tool.mockResults === undefined || toolResults.safeParse(tool.mockResults).success, "Messages mockResults must be an array of JSON values");
+  assert.ok(tool.mockError === undefined || typeof tool.mockError === "string" && tool.mockError.trim(), "Messages mockError must be a nonempty string");
 }
 
 export function messagesExchangeCount(config: Config) {
@@ -62,6 +78,7 @@ export function messagesRequestForRecording(config: Config) {
     assert.ok(/^[A-Za-z0-9_-]{1,64}$/.test(name) && !tool.providerOptions && !tool.needsApproval && !tool.modelOutput &&
       tool.inputSchema?.type === "object", "Messages client tool requires a declared object schema");
     assert.ok(tool.strict === undefined || typeof tool.strict === "boolean", "Messages strict flag must be boolean");
+    checkMessagesToolResultDeclaration(tool);
     assert.ok(count === 1 || tool.mockError !== undefined || tool.mockResults?.length, "Messages continuation requires fixture-owned tool results");
     return { name, description: publicText(tool.description), input_schema: { ...tool.inputSchema, type: "object" as const },
       ...(stream ? { eager_input_streaming: true } : {}), ...(tool.strict === undefined ? {} : { strict: tool.strict }) };
@@ -125,6 +142,8 @@ export async function captureMessages({ baseURL, token, request }: MessagesDrive
   assert.ok(typeof model === "string" && model.trim() && Array.isArray(messages) && messages.length, "Messages SDK requires a model and messages");
   assert.ok(typeof max_tokens === "number" && Number.isSafeInteger(max_tokens) && max_tokens > 0, "Messages SDK requires positive max_tokens");
   assert.ok(stream === undefined || typeof stream === "boolean", "Messages SDK expects a boolean stream flag");
+  const protocol = messagesProtocolForRequest(request);
+  const expectedHeaders: Readonly<Record<string, string>> = protocol.requestHeaders;
   const path = endpoint.pathname.replace(/\/$/, "") + messagesPath;
   const deadline = AbortSignal.timeout(timeoutMs);
   const invocation = AbortSignal.any([signal, deadline]);
@@ -135,14 +154,14 @@ export async function captureMessages({ baseURL, token, request }: MessagesDrive
     invocation.throwIfAborted();
     const client = new Anthropic({
       baseURL: endpoint.href, authToken: token, webhookKey: null, maxRetries: 0, timeout: timeoutMs, logLevel: "off", openTelemetry: false,
-      defaultHeaders: { "anthropic-version": messagesAPIVersion },
+      defaultHeaders: protocol.requestHeaders,
       fetch: async (target, init) => {
         const wire = new Request(target, { ...init, redirect: "error" });
         const targetURL = new URL(wire.url);
         assert.ok(targetURL.origin === endpoint.origin && targetURL.pathname === path && !targetURL.search && wire.method === "POST", loopbackError);
         assert.ok(wire.headers.get("authorization") === `Bearer ${token}` && !wire.headers.has("x-api-key"), "unexpected Messages SDK authorization");
         assert.equal(wire.headers.get("anthropic-version"), messagesAPIVersion, "unexpected Messages SDK API version");
-        assert.ok(!wire.headers.has("anthropic-beta"), "unexpected Messages SDK beta header");
+        assert.equal(wire.headers.get("anthropic-beta"), expectedHeaders["anthropic-beta"] ?? null, "unexpected Messages SDK beta header");
         const body = await wire.clone().json() as { model: string };
         const options: RequestInit & { dispatcher: Agent } = { dispatcher };
         const response = await fetch(wire, options);

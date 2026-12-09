@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import type { Config } from "./common.mts";
-import { captureMessages, messagesAPIVersion, messagesPath, messagesRecordingModel, messagesRequestForRecording } from "./gateway-messages-client.mts";
+import { captureMessages, messagesAPIVersion, messagesPath, messagesProtocolForRequest, messagesRecordingModel, messagesRequestForRecording } from "./gateway-messages-client.mts";
 import { loadConfig } from "./common.mts";
 import { runMessagesExchanges } from "./gateway-messages-continuation.mts";
 import { checkMountedMessagesRequests } from "./gateway-messages-fixtures.mts";
@@ -24,6 +24,7 @@ test("Messages live request projection limits the initial operation", () => {
   assert.throws(() => messagesRequestForRecording({ ...config, providerOptions: {} }), /unsupported Messages recording config/);
   const ordinary = messagesRequestForRecording({ model: messagesRecordingModel, messages: [{ role: "user", content: config.prompt! }] });
   assert.deepEqual(ordinary, { ...messagesRequestForRecording(config), messages: [{ role: "user", content: config.prompt }] });
+  assert.deepEqual(messagesProtocolForRequest(ordinary).requestHeaders, { "anthropic-version": messagesAPIVersion });
 });
 
 test("Messages config retains string versus explicit blocks and ordered unary history", () => {
@@ -50,6 +51,41 @@ test("Messages config retains string versus explicit blocks and ordered unary hi
   assert.throws(() => checkMountedMessagesRequests([{ ...mounted, body: wrongText }], acquired), /native request differs/);
 });
 
+test("Messages permits only same-role text coalescing that retains ordered native blocks", () => {
+  const live = messagesRequestForRecording({ model: messagesRecordingModel, operation: "generate", messages: [
+    { role: "user", content: "First  " }, { role: "user", content: [{ type: "text", text: "Second" }] },
+    { role: "assistant", content: "Prior answer" }, { role: "assistant", content: [{ type: "text", text: "More" }] },
+    { role: "user", content: [{ type: "text", text: "Follow up" }] },
+  ] });
+  assert.equal(live.messages.length, 5);
+  assert.equal(live.messages[0].content, "First  ");
+  const acquired = { method: "POST", path: messagesPath, headers: {}, body: live };
+  const merged = { ...live, messages: [
+    { role: "user", content: [{ type: "text", text: "First  " }, { type: "text", text: "Second" }] },
+    { role: "assistant", content: [{ type: "text", text: "Prior answer" }, { type: "text", text: "More" }] },
+    live.messages[4],
+  ] };
+  assert.deepEqual(checkMountedMessagesRequests([{ ...acquired, body: merged }], acquired), [
+    { exchange: 1, message: 0, wire: "coalesced-same-role-text", count: 2 },
+    { exchange: 1, message: 2, wire: "coalesced-same-role-text", count: 2 },
+  ]);
+  const reorder = { ...merged, messages: [{ ...merged.messages[0], content: [{ type: "text", text: "Second" }, { type: "text", text: "First  " }] },
+    ...merged.messages.slice(1)] };
+  assert.throws(() => checkMountedMessagesRequests([{ ...acquired, body: reorder }], acquired), /native request differs/);
+  const metadata = { ...merged, messages: [{ ...merged.messages[0], unexpected: true }, ...merged.messages.slice(1)] };
+  assert.throws(() => checkMountedMessagesRequests([{ ...acquired, body: metadata }], acquired), /native request differs/);
+  assert.equal(live.messages.length, 5);
+});
+
+test("Messages result declarations reject non-array mockResults and non-string mockError", () => {
+  const input = { ...config, stopWhenStepCount: 2, tools: { lookup: { description: "Look up a public value", inputSchema: { type: "object" } } } };
+  for (const [extra, diagnostic] of [[{ mockResults: "foggy" }, /mockResults must be an array/],
+    [{ mockError: false }, /mockError must be a nonempty string/]] as const) {
+    const malformed = { ...input, tools: { lookup: { ...input.tools.lookup, ...extra } } } as unknown as Config;
+    assert.throws(() => messagesRequestForRecording(malformed), diagnostic);
+  }
+});
+
 test("Messages test-only loopback consumes an existing numbered tool capture and binds the SDK's actual ID", async t => {
   const dir = join(import.meta.dirname, "..", "anthropic", "recorded", "tool-call");
   const fixture = loadReplayFixture({ dir, name: "anthropic/recorded/tool-call", provider: "anthropic" });
@@ -59,6 +95,7 @@ test("Messages test-only loopback consumes an existing numbered tool capture and
   const replay = await startReplayServer("anthropic", undefined, req => {
     assert.ok(req.headers.authorization === `Bearer ${token}`);
     assert.equal(req.headers["anthropic-version"], messagesAPIVersion);
+    assert.equal(req.headers["anthropic-beta"], "structured-outputs-2025-11-13");
   });
   const session = replay.activate("test-only Messages continuation", fixture);
   try {
@@ -69,7 +106,11 @@ test("Messages test-only loopback consumes an existing numbered tool capture and
     assert.ok(call && "id" in call);
     const history = (session.requests[1].body as { messages: { content: { type: string; tool_use_id?: string; id?: string }[] }[] }).messages;
     assert.equal(history.at(-2)?.content[0].id, call.id);
-    assert.equal(history.at(-1)?.content[0].tool_use_id, call.id);
+    const result = config.tools?.[call.name]?.mockResults?.[0];
+    assert.notEqual(result, undefined);
+    assert.deepEqual(history.at(-1)?.content, [
+      { type: "tool_result", tool_use_id: call.id, content: [{ type: "text", text: JSON.stringify(result) }] },
+    ]);
     assert.deepEqual(session.requests[0].body, request);
   } finally {
     await replay.close();

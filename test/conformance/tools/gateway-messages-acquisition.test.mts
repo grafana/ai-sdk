@@ -6,9 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import test, { type TestContext } from "node:test";
-import type { RequestSnapshot } from "./common.mts";
-import { captureMessages, messagesAPIVersion, messagesPath, messagesRecordingModel,
+import { loadConfig, type RequestSnapshot } from "./common.mts";
+import { captureMessages, messagesAPIVersion, messagesPath, messagesProtocolForRequest, messagesRecordingModel,
   messagesRequestForRecording } from "./gateway-messages-client.mts";
+import { runMessagesExchanges } from "./gateway-messages-continuation.mts";
 import { anthropicMessages as protocol } from "./official-profile.mts";
 import { acquireOfficialCase, startRecordingProxy } from "./record.mts";
 import { loadReplayFixture } from "./replay.mts";
@@ -68,13 +69,13 @@ test("official Messages profile admits only the fixed HTTPS route, expected API 
   }
 });
 
-test("official Messages materialized sensitive content and wrong API version are blocked before HTTPS", async t => {
+test("official Messages blocks sensitive content, wrong API version and undeclared beta before HTTPS", async t => {
   const egress = preventNetwork(t);
   const request = publicRequest();
   const base = (port: number) => `http://127.0.0.1:${port}${messagesPath}`;
   const admitted = () => assert.fail("rejected request must not produce a snapshot");
   await assert.rejects(proxy([{ ...request, messages: [{ role: "user", content: key }] }], admitted), /sensitive-content guard/);
-  for (const change of ["sensitive tool result", "wrong API version"] as const) {
+  for (const change of ["sensitive tool result", "wrong API version", "undeclared beta"] as const) {
     const approved: Record<string, unknown>[] = [request];
     const tap = await proxy(approved, admitted);
     try {
@@ -86,6 +87,7 @@ test("official Messages materialized sensitive content and wrong API version are
       const result = await fetch(base(tap.port), { method: "POST", headers: {
         authorization: `Bearer ${token}`, "content-type": "application/json",
         "anthropic-version": change === "wrong API version" ? "2026-10-21" : messagesAPIVersion,
+        ...(change === "undeclared beta" ? { "anthropic-beta": "structured-outputs-2025-11-13" } : {}),
       }, body: JSON.stringify(approved[0]) });
       assert.equal(result.status, 400, change);
       assert.ok(!(await result.text()).includes("witness@example.invalid"));
@@ -97,7 +99,7 @@ test("official Messages materialized sensitive content and wrong API version are
   assert.equal(egress.mock.callCount(), 0);
 });
 
-test("Messages admission does not dial HTTPS for a sensitive second turn after an approved first turn", async t => {
+test("Messages proxy rejects a sensitive later arrival independently of invocation preflight", async t => {
   const egress = preventNetwork(t);
   const initial = publicRequest();
   const approved: Record<string, unknown>[] = [initial];
@@ -126,6 +128,53 @@ test("Messages admission does not dial HTTPS for a sensitive second turn after a
   } finally {
     await tap.close();
   }
+});
+
+test("Messages continuation refuses a sensitive observed-call result before a second SDK invocation or HTTPS dial", async t => {
+  const fixtureDir = join(import.meta.dirname, "../anthropic/recorded/tool-call");
+  const fixture = loadReplayFixture({ dir: fixtureDir, name: "anthropic/recorded/tool-call", provider: protocol.provider });
+  const config = { ...loadConfig(fixtureDir), model: messagesRecordingModel };
+  const initial = messagesRequestForRecording(config);
+  const scopedProtocol = messagesProtocolForRequest(initial);
+  const egress = t.mock.method(https, "request", (_options: https.RequestOptions, response: (message: Readable) => void) => new Writable({
+    write(_chunk, _encoding, done) { done(); },
+    final(done) {
+      response(Object.assign(Readable.from([fixture.responses[0]]), { complete: true, statusCode: 200, headers: { "content-type": "text/event-stream" } }));
+      done();
+    },
+  }));
+  syncBuiltinESMExports();
+  t.after(() => { egress.mock.restore(); syncBuiltinESMExports(); });
+  const dir = mkdtempSync(join(tmpdir(), "messages-continuation-guard-"));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const configBytes = readFileSync(join(fixtureDir, "config.yaml"));
+  writeFileSync(join(dir, "config.yaml"), configBytes);
+  let sdkInvocations = 0;
+  let constructedContinuation = false;
+  await assert.rejects(acquireOfficialCase({ tc: { dir, name: "anthropic/recorded/test-continuation-guard", provider: protocol.provider },
+    configBytes, protocol: scopedProtocol, model: config.model, apiKey: key, client: { name: "anthropic-node", version: "1.14.0" }, operation: "stream", count: 2,
+    execute: invoke => runMessagesExchanges(config, initial, request => {
+      if (sdkInvocations === 1) constructedContinuation = JSON.stringify(request.messages).includes("witness@example.invalid");
+      return invoke(request, async (input, signal) => {
+        sdkInvocations++;
+        assert.equal(sdkInvocations, 1, "guard must reject the materialized second body before launching its SDK call");
+        const result = await captureMessages(input, signal);
+        assert.equal(result.completed, true);
+        assert.equal(result.message?.stopReason, "tool_use");
+        const call = result.message?.content.find(block => block.type === "tool_use");
+        assert.ok(call && "name" in call && call.name);
+        config.tools![call.name].mockResults = ["witness@example.invalid"];
+        return result;
+      });
+    }),
+  }), /sensitive-content guard/);
+  assert.equal(constructedContinuation, true);
+  assert.equal(sdkInvocations, 1);
+  assert.equal(egress.mock.callCount(), 1, "only the approved first exchange reached the HTTPS stub");
+  const wire = egress.mock.calls[0].arguments[0];
+  assert.ok(typeof wire === "object" && "headers" in wire);
+  assert.equal((wire.headers as Record<string, unknown>)["anthropic-beta"], "structured-outputs-2025-11-13");
+  assert.deepEqual(readdirSync(dir), ["config.yaml"]);
 });
 
 test("test-only unary Messages relay preserves the complete imported JSON entity", async t => {

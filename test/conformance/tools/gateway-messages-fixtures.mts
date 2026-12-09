@@ -4,7 +4,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import { join } from "node:path";
 import { z } from "zod";
 import { parseConfig, parseRequestSnapshots, type Config, type RequestSnapshot, type TestCase } from "./common.mts";
-import { messagesAPIVersion, messagesExchangeCount, messagesPath, messagesRequestForRecording } from "./gateway-messages-client.mts";
+import { messagesExchangeCount, messagesPath, messagesProtocolForRequest, messagesRequestForRecording } from "./gateway-messages-client.mts";
 import { createMessagesContinuation } from "./gateway-messages-continuation.mts";
 import { acquisitionRequestFile, anthropicMessages, readAcquisition } from "./official-profile.mts";
 import { fixtureResponse, replayInputFiles } from "./replay.mts";
@@ -41,10 +41,13 @@ const messagesCapture = z.object({
 
 export type MessagesCapture = z.infer<typeof messagesCapture>;
 
-export function checkMessagesCredential(headers: IncomingHttpHeaders, key: string, direct: boolean) {
+export function checkMessagesCredential(headers: IncomingHttpHeaders, key: string, direct: boolean,
+  protocol: { requestHeaders: Readonly<Record<string, string>> }) {
   assert.ok(direct ? headers.authorization === `Bearer ${key}` && !headers["x-api-key"]
     : headers["x-api-key"] === key && !headers.authorization, "unexpected Messages native credential role");
-  assert.equal(headers["anthropic-version"], messagesAPIVersion, "unexpected Messages API version");
+  for (const name of ["anthropic-version", "anthropic-beta"]) {
+    assert.equal(headers[name], protocol.requestHeaders[name], `unexpected Messages ${name} header`);
+  }
 }
 
 function observeMessagesCapture(value: unknown, config: Config, prefix: string, requestedModel: string, returnedModel: string) {
@@ -113,9 +116,14 @@ export function checkMountedMessagesExchanges(config: Config, value: unknown, re
 export function loadMessagesCase(tc: TestCase, version: string) {
   assert.equal(tc.provider, anthropicMessages.provider);
   const files = replayInputFiles(tc.dir);
-  const { bytes, inputs, model, observedSDK } = readAcquisition(tc.dir, version, files, { protocol: anthropicMessages, client: referenceClient });
-  const config = parseConfig(bytes["config.yaml"].toString("utf8"), join(tc.dir, "config.yaml"));
+  const configPath = join(tc.dir, "config.yaml");
+  const parse = (bytes: Buffer) => parseConfig(bytes.toString("utf8"), configPath);
+  const { bytes, inputs, model, observedSDK } = readAcquisition(tc.dir, version, files, { protocol: anthropicMessages, client: referenceClient,
+    headersForConfig: config => messagesProtocolForRequest(messagesRequestForRecording(parse(config))).requestHeaders,
+  });
+  const config = parse(bytes["config.yaml"]);
   const request = messagesRequestForRecording(config);
+  const protocol = messagesProtocolForRequest(request);
   const count = messagesExchangeCount(config);
   const unary = config.operation === "generate";
   assert.deepEqual(files, unary ? ["input.response.json"] : count === 1 ? ["input.chunks.txt"] :
@@ -129,26 +137,56 @@ export function loadMessagesCase(tc: TestCase, version: string) {
   }
   const recorded = parseRequestSnapshots(bytes[acquisitionRequestFile].toString("utf8"));
   assert.deepEqual(recorded, bodies.map(body => ({ method: "POST", path: messagesPath, headers: {
-    "x-api-key": "<redacted>", "anthropic-version": messagesAPIVersion, "content-type": "application/json",
+    "x-api-key": "<redacted>", ...protocol.requestHeaders, "content-type": "application/json",
   }, body })), "acquired native request differs from the approved Messages profile");
   const fixture = { unary, responses: files.map(file => unary ? bytes[file] : fixtureResponse(bytes[file], tc.provider, join(tc.dir, file))) };
-  return { tc, config, model, inputs, observedSDK: captures, request, nativeRequest: count === 1 ? recorded[0] : recorded, fixture };
+  return { tc, config, model, inputs, observedSDK: captures, request, nativeRequest: count === 1 ? recorded[0] : recorded, fixture, protocol };
 }
+
+const messageShape = z.looseObject({ role: z.string(), content: z.unknown() });
+const requestHistory = z.looseObject({ messages: z.array(messageShape) });
+const plainTextBlocks = z.array(z.strictObject({ type: z.literal("text"), text: z.string() })).min(1);
+
+function plainMessageBlocks(message: z.infer<typeof messageShape>) {
+  if ((message.role !== "user" && message.role !== "assistant") || Object.keys(message).length !== 2) return undefined;
+  if (typeof message.content === "string") return [{ type: "text" as const, text: message.content }];
+  const blocks = plainTextBlocks.safeParse(message.content);
+  return blocks.success ? blocks.data : undefined;
+}
+
+type WireDifference = { exchange: number; message: number } & (
+  { wire: "string-to-text-block" } | { wire: "coalesced-same-role-text"; count: number }
+);
 
 export function checkMountedMessagesRequests(actual: RequestSnapshot[], reference: RequestSnapshot | RequestSnapshot[]) {
   const expected = Array.isArray(reference) ? reference : [reference];
   assert.equal(actual.length, expected.length, "Messages native request count differs from acquisition");
-  const shape = z.looseObject({ messages: z.array(z.looseObject({ role: z.string(), content: z.unknown() })) });
-  const differences: { exchange: number; message: number; wire: "string-to-text-block" }[] = [];
+  const differences: WireDifference[] = [];
   for (const [index, { method, path, headers, body }] of actual.entries()) {
     const recorded = expected[index];
-    const native = shape.parse(body);
-    const live = shape.parse(recorded.body);
-    const messages = live.messages.map((message, i) => {
-      if (typeof message.content !== "string" || !Array.isArray(native.messages[i]?.content)) return message;
-      differences.push({ exchange: index + 1, message: i, wire: "string-to-text-block" });
-      return { ...message, content: [{ type: "text", text: message.content }] };
-    });
+    const native = requestHistory.parse(body);
+    const live = requestHistory.parse(recorded.body);
+    const messages: typeof live.messages = [];
+    for (let i = 0; i < live.messages.length; i++) {
+      const message = live.messages[i];
+      const blocks = plainMessageBlocks(message);
+      let end = i + 1;
+      if (blocks && live.messages.length !== native.messages.length) {
+        for (; live.messages[end]?.role === message.role; end++) {
+          const next = plainMessageBlocks(live.messages[end]);
+          if (!next) break;
+          blocks.push(...next);
+        }
+      }
+      if (blocks && end > i + 1) {
+        differences.push({ exchange: index + 1, message: i, wire: "coalesced-same-role-text", count: end - i });
+        messages.push({ role: message.role, content: blocks });
+        i = end - 1;
+      } else if (blocks && typeof message.content === "string" && Array.isArray(native.messages[messages.length]?.content)) {
+        differences.push({ exchange: index + 1, message: i, wire: "string-to-text-block" });
+        messages.push({ ...message, content: blocks });
+      } else messages.push(message);
+    }
     assert.deepEqual({ method, path, headers, body }, { ...recorded, body: { ...live, messages } },
       `Messages native request differs from acquisition at exchange ${index + 1}`);
   }
@@ -157,7 +195,7 @@ export function checkMountedMessagesRequests(actual: RequestSnapshot[], referenc
 
 export function directMessagesRequest(recording: ReturnType<typeof loadMessagesCase>) {
   const project = (request: RequestSnapshot) => ({ ...request, headers: {
-    "anthropic-version": messagesAPIVersion, "content-type": "application/json", authorization: "<redacted>",
+    ...recording.protocol.requestHeaders, "content-type": "application/json", authorization: "<redacted>",
   } });
   return Array.isArray(recording.nativeRequest) ? recording.nativeRequest.map(project) : project(recording.nativeRequest);
 }
@@ -169,12 +207,17 @@ export interface MessagesExpectation {
   nativeRequest: RequestSnapshot | RequestSnapshot[];
 }
 
-export function loadMessagesExpectation(recording: ReturnType<typeof loadMessagesCase>, version: string): MessagesExpectation {
-  const path = join(recording.tc.dir, messagesExpectedFile);
+export function readMessagesExpectation(dir: string, version: string, inputs: Record<string, string>): MessagesExpectation {
+  const path = join(dir, messagesExpectedFile);
   assert.ok(lstatSync(path).isFile(), "not a regular Messages expectation file");
   const expected = JSON.parse(readFileSync(path, "utf8")) as MessagesExpectation;
   assert.deepEqual(expected.reference, { client: referenceClient, version }, "stale Messages SDK pin; regenerate offline");
-  assert.deepEqual(expected.inputs, recording.inputs, "stale Messages acquisition digests; regenerate offline");
+  assert.deepEqual(expected.inputs, inputs, "stale Messages acquisition digests; regenerate offline");
+  return expected;
+}
+
+export function loadMessagesExpectation(recording: ReturnType<typeof loadMessagesCase>, version: string): MessagesExpectation {
+  const expected = readMessagesExpectation(recording.tc.dir, version, recording.inputs);
   assert.deepEqual(expected.nativeRequest, directMessagesRequest(recording), "Messages expectation has a different native request from acquisition");
   assert.deepEqual(checkDirectMessagesExchanges(recording.config, expected.capture), recording.observedSDK, "Messages expectation differs from live SDK observation");
   return expected;

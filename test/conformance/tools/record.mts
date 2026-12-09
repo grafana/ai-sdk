@@ -134,6 +134,10 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
                 clientReq.headers.authorization !== `Bearer ${official.proxyToken}` || !isDeepStrictEqual(received, approved)) {
               throw new Error("official SDK request did not match the authorized request");
             }
+            if (official.protocol.name === anthropicMessages.name && clientReq.headers["anthropic-beta"] !== undefined &&
+                !protocolHeaders.some(([name]) => name === "anthropic-beta")) {
+              throw new Error("official Messages SDK sent an undeclared beta header");
+            }
             for (const [name, expected] of protocolHeaders) {
               if (clientReq.headers[name] !== expected) throw new Error("official SDK request did not match the required protocol headers");
               headers[name] = clientReq.headers[name];
@@ -873,7 +877,8 @@ async function recordOfficialMessages(selector: string | null, preflight: boolea
   }
   const configBytes = readFileSync(configPath);
   const config = parseOfficialChatConfig(configBytes, apiKey);
-  const { captureMessages, messagesExchangeCount, messagesRequestForRecording, verifyMessagesReferenceVersion } = await import("./gateway-messages-client.mts");
+  const { captureMessages, messagesExchangeCount, messagesProtocolForRequest, messagesRequestForRecording,
+    verifyMessagesReferenceVersion } = await import("./gateway-messages-client.mts");
   const { runMessagesExchanges } = await import("./gateway-messages-continuation.mts");
   const { checkDirectMessagesExchanges } = await import("./gateway-messages-fixtures.mts");
   const version = JSON.parse(readFileSync(join(__dirname, "package.json"), "utf8")).dependencies["@anthropic-ai/sdk"];
@@ -885,7 +890,7 @@ async function recordOfficialMessages(selector: string | null, preflight: boolea
     return;
   }
   await acquireOfficialCase({ tc: { name: selector, dir, provider: anthropicMessages.provider }, configBytes,
-    protocol: anthropicMessages, model: config.model, apiKey, client: { name: "anthropic-node", version },
+    protocol: messagesProtocolForRequest(request), model: config.model, apiKey, client: { name: "anthropic-node", version },
     operation: config.operation === "generate" ? "generate" : "stream", count: messagesExchangeCount(config),
     async execute(invoke) {
       const capture = await runMessagesExchanges(config, request, body => invoke(body, captureMessages));

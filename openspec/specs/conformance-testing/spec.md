@@ -1369,13 +1369,20 @@ API version. Missing, stale or partial evidence SHALL fail verification.
 
 - **WHEN** a declared Messages request uses string content or explicit text blocks
 - **THEN** acquisition and direct replay SHALL preserve the declared shape and ordered history
-- **AND** a mounted native string-to-text-block mapping SHALL be reported separately and accepted only for exactly equivalent text in the same position
+- **AND** mounted native comparison SHALL report equivalent string-to-block conversion or coalescing of contiguous plain-text turns of the same role without accepting any changed text, order or metadata
+
+#### Scenario: Native tool negotiation
+
+- **WHEN** an applicable Messages case declares client function tools on a model that requires a beta header in the native provider profile
+- **THEN** the official SDK SHALL send that header explicitly and the recorder SHALL verify and preserve the observed value
+- **AND** mounted replay SHALL compare the header and the tool declarations without deleting either from the evidence
+- **AND** a text-only case SHALL NOT send the tool beta
 
 #### Scenario: Unary and streamed tool responses
 
 - **WHEN** a declared case includes a unary request or numbered streamed client-tool exchanges
 - **THEN** the recorder SHALL retain the complete native JSON entity or each ordered response respectively
-- **AND** each continuation SHALL use actual SDK-observed assistant calls and IDs with their fixture-owned local results
+- **AND** each continuation SHALL use actual SDK-observed assistant calls and IDs with their validated fixture-owned local results
 - **AND** every materialized request SHALL be guarded before outbound I/O, including appended tool results
 
 #### Scenario: Separate acquisition and proof

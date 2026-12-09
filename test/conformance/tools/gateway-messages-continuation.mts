@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import Ajv from "ajv";
 import { z } from "zod";
 import type { Config } from "./common.mts";
-import { messagesExchangeCount } from "./gateway-messages-client.mts";
+import { checkMessagesToolResultDeclaration, messagesExchangeCount } from "./gateway-messages-client.mts";
 
 const message = z.object({
   role: z.literal("assistant"), stopReason: z.literal("tool_use"),
@@ -28,6 +28,7 @@ export function createMessagesContinuation(config: Config) {
       assert.ok(!callIDs.has(block.id), "Messages SDK observed a duplicate tool call ID");
       callIDs.add(block.id);
       const tool = tools[block.name];
+      checkMessagesToolResultDeclaration(tool);
       const used = callsUsed.get(block.name) ?? 0;
       callsUsed.set(block.name, used + 1);
       const isError = used === 0 && tool.mockError !== undefined;

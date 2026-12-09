@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { checkFixtureEvidence, checkProviderInventories } from "./coverage-inventory.mts";
 import { listProviderInputFiles } from "./fixture-inventory.mts";
+import { messagesExpectedFile, readMessagesExpectation } from "./gateway-messages-fixtures.mts";
 
 test("lists provider inputs recursively, including orphan directories", () => {
   const root = mkdtempSync(join(tmpdir(), "fixture-inventory-"));
@@ -86,6 +87,22 @@ test("audit treats config-only Messages as a missing acquisition, not an unknown
   assert.equal(result.messagesInboundCount, 1);
   assert.match(result.errors.join("\n"), /messages-pending:.*no replay inputs found/);
   assert.doesNotMatch(result.errors.join("\n"), /no recognized inbound acquisition profile/);
+});
+
+test("Messages expectation readers fail closed on missing, stale or linked evidence", t => {
+  const dir = mkdtempSync(join(tmpdir(), "messages-expectation-audit-"));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const version = "1.14.0";
+  const read = () => readMessagesExpectation(dir, version, { "config.yaml": "current" });
+  const file = join(dir, messagesExpectedFile);
+  assert.throws(read, /ENOENT/);
+  writeFileSync(file, JSON.stringify({ reference: { client: "anthropic-node", version }, inputs: { "config.yaml": "stale" } }));
+  assert.throws(read, /stale Messages acquisition digests/);
+  writeFileSync(file, JSON.stringify({ reference: { client: "anthropic-node", version: "0.0.0" }, inputs: { "config.yaml": "current" } }));
+  assert.throws(read, /stale Messages SDK pin/);
+  renameSync(file, join(dir, "displaced.json"));
+  symlinkSync("displaced.json", file);
+  assert.throws(read, /not a regular Messages expectation file/);
 });
 
 test("checks the inventory and bytes at each registered provider release", async t => {

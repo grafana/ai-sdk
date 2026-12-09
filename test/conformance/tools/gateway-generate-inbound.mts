@@ -46,7 +46,7 @@ export async function generateChatExpectation(recording: ReturnType<typeof loadC
 
 export async function generateMessagesExpectation(recording: ReturnType<typeof loadMessagesCase>, version: string, signal: AbortSignal): Promise<MessagesExpectation> {
   const { requests, capture: actual } = await replayDirect(recording.tc, recording.fixture,
-    (headers, token) => checkMessagesCredential(headers, token, true),
+    (headers, token) => checkMessagesCredential(headers, token, true, recording.protocol),
     (baseURL, token) => runMessagesExchanges(recording.config, recording.request, request => captureMessages({ baseURL, token, request }, signal)));
   const nativeRequest = recording.fixture.responses.length === 1 ? requests[0] : requests;
   assert.deepEqual(nativeRequest, directMessagesRequest(recording), "independent direct native request differs from Messages acquisition");

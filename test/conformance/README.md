@@ -443,12 +443,18 @@ skippable passing row.
 For text cases, `prompt` constructs explicit text blocks. To exercise the other
 supported form, use `messages` with string content; that string stays intact in
 acquisition and direct replay. The mounted artifact separately reports when
-Gateway's native request converts it to a single equivalent text block.
-`operation: generate` captures a complete native JSON response. Cases may
+Gateway's native request converts it to one equivalent text block or combines
+adjacent plain-text turns with the same role. The comparison still requires
+every original text block in order; it does not accept changed text, replaced
+metadata or reordered blocks. `operation: generate` captures a complete native JSON response. Cases may
 provide top-level system text plus ordered user and assistant history.
 Streaming cases declare client tools, fixture-owned mock results, and a
 `stopWhenStepCount` of two to four; each continuation uses the actual official
-SDK's tool call and ID. These configurations only enable acquisition. A
+SDK's tool call and ID. On the supported Haiku 4.5 and Sonnet 4.6 profiles with
+client function tools, the SDK explicitly requests the same
+`structured-outputs-2025-11-13` beta used by the native provider. The recorder
+checks and preserves the observed beta header; the text-only profile sends no
+beta. These configurations only enable acquisition. A
 successful live text recording alone does not prove unary or tool cases; each
 needs its own genuine capture and mounted results. Intentional failures,
 cancellation, deployed Grafana and Claude Code support are separate evidence.
