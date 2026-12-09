@@ -39,23 +39,29 @@ function cli() {
   return { values, filter };
 }
 
-async function main() {
-  const { values, filter } = cli();
-  const baseline = parse(readFileSync(join(root, "upstream.yaml"), "utf8"));
-  const deps = JSON.parse(readFileSync(join(tools, "package.json"), "utf8")).dependencies;
-  const wireRows = discoverMatrix(root).rows;
-  const wireVersion = pinnedModule(root, "github.com/grafana/ai-sdk/providers/grafana");
+export function discoverGatewayInventory(root: string, gateway: string, deps: Record<string, string>, filter: Selection) {
+  const includesLane = (lane: Identity["lane"]) =>
+    (filter.lane === undefined || filter.lane === lane) && (filter.id === undefined || filter.id.startsWith(`${lane}/`));
+  const wireRows = includesLane("providerwire") ? discoverMatrix(root).rows : [];
+  const wireVersion = wireRows.length ? pinnedModule(root, "github.com/grafana/ai-sdk/providers/grafana") : undefined;
   const wireIdentities = wireRows.map((row): Identity => ({
     id: `providerwire/${row.id}`, lane: "providerwire", scenario: row.name,
     client: row.client, clientVersion: row.client === "go" ? `${wireVersion} (local checkout replacement)` : deps["@ai-sdk/gateway"],
     inboundAPI: "providerwire-v4", nativeBackend: backends[row.provider] ?? row.provider,
     host: "grafana-container", source: row.name.includes("/upstream/") ? "upstream" : "recorded",
   }));
-  const inbound = inboundInventory(officialProfileRoot(root), {
+  const inbound = includesLane("inbound") ? inboundInventory(officialProfileRoot(root), {
     "openai-go": pinnedModule(gateway, "github.com/openai/openai-go/v3"),
     "openai-node": deps.openai,
-  });
-  const rows = selectRows<Identity>([...wireIdentities, ...inbound], filter);
+  }) : [];
+  return { rows: selectRows<Identity>([...wireIdentities, ...inbound], filter), wireRows, inbound };
+}
+
+async function main() {
+  const { values, filter } = cli();
+  const baseline = parse(readFileSync(join(root, "upstream.yaml"), "utf8"));
+  const deps = JSON.parse(readFileSync(join(tools, "package.json"), "utf8")).dependencies;
+  const { rows, wireRows, inbound } = discoverGatewayInventory(root, gateway, deps, filter);
   const controller = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => controller.abort(new Error(signal)));
   const caller = process.env.MISE_ORIGINAL_CWD ?? process.env.INIT_CWD ?? process.cwd();
@@ -143,4 +149,4 @@ function identityOnly({ id, lane, scenario, client, clientVersion, inboundAPI, n
   return { id, lane, scenario, client, clientVersion, inboundAPI, nativeBackend, host, source };
 }
 
-main().catch(error => { console.error(error); process.exitCode = 1; });
+if (import.meta.main) main().catch(error => { console.error(error); process.exitCode = 1; });
