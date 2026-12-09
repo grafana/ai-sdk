@@ -62,6 +62,50 @@ func TestManagedIssuer_AccountAndTokenOperations(t *testing.T) {
 	assert.EqualValues(t, 1, profileCalls.Load())
 }
 
+func TestGrafanaClient_RolesUnsupported(t *testing.T) {
+	for _, tc := range []struct {
+		name, body  string
+		status      int
+		addRole     bool
+		unsupported bool
+	}{
+		{name: "role endpoint absent", status: http.StatusNotFound, body: `{"message":"Not found"}`, unsupported: true},
+		{name: "unlicensed Enterprise", status: http.StatusForbidden, body: `{"message":"Unlicensed","traceID":""}`, unsupported: true},
+		{name: "permission denied", status: http.StatusForbidden, body: `{"message":"Permission denied"}`},
+		{name: "different message casing", status: http.StatusForbidden, body: `{"message":"unlicensed"}`},
+		{name: "role add", status: http.StatusForbidden, body: `{"message":"Unlicensed"}`, addRole: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			method := http.MethodGet
+			if tc.addRole {
+				method = http.MethodPost
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, method+" /api/access-control/users/4/roles", r.Method+" "+r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			root, err := parseURL(server.URL, false)
+			require.NoError(t, err)
+			api := newGrafanaClient(root, NewHTTPClient(), nil)
+			if tc.addRole {
+				err = api.AddRole(t.Context(), 4, roleUID(testInvoker))
+			} else {
+				_, err = api.Roles(t.Context(), 4)
+			}
+			require.Error(t, err)
+			if tc.unsupported {
+				require.ErrorIs(t, err, ErrUnsupported)
+			} else {
+				require.NotErrorIs(t, err, ErrUnsupported)
+				assert.True(t, isStatus(err, tc.status))
+			}
+		})
+	}
+}
+
 func TestCloudIssuer_UsesTheStackForTheVerifiedNamespace(t *testing.T) {
 	var lookups atomic.Int32
 	mux := http.NewServeMux()

@@ -478,8 +478,11 @@ On self-hosted Enterprise, enable `externalServiceAccounts` and
 `[auth] managed_service_accounts_enabled` so Grafana provides the Gateway its
 managed service account. That account only manages keys in the default org.
 An instance that requires tokens to expire cannot mint these non-expiring keys.
-OSS cannot assign the required roles and returns `501 unsupported`; use a
-manually provisioned Grafana service account instead.
+Grafana OSS cannot assign the required roles and returns `501 unsupported`.
+Enterprise without an active license returns `501 unsupported` when the
+Gateway checks the service account's roles. If no account exists, viewing
+returns no key and revoking does nothing. Where issuance is unavailable, use
+a manually provisioned Grafana service account instead.
 
 In Cloud, the Gateway deployment must configure `grafana_com_api_url`
 (`GF_PLUGIN_GRAFANA_COM_API_URL`, HTTPS base URL including `/api`) and

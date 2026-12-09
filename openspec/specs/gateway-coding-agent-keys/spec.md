@@ -50,5 +50,5 @@ Self-hosted issuance SHALL use the plugin's managed service account and refuse o
 
 #### Scenario: Issuance is not configured or not supported
 
-- **WHEN** an authorized user calls an environment without issuer configuration or in Grafana OSS
+- **WHEN** an authorized user calls an environment without issuer configuration or in Grafana OSS, or Grafana reports that the account role lookup is unlicensed
 - **THEN** the Gateway SHALL return 501 `unsupported` and issue no token

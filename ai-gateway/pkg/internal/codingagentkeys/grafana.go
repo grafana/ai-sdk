@@ -118,6 +118,11 @@ func (g *grafanaClient) Roles(ctx context.Context, id int64) ([]string, error) {
 	if isStatus(err, http.StatusNotFound) {
 		return nil, ErrUnsupported
 	}
+	if forbidden, ok := errors.AsType[*access_control.ListUserRolesForbidden](err); ok {
+		if payload := forbidden.GetPayload(); payload != nil && payload.Message != nil && *payload.Message == "Unlicensed" {
+			return nil, ErrUnsupported
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
