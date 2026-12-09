@@ -82,5 +82,6 @@ export function useCodingAgentKey() {
     }
   }
 
-  return { state, credential, setCredential, pending, failure, refresh, change };
+  const initialLoading = revision === 0 && state.kind === 'loading';
+  return { state, initialLoading, credential, setCredential, pending, failure, refresh, change };
 }

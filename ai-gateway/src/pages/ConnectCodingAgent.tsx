@@ -1,8 +1,21 @@
 import React, { useState } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
-import { config, PluginPage } from '@grafana/runtime';
-import { Alert, Badge, Button, Field, Input, LinkButton, RadioButtonGroup, Stack, Text, useStyles2 } from '@grafana/ui';
+import { config, hasPermission, PluginPage } from '@grafana/runtime';
+import {
+  Alert,
+  Badge,
+  Button,
+  Field,
+  Input,
+  LinkButton,
+  LoadingPlaceholder,
+  RadioButtonGroup,
+  Stack,
+  Text,
+  TextLink,
+  useStyles2,
+} from '@grafana/ui';
 import { CodeSnippet } from '../components/CodeSnippet/CodeSnippet';
 import { CatalogPicker } from '../components/ConnectAgent/CatalogPicker';
 import { ClaudeCodeSetup, StartClaudeCode } from '../components/ConnectAgent/ClaudeCodeSetup';
@@ -54,7 +67,7 @@ function NoInvokeAccess() {
 function Setup({ permissions }: { permissions: CatalogPermissions }) {
   const styles = useStyles2(getStyles);
   const [catalog, setCatalog] = useState<string>();
-  const { state, credential, setCredential, pending, failure, refresh, change } = useCodingAgentKey();
+  const { state, initialLoading, credential, setCredential, pending, failure, refresh, change } = useCodingAgentKey();
 
   if (state.kind === 'denied') {
     return <NoInvokeAccess />;
@@ -63,7 +76,8 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
   const key = state.kind === 'ready' ? state.key : null;
   const unsupported = state.kind === 'unsupported';
   const usingExisting = unsupported || credential?.kind === 'existing';
-  const token = usingExisting ? (credential?.kind === 'existing' ? credential.token.trim() : '') : credential?.token;
+  const token = credential?.kind === 'existing' ? credential.token.trim() : credential?.token;
+  const credentialLabel = unsupported ? 'token' : 'key';
   const catalogURL = catalog && catalogBaseURL(gatewayEndpoint(config.appUrl, config.namespace), catalog);
 
   return (
@@ -90,17 +104,14 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
             onChange={setCatalog}
           />
         </SetupStep>
-        <SetupStep index={3} title="Add a key" headingElement="h2">
-          {!catalog ? (
+        <SetupStep index={3} title={unsupported ? 'Add a service account token' : 'Add a key'} headingElement="h2">
+          {initialLoading ? (
+            <LoadingPlaceholder text="Loading key status…" />
+          ) : !catalog ? (
             <Text color="secondary">Choose a catalog first.</Text>
           ) : (
             <>
-              {unsupported && (
-                <Alert title="Key creation isn't available here" severity="info" topSpacing={0} bottomSpacing={0}>
-                  Use a service account token that can invoke model catalogs instead.
-                </Alert>
-              )}
-              {failure === 'create' && (
+              {!unsupported && failure === 'create' && (
                 <Alert title="Could not create a key. Try again." severity="error" topSpacing={0} bottomSpacing={0} />
               )}
               {usingExisting ? (
@@ -115,7 +126,9 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
                       disabled={pending !== undefined}
                     />
                   </Field>
-                  {!unsupported && (
+                  {unsupported ? (
+                    <ServiceAccountTokenHelp />
+                  ) : (
                     <Button variant="secondary" fill="text" size="sm" onClick={() => setCredential(undefined)}>
                       Use a Gateway-issued key instead
                     </Button>
@@ -159,23 +172,53 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
         </SetupStep>
         <SetupStep index={4} title="Configure Claude Code" headingElement="h2">
           {catalog && catalogURL && token ? (
-            <ClaudeCodeSetup catalog={catalog} catalogURL={catalogURL} token={token} />
+            <ClaudeCodeSetup
+              catalog={catalog}
+              catalogURL={catalogURL}
+              token={token}
+              credentialLabel={credentialLabel}
+            />
           ) : (
-            <Text color="secondary">Your configuration appears here once you add a key.</Text>
+            <Text color="secondary">Your configuration appears here once you add a {credentialLabel}.</Text>
           )}
         </SetupStep>
         <SetupStep index={5} title="Start Claude Code" headingElement="h2">
           {catalogURL && token ? <StartClaudeCode /> : <Text color="secondary">Configure Claude Code first.</Text>}
         </SetupStep>
       </ol>
-      <YourKey
-        state={state}
-        disabled={pending !== undefined}
-        revokeFailed={failure === 'revoke'}
-        onRevoke={() => change('revoke')}
-        onRetry={refresh}
-      />
+      {!unsupported && (
+        <YourKey
+          state={state}
+          disabled={pending !== undefined}
+          revokeFailed={failure === 'revoke'}
+          onRevoke={() => change('revoke')}
+          onRetry={refresh}
+        />
+      )}
     </div>
+  );
+}
+
+function ServiceAccountTokenHelp() {
+  return (
+    <>
+      <Text element="p" color="secondary">
+        Use a Grafana service account token that can{' '}
+        <TextLink href={LINKS.codingAgentToken} external>
+          invoke model catalogs
+        </TextLink>
+        .
+      </Text>
+      {hasPermission('serviceaccounts:create') ? (
+        <TextLink href={`${config.appSubUrl}/org/serviceaccounts/create`} external>
+          Create a service account
+        </TextLink>
+      ) : (
+        <Text element="p" color="secondary">
+          Ask a Grafana administrator for a token.
+        </Text>
+      )}
+    </>
   );
 }
 

@@ -1,7 +1,7 @@
 import React from 'react';
 import { OrgRole } from '@grafana/data';
 import { getBackendSrv, PluginPageProps } from '@grafana/runtime';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import ConnectCodingAgent from './ConnectCodingAgent';
 import { CatalogActions } from '../permissions';
 import { chooseOption, signInAs } from '../testUtils';
@@ -234,7 +234,16 @@ test.each(['read', 'create', 'revoke'])('falls back to a pasted token when %s re
     fireEvent.click(await within(yourKey()).findByRole('button', { name: 'Revoke' }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke key' }));
   }
-  expect(await screen.findByText("Key creation isn't available here")).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: 'Add a service account token' })).toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Your key' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'invoke model catalogs' })).toHaveAttribute(
+    'href',
+    expect.stringMatching(/connect-coding-agents\.md#get-a-service-account-token$/)
+  );
+  expect(screen.getByText('Your configuration appears here once you add a token.')).toBeInTheDocument();
+  expect(screen.getByText('Ask a Grafana administrator for a token.')).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'Create a service account' })).not.toBeInTheDocument();
   const input = screen.getByLabelText('Service account token');
   expect(input).toHaveAttribute('type', 'password');
   fireEvent.change(input, { target: { value: 'example-existing-token' } });
@@ -242,8 +251,32 @@ test.each(['read', 'create', 'revoke'])('falls back to a pasted token when %s re
     'environment variables',
     `export ANTHROPIC_BASE_URL='${TEAM_URL}'\nexport ANTHROPIC_AUTH_TOKEN='example-existing-token'\nexport ANTHROPIC_API_KEY=""\nexport CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1'`
   );
+  expect(screen.getByText(/Never put your token in a project/)).toBeInTheDocument();
+  expect(screen.queryByText(/Never put your key in a project/)).not.toBeInTheDocument();
+  expect(screen.getByText(/Check the token and make sure/)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /Create key|Replace key|Revoke/ })).not.toBeInTheDocument();
   expect(backend.post).toHaveBeenCalledTimes(action === 'create' ? 1 : 0);
+});
+
+test('waits for key status before showing the token-only form and authorized create shortcut', async () => {
+  let rejectStatus!: (error: typeof UNSUPPORTED) => void;
+  view.mockReturnValue(new Promise((_, reject) => (rejectStatus = reject)));
+  signInAs(OrgRole.Editor, [CatalogActions.Read, CatalogActions.Invoke, 'serviceaccounts:create']);
+  render(<ConnectCodingAgent />);
+  await selectCatalog();
+
+  expect(screen.getByText('Loading key status…')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Create key' })).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Service account token')).not.toBeInTheDocument();
+  await act(async () => rejectStatus(UNSUPPORTED));
+
+  expect(screen.queryByText('Loading key status…')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Service account token')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Create a service account' })).toHaveAttribute(
+    'href',
+    '/grafana/org/serviceaccounts/create'
+  );
+  expect(screen.queryByText('Ask a Grafana administrator for a token.')).not.toBeInTheDocument();
 });
 
 test('uses a pasted token without creating a key and safely quotes it for the shell', async () => {

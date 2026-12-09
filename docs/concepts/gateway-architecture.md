@@ -160,9 +160,11 @@ after resolving the Cloud stack URL. Key management does not enter model
 selection or execution. A returned key is an ordinary Grafana service account
 token: the agent uses it at the Grafana app router, not directly at the plugin.
 The Grafana [Connect coding agent page](../guides/connect-coding-agents.md)
-uses the browser's Grafana session to list catalogs and manage the user's key.
-It holds the new or pasted token only on the page and produces copyable local
-configuration. The browser doesn't call model endpoints to verify the setup.
+uses the browser's Grafana session to list catalogs and, where issuance is
+available, manage the user's key. Otherwise it accepts only a manually supplied
+service account token. It holds the new or pasted token only on the page and
+produces copyable local configuration. The browser doesn't call model endpoints
+to verify the setup.
 Only the local agent calls model discovery and inference, using the token as
 its bearer credential. See [coding-agent keys](../guides/gateway-authentication.md#manage-a-coding-agent-key).
 

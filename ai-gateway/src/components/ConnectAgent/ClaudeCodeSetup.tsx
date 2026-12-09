@@ -10,11 +10,12 @@ interface Props {
   catalog: string;
   catalogURL: string;
   token: string;
+  credentialLabel: 'key' | 'token';
 }
 
 const TABS = ['Environment variables', 'Settings file'];
 
-export function ClaudeCodeSetup({ catalog, catalogURL, token }: Props) {
+export function ClaudeCodeSetup({ catalog, catalogURL, token, credentialLabel }: Props) {
   const styles = useStyles2(getStyles);
   const [activeTab, setActiveTab] = useState(0);
   const id = useId();
@@ -46,7 +47,8 @@ export function ClaudeCodeSetup({ catalog, catalogURL, token }: Props) {
   return (
     <>
       <Text element="p" color="secondary">
-        Claude Code will use the models and provider keys in the {catalog} catalog.
+        Claude Code will use the models and provider {credentialLabel === 'token' ? 'credentials' : 'keys'} in the{' '}
+        {catalog} catalog.
       </Text>
       <div className={styles.tabs} role="tablist" aria-label="Configuration method" onKeyDown={onTabKey}>
         {TABS.map((label, index) => (
@@ -90,7 +92,7 @@ export function ClaudeCodeSetup({ catalog, catalogURL, token }: Props) {
             </>
           )}
           <Text element="p" color="secondary">
-            Never put your key in a project&apos;s <code>.claude/settings.json</code>.
+            Never put your {credentialLabel} in a project&apos;s <code>.claude/settings.json</code>.
           </Text>
         </Stack>
       </TabContent>

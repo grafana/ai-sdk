@@ -22,7 +22,7 @@ The Gateway app SHALL expose a Connect coding agent page marked Preview until th
 
 ### Requirement: One key and a manual path
 
-The page SHALL show whether a key exists and, if so, its creation and last-used dates and a revoke action. It SHALL offer creation or replacement using the signed-in user's key API, or accept an existing token for local setup. It SHALL keep both issued and supplied secrets only in component state.
+Where key management is supported, the page SHALL show whether a key exists and, if so, its creation and last-used dates and a revoke action. It SHALL offer creation or replacement using the signed-in user's key API, or accept an existing token for local setup. It SHALL keep both issued and supplied secrets only in component state.
 
 #### Scenario: Create or replace a key
 
@@ -39,7 +39,14 @@ The page SHALL show whether a key exists and, if so, its creation and last-used 
 #### Scenario: Key issuance unavailable
 
 - **WHEN** the key API returns 501 unsupported
-- **THEN** the page SHALL explain unavailability and offer only the existing-token setup path
+- **THEN** the page SHALL hide Your key and offer only a service account token field with guidance on the required access
+- **AND** the page SHALL link to service-account creation only for users who have that permission; for others it SHALL advise asking a Grafana administrator for a token
+- **AND** the configuration and troubleshooting instructions SHALL refer to the supplied credential as a token
+
+#### Scenario: Checking key status
+
+- **WHEN** the initial key status request has not completed
+- **THEN** the credential step SHALL show a loading placeholder instead of offering credential actions
 
 ### Requirement: Copy personal Claude Code configuration
 

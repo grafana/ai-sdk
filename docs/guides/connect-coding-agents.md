@@ -17,10 +17,23 @@ from Claude Code.
    key; try again and update any agent using the old token.
 
 If you already have a Grafana service account token from this stack, select
-**Use an existing token** and paste it into **Service account token**. If the
-page says **Key creation isn't available here**, paste it directly into that
-field. The service account needs access to the Gateway app and permission to
-invoke catalogs. The page doesn't store a pasted token.
+**Use an existing token** and paste it into **Service account token**. Where
+key management isn't available, the page shows **Add a service account token**
+instead. Paste your token there. The page doesn't store a pasted token.
+
+## Get a service account token
+
+Create a service account in the same Grafana stack, or ask a Grafana
+administrator for a token. The account needs permission to invoke model catalogs:
+
+- **Grafana OSS:** Use the **Editor** basic role. The Gateway binds **Model invoker**
+  to Editor, not Viewer or None.
+- **Grafana Enterprise and Grafana Cloud:** **Editor** also works. For narrower
+  access, use basic role **None** and grant **Model invoker** and **Coding agent
+  access**, which grants access to the AI Gateway app only.
+
+[Add a token to the service account](https://grafana.com/docs/grafana/latest/administration/service-accounts/#add-a-token-to-a-service-account-in-grafana)
+and paste it into the setup page.
 
 ## Configure and start Claude Code
 
@@ -51,10 +64,12 @@ Anthropic base URL is your catalog URL. Then send a prompt.
 
 ## Check or revoke your key
 
-**Your key** shows when the Gateway-issued key was created and last used. It
+Where key management is available, **Your key** shows when the Gateway-issued
+key was created and last used. It
 cannot show the token again or tell you whether the agent is connected. Select
 **Revoke** and confirm to stop all agents using that key. Tokens supplied through
-**Use an existing token** are managed on their own service account in Grafana.
+**Use an existing token** or the token-only setup are managed on their own
+service account in Grafana.
 
 ---
 

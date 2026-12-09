@@ -10,6 +10,7 @@ export const LINKS = {
   storedCatalogs: `${BLOB_URL}/ai-gateway/README.md#store-model-catalogs-in-grafana`,
   authentication: `${BLOB_URL}/docs/guides/gateway-authentication.md`,
   codingAgents: `${BLOB_URL}/docs/guides/connect-coding-agents.md`,
+  codingAgentToken: `${BLOB_URL}/docs/guides/connect-coding-agents.md#get-a-service-account-token`,
   claudeModelSelection: `${BLOB_URL}/docs/guides/anthropic-messages.md#claude-code`,
   findGatewayURL: `${BLOB_URL}/docs/guides/gateway-authentication.md#find-your-gateway-url`,
   byok: `${BLOB_URL}/docs/guides/gateway-authentication.md#bring-your-own-provider-key-in-grafana-cloud`,

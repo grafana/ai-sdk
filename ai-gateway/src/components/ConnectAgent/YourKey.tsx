@@ -74,12 +74,6 @@ function KeyStatus({ kind, onRetry }: { kind: Exclude<KeyState['kind'], 'ready'>
   switch (kind) {
     case 'loading':
       return <LoadingPlaceholder text="Loading key status..." />;
-    case 'unsupported':
-      return (
-        <Text element="p" color="secondary">
-          Key management isn&apos;t available here.
-        </Text>
-      );
     case 'account_unusable':
       return (
         <Alert
@@ -97,6 +91,7 @@ function KeyStatus({ kind, onRetry }: { kind: Exclude<KeyState['kind'], 'ready'>
           </Button>
         </Alert>
       );
+    case 'unsupported':
     case 'denied':
       return null;
   }

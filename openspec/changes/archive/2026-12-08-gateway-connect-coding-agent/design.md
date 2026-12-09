@@ -10,7 +10,7 @@ Guide a catalog invoker from Grafana to a local Claude Code setup and let them m
 
 - Keep the navigation entry available to all app users. Render an explanation without making requests when the signed-in user lacks catalog invoke access. Treat an actual key API 403 as authoritative even if browser permissions looked sufficient.
 - Keep key management independent of which catalog the agent will use. Use the key API's metadata to label Create vs. Replace and to show created and last-used times. Warn before replacing and confirm before revoking. Refresh metadata after writes because POST returns no timestamps and a failed write can change key state.
-- Keep secrets in component state only. Surface a returned key once; offer a masked input for an existing service account token. The latter is the only setup path on a 501 unsupported response.
+- Keep secrets in component state only. Surface a returned key once; offer a masked input for an existing service account token. On a 501 unsupported response, show a token-only setup with no key management controls. Link to the required access and show the create-service-account shortcut only to users holding `serviceaccounts:create`. Wait for initial key status before rendering credential actions.
 - Use the selected catalog's slashless URL, the token as bearer auth, an empty API key, and model discovery opt-in. Render either shell-profile exports or the user settings file's environment block. Copy the original text independently of visual wrapping. Start and verify in Claude Code, not the browser.
 
 ## Risks / Trade-offs
