@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig, normalizeRequestSnapshot, type RequestSnapshot, type TestCase } from "./common.mts";
 import { replayBedrockFixture } from "./bedrock-framing.mts";
+import { isStreamingInput } from "./fixture-inventory.mts";
 import { sseFixtureResponse } from "./sse-fixture.mts";
 
 export function replayAdapter(provider: string) {
@@ -16,7 +17,12 @@ export function replayAdapter(provider: string) {
 }
 
 export function fixtureResponse(fixture: Buffer, provider: string, path: string): Buffer {
-  return replayAdapter(provider).framing === "bedrock" ? replayBedrockFixture(fixture, path) : sseFixtureResponse(fixture);
+  const { framing } = replayAdapter(provider);
+  if (path.endsWith(".sse")) {
+    if (framing !== "sse") throw new Error(`${provider} replay does not support raw SSE inputs: ${path}`);
+    return fixture;
+  }
+  return framing === "bedrock" ? replayBedrockFixture(fixture, path) : sseFixtureResponse(fixture);
 }
 
 export interface ReplayFixture {
@@ -37,22 +43,23 @@ export function replayRequestErrors(session: ReplaySession): string[] {
 }
 
 const unaryInput = "input.response.json";
-const singleInput = "input.chunks.txt";
 
 export function replayInputFiles(dir: string): string[] {
   const names = readdirSync(dir, { withFileTypes: true })
-    .filter(entry => entry.name === unaryInput || (entry.name.startsWith("input") && entry.name.endsWith(".chunks.txt")))
+    .filter(entry => entry.name === unaryInput || isStreamingInput(entry.name))
     .map(entry => {
       if (!entry.isFile()) throw new Error(`replay input ${join(dir, entry.name)} is not a regular file`);
       return entry.name;
     })
     .sort();
+  const suffix = names.some(name => name.endsWith(".sse")) ? ".sse" : ".chunks.txt";
+  const singleInput = "input" + suffix;
   if (names.includes(unaryInput) || names.includes(singleInput)) {
     if (names.length !== 1) throw new Error(`${names.includes(unaryInput) ? unaryInput : singleInput} cannot be combined with other replay inputs: ${names.join(", ")}`);
     return names;
   }
   if (!names.length) throw new Error(`no replay inputs found in ${dir}`);
-  const ordered = names.map((_, i) => `input-${i + 1}.chunks.txt`);
+  const ordered = names.map((_, i) => `input-${i + 1}${suffix}`);
   const missing = ordered.find(name => !names.includes(name));
   if (missing) throw new Error(`numbered replay inputs must be contiguous: missing ${missing} (found ${names.join(", ")})`);
   return ordered;

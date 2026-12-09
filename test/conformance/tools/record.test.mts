@@ -202,7 +202,7 @@ test("official relay waits for EOF and requires one terminal sentinel", { timeou
         finish.resolve();
         if (accepted) {
           assert.deepEqual(Buffer.from(await consumed), wire);
-          assert.deepEqual(captures, [payload]);
+          assert.deepEqual(captures, [wire]);
           assert.deepEqual(failures, []);
         } else {
           await assert.rejects(consumed);

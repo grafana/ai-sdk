@@ -44,7 +44,8 @@ export function loadChatCase(tc: TestCase, version: string) {
   const unary = config.operation === "generate";
   const count = chatExchangeCount(config);
   const multi = count > 1;
-  assert.deepEqual(files, unary ? ["input.response.json"] : multi ? Array.from({ length: count }, (_, index) => `input-${index + 1}.chunks.txt`) : ["input.chunks.txt"],
+  const suffix = files[0].endsWith(".sse") ? ".sse" : ".chunks.txt";
+  assert.deepEqual(files, unary ? ["input.response.json"] : multi ? Array.from({ length: count }, (_, index) => `input-${index + 1}${suffix}`) : [`input${suffix}`],
     `recorded inputs do not match the configured operation for ${tc.name}`);
   const request = chatRequestForRecording(config);
   assert.equal(model, config.model, "acquisition model differs from the config");

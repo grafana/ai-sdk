@@ -17,12 +17,14 @@ test("lists provider inputs recursively, including orphan directories", () => {
     mkdirSync(orphan, { recursive: true });
     writeFileSync(join(mapped, "input.chunks.txt"), "mapped");
     writeFileSync(join(orphan, "input-1.chunks.txt"), "orphan");
+    writeFileSync(join(orphan, "input-2.sse"), "raw SSE");
     writeFileSync(join(orphan, "input.response.json"), "unary");
     writeFileSync(join(orphan, "expected.jsonl"), "ignored");
 
     assert.deepEqual(listProviderInputFiles(root), [
       join(mapped, "input.chunks.txt"),
       join(orphan, "input-1.chunks.txt"),
+      join(orphan, "input-2.sse"),
       join(orphan, "input.response.json"),
     ]);
   } finally {

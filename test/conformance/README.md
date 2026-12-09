@@ -300,8 +300,9 @@ CONFORMANCE_PROFILE=openai-chat SCENARIO=openai-compatible/recorded/<new-case> m
 
 Replace `<new-case>` with the new case name. Do not rerecord an existing case
 to review it. The recorder admits only the declared bounded HTTPS exchanges.
-It preserves complete native unary JSON as `input.response.json`, or ordered
-stream data as `input.chunks.txt` or `input-<turn>.chunks.txt`. It publishes the
+It preserves complete native unary JSON as `input.response.json`, or original
+HTTP SSE bodies as `input.sse` or `input-<turn>.sse`. Existing `.chunks.txt`
+recordings remain unchanged and replayable. It publishes the
 inputs, sanitized `recorded-requests.jsonl`, observed `recorded-sdk.json`, and
 digest-bound `recording.json` as one fixture family.
 Use only approved public prompts. Local sensitive-content screening runs
@@ -482,7 +483,8 @@ test/conformance/
   PARITY.md                      # coverage map for parity-sensitive surfaces
   runner.go                      # shared: replay server, config loader, comparison
   tools/                         # TypeScript tooling
-    generate.mts                 # regenerate expected.jsonl from fixtures (no API keys)
+    generate.mts                 # CLI entry point for offline fixture generation
+    generate-fixtures.mts        # fixture generation implementation
     record.mts                   # capture new fixtures from real APIs (needs API keys)
     request-snapshots.mts         # check/regenerate synthetic request-target goldens
     validate-baseline.mts        # validate manifest/package version consistency
@@ -510,7 +512,8 @@ test/conformance/
     recorded/                    # events captured from real provider responses
       <test-name>/
         config.yaml              # includes prompt for provenance and re-recording
-        input.chunks.txt         # or input-1.chunks.txt, input-2.chunks.txt for multi-step
+        input.sse                # new SSE recordings; input-N.sse for multi-step
+                                 # legacy and Bedrock use .chunks.txt
         expected.jsonl
         expected-requests.jsonl
 ```
@@ -804,7 +807,8 @@ committing their snapshots; review generated targets for secrets.
 
 When a fixture needs another upstream-visible option, add the YAML field, wire
 it through to `StreamText` or `ToUIMessageStream` in `runner.go`, and mirror the
-same field in `generate.mts` / `record.mts`.
+field in `tools/common.mts` and the relevant scenario or recording path in
+`tools/scenario.mts` or `tools/record.mts`.
 
 ## Guide: Importing a Test from Upstream
 
@@ -973,13 +977,19 @@ After setup, provide the authorized key to the recording command only
 SCENARIO=<test-name> mise run record-conformance
 ```
 
-This makes a real API call, captures the response as `input.chunks.txt`,
-and generates `expected.jsonl` plus redacted `expected-requests.jsonl` from
-the same run.
+This makes a real API call and writes the response, `expected.jsonl`, and redacted
+`expected-requests.jsonl` from the same run. New SSE captures use `input.sse`
+(or `input-N.sse`) and replay byte for byte. They require a successful SDK run,
+a complete identity HTTP response, and a final LF-terminated blank line.
+A legal bare-CR ending or a comment tail without that blank line can be refused
+by the recorder. Bedrock and existing `.chunks.txt` fixtures are unchanged.
 
-### 4. Run the conformance test
+### 4. Regenerate offline and run the conformance test
+
+Generate the provider-part expectations before testing the fixture:
 
 ```bash
+pnpm --filter @ai-sdk/conformance-tools generate --scenario <test-name>
 mise run test-conformance
 ```
 
@@ -998,8 +1008,8 @@ mise run test-conformance
      custom base URL pointing at the replay server
    - Call `conformance.DiscoverTestCases` and `conformance.RunTestCase`
 
-3. Add the provider to `createModel()` in `tools/generate.mts` and
-   `tools/record.mts`.
+3. Add the provider to `createModel()` in `tools/direct-model.mts`, configure
+   its replay adapter in `tools/replay.mts`, and wire it into `tools/record.mts`.
 
 4. Add provider base URL to `PROVIDER_BASE_URLS` in `tools/record.mts`.
 

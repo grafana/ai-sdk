@@ -29,6 +29,7 @@ import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { convertToModelMessages, streamText, stepCountIs } from "ai";
 import { captureBedrockFixture } from "./bedrock-framing.mts";
+import { isStreamingInput } from "./fixture-inventory.mts";
 import { replayInputFiles } from "./replay.mts";
 import { discoverChatCases, checkChatExchanges } from "./gateway-inbound-scenarios.mts";
 import { acquisitionFiles, acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile, anthropicMessages, digest, officialProfile, officialProfileRoot, openAIChat, type OfficialProtocol } from "./official-profile.mts";
@@ -44,6 +45,8 @@ import {
   parseConfig,
   mockId,
   normalizeRequestSnapshot,
+  readParsedOutput,
+  requiredOutputError,
   writeRequestSnapshots,
 } from "./common.mts";
 
@@ -174,9 +177,10 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
             }
             const contentType = unary ? "application/json" : "text/event-stream";
             const encoding = proxyRes.headers["content-encoding"];
-            if (official && (status !== 200 || proxyRes.headers["content-range"] !== undefined ||
-                (encoding !== undefined && encoding.toLowerCase() !== "identity") ||
-                proxyRes.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() !== contentType)) {
+            const nativeResponse = status === 200 && proxyRes.headers["content-range"] === undefined &&
+              (encoding === undefined || encoding.toLowerCase() === "identity") &&
+              proxyRes.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() === contentType;
+            if (official && !nativeResponse) {
               errors.push("provider did not return a successful native response");
               proxyRes.destroy();
               clientRes.writeHead(502).end("Provider did not return a successful native response");
@@ -214,9 +218,8 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
                 catch { errors.push("provider did not return a complete native unary response"); clientRes.destroy(); return; }
                 clientRes.end(body);
                 return;
-              } else {
-                const lines = extractDataLines(body.toString("utf8"));
-                onResponse(currentIndex, Buffer.from(lines.join("\n") + "\n"));
+              } else if (proxyRes.complete && nativeResponse) {
+                onResponse(currentIndex, body);
               }
               clientRes.end();
             });
@@ -272,22 +275,9 @@ export function relayOfficialStream(upstream: IncomingMessage, sdk: ServerRespon
   upstream.on("end", () => {
     const body = Buffer.concat(chunks);
     try {
-      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body);
-      const blocks = text.split(/\r?\n\r?\n/);
-      if (/\r(?!\n)|(?:^|\n)\uFEFF/.test(text) || blocks.pop() !== "") throw new Error("unsupported Chat SSE framing");
-      const data = blocks.flatMap(block => {
-        const fields = block.split(/\r?\n/).filter(line => line === "data" || line.startsWith("data:"));
-        if (!fields.length) return [];
-        if (fields.length !== 1 || !fields[0].startsWith("data: ")) throw new Error("unsupported Chat SSE data event");
-        return [fields[0].slice(6)];
-      });
-      const isTerminal = (line: string) => terminal === "done" ? line === "[DONE]" : JSON.parse(line)?.type === terminal;
-      if (!upstream.complete || data.length < 2 || !isTerminal(data.at(-1)!) || data.findIndex(isTerminal) !== data.length - 1) {
-        throw new Error("expected one terminal SSE event");
-      }
-      const lines = terminal === "done" ? data.slice(0, -1) : data;
-      for (const line of lines) JSON.parse(line);
-      capture(Buffer.from(lines.join("\n") + "\n"));
+      if (!upstream.complete) throw new Error("incomplete HTTP response");
+      officialStreamValues(body, terminal);
+      capture(body);
       sdk.end(body);
     } catch {
       fail("official Chat stream did not complete native SSE capture");
@@ -312,12 +302,21 @@ function validateOfficialUnary(res: IncomingMessage, body: Buffer, provider: str
   }
 }
 
-function sseDataLines(sseBody: string): string[] {
-  return sseBody.split("\n").filter(line => line.startsWith("data: ")).map(line => line.slice(6).trim()).filter(Boolean);
-}
-
-function extractDataLines(sseBody: string): string[] {
-  return sseDataLines(sseBody).filter(line => line !== "[DONE]");
+function officialStreamValues(body: Buffer, terminal: OfficialProtocol["terminal"]): unknown[] {
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body);
+  const blocks = text.split(/\r?\n\r?\n/);
+  if (/\r(?!\n)|(?:^|\n)\uFEFF/.test(text) || blocks.pop() !== "") throw new Error("unsupported official SSE framing");
+  const data = blocks.flatMap(block => {
+    const fields = block.split(/\r?\n/).filter(line => line === "data" || line.startsWith("data:"));
+    if (!fields.length) return [];
+    if (fields.length !== 1 || !fields[0].startsWith("data: ")) throw new Error("unsupported official SSE data event");
+    return [fields[0].slice(6)];
+  });
+  const values = data.map(line => terminal === "done" && line === "[DONE]" ? null : JSON.parse(line) as unknown);
+  const terminalIndex = terminal === "done" ? data.indexOf("[DONE]") : values.findIndex(value =>
+    value !== null && typeof value === "object" && "type" in value && value.type === terminal);
+  if (values.length < 2 || terminalIndex !== values.length - 1) throw new Error("expected one terminal SSE event");
+  return values;
 }
 
 // makeBedrockFetchTap returns a fetch implementation that delegates to the
@@ -498,10 +497,9 @@ function normalizeRecordingSnapshot(
 export function commitRecording(dir: string, writeStagedFiles: (stageDir: string) => void, operation: "stream" | "acquisition" = "stream"): void {
   const stageDir = mkdtempSync(join(dir, ".recording-"));
   const backupDir = join(stageDir, "backup");
-  const managedFilePattern = /^(?:input(?:-\d+)?\.chunks\.txt|expected\.jsonl|expected-requests\.jsonl)$/;
-  const managed = (name: string) => operation === "acquisition"
-    ? acquisitionFiles.includes(name) || name === "input.response.json" || /^input(?:-\d+)?\.chunks\.txt$/.test(name)
-    : managedFilePattern.test(name);
+  const managed = (name: string) => /^input(?:-\d+)?\.(?:chunks\.txt|sse)$/.test(name) || (operation === "acquisition"
+    ? acquisitionFiles.includes(name) || name === "input.response.json"
+    : name === "expected.jsonl" || name === "expected-requests.jsonl");
   let removeStage = true;
 
   try {
@@ -520,12 +518,18 @@ export function commitRecording(dir: string, writeStagedFiles: (stageDir: string
       throw new Error("recording did not stage a complete fixture set", { cause });
     }
 
-    mkdirSync(backupDir);
-    const existing = readdirSync(dir);
-    if (operation === "acquisition" && existing.some(name => name !== "config.yaml" && name !== basename(stageDir))) {
+    const existing = readdirSync(dir, { withFileTypes: true });
+    if (operation === "acquisition" && existing.some(({ name }) => name !== "config.yaml" && name !== basename(stageDir))) {
       throw new Error("official acquisition requires a fresh case directory; refusing to replace evidence");
     }
-    const existingNames = existing.filter(managed);
+    if (existing.some(({ name }) => (name === "input.response.json" || isStreamingInput(name)) && !managed(name))) {
+      throw new Error(`${dir}: incompatible existing replay inputs`);
+    }
+    const managedEntries = existing.filter(entry => managed(entry.name));
+    const nonFile = managedEntries.find(entry => !entry.isFile());
+    if (nonFile) throw new Error(`${dir}: ${nonFile.name} is not a regular file`);
+    mkdirSync(backupDir);
+    const existingNames = managedEntries.map(entry => entry.name);
     const movedBackups: string[] = [];
     const committed: string[] = [];
     try {
@@ -570,7 +574,7 @@ export function commitRecording(dir: string, writeStagedFiles: (stageDir: string
   }
 }
 
-export async function recordTestCase(tc: TestCase, env = process.env): Promise<void> {
+export async function recordTestCase(tc: TestCase, env = process.env, target?: string): Promise<void> {
   const config = loadConfig(tc.dir);
   if (tc.provider === "openai-compatible" && Object.keys(config.headers ?? {}).some(name => name.toLowerCase() === "authorization")) {
     throw new Error("compatible recording does not accept Authorization overrides in fixture headers");
@@ -617,7 +621,7 @@ export async function recordTestCase(tc: TestCase, env = process.env): Promise<v
     waitForCaptures = tap.waitForCaptures;
   } else {
     proxy = await startRecordingProxy({
-      provider: tc.provider, target: compatible?.target,
+      provider: tc.provider, target: target ?? compatible?.target,
       onResponse: (index, body) => { fixtures.set(index, body); },
       onRequest: (index, request) => { requestSnapshots.set(index, normalizeRecordingSnapshot(request, resolved.replacements)); },
     });
@@ -694,8 +698,10 @@ export async function recordTestCase(tc: TestCase, env = process.env): Promise<v
     const chunks: unknown[] = [];
     const normalizeSourceId =
       tc.provider === "openai" ? createSourceIdNormalizer() : (chunk: unknown) => chunk;
+    let streamFailed = false;
     const collect = async () => {
       for await (const chunk of uiStream) {
+        streamFailed ||= chunk.type === "error" || chunk.type === "abort";
         chunks.push(normalizeSourceId(chunk));
       }
       await waitForCaptures();
@@ -705,8 +711,11 @@ export async function recordTestCase(tc: TestCase, env = process.env): Promise<v
 
     if (proxy?.errors.length) throw new Error(proxy.errors.join("; "));
     const arrived = proxy?.requestCount ?? requestSnapshots.size;
-    if (fixtures.size !== requestSnapshots.size || arrived !== requestSnapshots.size) {
-      throw new Error(`Recording observed ${arrived} arrivals, ${requestSnapshots.size} requests, and ${fixtures.size} responses`);
+    if (!fixtures.size || fixtures.size !== requestSnapshots.size || arrived !== requestSnapshots.size) {
+      throw new Error(`Captured ${fixtures.size} response(s) for ${requestSnapshots.size} request(s) (${arrived} arrivals)`);
+    }
+    if (proxy && (streamFailed || (await result.steps).some(step => step.finishReason === "error" || step.finishReason === "interrupted"))) {
+      throw new Error(`${tc.dir}: provider stream failed; no fixtures replaced`);
     }
     const sortedKeys = [...fixtures.keys()].sort((a, b) => a - b);
     for (let i = 0; i < sortedKeys.length; i++) {
@@ -717,6 +726,9 @@ export async function recordTestCase(tc: TestCase, env = process.env): Promise<v
 
     for (const key of sortedKeys) {
       const content = fixtures.get(key)!;
+      if (proxy && !/(?:\n\r?\n|\r\r\n)$/.test(content.subarray(-3).toString("latin1"))) {
+        throw new Error(`${tc.dir}: step ${key + 1}: recording requires a final LF-terminated blank line`);
+      }
       if (content.toString("utf8").trim() === "") {
         throw new Error(
           `Empty fixture captured for step ${key + 1} — the API likely returned an error`
@@ -731,16 +743,15 @@ export async function recordTestCase(tc: TestCase, env = process.env): Promise<v
     });
     const jsonl = chunks.map((c) => JSON.stringify(c)).join("\n") + "\n";
 
+    if (cfg.assertOutputValue) {
+      const assertionError = requiredOutputError(output ? await readParsedOutput(result) : undefined);
+      if (assertionError) throw assertionError;
+    }
     commitRecording(tc.dir, stageDir => {
-      if (sortedKeys.length === 1) {
-        writeFileSync(join(stageDir, "input.chunks.txt"), fixtures.get(sortedKeys[0])!);
-      } else {
-        for (let i = 0; i < sortedKeys.length; i++) {
-          writeFileSync(
-            join(stageDir, `input-${i + 1}.chunks.txt`),
-            fixtures.get(sortedKeys[i])!,
-          );
-        }
+      const suffix = proxy ? ".sse" : ".chunks.txt";
+      for (const key of sortedKeys) {
+        const name = sortedKeys.length === 1 ? "input" : `input-${key + 1}`;
+        writeFileSync(join(stageDir, name + suffix), fixtures.get(key)!);
       }
       writeRequestSnapshots(join(stageDir, "expected-requests.jsonl"), requests);
       writeFileSync(join(stageDir, "expected.jsonl"), jsonl);
@@ -960,7 +971,7 @@ export async function acquireOfficialCase({ tc, configBytes, protocol, model, ap
   const inputs = Array.from({ length: count }, (_, index) => {
     const input = responses.get(index);
     if (!input?.toString("utf8").trim() || !requests.get(index)) throw new AcquisitionError("official Chat native exchange was incomplete");
-    const name = count > 1 ? `input-${index + 1}.chunks.txt` : operation === "generate" ? "input.response.json" : "input.chunks.txt";
+    const name = count > 1 ? `input-${index + 1}.sse` : operation === "generate" ? "input.response.json" : "input.sse";
     return [name, input] as const;
   });
   const files = {
@@ -970,10 +981,8 @@ export async function acquireOfficialCase({ tc, configBytes, protocol, model, ap
   };
   for (const bytes of Object.values(files)) assertPublicRecordingContent(bytes.toString("utf8"), secrets);
   for (const [, input] of inputs) {
-    const raw = input.toString("utf8");
-    for (const value of operation === "generate" ? [raw] : raw.trimEnd().split("\n")) {
-      assertPublicRecordingContent(JSON.parse(value), secrets);
-    }
+    const values = operation === "generate" ? [JSON.parse(input.toString("utf8"))] : officialStreamValues(input, protocol.terminal);
+    assertPublicRecordingContent(values, secrets);
   }
   assertPublicRecordingContent([capture, [...requests.values()]], secrets);
   if (!readFileSync(configPath).equals(configBytes)) throw new AcquisitionError("recording config changed during acquisition");

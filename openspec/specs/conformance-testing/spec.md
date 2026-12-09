@@ -7,15 +7,15 @@ Define provider conformance fixture formats, provider-independent core UI lifecy
 ## Requirements
 
 ### Requirement: Fixture format
-Streaming provider response fixtures SHALL use `.chunks.txt` files with one JSON object per provider event, without SSE framing (`data:`, `event:`, blank lines). The replay server SHALL add transport framing without altering the fixture files. The same streaming fixture format SHALL be used for both upstream and recorded fixtures.
+Upstream and legacy streaming fixtures SHALL use `.chunks.txt` files with one JSON object per provider event and no wire framing. Replay SHALL add transport framing without altering the fixture files. New HTTP SSE captures SHALL use the verbatim SSE format.
 
 #### Scenario: Single-step fixture
 - **WHEN** a streaming test case has one provider response
-- **THEN** the fixture is stored as `input.chunks.txt` in the test case directory
+- **THEN** the fixture is stored as `input.chunks.txt` or `input.sse` in the test case directory
 
 #### Scenario: Multi-step fixture
 - **WHEN** a test case involves multiple `DoStream` calls (multi-step tool calling)
-- **THEN** each step's provider response is stored as `input-1.chunks.txt`, `input-2.chunks.txt`, etc. in the test case directory
+- **THEN** each step's provider response is stored in a contiguous numbered sequence, using the same suffix throughout
 
 #### Scenario: Fixture line format
 - **WHEN** a `.chunks.txt` fixture is read
@@ -23,7 +23,7 @@ Streaming provider response fixtures SHALL use `.chunks.txt` files with one JSON
 
 ### Requirement: Fixture categories
 
-The system SHALL support provider `upstream/` fixtures copied from Vercel AI SDK and locally controlled `recorded/` fixtures captured from real APIs or deterministically derived from captured payloads for transport failures that cannot be recorded reliably. Both SHALL share fixture format and `config.yaml` schema. `record.mts` SHALL operate only on `recorded/`; `generate.mts` SHALL operate on both.
+The system SHALL support provider `upstream/` fixtures copied from Vercel AI SDK and locally controlled `recorded/` fixtures captured from real APIs or deterministically derived from captured payloads for transport failures that cannot be recorded reliably. Both SHALL share the `config.yaml` schema. `record.mts` SHALL operate only on `recorded/`; `generate.mts` SHALL operate on both.
 
 #### Scenario: Upstream fixture
 - **WHEN** a fixture is copied from the Vercel AI SDK
@@ -197,15 +197,15 @@ Each provider-backed case SHALL contain `expected-requests.jsonl` capturing upst
 
 ### Requirement: TypeScript recording tool
 
-The system SHALL provide `test/conformance/tools/record.mts` to capture real API fixtures only in `recorded/`. It SHALL read `config.yaml`, proxy between upstream TypeScript SDK and the real API, run configured `streamText`, and save raw responses as `input-N.chunks.txt` and UIMessageChunk output as `expected.jsonl` in the case directory.
+The system SHALL provide `test/conformance/tools/record.mts` to capture real API fixtures only in `recorded/`. It SHALL read `config.yaml`, proxy between upstream TypeScript SDK and the real API, run configured `streamText`, and save responses in the provider fixture format and UIMessageChunk output as `expected.jsonl` in the case directory.
 
 #### Scenario: Recording a single-step test case
 - **WHEN** the recording tool runs a config with `maxSteps: 1`
-- **THEN** it captures one provider response as `input.chunks.txt` and the UIMessageChunk sequence as `expected.jsonl`
+- **THEN** it captures one provider response as `input.sse` (SSE) or `input.chunks.txt` (Bedrock) and the UIMessageChunk sequence as `expected.jsonl`
 
 #### Scenario: Recording a multi-step test case
 - **WHEN** the recording tool runs a config with tools and `maxSteps` > 1
-- **THEN** it captures each provider response in order as `input-1.chunks.txt`, `input-2.chunks.txt`, etc., and the full UIMessageChunk sequence as `expected.jsonl`
+- **THEN** it captures each provider response in order as `input-1.sse`, `input-2.sse`, etc. (or `.chunks.txt` for Bedrock), and the full UIMessageChunk sequence as `expected.jsonl`
 
 #### Scenario: Recording handles API errors
 - **WHEN** a provider API call fails during recording (auth error, rate limit, network error)
@@ -216,7 +216,7 @@ The system SHALL provide `test/conformance/tools/record.mts` to capture real API
 - **THEN** only the named test case is recorded
 
 ### Requirement: TypeScript generation tool
-`test/conformance/tools/generate.mts` SHALL regenerate expectations from existing `upstream/` and `recorded/` fixtures without live API calls. For streaming cases it SHALL read `config.yaml` and `input-*.chunks.txt`, serve the input through a local test server, run the upstream TypeScript SDK pipeline, and write the resulting UIMessageChunk sequence to `expected.jsonl`.
+`test/conformance/tools/generate.mts` SHALL regenerate expectations from existing `upstream/` and `recorded/` fixtures without live API calls. For streaming cases it SHALL read `config.yaml` and the response fixture files, serve the input through a local test server, run the upstream TypeScript SDK pipeline, and write the resulting UIMessageChunk sequence to `expected.jsonl`.
 
 #### Scenario: Regenerating expected output
 - **WHEN** the generation tool runs for a streaming test case with existing fixtures
@@ -244,15 +244,15 @@ The TypeScript conformance generation and recording tools SHALL capture provider
 
 ### Requirement: Go replay server
 
-The Go replay server in `test/conformance/runner.go` SHALL use `httptest.Server` to serve the fixture in the provider's transport format. For SSE streams, Go and TypeScript replay SHALL use `Content-Type: text/event-stream` and frame each event as `event: <type>\ndata: <json>\n\n`, taking the event type from its JSON `type`.
+The Go replay server in `test/conformance/runner.go` SHALL use `httptest.Server` to serve the fixture in the provider's transport format. For SSE streams, Go and TypeScript replay SHALL use `Content-Type: text/event-stream` and frame each legacy JSONL event as `event: <type>\ndata: <json>\n\n`, taking the event type from its JSON `type`.
 
 #### Scenario: Single-step SSE replay
 - **WHEN** the replay server receives a request for a single-step SSE streaming test case
-- **THEN** it serves `input.chunks.txt` with SSE framing and `Content-Type: text/event-stream`
+- **THEN** it serves `input.sse` verbatim or `input.chunks.txt` with SSE framing, both as `text/event-stream`
 
 #### Scenario: Multi-step replay
 - **WHEN** the replay server receives sequential requests for a multi-step test case
-- **THEN** it serves `input-1.chunks.txt` for the first request, `input-2.chunks.txt` for the second, etc.
+- **THEN** it serves input 1 for the first request, input 2 for the second, etc.
 
 #### Scenario: SSE framing
 - **WHEN** the replay server serves a fixture line `{"type":"message_start",...}`
@@ -264,7 +264,7 @@ The Go replay server in `test/conformance/runner.go` SHALL use `httptest.Server`
 
 ### Requirement: Replay request sequencing
 
-For multi-step cases, the replay server SHALL be stateful: serve `input-1.chunks.txt` for the first request, `input-2.chunks.txt` for the second, and so on. It SHALL return an HTTP error when fixtures are exhausted.
+For multi-step cases, the replay server SHALL serve numbered fixtures in request order. It SHALL return an HTTP error when fixtures are exhausted.
 
 #### Scenario: Replay request sequencing
 - **WHEN** a third request arrives when a case contains only two numbered input files
@@ -277,7 +277,7 @@ The Go runner SHALL validate the complete input layout for each discovered provi
 
 #### Scenario: Valid input layout
 - **WHEN** a case declares its replay operation
-- **THEN** unary replay SHALL use only `input.response.json` and streaming replay SHALL use `input.chunks.txt` alone or a contiguous numbered sequence starting at 1
+- **THEN** unary replay SHALL use only `input.response.json` and streaming replay SHALL use one unnumbered file or a contiguous sequence starting at 1, all using the same fixture format
 
 #### Scenario: Unserved response
 - **WHEN** replay uses only the first two responses of a three-input fixture
@@ -1389,3 +1389,14 @@ API version. Missing, stale or partial evidence SHALL fail verification.
 
 - **WHEN** a profile has no complete live acquisition or a case fails replay
 - **THEN** the harness SHALL report the missing or mismatched evidence and SHALL NOT call an offline control a live or mounted pass
+
+### Requirement: Verbatim SSE recording
+
+New HTTP SSE recordings SHALL save the original response body in `input.sse` or contiguous `input-N.sse` files. Go and TypeScript SHALL replay these bytes verbatim as `text/event-stream`. Legacy JSONL fixtures and Bedrock storage remain unchanged.
+
+#### Scenario: Recording eligibility
+
+- **WHEN** an identity SSE HTTP response completes, no SDK step fails or is interrupted, and the body ends with an LF-terminated blank line
+- **AND** when `assertOutputValue` is enabled, the pinned SDK produces a non-null parsed output
+- **THEN** the recorder stores the response bytes without rewriting event names, data, or delimiters
+- **ELSE** the recorder reports failure without replacing existing fixtures

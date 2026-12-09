@@ -116,14 +116,15 @@ test("replay frames SSE and Bedrock while retaining unary JSON", async () => {
 });
 
 test("shared replay serves only the active row and reports requests outside it", async () => {
-  const dir = (name: string) => {
+  const dir = (name: string, file: string, contents: string | Buffer) => {
     const path = mkdtempSync(join(tmpdir(), `replay-${name}-`));
     writeFileSync(join(path, "config.yaml"), "model: test\n");
-    writeFileSync(join(path, "input.chunks.txt"), `{"type":"${name}"}\n`);
+    writeFileSync(join(path, file), contents);
     return path;
   };
-  const first = { name: "first", dir: dir("first"), provider: "anthropic" };
-  const second = { name: "second", dir: dir("second"), provider: "anthropic" };
+  const raw = Buffer.from('\ufeff: comment\r\nevent: original\r\ndata: {\r\ndata: "n":9007199254740993}\r\n\r\ndata: [DONE]\n\n');
+  const first = { name: "first", dir: dir("first", "input.chunks.txt", '{"type":"first"}\n'), provider: "anthropic" };
+  const second = { name: "second", dir: dir("second", "input.sse", raw), provider: "anthropic" };
   const server = await startReplayServer("anthropic");
   const call = () => fetch(`${server.url}/v1/messages`, { method: "POST", body: '{"model":"test"}' });
   try {
@@ -135,7 +136,10 @@ test("shared replay serves only the active row and reports requests outside it",
     server.deactivate();
     assert.equal((await call()).status, 409);
     const b = server.activate("row-b", loadReplayFixture(second));
-    assert.match(await (await call()).text(), /second/);
+    const response = await call();
+    assert.equal(response.headers.get("content-type"), "text/event-stream");
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), raw);
+    assert.throws(() => loadReplayFixture({ ...second, provider: "bedrock" }), /does not support raw SSE/);
     server.deactivate();
     assert.equal(a.requestCount, 2);
     assert.equal(b.requestCount, 1);
@@ -165,5 +169,9 @@ test("replay inputs fail closed on mixed layouts and numbering gaps", () => {
   assert.throws(() => layout("input.response.json", "input.chunks.txt"), /cannot be combined/);
   assert.throws(() => layout("input.chunks.txt", "input-1.chunks.txt"), /cannot be combined/);
   assert.throws(() => layout("input-1.chunks.txt", "input-3.chunks.txt"), /missing input-2.chunks.txt/);
+  assert.deepEqual(layout("input-2.sse", "input-1.sse"), ["input-1.sse", "input-2.sse"]);
+  assert.throws(() => layout("input.sse", "input.chunks.txt"), /cannot be combined/);
+  assert.throws(() => layout("input.response.json", "input.sse"), /cannot be combined/);
+  assert.throws(() => layout("input-1.sse", "input-2.chunks.txt"), /missing input-2.sse/);
   assert.throws(() => layout("config.yaml"), /no replay inputs found/);
 });

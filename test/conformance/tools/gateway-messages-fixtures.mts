@@ -141,8 +141,9 @@ export function loadMessagesCase(tc: TestCase, version: string) {
   const protocol = messagesProtocolForRequest(request);
   const count = messagesExchangeCount(config);
   const unary = config.operation === "generate";
-  assert.deepEqual(files, unary ? ["input.response.json"] : count === 1 ? ["input.chunks.txt"] :
-    Array.from({ length: count }, (_, i) => `input-${i + 1}.chunks.txt`), "Messages recording files differ from declared operation and count");
+  const suffix = files[0].endsWith(".sse") ? ".sse" : ".chunks.txt";
+  assert.deepEqual(files, unary ? ["input.response.json"] : count === 1 ? [`input${suffix}`] :
+    Array.from({ length: count }, (_, i) => `input-${i + 1}${suffix}`), "Messages recording files differ from declared operation and count");
   assert.equal(model, request.model, "acquisition model differs from declared Messages input");
   const captures = checkDirectMessagesExchanges(config, observedSDK);
   const next = createMessagesContinuation(config);
