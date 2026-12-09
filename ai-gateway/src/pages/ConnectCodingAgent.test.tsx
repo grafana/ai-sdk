@@ -386,10 +386,17 @@ test('reloads metadata after a failed replacement that removed the previous key'
   expect(document.body).not.toHaveTextContent('upstream diagnostic');
 });
 
-test('explains what an admin must fix if the key account has unexpected roles', async () => {
-  view.mockRejectedValue({ status: 409, data: { code: 'account_unusable' } });
+test('explains what an admin must check when key creation returns account_unusable', async () => {
+  backend.post.mockRejectedValue({ status: 409, data: { code: 'account_unusable' } });
   render(<ConnectCodingAgent />);
-  expect(await screen.findByText(/unexpected roles on the coding-agent-<uid> service account/)).toBeInTheDocument();
+
+  await selectCatalog();
+  fireEvent.click(await screen.findByRole('button', { name: 'Create key' }));
+  expect(
+    await screen.findByText(
+      'Ask a Grafana administrator to check whether the coding-agent-<uid> service account is disabled or has unexpected roles.'
+    )
+  ).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Revoke' })).not.toBeInTheDocument();
 });
 
