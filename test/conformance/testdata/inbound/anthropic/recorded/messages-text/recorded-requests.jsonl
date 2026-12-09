@@ -1,0 +1,1 @@
+{"method":"POST","path":"/v1/messages","headers":{"anthropic-version":"2023-06-01","content-type":"application/json","x-api-key":"<redacted>"},"body":{"model":"claude-haiku-4-5-20251001","messages":[{"role":"user","content":[{"type":"text","text":"Say hello in a short sentence."}]}],"max_tokens":32,"stream":true}}
