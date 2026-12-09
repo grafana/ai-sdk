@@ -439,6 +439,9 @@ importers:
       '@ai-sdk/anthropic':
         specifier: 4.0.115
         version: 4.0.115(zod@4.6.7)
+      '@ai-sdk/gateway':
+        specifier: 4.0.163
+        version: 4.0.163(zod@4.6.7)
       '@ai-sdk/google-vertex':
         specifier: 5.0.155
         version: 5.0.155(supports-color@8.1.1)(zod@4.6.7)
@@ -460,6 +463,9 @@ importers:
       ai:
         specifier: 7.1.1
         version: 7.1.1(zod@4.6.7)
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
       yaml:
         specifier: ^2.7.0
         version: 2.9.1
