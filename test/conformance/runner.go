@@ -792,7 +792,7 @@ type ReplayServer struct {
 }
 
 func replayInputFiles(dir string, operation Operation) ([]string, error) {
-	const single = "input.chunks.txt"
+	suffix := ".chunks.txt"
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -800,12 +800,16 @@ func replayInputFiles(dir string, operation Operation) ([]string, error) {
 	var names []string
 	for _, entry := range entries {
 		name := entry.Name()
-		isStreamInput := strings.HasPrefix(name, "input") && strings.HasSuffix(name, ".chunks.txt")
+		isRawSSE := strings.HasPrefix(name, "input") && strings.HasSuffix(name, ".sse")
+		isStreamInput := isRawSSE || (strings.HasPrefix(name, "input") && strings.HasSuffix(name, ".chunks.txt"))
 		if name != replayUnaryInput && !isStreamInput {
 			continue
 		}
 		if !entry.Type().IsRegular() {
 			return nil, fmt.Errorf("replay input %s is not a regular file", filepath.Join(dir, name))
+		}
+		if isRawSSE {
+			suffix = ".sse"
 		}
 		names = append(names, name)
 	}
@@ -822,6 +826,7 @@ func replayInputFiles(dir string, operation Operation) ([]string, error) {
 	if hasUnary {
 		return nil, fmt.Errorf("stream replay cannot include %s", replayUnaryInput)
 	}
+	single := "input" + suffix
 	if slices.Contains(names, single) {
 		if len(names) != 1 {
 			return nil, fmt.Errorf("%s cannot be combined with other replay inputs: %v", single, names)
@@ -833,7 +838,7 @@ func replayInputFiles(dir string, operation Operation) ([]string, error) {
 	}
 	ordered := make([]string, len(names))
 	for i := range ordered {
-		name := fmt.Sprintf("input-%d.chunks.txt", i+1)
+		name := fmt.Sprintf("input-%d%s", i+1, suffix)
 		if !slices.Contains(names, name) {
 			return nil, fmt.Errorf("numbered replay inputs must be contiguous: missing %s (found %v)", name, names)
 		}
@@ -859,6 +864,12 @@ func NewReplayServerWithFraming(fixtureDir string, providerName string, framing 
 	}
 	if framing == nil {
 		framing = SSEFraming{}
+	}
+	if strings.HasSuffix(names[0], ".sse") {
+		if _, ok := framing.(SSEFraming); !ok {
+			return nil, fmt.Errorf("%s replay does not support raw SSE inputs", providerName)
+		}
+		framing = rawSSEFraming{}
 	}
 	rs := &ReplayServer{providerName: providerName, framing: framing}
 	for _, name := range names {

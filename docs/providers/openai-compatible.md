@@ -114,6 +114,13 @@ JSON. If you use `StreamText` or `GenerateText` to execute tools, the SDK core
 uses `{}` for blank arguments and rejects malformed nonblank arguments before
 execution.
 
+## Terminate streamed events with a blank line
+
+Compatible servers must end each SSE event with a blank line. A final
+`data:` frame without that delimiter is discarded, including any finish reason
+or usage it carries. If the stream otherwise ends cleanly without a finish
+reason or a prior terminal error, it reports a missing-finish error.
+
 ## Recognize refusals
 
 A refusal the server returns instead of content arrives as text, and a `stop`
