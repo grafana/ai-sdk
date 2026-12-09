@@ -1,0 +1,103 @@
+{
+  "reference": {
+    "client": "anthropic-node",
+    "version": "1.14.0"
+  },
+  "inputs": {
+    "config.yaml": "349eaa576a3d1177cfa29fdc0b967f01a2b99a0f94ab2d4f9efab2eb834db7b5",
+    "input.chunks.txt": "7c94a672f4d36327d748ce037280507b04bf2159808183b8f350b6cca0a07619",
+    "recorded-requests.jsonl": "d854854a44b60f7cb08abfd3b38969bc0e876767511f3de1c5e60e6f05211186",
+    "recorded-sdk.json": "8ffd0a19335028cb47229430df519cbf6ed033cd828a0b4852fae087c61081ad",
+    "recording.json": "86ab3e8324737307010ec3c192edc03589a7020c7ddd5a30b697bfe70f22ecad"
+  },
+  "capture": {
+    "completed": true,
+    "message": {
+      "model": "claude-haiku-4-5-20251001",
+      "id": "msg_011ChrhNBifRuieh7nGCHVVd",
+      "role": "assistant",
+      "stopReason": "max_tokens",
+      "stopSequence": null,
+      "usage": [
+        21,
+        8,
+        0,
+        0
+      ],
+      "content": [
+        {
+          "type": "text",
+          "text": "# DIY Cereal Box"
+        }
+      ]
+    },
+    "events": [
+      {
+        "type": "message_start"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": "#"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": " DI"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": "Y Cereal Box"
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta"
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/messages",
+        "credential": "bearer",
+        "status": 200,
+        "model": "claude-haiku-4-5-20251001"
+      }
+    ]
+  },
+  "nativeRequest": {
+    "method": "POST",
+    "path": "/v1/messages",
+    "headers": {
+      "anthropic-version": "2023-06-01",
+      "authorization": "<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "claude-haiku-4-5-20251001",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Write a paragraph about making a bookmark from a used cereal box."
+            }
+          ]
+        }
+      ],
+      "max_tokens": 8,
+      "stream": true
+    }
+  }
+}
