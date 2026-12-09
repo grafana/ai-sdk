@@ -29,6 +29,7 @@ const ISSUED_TOKEN = 'example-new-token';
 const UNSUPPORTED = { status: 501, data: { code: 'unsupported' } };
 const NO_ACCESS = 'Ask a Grafana administrator for the Editor role or, where available, the Model invoker role.';
 const REPLACE_WARNING = /stops the old one from working immediately.+without a key; try again/;
+const UNUSABLE_ACCOUNT_MESSAGE = 'Ask a Grafana administrator to check the coding-agent-<uid> service account.';
 
 const view = jest.fn();
 const list = jest.fn();
@@ -392,15 +393,11 @@ test('explains what an admin must check when key creation returns account_unusab
 
   await selectCatalog();
   fireEvent.click(await screen.findByRole('button', { name: 'Create key' }));
-  expect(
-    await screen.findByText(
-      'Ask a Grafana administrator to check whether the coding-agent-<uid> service account is disabled or has unexpected roles.'
-    )
-  ).toBeInTheDocument();
+  expect(await screen.findByText(UNUSABLE_ACCOUNT_MESSAGE)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Revoke' })).not.toBeInTheDocument();
 });
 
-test('stops offering an issued token if revocation reports unexpected account roles', async () => {
+test('stops offering an issued token if revocation reports account_unusable', async () => {
   view.mockResolvedValueOnce({ key: null }).mockResolvedValue({ key: KEY });
   backend.post.mockResolvedValue({ token: ISSUED_TOKEN });
   backend.delete.mockRejectedValue({ status: 409, data: { code: 'account_unusable' } });
@@ -411,7 +408,7 @@ test('stops offering an issued token if revocation reports unexpected account ro
   expect(await screen.findByRole('button', { name: 'Copy key' })).toBeEnabled();
   fireEvent.click(await within(yourKey()).findByRole('button', { name: 'Revoke' }));
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke key' }));
-  expect(await screen.findByText(/unexpected roles/)).toBeInTheDocument();
+  expect(await screen.findByText(UNUSABLE_ACCOUNT_MESSAGE)).toBeInTheDocument();
   expect(document.body).not.toHaveTextContent(ISSUED_TOKEN);
   expect(screen.queryByRole('tabpanel')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Use an existing token' })).toBeEnabled();

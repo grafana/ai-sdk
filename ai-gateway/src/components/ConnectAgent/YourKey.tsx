@@ -77,7 +77,7 @@ function KeyStatus({ kind, onRetry }: { kind: Exclude<KeyState['kind'], 'ready'>
     case 'account_unusable':
       return (
         <Alert
-          title="Ask a Grafana administrator to check whether the coding-agent-<uid> service account is disabled or has unexpected roles."
+          title="Ask a Grafana administrator to check the coding-agent-<uid> service account."
           severity="error"
           topSpacing={0}
           bottomSpacing={0}
