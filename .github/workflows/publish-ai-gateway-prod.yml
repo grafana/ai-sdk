@@ -1,0 +1,72 @@
+name: Publish AI Gateway plugin (prod)
+run-name: Publish AI Gateway plugin (prod) ${{ inputs.commit }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full SHA of the main commit to promote; its ops publication must have succeeded
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: ai-gateway-prod-publish
+  cancel-in-progress: false
+
+jobs:
+  source-ci:
+    name: Require source CI and ops publication
+    if: ${{ github.repository == 'grafana/ai-sdk' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+          version: "2026.5.4"
+          install_args: node
+          experimental: true
+
+      - name: Install locked release tooling
+        run: npm ci --prefix release/tooling --ignore-scripts
+
+      - name: Require successful source CI and ops publication for the commit
+        env:
+          GH_READ_TOKEN: ${{ github.token }}
+          GATEWAY_PROMOTED_COMMIT: ${{ inputs.commit }}
+          GATEWAY_PREVIOUS_PUBLICATION: ops
+        run: node release/tooling/gateway-publication-gate.mjs
+
+  publish:
+    name: Publish AI Gateway plugin to the production catalog
+    needs: source-ci
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      pull-requests: read
+    uses: grafana/plugin-ci-workflows/.github/workflows/cd.yml@ci-cd-workflows/v13.0.0
+    with:
+      branch: ${{ inputs.commit }}
+      release-reference-regex: '^[0-9a-f]{40}$'
+      environment: prod
+      scopes: grafana_cloud
+      plugin-directory: ai-gateway
+      plugin-version-suffix: ${{ inputs.commit }}
+      backend-build-target: buildPlugin
+      golangci-lint-version: "2.15.0"
+      run-plugin-validator: true
+      run-playwright: false
+      disable-github-release: true
+      disable-docs-publishing: true
+      trigger-argo: false

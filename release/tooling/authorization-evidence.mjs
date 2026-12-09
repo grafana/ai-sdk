@@ -29,16 +29,19 @@ export function verifyMergedIdentity(candidate, head) {
   assert.equal(head.commit.verification.reason, 'valid');
 }
 
-export async function successfulRun(github, workflow, event, sha, branch, jobs) {
+export async function successfulRun(github, workflow, event, sha, branch, jobs, { displayTitle } = {}) {
   const { data: definition } = await github.octokit.actions.getWorkflow({ ...REPO, workflow_id: workflow });
   const runs = await github.octokit.paginate(github.octokit.actions.listWorkflowRuns, {
-    ...REPO, workflow_id: definition.id, event, head_sha: sha, per_page: 100,
+    ...REPO, workflow_id: definition.id, event, branch, per_page: 100,
+    ...(displayTitle === undefined && { head_sha: sha }),
   });
-  const run = runs.filter(run => run.event === event && run.head_sha === sha && run.head_branch === branch)
+  const run = runs.filter(run => run.event === event && run.head_branch === branch &&
+    (displayTitle === undefined ? run.head_sha === sha : run.display_title === displayTitle))
     .sort((a, b) => b.id - a.id)[0];
   assert.ok(run, `missing ${workflow} at ${sha}`);
   assert.equal(run.workflow_id, definition.id);
   assert.equal(run.path, `.github/workflows/${workflow}`);
+  assert.match(run.head_sha ?? '', SHA);
   assert.equal(run.repository.id, REPOSITORY_ID);
   assert.equal(run.head_repository.id, REPOSITORY_ID);
   assert.equal(run.status, 'completed');
@@ -54,11 +57,11 @@ export async function successfulRun(github, workflow, event, sha, branch, jobs) 
     const matching = actualJobs.filter(job => job.name === name);
     assert.equal(matching.length, 1, `expected exactly one ${workflow}/${name}`);
     assert.equal(matching[0].run_id, run.id);
-    assert.equal(matching[0].head_sha, sha);
+    assert.equal(matching[0].head_sha, run.head_sha);
     assert.equal(matching[0].status, 'completed');
     assert.equal(matching[0].conclusion, 'success', `${workflow}/${name} must succeed`);
   }
-  return { id: run.id, attempt: run.run_attempt, workflowId: definition.id, headSha: sha };
+  return { id: run.id, attempt: run.run_attempt, workflowId: definition.id, headSha: run.head_sha };
 }
 
 export async function readinessArtifact(github, run) {

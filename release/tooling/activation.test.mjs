@@ -6,7 +6,7 @@ import { fixture, base, config } from './authorization-fixture.mjs';
 import { GATEWAY_PUBLICATION_JOBS, SOURCE_JOBS } from './authorization-evidence.mjs';
 import { activationContext, verifyProtections, waitForToolingCI, preparationTransport, prepareLibraries } from './activation.mjs';
 import { DEV_PUBLICATION_JOB, main as publicationGate, promotionCommit, publicationCommit, requireDevPublication,
-  requireSourceCI } from './gateway-publication-gate.mjs';
+  requirePromotion, requireSourceCI } from './gateway-publication-gate.mjs';
 import { REPOSITORY_ID } from './merged-candidates.mjs';
 
 const approval = { id: 1, updatedAt: '2026-10-22T00:00:00Z' };
@@ -381,4 +381,76 @@ test('Gateway promotion requires a successful dev publication of the same main c
     Object.assign(state, { runs: 1, conclusion: 'success', job: 'success', jobs: 1 }, change);
     await assert.rejects(requireDevPublication(github, sha), error, JSON.stringify(change));
   }
+});
+
+function opsPromotionFixture() {
+  const sha = 'c'.repeat(40);
+  const dispatchHead = 'd'.repeat(40);
+  const repo = { id: REPOSITORY_ID, full_name: 'grafana/ai-sdk' };
+  const ops = { id: 7, run_attempt: 2, workflow_id: 300,
+    path: '.github/workflows/publish-ai-gateway-ops.yml', event: 'workflow_dispatch',
+    head_sha: dispatchHead, head_branch: 'main', display_title: `Publish AI Gateway plugin (ops) ${sha}`,
+    repository: repo, head_repository: repo, status: 'completed', conclusion: 'success', check_suite_id: 9 };
+  const job = { name: 'Publish AI Gateway plugin to the ops catalog / Publish to catalog (ops)',
+    run_id: ops.id, head_sha: dispatchHead, status: 'completed', conclusion: 'success' };
+  const { github } = fixture({ sourceJobs: GATEWAY_PUBLICATION_JOBS });
+  const { getWorkflow } = github.octokit.actions;
+  const paginate = github.octokit.paginate;
+  const listCalls = [];
+  github.octokit.actions.getWorkflow = async params => {
+    if (params.workflow_id === 'publish-ai-gateway-ops.yml') return { data: { id: 300 } };
+    assert.equal(params.workflow_id, 'ci.yml');
+    return getWorkflow(params);
+  };
+  github.octokit.paginate = async (route, params) => {
+    if (route === github.octokit.actions.listWorkflowRuns) {
+      listCalls.push(params.workflow_id);
+      if (params.workflow_id === 300) {
+        assert.equal(params.event, 'workflow_dispatch');
+        assert.equal(params.branch, 'main');
+        assert.ok(!Object.hasOwn(params, 'head_sha'));
+        return [ops];
+      }
+    }
+    if (params.run_id === ops.id) {
+      assert.match(route, /attempts/);
+      assert.equal(params.attempt_number, 2);
+      return [job];
+    }
+    return paginate(route, params);
+  };
+  return { github, sha, ops, job, listCalls };
+}
+
+test('production promotion requires exact successful ops evidence independently of the dispatch head', async () => {
+  const { github, sha, ops, listCalls } = opsPromotionFixture();
+  assert.deepEqual(await requirePromotion(github, sha, 'ops'), {
+    source: { id: 100, attempt: 1, workflowId: 100, headSha: sha },
+    ops: { id: 7, attempt: 2, workflowId: 300, headSha: ops.head_sha },
+  });
+  assert.deepEqual(listCalls, [100, 300]);
+});
+
+test('production promotion rejects incomplete or unrelated evidence', async () => {
+  for (const [change, error] of [
+    [f => { f.ops.head_sha = f.sha; delete f.ops.display_title; }, /missing publish-ai-gateway-ops.yml/],
+    [f => { f.ops.display_title += ' extra'; }, /missing publish-ai-gateway-ops.yml/],
+    [f => { f.ops.head_branch = 'other'; }, /missing publish-ai-gateway-ops.yml/],
+    [f => { f.ops.event = 'push'; }, /missing publish-ai-gateway-ops.yml/],
+    [f => { f.ops.workflow_id = 301; }, /301/],
+    [f => { f.ops.head_repository = { id: 1 }; }, /1315458055/],
+    [f => { f.ops.status = 'in_progress'; }, /completed/],
+    [f => { f.ops.conclusion = 'failure'; }, /usable job evidence/],
+    [f => { f.job.conclusion = 'skipped'; }, /must succeed/],
+    [f => { f.job.head_sha = f.sha; }, /dddd/],
+  ]) {
+    const f = opsPromotionFixture();
+    change(f);
+    await assert.rejects(requirePromotion(f.github, f.sha, 'ops'), error);
+  }
+
+  const f = opsPromotionFixture();
+  f.github.octokit.actions.getWorkflow = async () => { throw new Error('missing source CI'); };
+  await assert.rejects(requirePromotion(f.github, f.sha, 'ops'), /missing source CI/);
+  await assert.rejects(requirePromotion(f.github, f.sha), /previous publication/);
 });

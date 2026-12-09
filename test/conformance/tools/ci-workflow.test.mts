@@ -17,11 +17,15 @@ const publishFile = "publish-ai-gateway-dev.yml";
 const sharedCD = /^grafana\/plugin-ci-workflows\/\.github\/workflows\/cd\.yml@ci-cd-workflows\/v\d+\.\d+\.\d+$/;
 const publishDocument = parseDocument(readFileSync(resolve(root, ".github/workflows", publishFile), "utf8"));
 assert.deepEqual(publishDocument.errors, []);
-const publishing = publishDocument.toJS() as { on: unknown; permissions: unknown; concurrency: unknown; jobs: typeof jobs };
+const publishing = publishDocument.toJS() as { "run-name"?: string; on: unknown; permissions: unknown; concurrency: unknown; jobs: typeof jobs };
 const promoteFile = "publish-ai-gateway-ops.yml";
 const promoteDocument = parseDocument(readFileSync(resolve(root, ".github/workflows", promoteFile), "utf8"));
 assert.deepEqual(promoteDocument.errors, []);
 const promoting = promoteDocument.toJS() as typeof publishing;
+const prodFile = "publish-ai-gateway-prod.yml";
+const prodDocument = parseDocument(readFileSync(resolve(root, ".github/workflows", prodFile), "utf8"));
+assert.deepEqual(prodDocument.errors, []);
+const production = prodDocument.toJS() as typeof publishing;
 const updaterImage = "us-docker.pkg.dev/grafanalabs-global/docker-deployment-tools-prod/updater";
 const versionsFile = "ksonnet/environments/appplugins/grafana-aigateway-app/versions.libsonnet";
 const runPin = (script: string, env: Record<string, string>) => {
@@ -297,7 +301,7 @@ describe("candidate-source workflow gates", () => {
       assert.equal(jobs[name]!.uses, undefined, `${name}: publication must not lengthen or cancel the required CI run`);
     }
     const workflows = resolve(root, ".github/workflows");
-    for (const file of readdirSync(workflows).filter((name) => name !== publishFile && name !== promoteFile)) {
+    for (const file of readdirSync(workflows).filter((name) => ![publishFile, promoteFile, prodFile].includes(name))) {
       assert.doesNotMatch(readFileSync(resolve(workflows, file), "utf8"), /plugin-ci-workflows/, `${file} must not publish the plugin`);
     }
   });
@@ -389,7 +393,12 @@ describe("candidate-source workflow gates", () => {
     assert.ok(gate.steps!.every((step) => step["continue-on-error"] !== true));
     const check = gate.steps!.at(-1)!;
     assert.equal(check.run, devGate.steps!.at(-1)!.run);
-    assert.deepEqual(check.env, { GH_READ_TOKEN: "${{ github.token }}", GATEWAY_PROMOTED_COMMIT: "${{ inputs.commit }}" });
+    assert.deepEqual(check.env, {
+      GH_READ_TOKEN: "${{ github.token }}",
+      GATEWAY_PROMOTED_COMMIT: "${{ inputs.commit }}",
+      GATEWAY_PREVIOUS_PUBLICATION: "dev",
+    });
+    assert.equal(promoting["run-name"], "Publish AI Gateway plugin (ops) ${{ inputs.commit }}");
     const gateScript = readFileSync(resolve(root, "release/tooling/gateway-publication-gate.mjs"), "utf8");
     assert.ok(gateScript.includes(`'${publishFile}'`), "the gate reads the dev publication workflow");
     assert.ok(gateScript.includes(`'${publishing.jobs.publish!.name} / Publish to catalog (dev)'`), "the gate requires the dev catalog job by its name");
@@ -409,6 +418,52 @@ describe("candidate-source workflow gates", () => {
       environment: "ops",
       "plugin-version-suffix": "${{ inputs.commit }}",
     }, "rebuild the promoted commit with the dev settings, so ops gets the version dev published");
+  });
+
+  it("publishes an ops-promoted SHA to the production catalog without requesting a deployment", () => {
+    assert.deepEqual(production.on, {
+      workflow_dispatch: {
+        inputs: {
+          commit: {
+            description: "Full SHA of the main commit to promote; its ops publication must have succeeded",
+            required: true,
+            type: "string",
+          },
+        },
+      },
+    });
+    assert.deepEqual(production.permissions, {});
+    assert.deepEqual(production.concurrency, { group: "ai-gateway-prod-publish", "cancel-in-progress": false });
+    assert.deepEqual(Object.keys(production.jobs).sort(), ["publish", "source-ci"]);
+
+    const gate = production.jobs["source-ci"]!;
+    const opsGate = promoting.jobs["source-ci"]!;
+    assert.equal(gate.if, opsGate.if);
+    assert.deepEqual(gate.permissions, opsGate.permissions);
+    assert.ok(gate.steps!.every((step) => step["continue-on-error"] !== true && step.if === undefined));
+    const check = gate.steps!.at(-1)!;
+    assert.equal(check.run, opsGate.steps!.at(-1)!.run);
+    assert.deepEqual(check.env, { ...opsGate.steps!.at(-1)!.env, GATEWAY_PREVIOUS_PUBLICATION: "ops" });
+    const gateScript = readFileSync(resolve(root, "release/tooling/gateway-publication-gate.mjs"), "utf8");
+    assert.ok(gateScript.includes(`'${promoteFile}'`));
+    assert.ok(gateScript.includes(`'${promoting.jobs.publish!.name} / Publish to catalog (ops)'`));
+
+    const job = production.jobs.publish!;
+    const ops = promoting.jobs.publish!;
+    assert.equal(job.needs, "source-ci");
+    assert.equal(job.if, undefined, "publication must not run when the gate fails or is skipped");
+    assert.equal(job.uses, ops.uses, "use the same pinned shared workflow as dev and ops");
+    assert.equal(job.steps, undefined);
+    assert.equal(job.secrets, undefined);
+    assert.notEqual(job["continue-on-error"], true);
+    assert.deepEqual(job.permissions, ops.permissions);
+    assert.deepEqual(job.with, {
+      ...ops.with,
+      environment: "prod",
+      "release-reference-regex": "^[0-9a-f]{40}$",
+      "disable-github-release": true,
+      "disable-docs-publishing": true,
+    });
   });
 
   it("requests a reviewed ops pin for exactly the promoted version", () => {

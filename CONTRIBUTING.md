@@ -649,6 +649,23 @@ SDK's Go module dependency graph.
   one-time grant and an existing staging pin in the deployment repository;
   without the grant the pin request fails after publishing. To roll staging
   back, promote an earlier commit.
+- **Gateway production catalog promotion:** start with a fresh `main` commit
+  published to dev, then run the ops promotion after its workflow starts
+  recording the promoted SHA in its run name. Dispatch the [production publish
+  workflow](.github/workflows/publish-ai-gateway-prod.yml) from `main` with that
+  same full SHA. The gate requires successful source CI and a successful ops
+  promotion for that SHA; a historical ops run without the SHA in its run name
+  does not count. The shared workflow rebuilds and signs the package, publishes
+  the same `<version>+<sha>` to production, and tolerates duplicates in dev and
+  ops. The shared workflow also uploads versioned and latest release artifacts.
+  A production catalog stub for `grafana-aigateway-app` with the Grafana Labs
+  signature level is a prerequisite. Publication does not change any pins
+  or start a deployment. Find the exact version in the production publish
+  summary and use it to request a separate rollout with the production-only
+  `grafana-aigateway-app-prod` template, after verifying that version in ops.
+  The rollout needs configured production waves and trigger permission. Verify
+  each wave's served version and authenticated requests before merging the next
+  wave's pin.
 
 Every `go.mod` replaces each first-party module in its
 build graph with that module's directory, so builds in this repository always use

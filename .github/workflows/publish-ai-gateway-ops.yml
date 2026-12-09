@@ -1,4 +1,5 @@
 name: Publish AI Gateway plugin (ops)
+run-name: Publish AI Gateway plugin (ops) ${{ inputs.commit }}
 
 on:
   workflow_dispatch:
@@ -42,6 +43,7 @@ jobs:
         env:
           GH_READ_TOKEN: ${{ github.token }}
           GATEWAY_PROMOTED_COMMIT: ${{ inputs.commit }}
+          GATEWAY_PREVIOUS_PUBLICATION: dev
         run: node release/tooling/gateway-publication-gate.mjs
 
   publish:

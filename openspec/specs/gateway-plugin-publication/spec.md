@@ -30,7 +30,7 @@ A published version SHALL be the Gateway `package.json` version followed by `+` 
 - **AND** the packaged `SOURCE_REVISION` SHALL be `<sha>`
 
 ### Requirement: Dev-only Grafana Cloud scope
-Publication on a `main` push SHALL target only the dev catalog, with the `grafana_cloud` scope, and SHALL produce a signed package. It SHALL NOT publish to the ops or prod catalogs, or create Git tags, GitHub releases or documentation releases. Apart from the dev version pin request, it SHALL NOT start or request a deployment of the plugin. Only a manual ops promotion publishes to the ops catalog.
+Publication on a `main` push SHALL target only the dev catalog, with the `grafana_cloud` scope, and SHALL produce a signed package. It SHALL NOT publish to the ops or prod catalogs, or create Git tags, GitHub releases or documentation releases. Apart from the dev version pin request, it SHALL NOT start or request a deployment of the plugin. Initial publication of a version to the ops catalog SHALL require manual ops promotion.
 
 #### Scenario: Catalog targets
 - **WHEN** a `main` push is published
@@ -54,7 +54,7 @@ Publications SHALL run one at a time, in push order. A newer `main` push SHALL s
 - **AND** the third commit SHALL be published after it, and the second SHALL NOT be published
 
 ### Requirement: Publication documentation
-Maintainer documentation SHALL describe how a `main` commit becomes a dev catalog version and reaches the dev environment, and how a maintainer promotes a dev-published commit to the ops catalog and ops environment. It SHALL cover the version format, scope, gates, version pins and one-time prerequisites, and how to roll dev or ops back to an earlier published version. It SHALL NOT name private infrastructure repositories.
+Maintainer documentation SHALL describe publication and rollout for dev and ops, and catalog-only production promotion. It SHALL cover version format, scopes, gates, pins, prerequisites and rollback for dev and ops. It SHALL NOT name private infrastructure repositories.
 
 #### Scenario: Maintainer looks up a commit's version
 - **WHEN** a maintainer follows the documentation for a merged commit
@@ -71,6 +71,10 @@ Maintainer documentation SHALL describe how a `main` commit becomes a dev catalo
 #### Scenario: Maintainer rolls back ops
 - **WHEN** a promoted version misbehaves in ops
 - **THEN** the documentation SHALL describe promoting an earlier dev-published commit or pinning an earlier ops version
+
+#### Scenario: Maintainer promotes to the production catalog
+- **WHEN** a maintainer wants to publish an ops-tested commit to the production catalog
+- **THEN** the documentation SHALL describe dispatching production publication with the exact ops-promoted SHA, finding the resulting version in the run, and requesting deployment separately
 
 ### Requirement: Dev version pin request
 After a version is published to the dev catalog, the publish workflow SHALL open one auto-merge pull request in the deployment repository that pins each dev environment wave, `dev0` and `dev1`, to exactly that version, replacing any earlier pin pull request that has not merged. It SHALL request the pin only while the published commit is the head of `main` and the version ends in `+` and that commit's SHA. Pull requests, forks and failed or skipped publications SHALL NOT request a pin.
@@ -182,3 +186,30 @@ The ops pin pull request SHALL NOT be set to merge automatically. A person SHALL
 #### Scenario: Ops pin awaits review
 - **WHEN** an ops pin pull request is opened and its checks pass
 - **THEN** it SHALL stay open until a person merges it
+
+### Requirement: Manual production catalog promotion
+A maintainer SHALL be able to publish the Gateway plugin to the production catalog only by manually dispatching production promotion from canonical `main` with the full SHA of a commit that passed the required source CI and plugin validation on a push to `main` and whose ops publication run succeeded. Ops evidence SHALL identify the promoted commit independently of the workflow dispatch head SHA and include a successful ops catalog publication job from the same run attempt.
+
+#### Scenario: Previously published commit is promoted
+- **WHEN** a maintainer dispatches production promotion for a source-checked commit with successful ops publication evidence for that commit
+- **THEN** the production catalog SHALL receive the signed `grafana_cloud` version with the same commit suffix and source revision as the ops version
+
+#### Scenario: Missing or unsuccessful evidence blocks production
+- **WHEN** required source checks are missing or unsuccessful, or the exact commit has no successful ops publication run with a successful ops catalog publication job
+- **THEN** the plugin SHALL NOT be published to the production catalog
+
+#### Scenario: Dispatch head is not publication evidence
+- **WHEN** an ops run's dispatch head is the requested commit but its run name does not identify that commit as the promoted input
+- **THEN** that run SHALL NOT satisfy the production gate
+
+#### Scenario: Invalid invocation blocks production
+- **WHEN** production promotion is invoked outside canonical `main`, by a non-dispatch event, or without a full commit SHA
+- **THEN** the plugin SHALL NOT be published to the production catalog
+
+### Requirement: Production publication does not deploy
+Production promotion SHALL use the pinned shared plugin workflow and serialize production runs without cancelling an active run. It SHALL NOT trigger deployment, change or request any version pin, create a tag or GitHub release, or publish documentation. The successful run SHALL expose the published version for a separate production rollout.
+
+#### Scenario: Catalog publication leaves rollout unchanged
+- **WHEN** production publication succeeds
+- **THEN** its run summary SHALL report the version to use for a separate rollout
+- **AND** publication SHALL leave all deployment pins unchanged and SHALL NOT start deployment

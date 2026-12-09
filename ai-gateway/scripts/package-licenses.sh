@@ -29,12 +29,21 @@ if (($#)); then
     shift 2
   done
   [[ -n "$dist" && -n "$frontend_root" && "$revision" =~ ^[0-9a-f]{40}$ ]] || fail "$usage"
-elif [[ "${GITHUB_ACTIONS:-}" == true && "$(git -C "$repo_root" rev-parse HEAD)" == "${GITHUB_SHA:-}" ]]; then
-  revision=$GITHUB_SHA
-  source_revision=$GITHUB_SHA
 fi
 
 [[ -f "$dist/plugin.json" && -f "$dist/module.js" ]] || fail "build the plugin package before packaging licenses"
+if [[ "$oss" == true && "${GITHUB_ACTIONS:-}" == true ]]; then
+  head=$(git -C "$repo_root" rev-parse HEAD)
+  version=$(jq -er '.version' "$dist/plugin.json")
+  if [[ "$version" =~ \+([0-9a-f]{40})$ ]]; then
+    [[ "${BASH_REMATCH[1]}" == "$head" ]] || fail "plugin version source revision does not match checkout HEAD"
+    revision=$head
+    source_revision=$head
+  elif [[ "$head" == "${GITHUB_SHA:-}" ]]; then
+    revision=$head
+    source_revision=$head
+  fi
+fi
 [[ -d "$frontend_root/ai-gateway/src" ]] || fail "expected a frontend workspace with ai-gateway/src"
 executable=$(jq -er '.executable | select(test("^[a-zA-Z0-9_-]+$"))' "$dist/plugin.json") || fail "plugin.json must name the backend executable"
 work=$(mktemp -d "$dist/.package-licenses.XXXXXX")

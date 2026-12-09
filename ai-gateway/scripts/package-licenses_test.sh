@@ -102,3 +102,28 @@ for arch in amd64 arm64; do
   grep -Fxq $'example.com/gateway\tlocal-unverified\t-' "$output/THIRD_PARTY_MODULES.txt"
   cmp "$gateway/NOTICE" "$output/modules/example.com/gateway@local-unverified/NOTICE"
 done
+
+git -C "$oss" init -q
+git -C "$oss" -c user.name=Test -c user.email=test@example.test -c commit.gpgsign=false commit -q --allow-empty -m fixture
+selected=$(git -C "$oss" rev-parse HEAD)
+dispatch=2222222222222222222222222222222222222222
+
+package_actions() {
+  jq -n --arg version "$1" '{executable: "example-backend", version: $version}' >"$gateway/dist/plugin.json"
+  GOWORK=off GITHUB_ACTIONS=true GITHUB_EVENT_NAME="$2" GITHUB_SHA="$3" bash "$gateway/scripts/package-licenses.sh"
+}
+
+package_actions "0.1.0+$selected" push "$selected"
+test "$(<"$gateway/dist/SOURCE_REVISION")" = "$selected"
+package_actions "0.1.0+$selected" workflow_dispatch "$dispatch"
+test "$(<"$gateway/dist/SOURCE_REVISION")" = "$selected"
+grep -Fxq "$(printf 'example.com/gateway\t%s\t-' "$selected")" "$gateway/dist/licenses/backend-linux_amd64/THIRD_PARTY_MODULES.txt"
+
+if package_actions "0.1.0+$dispatch" workflow_dispatch "$dispatch" >"$work/error" 2>&1; then
+  echo 'packager accepted a version suffixed with the dispatch SHA instead of checkout HEAD' >&2
+  exit 1
+fi
+grep -Fq 'plugin version source revision does not match checkout HEAD' "$work/error"
+
+package_actions '0.1.0' workflow_dispatch "$dispatch"
+grep -Fq 'local-unverified:' "$gateway/dist/SOURCE_REVISION"
