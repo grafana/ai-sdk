@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -87,6 +87,34 @@ test("audit treats config-only Messages as a missing acquisition, not an unknown
   assert.equal(result.messagesInboundCount, 1);
   assert.match(result.errors.join("\n"), /messages-pending:.*no replay inputs found/);
   assert.doesNotMatch(result.errors.join("\n"), /no recognized inbound acquisition profile/);
+});
+
+test("audits the genuine Messages acquisition independently of Chat", async t => {
+  const chat = "testdata/inbound/openai-compatible/recorded/chat-text";
+  const messages = "testdata/inbound/anthropic/recorded/messages-text";
+  for (const [name, mutate, error] of [
+    ["unchanged acquisition", (_dir: string) => {}, null],
+    ["missing Messages expectation", (dir: string) => rmSync(join(dir, messagesExpectedFile)), /expected-inbound-messages\.json/],
+    ["stale Messages expectation", (dir: string) => {
+      const file = join(dir, messagesExpectedFile);
+      const expectation = JSON.parse(readFileSync(file, "utf8"));
+      expectation.inputs["config.yaml"] = "stale";
+      writeFileSync(file, JSON.stringify(expectation));
+    }, /stale Messages acquisition digests/],
+    ["changed native input", (dir: string) => appendFileSync(join(dir, "input.chunks.txt"), "\n"), /live acquisition inputs did not match/],
+  ] as const) await t.test(name, t => {
+    const root = mkdtempSync(join(tmpdir(), "messages-evidence-audit-"));
+    t.after(() => rmSync(root, { force: true, recursive: true }));
+    for (const file of [chat, messages]) cpSync(join(import.meta.dirname, "..", file), join(root, file), { recursive: true });
+    mutate(join(root, messages));
+    const result = checkFixtureEvidence(root, "7.65.0", "1.14.0");
+    assert.equal(result.inboundCount, 1);
+    assert.equal(result.messagesInboundCount, 1);
+    if (error) {
+      assert.equal(result.errors.length, 1);
+      assert.match(result.errors[0], error);
+    } else assert.deepEqual(result.errors, []);
+  });
 });
 
 test("Messages expectation readers fail closed on missing, stale or linked evidence", t => {

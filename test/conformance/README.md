@@ -437,8 +437,10 @@ The profile preserves the native input, sanitized live request, observed SDK
 outcome and provenance separately from `expected-inbound-messages.json`.
 Mounted replay compares the independently generated expectation without
 rewriting the acquisition. `CONFORMANCE_CHECK=1` checks the expectation
-without writing. A config-only case fails the acquisition audit; it is not a
-skippable passing row.
+without writing. Required source validation checks the full Chat and Messages
+expectation inventories and runs one unfiltered mounted lane for both. A
+config-only case fails the acquisition audit; it is not a skippable passing
+row. The standalone Chat contract checks remain required.
 
 For text cases, `prompt` constructs explicit text blocks. To exercise the other
 supported form, use `messages` with string content; that string stays intact in

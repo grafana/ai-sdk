@@ -5,7 +5,7 @@ import { parse } from "yaml";
 import { runProviderWire } from "./gateway.mts";
 import { discoverMatrix } from "./gateway-matrix.mts";
 import { command } from "./gateway-runtime.mts";
-import { officialProfileRoot, profile } from "./official-profile.mts";
+import { anthropicMessages, officialProfileRoot, openAIChat } from "./official-profile.mts";
 import { inboundInventory, runInbound, type InboundRow } from "./gateway-inbound.mts";
 import { checkResults, scope, selectRows, selector, type Identity, type Result, type Selection } from "./gateway-conformance-report.mts";
 
@@ -77,7 +77,9 @@ async function main() {
   };
   const save = (name: string, value: unknown) => writeFileSync(join(output, name), redact(JSON.stringify(value, null, 2)) + "\n");
   const report = {
-    scope: scope(filter), filter, profile: rows.every(row => row.inboundAPI === "anthropic-messages") ? "anthropic-messages" : profile,
+    scope: scope(filter), filter,
+    profiles: [...new Set(rows.filter(row => row.lane === "inbound").map(row =>
+      row.inboundAPI === anthropicMessages.name ? anthropicMessages.name : openAIChat.name))],
     candidate: { revision: "unknown", checkoutStatus: "unknown" }, baseline,
     laneEvidence: {} as Record<string, unknown>, expectedRows: rows.map(row => row.id),
     rows: [] as Result[], errors: [] as string[],

@@ -1344,12 +1344,12 @@ independently, without modifying fixture inputs or expectations.
 
 ### Requirement: Required recorded Chat replay
 
-The Gateway CI worker SHALL verify the independent direct SDK expectations and run one complete offline recorded Chat replay on the candidate checkout. Its result SHALL contribute to required conformance without replacing the direct, ProviderWire, or standalone Chat checks.
+The Gateway CI worker SHALL verify the independent direct SDK expectations for the recorded Chat and Messages profiles and run one complete offline mounted inbound replay on the candidate checkout. Its result SHALL contribute to required conformance without replacing the direct, ProviderWire, or standalone Chat checks.
 
 #### Scenario: Required source candidates
 
 - **WHEN** CI validates a source pull request, a merge group, or a push to the default branch
-- **THEN** it checks every discovered recorded Chat expectation and runs the full mounted inbound lane without external provider credentials
+- **THEN** it checks every discovered recorded Chat and Messages expectation and runs the full mounted inbound lane once without external provider credentials
 - **AND** missing or stale expectations, failed replay, or an absent report prevent required conformance from passing
 - **AND** a filtered run does not satisfy the required check
 

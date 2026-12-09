@@ -625,7 +625,7 @@ describe("candidate-source workflow gates", () => {
     assert.match(mise.split("[deps.test]")[1]!.split(/\n\[/)[0]!, /run = "pnpm install --frozen-lockfile"/);
   });
 
-  it("requires one unfiltered offline Chat freshness check and replay", () => {
+  it("requires both offline freshness checks and one unfiltered replay", () => {
     const job = "gateway-conformance-test";
     const recorded = steps(job).find(step => step.id === "recorded-inbound");
     assert.ok(recorded);
@@ -646,7 +646,8 @@ describe("candidate-source workflow gates", () => {
     const allCommands = Object.keys(jobs).map(commands).join("\n");
     assert.equal(Array.from(allCommands.matchAll(/--lane inbound/g)).length, 1);
     assert.equal(Array.from(allCommands.matchAll(/CONFORMANCE_CHECK=1 pnpm --filter @ai-sdk\/conformance-tools generate/g)).length, 1);
-    assert.match(recorded.run!, /^unset SCENARIO\nCONFORMANCE_PROFILE=openai-chat CONFORMANCE_CHECK=1 pnpm --filter @ai-sdk\/conformance-tools generate\n/);
+    assert.match(recorded.run!, /^unset SCENARIO ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY OPENAI_COMPATIBLE_API_KEY\n/);
+    assert.match(recorded.run!, /for profile in openai-chat anthropic-messages; do\n  CONFORMANCE_PROFILE="\$profile" CONFORMANCE_CHECK=1 pnpm --filter @ai-sdk\/conformance-tools generate\ndone\n/);
     assert.doesNotMatch(recorded.run!, /install|mise run generate-conformance/);
     assert.match(recorded.run!, /mise run gateway-conformance -- --lane inbound --output "\$evidence"\n/);
     assert.doesNotMatch(recorded.run!, /--(?:row|scenario|backend|client|inbound-api)\b|secrets\.|record-conformance/);
@@ -660,11 +661,17 @@ describe("candidate-source workflow gates", () => {
     const script = steps("gateway-conformance-test").find(step => step.id === "recorded-inbound")!.run!;
     const stubs = `pnpm() {
   [[ "$*" == '--filter @ai-sdk/conformance-tools generate' ]] || return 99
-  [[ "$CONFORMANCE_PROFILE:$CONFORMANCE_CHECK:${"$"}{SCENARIO+x}" == openai-chat:1: ]] || return 99
-  return "$CHECK_EXIT"
+  [[ "$CONFORMANCE_CHECK:${"$"}{SCENARIO+x}:${"$"}{ANTHROPIC_API_KEY+x}:${"$"}{ANTHROPIC_AUTH_TOKEN+x}:${"$"}{OPENAI_API_KEY+x}:${"$"}{OPENAI_COMPATIBLE_API_KEY+x}" == 1::::: ]] || return 99
+  printf '%s\\n' "$CONFORMANCE_PROFILE" >> "$RUNNER_TEMP/trace"
+  case "$CONFORMANCE_PROFILE" in
+    openai-chat) return "$CHAT_EXIT";;
+    anthropic-messages) return "$MESSAGES_EXIT";;
+    *) return 99;;
+  esac
 }
 mise() {
   [[ "$*" == "run gateway-conformance -- --lane inbound --output $7" ]] || return 99
+  echo replay >> "$RUNNER_TEMP/trace"
   if [[ "$REPLAY_EXIT" != 0 ]]; then return "$REPLAY_EXIT"; fi
   mkdir "$7/conformance-test"
   case "$REPORT" in
@@ -677,20 +684,24 @@ mise() {
   fi
 }
 `;
-    for (const [check, replay, report, exit] of [
-      [7, 0, "full", 7], [0, 8, "full", 8],
-      [0, 0, "missing", 1], [0, 0, "empty", 1], [0, 0, "multiple", 1], [0, 0, "full", 0],
+    for (const [chat, messages, replay, report, exit] of [
+      [7, 0, 0, "full", 7], [0, 9, 0, "full", 9], [0, 0, 8, "full", 8],
+      [0, 0, 0, "missing", 1], [0, 0, 0, "empty", 1], [0, 0, 0, "multiple", 1], [0, 0, 0, "full", 0],
     ] as const) {
       const dir = mkdtempSync(join(tmpdir(), "recorded-inbound-ci-"));
       try {
         const output = join(dir, "step-output");
         const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", stubs + script], {
-          env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, SCENARIO: "should-not-filter", CHECK_EXIT: String(check), REPLAY_EXIT: String(replay), REPORT: report },
+          env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, SCENARIO: "should-not-filter",
+            ANTHROPIC_API_KEY: "dummy-must-be-unset", ANTHROPIC_AUTH_TOKEN: "dummy-must-be-unset", OPENAI_API_KEY: "dummy-must-be-unset",
+            OPENAI_COMPATIBLE_API_KEY: "dummy-must-be-unset", CHAT_EXIT: String(chat), MESSAGES_EXIT: String(messages), REPLAY_EXIT: String(replay), REPORT: report },
           encoding: "utf8",
         });
         assert.ifError(result.error);
         assert.equal(result.status, exit, result.stderr);
-        if (check !== 0) assert.equal(existsSync(output), false);
+        const trace = ["openai-chat", ...(chat === 0 ? ["anthropic-messages"] : []), ...(chat === 0 && messages === 0 ? ["replay"] : [])];
+        assert.deepEqual(readFileSync(join(dir, "trace"), "utf8").trim().split("\n"), trace);
+        if (chat !== 0 || messages !== 0) assert.equal(existsSync(output), false);
         else {
           const evidence = readFileSync(output, "utf8").trim().slice("evidence=".length);
           assert.equal(relative(dir, evidence).startsWith("recorded-inbound-"), true);
