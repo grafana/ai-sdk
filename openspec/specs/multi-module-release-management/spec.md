@@ -152,7 +152,6 @@ of Go module activation and SHALL NOT gate it.
 
 - **WHEN** plugin delivery does not complete
 - **THEN** independently verified Go modules can still publish when release automation is enabled
-- **AND** catalog publication follows the independent `gateway-plugin-publication` capability
 
 ### Requirement: Publishable module validation
 
