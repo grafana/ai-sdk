@@ -322,7 +322,7 @@ or cross-dialect translation. The legacy Chat gate remains required.
 
 ### Official Anthropic Messages acquisition
 
-The first Messages profile calls `POST https://api.anthropic.com/v1/messages`
+The Messages profile calls `POST https://api.anthropic.com/v1/messages`
 with the pinned official Node SDK and explicitly requests `anthropic-version:
 2023-06-01`. It does not test the SDK's newer default. The SDK connects only
 to the local recording proxy, which verifies the actual method, path, version,
@@ -456,10 +456,12 @@ SDK's tool call and ID. On the supported Haiku 4.5 and Sonnet 4.6 profiles with
 client function tools, the SDK explicitly requests the same
 `structured-outputs-2025-11-13` beta used by the native provider. The recorder
 checks and preserves the observed beta header; the text-only profile sends no
-beta. These configurations only enable acquisition. A
-successful live text recording alone does not prove unary or tool cases; each
-needs its own genuine capture and mounted results. Intentional failures,
-cancellation, deployed Grafana and Claude Code support are separate evidence.
+beta. The recorded cases cover streamed text, unary history, token-limit and
+stop-sequence finishes, reversed results for parallel tool calls, dependent
+tool arguments, and a declared tool-error recovery. The recovery case is a
+client-managed continuation, not an automatic retry. Parallel calls do not
+establish interleaved SSE blocks. Intentional provider failures, cancellation,
+deployed Grafana and Claude Code support remain separate evidence.
 
 For a new Messages case, `providerOptions.anthropic-messages` can declare a
 bounded native `max_tokens`, `stop_sequences`, and the `stopReason` that must
