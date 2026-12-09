@@ -1,0 +1,19 @@
+{
+  "profile": "anthropic-messages",
+  "source": "live",
+  "origin": "https://api.anthropic.com",
+  "client": {
+    "name": "anthropic-node",
+    "version": "1.14.0"
+  },
+  "model": "claude-haiku-4-5-20251001",
+  "protocolHeaders": {
+    "anthropic-version": "2023-06-01"
+  },
+  "inputs": {
+    "config.yaml": "5dd72fb84ef43d8ef38c08d45c90db9a0a9a99af35d3739f6c66014ce8d3e6da",
+    "input.response.json": "c88185a0595eadcaa38b84d83606f597fd72dce80a9c6b296443e6e652aaec63",
+    "recorded-requests.jsonl": "1e3ec4fa026668b05a49d77565eaa4ad362e0a1b97f9ce30a464a586c93c6ebc",
+    "recorded-sdk.json": "144185ea9ea8c924b6afd46664b2e09480a1d74d5e746325c8447d077f588fd6"
+  }
+}

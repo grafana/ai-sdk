@@ -1,0 +1,32 @@
+{
+  "completed": true,
+  "message": {
+    "model": "claude-haiku-4-5-20251001",
+    "id": "msg_011ChrhBddaiASURcjfnNz8r",
+    "role": "assistant",
+    "stopReason": "end_turn",
+    "stopSequence": null,
+    "usage": [
+      55,
+      14,
+      0,
+      0
+    ],
+    "content": [
+      {
+        "type": "text",
+        "text": "The notebook cover is blue and its bookmark is yellow."
+      }
+    ]
+  },
+  "events": [],
+  "requests": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "credential": "bearer",
+      "status": 200,
+      "model": "claude-haiku-4-5-20251001"
+    }
+  ]
+}
