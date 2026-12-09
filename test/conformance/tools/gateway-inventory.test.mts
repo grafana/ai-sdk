@@ -6,7 +6,7 @@ import test from "node:test";
 import { discoverGatewayInventory } from "./gateway-conformance.mts";
 import { scope } from "./gateway-conformance-report.mts";
 
-const deps = { openai: "7.65.0", "@ai-sdk/gateway": "4.0.163" };
+const deps = { openai: "7.65.0", "@anthropic-ai/sdk": "1.14.0", "@ai-sdk/gateway": "4.0.163" };
 const wireID = "providerwire/openai-compatible/recorded/chat-text/go";
 const inboundID = "inbound/openai-compatible/recorded/chat-text/openai-chat-completions/openai-node";
 
@@ -15,7 +15,7 @@ function inventory(t: test.TestContext) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const gateway = join(root, "gateway");
   mkdirSync(gateway);
-  writeFileSync(join(gateway, "go.mod"), "require (\n\tgithub.com/openai/openai-go/v3 v3.108.0\n)\n");
+  writeFileSync(join(gateway, "go.mod"), "require (\n\tgithub.com/openai/openai-go/v3 v3.108.0\n\tgithub.com/anthropics/anthropic-sdk-go/v2 v2.15.0\n)\n");
   writeFileSync(join(root, "go.mod"), "require (\n\tgithub.com/grafana/ai-sdk/providers/grafana v0.1.0\n)\n");
   const casePath = "openai-compatible/recorded/chat-text";
   mkdirSync(join(root, casePath), { recursive: true });
@@ -45,11 +45,12 @@ test("inbound inventory does not require ProviderWire fixtures", t => {
   rmSync(join(root, "openai-compatible"), { recursive: true });
   rmSync(join(root, "go.mod"));
   mkdirSync(inboundPath, { recursive: true });
+  mkdirSync(join(root, "testdata/inbound/anthropic/recorded/messages-text"), { recursive: true });
   const lane = { lane: "inbound" } as const;
   const byLane = discoverGatewayInventory(root, gateway, deps, lane);
   assert.equal(scope(lane), "full-lane");
   assert.equal(byLane.wireRows.length, 0);
-  assert.equal(byLane.rows.length, 2);
+  assert.deepEqual(byLane.rows.map(row => row.client).sort(), ["anthropic-go", "anthropic-node", "openai-go", "openai-node"]);
   assert.ok(byLane.rows.every(row => row.lane === "inbound"));
   const id = { id: inboundID };
   assert.equal(scope(id), "filtered");
