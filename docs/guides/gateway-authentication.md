@@ -459,7 +459,9 @@ key. It does not check whether Grafana still lets the key invoke models. POST
 returns the new token once; save it securely and send it as the Grafana bearer
 token on catalog requests. DELETE revokes the key. Neither mutation takes a
 body. The account has basic role None, the model invoker role and access to the
-Gateway app. The key isn't restricted to one catalog. Namespace inference still
+Gateway app. An unexpected assigned role, including a hidden role, blocks key
+management. A disabled account blocks rotation but can still show and revoke
+its token. The key isn't restricted to one catalog. Namespace inference still
 follows the existing policy for service accounts: configured models on
 self-hosted Grafana, or request-supplied provider keys on Grafana Cloud.
 

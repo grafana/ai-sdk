@@ -82,6 +82,9 @@ func TestGrafanaClient_RolesUnsupported(t *testing.T) {
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, method+" /api/access-control/users/4/roles", r.Method+" "+r.URL.Path)
+				if !tc.addRole {
+					assert.Equal(t, "true", r.URL.Query().Get("includeHidden"))
+				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.body)

@@ -23,7 +23,9 @@ func TestGateway_CodingAgentKeyManagement(t *testing.T) {
 		noAccount      = `{"serviceAccounts":[]}`
 		account        = `{"id":7,"name":"coding-agent-alice","role":"None"}`
 		found          = `{"totalCount":1,"serviceAccounts":[` + account + `]}`
+		foundDisabled  = `{"totalCount":1,"serviceAccounts":[{"id":7,"name":"coding-agent-alice","role":"None","isDisabled":true}]}`
 		foundWrongRole = `{"totalCount":1,"serviceAccounts":[{"id":7,"name":"coding-agent-alice","role":"Editor"}]}`
+		unusable       = `{"code":"account_unusable","message":"the coding-agent service account cannot be used for this operation"}`
 		list           = `[{"id":9,"created":"2026-10-01T12:04:00Z"}]`
 	)
 	steps := []struct {
@@ -40,9 +42,12 @@ func TestGateway_CodingAgentKeyManagement(t *testing.T) {
 		{request: "GET " + tokens, response: `[]`},
 		{request: "POST " + tokens, response: `{"id":9,"key":"synthetic-new-key"}`},
 		{request: "GET " + search, response: found},
+		{request: "GET " + roles, response: `[{"name":"custom:unexpected","hidden":true}]`},
+		{request: "GET " + search, response: foundDisabled},
+		{request: "GET " + search, response: foundDisabled},
 		{request: "GET " + roles, response: `[{"name":"fixed:aigateway.ext.grafana.app:aigateway:modelinvoker"}]`},
 		{request: "GET " + tokens, response: list},
-		{request: "GET " + search, response: found},
+		{request: "GET " + search, response: foundDisabled},
 		{request: "GET " + roles, response: `[]`},
 		{request: "GET " + tokens, response: list},
 		{request: "DELETE " + tokens + "/9", response: `{}`},
@@ -64,6 +69,9 @@ func TestGateway_CodingAgentKeyManagement(t *testing.T) {
 		assert.Equal(t, "Bearer synthetic-managed", r.Header.Get("Authorization"))
 		if r.URL.Path == search {
 			assert.Equal(t, "coding-agent-alice", r.URL.Query().Get("query"))
+		}
+		if r.URL.Path == roles && r.Method == http.MethodGet {
+			assert.Equal(t, "true", r.URL.Query().Get("includeHidden"))
 		}
 		if step.body != "" {
 			body, err := io.ReadAll(r.Body)
@@ -88,10 +96,12 @@ func TestGateway_CodingAgentKeyManagement(t *testing.T) {
 	}{
 		{http.MethodGet, `{"key":null}`, 200},
 		{http.MethodPost, `{"token":"synthetic-new-key"}`, 201},
+		{http.MethodPost, unusable, 409},
+		{http.MethodPost, unusable, 409},
 		{http.MethodGet, `{"key":{"createdAt":"2026-10-01T12:04:00Z","lastUsedAt":null}}`, 200},
 		{http.MethodDelete, "", 204},
 		{http.MethodDelete, "", 204},
-		{http.MethodPost, `{"code":"account_unusable","message":"the coding-agent service account has an unexpected name or role"}`, 409},
+		{http.MethodPost, unusable, 409},
 		{http.MethodPost, `{"code":"grafana_error","message":"Grafana could not manage the coding-agent key"}`, 502},
 	} {
 		request, err := http.NewRequestWithContext(t.Context(), tc.method, url+"?user=bob&accountId=42", nil)

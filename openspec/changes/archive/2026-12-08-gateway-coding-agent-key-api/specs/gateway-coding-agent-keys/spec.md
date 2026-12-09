@@ -17,12 +17,18 @@ The Gateway SHALL expose GET, POST and DELETE on `/apis/aigateway.ext.grafana.ap
 
 ### Requirement: Least-privilege issuance and rotation
 
-The Gateway SHALL use a Grafana service account with basic role None, the model invoker fixed role and the Gateway-only app-access role. It SHALL refuse accounts with another basic or assigned role. On create it SHALL add missing roles, remove no roles, and delete existing tokens before minting a non-expiring replacement. POST SHALL return the token once with 201 and `Cache-Control: no-store`. The Gateway SHALL NOT store or log the minted token and SHALL audit each successful create.
+The Gateway SHALL require basic role None and only the model invoker and Gateway app-access roles, including when checking hidden assignments. On create it SHALL add missing roles without removals and delete existing tokens before minting a non-expiring replacement. POST SHALL return the token once with 201 and `Cache-Control: no-store`. The Gateway SHALL NOT store or log the token and SHALL audit successful creation.
 
 #### Scenario: Rotation
 
 - **WHEN** an authorized user successfully creates a key
 - **THEN** the response SHALL contain the new credential as `{"token":"…"}` and previously listed tokens SHALL no longer work
+
+#### Scenario: Disabled account retains existing keys
+
+- **WHEN** the caller requests creation for a disabled service account
+- **THEN** the Gateway SHALL return 409 `account_unusable` without changing any role assignment or token
+- **AND** view and revoke SHALL remain available if the account otherwise meets the requirements
 
 #### Scenario: Overlapping creates
 

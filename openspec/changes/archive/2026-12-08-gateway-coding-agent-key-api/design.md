@@ -6,7 +6,7 @@ The pinned Vercel Gateway client (`@ai-sdk/gateway` 4.0.163) consumes credential
 
 Use GET, POST and DELETE on the same namespaced route. Grafana checks catalog invoke access via the declared `modelcatalogs/messages:get` permission before invoking the Gateway. The Gateway accepts only a verified user identity in the authorized namespace, including a user represented by a verified delegated identity. Use the user's UID to derive `coding-agent-<user UID>`; no request data selects an account or token. Grafana's browser CSRF middleware covers these routes.
 
-Check the exact service account name, basic role None and the assigned roles before using the account. Add only missing roles on create. Refuse unexpected roles rather than repair them. This check cannot be atomic with an administrator editing the account in Grafana. Catalog-grants and app access are evaluated by Grafana when the credential is used.
+Check the exact service account name, basic role None and directly assigned roles, including hidden assignments, before using the account. Add only missing roles on create and refuse unexpected roles rather than repair them. A disabled account refuses create before any token is deleted; view still reports token state and revoke can still remove tokens. This check cannot be atomic with an administrator editing the account in Grafana. Catalog-grants and app access are evaluated by Grafana when the credential is used.
 
 ## Rotation
 

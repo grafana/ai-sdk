@@ -14,8 +14,8 @@ const basicRoleNone = "None"
 var (
 	// ErrPermissionDenied means the issuer cannot serve the requested namespace.
 	ErrPermissionDenied = errors.New("coding agent keys: permission denied")
-	// ErrAccountUnusable means the account does not match the required identity or roles.
-	ErrAccountUnusable = errors.New("coding agent keys: service account has an unexpected name or role")
+	// ErrAccountUnusable means the account does not meet the operation's requirements.
+	ErrAccountUnusable = errors.New("coding agent keys: unusable service account")
 	// ErrUnsupported means the environment cannot issue coding-agent keys.
 	ErrUnsupported = errors.New("coding agent keys: unsupported")
 )
@@ -34,10 +34,11 @@ type Grafana interface {
 	DeleteToken(context.Context, int64, int64) error
 }
 
-// Account is the identity and basic role of a Grafana service account.
+// Account is the identity, basic role and status of a Grafana service account.
 type Account struct {
 	ID         int64
 	Name, Role string
+	Disabled   bool
 }
 
 // Key is the public metadata for the current token.
@@ -90,7 +91,7 @@ func (s *Service) account(ctx context.Context, namespace, uid string, create boo
 			return nil, Account{}, err
 		}
 	}
-	if account.ID < 1 || account.Name != name || account.Role != basicRoleNone {
+	if account.ID < 1 || account.Name != name || account.Role != basicRoleNone || (create && account.Disabled) {
 		return nil, Account{}, ErrAccountUnusable
 	}
 	roles, err := api.Roles(ctx, account.ID)

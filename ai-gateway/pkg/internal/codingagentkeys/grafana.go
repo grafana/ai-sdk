@@ -95,7 +95,7 @@ func (g *grafanaClient) FindAccount(ctx context.Context, name string) (Account, 
 			if found.ID != 0 || matched.ID < 1 {
 				return Account{}, ErrAccountUnusable
 			}
-			found = Account{ID: matched.ID, Name: matched.Name, Role: matched.Role}
+			found = Account{ID: matched.ID, Name: matched.Name, Role: matched.Role, Disabled: matched.IsDisabled}
 		}
 		if page*perPage >= result.TotalCount || len(result.ServiceAccounts) == 0 {
 			return found, nil
@@ -110,11 +110,12 @@ func (g *grafanaClient) CreateAccount(ctx context.Context, name string) (Account
 		return Account{}, err
 	}
 	a := resp.GetPayload()
-	return Account{ID: a.ID, Name: a.Name, Role: a.Role}, nil
+	return Account{ID: a.ID, Name: a.Name, Role: a.Role, Disabled: a.IsDisabled}, nil
 }
 
 func (g *grafanaClient) Roles(ctx context.Context, id int64) ([]string, error) {
-	resp, err := g.api.AccessControl.ListUserRoles(access_control.NewListUserRolesParamsWithContext(ctx).WithUserID(id))
+	resp, err := g.api.AccessControl.ListUserRoles(access_control.NewListUserRolesParamsWithContext(ctx).
+		WithUserID(id).WithIncludeHidden(new(true)))
 	if isStatus(err, http.StatusNotFound) {
 		return nil, ErrUnsupported
 	}

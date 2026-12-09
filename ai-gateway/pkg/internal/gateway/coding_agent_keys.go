@@ -106,7 +106,7 @@ func writeCodingAgentKeyError(w http.ResponseWriter, err error) {
 	case errors.Is(err, codingagentkeys.ErrPermissionDenied):
 		status, code, message = http.StatusForbidden, "permission_denied", "coding-agent key access denied"
 	case errors.Is(err, codingagentkeys.ErrAccountUnusable):
-		status, code, message = http.StatusConflict, "account_unusable", "the coding-agent service account has an unexpected name or role"
+		status, code, message = http.StatusConflict, "account_unusable", "the coding-agent service account cannot be used for this operation"
 	case errors.Is(err, codingagentkeys.ErrUnsupported):
 		status, code, message = http.StatusNotImplemented, "unsupported", "coding-agent key management is not supported here"
 	}
