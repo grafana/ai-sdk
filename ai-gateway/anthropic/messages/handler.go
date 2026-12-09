@@ -1,5 +1,6 @@
 // Package messages adapts an Anthropic Messages API subset to the shared
-// Gateway execution runtime.
+// Gateway execution runtime, and serves the model list that Anthropic clients
+// use to discover the models a catalog serves.
 package messages
 
 import (

@@ -92,7 +92,7 @@ func TestCatalogAvailableModels_ParentAndConfiguration(t *testing.T) {
 	listings := service.NewCatalogHealthChecker(nil, outbound.CustomEndpoints{})
 	notFound := http.NotFoundHandler()
 	handler, err := newHandler(gatewayauth.AccessPolicy{}, newTestTelemetry(t), productionRoutes(
-		notFound, notFound, notFound, notFound, catalogHealth(listings), catalogAvailableModels(listings),
+		notFound, notFound, notFound, notFound, catalogHealth(listings), catalogAvailableModels(listings), notFound,
 	))
 	require.NoError(t, err)
 	for _, tc := range []struct {

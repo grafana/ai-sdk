@@ -23,7 +23,7 @@ test("generator runs from a symlinked CLI path but not on import", async t => {
   const cli = run(join(tools, "generate.mts"), "--scenario", scenario);
   assert.ifError(cli.error);
   assert.equal(cli.status, 1, cli.stderr);
-  assert.match(cli.stderr, new RegExp(`No test cases matching: ${scenario}`));
+  assert.match(cli.stderr, /No test cases found/);
 
   const imported = run("--input-type=module", "--eval", 'await import("./generate-fixtures.mts")',
     "--", "import-probe", "--scenario", scenario);
@@ -117,7 +117,7 @@ test("records and replays SSE bytes without replacing evidence after failure", a
 
   const extra = join(dir, "input\n.chunks.txt");
   await writeFile(extra, "{}\n");
-  await assert.rejects(generateExpected(scenario), /missing regular replay input/);
+  await assert.rejects(generateExpected(scenario), /cannot be combined with other replay inputs/);
   await assert.rejects(recordTestCase(scenario, target), /incompatible existing replay inputs/);
   await rm(extra);
   assert.deepEqual(await Promise.all(files.map(file => readFile(join(dir, file)))), before);
@@ -150,16 +150,16 @@ test("records and replays SSE bytes without replacing evidence after failure", a
 
   await rename(join(dir, "input.sse"), join(dir, "input-1.sse"));
   await writeFile(join(dir, "input-3.sse"), before[0]);
-  await assert.rejects(generateExpected(scenario), /missing regular replay input input-2.sse/);
+  await assert.rejects(generateExpected(scenario), /numbered replay inputs must be contiguous: missing input-2\.sse/);
   await rename(join(dir, "input-3.sse"), join(dir, "input-2.sse"));
   await writeFile(join(dir, "expected.jsonl"), "prior UI evidence\n");
   await writeFile(join(dir, "expected-requests.jsonl"), "prior request evidence\n");
-  await assert.rejects(generateExpected(scenario), /replay consumed 1 of 2 response fixtures/);
+  await assert.rejects(generateExpected(scenario), /replay consumed 1 of 2 inputs/);
   assert.equal(await readFile(join(dir, "expected.jsonl"), "utf8"), "prior UI evidence\n");
   assert.equal(await readFile(join(dir, "expected-requests.jsonl"), "utf8"), "prior request evidence\n");
   await writeFile(join(dir, "config.yaml"), "model: locally-mocked\nprompt: changed\noperation: generate\n");
   await writeFile(join(dir, "input.response.json"), "{}\n");
-  await assert.rejects(generateExpected(scenario), /unary replay requires only input.response.json/);
+  await assert.rejects(generateExpected(scenario), /input\.response\.json cannot be combined with other replay inputs/);
 });
 
 test("rejects unusable Responses captures before replacing evidence", async t => {

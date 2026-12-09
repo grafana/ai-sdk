@@ -54,15 +54,18 @@ const model = createGoogleVertexAnthropic({
 })(input.model);
 
 let output;
+let providerMetadata;
 if (input.stream) {
   const result = await model.doStream(input.options);
   const parts = [];
   for await (const part of result.stream) parts.push(part);
   output = parts;
 } else {
-  const { content, finishReason, usage, warnings } = await model.doGenerate(input.options);
+  const result = await model.doGenerate(input.options);
+  const { content, finishReason, usage, warnings } = result;
+  providerMetadata = result.providerMetadata;
   output = { content, finishReason, usage, warnings };
 }
 assert.equal(tokenCalls, 1, "Vertex must use the fixture bearer token generator");
 assert.equal(requests.length, 1, "Vertex must make exactly one inference request");
-console.log(JSON.stringify({ request: requests[0], output }));
+console.log(JSON.stringify({ request: requests[0], output, providerMetadata }));
