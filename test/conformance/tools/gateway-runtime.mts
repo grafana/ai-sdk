@@ -31,6 +31,10 @@ const provisioningMount = "/etc/grafana/provisioning";
 
 export type Run = typeof command;
 
+export function buildModuleEvidence(output: string) {
+  return output.split("\n").slice(1).filter(line => /^\s*(path|mod|dep|=>|build\s+(vcs\.|GOOS=|GOARCH=|-race=))/.test(line));
+}
+
 export async function fileSHA256(path: string) {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);

@@ -10,7 +10,7 @@ import { chatAlias, chatAPI, checkBackendBearer, checkChatExchanges, discoverCha
   loadChatCase, loadChatExpectation, type ChatExpectation } from "./gateway-inbound-scenarios.mts";
 import type { RequestSnapshot, TestCase } from "./common.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
-import { command, fileSHA256 } from "./gateway-runtime.mts";
+import { buildModuleEvidence, command, fileSHA256 } from "./gateway-runtime.mts";
 import { rowResult, type Identity, type Result } from "./gateway-conformance-report.mts";
 import { addRowErrors, invokeClient, runRows, type Execution } from "./gateway-row.mts";
 import { runChatExchanges, verifyChatReferenceVersion, type ChatCapture, type DriverInput } from "./gateway-chat-client.mts";
@@ -147,10 +147,6 @@ function checkedRequests(session: ReplaySession) {
 
 export function checkInboundRequests(expected: ChatExpectation["nativeRequest"], session: ReplaySession) {
   compareChatRequests(expected, checkedRequests(session));
-}
-
-export function buildModuleEvidence(output: string) {
-  return output.split("\n").slice(1).filter(line => /^\s*(path|mod|dep|=>|build\s+(vcs\.|GOOS=|GOARCH=|-race=))/.test(line));
 }
 
 export async function runInbound(
