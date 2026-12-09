@@ -328,12 +328,109 @@ with the pinned official Node SDK and explicitly requests `anthropic-version:
 to the local recording proxy, which verifies the actual method, path, version,
 and public payload before forwarding one bounded request.
 
-Use an approved credential scope and a fresh config-only case for recording.
+#### Messages connectivity and recovery runbook
+
+Run dependency setup from the repository root with provider credentials unset.
+The recorder dials the provider with `node:https`. On hosts requiring a proxy,
+invoke the pinned Node binary with `--use-env-proxy` so that native HTTPS uses
+the host's `HTTPS_PROXY` and `NO_PROXY`. Leave those variables inherited; do not
+print proxy settings, headers, or credentials. Keep normal TLS verification and
+do not follow redirects, retry failures, or disable TLS checks.
+
+```bash
+# From the repository root, before any credential grant.
+git diff --quiet HEAD && test -z "$(git status --porcelain)" || exit 1
+env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u OPENAI_API_KEY \
+  -u OPENAI_COMPATIBLE_API_KEY mise deps install --only test || exit 1
+nodebin=$(mise which node) || exit 1
+git rev-parse HEAD
+"$nodebin" --version
+```
+
+Run this single **credential-free** connectivity check only when authorized,
+using `nodebin` from the previous block. Expect HTTP 405. That establishes only
+that the HEAD request reached an HTTP responder; it does not test authentication
+or inference. Stop on any other result and report it without following redirects.
+
+```bash
+sha=$(git rev-parse HEAD) || exit 1
+test -z "$(git status --porcelain)" || exit 1
+printf 'sha=%s\nstarted_utc=%s\n' "$sha" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+"$nodebin" --version
+rc=0
+env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u OPENAI_API_KEY \
+  -u OPENAI_COMPATIBLE_API_KEY -u NODE_OPTIONS -u NODE_USE_ENV_PROXY \
+  -u NODE_DEBUG -u NODE_TLS_REJECT_UNAUTHORIZED \
+  "$nodebin" --use-env-proxy --input-type=module -e '
+    import { request } from "node:https";
+    const req = request("https://api.anthropic.com/v1/messages", {
+      method: "HEAD", rejectUnauthorized: true, signal: AbortSignal.timeout(15_000),
+    }, res => {
+      console.log(`http_status=${res.statusCode ?? "unreported"}`);
+      res.resume();
+      if (res.statusCode !== 405) process.exitCode = 1;
+    });
+    req.on("error", error => {
+      const code = /^[A-Z0-9_]{1,32}$/.test(error.code ?? "") ? ` (${error.code})` : "";
+      console.error(`http_status=unreported; provider connection failed${code}`);
+      process.exitCode = 1;
+    });
+    req.end();
+  ' || rc=$?
+printf 'finished_utc=%s\nexit=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$rc"
+```
+
+A passing HEAD does **not** authorize recording. Wait for new explicit approval
+of the exact clean checkout and named case, in addition to the independent
+pre-live review and dummy-only preflight. Only then use Chat's normal one-use
+approval and the already installed recorder below. Do not run dependency setup
+inside the grant or repeat a request after an approval, connection, or HTTP
+failure. Do not run with shell tracing enabled.
+
+```bash
+# From the repository root, only after the separate live approval.
+(
+  set +x
+  test -z "$(git status --porcelain)" || exit 1
+  sha=$(git rev-parse HEAD) || exit 1
+  nodebin=$(mise which node) || exit 1
+  cd test/conformance/tools || exit 1
+  scenario=anthropic/recorded/messages-text
+  case_dir="../testdata/inbound/$scenario"
+  before=$(LC_ALL=C ls -A "$case_dir") || exit 1
+  test "$before" = config.yaml || { echo 'Case is not config-only; stop.'; exit 1; }
+  printf 'sha=%s\ncase=%s\nfiles_before=%s\n' "$sha" "$scenario" "$before"
+  "$nodebin" --version
+  printf 'started_utc=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  rc=0
+  chat-secret ai-sdk-conformance-anthropic -- env \
+    -u CONFORMANCE_PROFILE -u NODE_OPTIONS -u NODE_USE_ENV_PROXY \
+    -u NODE_DEBUG -u NODE_TLS_REJECT_UNAUTHORIZED -u ANTHROPIC_CUSTOM_HEADERS \
+    -u ANTHROPIC_AUTH_TOKEN -u OPENAI_API_KEY -u OPENAI_COMPATIBLE_API_KEY \
+    "$nodebin" --use-env-proxy --import tsx ./record.mts \
+      --profile anthropic-messages --scenario anthropic/recorded/messages-text || rc=$?
+  printf 'finished_utc=%s\nexit=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$rc"
+  after=$(LC_ALL=C ls -A "$case_dir") || exit 1
+  printf 'files_after:\n%s\nfiles_added:\n' "$after"
+  printf '%s\n' "$after" | awk 'NF && $0 != "config.yaml"'
+  if [ "$rc" -ne 0 ] && [ "$after" = config.yaml ]; then
+    echo 'No acquisition files created.'
+  fi
+  exit "$rc"
+)
+```
+
+Record `provider_http_status` from the recorder whether or not acquisition
+succeeds. It reports the status observed on the native connection, even if a
+200 is followed by failed SDK or post-capture validation. If there is no status
+line or it says `unreported`, record the sanitized connection error, if any;
+do not infer an HTTP or auth failure. Neither the status line nor the file
+listing prints response bodies, headers, or authorization values.
+
 Unset the credential before independent generation:
 
 ```bash
-mise run record-conformance -- --profile anthropic-messages --scenario anthropic/recorded/<new-case>
-CONFORMANCE_PROFILE=anthropic-messages SCENARIO=anthropic/recorded/<new-case> mise run generate-conformance
+CONFORMANCE_PROFILE=anthropic-messages SCENARIO=anthropic/recorded/messages-text mise run generate-conformance
 ```
 
 The profile preserves the native input, sanitized live request, observed SDK

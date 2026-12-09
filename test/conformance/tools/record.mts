@@ -940,7 +940,15 @@ export async function acquireOfficialCase({ tc, configBytes, protocol, model, ap
     }
     assertPublicRecordingContent(result, secrets);
     return result;
-  }).finally(proxy.close);
+  }).finally(async () => {
+    try { await proxy.close(); }
+    finally {
+      if (protocol.name === anthropicMessages.name) {
+        const status = proxy.providerStatus;
+        console.log(`provider_http_status=${status !== undefined && status >= 100 && status <= 599 ? status : "unreported"}`);
+      }
+    }
+  });
   if (proxy.requestCount !== count || responses.size !== count || requests.size !== count) {
     throw new AcquisitionError("official Chat capture did not complete exactly the declared native exchanges");
   }

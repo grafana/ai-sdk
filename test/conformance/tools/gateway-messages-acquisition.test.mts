@@ -11,6 +11,7 @@ import { captureMessages, messagesAPIVersion, messagesPath, messagesRecordingMod
   messagesRequestForRecording } from "./gateway-messages-client.mts";
 import { anthropicMessages as protocol } from "./official-profile.mts";
 import { acquireOfficialCase, startRecordingProxy } from "./record.mts";
+import { loadReplayFixture } from "./replay.mts";
 
 function publicRequest() {
   return messagesRequestForRecording({ model: messagesRecordingModel, prompt: "Say hello in a short sentence.", maxRetries: 0 });
@@ -160,6 +161,7 @@ test("test-only unary Messages relay preserves the complete imported JSON entity
 
 test("Messages acquisition blocks a sensitive invocation before calling the SDK or saving evidence", async t => {
   const egress = preventNetwork(t);
+  const log = t.mock.method(console, "log", () => {});
   const dir = mkdtempSync(join(tmpdir(), "messages-acquisition-negative-"));
   t.after(() => rmSync(dir, { force: true, recursive: true }));
   const configBytes = Buffer.from(`model: ${messagesRecordingModel}\nprompt: Say hello in a short sentence.\n`);
@@ -172,4 +174,35 @@ test("Messages acquisition blocks a sensitive invocation before calling the SDK 
   }), /sensitive-content guard/);
   assert.equal(egress.mock.callCount(), 0);
   assert.deepEqual(readdirSync(dir), ["config.yaml"]);
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [["provider_http_status=unreported"]]);
+});
+
+test("Messages recording reports native HTTP 200 even if the SDK observation fails validation", async t => {
+  const fixtureDir = join(import.meta.dirname, "../anthropic/recorded/simple-text");
+  const fixture = loadReplayFixture({ dir: fixtureDir, name: "anthropic/recorded/simple-text", provider: protocol.provider });
+  const egress = t.mock.method(https, "request", (_options: https.RequestOptions, response: (message: Readable) => void) => new Writable({
+    write(_chunk, _encoding, done) { done(); },
+    final(done) {
+      response(Object.assign(Readable.from([fixture.responses[0]]), { complete: true, statusCode: 200, headers: { "content-type": "text/event-stream" } }));
+      done();
+    },
+  }));
+  syncBuiltinESMExports();
+  t.after(() => { egress.mock.restore(); syncBuiltinESMExports(); });
+  const log = t.mock.method(console, "log", () => {});
+  const dir = mkdtempSync(join(tmpdir(), "messages-invalid-sdk-"));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const configBytes = Buffer.from(`model: ${messagesRecordingModel}\nprompt: Say hello in a short sentence.\n`);
+  writeFileSync(join(dir, "config.yaml"), configBytes);
+  await assert.rejects(acquireOfficialCase({ tc: { dir, name: "anthropic/recorded/test-invalid-sdk", provider: protocol.provider },
+    configBytes, protocol, model: messagesRecordingModel, apiKey: key, client: { name: "anthropic-node", version: "1.14.0" }, operation: "stream", count: 1,
+    execute: invoke => invoke(publicRequest(), async (input, signal) => {
+      const result = await captureMessages(input, signal);
+      assert.equal(result.completed, true, "test-only SDK consumed the replay response");
+      return { completed: false };
+    }),
+  }), /did not complete a live native exchange/);
+  assert.equal(egress.mock.callCount(), 1, "the only HTTPS call was intercepted");
+  assert.deepEqual(readdirSync(dir), ["config.yaml"]);
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [["provider_http_status=200"]]);
 });
