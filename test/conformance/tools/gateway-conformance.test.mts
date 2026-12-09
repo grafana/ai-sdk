@@ -16,7 +16,7 @@ import { generateChatExpectation } from "./gateway-generate-inbound.mts";
 import { startReplayServer, type ReplaySession } from "./replay.mts";
 const root = resolve(import.meta.dirname, "../testdata/inbound");
 const pins = { "openai-go": "go-test-pin", "openai-node": JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).dependencies.openai };
-const [go, node] = inboundInventory(root, pins).filter(row => row.scenario.endsWith("/chat-text"));
+const [go, node] = inboundInventory(root, pins);
 const recording = loadChatCase(go.tc, pins["openai-node"]);
 const { nativeRequest: request, capture } = loadChatExpectation(recording, pins["openai-node"]);
 function passed(row: Result | typeof go): Result {
@@ -196,6 +196,7 @@ test("correct text cannot mask missing or duplicate terminal reasons", () => {
   assert.throws(() => checkChatCapture({ ...capture, finishes: [] }), /terminal choice/);
   assert.throws(() => checkChatCapture({ ...capture, finishes: [...capture.finishes, ...capture.finishes] }), /terminal choice/);
   assert.throws(() => checkChatCapture({ ...capture, completed: false }), /did not complete/);
+  assert.throws(() => checkChatCapture({ ...capture, usage: [{ ...capture.usage[0], total: 99 }] }), /invalid Chat usage/);
 });
 
 test("a second native request with an incomplete body cannot pass the inbound oracle", async () => {

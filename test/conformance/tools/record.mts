@@ -41,6 +41,7 @@ import {
   buildTools,
   createSourceIdNormalizer,
   loadConfig,
+  parseConfig,
   mockId,
   normalizeRequestSnapshot,
   writeRequestSnapshots,
@@ -89,8 +90,11 @@ export async function startRecordingProxy({ provider, onResponse, onRequest, tar
   if (!target) throw new Error(`No base URL for provider: ${provider}`);
   const targetURL = new URL(target);
   if (targetURL.protocol !== "https:" && targetURL.protocol !== "http:") throw new Error("recording requires an HTTP(S) provider endpoint");
-  if (official && (targetURL.href !== openAIOrigin + "/" || provider !== "openai-compatible")) {
-    throw new Error("official Chat capture requires the approved OpenAI HTTPS endpoint");
+  if (official) {
+    if (targetURL.href !== openAIOrigin + "/" || provider !== "openai-compatible") {
+      throw new Error("official Chat capture requires the approved OpenAI HTTPS endpoint");
+    }
+    assertPublicRecordingContent(official.request, [official.apiKey, official.proxyToken]);
   }
 
   const server = createServer(
@@ -112,13 +116,17 @@ export async function startRecordingProxy({ provider, onResponse, onRequest, tar
         headers.host = targetURL.host;
         try {
           const snapshot = normalizeRequestSnapshot(provider, { method: clientReq.method, url: clientReq.url, headers }, requestBody.toString("utf8"));
-          if (official && (currentIndex !== 0 || clientReq.method !== "POST" || clientReq.url !== "/v1/chat/completions" ||
-              clientReq.headers.authorization !== `Bearer ${official.proxyToken}` || !isDeepStrictEqual(JSON.parse(sdkBody.toString("utf8")), official.request))) {
-            throw new Error("official Chat request did not match the authorized single request");
+          if (official) {
+            const received = JSON.parse(sdkBody.toString("utf8"));
+            assertPublicRecordingContent(received, [official.apiKey, official.proxyToken]);
+            if (currentIndex !== 0 || clientReq.method !== "POST" || clientReq.url !== "/v1/chat/completions" ||
+                clientReq.headers.authorization !== `Bearer ${official.proxyToken}` || !isDeepStrictEqual(received, official.request)) {
+              throw new Error("official Chat request did not match the authorized single request");
+            }
           }
           onRequest(currentIndex, snapshot);
         } catch (err) {
-          errors.push(String(err));
+          errors.push(official ? "official Chat request failed local admission" : String(err));
           clientRes.writeHead(400);
           clientRes.end("Invalid request snapshot");
           return;
@@ -233,7 +241,7 @@ export function relayOfficialStream(upstream: IncomingMessage, sdk: ServerRespon
         const fields = block.split(/\r?\n/).filter(line => line === "data" || line.startsWith("data:"));
         if (!fields.length) return [];
         if (fields.length !== 1 || !fields[0].startsWith("data: ")) throw new Error("unsupported Chat SSE data event");
-        return [fields[0].slice(6).trim()];
+        return [fields[0].slice(6)];
       });
       if (!upstream.complete || data.length < 2 || data.at(-1) !== "[DONE]" || data.indexOf("[DONE]") !== data.length - 1) {
         throw new Error("expected one terminal Chat SSE sentinel");
@@ -731,6 +739,28 @@ function checkAPIKeys(providers: Set<string>): void {
 
 class AcquisitionError extends Error {}
 
+function assertPublicRecordingContent(content: unknown, secrets: readonly string[]) {
+  if (typeof content === "string") {
+    if (secrets.some(secret => secret && content.includes(secret)) ||
+        /[\w.+-]+@[\w.-]+\.[a-z]{2,}|sk-(?:proj-|svcacct-)?[\w-]{16,}|eyJ[\w-]+\.[\w-]+\.[\w-]+/i.test(content)) {
+      throw new AcquisitionError("acquisition failed the local sensitive-content guard");
+    }
+  } else if (content && typeof content === "object") {
+    for (const [key, value] of Object.entries(content)) {
+      assertPublicRecordingContent(key, secrets);
+      assertPublicRecordingContent(value, secrets);
+    }
+  }
+}
+
+export function parseOfficialChatConfig(bytes: Buffer, apiKey: string) {
+  const raw = bytes.toString("utf8");
+  assertPublicRecordingContent(raw, [apiKey]);
+  const config = parseConfig(raw, "official Chat config");
+  assertPublicRecordingContent(config, [apiKey]);
+  return config;
+}
+
 async function recordOfficialChat(selector: string | null, preflight: boolean) {
   if (!selector) throw new AcquisitionError("official Chat recording requires one exact --scenario");
   const apiKey = process.env.OPENAI_API_KEY;
@@ -742,11 +772,12 @@ async function recordOfficialChat(selector: string | null, preflight: boolean) {
   const configPath = join(tc.dir, "config.yaml");
   if (!lstatSync(configPath).isFile()) throw new AcquisitionError("official Chat config must be a regular file");
   const configBytes = readFileSync(configPath);
-  const config = loadConfig(tc.dir);
+  const config = parseOfficialChatConfig(configBytes, apiKey);
   const { captureChat, chatRequestForRecording, verifyChatReferenceVersion } = await import("./gateway-chat-client.mts");
   const version = JSON.parse(readFileSync(join(__dirname, "package.json"), "utf8")).dependencies.openai;
   verifyChatReferenceVersion(version);
   const request = chatRequestForRecording(config);
+  assertPublicRecordingContent(request, [apiKey]);
   if (config.model !== "gpt-4.1-mini" || request.model !== config.model ||
       !Number.isSafeInteger(request.max_tokens) || request.max_tokens <= 0 || request.max_tokens > 32 ||
       request.stream !== true || request.stream_options.include_usage !== true || request.store !== false ||
@@ -781,18 +812,14 @@ async function recordOfficialChat(selector: string | null, preflight: boolean) {
   if (proxy.requestCount !== 1 || responses.size !== 1 || requests.size !== 1 || !input?.toString("utf8").trim() || !observed) {
     throw new AcquisitionError("official Chat capture requires one complete native request and response");
   }
-  for (const line of input.toString("utf8").trimEnd().split("\n")) JSON.parse(line);
   const files = {
     ["input.chunks.txt"]: input,
     [acquisitionRequestFile]: Buffer.from(JSON.stringify(observed) + "\n"),
     [acquisitionSDKFile]: Buffer.from(JSON.stringify(capture, null, 2) + "\n"),
   };
-  for (const bytes of [configBytes, ...Object.values(files)]) {
-    const content = bytes.toString("utf8");
-    if (content.includes(apiKey) || content.includes(proxyToken) || /[\w.+-]+@[\w.-]+\.[a-z]{2,}|sk-(?:proj-|svcacct-)?[\w-]{16,}|eyJ[\w-]+\.[\w-]+\.[\w-]+/i.test(content)) {
-      throw new AcquisitionError("acquisition failed the local sensitive-content guard; no evidence published");
-    }
-  }
+  for (const bytes of Object.values(files)) assertPublicRecordingContent(bytes.toString("utf8"), [apiKey, proxyToken]);
+  for (const line of input.toString("utf8").trimEnd().split("\n")) assertPublicRecordingContent(JSON.parse(line), [apiKey, proxyToken]);
+  assertPublicRecordingContent([capture, observed], [apiKey, proxyToken]);
   if (!readFileSync(configPath).equals(configBytes)) throw new AcquisitionError("recording config changed during acquisition");
   commitRecording(tc.dir, stage => {
     for (const [name, bytes] of Object.entries(files)) writeFileSync(join(stage, name), bytes);

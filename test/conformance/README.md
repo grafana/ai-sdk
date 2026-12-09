@@ -292,7 +292,10 @@ Replace `<new-case>` with the new case name. Do not rerecord the supplied
 HTTPS request, validates the complete provider stream and publishes its
 ordered `input.chunks.txt`, sanitized `recorded-requests.jsonl`, observed
 `recorded-sdk.json`, and digest-bound `recording.json` as one fixture family.
-Offline generation sends the declared request through the pinned SDK to
+Use only approved public prompts. Local sensitive-content screening runs
+before forwarding and before publication; pattern checks are not a guarantee
+against arbitrary personal data. Offline generation sends the declared
+request through the pinned SDK to
 loopback replay, validates it against those immutable files, and writes only
 `expected-inbound-chat.json`. Mounted replay reads and compares; it does not
 regenerate evidence. `CONFORMANCE_CHECK=1` verifies without writing.

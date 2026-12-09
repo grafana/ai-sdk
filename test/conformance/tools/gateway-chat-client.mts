@@ -77,6 +77,7 @@ export async function captureChat({ baseURL, token, request }: DriverInput, sign
   const invocation = AbortSignal.any([signal, deadline]);
   const result: ChatCapture = { id: "", model: "", created: 0, choices: [], finishes: [], usage: [], completed: false };
   const choices = new Map<number, { text: string; tools: Map<number, ChatCapture["choices"][number]["tools"][number]> }>();
+  const finished = new Set<number>();
   try {
     invocation.throwIfAborted();
     const client = new OpenAI({
@@ -88,6 +89,7 @@ export async function captureChat({ baseURL, token, request }: DriverInput, sign
       { signal: invocation },
     );
     for await (const chunk of stream) {
+      if (result.usage.length) throw new Error("Chat data followed terminal usage");
       if (!result.id) Object.assign(result, { id: chunk.id, model: chunk.model, created: chunk.created });
       if (chunk.id !== result.id || chunk.model !== result.model || chunk.created !== result.created) throw new Error("Chat response identity changed within a stream");
       if (chunk.usage) {
@@ -96,6 +98,7 @@ export async function captureChat({ baseURL, token, request }: DriverInput, sign
         result.usage.push({ prompt, completion, total });
       }
       for (const { index, delta, finish_reason: reason } of chunk.choices) {
+        if (finished.has(index)) throw new Error("Chat choice data followed its terminal reason");
         let choice = choices.get(index);
         if (!choice) choices.set(index, choice = { text: "", tools: new Map() });
         choice.text += delta.content ?? "";
@@ -106,7 +109,10 @@ export async function captureChat({ baseURL, token, request }: DriverInput, sign
           call.name += part.function?.name ?? "";
           call.arguments += part.function?.arguments ?? "";
         }
-        if (reason) result.finishes.push({ index, reason });
+        if (reason) {
+          finished.add(index);
+          result.finishes.push({ index, reason });
+        }
       }
     }
     invocation.throwIfAborted();

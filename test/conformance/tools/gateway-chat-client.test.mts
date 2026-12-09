@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createServer, type RequestListener } from "node:http";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -132,6 +134,25 @@ test("the SDK loopback dispatch bypasses the process-wide proxy", async () => {
     setGlobalDispatcher(previous);
     await proxy.destroy();
     await new Promise<void>((resolve, reject) => trap.close(error => error ? reject(error) : resolve()));
+  }
+});
+
+test("the SDK capture rejects additional choice data after stop or usage", async () => {
+  const input = readFileSync(join(import.meta.dirname, "../testdata/inbound/openai-compatible/recorded/chat-text/input.chunks.txt"), "utf8");
+  const events = input.trimEnd().split("\n");
+  const late = events.find(event => event.includes('"content":"Hello"'));
+  assert.ok(late);
+  for (const offset of [events.length - 1, events.length]) {
+    const invalid = [...events.slice(0, offset), late, ...events.slice(offset)];
+    await withLoopback((request, response) => {
+      request.resume();
+      response.writeHead(200, { "content-type": "text/event-stream" })
+        .end(invalid.map(event => `data: ${event}\n\n`).join("") + "data: [DONE]\n\n");
+    }, async driverInput => {
+      const actual = await captureChat(driverInput, AbortSignal.timeout(4_000));
+      assert.equal(actual.completed, false);
+      assert.deepEqual(actual.error, { kind: "protocol" });
+    });
   }
 });
 

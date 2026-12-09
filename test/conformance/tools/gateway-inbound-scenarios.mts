@@ -34,6 +34,7 @@ export function discoverChatCases(root: string): TestCase[] {
 
 export function loadChatCase(tc: TestCase, version: string) {
   const input = "input.chunks.txt";
+  assert.ok(lstatSync(tc.dir).isDirectory(), "not a regular recorded Chat case directory");
   assert.equal(tc.provider, backend);
   assert.deepEqual(replayInputFiles(tc.dir), [input], `expected one recorded streaming input for ${tc.name}`);
   const acquisition = readAcquisition(tc.dir, version);
@@ -72,7 +73,7 @@ export function checkChatCapture(value: unknown): asserts value is ChatCapture {
   const [terminal] = capture.finishes;
   assert.ok(terminal?.index === choice.index && terminal.reason === "stop", "expected one stop for the text choice");
   const { prompt, completion, total } = capture.usage[0];
-  assert.ok([prompt, completion, total].every(n => Number.isSafeInteger(n) && n >= 0), "invalid Chat usage");
+  assert.ok([prompt, completion, total].every(n => Number.isSafeInteger(n) && n >= 0) && total === prompt + completion, "invalid Chat usage");
 }
 
 export function loadChatExpectation(recording: ReturnType<typeof loadChatCase>, version: string): ChatExpectation {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage } from "node:http";
+import https from "node:https";
 import { PassThrough } from "node:stream";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -16,6 +17,7 @@ import {
   compatibleRecordingEndpoint,
   makeBedrockFetchTap,
   normalizeRecordingValue,
+  parseOfficialChatConfig,
   recordTestCase,
   resolveRecordingPlaceholders,
   relayOfficialStream,
@@ -168,14 +170,16 @@ test("post-publication staging cleanup failure does not report a failed replacem
 test("official relay waits for EOF and requires one terminal sentinel", { timeout: 5_000 }, async t => {
   const inputPath = join(import.meta.dirname, "..", "openai-compatible", "recorded", "simple-text", "input.chunks.txt");
   const input = readFileSync(inputPath);
-  for (const [name, end, accepted] of [
-    ["single terminal", "data: [DONE]\n\n", true],
-    ["duplicate terminal without optional space", "data:[DONE]\n\ndata: [DONE]\n\n", false],
-    ["duplicate terminal with a leading byte-order mark", "\uFEFFdata: [DONE]\n\ndata: [DONE]\n\n", false],
-    ["duplicate terminal", "data: [DONE]\n\ndata: [DONE]\n\n", false],
+  for (const [name, end, accepted, padded] of [
+    ["single terminal", "data: [DONE]\n\n", true, false],
+    ["padded JSON data", "data: [DONE]\n\n", true, true],
+    ["duplicate terminal without optional space", "data:[DONE]\n\ndata: [DONE]\n\n", false, false],
+    ["duplicate terminal with a leading byte-order mark", "\uFEFFdata: [DONE]\n\ndata: [DONE]\n\n", false, false],
+    ["duplicate terminal", "data: [DONE]\n\ndata: [DONE]\n\n", false, false],
   ] as const) {
     await t.test(name, async () => {
-      const wire = Buffer.concat([fixtureResponse(input, "openai-compatible", inputPath), Buffer.from(end)]);
+      const payload = padded ? Buffer.from(input.toString("utf8").replace(/[^\n]+/g, line => ` ${line} \t`)) : input;
+      const wire = Buffer.concat([fixtureResponse(payload, "openai-compatible", inputPath), Buffer.from(end)]);
       const sent = Promise.withResolvers<void>();
       const finish = Promise.withResolvers<void>();
       const captures: Buffer[] = [];
@@ -197,7 +201,7 @@ test("official relay waits for EOF and requires one terminal sentinel", { timeou
         finish.resolve();
         if (accepted) {
           assert.deepEqual(Buffer.from(await consumed), wire);
-          assert.deepEqual(captures, [input]);
+          assert.deepEqual(captures, [payload]);
           assert.deepEqual(failures, []);
         } else {
           await assert.rejects(consumed);
@@ -210,6 +214,51 @@ test("official relay waits for EOF and requires one terminal sentinel", { timeou
       }
     });
   }
+});
+
+test("official capture rejects sensitive config and materialized requests before egress", async t => {
+  const key = "dummy-operator-key";
+  const guard = /local sensitive-content guard/;
+  assert.throws(() => parseOfficialChatConfig(Buffer.from(`model: gpt-4.1-mini\nprompt: ${key}\n`), key), guard);
+  const encoded = Buffer.from('model: gpt-4.1-mini\nprompt: "test\\u0040example.invalid"\n');
+  assert.throws(() => parseOfficialChatConfig(encoded, key), guard);
+  let captured = 0;
+  await assert.rejects(startRecordingProxy({
+    provider: "openai-compatible", target: "https://api.openai.com",
+    official: { proxyToken: "dummy-loopback-token", apiKey: key, request: { messages: [{ role: "user", content: key }] } },
+    onRequest: () => { captured++; }, onResponse: () => { captured++; },
+  }), error => {
+    assert.match(String(error), guard);
+    assert.ok(!String(error).includes(key));
+    return true;
+  });
+  const external = t.mock.method(https, "request", () => { throw new Error("test HTTPS egress prohibited"); });
+  syncBuiltinESMExports();
+  t.after(() => { external.mock.restore(); syncBuiltinESMExports(); });
+  const escapedKey = "dummy\\operator-key";
+  await assert.rejects(startRecordingProxy({
+    provider: "openai-compatible", target: "https://api.openai.com",
+    official: { proxyToken: "dummy-loopback-token", apiKey: escapedKey, request: { messages: [{ role: "user", content: escapedKey }] } },
+    onRequest: () => { captured++; }, onResponse: () => { captured++; },
+  }), guard);
+  const proxy = await startRecordingProxy({
+    provider: "openai-compatible", target: "https://api.openai.com",
+    official: { proxyToken: "dummy-loopback-token", apiKey: key, request: { messages: [{ role: "user", content: "Public prompt" }] } },
+    onRequest: () => { captured++; }, onResponse: () => { captured++; },
+  });
+  try {
+    const result = await fetch(`http://127.0.0.1:${proxy.port}/v1/chat/completions`, {
+      method: "POST", headers: { authorization: "Bearer dummy-loopback-token" },
+      body: JSON.stringify({ messages: [{ role: "user", content: `test@example.invalid ${key}` }] }),
+    });
+    assert.equal(result.status, 400);
+    assert.ok(!(await result.text()).includes(key));
+    assert.deepEqual(proxy.errors, ["official Chat request failed local admission"]);
+  } finally {
+    await proxy.close();
+  }
+  assert.equal(external.mock.callCount(), 0);
+  assert.equal(captured, 0);
 });
 
 test("official profile is explicit and rejects replacement before publishing evidence", async t => {
