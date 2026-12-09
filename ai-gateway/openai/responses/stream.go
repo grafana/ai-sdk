@@ -395,6 +395,11 @@ func (e *encoder) materialize() {
 			t.item.Content[0].Text = t.text.String()
 		}
 	}
+	for _, t := range e.tools {
+		if !t.final {
+			t.item.Arguments = t.arguments.String()
+		}
+	}
 	if s := e.reasoning; s != nil {
 		for i, b := range s.summaries {
 			s.item.Summary[i].Text = b.String()
@@ -408,6 +413,7 @@ func (e *encoder) fail(status int) {
 	apiErr := errorFor(status)
 	e.resp.Status = statusFailed
 	e.resp.IncompleteDetails = nil
+	e.resp.Usage = nil
 	e.resp.Error = &responseError{Code: apiErr.Code, Message: apiErr.Message}
 	e.add(event{Type: eventFailed, Response: snapshot(e.resp)})
 }

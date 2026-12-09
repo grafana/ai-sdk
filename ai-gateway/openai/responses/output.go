@@ -113,7 +113,7 @@ func mapUsage(u provider.Usage) (*usage, error) {
 	if c := u.InputTokens.CacheRead; c != nil && *c > in {
 		return nil, errOutput
 	}
-	if w := u.InputTokens.CacheWrite; w != nil && *w > in {
+	if c, w := u.InputTokens.CacheRead, u.InputTokens.CacheWrite; w != nil && (*w > in || (c != nil && *c > in-*w)) {
 		return nil, errOutput
 	}
 	if r := u.OutputTokens.Reasoning; r != nil && *r > out {
