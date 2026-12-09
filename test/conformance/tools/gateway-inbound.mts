@@ -40,7 +40,7 @@ interface Binding<Capture> {
   checkCredential: (headers: IncomingHttpHeaders, key: string) => void;
   compareNative: (requests: RequestSnapshot[]) => Record<string, unknown> | void;
   execute: (invoke: Invoke) => Promise<Capture>;
-  compareSDK: (capture: Capture, host: Host) => void;
+  compareSDK: (capture: Capture, path: string) => void;
 }
 
 interface Protocol<Capture> {
@@ -92,7 +92,7 @@ function messagesProtocol(): Protocol<unknown> {
         checkCredential: (headers, key) => checkMessagesCredential(headers, key, false, recording.protocol),
         compareNative: requests => ({ messageWireDifferences: checkMountedMessagesRequests(requests, recording.nativeRequest) }),
         execute: invoke => runMessagesExchanges(recording.config, { ...recording.request, model: messagesAlias }, invoke),
-        compareSDK: (capture, host) => checkMountedMessagesExchanges(recording.config, capture, expected.capture, new URL(host.namespaceURL).pathname, catalogID),
+        compareSDK: (capture, path) => checkMountedMessagesExchanges(recording.config, capture, expected.capture, path, catalogID),
       };
     },
   };
@@ -267,7 +267,7 @@ async function attemptInbound<C>(protocol: Protocol<C>, identity: Identity, tc: 
     catch (error) { addRowErrors(execution, "native-request", [String(error)]); }
   }
   if (capture !== undefined && binding && host) {
-    try { binding.compareSDK(capture, host); }
+    try { binding.compareSDK(capture, new URL(protocol.endpoint(host)).pathname); }
     catch (error) { addRowErrors(execution, "sdk-outcome", [String(error)]); }
   }
   addRowErrors(execution, "cleanup", cleanupErrors);
@@ -275,7 +275,7 @@ async function attemptInbound<C>(protocol: Protocol<C>, identity: Identity, tc: 
   return () => save(artifact, {
     result: rowResult(identity, execution), timings, capture,
     reference: binding?.reference, inputs: binding?.inputs, referenceNativeRequest: binding?.referenceNativeRequest,
-    acquiredNativeRequest: binding?.acquiredNativeRequest, ...nativeEvidence,
+    acquiredNativeRequest: binding?.acquiredNativeRequest, nativeEvidence,
     requestCount: session?.requestCount ?? 0, requests: session?.requests ?? [], credentialMatched,
     ...(execution.errors.length && host ? { hostLogs: host.logs() } : {}),
   });

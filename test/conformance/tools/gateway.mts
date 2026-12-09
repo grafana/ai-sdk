@@ -28,32 +28,39 @@ async function main() {
   const controller = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => controller.abort(new Error(signal)));
   const { signal } = controller;
-  const { rows, scope } = discoverMatrix(root, { scenario, client });
   const output = resolve(values.output ?? join(root, "gateway-results"));
   mkdirSync(output, { recursive: true });
   const secrets: string[] = [];
   const redact = (value: string) => redactReplaySecrets(value, secrets);
   const save = (path: string, value: unknown) => writeFileSync(join(output, path), redact(JSON.stringify(value, null, 2)) + "\n");
-  const report = { scope, filter: values, metadata: {} as Record<string, unknown>, rows: [] as RowResult[], errors: [] as string[] };
+  const report = { scope: scenario || client ? "filtered" : "full", filter: values, metadata: {} as Record<string, unknown>, rows: [] as RowResult[], errors: [] as string[] };
   const { rows: results, errors } = report;
-  const evidence = await runProviderWire(rows, {
-    pluginDirectory: resolve(values["plugin-dir"]), image: values["grafana-image"], signal, save,
-    protect: (...values) => { secrets.push(...values); },
-    record: (row, execution) => {
-      results.push({ ...row, ...execution });
-      console.log(`${execution.outcome}: ${row.id} (${execution.stage})`);
-      save("report.json", report);
-    },
-  });
-  report.metadata = evidence.metadata;
-  errors.push(...evidence.errors, ...reconcile(rows, results));
-  const present = new Set(results.map(row => row.id));
-  for (const row of rows) if (!present.has(row.id)) {
-    results.push({ ...row, stage: "harness", invoked: false, outcome: "not-executed", errors: ["runner did not complete"] });
+  let rows: Row[] = [];
+  try {
+    rows = discoverMatrix(root, { scenario, client }).rows;
+    const evidence = await runProviderWire(rows, {
+      pluginDirectory: resolve(values["plugin-dir"]), image: values["grafana-image"], signal, save,
+      protect: (...values) => { secrets.push(...values); },
+      record: (row, execution) => {
+        results.push({ ...row, ...execution });
+        console.log(`${execution.outcome}: ${row.id} (${execution.stage})`);
+        save("report.json", report);
+      },
+    });
+    report.metadata = evidence.metadata;
+    errors.push(...evidence.errors);
+  } catch (error) {
+    errors.push(String(error));
+  } finally {
+    if (rows.length) errors.push(...reconcile(rows, results));
+    const present = new Set(results.map(row => row.id));
+    for (const row of rows) if (!present.has(row.id)) {
+      results.push({ ...row, stage: "harness", invoked: false, outcome: "not-executed", errors: ["runner did not complete"] });
+    }
+    save("report.json", report);
+    writeFileSync(join(output, "summary.md"), redact(summarize(results) + (errors.length ? `\n## Harness errors\n\n${errors.join("\n")}\n` : "")));
+    console.log(`Report: ${join(output, "report.json")}`);
   }
-  save("report.json", report);
-  writeFileSync(join(output, "summary.md"), redact(summarize(results) + (errors.length ? `\n## Harness errors\n\n${errors.join("\n")}\n` : "")));
-  console.log(`Report: ${join(output, "report.json")}`);
   if (errors.length || results.some(row => row.outcome !== "passed")) process.exitCode = 1;
 }
 
@@ -74,6 +81,7 @@ export async function runProviderWire<R extends Row>(rows: R[], { pluginDirector
   let stack: Stack | undefined;
   let native: Awaited<ReturnType<typeof startBedrockProxy>> | undefined;
   const buildDirectory = mkdtempSync(join(tmpdir(), "gateway-conformance-build-"));
+  protect(buildDirectory);
   try {
     metadata = await runMetadata(pluginDirectory, image, signal);
     const bridge = (await command("docker", ["network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}"], { signal })).trim();
@@ -105,11 +113,11 @@ export async function runProviderWire<R extends Row>(rows: R[], { pluginDirector
     });
     metadata.boots = stack.boots;
     metadata.rejectedProviders = Object.fromEntries(stack.rejected);
-    save("build.json", metadata);
     const admitted = new Set(stack.admitted.map(r => r.rowID));
     let stopped: string | undefined;
     async function attempt(row: R, result: Execution<Stage>, index: number) {
       if (stopped) throw new Error(stopped);
+      result.outcome = "failed";
       const artifact = result.artifact = `row-${index}.json`;
       const replay = replays.get(row.provider);
       const fixture = fixtures.get(row.id);
@@ -151,7 +159,10 @@ export async function runProviderWire<R extends Row>(rows: R[], { pluginDirector
     await runRows(rows, { signal, stage: "harness", attempt, record });
   } catch (error) {
     errors.push(String(error));
-    if (error instanceof StackError) save("stack-startup.json", { error: error.message, ...error.evidence });
+    if (error instanceof StackError) {
+      try { save("stack-startup.json", { error: error.message, ...error.evidence }); }
+      catch (saveError) { errors.push(`saving stack startup evidence: ${saveError}`); }
+    }
   } finally {
     if (stack) {
       try { await stack.close(); }
@@ -250,7 +261,7 @@ async function runMetadata(pluginDirectory: string, image: string, signal: Abort
     plugin: {
       directory: pluginDirectory,
       backend: `gpx_aigateway_linux_${architecture}`,
-      sha256: await fileSHA256(backend),
+      sourceBackendSHA256: await fileSHA256(backend),
       sourceRevision: existsSync(revision) ? readFileSync(revision, "utf8").trim() : undefined,
       backendModules: await command("go", ["version", "-m", backend]),
     },

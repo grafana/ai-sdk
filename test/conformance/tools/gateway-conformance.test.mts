@@ -51,6 +51,22 @@ test("the two Gateway entry points reject their own invalid selectors", async ()
   await assert.rejects(entry("gateway-conformance.mts", ["--row", "invalid"]), /no rows matched the Gateway inventory/);
 });
 
+test("standalone ProviderWire replaces stale success evidence when no scenario matches", async t => {
+  const output = mkdtempSync(join(tmpdir(), "gateway-report-"));
+  t.after(() => rmSync(output, { force: true, recursive: true }));
+  writeFileSync(join(output, "report.json"), JSON.stringify({ rows: [{ outcome: "passed" }], errors: [] }));
+  writeFileSync(join(output, "summary.md"), "Previous run passed");
+  const execution = spawnSync(process.execPath, ["--import", "tsx", "gateway.mts", "--output", output,
+    "--scenario", "no-fixture-for-standalone-report-control", "--plugin-dir", output, "--grafana-image", "unused"],
+  { cwd: import.meta.dirname, encoding: "utf8", timeout: 10_000 });
+  assert.equal(execution.status, 1, execution.stderr);
+  const report = JSON.parse(readFileSync(join(output, "report.json"), "utf8"));
+  assert.equal(report.scope, "filtered");
+  assert.deepEqual(report.rows, []);
+  assert.match(report.errors.join(), /no fixtures matched/);
+  assert.match(readFileSync(join(output, "summary.md"), "utf8"), /no fixtures matched/);
+});
+
 test("the mise task preserves a relative output path with spaces", async () => {
   const caller = resolve(import.meta.dirname, "../..");
   const directory = mkdtempSync(join(tmpdir(), "gateway output "));
@@ -133,6 +149,11 @@ test("ProviderWire retains replay failures discovered while comparing", async ()
   await compareWireRow(executionFailure, session, signal, async () => '["oracle mismatch"]');
   assert.equal(executionFailure.stage, "execution");
   assert.deepEqual(executionFailure.errors, ["client exited", "oracle mismatch", "captured 0 of 1 native requests", "late native request abort"]);
+
+  const startupRejection: typeof result = { errors: ["catalog rejected"], outcome: "failed", stage: "provider-setup" };
+  await compareWireRow(startupRejection, undefined, signal, async () => '["request count mismatch"]');
+  assert.equal(startupRejection.stage, "provider-setup");
+  assert.deepEqual(startupRejection.errors, ["catalog rejected", "request count mismatch"]);
 
   const launchFailure: typeof result = { errors: ["missing executable"], outcome: "not-executed", stage: "execution" };
   let compared = false;

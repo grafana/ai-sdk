@@ -36,7 +36,10 @@ export async function runRows<Row, Stage extends string>(rows: readonly Row[], {
     if (signal.aborted) execution.errors.push("run canceled before invocation");
     else {
       try { save = await attempt(row, execution, index); }
-      catch (error) { execution.errors.push(String(error)); }
+      catch (error) {
+        execution.errors.push(String(error));
+        delete execution.artifact;
+      }
       if (!execution.invoked && !execution.errors.length) execution.errors.push("client never invoked");
       if (execution.invoked) execution.outcome = execution.errors.length ? "failed" : "passed";
       try { save?.(); }
