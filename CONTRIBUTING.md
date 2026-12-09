@@ -347,7 +347,8 @@ mise run test-short        # skip integration/E2E
 mise run test-race         # short tests with the race detector, Gateway and stream-path modules
 mise run test-integration  # cross-language integration tests (Go server, Vitest client)
 mise run test-conformance  # replay upstream-recorded fixtures
-mise run test-openai-chat-completions-adapter # official OpenAI clients against the Gateway plugin
+mise run gateway-conformance -- --lane inbound # offline mounted recorded Chat replay
+mise run test-openai-chat-completions-adapter # standalone Chat contracts in required race
 mise run test-openai-responses-codec # recorded OpenAI inputs through the Responses codec with official clients
 ```
 
