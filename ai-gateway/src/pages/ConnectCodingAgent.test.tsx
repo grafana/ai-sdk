@@ -27,6 +27,8 @@ const TEAM_URL = `https://grafana.example${CATALOGS_URL}/team`;
 const KEY = { createdAt: '2026-10-01T12:04:00Z', lastUsedAt: '2026-10-02T12:40:00Z' };
 const ISSUED_TOKEN = 'example-new-token';
 const UNSUPPORTED = { status: 501, data: { code: 'unsupported' } };
+const NO_ACCESS = 'Ask a Grafana administrator for the Editor role or, where available, the Model invoker role.';
+const REPLACE_WARNING = /stops the old one from working immediately.+without a key; try again/;
 
 const view = jest.fn();
 const list = jest.fn();
@@ -128,6 +130,8 @@ test('creates a key and copies the exact Claude Code configuration for the selec
   );
   expect(screen.getByText('/status')).toBeInTheDocument();
   expect(await within(yourKey()).findByText(/Last used: Never/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Create key|Replace key/ })).not.toBeInTheDocument();
+  expect(screen.queryByText(REPLACE_WARNING)).not.toBeInTheDocument();
 
   await selectCatalog('sandbox');
   await copy(
@@ -153,6 +157,7 @@ test('creates a key and copies the exact Claude Code configuration for the selec
   render(<ConnectCodingAgent />);
   await selectCatalog();
   expect(await screen.findByRole('button', { name: 'Replace key' })).toBeEnabled();
+  expect(screen.getByText(REPLACE_WARNING)).toBeInTheDocument();
   expect(document.body).not.toHaveTextContent(ISSUED_TOKEN);
 });
 
@@ -173,7 +178,7 @@ test('warns before replacement, then revokes with confirmation and clears the is
       .querySelector('time')
   ).toHaveAttribute('datetime', KEY.lastUsedAt);
   await selectCatalog();
-  expect(screen.getByText(/stops the old one from working immediately.+without a key; try again/)).toBeInTheDocument();
+  expect(screen.getByText(REPLACE_WARNING)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Replace key' }));
   expect(await screen.findByRole('button', { name: 'Copy key' })).toBeEnabled();
   await waitFor(() =>
@@ -198,10 +203,29 @@ test('warns before replacement, then revokes with confirmation and clears the is
   expect(document.body).not.toHaveTextContent(ISSUED_TOKEN);
 });
 
+test('offers replacement only after explicitly retrying key status in the issued-key view', async () => {
+  view
+    .mockResolvedValueOnce({ key: null })
+    .mockRejectedValueOnce({ status: 502, data: { code: 'grafana_error' } })
+    .mockResolvedValue({ key: KEY });
+  backend.post.mockResolvedValue({ token: ISSUED_TOKEN });
+  render(<ConnectCodingAgent />);
+
+  await selectCatalog();
+  fireEvent.click(await screen.findByRole('button', { name: 'Create key' }));
+  const retry = await within(yourKey()).findByRole('button', { name: 'Try again' });
+  expect(screen.queryByRole('button', { name: /Create key|Replace key/ })).not.toBeInTheDocument();
+  expect(screen.queryByText(REPLACE_WARNING)).not.toBeInTheDocument();
+  fireEvent.click(retry);
+  expect(await screen.findByRole('button', { name: 'Replace key' })).toBeEnabled();
+  expect(screen.getByText(REPLACE_WARNING)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Copy key' })).toBeEnabled();
+});
+
 test('does not load setup for a Viewer without invoke permission', () => {
   signInAs(OrgRole.Viewer, [CatalogActions.Read]);
   render(<ConnectCodingAgent />);
-  expect(screen.getByText(/Ask a Grafana administrator for the Model invoker role/)).toBeInTheDocument();
+  expect(screen.getByText(NO_ACCESS)).toBeInTheDocument();
   expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
   expect(backend.get).not.toHaveBeenCalled();
 });
@@ -212,7 +236,7 @@ test.each([
 ])('stops setup when %s refuses the key request', async (_, data) => {
   view.mockRejectedValue({ status: 403, data });
   render(<ConnectCodingAgent />);
-  expect(await screen.findByText(/Ask a Grafana administrator for the Model invoker role/)).toBeInTheDocument();
+  expect(await screen.findByText(NO_ACCESS)).toBeInTheDocument();
   expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Use an existing token' })).not.toBeInTheDocument();
 });

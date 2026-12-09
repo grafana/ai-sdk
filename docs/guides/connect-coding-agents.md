@@ -9,12 +9,13 @@ from Claude Code.
 1. In Grafana, open **AI Gateway → Connect coding agent** and choose **Claude Code**.
 2. Choose a model catalog. Claude Code uses that catalog's models and provider
    keys. If you cannot invoke catalogs, ask a Grafana administrator for the
-   **Model invoker** role.
+   **Editor** basic role or, where available, the **Model invoker** role.
 3. Select **Create key** and copy the token or the configuration that includes
    it. Grafana shows the token only when it is issued. You have one key, and it
-   works with every catalog you can invoke. **Replace key** immediately stops
-   the old key from working. If replacement fails, you may be left without a
-   key; try again and update any agent using the old token.
+   works with every catalog you can invoke. Reopen the page to replace it.
+   **Replace key** immediately stops the old key from working. If replacement
+   fails, you may be left without a key; try again and update any agent using
+   the old token.
 
 If you already have a Grafana service account token from this stack, select
 **Use an existing token** and paste it into **Service account token**. Where
@@ -26,11 +27,12 @@ instead. Paste your token there. The page doesn't store a pasted token.
 Create a service account in the same Grafana stack, or ask a Grafana
 administrator for a token. The account needs permission to invoke model catalogs:
 
-- **Grafana OSS:** Use the **Editor** basic role. The Gateway binds **Model invoker**
-  to Editor, not Viewer or None.
-- **Grafana Enterprise and Grafana Cloud:** **Editor** also works. For narrower
-  access, use basic role **None** and grant **Model invoker** and **Coding agent
-  access**, which grants access to the AI Gateway app only.
+- **Grafana OSS and Enterprise without an active license:** Use the **Editor**
+  basic role. The Gateway binds **Model invoker** to Editor, and these
+  deployments can't assign it separately.
+- **Licensed Grafana Enterprise and Grafana Cloud:** **Editor** also works.
+  For narrower access, use basic role **None** and grant **Model invoker** and
+  **Coding agent access**, which grants access to the AI Gateway app only.
 
 [Add a token to the service account](https://grafana.com/docs/grafana/latest/administration/service-accounts/#add-a-token-to-a-service-account-in-grafana)
 and paste it into the setup page.

@@ -10,7 +10,7 @@ import {
 
 export type KeyState = { kind: 'loading' | KeyError } | { kind: 'ready'; key: CodingAgentKey | null };
 type KeyAction = 'create' | 'revoke';
-type Credential = { kind: 'issued' | 'existing'; token: string };
+type Credential = { kind: 'issued'; token: string; justIssued: boolean } | { kind: 'existing'; token: string };
 
 export function useCodingAgentKey() {
   const [state, setState] = useState<KeyState>({ kind: 'loading' });
@@ -55,6 +55,11 @@ export function useCodingAgentKey() {
     setRevision((value) => value + 1);
   }
 
+  function retry() {
+    setCredential((value) => (value?.kind === 'issued' ? { ...value, justIssued: false } : value));
+    refresh();
+  }
+
   async function change(action: KeyAction) {
     setPending(action);
     setFailure(undefined);
@@ -63,7 +68,7 @@ export function useCodingAgentKey() {
     }
     try {
       if (action === 'create') {
-        setCredential({ kind: 'issued', token: await createCodingAgentKey() });
+        setCredential({ kind: 'issued', token: await createCodingAgentKey(), justIssued: true });
       } else {
         await revokeCodingAgentKey();
         setCredential(undefined);
@@ -83,5 +88,5 @@ export function useCodingAgentKey() {
   }
 
   const initialLoading = revision === 0 && state.kind === 'loading';
-  return { state, initialLoading, credential, setCredential, pending, failure, refresh, change };
+  return { state, initialLoading, credential, setCredential, pending, failure, retry, change };
 }

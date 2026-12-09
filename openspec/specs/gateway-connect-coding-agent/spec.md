@@ -18,7 +18,7 @@ The Gateway app SHALL expose a Connect coding agent page marked Preview until th
 #### Scenario: User cannot invoke catalogs
 
 - **WHEN** the signed-in user lacks catalog invoke access or the key API refuses them with 403
-- **THEN** the page SHALL explain the missing access and SHALL NOT allow setup to continue
+- **THEN** the page SHALL explain that the user can ask an administrator for the Editor basic role or, where assignable, the Model invoker role, and SHALL NOT allow setup to continue
 
 ### Requirement: One key and a manual path
 
@@ -29,7 +29,8 @@ Where key management is supported, the page SHALL show whether a key exists and,
 - **WHEN** the user selects a catalog and creates a key
 - **THEN** the page SHALL show the returned token with a copy action and a warning that the token will not be shown again
 - **AND** the page SHALL explain that the key works with every catalog the user can invoke
-- **AND** if a key already exists, the action SHALL be labeled as replacing it and the page SHALL warn before the action that the old key stops working immediately and a failed replacement may leave no key
+- **AND** it SHALL hide the replacement action and warning just after issuance, including during and after the automatic metadata refresh
+- **AND** if a key already exists on a new page load or after the user explicitly refreshes key status, the action SHALL be labeled as replacing it and the page SHALL warn before the action that the old key stops working immediately and a failed replacement may leave no key
 
 #### Scenario: Revoke a key
 

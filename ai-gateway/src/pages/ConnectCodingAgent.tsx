@@ -59,7 +59,7 @@ export default function ConnectCodingAgent() {
 function NoInvokeAccess() {
   return (
     <Alert severity="info" title="You can't connect a coding agent">
-      Ask a Grafana administrator for the Model invoker role so you can use model catalogs.
+      Ask a Grafana administrator for the Editor role or, where available, the Model invoker role.
     </Alert>
   );
 }
@@ -67,13 +67,14 @@ function NoInvokeAccess() {
 function Setup({ permissions }: { permissions: CatalogPermissions }) {
   const styles = useStyles2(getStyles);
   const [catalog, setCatalog] = useState<string>();
-  const { state, initialLoading, credential, setCredential, pending, failure, refresh, change } = useCodingAgentKey();
+  const { state, initialLoading, credential, setCredential, pending, failure, retry, change } = useCodingAgentKey();
 
   if (state.kind === 'denied') {
     return <NoInvokeAccess />;
   }
 
   const key = state.kind === 'ready' ? state.key : null;
+  const showKeyActions = credential?.kind !== 'issued' || (!credential.justIssued && state.kind === 'ready');
   const unsupported = state.kind === 'unsupported';
   const usingExisting = unsupported || credential?.kind === 'existing';
   const token = credential?.kind === 'existing' ? credential.token.trim() : credential?.token;
@@ -145,26 +146,33 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
                   <Text element="p" color="secondary">
                     This key works with every catalog you can invoke.
                   </Text>
-                  {key && (
-                    <Text element="p">
-                      Replacing your key stops the old one from working immediately. If replacement fails, you may be
-                      left without a key; try again.
-                    </Text>
+                  {showKeyActions && (
+                    <>
+                      {key && (
+                        <Text element="p">
+                          Replacing your key stops the old one from working immediately. If replacement fails, you may
+                          be left without a key; try again.
+                        </Text>
+                      )}
+                      <Stack gap={1} wrap="wrap">
+                        <Button
+                          disabled={state.kind !== 'ready' || pending !== undefined}
+                          onClick={() => change('create')}
+                        >
+                          {pending === 'create' ? 'Creating key…' : key ? 'Replace key' : 'Create key'}
+                        </Button>
+                        {credential?.kind !== 'issued' && (
+                          <Button
+                            variant="secondary"
+                            disabled={state.kind === 'loading' || pending !== undefined}
+                            onClick={() => setCredential({ kind: 'existing', token: '' })}
+                          >
+                            Use an existing token
+                          </Button>
+                        )}
+                      </Stack>
+                    </>
                   )}
-                  <Stack gap={1} wrap="wrap">
-                    <Button disabled={state.kind !== 'ready' || pending !== undefined} onClick={() => change('create')}>
-                      {pending === 'create' ? 'Creating key…' : key ? 'Replace key' : 'Create key'}
-                    </Button>
-                    {credential?.kind !== 'issued' && (
-                      <Button
-                        variant="secondary"
-                        disabled={state.kind === 'loading' || pending !== undefined}
-                        onClick={() => setCredential({ kind: 'existing', token: '' })}
-                      >
-                        Use an existing token
-                      </Button>
-                    )}
-                  </Stack>
                 </>
               )}
             </>
@@ -194,7 +202,7 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
           disabled={pending !== undefined}
           revokeFailed={failure === 'revoke'}
           onRevoke={() => change('revoke')}
-          onRetry={refresh}
+          onRetry={retry}
         />
       )}
     </div>
