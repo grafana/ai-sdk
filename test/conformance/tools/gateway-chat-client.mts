@@ -5,6 +5,7 @@ import OpenAI from "openai";
 import { Agent } from "undici";
 import Ajv from "ajv";
 import type { Config } from "./common.mts";
+import { runSDKExchanges } from "./sdk-exchanges.mts";
 
 const chatTimeoutMs = 15_000;
 const defaultRecordingTokens = 32;
@@ -129,14 +130,8 @@ export function continueChatRequest(config: Config, previous: Record<string, unk
 }
 
 export async function runChatExchanges(config: Config, request: Record<string, unknown>, invoke: (request: Record<string, unknown>) => Promise<ChatCapture>) {
-  const count = chatExchangeCount(config);
-  const captures: ChatCapture[] = [];
-  for (let i = 0; i < count; i++) {
-    const capture = await invoke(request);
-    captures.push(capture);
-    if (i + 1 < count) request = continueChatRequest(config, request, capture, i + 2 === count);
-  }
-  return count === 1 ? captures[0] : captures;
+  return runSDKExchanges(chatExchangeCount(config), request, invoke, (previous, capture, remaining) =>
+    remaining ? continueChatRequest(config, previous, capture, remaining === 1) : undefined);
 }
 
 export function checkChatCapture(value: unknown, tool = false): asserts value is ChatCapture {

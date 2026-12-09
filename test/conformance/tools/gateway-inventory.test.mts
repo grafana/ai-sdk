@@ -30,7 +30,7 @@ test("ProviderWire inventory is independent of missing or invalid inbound fixtur
     if (broken === "empty") mkdirSync(join(inboundPath, ".."), { recursive: true });
     if (broken === "symlink") symlinkSync(join(root, "openai-compatible/recorded/chat-text"), inboundPath, "dir");
     const byLane = discoverGatewayInventory(root, gateway, deps, { lane: "providerwire" });
-    assert.equal(byLane.inbound.length, 0, broken);
+    assert.deepEqual(byLane.lanes.map(lane => lane.lane), ["providerwire"], broken);
     assert.equal(byLane.rows.length, 2, broken);
     assert.ok(byLane.rows.every(row => row.lane === "providerwire"), broken);
     const exact = discoverGatewayInventory(root, gateway, deps, { id: wireID });
@@ -49,7 +49,7 @@ test("inbound inventory does not require ProviderWire fixtures", t => {
   const lane = { lane: "inbound" } as const;
   const byLane = discoverGatewayInventory(root, gateway, deps, lane);
   assert.equal(scope(lane), "full-lane");
-  assert.equal(byLane.wireRows.length, 0);
+  assert.deepEqual(byLane.lanes.map(lane => lane.lane), ["inbound"]);
   assert.deepEqual(byLane.rows.map(row => row.client).sort(), ["anthropic-go", "anthropic-node", "openai-go", "openai-node"]);
   assert.ok(byLane.rows.every(row => row.lane === "inbound"));
   const id = { id: inboundID };

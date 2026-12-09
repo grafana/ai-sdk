@@ -1,4 +1,5 @@
 import { reconcile } from "./gateway-matrix.mts";
+import type { Execution } from "./gateway-row.mts";
 
 export interface Identity {
   id: string;
@@ -23,14 +24,26 @@ export interface Result extends Identity {
 
 export type Selection = Partial<Pick<Identity, "id" | "lane" | "scenario" | "client" | "nativeBackend">>;
 
+export function matchingRows<T extends Identity>(rows: T[], filter: Selection) {
+  return rows.filter(row => Object.entries(filter).every(([key, value]) => row[key as keyof Selection] === value));
+}
+
 export function selectRows<T extends Identity>(rows: T[], filter: Selection) {
-  const selected = rows.filter(row => Object.entries(filter).every(([key, value]) => row[key as keyof Selection] === value));
+  const selected = matchingRows(rows, filter);
   if (!selected.length) throw new Error("no rows matched the Gateway inventory");
   return selected;
 }
 
 export function selector(row: Identity) {
   return `--row ${row.id}`;
+}
+
+export function identityOnly({ id, lane, scenario, client, clientVersion, inboundAPI, nativeBackend, host, source }: Identity): Identity {
+  return { id, lane, scenario, client, clientVersion, inboundAPI, nativeBackend, host, source };
+}
+
+export function rowResult(identity: Identity, { stage, ...execution }: Execution): Result {
+  return { ...identityOnly(identity), ...execution, selector: selector(identity), failedStage: execution.outcome === "passed" ? null : stage };
 }
 
 export function scope(filter: Selection) {

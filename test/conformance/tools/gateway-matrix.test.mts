@@ -3,7 +3,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { addRowErrors, discoverMatrix, parseComparisonErrors, reconcile, runMatrix, type RowResult, type Stage } from "./gateway-matrix.mts";
+import { discoverMatrix, parseComparisonErrors, reconcile, type RowResult, type Stage } from "./gateway-matrix.mts";
+import { addRowErrors, invokeClient, runRows, type Execution } from "./gateway-row.mts";
 
 test("matrix discovers all providers and categories without a capabilities list", () => {
   const root = mkdtempSync(join(tmpdir(), "gateway-inventory-"));
@@ -89,14 +90,38 @@ test("failed attempts do not hide later rows and aborts are unexecuted", async (
   const rows = ["a", "b", "c"].map(id => ({ id, name: id, dir: id, provider: "p", client: "go" as const }));
   const controller = new AbortController();
   const visited: string[] = [];
-  const results = await runMatrix(rows, async row => {
-    visited.push(row.id);
-    if (row.id === "a") throw new Error("broken executor");
-    controller.abort();
-    return { ...row, invoked: true, outcome: "failed", stage: "comparison", errors: ["text differs"] };
-  }, controller.signal);
+  const results: RowResult[] = [];
+  await runRows(rows, { signal: controller.signal, stage: "harness" as Stage,
+    async attempt(row, execution) {
+      visited.push(row.id);
+      if (row.id === "a") throw new Error("broken executor");
+      execution.invoked = true;
+      addRowErrors(execution, "comparison", ["text differs"]);
+      controller.abort();
+    },
+    record: (row, execution) => results.push({ ...row, ...execution }),
+  });
   assert.deepEqual(visited, ["a", "b"]);
-  assert.deepEqual(results.map(row => row.outcome), ["failed", "failed", "not-executed"]);
+  assert.deepEqual(results.map(row => row.outcome), ["not-executed", "failed", "not-executed"]);
   assert.equal(results[0].stage, "harness");
   assert.deepEqual(reconcile(rows, results), []);
+});
+
+test("row lifecycle requires client invocation and preserves it if evidence cannot be written", async () => {
+  const rows = ["no-client", "unlaunchable", "unwritable", "valid"];
+  const executions: Execution[] = [];
+  await runRows(rows, { signal: new AbortController().signal, stage: "setup",
+    async attempt(row, execution) {
+      if (row === "no-client") return;
+      if (row === "unlaunchable") { await invokeClient(execution, "missing-gateway-test-driver-executable", []); return; }
+      await invokeClient(execution, process.execPath, ["-e", ""]);
+      if (row === "unwritable") return () => { throw new Error("cannot write artifact"); };
+    },
+    record: (_, execution) => executions.push(execution),
+  });
+  assert.deepEqual(executions.map(({ outcome, invoked }) => [outcome, invoked]),
+    [["not-executed", false], ["not-executed", false], ["failed", true], ["passed", true]]);
+  assert.match(executions[0].errors.join(), /client never invoked/);
+  assert.match(executions[1].errors.join(), /ENOENT/);
+  assert.match(executions[2].errors.join(), /cannot write artifact/);
 });

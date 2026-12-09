@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { TestCase } from "./common.mts";
+import type { Execution } from "./gateway-row.mts";
 
 export type Client = "typescript" | "go";
 export type Stage = "provider-setup" | "execution" | "comparison" | "harness";
@@ -8,13 +9,7 @@ export interface Row extends TestCase {
   id: string;
   client: Client;
 }
-export interface RowResult extends Row {
-  outcome: "passed" | "failed" | "not-executed";
-  stage: Stage;
-  invoked: boolean;
-  errors: string[];
-  artifact?: string;
-}
+export interface RowResult extends Row, Execution<Stage> {}
 
 export function discoverCases(root: string): TestCase[] {
   const cases: TestCase[] = [];
@@ -53,12 +48,6 @@ export function parseComparisonErrors(output: string): string[] {
   return errors;
 }
 
-export function addRowErrors(result: Pick<RowResult, "errors" | "stage">, stage: Stage, errors: string[]) {
-  if (!errors.length) return;
-  if (!result.errors.length) result.stage = stage;
-  result.errors.push(...errors);
-}
-
 export function reconcile(
   rows: readonly { id: string }[], results: readonly Pick<RowResult, "id" | "outcome" | "invoked">[],
 ): string[] {
@@ -75,25 +64,6 @@ export function reconcile(
   }
   for (const id of expected) if (!seen.has(id)) errors.push(`missing result: ${id}`);
   return errors;
-}
-
-export async function runMatrix(rows: Row[], attempt: (row: Row) => Promise<RowResult>, signal: AbortSignal, record: (row: RowResult) => void = () => {}) {
-  const results: RowResult[] = [];
-  for (const row of rows) {
-    let result: RowResult;
-    if (signal.aborted) {
-      result = { ...row, outcome: "not-executed", stage: "harness", invoked: false, errors: ["run canceled before invocation"] };
-    } else {
-      try {
-        result = await attempt(row);
-      } catch (error) {
-        result = { ...row, outcome: "failed", stage: "harness", invoked: false, errors: [String(error)] };
-      }
-    }
-    results.push(result);
-    record(result);
-  }
-  return results;
 }
 
 export function summarize(results: RowResult[]): string {

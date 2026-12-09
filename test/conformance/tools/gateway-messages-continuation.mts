@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Config } from "./common.mts";
 import { checkMessagesToolResultDeclaration, messagesExchangeCount } from "./gateway-messages-client.mts";
 import { checkMessagesStreamEnd, checkMessagesToolInputs, messagesEvent, messagesScenarioProfile } from "./gateway-messages-profile.mts";
+import { runSDKExchanges } from "./sdk-exchanges.mts";
 
 const message = z.object({
   role: z.literal("assistant"), stopReason: z.literal("tool_use"),
@@ -67,15 +68,9 @@ export function createMessagesContinuation(config: Config) {
 }
 
 export async function runMessagesExchanges(config: Config, request: Record<string, unknown>, invoke: (request: Record<string, unknown>) => Promise<unknown>) {
-  const count = messagesExchangeCount(config);
-  const captures: unknown[] = [];
   const next = createMessagesContinuation(config);
-  for (let index = 0; index < count; index++) {
-    const capture = await invoke(request);
-    captures.push(capture);
-    const status = z.object({ completed: z.boolean() }).parse(capture);
-    if (!status.completed || index + 1 === count) break;
-    request = next(request, capture, index + 2 === count);
-  }
-  return count === 1 ? captures[0] : captures;
+  return runSDKExchanges(messagesExchangeCount(config), request, invoke, (previous, capture, remaining) => {
+    const { completed } = z.object({ completed: z.boolean() }).parse(capture);
+    return completed && remaining ? next(previous, capture, remaining === 1) : undefined;
+  });
 }
