@@ -73,6 +73,21 @@ test("audits recorded inbound evidence without direct-provider golden names", as
   assert.match(rejected.errors.join("\n"), /recorded is a symlink in the inbound acquisition path/);
 });
 
+test("audit treats config-only Messages as a missing acquisition, not an unknown profile or a passing row", t => {
+  const root = mkdtempSync(join(tmpdir(), "inbound-messages-audit-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const chat = "testdata/inbound/openai-compatible/recorded/chat-text";
+  cpSync(join(import.meta.dirname, "..", chat), join(root, chat), { recursive: true });
+  const path = join(root, "testdata/inbound/anthropic/recorded/messages-pending");
+  mkdirSync(path, { recursive: true });
+  writeFileSync(join(path, "config.yaml"), 'model: claude-haiku-4-5-20251001\nprompt: "Say hello in a short sentence."\n');
+  const result = checkFixtureEvidence(root, "7.65.0", "1.14.0");
+  assert.equal(result.inboundCount, 1);
+  assert.equal(result.messagesInboundCount, 1);
+  assert.match(result.errors.join("\n"), /messages-pending:.*no replay inputs found/);
+  assert.doesNotMatch(result.errors.join("\n"), /no recognized inbound acquisition profile/);
+});
+
 test("checks the inventory and bytes at each registered provider release", async t => {
   const root = mkdtempSync(join(tmpdir(), "coverage-inventory-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

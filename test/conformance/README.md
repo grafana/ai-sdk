@@ -340,8 +340,21 @@ The profile preserves the native input, sanitized live request, observed SDK
 outcome and provenance separately from `expected-inbound-messages.json`.
 Mounted replay compares the independently generated expectation without
 rewriting the acquisition. `CONFORMANCE_CHECK=1` checks the expectation
-without writing. A successful text recording does not prove unary, tools,
-intentional failures, cancellation, deployed Grafana or Claude Code support.
+without writing. A config-only case fails the acquisition audit; it is not a
+skippable passing row.
+
+For text cases, `prompt` constructs explicit text blocks. To exercise the other
+supported form, use `messages` with string content; that string stays intact in
+acquisition and direct replay. The mounted artifact separately reports when
+Gateway's native request converts it to a single equivalent text block.
+`operation: generate` captures a complete native JSON response. Cases may
+provide top-level system text plus ordered user and assistant history.
+Streaming cases declare client tools, fixture-owned mock results, and a
+`stopWhenStepCount` of two to four; each continuation uses the actual official
+SDK's tool call and ID. These configurations only enable acquisition. A
+successful live text recording alone does not prove unary or tool cases; each
+needs its own genuine capture and mounted results. Intentional failures,
+cancellation, deployed Grafana and Claude Code support are separate evidence.
 
 ## Structure
 

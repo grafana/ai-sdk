@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { chatExpectedFile, checkBackendBearer, checkChatExchanges, discoverChatCases, loadChatCase, type ChatExpectation } from "./gateway-inbound-scenarios.mts";
 import { captureChat, runChatExchanges, verifyChatReferenceVersion } from "./gateway-chat-client.mts";
 import { captureMessages, verifyMessagesReferenceVersion } from "./gateway-messages-client.mts";
-import { checkDirectMessagesCapture, checkMessagesCredential, directMessagesRequest, discoverMessagesCases, loadMessagesCase,
+import { runMessagesExchanges } from "./gateway-messages-continuation.mts";
+import { checkDirectMessagesExchanges, checkMessagesCredential, directMessagesRequest, discoverMessagesCases, loadMessagesCase,
   messagesExpectedFile, type MessagesExpectation } from "./gateway-messages-fixtures.mts";
 import { replayRequestErrors, startReplayServer, type ReplayFixture } from "./replay.mts";
 import type { IncomingHttpHeaders } from "node:http";
@@ -44,11 +45,12 @@ export async function generateChatExpectation(recording: ReturnType<typeof loadC
 }
 
 export async function generateMessagesExpectation(recording: ReturnType<typeof loadMessagesCase>, version: string, signal: AbortSignal): Promise<MessagesExpectation> {
-  const { requests: [nativeRequest], capture: actual } = await replayDirect(recording.tc, recording.fixture,
+  const { requests, capture: actual } = await replayDirect(recording.tc, recording.fixture,
     (headers, token) => checkMessagesCredential(headers, token, true),
-    (baseURL, token) => captureMessages({ baseURL, token, request: recording.request }, signal));
+    (baseURL, token) => runMessagesExchanges(recording.config, recording.request, request => captureMessages({ baseURL, token, request }, signal)));
+  const nativeRequest = recording.fixture.responses.length === 1 ? requests[0] : requests;
   assert.deepEqual(nativeRequest, directMessagesRequest(recording), "independent direct native request differs from Messages acquisition");
-  const capture = checkDirectMessagesCapture(actual, recording.model);
+  const capture = checkDirectMessagesExchanges(recording.config, actual);
   assert.deepEqual(capture, recording.observedSDK, "independent direct replay differs from the observed live SDK result");
   return { reference: { client: "anthropic-node", version }, inputs: recording.inputs, capture, nativeRequest };
 }

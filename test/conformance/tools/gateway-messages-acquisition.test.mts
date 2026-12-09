@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import https from "node:https";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Writable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import type { RequestSnapshot } from "./common.mts";
 import { captureMessages, messagesAPIVersion, messagesPath, messagesRecordingModel,
@@ -94,6 +94,68 @@ test("official Messages materialized sensitive content and wrong API version are
     }
   }
   assert.equal(egress.mock.callCount(), 0);
+});
+
+test("Messages admission does not dial HTTPS for a sensitive second turn after an approved first turn", async t => {
+  const egress = preventNetwork(t);
+  const initial = publicRequest();
+  const approved: Record<string, unknown>[] = [initial];
+  const snapshots: RequestSnapshot[] = [];
+  const tap = await proxy(approved, value => snapshots.push(value));
+  try {
+    const request = (body: Record<string, unknown>) => fetch(`http://127.0.0.1:${tap.port}${messagesPath}`, {
+      method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "anthropic-version": messagesAPIVersion },
+      body: JSON.stringify(body),
+    });
+    const first = await request(initial);
+    assert.equal(first.status, 502, "test stub stops the admitted request before network");
+    await first.text();
+    assert.equal(egress.mock.callCount(), 1);
+    const second = { ...initial, messages: [...initial.messages,
+      { role: "assistant", content: [{ type: "tool_use", id: "unit-call-id", name: "echo", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "unit-call-id", content: "witness@example.invalid" }] },
+    ] };
+    approved.push(second);
+    const rejected = await request(second);
+    assert.equal(rejected.status, 400);
+    assert.ok(!(await rejected.text()).includes("witness@example.invalid"));
+    assert.equal(egress.mock.callCount(), 1, "second payload did not attempt HTTPS");
+    assert.equal(tap.requestCount, 2);
+    assert.equal(snapshots.length, 1);
+  } finally {
+    await tap.close();
+  }
+});
+
+test("test-only unary Messages relay preserves the complete imported JSON entity", async t => {
+  const body = readFileSync(join(import.meta.dirname, "../anthropic/upstream/unary-text-generation/input.response.json"));
+  const egress = t.mock.method(https, "request", (_options: https.RequestOptions, response: (message: Readable) => void) => new Writable({
+    write(_chunk, _encoding, done) { done(); },
+    final(done) {
+      response(Object.assign(Readable.from([body]), { complete: true, statusCode: 200, headers: { "content-type": "application/json" } }));
+      done();
+    },
+  }));
+  syncBuiltinESMExports();
+  t.after(() => { egress.mock.restore(); syncBuiltinESMExports(); });
+  const request = messagesRequestForRecording({ model: messagesRecordingModel, operation: "generate",
+    system: "Use the existing dialogue.", messages: [{ role: "user", content: "A public question about the prior turn" }],
+  });
+  const captures: Buffer[] = [];
+  const tap = await startRecordingProxy({ provider: protocol.provider, target: protocol.origin, operation: "generate",
+    official: { protocol, apiKey: key, proxyToken: token, requests: [request] },
+    onResponse: (_index, bytes) => captures.push(bytes), onRequest: (_index, snapshot) => assert.deepEqual(snapshot.body, request),
+  });
+  try {
+    const capture = await captureMessages({ baseURL: `http://127.0.0.1:${tap.port}`, token, request }, t.signal);
+    assert.equal(capture.completed, true);
+    assert.deepEqual(capture.events, []);
+    assert.deepEqual(captures, [body]);
+    assert.equal(egress.mock.callCount(), 1, "intercept only, no network or acquisition artifact");
+    assert.deepEqual(tap.errors, []);
+  } finally {
+    await tap.close();
+  }
 });
 
 test("Messages acquisition blocks a sensitive invocation before calling the SDK or saving evidence", async t => {

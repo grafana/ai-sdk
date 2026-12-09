@@ -14,28 +14,72 @@ export interface MessagesDriverInput {
 const timeoutMs = 15_000;
 const recordingMaxTokens = 32;
 const recordingMaxPromptBytes = 1_024;
-const recordingConfigKeys = new Set(["model", "prompt", "operation", "maxRetries"]);
+const recordingConfigKeys = new Set(["model", "prompt", "messages", "system", "operation", "maxRetries", "tools", "toolChoice", "stopWhenStepCount"]);
 
 export const messagesPath = anthropicMessages.path;
 export const messagesAPIVersion = anthropicMessages.requestHeaders["anthropic-version"];
 export const messagesRecordingModel = "claude-haiku-4-5-20251001";
+const recordingModels = new Set([messagesRecordingModel, "claude-sonnet-4-6"]);
 
 export function verifyMessagesReferenceVersion(version: string) {
   const { VERSION } = createRequire(import.meta.url)("@anthropic-ai/sdk/version");
   assert.equal(VERSION, version, "installed official Anthropic SDK must match the manifest pin");
 }
 
+export function messagesExchangeCount(config: Config) {
+  const count = config.stopWhenStepCount ?? 1;
+  assert.ok(Number.isSafeInteger(count) && count >= 1 && count <= 4, "Messages requires one to four declared exchanges");
+  if (count > 1) assert.ok(config.operation !== "generate" && Object.keys(config.tools ?? {}).length, "Messages multi-turn acquisition requires streaming client tools");
+  return count;
+}
+
+function publicText(text: unknown) {
+  assert.ok(typeof text === "string" && text.trim() && !/\$\{/.test(text) && Buffer.byteLength(text, "utf8") <= recordingMaxPromptBytes,
+    "Messages acquisition requires bounded public text without environment placeholders");
+  return text;
+}
+
 export function messagesRequestForRecording(config: Config) {
   for (const key of Object.keys(config)) assert.ok(recordingConfigKeys.has(key), `unsupported Messages recording config field: ${key}`);
-  assert.ok(config.operation === undefined || config.operation === "stream", "initial Messages acquisition only supports streaming");
+  assert.ok(config.operation === undefined || config.operation === "stream" || config.operation === "generate", "invalid Messages operation");
   assert.ok(config.maxRetries === undefined || config.maxRetries === 0, "Messages acquisition does not retry");
-  assert.equal(config.model, messagesRecordingModel, "Messages acquisition requires the approved model");
-  assert.ok(typeof config.prompt === "string" && config.prompt.trim() && !/\$\{/.test(config.prompt) &&
-    Buffer.byteLength(config.prompt, "utf8") <= recordingMaxPromptBytes, "Messages acquisition requires a bounded public prompt without environment placeholders");
-  return {
-    model: config.model, messages: [{ role: "user", content: [{ type: "text", text: config.prompt }] }],
-    max_tokens: recordingMaxTokens, stream: true,
-  } satisfies Anthropic.MessageCreateParamsStreaming;
+  assert.ok(recordingModels.has(config.model), "Messages acquisition requires an approved model");
+  assert.ok((config.prompt === undefined) !== (config.messages === undefined), "declare either a prompt or message history");
+  const count = messagesExchangeCount(config);
+  const stream = config.operation !== "generate";
+  const messages: Anthropic.MessageParam[] = config.messages?.map(message => {
+    assert.ok((message.role === "user" || message.role === "assistant") && !message.providerOptions, "Messages history requires client user or assistant content");
+    if (typeof message.content === "string") return { role: message.role, content: publicText(message.content) };
+    assert.ok(Array.isArray(message.content) && message.content.length, "Messages history needs text blocks");
+    return { role: message.role, content: message.content.map(block => {
+      assert.deepEqual(Object.keys(block).sort(), ["text", "type"], "Messages history supports plain text blocks only");
+      assert.equal(block.type, "text", "Messages history supports plain text blocks only");
+      return { type: "text", text: publicText(block.text) };
+    }) };
+  }) ?? [{ role: "user", content: [{ type: "text", text: publicText(config.prompt) }] }];
+  assert.ok(messages[0]?.role === "user" && messages.at(-1)?.role === "user", "Messages history must begin and end with a user turn");
+  const tools = Object.entries(config.tools ?? {}).map(([name, tool]) => {
+    assert.ok(/^[A-Za-z0-9_-]{1,64}$/.test(name) && !tool.providerOptions && !tool.needsApproval && !tool.modelOutput &&
+      tool.inputSchema?.type === "object", "Messages client tool requires a declared object schema");
+    assert.ok(tool.strict === undefined || typeof tool.strict === "boolean", "Messages strict flag must be boolean");
+    assert.ok(count === 1 || tool.mockError !== undefined || tool.mockResults?.length, "Messages continuation requires fixture-owned tool results");
+    return { name, description: publicText(tool.description), input_schema: { ...tool.inputSchema, type: "object" as const },
+      ...(stream ? { eager_input_streaming: true } : {}), ...(tool.strict === undefined ? {} : { strict: tool.strict }) };
+  });
+  assert.ok(tools.length <= 4, "Messages input may declare up to four client tools");
+  const choice = config.toolChoice?.type ?? (count > 1 ? "required" : "auto");
+  const name = config.toolChoice?.toolName;
+  assert.ok(choice === "auto" || choice === "none" || choice === "required" || choice === "tool", "invalid Messages tool choice");
+  if (choice === "tool") assert.ok(tools.some(tool => tool.name === name), "Messages tool choice names an undeclared tool");
+  if (config.toolChoice) assert.ok(tools.length, "Messages tool choice requires declared tools");
+  const request = {
+    model: config.model, messages, max_tokens: tools.length ? 192 : messages.length > 1 || config.system ? 96 : recordingMaxTokens,
+    ...(stream ? { stream: true } : {}),
+    ...(config.system === undefined ? {} : { system: [{ type: "text", text: publicText(config.system) }] }),
+    ...(tools.length ? { tools, tool_choice: choice === "tool" ? { type: "tool", name } : { type: choice === "required" ? "any" : choice } } : {}),
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(request), "utf8") <= 16_384, "Messages initial request exceeds the public payload limit");
+  return request;
 }
 
 function project(message: Anthropic.Message) {

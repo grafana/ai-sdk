@@ -94,7 +94,9 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
   const targetURL = new URL(target);
   if (targetURL.protocol !== "https:" && targetURL.protocol !== "http:") throw new Error("recording requires an HTTP(S) provider endpoint");
   const unary = operation === "generate";
-  if (unary && (!official || provider !== "openai-compatible")) throw new Error("unsupported official unary recording operation");
+  if (unary && (!official || (provider !== "openai-compatible" && provider !== anthropicMessages.provider))) {
+    throw new Error("unsupported official unary recording operation");
+  }
   if (official) {
     if (targetURL.protocol !== "https:" || targetURL.href !== official.protocol.origin + "/" || provider !== official.protocol.provider) {
       throw new Error("official recording requires the approved provider HTTPS endpoint");
@@ -204,7 +206,7 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
             proxyRes.on("end", () => {
               const body = Buffer.concat(responseChunks);
               if (unary) {
-                try { validateOfficialUnary(proxyRes, body); onResponse(currentIndex, body); }
+                try { validateOfficialUnary(proxyRes, body, provider); onResponse(currentIndex, body); }
                 catch { errors.push("provider did not return a complete native unary response"); clientRes.destroy(); return; }
                 clientRes.end(body);
                 return;
@@ -290,8 +292,15 @@ export function relayOfficialStream(upstream: IncomingMessage, sdk: ServerRespon
   });
 }
 
-function validateOfficialUnary(res: IncomingMessage, body: Buffer) {
+function validateOfficialUnary(res: IncomingMessage, body: Buffer, provider: string) {
   const decoded = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body));
+  if (provider === anthropicMessages.provider) {
+    if (!res.complete || decoded?.type !== "message" || decoded.role !== "assistant" ||
+        typeof decoded.id !== "string" || !decoded.id || !Array.isArray(decoded.content)) {
+      throw new Error("not a complete native unary Messages response");
+    }
+    return;
+  }
   if (!res.complete || (decoded?.object !== undefined && decoded.object !== "chat.completion") ||
       !Array.isArray(decoded?.choices) || !decoded.choices.length || decoded.choices.some((choice: { message?: unknown }) =>
         !choice?.message || typeof choice.message !== "object" || Array.isArray(choice.message))) {
@@ -864,7 +873,9 @@ async function recordOfficialMessages(selector: string | null, preflight: boolea
   }
   const configBytes = readFileSync(configPath);
   const config = parseOfficialChatConfig(configBytes, apiKey);
-  const { captureMessages, messagesRequestForRecording, verifyMessagesReferenceVersion } = await import("./gateway-messages-client.mts");
+  const { captureMessages, messagesExchangeCount, messagesRequestForRecording, verifyMessagesReferenceVersion } = await import("./gateway-messages-client.mts");
+  const { runMessagesExchanges } = await import("./gateway-messages-continuation.mts");
+  const { checkDirectMessagesExchanges } = await import("./gateway-messages-fixtures.mts");
   const version = JSON.parse(readFileSync(join(__dirname, "package.json"), "utf8")).dependencies["@anthropic-ai/sdk"];
   verifyMessagesReferenceVersion(version);
   const request = messagesRequestForRecording(config);
@@ -874,16 +885,11 @@ async function recordOfficialMessages(selector: string | null, preflight: boolea
     return;
   }
   await acquireOfficialCase({ tc: { name: selector, dir, provider: anthropicMessages.provider }, configBytes,
-    protocol: anthropicMessages, model: config.model, apiKey, client: { name: "anthropic-node", version }, operation: "stream", count: 1,
+    protocol: anthropicMessages, model: config.model, apiKey, client: { name: "anthropic-node", version },
+    operation: config.operation === "generate" ? "generate" : "stream", count: messagesExchangeCount(config),
     async execute(invoke) {
-      const capture = await invoke(request, captureMessages);
-      const message = capture.message;
-      if (!message || !message.id || message.model !== config.model || message.role !== "assistant" || !message.stopReason ||
-          !message.content.some(block => block.type === "text" && block.text) ||
-          !message.usage.every(value => Number.isSafeInteger(value) && value >= 0)) {
-        throw new AcquisitionError("official Messages SDK did not observe the configured text response profile");
-      }
-      return capture;
+      const capture = await runMessagesExchanges(config, request, body => invoke(body, captureMessages));
+      return checkDirectMessagesExchanges(config, capture);
     },
   });
 }

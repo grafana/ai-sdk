@@ -14,7 +14,8 @@ import { command } from "./gateway-runtime.mts";
 import { runChatExchanges, verifyChatReferenceVersion, type ChatCapture, type DriverInput } from "./gateway-chat-client.mts";
 import { replayAdapter, replayRequestErrors, startReplayServer, type ReplaySession } from "./replay.mts";
 import { verifyMessagesReferenceVersion } from "./gateway-messages-client.mts";
-import { checkMessagesCredential, checkMountedMessagesCapture, discoverMessagesCases, loadMessagesCase, loadMessagesExpectation,
+import { runMessagesExchanges } from "./gateway-messages-continuation.mts";
+import { checkMessagesCredential, checkMountedMessagesExchanges, checkMountedMessagesRequests, discoverMessagesCases, loadMessagesCase, loadMessagesExpectation,
   messagesAPI, messagesAlias, messagesDrivers } from "./gateway-messages-fixtures.mts";
 
 type Driver = typeof chatDrivers[number] | typeof messagesDrivers[number];
@@ -125,6 +126,7 @@ export async function runInbound(
     let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
     let capture: unknown;
     let prepared: ReturnType<typeof prepare> | undefined;
+    let messageWireDifferences: ReturnType<typeof checkMountedMessagesRequests> | undefined;
     const timings: Record<string, number> = {};
     let credentialMatched = false;
     const started = performance.now();
@@ -171,7 +173,7 @@ export async function runInbound(
           if (!output || typeof output !== "object" || !("completed" in output)) throw new Error("invalid SDK driver capture");
           return output;
         };
-        capture = api === "messages" ? await invoke(mounted)
+        capture = api === "messages" ? await runMessagesExchanges(recording.config, mounted, invoke)
           : await runChatExchanges(recording.config, mounted, async request => await invoke(request) as ChatCapture);
       } finally {
         timings.clientMs = performance.now() - clientStarted;
@@ -197,11 +199,16 @@ export async function runInbound(
       try {
         const { expected, recording } = prepared;
         result.failedStage = "native-request";
-        checkInboundRequests(prepared.api === "messages" ? recording.nativeRequest : expected.nativeRequest, session);
-        result.failedStage = "sdk-outcome";
         if (prepared.api === "messages") {
-          checkMountedMessagesCapture(capture, prepared.expected.capture, new URL(host.namespaceURL).pathname, "public/conformance");
+          const errors = replayRequestErrors(session);
+          if (errors.length) throw new Error(errors.join("; "));
+          messageWireDifferences = checkMountedMessagesRequests(session.requests.map(({ method, path, headers, body }) => ({ method, path, headers, body })),
+            recording.nativeRequest);
+          result.failedStage = "sdk-outcome";
+          checkMountedMessagesExchanges(recording.config, capture, prepared.expected.capture, new URL(host.namespaceURL).pathname, "public/conformance");
         } else {
+          checkInboundRequests(expected.nativeRequest, session);
+          result.failedStage = "sdk-outcome";
           checkChatExchanges(recording.config, capture);
           assert.deepEqual(capture, expected.capture, "mounted SDK capture differs from direct reference");
         }
@@ -219,7 +226,7 @@ export async function runInbound(
     save(result.artifact!, {
       result, timings, capture,
       reference: prepared?.expected.reference, inputs: prepared?.expected.inputs, referenceNativeRequest: prepared?.expected.nativeRequest,
-      ...(prepared?.api === "messages" ? { acquiredNativeRequest: prepared.recording.nativeRequest } : {}),
+      ...(prepared?.api === "messages" ? { acquiredNativeRequest: prepared.recording.nativeRequest, messageWireDifferences } : {}),
       requestCount: session?.requestCount ?? 0, requests: session?.requests ?? [], credentialMatched,
       ...(result.errors.length && host ? { hostLogs: host.logs() } : {}),
     });
