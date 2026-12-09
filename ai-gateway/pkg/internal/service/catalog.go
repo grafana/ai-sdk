@@ -66,8 +66,10 @@ func buildOperatorCatalog(file config.File, providers map[string]config.Resolved
 		return nil, fmt.Errorf("gateway service: model factory is required")
 	}
 	for name, configured := range file.Providers {
-		if (configured.Type == "bedrock" || providers[name].Type == "bedrock") && (configured.ServeAllModels || configured.ModelBlocklist != nil) {
-			return nil, fmt.Errorf("gateway service: provider %q cannot set operator serving policy for Bedrock", name)
+		if configured.ServeAllModels || configured.ModelBlocklist != nil {
+			if isBedrockType(configured.Type) || isBedrockType(providers[name].Type) {
+				return nil, fmt.Errorf("gateway service: provider %q cannot set operator serving policy for Bedrock", name)
+			}
 		}
 	}
 	var sink *PhysicalAttemptSink
@@ -99,7 +101,7 @@ func buildOperatorCatalog(file config.File, providers map[string]config.Resolved
 			var identity catalog.ConfiguredCandidate
 			var err error
 			switch providerConfig.Type {
-			case "bedrock":
+			case "bedrock", "bedrock-mantle":
 				if !config.ValidBedrockRegion(providerConfig.Region) || descriptor.Publisher != nil {
 					return nil, fmt.Errorf("gateway service: provider %q is invalid", descriptor.Provider)
 				}
@@ -108,8 +110,18 @@ func buildOperatorCatalog(file config.File, providers map[string]config.Resolved
 					chain = nativemodel.NewBedrockWorkload(providerConfig.Region)
 					bedrockCredentials[descriptor.Provider] = chain
 				}
-				model := nativemodel.NewBedrock(providerConfig.Region, descriptor.Model, client, chain)
-				candidate, identity = configuredCandidate(model, execution.Target{Type: execution.TargetBedrock, ModelID: descriptor.Model}, "bedrock", descriptor.Provider)
+				target := execution.Target{Type: execution.TargetBedrock, ModelID: descriptor.Model}
+				var model provider.LanguageModel
+				if providerConfig.Type == "bedrock-mantle" {
+					target.Type = execution.TargetOpenAI
+					model = nativemodel.NewBedrockMantle(providerConfig.Region, descriptor.Model, client, chain)
+				} else {
+					model = nativemodel.NewBedrock(providerConfig.Region, descriptor.Model, client, chain)
+				}
+				candidate, identity = configuredCandidate(model, target, providerConfig.Type, descriptor.Provider)
+				if providerConfig.Type == "bedrock-mantle" {
+					identity.AttemptProvider = model.Provider()
+				}
 			case "vertex":
 				candidate, identity, err = newVertexCandidate(providerConfig.Vertex, descriptor, vertex)
 			default:
@@ -178,6 +190,10 @@ func buildOperatorCatalog(file config.File, providers map[string]config.Resolved
 		}
 	}
 	return c, nil
+}
+
+func isBedrockType(providerType string) bool {
+	return providerType == "bedrock" || providerType == "bedrock-mantle"
 }
 
 // IsListed reports whether id is a listed canonical ID.

@@ -161,11 +161,14 @@ func (file File) validate(operator bool) error {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("config: provider name must not be empty")
 		}
-		if provider.Region != "" && provider.Type != "bedrock" {
-			return fmt.Errorf("config: providers.%s.region is only supported for bedrock providers", name)
+		if provider.Region != "" && provider.Type != "bedrock" && provider.Type != "bedrock-mantle" {
+			return fmt.Errorf("config: providers.%s.region is only supported for bedrock or bedrock-mantle providers", name)
 		}
 		switch provider.Type {
-		case "bedrock":
+		case "bedrock", "bedrock-mantle":
+			if !operator && provider.Type == "bedrock-mantle" {
+				return fmt.Errorf("config: providers.%s.type bedrock-mantle is only supported in the operator catalog", name)
+			}
 			if err := validateBedrockProvider(name, provider, operator); err != nil {
 				return err
 			}
@@ -210,7 +213,7 @@ func (file File) validate(operator bool) error {
 			}
 			continue
 		default:
-			return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, bedrock, openai, openai-compatible or vertex)", name, provider.Type)
+			return fmt.Errorf("config: providers.%s.type %q is unsupported (want anthropic, bedrock, bedrock-mantle, openai, openai-compatible or vertex)", name, provider.Type)
 		}
 		if provider.Project != "" || provider.Location != "" || provider.Auth != "" || provider.ServiceAccountKeyEnv != nil {
 			return fmt.Errorf("config: providers.%s sets Vertex fields on a non-Vertex provider", name)
@@ -344,7 +347,7 @@ func (file File) ResolveProviderSecrets(lookupEnv LookupEnv) (map[string]Resolve
 	resolved := make(map[string]ResolvedProvider, len(file.Providers))
 	for name, provider := range file.Providers {
 		switch provider.Type {
-		case "bedrock":
+		case "bedrock", "bedrock-mantle":
 			if err := validateBedrockProvider(name, provider, true); err != nil {
 				return nil, err
 			}

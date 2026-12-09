@@ -1,7 +1,7 @@
 # Grafana AI Gateway
 
 Grafana AI Gateway is a Grafana app that gives your applications one API for
-models from Anthropic, Amazon Bedrock Converse, OpenAI and OpenAI-compatible providers. You publish
+models from Anthropic, Amazon Bedrock Converse and Mantle, OpenAI and OpenAI-compatible providers. You publish
 models under stable names, with aliases and fallbacks, and keep provider keys
 in Grafana's configuration. Applications call the Gateway through your Grafana
 instance with a Grafana credential, using the
@@ -97,8 +97,8 @@ primary model fails before it starts answering, the Gateway tries the
 Set `serveAllModels: true` on an `anthropic`, `openai`, or
 `openai-compatible` provider to serve its unlisted models. Vertex providers
 remain listed-only: startup rejects the opt-in, but still checks their
-blocklists against listed targets. Bedrock is also listed-only and rejects both
-serving settings. For example:
+blocklists against listed targets. Bedrock Converse and Mantle are listed-only
+and reject both serving settings. For example:
 
 ```yaml
 providers:
@@ -143,6 +143,15 @@ a model does not have to appear in discovery to be callable.
 Operator Bedrock Converse routes use the deployment's AWS workload credentials.
 See [Bedrock configuration and IAM prerequisites](../docs/providers/grafana-gateway.md#configure-an-operator-bedrock-model).
 Saved stack catalogs instead use their own [saved Bedrock credentials](docs/model-catalog.md#save-a-bedrock-provider-through-the-resource-api).
+
+### Configure an operator Bedrock Mantle model
+
+Use `type: bedrock-mantle` with a `region` on each named instance and list the
+Mantle model IDs it serves. The plugin signs Responses requests with its AWS
+workload credentials. Mantle is operator-only: no BYOK, saved catalogs, bearer
+keys, custom endpoints or unlisted selection. It works through ProviderWire V4
+and both existing native protocol subsets; the Gateway does not expose a
+Responses endpoint. See [Mantle configuration and IAM prerequisites](../docs/providers/grafana-gateway.md#configure-an-operator-bedrock-mantle-model).
 
 ### Allow Anthropic server-side fallbacks
 
@@ -483,7 +492,7 @@ user and gets the Gateway's `403 forbidden` error instead of Grafana's `401`.
 | Requests running at once | Grafana |
 | Process memory | The container memory limit |
 | 8 provider attempts per request: a model's primary and fallbacks, or the provider keys a request brings for the selected provider | Gateway |
-| 16 MiB per decoded non-streamed provider response; for Bedrock, also applies to every error response | Gateway |
+| 16 MiB per decoded non-streamed provider response; for Bedrock Converse and Mantle, also applies to every error response | Gateway |
 | 16 MiB per native Bedrock ConverseStream event frame | Bedrock adapter |
 | 10 seconds for a provider to send response headers; provider redirects are not followed | Gateway |
 | 30 seconds without activity in a stream | Gateway |

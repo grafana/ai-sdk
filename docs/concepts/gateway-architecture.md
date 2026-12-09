@@ -3,12 +3,12 @@
 Suppose your application asks the public model `assistant` to summarize an
 incident. The application knows the Gateway URL and its own access credentials.
 The operator decides whether `assistant` calls direct Anthropic, Claude on
-Vertex AI, Amazon Bedrock Converse, OpenAI Responses, or an OpenAI-compatible
-service, and whether it has backup models. On this configured-account path,
+Vertex AI, Amazon Bedrock Converse or Mantle Responses, OpenAI Responses, or
+an OpenAI-compatible service, and whether it has backup models. On this configured-account path,
 the application does not need the operator's provider credentials. A Vertex
 connection supplies the account and location; each model target supplies its
-publisher and native model ID. Bedrock uses the plugin deployment's AWS
-workload credentials for listed models only. Clients can keep using the same
+publisher and native model ID. Operator Bedrock Converse and Mantle instances
+use the plugin deployment's AWS workload credentials for listed models only. Clients can keep using the same
 alias. The separate Cloud path accepts caller-supplied credentials for direct
 Anthropic, OpenAI, Claude on Vertex AI, or Bedrock on each request (BYOK).
 
@@ -73,6 +73,7 @@ flowchart LR
       openai[OpenAI Responses]
       compatible[OpenAI-compatible Chat Completions]
       bedrock[Amazon Bedrock Converse with SigV4]
+      mantle[Amazon Bedrock Mantle Responses with SigV4]
     end
   end
   apis[Upstream model APIs]
@@ -121,6 +122,7 @@ flowchart LR
   routing --> openai --> apis
   routing --> compatible --> apis
   routing -->|Operator workload or saved credentials| bedrock --> apis
+  routing -->|Listed operator candidates only| mantle --> apis
 ```
 
 The plugin backend composes its routes from one route table. Each entry names a
@@ -313,7 +315,7 @@ sequenceDiagram
    but use the fixed Prometheus model label `unlisted`.
    A stack-catalog selection validates its verified parent each time, refuses
    `gateway.byok`, and builds retained candidates with that catalog's keys.
-   Operator Bedrock stays listed-only. Saved Bedrock can opt in to literal
+   Operator Bedrock Converse and Mantle stay listed-only. Saved Bedrock can opt in to literal
    model IDs and ARNs, with equivalent block entries compared by their exact
    final ID on the same instance. It signs Converse and bounded control-plane
    listings with its own SigV4 bundle and source region. The check reports
@@ -323,7 +325,7 @@ sequenceDiagram
    service-account credential. No operator credential or deployment identity
    is used. Saved discovery can add qualified Vertex hints from observed rows with
    documented IDs at the saved location, after opt-in, shadow and blocklist
-   checks. Operator discovery does not probe Vertex or Bedrock. Providers that support
+   checks. Operator discovery does not probe Vertex, Bedrock Converse or Mantle. Providers that support
    custom endpoints still require an entry in the operator's `custom_endpoints`
    list before model construction.
    Every selection names its
@@ -475,10 +477,11 @@ deadline, the request size, admission and, through the container, process
 memory. The Gateway keeps only what it owns: 8 provider attempts per request,
 checked when the catalog loads, when request keys are decoded and when routing
 controls compose a chain; 16 MiB per decoded non-streamed provider response;
-and stream idle time and cleanup in the execution runtime. Bedrock unary and
-error responses keep the body limit even if they claim a streaming media type.
-Successful ConverseStream responses are decoded incrementally and bounded by
-frame size and the call lifecycle. No API adapter
+and stream idle time and cleanup in the execution runtime. Bedrock Converse
+and Mantle unary and error responses keep the body limit even if they claim a
+streaming media type. Successful ConverseStream responses are decoded
+incrementally and bounded by frame size and the call lifecycle; Mantle uses
+normal Responses SSE. No API adapter
 rejects or truncates output because of its size. See the
 [limits](../../ai-gateway/README.md#limits) for the full list.
 
@@ -490,6 +493,8 @@ execution overviews describe observed selection decisions: configured
 identities for configured models, and the requested destination with each
 account attempt for BYOK calls. The routing summary next to each overview
 groups the same attempts by the models the call's chain was composed from.
+For Mantle, routing reports `bedrock-mantle` and execution attempts report
+`bedrock-mantle.responses`.
 Logs and Agent Observability exports name the calling user or service account
 by its typed UID (`caller_identity`); metrics never do. They do not prove that a selected stream completed. Token usage is
 provider-reported accounting, not a complete count of all remote work after
