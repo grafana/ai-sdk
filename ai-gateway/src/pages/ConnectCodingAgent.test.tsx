@@ -163,7 +163,9 @@ test('creates a key and copies the exact Claude Code configuration for the selec
 
 test('warns before replacement, then revokes with confirmation and clears the issued token', async () => {
   const replacement = { createdAt: '2026-10-03T11:00:00Z', lastUsedAt: null };
-  view.mockResolvedValueOnce({ key: KEY }).mockResolvedValueOnce({ key: replacement }).mockResolvedValue({ key: null });
+  let resolveMetadata!: (result: { key: typeof replacement }) => void;
+  const replacementMetadata = new Promise((resolve) => (resolveMetadata = resolve));
+  view.mockResolvedValueOnce({ key: KEY }).mockReturnValueOnce(replacementMetadata).mockResolvedValue({ key: null });
   backend.post.mockResolvedValue({ token: ISSUED_TOKEN });
   backend.delete.mockResolvedValue(undefined);
   render(<ConnectCodingAgent />);
@@ -181,6 +183,9 @@ test('warns before replacement, then revokes with confirmation and clears the is
   expect(screen.getByText(REPLACE_WARNING)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Replace key' }));
   expect(await screen.findByRole('button', { name: 'Copy key' })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: 'Replace key' })).not.toBeInTheDocument();
+  expect(screen.queryByText(REPLACE_WARNING)).not.toBeInTheDocument();
+  await act(async () => resolveMetadata({ key: replacement }));
   await waitFor(() =>
     expect(
       within(yourKey())
@@ -188,6 +193,8 @@ test('warns before replacement, then revokes with confirmation and clears the is
         .querySelector('time')
     ).toHaveAttribute('datetime', replacement.createdAt)
   );
+  expect(screen.queryByRole('button', { name: 'Replace key' })).not.toBeInTheDocument();
+  expect(screen.queryByText(REPLACE_WARNING)).not.toBeInTheDocument();
 
   fireEvent.click(within(yourKey()).getByRole('button', { name: 'Revoke' }));
   expect(backend.delete).not.toHaveBeenCalled();
