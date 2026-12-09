@@ -160,3 +160,44 @@ func TestBuildParams_Haiku55AndBaseFable5Thinking(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectedBudgetThinkingToAdaptive(t *testing.T) {
+	models := []string{
+		"claude-opus-5",
+		"claude-sonnet-5",
+		"claude-opus-4-8",
+		"claude-opus-4-7",
+	}
+	budget := &ThinkingConfig{Type: ThinkingEnabled, BudgetTokens: 4000}
+	for _, baseModelID := range models {
+		for _, vertex := range []bool{false, true} {
+			for _, isStream := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/vertex=%t/stream=%t", baseModelID, vertex, isStream), func(t *testing.T) {
+					modelID, caps := baseModelID, directProviderCapabilities
+					if vertex {
+						modelID, caps = ResolveVertexModelID(baseModelID), vertexProviderCapabilities
+					}
+					opts := provider.CallOptions{
+						ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{
+							Thinking: budget,
+							Effort:   "high",
+						}),
+					}
+					p, _, warnings, _, err := buildParamsWithCapabilities(modelID, opts, isStream, caps)
+					require.NoError(t, err)
+					data, err := json.Marshal(p)
+					require.NoError(t, err)
+					var body map[string]json.RawMessage
+					require.NoError(t, json.Unmarshal(data, &body))
+					assert.JSONEq(t, `{"type":"adaptive"}`, string(body["thinking"]))
+					assert.JSONEq(t, `{"effort":"high"}`, string(body["output_config"]))
+					assert.Equal(t, []provider.Warning{{
+						Type:    provider.WarnUnsupported,
+						Feature: "providerOptions.anthropic.thinking",
+						Details: fmt.Sprintf("budget-based thinking is not supported by %s. Using adaptive thinking instead. Use 'effort' to control how much the model thinks.", modelID),
+					}}, warnings)
+				})
+			}
+		}
+	}
+}
