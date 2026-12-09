@@ -486,6 +486,16 @@ with open blocks. Extension inspection and observation use the same call policy
 as the shared lifecycle validator. A finish rejected by that validator is not
 inspected; adapter-specific representation checks still run separately.
 
+ProviderWire also forwards a text block that a provider leaves open when it
+starts another one with a new ID, as the pinned Bedrock provider does for its
+imported JSON-tool fixtures. It adds no `text-end` for the earlier block. That
+ID stays reserved for the segment and accepts no further delta or end. The newer
+block must still end before a `finish` or response metadata, unless an
+`interrupted` finish discards it as described above. The rule
+applies to every provider and fallback candidate behind ProviderWire, never to
+the native Chat Completions and Messages adapters, and reasoning, tool and
+segment rules are unchanged.
+
 A provider error event can be followed by more content and a valid finish. It
 is different from a handler-terminal failure such as invalid ordering,
 premature EOF, an invalid value, or a deadline. After commitment, failures
