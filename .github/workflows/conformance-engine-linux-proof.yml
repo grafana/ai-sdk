@@ -1,0 +1,100 @@
+name: Conformance engine packaged Linux proof
+on:
+  push:
+    branches: [nrbrd/1165-packaged-linux-proof]
+permissions:
+  contents: read
+jobs:
+  packaged-providerwire:
+    if: ${{ github.repository == 'grafana/ai-sdk' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CANDIDATE: 84a75d9c130320cfc66a93e89d7f086d19d8a1f0
+      GRAFANA_IMAGE_REF: grafana/grafana:nightly@sha256:5d4bd69f298a7d45b3e14e93d65cd4636cc77619eea120bc1d065662c1b1ceb3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        with:
+          cache: false
+          version: '2026.5.4'
+          experimental: true
+      - uses: ./.github/actions/cache-go
+        with:
+          build-flavor: plugin
+      - uses: ./.github/actions/restore-pnpm-store
+      - name: Build exact candidate and inspect pinned image
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -z "$(git status --porcelain)"
+          AI_GATEWAY_VCS_REF="$CANDIDATE" mise run build-ai-gateway-plugin
+          test -z "$(git status --porcelain)"
+          docker pull "$GRAFANA_IMAGE_REF"
+          mkdir -p "$RUNNER_TEMP/proof"
+          docker image inspect "$GRAFANA_IMAGE_REF" --format '{{.Id}} {{.Os}} {{.Architecture}}' > "$RUNNER_TEMP/proof/selected-image.txt"
+          read -r image os arch < "$RUNNER_TEMP/proof/selected-image.txt"
+          test "$os/$arch" = linux/amd64
+          backend="ai-gateway/dist/gpx_aigateway_linux_${arch}"
+          sha256sum "$backend" | cut -d' ' -f1 > "$RUNNER_TEMP/proof/source-backend.sha256"
+          go version -m "$backend" > "$RUNNER_TEMP/proof/backend-modules.txt"
+      - name: Replay the two actual ProviderWire clients through packaged Grafana
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset ANTHROPIC_API_KEY OPENAI_API_KEY OPENAI_COMPATIBLE_API_KEY OPENROUTER_API_KEY
+          export PROOF_OUTPUT="$RUNNER_TEMP/proof"
+          (
+            while :; do
+              cid=$(docker ps --filter name=conformance-grafana- --format '{{.ID}}' | head -1)
+              if [[ -n "$cid" ]]; then
+                if img=$(docker inspect --format '{{.Image}}' "$cid") && hash=$(docker exec "$cid" sha256sum /var/lib/grafana/plugins/grafana-aigateway-app/gpx_aigateway_linux_amd64); then
+                  printf '%s\n' "$img" > "$PROOF_OUTPUT/mounted-image.txt"
+                  printf '%s\n' "${hash%% *}" > "$PROOF_OUTPUT/mounted-backend.sha256"
+                  exit 0
+                fi
+              fi
+              sleep 1
+            done
+          ) &
+          observer=$!
+          trap 'kill "$observer" 2>/dev/null || true; wait "$observer" 2>/dev/null || true' EXIT
+          mise run gateway-conformance -- --lane providerwire --scenario anthropic/recorded/parallel-tool-calls --plugin-dir "$PWD/ai-gateway/dist" --grafana-image "$GRAFANA_IMAGE_REF" --output "$PROOF_OUTPUT"
+          cmp "$PROOF_OUTPUT/source-backend.sha256" "$PROOF_OUTPUT/mounted-backend.sha256"
+          test "$(cut -d' ' -f1 "$PROOF_OUTPUT/selected-image.txt")" = "$(<"$PROOF_OUTPUT/mounted-image.txt")"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ['PROOF_OUTPUT'])
+          p, = root.glob('conformance-*/report.json')
+          read = lambda path: json.loads(path.read_bytes())
+          r = read(p)
+          assert r['candidate']['revision'] == os.environ['CANDIDATE'] and not r['candidate']['checkoutStatus'].strip()
+          assert r['scope'] == 'filtered' and not r['errors'] and len(r['expectedRows']) == len(r['rows']) == 2
+          assert {x['client'] for x in r['rows']} == {'go', 'typescript'}
+          for x in r['rows']:
+              assert x['host'] == 'grafana-container' and x['scenario'] == 'anthropic/recorded/parallel-tool-calls'
+              assert x['invoked'] and x['outcome'] == 'passed' and not x['errors']
+              a = read(p.parent / x['artifact'])
+              assert a['requestCount'] == len(a['requests']) == 2 and all((v['method'],v['path']) == ('POST','/v1/messages') for v in a['requests'])
+              blocks = [b for m in a['requests'][1]['body']['messages'] if isinstance(m['content'],list) for b in m['content']]
+              calls = [b['id'] for b in blocks if b['type'] == 'tool_use']
+              results = [b['tool_use_id'] for b in blocks if b['type'] == 'tool_result']
+              assert len(set(calls)) == 2 and calls == results
+          wire = r['laneEvidence']['providerwire']
+          assert wire['plugin']['sourceBackendSHA256'] == (root/'mounted-backend.sha256').read_text().strip()
+          assert wire['grafanaImage']['id'] == (root/'mounted-image.txt').read_text().strip()
+          print('2/2 packaged ProviderWire clients; matched plugin/image, native requests and tool IDs.')
+          PY
+      - name: Upload scoped evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: engine-1165-packaged-providerwire
+          path: ${{ runner.temp }}/proof/
+          if-no-files-found: warn
+          retention-days: 14
