@@ -21,7 +21,7 @@ test("Messages live request projection limits the initial operation", () => {
   assert.throws(() => messagesRequestForRecording({ ...config, model: "another-model" }), /approved model/);
   assert.equal(messagesRequestForRecording({ ...config, operation: "generate" }).stream, undefined);
   assert.throws(() => messagesRequestForRecording({ ...config, prompt: "${SECRET}" }), /environment placeholders/);
-  assert.throws(() => messagesRequestForRecording({ ...config, providerOptions: {} }), /unsupported Messages recording config/);
+  assert.throws(() => messagesRequestForRecording({ ...config, providerOptions: {} }), /unsupported Messages recording provider options/);
   const ordinary = messagesRequestForRecording({ model: messagesRecordingModel, messages: [{ role: "user", content: config.prompt! }] });
   assert.deepEqual(ordinary, { ...messagesRequestForRecording(config), messages: [{ role: "user", content: config.prompt }] });
   assert.deepEqual(messagesProtocolForRequest(ordinary).requestHeaders, { "anthropic-version": messagesAPIVersion });

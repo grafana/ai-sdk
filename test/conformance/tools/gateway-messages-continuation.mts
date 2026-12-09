@@ -3,6 +3,7 @@ import Ajv from "ajv";
 import { z } from "zod";
 import type { Config } from "./common.mts";
 import { checkMessagesToolResultDeclaration, messagesExchangeCount } from "./gateway-messages-client.mts";
+import { checkMessagesStreamEnd, messagesScenarioProfile } from "./gateway-messages-profile.mts";
 
 const message = z.object({
   role: z.literal("assistant"), stopReason: z.literal("tool_use"),
@@ -14,15 +15,31 @@ const message = z.object({
 
 export function createMessagesContinuation(config: Config) {
   const tools = config.tools ?? {};
+  const { toolTurns } = messagesScenarioProfile(config);
   const ajv = new Ajv();
   const validators = new Map(Object.entries(tools).map(([name, tool]) => [name, ajv.compile(tool.inputSchema)]));
   const callsUsed = new Map<string, number>();
   const callIDs = new Set<string>();
+  let turnIndex = 0;
+  let previousResults: { name: string; value: unknown; isError: boolean }[] = [];
   return (request: Record<string, unknown>, capture: unknown, final: boolean) => {
-    const observed = z.object({ completed: z.literal(true), message }).parse(capture);
+    const observed = z.object({ completed: z.literal(true), message, events: z.array(z.object({ type: z.string() })) }).parse(capture);
+    checkMessagesStreamEnd(observed.events);
     const { content } = observed.message;
-    const results = content.flatMap(block => {
-      if (block.type !== "tool_use") return [];
+    const calls = content.filter(block => block.type === "tool_use");
+    assert.ok(calls.length > 0 && calls.length <= 4, "Messages tool turn must contain one to four observed tool calls");
+    const turn = toolTurns?.[turnIndex++];
+    if (turn) assert.deepEqual(calls.map(call => call.name).sort(), [...turn.calls].sort(), "Messages SDK tool turn did not observe the declared calls");
+    if (turn?.readsPrevious) {
+      const { tool, field, argument } = turn.readsPrevious;
+      const prior = previousResults.find(result => result.name === tool && !result.isError);
+      const record = z.record(z.string(), z.unknown()).safeParse(prior?.value);
+      assert.ok(record.success && Object.hasOwn(record.data, field) && Object.hasOwn(calls[0].input, argument),
+        "dependent Messages tool call needs a field from the preceding successful result");
+      assert.deepEqual(calls[0].input[argument], record.data[field], "dependent Messages tool argument differs from the preceding result");
+    }
+    previousResults = [];
+    const results = calls.map(block => {
       const validate = validators.get(block.name);
       assert.ok(validate?.(block.input), "Messages client tool call did not match its declared schema");
       assert.ok(!callIDs.has(block.id), "Messages SDK observed a duplicate tool call ID");
@@ -34,10 +51,11 @@ export function createMessagesContinuation(config: Config) {
       const isError = used === 0 && tool.mockError !== undefined;
       const value = isError ? tool.mockError : tool.mockResults?.[used - (tool.mockError === undefined ? 0 : 1)];
       assert.ok(value !== undefined, "Messages call had no matching fixture-owned result");
+      previousResults.push({ name: block.name, value, isError });
       const text = typeof value === "string" ? value : JSON.stringify(value);
-      return [{ type: "tool_result", tool_use_id: block.id, content: [{ type: "text", text }], ...(isError ? { is_error: true } : {}) }];
+      return { type: "tool_result", tool_use_id: block.id, content: [{ type: "text", text }], ...(isError ? { is_error: true } : {}) };
     });
-    assert.ok(results.length > 0 && results.length <= 4, "Messages tool turn must contain one to four observed tool calls");
+    if (turn?.resultOrder === "reverse") results.reverse();
     assert.ok(Array.isArray(request.messages), "continuation needs the previous Messages history");
     const next = { ...request, tool_choice: { type: final ? "none" : "any" }, messages: [
       ...request.messages, { role: "assistant", content }, { role: "user", content: results },

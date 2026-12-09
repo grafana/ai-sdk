@@ -461,6 +461,16 @@ successful live text recording alone does not prove unary or tool cases; each
 needs its own genuine capture and mounted results. Intentional failures,
 cancellation, deployed Grafana and Claude Code support are separate evidence.
 
+For a new Messages case, `providerOptions.anthropic-messages` can declare a
+bounded native `max_tokens`, `stop_sequences`, and the `stopReason` that must
+actually be observed before the claim qualifies. `toolTurns` describes the
+required call names for each continuation, optionally reversed result delivery
+or a current argument that must equal a named field in the previous tool's
+actual local result. These are evidence requirements, not scripted replies.
+The recorder still takes provider output, argument values and call IDs from
+the real SDK. A different stop reason, missing call or premature text reply
+does not satisfy a declared case.
+
 ## Structure
 
 ```text

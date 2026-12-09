@@ -4,6 +4,7 @@ import Anthropic, { APIError, APIConnectionError, APIConnectionTimeoutError } fr
 import { Agent } from "undici";
 import { z } from "zod";
 import type { Config, ToolConfig } from "./common.mts";
+import { messagesScenarioProfile } from "./gateway-messages-profile.mts";
 import { anthropicMessages } from "./official-profile.mts";
 
 export interface MessagesDriverInput {
@@ -15,7 +16,7 @@ export interface MessagesDriverInput {
 const timeoutMs = 15_000;
 const recordingMaxTokens = 32;
 const recordingMaxPromptBytes = 1_024;
-const recordingConfigKeys = new Set(["model", "prompt", "messages", "system", "operation", "maxRetries", "tools", "toolChoice", "stopWhenStepCount"]);
+const recordingConfigKeys = new Set(["model", "prompt", "messages", "system", "operation", "maxRetries", "tools", "toolChoice", "stopWhenStepCount", "providerOptions"]);
 
 export const messagesPath = anthropicMessages.path;
 export const messagesAPIVersion = anthropicMessages.requestHeaders["anthropic-version"];
@@ -62,6 +63,7 @@ export function messagesRequestForRecording(config: Config) {
   assert.ok(recordingModels.has(config.model), "Messages acquisition requires an approved model");
   assert.ok((config.prompt === undefined) !== (config.messages === undefined), "declare either a prompt or message history");
   const count = messagesExchangeCount(config);
+  const profile = messagesScenarioProfile(config);
   const stream = config.operation !== "generate";
   const messages: Anthropic.MessageParam[] = config.messages?.map(message => {
     assert.ok((message.role === "user" || message.role === "assistant") && !message.providerOptions, "Messages history requires client user or assistant content");
@@ -90,8 +92,9 @@ export function messagesRequestForRecording(config: Config) {
   if (choice === "tool") assert.ok(tools.some(tool => tool.name === name), "Messages tool choice names an undeclared tool");
   if (config.toolChoice) assert.ok(tools.length, "Messages tool choice requires declared tools");
   const request = {
-    model: config.model, messages, max_tokens: tools.length ? 192 : messages.length > 1 || config.system ? 96 : recordingMaxTokens,
+    model: config.model, messages, max_tokens: profile.max_tokens ?? (tools.length ? 192 : messages.length > 1 || config.system ? 96 : recordingMaxTokens),
     ...(stream ? { stream: true } : {}),
+    ...(profile.stop_sequences ? { stop_sequences: profile.stop_sequences } : {}),
     ...(config.system === undefined ? {} : { system: [{ type: "text", text: publicText(config.system) }] }),
     ...(tools.length ? { tools, tool_choice: choice === "tool" ? { type: "tool", name } : { type: choice === "required" ? "any" : choice } } : {}),
   };

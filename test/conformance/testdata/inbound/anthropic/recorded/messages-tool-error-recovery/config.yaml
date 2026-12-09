@@ -1,0 +1,28 @@
+model: claude-haiku-4-5-20251001
+prompt: "Use the weather tool to check Oslo. If the tool is temporarily unavailable, call it again before reporting the weather."
+maxRetries: 0
+stopWhenStepCount: 3
+toolChoice:
+  type: tool
+  toolName: lookup_weather
+tools:
+  lookup_weather:
+    description: "Look up a local weather report for a city."
+    strict: true
+    inputSchema:
+      type: object
+      properties:
+        city:
+          type: string
+      required: [city]
+      additionalProperties: false
+    mockError: "Weather lookup is temporarily unavailable."
+    mockResults:
+      - city: Oslo
+        conditions: light rain
+providerOptions:
+  anthropic-messages:
+    stopReason: end_turn
+    toolTurns:
+      - calls: [lookup_weather]
+      - calls: [lookup_weather]

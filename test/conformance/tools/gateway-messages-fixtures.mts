@@ -6,6 +6,7 @@ import { z } from "zod";
 import { parseConfig, parseRequestSnapshots, type Config, type RequestSnapshot, type TestCase } from "./common.mts";
 import { messagesExchangeCount, messagesPath, messagesProtocolForRequest, messagesRequestForRecording } from "./gateway-messages-client.mts";
 import { createMessagesContinuation } from "./gateway-messages-continuation.mts";
+import { checkMessagesStreamEnd, messagesScenarioProfile } from "./gateway-messages-profile.mts";
 import { acquisitionRequestFile, anthropicMessages, readAcquisition } from "./official-profile.mts";
 import { fixtureResponse, replayInputFiles } from "./replay.mts";
 
@@ -63,14 +64,14 @@ function observeMessagesCapture(value: unknown, config: Config, prefix: string, 
     assert.deepEqual(capture.events, [], "unary Messages response cannot have stream events");
     return capture;
   }
-  assert.equal(capture.events[0]?.type, "message_start", "missing Messages start event");
-  assert.equal(capture.events.at(-1)?.type, "message_stop", "missing final Messages stop event");
-  assert.equal(capture.events.filter(event => event.type === "message_stop").length, 1, "expected one Messages stop event");
+  checkMessagesStreamEnd(capture.events);
   const open = new Set<number>();
   let next = 0;
+  let finishing = false;
   for (const event of capture.events) {
     switch (event.type) {
     case "content_block_start":
+      assert.equal(finishing, false, "Messages content cannot start after a terminal delta");
       assert.equal(event.index, next, "Messages block start needs the next index");
       open.add(next++);
       break;
@@ -83,6 +84,7 @@ function observeMessagesCapture(value: unknown, config: Config, prefix: string, 
     case "message_delta":
     case "message_stop":
       assert.equal(open.size, 0, "Messages terminal event needs closed blocks");
+      finishing = true;
       break;
     }
   }
@@ -91,9 +93,20 @@ function observeMessagesCapture(value: unknown, config: Config, prefix: string, 
 
 function messagesCaptures(config: Config, value: unknown, prefix: string, requestedModel: string, returnedModel: string) {
   const count = messagesExchangeCount(config);
-  if (count === 1) return observeMessagesCapture(value, config, prefix, requestedModel, returnedModel);
-  assert.ok(Array.isArray(value) && value.length === count, "Messages SDK observations differ from declared exchange count");
-  return value.map(capture => observeMessagesCapture(capture, config, prefix, requestedModel, returnedModel));
+  const values = count === 1 ? [value] : value;
+  assert.ok(Array.isArray(values) && values.length === count, "Messages SDK observations differ from declared exchange count");
+  const captures = values.map(capture => observeMessagesCapture(capture, config, prefix, requestedModel, returnedModel));
+  const profile = messagesScenarioProfile(config);
+  if (profile.stopReason) {
+    const terminal = captures[count - 1].message;
+    assert.equal(terminal.stopReason, profile.stopReason, "Messages terminal stop reason was not observed");
+    assert.ok(terminal.content.every(block => block.type === "text"), "expected a final Messages text turn without tool calls");
+    if (profile.stopReason === "stop_sequence" && prefix === "") {
+      assert.ok(terminal.stopSequence !== null && profile.stop_sequences?.includes(terminal.stopSequence),
+        "Messages native response did not identify a declared stop sequence");
+    }
+  }
+  return count === 1 ? captures[0] : captures;
 }
 
 export function checkDirectMessagesExchanges(config: Config, value: unknown) {

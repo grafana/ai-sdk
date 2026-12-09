@@ -1,0 +1,37 @@
+model: claude-haiku-4-5-20251001
+prompt: "Use both lookup tools in the same turn to check the city and country of Oslo before you answer."
+maxRetries: 0
+stopWhenStepCount: 2
+tools:
+  lookup_city:
+    description: "Look up the city profile."
+    strict: true
+    inputSchema:
+      type: object
+      properties:
+        city:
+          type: string
+      required: [city]
+      additionalProperties: false
+    mockResults:
+      - city: Oslo
+        river: Akerselva
+  lookup_country:
+    description: "Look up the country profile."
+    strict: true
+    inputSchema:
+      type: object
+      properties:
+        city:
+          type: string
+      required: [city]
+      additionalProperties: false
+    mockResults:
+      - city: Oslo
+        country: Norway
+providerOptions:
+  anthropic-messages:
+    stopReason: end_turn
+    toolTurns:
+      - calls: [lookup_city, lookup_country]
+        resultOrder: reverse

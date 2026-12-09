@@ -1,0 +1,7 @@
+model: claude-haiku-4-5-20251001
+prompt: "Write a paragraph about making a bookmark from a used cereal box."
+maxRetries: 0
+providerOptions:
+  anthropic-messages:
+    max_tokens: 8
+    stopReason: max_tokens
