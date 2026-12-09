@@ -3,6 +3,7 @@ package bedrock
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -16,7 +17,7 @@ func wrapAPIError(statusCode int, url, requestBody string, responseHeaders map[s
 	var berr converseError
 	_ = json.Unmarshal(responseBody, &berr) // best-effort
 
-	retryable := isRetryableStatus(statusCode) || isRetryableBedrockErrorType(berr.Type)
+	retryable := isRetryableStatus(statusCode) || isRetryableBedrockErrorType(HTTPErrorType(responseHeaders, responseBody))
 
 	msg := berr.Message
 	if msg == "" {
@@ -35,6 +36,37 @@ func wrapAPIError(statusCode int, url, requestBody string, responseHeaders map[s
 		ResponseBody:      string(responseBody),
 		IsRetryable:       &retryable,
 	})
+}
+
+// HTTPErrorType reads the AWS error discriminator from response headers or a
+// complete HTTP error body. The header takes precedence over JSON fields.
+func HTTPErrorType(headers http.Header, body []byte) string {
+	for name, values := range headers {
+		if strings.EqualFold(name, "X-Amzn-Errortype") && len(values) > 0 {
+			if typ := localErrorType(values[0]); typ != "" {
+				return typ
+			}
+		}
+	}
+	var fields struct {
+		LegacyType string `json:"__type"`
+		Type       string `json:"type"`
+	}
+	if json.Unmarshal(body, &fields) != nil {
+		return ""
+	}
+	if fields.LegacyType != "" {
+		return localErrorType(fields.LegacyType)
+	}
+	return localErrorType(fields.Type)
+}
+
+func localErrorType(value string) string {
+	if _, typ, qualified := strings.Cut(value, "#"); qualified {
+		value = typ
+	}
+	value, _, _ = strings.Cut(value, ":")
+	return value
 }
 
 // isRetryableStatus mirrors upstream's auto-retry heuristic: 429 and 5xx

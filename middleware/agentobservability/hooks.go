@@ -1,9 +1,10 @@
 package agentobservability
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"reflect"
 	"strings"
@@ -293,16 +294,10 @@ func hasSupportedReasoningSignature(options provider.ProviderOptions) bool {
 	if !ok || option.Key != "anthropic" {
 		return false
 	}
-	value, ok := decodeJSONValue(option.Raw)
-	if !ok {
-		return false
+	var payload struct {
+		Signature string `json:"signature"`
 	}
-	object, ok := value.(map[string]any)
-	if !ok || len(object) != 1 {
-		return false
-	}
-	signature, ok := object["signature"].(string)
-	return ok && signature != ""
+	return jsonv2.Unmarshal(option.Raw, &payload, jsonv2.RejectUnknownMembers(true), jsontext.AllowInvalidUTF8(true)) == nil && payload.Signature != ""
 }
 
 func applyTransformedTools(original []provider.Tool, transformed []agento11y.ToolDefinition) ([]provider.Tool, error) {
@@ -312,11 +307,6 @@ func applyTransformedTools(original []provider.Tool, transformed []agento11y.Too
 	used := make([]bool, len(original))
 	out := make([]provider.Tool, 0, len(transformed))
 	for i, transformedTool := range transformed {
-		if len(transformedTool.InputSchema) > 0 {
-			if _, ok := decodeJSONValue(transformedTool.InputSchema); !ok {
-				return nil, fmt.Errorf("%w: transformed tool %d has invalid input schema", ErrHookTransformFailed, i)
-			}
-		}
 		match := -1
 		for j, tool := range original {
 			mapped := toolsToAgento11y([]provider.Tool{tool})
@@ -394,11 +384,6 @@ func validateTransformedMessage(message agento11y.Message) error {
 			if strings.TrimSpace(part.ToolCall.ID) == "" || strings.TrimSpace(part.ToolCall.Name) == "" {
 				return fmt.Errorf("part %d tool call requires id and name", i)
 			}
-			if len(part.ToolCall.InputJSON) > 0 {
-				if _, ok := decodeJSONValue(part.ToolCall.InputJSON); !ok {
-					return fmt.Errorf("part %d has invalid tool call JSON", i)
-				}
-			}
 		case agento11y.PartKindToolResult:
 			if strings.TrimSpace(part.ToolResult.ToolCallID) == "" || strings.TrimSpace(part.ToolResult.Name) == "" {
 				return fmt.Errorf("part %d tool result requires id and name", i)
@@ -407,11 +392,6 @@ func validateTransformedMessage(message agento11y.Message) error {
 			hasJSON := len(part.ToolResult.ContentJSON) > 0
 			if hasText == hasJSON {
 				return fmt.Errorf("part %d tool result requires exactly one content payload", i)
-			}
-			if hasJSON {
-				if _, ok := decodeJSONValue(part.ToolResult.ContentJSON); !ok {
-					return fmt.Errorf("part %d has invalid tool result JSON", i)
-				}
 			}
 		}
 	}
@@ -600,17 +580,15 @@ func toolResultEqual(a, b *agento11y.ToolResult) bool {
 }
 
 func jsonValueEqual(a, b json.RawMessage) bool {
-	a = bytes.TrimSpace(a)
-	b = bytes.TrimSpace(b)
 	if len(a) == 0 || len(b) == 0 {
 		return len(a) == len(b)
 	}
-	if !json.Valid(a) || !json.Valid(b) {
+	left, ok := decodeJSONValue(a)
+	if !ok {
 		return false
 	}
-	left, leftOK := decodeJSONValue(a)
-	right, rightOK := decodeJSONValue(b)
-	return leftOK && rightOK && reflect.DeepEqual(left, right)
+	right, ok := decodeJSONValue(b)
+	return ok && reflect.DeepEqual(left, right)
 }
 
 func toolResultPartFromAgento11y(result *agento11y.ToolResult) provider.ContentPart {

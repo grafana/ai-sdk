@@ -250,15 +250,19 @@ Every selection SHALL get its own attempt capture, scoped to the call's context.
 - **THEN** both SHALL report the same attempt view, including `servedModelId`
 
 ### Requirement: Test-only adapter evidence
-Tests SHALL include a minimal HTTP adapter, not ProviderWire, built only on the runtime and the host contract, with its own response and host-error format. For identical fake models, it SHALL show the same deadline, cancellation, drain, classification, policy, attempt-view and invalid-output outcomes as ProviderWire, with invalid output at the same part. It SHALL NOT be shipped.
+Tests SHALL include a minimal HTTP adapter, not ProviderWire, built only on the runtime and the host contract, with its own response and host-error format. For identical fake models under the same stream validation policy, it SHALL show the same deadline, cancellation, drain, classification, policy, attempt-view and invalid-output outcomes as ProviderWire, with invalid output at the same part. It SHALL NOT be shipped.
 
 #### Scenario: Matching outcomes
-- **WHEN** the same fake model scenarios run through the test adapter and ProviderWire
+- **WHEN** the same fake model scenarios run through the test adapter and ProviderWire under the same stream validation policy
 - **THEN** both SHALL report the same category, reason, model-call count, drains and attempt view for every scenario
 
 #### Scenario: Invalid output at the same part
-- **WHEN** the same fake model emits a part that violates a stream lifecycle rule of any class, or returns a unary result that violates a unary rule
+- **WHEN** the same fake model emits a part that violates a stream lifecycle rule of any class under both policies, or returns a unary result that violates a unary rule
 - **THEN** the test adapter SHALL receive invalid output after as many accepted parts as the provider parts ProviderWire processed before its internal terminal error, or SHALL receive the unary invalid-output error
+
+#### Scenario: ProviderWire opt-in policies
+- **WHEN** a fake model emits a finish with unified reason `interrupted` while text is open, or a text start with an unused ID while another text block is open
+- **THEN** ProviderWire SHALL forward the output under its opt-in policies, and the test adapter, which uses the strict default policy, SHALL receive invalid output at the first part the strict policy rejects
 
 #### Scenario: Stream end through the test adapter
 - **WHEN** the fake model closes after a finish, closes after a later response-metadata, or stalls after a finish until the request is canceled
@@ -415,8 +419,14 @@ The runtime SHALL validate each provider part before an adapter receives it. The
 - **THEN** the wait SHALL return invalid output
 
 #### Scenario: Text and reasoning IDs
-- **WHEN** a text start has an empty ID, overlaps an active text or reuses an ID within its segment, a text delta or end names an inactive ID, a reasoning start has an empty ID or reuses one within its segment, or a reasoning delta or end names an inactive ID
+- **WHEN** a text start has an empty ID, overlaps an active text (unless the call accepts superseded text) or reuses an ID within its segment, a text delta or end names an inactive ID, a reasoning start has an empty ID or reuses one within its segment, or a reasoning delta or end names an inactive ID
 - **THEN** the wait SHALL return invalid output, while concurrent reasoning blocks with distinct IDs, and text or reasoning IDs reused in a later segment, SHALL be accepted
+
+#### Scenario: Superseded text
+- **WHEN** ProviderWire opts into superseded text and a text start with an unused, nonempty ID arrives while another text block is open
+- **THEN** the part SHALL be accepted without synthesizing any part, the new block SHALL be the active text block, and the earlier ID SHALL stay reserved for its segment without accepting any later delta or end
+- **AND** a finish or response metadata SHALL still require the active block to have ended, and an interrupted finish SHALL still discard it
+- **AND** extension validation SHALL use the same policy as the adapter: ProviderWire SHALL receive the retired block unless a response inspector denies it, and native adapter streams SHALL get the invalid-output outcome at that text start
 
 #### Scenario: Tool phases
 - **WHEN** a tool part has an empty ID or a missing tool name, skips or repeats a phase, changes the tool name, reuses a tool ID in any segment, starts input for an ID seeded from history in any phase, carries a forbidden provider-executed, dynamic or preliminary flag, re-emits a history call without the provider-executed flag or a second time, or has an empty, invalid or `null` result

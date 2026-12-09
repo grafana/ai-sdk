@@ -27,7 +27,7 @@ func messagesTranslator(in request) execution.Translator {
 		namespace, parallelKey := "anthropic", "disableParallelToolUse"
 		invertParallel := false
 		switch target.Type {
-		case execution.TargetAnthropic:
+		case execution.TargetAnthropic, execution.TargetBedrock:
 		case execution.TargetOpenAI:
 			namespace, parallelKey = "openai", "parallelToolCalls"
 			invertParallel = true

@@ -3,6 +3,8 @@ name: Conventional commits
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
+  merge_group:
+    types: [checks_requested]
 
 permissions: {}
 
@@ -13,10 +15,16 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: ${{ github.event_name == 'pull_request' }}
         with:
           persist-credentials: false
 
       - name: Validate pull request title
+        if: ${{ github.event_name == 'pull_request' }}
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: bash scripts/check-conventional-title.sh
+
+      - name: Report merge queue handling
+        if: ${{ github.event_name == 'merge_group' }}
+        run: echo "Pull request titles are validated on the pull request before it can be queued."

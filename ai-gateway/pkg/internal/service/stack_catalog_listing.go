@@ -13,6 +13,7 @@ import (
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativemodel"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/stackcatalog"
 )
 
 const (
@@ -46,6 +47,32 @@ func listingKeyMatcher(keys []string) func(string) bool {
 	}
 }
 
+func catalogListingKeyMatcher(stack StackCatalog, file config.File, keys []string) func(string) bool {
+	for name, provider := range file.Providers {
+		if provider.Type == "vertex" {
+			_, fields, err := stackcatalog.ResolveVertex(provider, string(stack.Keys[name]))
+			if err == nil {
+				keys = append(keys, fields...)
+			}
+		}
+	}
+	for _, provider := range file.Providers {
+		if provider.Type == "bedrock" {
+			return listingKeyMatcher(bedrockListingForms(keys))
+		}
+	}
+	return listingKeyMatcher(keys)
+}
+
+func supportsCatalogListing(providerType string) bool {
+	switch providerType {
+	case "anthropic", "openai", "openai-compatible":
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *CatalogHealthChecker) walkListing(ctx context.Context, p config.ResolvedProvider, containsKey func(string) bool, visit func(listingPage) bool) (status HealthStatus, complete, failed bool) {
 	ctx, cancel := context.WithTimeout(ctx, listingProviderTimeout)
 	defer cancel()
@@ -66,6 +93,8 @@ func (c *CatalogHealthChecker) walkListing(ctx context.Context, p config.Resolve
 		if !custom {
 			return HealthRefused, false, true
 		}
+	case "vertex":
+		return HealthNotChecked, false, true
 	default:
 		return HealthRefused, false, true
 	}

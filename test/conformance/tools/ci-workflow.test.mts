@@ -9,7 +9,7 @@ import { parseAllDocuments, parseDocument } from "yaml";
 const root = resolve(import.meta.dirname, "../../..");
 const document = parseDocument(readFileSync(resolve(root, ".github/workflows/ci.yml"), "utf8"));
 assert.deepEqual(document.errors, []);
-const workflow = document.toJS() as { concurrency: { group: string; "cancel-in-progress": string }; on: { push: { branches: string[]; tags?: string[] }; pull_request: unknown }; jobs: Record<string, { name?: string; if?: string; needs?: string | string[]; permissions?: Record<string, string>; concurrency?: unknown; secrets?: unknown; uses?: string; with?: Record<string, unknown>; "continue-on-error"?: boolean; steps?: Array<{ name?: string; if?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, unknown>; "continue-on-error"?: boolean; "timeout-minutes"?: number }> }> };
+const workflow = document.toJS() as { concurrency: { group: string; "cancel-in-progress": string }; on: { push: { branches: string[]; tags?: string[] }; pull_request: unknown; merge_group: unknown }; jobs: Record<string, { name?: string; if?: string; needs?: string | string[]; permissions?: Record<string, string>; concurrency?: unknown; secrets?: unknown; uses?: string; with?: Record<string, unknown>; "continue-on-error"?: boolean; steps?: Array<{ name?: string; if?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, unknown>; "continue-on-error"?: boolean; "timeout-minutes"?: number }> }> };
 const jobs = workflow.jobs;
 const source = ["ci", "race", "docs-lint", "module-resolution", "parity-baseline", "integration-test", "conformance-test"];
 const pushGuard = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' }}";
@@ -470,7 +470,8 @@ describe("candidate-source workflow gates", () => {
     assert.deepEqual(Object.keys(jobs).sort(), [...source, "build-test", "lint", "plugin-validation", "plugin-build", "gateway-test", "changes"].sort());
     assert.deepEqual(workflow.on.push, { branches: ["main"] });
     assert.ok(Object.hasOwn(workflow.on, "pull_request"));
-    assert.deepEqual(Object.keys(workflow.on).sort(), ["pull_request", "push"]);
+    assert.deepEqual(Object.keys(workflow.on).sort(), ["merge_group", "pull_request", "push"]);
+    assert.deepEqual(workflow.on.merge_group, { types: ["checks_requested"] });
     for (const job of Object.keys(jobs)) {
       dependencies(job);
       assert.notEqual(jobs[job]!.permissions?.packages, "write");
@@ -486,11 +487,12 @@ describe("candidate-source workflow gates", () => {
     });
   });
 
-  it("fails the ci gate unless both independent workers succeed", () => {
-    assert.deepEqual(needs("ci"), ["build-test", "lint"]);
+  it("fails the ci gate unless every independent worker succeeds", () => {
+    const workers = ["build-test", "lint", "plugin-build", "gateway-test"];
+    assert.deepEqual(needs("ci"), workers);
     assert.deepEqual(needs("build-test"), ["changes"]);
     assert.deepEqual(needs("lint"), ["changes"]);
-    for (const worker of ["build-test", "lint"]) {
+    for (const worker of workers) {
       assert.equal(jobs[worker]!.if, "${{ !cancelled() }}");
       assert.notEqual(jobs[worker]!["continue-on-error"], true);
       assert.ok(steps(worker).every((step) => step["continue-on-error"] !== true));
@@ -499,13 +501,20 @@ describe("candidate-source workflow gates", () => {
     assert.deepEqual(gate.env, {
       BUILD_TEST_RESULT: "${{ needs.build-test.result }}",
       LINT_RESULT: "${{ needs.lint.result }}",
+      PLUGIN_BUILD_RESULT: "${{ needs.plugin-build.result }}",
+      GATEWAY_TEST_RESULT: "${{ needs.gateway-test.result }}",
     });
-    for (const build of ["success", "failure", "cancelled", "skipped"]) {
-      for (const lint of ["success", "failure", "cancelled", "skipped"]) {
-        const result = spawnSync("bash", ["-c", commands("ci")], {
-          env: { ...process.env, BUILD_TEST_RESULT: build, LINT_RESULT: lint },
-        });
-        assert.equal(result.status === 0, build === "success" && lint === "success", `${build}/${lint}`);
+    const results = ["success", "failure", "cancelled", "skipped"];
+    for (const build of results) {
+      for (const lint of results) {
+        for (const plugin of results) {
+          for (const gateway of results) {
+            const result = spawnSync("bash", ["-c", commands("ci")], {
+              env: { ...process.env, BUILD_TEST_RESULT: build, LINT_RESULT: lint, PLUGIN_BUILD_RESULT: plugin, GATEWAY_TEST_RESULT: gateway },
+            });
+            assert.equal(result.status === 0, [build, lint, plugin, gateway].every((value) => value === "success"), `${build}/${lint}/${plugin}/${gateway}`);
+          }
+        }
       }
     }
   });
@@ -699,7 +708,7 @@ describe("documentation-only CI selection", () => {
     }
     const expression = guard.replaceAll("github.event_name", "event").replaceAll("needs.changes.result", "result").replaceAll("needs.changes.outputs.docs_only", "output");
     const run = new Function("event", "result", "output", `return ${expression}`);
-    for (const event of ["pull_request", "push"]) {
+    for (const event of ["pull_request", "push", "merge_group"]) {
       for (const result of ["success", "failure", "cancelled", "skipped", ""]) {
         for (const output of ["true", "false", "", undefined]) {
           assert.equal(run(event, result, output), !(event === "pull_request" && result === "success" && output === "true"));
@@ -721,5 +730,60 @@ describe("documentation-only CI selection", () => {
     assert.equal(classifier.env?.BASE_SHA, "${{ github.event.pull_request.base.sha }}");
     assert.equal(classifier.env?.HEAD_SHA, "${{ github.event.pull_request.head.sha }}");
     assert.match(readFileSync(resolve(root, "mise.toml"), "utf8"), /python3 -m unittest discover -s scripts -p test_ci_docs_only.py/);
+  });
+});
+
+describe("merge queue readiness", () => {
+  const workflows = resolve(root, ".github/workflows");
+  const load = (file: string) => {
+    const parsed = parseDocument(readFileSync(resolve(workflows, file), "utf8"));
+    assert.deepEqual(parsed.errors, []);
+    return parsed.toJS() as { on: Record<string, unknown>; jobs: typeof jobs };
+  };
+  const requiredCheckWorkflows = ["ci.yml", "conventional-commits.yml", "openspec.yml", "release-readiness.yml"];
+  const requiredChecks = [...source, "Validate Changes", "release-readiness", "check"];
+  const pullRequestOnly = "${{ github.event_name == 'pull_request' }}";
+  const mergeGroupOnly = "${{ github.event_name == 'merge_group' }}";
+  const pullRequestScoped = [
+    pullRequestOnly,
+    "steps.files.outputs.has_openspec == 'true'",
+    "steps.info.outputs.status == 'active' || steps.info.outputs.status == 'too-many'",
+  ];
+
+  it("triggers every workflow that reports a required check on merge groups", () => {
+    for (const file of requiredCheckWorkflows) {
+      assert.deepEqual(load(file).on.merge_group, { types: ["checks_requested"] }, file);
+    }
+    const reporters = requiredCheckWorkflows.flatMap((file) => Object.entries(load(file).jobs).map(([id, job]) => job.name ?? id));
+    for (const check of requiredChecks) {
+      assert.equal(reporters.filter((name) => name === check).length, 1, `${check} must have exactly one reporting job`);
+    }
+  });
+
+  it("keeps release and publication workflows off merge group runs and queue branches", () => {
+    const others = readdirSync(workflows).filter((name) => name.endsWith(".yml") && !requiredCheckWorkflows.includes(name));
+    assert.ok(others.includes("release-please.yml") && others.includes(publishFile) && others.includes(promoteFile));
+    for (const file of others) {
+      const triggers = load(file).on;
+      assert.equal(typeof triggers, "object", file);
+      assert.ok(!Array.isArray(triggers) && triggers !== null, `${file} must name its triggers`);
+      for (const event of ["merge_group", "workflow_run", "pull_request", "pull_request_target"]) {
+        assert.equal(triggers[event], undefined, `${file} must not run on ${event}`);
+      }
+      assert.ok(triggers.push === undefined || JSON.stringify(triggers.push) === '{"branches":["main"]}', `${file} must not run for queue branches`);
+    }
+  });
+
+  it("validates pull request metadata only on the pull request and reports success on a merge group", () => {
+    for (const file of ["conventional-commits.yml", "openspec.yml", "release-readiness.yml"]) {
+      const [job, ...rest] = Object.values(load(file).jobs);
+      assert.equal(rest.length, 0, file);
+      const reports = job!.steps!.filter((step) => step.if === mergeGroupOnly);
+      assert.equal(reports.length, 1, file);
+      assert.ok(reports[0]!.run?.startsWith("echo "), file);
+      for (const step of job!.steps!.filter((item) => item !== reports[0])) {
+        assert.ok(pullRequestScoped.includes(step.if ?? ""), `${file}: ${step.name ?? step.uses} must not run for a merge group`);
+      }
+    }
   });
 });
