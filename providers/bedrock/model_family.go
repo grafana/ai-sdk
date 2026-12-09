@@ -32,6 +32,10 @@ func isOpenAIGptOSSModel(modelID string) bool {
 	return openAIGptOSSModelPattern.MatchString(modelID)
 }
 
+func isAmazonErgoModel(modelID string) bool {
+	return !isAnthropicModel(modelID) && !isOpenAIModel(modelID) && strings.Contains(modelID, "amazon.ergo-1.0")
+}
+
 // isNova2ReasoningModel returns true when the Bedrock model ID refers to Amazon
 // Nova 2 Lite, including regional and inference-profile prefixes.
 func isNova2ReasoningModel(modelID string) bool {
