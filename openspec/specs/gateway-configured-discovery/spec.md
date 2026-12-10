@@ -266,6 +266,10 @@ A catalog route's `config` SHALL preserve the parent catalog's explicitly listed
 - **WHEN** an inventory ID is blocked for its provider, is invalid for unlisted invocation, or forms a qualified selector that violates the existing public-ID syntax or length bound or matches a listed ID or alias
 - **THEN** discovery SHALL NOT add a row for that ID and SHALL preserve any listed route. The public-ID discovery check SHALL NOT restrict direct invocation
 
+#### Scenario: Anthropic model list of the same catalog
+- **WHEN** a caller with catalog access requests the catalog route's `v1/models`
+- **THEN** the Anthropic List Models response SHALL contain the IDs that `config` lists for the same catalog revision, plus an entry of its own for each alias, using this listing's admission, bounds and inventory cache rather than its own provider requests
+
 #### Scenario: Qualified row projection
 - **WHEN** discovery adds a qualified selector
 - **THEN** the row's ID and specification model ID SHALL be that selector, with one primary identifying the same provider instance, slug, and literal backend ID as invocation, and no aliases or fallbacks

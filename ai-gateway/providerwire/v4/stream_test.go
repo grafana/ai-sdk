@@ -251,7 +251,7 @@ func TestStreamingRuntimeTextStateAndUnsupportedParts(t *testing.T) {
 		{name: "five digit timestamp year", parts: []provider.StreamPart{{Type: provider.PartResponseMeta, Timestamp: time.Date(10000, time.January, 1, 0, 0, 0, 0, time.UTC)}}},
 		{name: "empty id", parts: []provider.StreamPart{{Type: provider.PartTextStart}}},
 		{name: "invalid id", parts: []provider.StreamPart{{Type: provider.PartTextStart, ID: invalidUTF8}}},
-		{name: "overlap", parts: []provider.StreamPart{{Type: provider.PartTextStart, ID: "a"}, {Type: provider.PartTextStart, ID: "b"}}},
+		{name: "delta for a retired block", parts: []provider.StreamPart{{Type: provider.PartTextStart, ID: "a"}, {Type: provider.PartTextStart, ID: "b"}, {Type: provider.PartTextDelta, ID: "a"}}},
 		{name: "mismatched delta", parts: []provider.StreamPart{{Type: provider.PartTextStart, ID: "a"}, {Type: provider.PartTextDelta, ID: "b"}}},
 		{name: "end without start", parts: []provider.StreamPart{{Type: provider.PartTextEnd, ID: "a"}}},
 		{name: "reused id", parts: []provider.StreamPart{{Type: provider.PartTextStart, ID: "a"}, {Type: provider.PartTextEnd, ID: "a"}, {Type: provider.PartTextStart, ID: "a"}}},

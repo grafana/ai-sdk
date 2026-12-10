@@ -94,7 +94,7 @@ func lifecycleStreamCases() []lifecycleStreamCase {
 		{name: "unknown part after finish", parts: []provider.StreamPart{finishPart(), {Type: "future"}}, rejectAt: 1},
 
 		{name: "empty text ID", parts: []provider.StreamPart{lifecyclePart(provider.PartTextStart, "")}, rejectAt: 0},
-		{name: "overlapping text", parts: []provider.StreamPart{lifecyclePart(provider.PartTextStart, "t"), lifecyclePart(provider.PartTextStart, "u")}, rejectAt: 1},
+		{name: "text delta for a retired block", parts: []provider.StreamPart{lifecyclePart(provider.PartTextStart, "t"), lifecyclePart(provider.PartTextStart, "u"), lifecyclePart(provider.PartTextDelta, "t")}, rejectAt: 2},
 		{name: "reused text ID", parts: []provider.StreamPart{textStart, textEnd, textStart}, rejectAt: 2},
 		{name: "text delta for another ID", parts: []provider.StreamPart{lifecyclePart(provider.PartTextStart, "t"), lifecyclePart(provider.PartTextDelta, "u")}, rejectAt: 1},
 		{name: "text end without start", parts: []provider.StreamPart{lifecyclePart(provider.PartTextEnd, "t")}, rejectAt: 0},
@@ -323,7 +323,7 @@ func TestInvalidOutput_StreamFrames(t *testing.T) {
 		content   []provider.StreamPart
 	}{
 		{name: "first part", lifecycle: []provider.StreamPart{lifecyclePart(provider.PartTextDelta, "t")}, content: []provider.StreamPart{invalidSource}},
-		{name: "later part", lifecycle: []provider.StreamPart{lifecyclePart(provider.PartTextStart, "t"), lifecyclePart(provider.PartTextStart, "u")}, content: []provider.StreamPart{lifecyclePart(provider.PartTextStart, "t"), invalidSource}},
+		{name: "later part", lifecycle: []provider.StreamPart{lifecyclePart(provider.PartTextStart, "t"), lifecyclePart(provider.PartTextDelta, "u")}, content: []provider.StreamPart{lifecyclePart(provider.PartTextStart, "t"), invalidSource}},
 		{name: "after a written finish", lifecycle: []provider.StreamPart{finishPart(), lifecyclePart(provider.PartTextStart, "late")}, content: []provider.StreamPart{finishPart(), invalidMetadata}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

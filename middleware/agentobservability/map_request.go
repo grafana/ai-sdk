@@ -133,7 +133,7 @@ func contentPartToAgento11yWithTools(part provider.ContentPart, includeMedia boo
 		call := agento11y.ToolCall{
 			ID:        part.ToolCallID,
 			Name:      part.ToolName,
-			InputJSON: normalizeJSONObject(part.Input),
+			InputJSON: normalizeJSONValue(part.Input),
 		}
 		out := agento11y.ToolCallPart(call)
 		out.Metadata.ProviderType = providerTypeForToolWithDefinitions(
@@ -353,10 +353,9 @@ func cloneRawJSON(in json.RawMessage) json.RawMessage {
 	return out
 }
 
-// normalizeJSONObject re-marshals a JSON-encoded object so its keys are
-// emitted in alphabetical order. Returns the input unchanged when it cannot
-// be decoded as a generic value (preserves opaque payloads).
-func normalizeJSONObject(in json.RawMessage) json.RawMessage {
+// normalizeJSONValue sorts object keys without rounding numbers. Malformed
+// or opaque payloads are copied without modification.
+func normalizeJSONValue(in json.RawMessage) json.RawMessage {
 	if len(in) == 0 {
 		return nil
 	}
@@ -372,71 +371,13 @@ func normalizeJSONObject(in json.RawMessage) json.RawMessage {
 }
 
 func decodeJSONValue(in json.RawMessage) (any, bool) {
-	if !json.Valid(in) {
-		return nil, false
-	}
 	decoder := json.NewDecoder(bytes.NewReader(in))
 	decoder.UseNumber()
-	value, ok := decodeJSONToken(decoder)
-	if !ok {
-		return nil, false
-	}
-	if _, err := decoder.Token(); err != io.EOF {
+	var value, extra any
+	if decoder.Decode(&value) != nil || decoder.Decode(&extra) != io.EOF {
 		return nil, false
 	}
 	return value, true
-}
-
-func decodeJSONToken(decoder *json.Decoder) (any, bool) {
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, false
-	}
-	delimiter, ok := token.(json.Delim)
-	if !ok {
-		return token, true
-	}
-	switch delimiter {
-	case '{':
-		object := map[string]any{}
-		for decoder.More() {
-			key, err := decoder.Token()
-			if err != nil {
-				return nil, false
-			}
-			name, ok := key.(string)
-			if !ok {
-				return nil, false
-			}
-			if _, duplicate := object[name]; duplicate {
-				return nil, false
-			}
-			value, ok := decodeJSONToken(decoder)
-			if !ok {
-				return nil, false
-			}
-			object[name] = value
-		}
-		if end, err := decoder.Token(); err != nil || end != json.Delim('}') {
-			return nil, false
-		}
-		return object, true
-	case '[':
-		array := []any{}
-		for decoder.More() {
-			value, ok := decodeJSONToken(decoder)
-			if !ok {
-				return nil, false
-			}
-			array = append(array, value)
-		}
-		if end, err := decoder.Token(); err != nil || end != json.Delim(']') {
-			return nil, false
-		}
-		return array, true
-	default:
-		return nil, false
-	}
 }
 
 // toolsToAgento11y converts ai-sdk Tool definitions to agento11y.ToolDefinition.
@@ -463,12 +404,7 @@ func toolsToAgento11y(tools []provider.Tool) []agento11y.ToolDefinition {
 			def.Type = t.ID
 		}
 		if len(t.InputSchema) > 0 {
-			// Normalize the schema bytes by round-tripping through map[string]any
-			// so JSON object keys come out alphabetized — matches what the
-			// upstream agento11y Anthropic helper produces when it marshals a
-			// Go-typed schema struct. Falling back to the original bytes on
-			// decode failure preserves opaque non-object schemas (e.g. arrays).
-			def.InputSchema = normalizeJSONObject(t.InputSchema)
+			def.InputSchema = normalizeJSONValue(t.InputSchema)
 		}
 		if defer_ := readToolDeferLoading(t.ProviderOptions); defer_ {
 			def.Deferred = true

@@ -9,7 +9,7 @@
 {"type":"tool-input-delta","toolCallId":"toolu_01BVLaUcN7yGsoUn6otVrS7E","inputTextDelta":"{\"query\": \"release note"}
 {"type":"tool-input-delta","toolCallId":"toolu_01BVLaUcN7yGsoUn6otVrS7E","inputTextDelta":"\"}"}
 {"type":"tool-input-available","toolCallId":"toolu_01BVLaUcN7yGsoUn6otVrS7E","toolName":"lookup_data","input":{"query":"release note"},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
-{"type":"tool-output-available","toolCallId":"toolu_01BVLaUcN7yGsoUn6otVrS7E","output":{"value":"release note found","source":"mock release database"},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
+{"type":"tool-output-available","toolCallId":"toolu_01BVLaUcN7yGsoUn6otVrS7E","output":{"source":"mock release database","value":"release note found"},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
 {"type":"finish-step"}
 {"type":"start-step"}
 {"type":"custom","kind":"anthropic.message_start","providerMetadata":{"anthropic":{"id":"msg_011CdaZDrwxmCGZrMcSbRdow","model":"claude-sonnet-4-5-20250929","usage":{"service_tier":"standard","input_tokens":740,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":8,"inference_geo":"not_available"}}}}

@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fixtureResponse, loadReplayFixture, replayInputFiles, replayRequestErrors, startReplay, startReplayServer } from "./replay.mts";
+
+test("replay isolates multi-step attempts and captures extra requests", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-unit-"));
+  try {
+    writeFileSync(join(dir, "config.yaml"), "model: test\n");
+    writeFileSync(join(dir, "input-1.chunks.txt"), '{"type":"first"}\n');
+    writeFileSync(join(dir, "input-2.chunks.txt"), '{"type":"second"}\n');
+    const tc = { name: "unit", dir, provider: "anthropic" };
+    const first = await startReplay(tc);
+    const second = await startReplay(tc);
+    const call = (url: string) => fetch(`${url}/v1/messages`, { method: "POST", headers: { "x-api-key": "secret" }, body: '{"model":"test"}' });
+    try {
+      assert.match(await (await call(first.url)).text(), /first/);
+      assert.match(await (await call(first.url)).text(), /second/);
+      assert.match(await (await call(second.url)).text(), /first/);
+      assert.equal((await call(first.url)).status, 500);
+      assert.equal(first.requests.length, 3);
+      assert.equal(second.requests.length, 1);
+      first.deactivate();
+      second.deactivate();
+      assert.deepEqual(first.errors, ["anthropic replay received an extra request for unit"]);
+      assert.deepEqual(second.errors, ["anthropic replay consumed 1 of 2 inputs for unit"]);
+      assert.equal(first.requests[0].path, "/v1/messages");
+      assert.equal(first.requests[0].headers["x-api-key"], "<redacted>");
+    } finally { await first.close(); await second.close(); }
+    await assert.rejects(call(first.url));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+async function incompleteRequest(url: string) {
+  const pending = request(url, { method: "POST", headers: { expect: "100-continue", "content-length": "2" } });
+  pending.on("error", () => {});
+  const admitted = once(pending, "continue");
+  pending.flushHeaders();
+  await admitted;
+  pending.write("{");
+  return pending;
+}
+
+test("direct replay rejects an uncompleted request after serving every input", { timeout: 3000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-incomplete-"));
+  try {
+    writeFileSync(join(dir, "config.yaml"), "model: test\noperation: generate\n");
+    writeFileSync(join(dir, "input.response.json"), "{}");
+    const replay = await startReplay({ name: "unit", dir, provider: "anthropic" });
+    try {
+      assert.equal(await (await fetch(replay.url, { method: "POST", body: "{}" })).text(), "{}");
+      const pending = await incompleteRequest(replay.url);
+      try {
+        const closing = replay.close();
+        await closing;
+        assert.equal(replay.close(), closing);
+        assert.equal(replay.requestCount, 2);
+        assert.equal(replay.requests.length, 1);
+        assert.match(replayRequestErrors(replay).join("\n"), /captured 1 of 2 native requests\n.*incomplete request/);
+      } finally { pending.destroy(); }
+    } finally { await replay.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a later request cannot consume a response ahead of an incomplete body", { timeout: 3000 }, async () => {
+  const server = await startReplayServer("anthropic");
+  const session = server.activate("out-of-order", { unary: false, responses: [Buffer.from("first"), Buffer.from("second")] });
+  try {
+    const pending = await incompleteRequest(server.url);
+    try {
+      const later = await fetch(server.url, { method: "POST", body: "{}" });
+      await later.text();
+      assert.equal(later.status, 409);
+      assert.equal(session.requestCount, 2);
+      assert.deepEqual(session.requests, []);
+      assert.match(replayRequestErrors(session).join("\n"), /captured 0 of 2 native requests\n.*overlapping request/);
+    } finally { pending.destroy(); }
+  } finally { await server.close(); }
+});
+
+test("closing replay prevents further row activation", async () => {
+  const server = await startReplayServer("anthropic");
+  const fixture = { unary: true, responses: [Buffer.from("{}")] };
+  const closing = server.close();
+  try {
+    assert.throws(() => server.activate("during-close", fixture), /closed/);
+    await closing;
+    assert.throws(() => server.activate("after-close", fixture), /closed/);
+  } finally { await closing; }
+});
+
+test("replay frames SSE and Bedrock while retaining unary JSON", async () => {
+  assert.equal(fixtureResponse(Buffer.from('{"type":"text"}\n'), "anthropic", "fixture").toString(), 'event: text\ndata: {"type":"text"}\n\n');
+  assert.equal(fixtureResponse(Buffer.from('{"type":"text"\n'), "openai", "fixture").toString(), 'event: unknown\ndata: {"type":"text"\n\n');
+  assert.equal(fixtureResponse(Buffer.from('{}\n'), "openai-compatible", "fixture").toString(), 'event: unknown\ndata: {}\n\n');
+  const frame = fixtureResponse(Buffer.from('{"contentBlockDelta":{"delta":{"text":"hi"}}}\n'), "bedrock", "fixture");
+  assert.equal(frame.readUInt32BE(0), frame.length);
+  assert.match(frame.toString(), /contentBlockDelta/);
+  assert.throws(() => fixtureResponse(Buffer.from('{"first":{},"second":{}}\n'), "bedrock", "fixture"), /fixture:1:/);
+  assert.throws(() => fixtureResponse(Buffer.from([255]), "bedrock", "fixture"), /fixture:1:/);
+  const dir = mkdtempSync(join(tmpdir(), "replay-unary-"));
+  try {
+    writeFileSync(join(dir, "config.yaml"), "model: test\noperation: generate\n");
+    writeFileSync(join(dir, "input.response.json"), '{"output":"unit"}');
+    const replay = await startReplay({ name: "unit", dir, provider: "bedrock" });
+    try {
+      const response = await fetch(replay.url, { method: "POST", body: "{}" });
+      assert.equal(response.headers.get("content-type"), "application/json");
+      assert.deepEqual(await response.json(), { output: "unit" });
+    } finally { await replay.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("shared replay serves only the active row and reports requests outside it", async () => {
+  const dir = (name: string, file: string, contents: string | Buffer) => {
+    const path = mkdtempSync(join(tmpdir(), `replay-${name}-`));
+    writeFileSync(join(path, "config.yaml"), "model: test\n");
+    writeFileSync(join(path, file), contents);
+    return path;
+  };
+  const raw = Buffer.from('\ufeff: comment\r\nevent: original\r\ndata: {\r\ndata: "n":9007199254740993}\r\n\r\ndata: [DONE]\n\n');
+  const first = { name: "first", dir: dir("first", "input.chunks.txt", '{"type":"first"}\n'), provider: "anthropic" };
+  const second = { name: "second", dir: dir("second", "input.sse", raw), provider: "anthropic" };
+  const server = await startReplayServer("anthropic");
+  const call = () => fetch(`${server.url}/v1/messages`, { method: "POST", body: '{"model":"test"}' });
+  try {
+    assert.equal((await call()).status, 409);
+    const a = server.activate("row-a", loadReplayFixture(first));
+    assert.throws(() => server.activate("row-b", loadReplayFixture(second)), /already serving row-a/);
+    assert.match(await (await call()).text(), /first/);
+    assert.equal((await call()).status, 500);
+    server.deactivate();
+    assert.equal((await call()).status, 409);
+    const b = server.activate("row-b", loadReplayFixture(second));
+    const response = await call();
+    assert.equal(response.headers.get("content-type"), "text/event-stream");
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), raw);
+    assert.throws(() => loadReplayFixture({ ...second, provider: "bedrock" }), /does not support raw SSE/);
+    server.deactivate();
+    assert.equal(a.requestCount, 2);
+    assert.equal(b.requestCount, 1);
+    assert.equal(a.requests.length, 2);
+    assert.equal(b.requests.length, 1);
+    assert.deepEqual(a.errors, ["anthropic replay received an extra request for row-a"]);
+    assert.deepEqual(b.errors, []);
+    assert.equal(server.stray.length, 2);
+    assert.match(server.stray[0], /outside its row \(after no row\)/);
+    assert.match(server.stray[1], /outside its row \(after row-a\)/);
+    assert.throws(() => loadReplayFixture({ name: "empty", dir: mkdtempSync(join(tmpdir(), "replay-empty-")), provider: "anthropic" }), /no replay inputs found/);
+  } finally {
+    await server.close();
+    for (const path of [first.dir, second.dir]) rmSync(path, { recursive: true, force: true });
+  }
+});
+
+test("replay inputs fail closed on mixed layouts and numbering gaps", () => {
+  const layout = (...files: string[]) => {
+    const dir = mkdtempSync(join(tmpdir(), "replay-layout-"));
+    for (const file of files) writeFileSync(join(dir, file), "{}\n");
+    try { return replayInputFiles(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  assert.deepEqual(layout("input.response.json", "config.yaml"), ["input.response.json"]);
+  assert.deepEqual(layout("input.chunks.txt"), ["input.chunks.txt"]);
+  assert.deepEqual(layout("input-2.chunks.txt", "input-1.chunks.txt", "input-10.chunks.txt", ...Array.from({ length: 7 }, (_, i) => `input-${i + 3}.chunks.txt`)).slice(0, 3), ["input-1.chunks.txt", "input-2.chunks.txt", "input-3.chunks.txt"]);
+  assert.throws(() => layout("input.response.json", "input.chunks.txt"), /cannot be combined/);
+  assert.throws(() => layout("input.chunks.txt", "input-1.chunks.txt"), /cannot be combined/);
+  assert.throws(() => layout("input-1.chunks.txt", "input-3.chunks.txt"), /missing input-2.chunks.txt/);
+  assert.deepEqual(layout("input-2.sse", "input-1.sse"), ["input-1.sse", "input-2.sse"]);
+  assert.throws(() => layout("input.sse", "input.chunks.txt"), /cannot be combined/);
+  assert.throws(() => layout("input.response.json", "input.sse"), /cannot be combined/);
+  assert.throws(() => layout("input-1.sse", "input-2.chunks.txt"), /missing input-2.sse/);
+  assert.throws(() => layout("config.yaml"), /no replay inputs found/);
+});

@@ -15,9 +15,8 @@ client.
   this on Grafana's nightly image.
 - The `appplugins.loadAppManifest`, `appplugins.registerAPIServer` and
   `grafana.useRouterMiddleware` feature toggles. The last one is experimental.
-- The plugin is published only to the dev plugin catalog for Grafana Cloud.
-  For other Grafana instances, build it from this directory and allow it as an
-  unsigned plugin.
+- For self-hosted Grafana, build the plugin from this repository and allow it
+  as an unsigned plugin.
 
 ## Install
 
@@ -406,6 +405,10 @@ for example
 - For an [OpenAI client](../docs/guides/openai-chat-completions.md), append
   `/v1` to the catalog base URL so the SDK calls
   `POST .../modelcatalogs/{name}/v1/chat/completions`.
+- For an [Anthropic client or Claude Code](../docs/guides/anthropic-messages.md),
+  use the catalog URL as the base URL. The client calls
+  `POST .../modelcatalogs/{name}/v1/messages`, and lists the catalog's models
+  with `GET .../modelcatalogs/{name}/v1/models`.
 
 - Editors and Admins can list and call catalog models (`aigateway:modelinvoker`).
   Viewers can read catalogs but not call them, and anonymous access can't
@@ -468,7 +471,13 @@ permissions. Caller-supplied container IDs remain refused.
 
 Grafana rejects some requests before they reach the Gateway, such as those with
 an invalid token or a body that is too large. Those errors use Grafana's error
-format, not the Gateway's.
+format, not the Gateway's. A body over 16 MiB gets `429 Too Many Requests` from
+Grafana. Clients treat a 429 as retryable, but the same body fails every time,
+so reduce it instead of retrying.
+
+When Grafana has anonymous sign-in enabled, as the development setup does, a
+request with a missing or invalid token reaches the Gateway as the anonymous
+user and gets the Gateway's `403 forbidden` error instead of Grafana's `401`.
 
 | Limit | Set by |
 |---|---|

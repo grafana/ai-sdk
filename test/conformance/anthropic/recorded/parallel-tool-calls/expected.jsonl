@@ -9,8 +9,8 @@
 {"type":"tool-input-delta","toolCallId":"toolu_01R4ryjRY9tg1p6k7BiwFByZ","inputTextDelta":"{\"city\": \"London"}
 {"type":"tool-input-delta","toolCallId":"toolu_01R4ryjRY9tg1p6k7BiwFByZ","inputTextDelta":"\"}"}
 {"type":"tool-input-available","toolCallId":"toolu_01R4ryjRY9tg1p6k7BiwFByZ","toolName":"get_weather","input":{"city":"London"},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
-{"type":"tool-output-available","toolCallId":"toolu_01FjqgqXvrM3bvHtemg38P7f","output":{"temperature":28,"conditions":"humid and partly cloudy"},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
-{"type":"tool-output-available","toolCallId":"toolu_01R4ryjRY9tg1p6k7BiwFByZ","output":{"temperature":16,"conditions":"mild and overcast"},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
+{"type":"tool-output-available","toolCallId":"toolu_01FjqgqXvrM3bvHtemg38P7f","output":{"conditions":"humid and partly cloudy","temperature":28},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
+{"type":"tool-output-available","toolCallId":"toolu_01R4ryjRY9tg1p6k7BiwFByZ","output":{"conditions":"mild and overcast","temperature":16},"providerMetadata":{"anthropic":{"caller":{"type":"direct"}}}}
 {"type":"finish-step"}
 {"type":"start-step"}
 {"type":"custom","kind":"anthropic.message_start","providerMetadata":{"anthropic":{"id":"msg_011CdbEwhnm3pV96AYJLbHFR","model":"claude-sonnet-4-5-20250929","usage":{"service_tier":"standard","input_tokens":767,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":1,"inference_geo":"not_available"}}}}

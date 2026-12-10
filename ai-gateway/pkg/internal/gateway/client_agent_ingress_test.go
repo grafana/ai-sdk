@@ -45,7 +45,7 @@ func TestClientAgentIngress_MountedBoundary(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{configureRoutes: func(gw *Gateway) {
-		routes := productionRoutes(probe, probe, probe, probe, probe, probe)
+		routes := productionRoutes(probe, probe, probe, probe, probe, probe, probe)
 		var err error
 		gw.handler, err = newHandler(gatewayauth.AccessPolicy{Mode: gatewayauth.AccessModeCloud}, gw.sinks.telemetry, routes)
 		require.NoError(t, err)

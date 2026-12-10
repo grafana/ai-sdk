@@ -32,6 +32,20 @@ Required source CI SHALL build, vet, lint, test and exercise cross-language inte
 - **THEN** the Go capture SHALL build and run candidate Grafana client against candidate SDK root, retaining the pinned TypeScript comparator
 - **AND** every copied Go-client mutant SHALL be selected by its test harness and rejected by a semantic differential assertion, not a build/setup failure
 
+### Requirement: The ci check covers Gateway plugin and source tests
+
+The required `ci` check SHALL succeed only when the build and test, lint, Gateway plugin build and test, and full Gateway source test jobs all succeed. A failed, skipped or cancelled one of those jobs SHALL fail `ci`. The `ci` check SHALL NOT depend on the plugin-validation job that promotes the validated artifact.
+
+#### Scenario: Gateway plugin or source test fails
+
+- **WHEN** the Gateway plugin build and test job or the full Gateway source test job fails or is cancelled
+- **THEN** `ci` SHALL fail, so the failure blocks merging through the required `ci` check
+
+#### Scenario: Narrative-only pull request
+
+- **WHEN** a narrative-only pull request skips the source work of those jobs and each reports success
+- **THEN** `ci` SHALL report success
+
 ### Requirement: Required CI race-tests the Gateway stream path
 
 Required source CI SHALL run the short tests with the Go race detector for the root module, the Gateway, and the provider and middleware modules on the Gateway stream path: anthropic, openai, openai-compatible, logger, prometheus and agentobservability.
@@ -133,3 +147,22 @@ Source CI SHALL run the existing official OpenAI Go and TypeScript client contra
 - **THEN** both suites SHALL share one ordinary Gateway and host build from the candidate's local module graph, with separate test processes and fixtures
 - **AND** Go stack-catalog scenarios SHALL use a distinct race-enabled, test-only Gateway build with the same host
 - **AND** a failed contract assertion, reported race or missing execution SHALL prevent required source success and Gateway publication
+
+### Requirement: Required checks report on merge queue groups
+
+Every workflow that reports a status check required by `main` SHALL trigger on merge queue groups and report the same check name. Source jobs SHALL take the source path on a merge group, and narrative-only selection SHALL NOT apply. Checks that validate pull request metadata SHALL validate it on the pull request and report success on a merge group without re-validating. Release, publication and cache-writing jobs SHALL run only for pushes to `main`.
+
+#### Scenario: Queued pull request
+
+- **WHEN** a pull request enters the merge queue
+- **THEN** each required GitHub Actions check SHALL report a conclusion for the merge group commit, and the source jobs SHALL run their full checks
+
+#### Scenario: Queued narrative-only pull request
+
+- **WHEN** a pull request classified as narrative-only enters the merge queue
+- **THEN** its merge group SHALL run the full source checks
+
+#### Scenario: Merge group branch
+
+- **WHEN** the merge queue creates or removes a temporary merge group branch
+- **THEN** no release, publication or cache save SHALL run for it

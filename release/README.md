@@ -204,8 +204,9 @@ Do not retag or treat a green source PR as proof of external consumption.
 
 The plugin has a separate delivery flow. It builds from same-revision source with
 local replacements. The module release does not update `ai-gateway/package.json`,
-build or sign a plugin, upload release assets, or publish to a catalog. Existing
-main-push dev catalog publication and manual ops promotion are unchanged.
+build or sign a plugin, upload release assets, or publish to a catalog. This
+repository retains validated Gateway packages from canonical main pushes as CI
+artifacts; Grafana Cloud catalog publication and deployment pins are separate.
 
 Never move or delete published tags. Correct a bad release with a new version.
 
@@ -301,7 +302,8 @@ updated.
 the repository's squash defaults must be `PR_TITLE` for the commit title and
 `PR_BODY` for the message. Merge commits duplicate every changelog entry; a
 `COMMIT_OR_PR_TITLE` default makes the release subject depend on how many
-commits a branch happened to have.
+commits a branch happened to have. A merge queue on `main` must use the squash
+method too: publication authorization accepts only single-parent squash commits.
 
 **Renovate.** The final rule in [`renovate.json`](../renovate.json) disables
 first-party module updates; release pull requests update those requirements.

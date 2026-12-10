@@ -379,7 +379,22 @@ export function buildToolChoice(cfg: Config): unknown {
   return cfg.toolChoice.type;
 }
 
-export function buildOutput(cfg: Config): unknown {
+type ParsedOutput = { value: unknown; error?: string };
+
+export async function readParsedOutput(result: { readonly output: PromiseLike<unknown> }): Promise<ParsedOutput> {
+  try {
+    return { value: await result.output };
+  } catch (err) {
+    return { value: undefined, error: String(err) };
+  }
+}
+
+export function requiredOutputError(parsed?: ParsedOutput): Error | undefined {
+  if (parsed?.value != null && parsed.error === undefined) return undefined;
+  return new Error(`assertOutputValue requires non-null parsed output: ${parsed?.error ?? "none produced"}`);
+}
+
+export function buildOutput(cfg: Config, validation?: Parameters<typeof jsonSchema>[1]): unknown {
   if (!cfg.responseFormat) return undefined;
 
   const opts = {
@@ -390,12 +405,12 @@ export function buildOutput(cfg: Config): unknown {
   switch (cfg.responseFormat.outputMode ?? "object") {
     case "object":
       return Output.object({
-        schema: jsonSchema(cfg.responseFormat.schema),
+        schema: jsonSchema(cfg.responseFormat.schema, validation),
         ...opts,
       });
     case "array":
       return Output.array({
-        element: jsonSchema(cfg.responseFormat.schema),
+        element: jsonSchema(cfg.responseFormat.schema, validation),
         ...opts,
       });
     case "choice":

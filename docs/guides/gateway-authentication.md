@@ -450,6 +450,58 @@ can also show a qualified hint when an observed publisher row maps to a
 documented Claude ID at the saved location. Eligible qualified selectors work
 even if discovery can't list them.
 
+## Manage a coding-agent key
+
+A signed-in user who can invoke a stack catalog can manage their key at
+`/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/{namespace}/coding-agent-keys`.
+GET shows the creation and last-used times for an unexpired, non-revoked
+key. It does not check whether Grafana still lets the key invoke models. POST
+returns the new token once; save it securely and send it as the Grafana bearer
+token on catalog requests. DELETE revokes the key. Neither mutation takes a
+body. The account has basic role None, the model invoker role and access to the
+Gateway app. An unexpected assigned role, including a hidden role, blocks key
+management. A disabled account blocks rotation but can still show and revoke
+its token. The key isn't restricted to one catalog. Namespace inference still
+follows the existing policy for service accounts: configured models on
+self-hosted Grafana, or request-supplied provider keys on Grafana Cloud.
+
+Rotation revokes the old token before minting the new one. If minting fails,
+retry creation; the old token no longer works. Avoid overlapping creates; the
+next successful create replaces any tokens they leave behind. Keys don't expire
+and losing catalog access doesn't revoke them. For offboarding, an
+administrator should find `coding-agent-<user UID>` in Grafana and revoke its
+tokens. Administrators can also revoke directly in Grafana if key management
+refuses an account because its roles changed. Successful create and revoke
+operations are logged without the secret.
+
+### Enable key issuance
+
+On self-hosted Enterprise, enable `externalServiceAccounts` and
+`[auth] managed_service_accounts_enabled` so Grafana provides the Gateway its
+managed service account. That account only manages keys in the default org.
+An instance that requires tokens to expire cannot mint these non-expiring keys.
+Grafana OSS cannot assign the required roles and returns `501 unsupported`.
+Enterprise without an active license returns `501 unsupported` when the
+Gateway checks the service account's roles. If no account exists, viewing
+returns no key and revoking does nothing. Where issuance is unavailable, use
+a manually provisioned Grafana service account instead.
+
+In Cloud, the Gateway deployment must configure `grafana_com_api_url`
+(`GF_PLUGIN_GRAFANA_COM_API_URL`, HTTPS base URL including `/api`) and
+`grafana_com_api_token` (`GF_PLUGIN_GRAFANA_COM_API_TOKEN`, read-only instance
+lookup credential). The lookup must return an HTTPS stack URL. The Gateway
+also needs `GF_API_ACCESS_TOKEN_EXCHANGE_URL` and
+`GF_API_ACCESS_CAP_TOKEN` with exchange audience `grafana`. Without this
+configuration, key management returns `501 unsupported`.
+
+The issuer needs unscoped `serviceaccounts:create`, plus
+`serviceaccounts:read` and `serviceaccounts:write` scoped to `serviceaccounts:*`, `users.roles:read` on
+`users:*`, and `users.roles:add` with `permissions:type:delegate`. To
+delegate the two roles, it also needs all of the model invoker's permissions
+and `plugins.app:access` on `plugins:id:grafana-aigateway-app`. The plugin
+declares these for its self-hosted identity; the Cloud deployment grants the
+equivalent. Neither issuer needs to remove roles or delete service accounts.
+
 ## Get your service allowed in Grafana Cloud
 
 In Grafana Cloud, the Gateway gives its configured models only to the services
@@ -477,10 +529,12 @@ that discovery is unsupported with your own key.
 | Response | Likely cause |
 |---|---|
 | `401 Unauthorized` | The token is missing, expired or revoked. |
+| `403` Gateway `forbidden` error when Grafana allows anonymous sign-in | The token is missing, expired or revoked, so Grafana sends the request as the anonymous user. |
 | `403 Forbidden` from Grafana | The token does not belong to the stack in the URL. On namespace routes, the caller may lack `plugins.app:access` on `plugins:id:grafana-aigateway-app`, or the app's manifest may not [declare the namespace routes](#call-from-an-app-platform-app). On catalog routes, check the [catalog's subresource permissions](#call-a-stored-stack-catalog). |
 | `403` Gateway permission error on a Grafana Cloud namespace route | A service calls as itself and is not [allowed](#get-your-service-allowed-in-grafana-cloud) yet. |
 | `403` Gateway permission error on a self-hosted namespace route | A service or app calls without a user or service account. Call on behalf of a user instead. |
-| `400` reserved provider option namespace | You sent your own provider key to a self-hosted Gateway. |
+| `400` unsupported gateway control | You sent your own provider key in `providerOptions.gateway.byok` to a Gateway that uses its configured provider accounts, such as a self-hosted Gateway or a stored model catalog, or you sent a control other than `models`, `order` and `only`. The message lists `byok` as supported, but only Gateways that accept request credentials take it. |
+| `429 Too Many Requests` from Grafana with `received message larger than max` | The request body is over Grafana's 16 MiB limit. Retrying sends the same body, so make it smaller. |
 | Request ends after 60 seconds | Grafana limits how long a request can run, including a streamed response. |
 
 Grafana answers some of these before the request reaches the Gateway, in its own

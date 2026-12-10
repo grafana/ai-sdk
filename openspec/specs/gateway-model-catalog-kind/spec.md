@@ -133,7 +133,7 @@ Admission SHALL review `CREATE` and `UPDATE` only. Deletes SHALL NOT be reviewed
 The manifest SHALL bind these roles:
 - Viewer: `aigateway:catalogreader`, the viewer set on `ModelCatalog`.
 - Admin: `aigateway:catalogwriter`, the editor set on `ModelCatalog` and `get` on its `health` and `available-models` subresources.
-- Editor: `aigateway:modelinvoker`, `get` on `ModelCatalog` and its `language-model`, `config`, `messages` and `chat-completions` subresources.
+- Editor: `aigateway:modelinvoker`, `get` on `ModelCatalog` and its `language-model`, `config`, `messages` and `chat-completions` subresources. The `v1/models` route declares the `config` check, so the same grant covers it.
 
 Gateway role names SHALL use lowercase letters and digits only.
 
@@ -146,7 +146,7 @@ Gateway role names SHALL use lowercase letters and digits only.
 - **THEN** authorization SHALL allow the request, subject to admission
 
 #### Scenario: Invoker
-- **WHEN** an Editor or Admin calls `language-model`, `config`, `v1/messages` or `v1/chat/completions` on a catalog in their namespace
+- **WHEN** an Editor or Admin calls `language-model`, `config`, `v1/models`, `v1/messages` or `v1/chat/completions` on a catalog in their namespace
 - **THEN** Grafana's declared check SHALL allow it, and a Viewer's call SHALL be refused with `403` before the plugin is called
 
 #### Scenario: Authorized health check

@@ -73,6 +73,29 @@ v1alpha1: {
 			operationId: "createLanguageModel"
 			responses: default: description: "ProviderWire language-model response"
 		}
+		"/namespaces/{namespace}/coding-agent-keys": {
+			get: {
+				operationId:                            "getCodingAgentKey"
+				"x-grafana-declared-authz-resource":    "modelcatalogs"
+				"x-grafana-declared-authz-subresource": "messages"
+				"x-grafana-declared-authz-verb":        "get"
+				responses: default: description: "Coding-agent key metadata"
+			}
+			post: {
+				operationId:                            "createCodingAgentKey"
+				"x-grafana-declared-authz-resource":    "modelcatalogs"
+				"x-grafana-declared-authz-subresource": "messages"
+				"x-grafana-declared-authz-verb":        "get"
+				responses: default: description: "New coding-agent key"
+			}
+			delete: {
+				operationId:                            "revokeCodingAgentKey"
+				"x-grafana-declared-authz-resource":    "modelcatalogs"
+				"x-grafana-declared-authz-subresource": "messages"
+				"x-grafana-declared-authz-verb":        "get"
+				responses: default: description: "Revocation of the coding-agent key"
+			}
+		}
 		"/namespaces/{namespace}/modelcatalogs/{name}/config": get: {
 			operationId:                            "getModelCatalogConfig"
 			"x-grafana-declared-authz-resource":    "modelcatalogs"
@@ -86,6 +109,29 @@ v1alpha1: {
 			"x-grafana-declared-authz-subresource": "messages"
 			"x-grafana-declared-authz-verb":        "get"
 			responses: default: description: "Anthropic Messages response for the catalog"
+		}
+		"/namespaces/{namespace}/modelcatalogs/{name}/v1/models": get: {
+			operationId:                            "listModelCatalogAnthropicModels"
+			"x-grafana-declared-authz-resource":    "modelcatalogs"
+			"x-grafana-declared-authz-subresource": "config"
+			"x-grafana-declared-authz-verb":        "get"
+			parameters: [{
+				name:        "limit"
+				in:          "query"
+				description: "Number of models per page, from 1 to 1000. Defaults to 20"
+				schema:      {type: "integer"}
+			}, {
+				name:        "after_id"
+				in:          "query"
+				description: "Return the page after this model ID"
+				schema:      {type: "string"}
+			}, {
+				name:        "before_id"
+				in:          "query"
+				description: "Return the page before this model ID"
+				schema:      {type: "string"}
+			}]
+			responses: default: description: "Anthropic List Models response for the catalog"
 		}
 		"/namespaces/{namespace}/modelcatalogs/{name}/available-models": post: {
 			operationId:                            "listModelCatalogProviderModels"

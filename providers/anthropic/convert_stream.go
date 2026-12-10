@@ -19,8 +19,7 @@ type blockState struct {
 	providerExecuted   bool
 	callerType         string
 	callerToolID       string
-	firstDelta         bool
-	providerToolName   string
+	codeInput          *codeExecutionInput
 	citations          []json.RawMessage
 	heldBackText       *strings.Builder
 	compactionComplete bool
@@ -268,7 +267,6 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 					toolCallID:       cb.ID,
 					toolName:         cb.Name,
 					accumulatedInput: initialInput,
-					firstDelta:       initialInput == "",
 				}
 				if cb.Caller.Type != "" {
 					bs.callerType = cb.Caller.Type
@@ -290,15 +288,11 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 				wireName = "code_execution"
 			}
 
-			initialInput := serializePrePopulatedInput(cb.Input)
 			bs := &blockState{
 				blockType:        "tool_use",
 				toolCallID:       cb.ID,
 				toolName:         wireName,
-				accumulatedInput: initialInput,
 				providerExecuted: true,
-				firstDelta:       true,
-				providerToolName: providerToolName,
 				callerType:       cb.Caller.Type,
 				callerToolID:     cb.Caller.ToolID,
 			}
@@ -319,6 +313,16 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 				startPart.Dynamic = ptrBool(true)
 			}
 			ch <- startPart
+			if wireName == "code_execution" {
+				bs.codeInput = &codeExecutionInput{wireName: providerToolName}
+				if input, ok := cb.Input.(map[string]any); ok && len(input) != 0 {
+					if delta := bs.codeInput.append(cb.JSON.Input.Raw()); delta != "" {
+						ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: bs.toolCallID, Delta: delta}
+					}
+				}
+			} else {
+				bs.accumulatedInput = serializePrePopulatedInput(cb.Input)
+			}
 		case "web_search_tool_result":
 			wsResult := cb.AsWebSearchToolResult()
 			if err := a.emitWebSearchResult(wsResult, ch); err != nil {
@@ -462,17 +466,11 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 				}
 			} else {
 				partialJSON := delta.PartialJSON
-				if bs.firstDelta && partialJSON != "" &&
-					(bs.providerToolName == "bash_code_execution" || bs.providerToolName == "text_editor_code_execution") {
-					partialJSON = fmt.Sprintf(`{"type": "%s",%s`, bs.providerToolName, partialJSON[1:])
-					bs.firstDelta = false
-				} else if bs.firstDelta && partialJSON != "" && bs.providerToolName == "code_execution" {
-					partialJSON = injectProgrammaticToolCallTypeIntoDelta(partialJSON)
-					bs.firstDelta = false
-				} else if partialJSON != "" {
-					bs.firstDelta = false
+				if bs.codeInput != nil {
+					partialJSON = bs.codeInput.append(partialJSON)
+				} else {
+					bs.accumulatedInput += partialJSON
 				}
-				bs.accumulatedInput += partialJSON
 				if partialJSON == "" {
 					return nil
 				}
@@ -504,16 +502,19 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 		case "json_response":
 			ch <- provider.StreamPart{Type: provider.PartTextEnd, ID: blockID(idx)}
 		case "tool_use":
+			input := bs.accumulatedInput
+			if bs.codeInput != nil {
+				var delta string
+				delta, input = bs.codeInput.finish()
+				if delta != "" {
+					ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: bs.toolCallID, Delta: delta}
+				}
+			} else if input == "" {
+				input = "{}"
+			}
 			ch <- provider.StreamPart{
 				Type: provider.PartToolInputEnd,
 				ID:   bs.toolCallID,
-			}
-			input := bs.accumulatedInput
-			if input == "" {
-				input = "{}"
-			}
-			if bs.providerExecuted && bs.providerToolName == "code_execution" {
-				input = injectProgrammaticToolCallType(input)
 			}
 			toolName := bs.toolName
 			if bs.providerExecuted {
@@ -1000,31 +1001,6 @@ func injectProgrammaticToolCallType(input string) string {
 		return input
 	}
 	return string(b)
-}
-
-func injectProgrammaticToolCallTypeIntoDelta(input string) string {
-	if len(input) == 0 || input[0] != '{' {
-		return input
-	}
-	var parsed map[string]any
-	if json.Unmarshal([]byte(input), &parsed) == nil {
-		if _, hasCode := parsed["code"]; !hasCode {
-			return input
-		}
-		if _, hasType := parsed["type"]; hasType {
-			return input
-		}
-		return fmt.Sprintf(`{"type": "programmatic-tool-call",%s`, input[1:])
-	}
-	if !partialObjectStartsWithField(input, "code") {
-		return input
-	}
-	return fmt.Sprintf(`{"type": "programmatic-tool-call",%s`, input[1:])
-}
-
-func partialObjectStartsWithField(input, field string) bool {
-	rest := strings.TrimLeft(input[1:], " \t\r\n")
-	return strings.HasPrefix(rest, strconv.Quote(field)+":")
 }
 
 type webSearchResult struct {

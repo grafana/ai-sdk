@@ -3,6 +3,8 @@ name: Release readiness
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited, ready_for_review]
+  merge_group:
+    types: [checks_requested]
 
 permissions: {}
 
@@ -14,31 +16,40 @@ jobs:
       pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: ${{ github.event_name == 'pull_request' }}
         with:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        if: ${{ github.event_name == 'pull_request' }}
         with:
           version: "2026.5.4"
           experimental: true
 
       - name: Read live release candidate metadata
+        if: ${{ github.event_name == 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: gh api "repos/grafana/ai-sdk/pulls/$PR_NUMBER" > "$RUNNER_TEMP/release-pr.json"
 
       - name: Validate selected library publication readiness
+        if: ${{ github.event_name == 'pull_request' }}
         env:
           PYTHONDONTWRITEBYTECODE: "1"
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release_readiness.py --pull-request "$RUNNER_TEMP/release-pr.json" --evidence "$RUNNER_TEMP/library-readiness.json"
 
       - name: Retain validated library candidate evidence
+        if: ${{ github.event_name == 'pull_request' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: library-readiness-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/library-readiness.json
           if-no-files-found: ignore
           retention-days: 90
+
+      - name: Report merge queue handling
+        if: ${{ github.event_name == 'merge_group' }}
+        run: echo "Release readiness is validated on the pull request; post-merge publication authorization re-verifies the merged commit."

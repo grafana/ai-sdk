@@ -141,6 +141,22 @@
         "automerge": false
       },
       {
+        "description": "Gateway frontend TypeScript and ESLint toolchain majors must move together: group them and require human review. Keep after the devDependencies rule so automerge stays disabled",
+        "matchDatasources": ["npm"],
+        "matchFileNames": ["ai-gateway/package.json"],
+        "matchPackageNames": [
+          "typescript",
+          "eslint",
+          "@typescript-eslint/**",
+          "typescript-eslint",
+          "@stylistic/eslint-plugin"
+        ],
+        "matchUpdateTypes": ["major"],
+        "groupName": "npm TypeScript and ESLint toolchain major updates",
+        "schedule": ["before 5am on Monday"],
+        "automerge": false
+      },
+      {
         "description": "Disable all major updates for Docker images",
         "matchDatasources": ["docker"],
         "matchUpdateTypes": ["major"],

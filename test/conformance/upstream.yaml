@@ -1,19 +1,19 @@
 upstream:
   repository: https://github.com/vercel/ai
-  commit: 71aa4dd03a840c9a98bc7426402a96fb9fe147c2
+  commit: 768cd3ac4d4940cfe989a32d48dd3701d2ab835e
   packageSource: npm
-  verifiedAt: 2026-12-02
+  verifiedAt: 2026-12-08
 packages:
-  ai: 7.0.184
-  "@ai-sdk/anthropic": 4.0.111
-  "@ai-sdk/amazon-bedrock": 5.0.150
-  "@ai-sdk/gateway": 4.0.157
-  "@ai-sdk/google-vertex": 5.0.149
-  "@ai-sdk/openai": 4.0.125
-  "@ai-sdk/openai-compatible": 3.0.96
-  "@ai-sdk/provider": 4.0.39
-  "@ai-sdk/provider-utils": 5.0.85
-  "@ai-sdk/react": 4.0.189
+  ai: 7.1.1
+  "@ai-sdk/anthropic": 4.0.115
+  "@ai-sdk/amazon-bedrock": 5.0.155
+  "@ai-sdk/gateway": 4.0.163
+  "@ai-sdk/google-vertex": 5.0.155
+  "@ai-sdk/openai": 4.0.130
+  "@ai-sdk/openai-compatible": 3.0.100
+  "@ai-sdk/provider": 4.0.40
+  "@ai-sdk/provider-utils": 5.0.88
+  "@ai-sdk/react": 4.0.196
 verification:
   status: enforced
   conformanceScope: full
@@ -276,6 +276,17 @@ knownGaps:
       preempts ambient authentication and supports per-attempt API-key rotation.
       Hosting-specific capability restrictions, approved deployments and
       residency policy belong to consumers. No live Foundry recording is claimed.
+  - id: gateway-execution-overview-metadata
+    surface: conformance-gateway
+    status: documented-deviation
+    description: The AI Gateway plugin adds a compact execution overview under
+      providerMetadata.gateway.execution to unary results and streamed finish
+      parts, together with its routing summary under providerMetadata.gateway.routing,
+      as specified by gateway-execution-overview. Direct goldens cannot contain
+      them, so the gateway conformance lane removes only those two keys from
+      unary results and finish parts that carry the overview. All other gateway
+      keys, native provider metadata, and content remain compared exactly. The
+      direct suite is unaffected.
   - id: generate-text-collects-stream
     surface: core-streamtext
     status: documented-deviation
@@ -380,7 +391,7 @@ knownGaps:
     description: Go does not yet expose upstream's opt-in provider stream keep-alive
       part. Tracked by grafana/ai-sdk#810.
     providerShapeException:
-      version: 4.0.39
+      version: 4.0.40
       check: stream part
       direction: upstream-only
       value: ping

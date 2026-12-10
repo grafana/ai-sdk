@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
+    types: [checks_requested]
 
 permissions: {}
 
@@ -32,14 +34,20 @@ jobs:
 
   ci:
     runs-on: ubuntu-latest
-    needs: [build-test, lint]
+    needs: [build-test, lint, plugin-build, gateway-test]
     if: ${{ always() }}
     steps:
-      - name: Require build, tests, and lint
+      - name: Require build, tests, lint, and Gateway checks
         env:
           BUILD_TEST_RESULT: ${{ needs.build-test.result }}
           LINT_RESULT: ${{ needs.lint.result }}
-        run: test "$BUILD_TEST_RESULT" = success && test "$LINT_RESULT" = success
+          PLUGIN_BUILD_RESULT: ${{ needs.plugin-build.result }}
+          GATEWAY_TEST_RESULT: ${{ needs.gateway-test.result }}
+        run: >-
+          test "$BUILD_TEST_RESULT" = success &&
+          test "$LINT_RESULT" = success &&
+          test "$PLUGIN_BUILD_RESULT" = success &&
+          test "$GATEWAY_TEST_RESULT" = success
 
   build-test:
     needs: changes
@@ -56,7 +64,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
           version: "2026.5.4"
@@ -123,7 +131,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
           version: "2026.5.4"
@@ -170,7 +178,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
           version: "2026.5.4"
@@ -211,7 +219,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           version: "2026.5.4"
           experimental: true
@@ -234,7 +242,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
           version: "2026.5.4"
@@ -281,7 +289,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
           version: "2026.5.4"
@@ -338,7 +346,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
           version: "2026.5.4"
@@ -380,7 +388,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
           version: "2026.5.4"
@@ -411,7 +419,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
           version: "2026.5.4"
@@ -564,7 +572,7 @@ jobs:
           path: ai-gateway/dist
           if-no-files-found: error
 
-  conformance-test:
+  direct-conformance-test:
     needs: changes
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -579,7 +587,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
           version: "2026.5.4"
@@ -626,3 +634,89 @@ jobs:
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "${{ steps.conformance.outputs.exit_code }}"
+
+  gateway-conformance-test:
+    name: Gateway conformance
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Report documentation-only selection
+        if: ${{ github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true' }}
+        run: echo "Narrative documentation only; documentation lint remains required."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        with:
+          cache: true
+          version: "2026.5.4"
+          experimental: true
+
+      - uses: ./.github/actions/cache-go
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+
+      - uses: ./.github/actions/restore-pnpm-store
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+
+      - name: Gateway conformance harness tests
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        run: mise run test-conformance-gateway-harness
+
+      - name: Vertex Gateway fixture replay
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        run: mise run test-conformance-gateway-vertex
+
+      - name: Full gateway conformance matrix
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (!cancelled()) }}
+        env:
+          AI_GATEWAY_VCS_REF: ${{ github.sha }}
+          GRAFANA_VERSION: nightly@sha256:5d4bd69f298a7d45b3e14e93d65cd4636cc77619eea120bc1d065662c1b1ceb3
+        run: mise run test-conformance-gateway
+
+      - name: Gateway conformance artifacts
+        id: gateway-artifacts
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (always()) }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-conformance
+          path: test/conformance/gateway-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Gateway conformance summary
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (always()) }}
+        env:
+          ARTIFACT_URL: ${{ steps.gateway-artifacts.outputs.artifact-url }}
+        run: |
+          if [ -f test/conformance/gateway-results/summary.md ]; then
+            cat test/conformance/gateway-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Gateway conformance did not produce a report; inspect setup logs.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "$ARTIFACT_URL" ]; then
+            printf '\n[Download full report and per-row evidence](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  conformance-test:
+    name: conformance-test
+    if: ${{ always() }}
+    needs:
+      - direct-conformance-test
+      - gateway-conformance-test
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require both conformance suites
+        env:
+          DIRECT_RESULT: ${{ needs.direct-conformance-test.result }}
+          GATEWAY_RESULT: ${{ needs.gateway-conformance-test.result }}
+        run: |
+          echo "Direct conformance: $DIRECT_RESULT; Gateway conformance: $GATEWAY_RESULT"
+          test "$DIRECT_RESULT" = success && test "$GATEWAY_RESULT" = success
