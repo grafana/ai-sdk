@@ -4164,6 +4164,7 @@ it("records two native ProviderWire exchanges per selected SDK and rejects corru
       assert.equal(row.invoked, true, row.id);
       assert.equal(row.outcome, "passed", `${row.id}: ${row.errors.join("\n")}`);
       const actual = evidence.get(row.id)!;
+      assert.ok(actual.capture, row.id);
       assert.equal(actual.requestCount, 2);
       assert.equal(actual.requests.length, 2);
       const corrupt = structuredClone(actual.requests);

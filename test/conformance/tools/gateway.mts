@@ -17,6 +17,7 @@ const tools = import.meta.dirname;
 const root = resolve(tools, "..");
 const repository = resolve(root, "../..");
 const clientTimeout = 65_000;
+const maxDriverOutput = 64 * 1024;
 const pluginArchitectures: Partial<Record<NodeJS.Architecture, string>> = { x64: "amd64", arm64: "arm64" };
 
 async function main() {
@@ -95,6 +96,11 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
   if (errors.length) return { rows: [], errors, metadata };
   const bedrockCredentials = bedrockReplayCredentials();
   const { AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN } = bedrockCredentials;
+  const protectedValues: string[] = [];
+  const trackSecrets = (...values: string[]) => {
+    protectedValues.push(...values);
+    protect(...values);
+  };
   const replays = new Map<string, ReplayServer>();
   const routes = new Map<string, { route: Route; replay: ReplayServer; fixture: ReplayFixture }>();
   const unrouted = new Map<string, string>();
@@ -108,9 +114,9 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
     try {
       signal.throwIfAborted();
       if (process.platform !== "linux") throw new Error("gateway conformance requires Linux with a local Docker daemon");
-      protect(backendKey, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN);
+      trackSecrets(backendKey, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN);
       buildDirectory = mkdtempSync(join(tmpdir(), "gateway-conformance-build-"));
-      protect(buildDirectory);
+      trackSecrets(buildDirectory);
       Object.assign(metadata, await runMetadata(pluginDirectory, image, signal));
       const bridge = (await command("docker", ["network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}"], { signal })).trim();
       binary = join(buildDirectory, "gateway-client");
@@ -132,7 +138,7 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
       const bedrock = replays.get("bedrock");
       if (bedrock) native = await startBedrockProxy(bridge, bedrock.url, bedrockCredentials);
       stack = await startStack({
-        image, pluginDirectory, routes: [...routes.values()].map(target => target.route), native, signal, trackSecrets: protect,
+        image, pluginDirectory, routes: [...routes.values()].map(target => target.route), native, signal, trackSecrets,
         settingsSource: readFileSync(join(repository, "ai-gateway/provisioning/grafana.ini"), "utf8"),
         provisioningSource: readFileSync(join(repository, "ai-gateway/provisioning/plugins/apps.yaml"), "utf8"),
       });
@@ -163,7 +169,7 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
           }
           if (!admitted.has(row.id)) throw new Error("row is missing from the admitted gateway catalog");
           return { ...target, baseURL: `${running.url}${routePrefix}`, token: running.token, modelID: target.route.modelID };
-        });
+        }, protectedValues);
         const artifact = execution.artifact = `row-${index}.json`;
         const details: Record<string, unknown> = { route: target?.route, ...evidence, startupLogs: rejection?.evidence };
         if (execution.invoked && running) {
@@ -205,13 +211,15 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
 
 type WireTarget = { replay: ReplayServer; fixture: ReplayFixture; baseURL: string; token: string; modelID: string };
 
-export async function executeWireRow(row: Row, execution: Execution<Stage>, binary: string, signal: AbortSignal, connect: () => WireTarget) {
+export async function executeWireRow(row: Row, execution: Execution<Stage>, binary: string, signal: AbortSignal, connect: () => WireTarget, protectedValues: string[] = []) {
   const { name, dir, provider } = row;
   const testCase = { name, dir, provider };
   let replay: ReplayServer | undefined;
   let session: ReplaySession | undefined;
-  let capture: ScenarioResult = { chunks: [], usage: [], object: null };
+  let capture: ScenarioResult | undefined;
+  let driverOutput: string | undefined;
   try {
+    signal.throwIfAborted();
     const target = connect();
     replay = target.replay;
     session = replay.activate(row.id, target.fixture);
@@ -222,9 +230,15 @@ export async function executeWireRow(row: Row, execution: Execution<Stage>, bina
       ? await invokeClient(execution, binary, [], options)
       : await invokeClient(execution, process.execPath, ["--import", "tsx", join(tools, "gateway-typescript.mts")], { ...options, cwd: tools });
     execution.stage = "harness";
-    const parsed = JSON.parse(captured) as ScenarioResult;
-    if (!Array.isArray(parsed?.chunks) || !Array.isArray(parsed?.usage)) throw new Error("invalid client capture");
-    capture = parsed;
+    try {
+      const parsed = JSON.parse(captured) as ScenarioResult;
+      if (!Array.isArray(parsed?.chunks) || !Array.isArray(parsed?.usage)) throw new Error("invalid client capture shape");
+      capture = parsed;
+    } catch {
+      const secrets = [...new Set([target.token, ...protectedValues])].sort((a, b) => b.length - a.length);
+      driverOutput = redactReplaySecrets(captured, secrets).slice(0, maxDriverOutput);
+      throw new Error("invalid client capture");
+    }
     if (row.client === "go" && row.provider === "openai") {
       capture.chunks = normalizeOpenAIApprovalToolCallIds(row.provider, capture.chunks.map(createSourceIdNormalizer()));
     }
@@ -237,17 +251,20 @@ export async function executeWireRow(row: Row, execution: Execution<Stage>, bina
   const requests = session?.requests ?? [];
   const replayErrors = session ? replayRequestErrors(session) : [];
   addRowErrors(execution, "harness", replayErrors);
-  if (!signal.aborted) {
-    try { addRowErrors(execution, "comparison", await compareWireCapture(binary, testCase, capture, requests, signal)); }
-    catch (error) { addRowErrors(execution, "harness", [`comparison failed: ${error}`]); }
-  } else {
-    addRowErrors(execution, execution.stage, ["run canceled before comparison"]);
+  if (execution.invoked || execution.stage === "provider-setup") {
+    if (!signal.aborted) {
+      try { addRowErrors(execution, "comparison", await compareWireCapture(binary, testCase, capture, requests, signal)); }
+      catch (error) { addRowErrors(execution, "harness", [`comparison failed: ${error}`]); }
+    } else {
+      addRowErrors(execution, execution.stage, ["run canceled before comparison"]);
+    }
   }
   if (session) addRowErrors(execution, "harness", replayRequestErrors(session).slice(replayErrors.length));
-  return { capture, requestCount: session?.requestCount ?? 0, requests };
+  return { ...(capture && { capture }), ...(driverOutput !== undefined && { driverOutput }), requestCount: session?.requestCount ?? 0, requests };
 }
 
-export async function compareWireCapture(binary: string, { name, dir, provider }: TestCase, result: ScenarioResult, requests: ReplaySession["requests"], signal: AbortSignal) {
+export async function compareWireCapture(binary: string, { name, dir, provider }: TestCase, capture: ScenarioResult | undefined, requests: ReplaySession["requests"], signal: AbortSignal) {
+  const result = capture ?? { chunks: [], usage: [], object: null };
   const input = { operation: "compare", testCase: { name, dir, provider }, result, requests, gateway: true };
   return parseComparisonErrors(await command(binary, [], { input, signal }));
 }
