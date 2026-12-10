@@ -106,3 +106,72 @@ func TestResponses_StreamIsIncrementalAndCancelReachesProvider(t *testing.T) {
 		t.Fatal("provider request was not canceled after the caller canceled")
 	}
 }
+
+func TestResponses_ToolCallAndContinuation(t *testing.T) {
+	h := newHarnessWithOptions(t, platformhost.TopologySelfHosted, shippedOptions())
+	h.anthropic.toolUse.Store(true)
+	token := h.host.AddServiceAccount("responses-tools", testNamespace)
+	client := openai.NewClient(option.WithBaseURL(h.url("v1/")), option.WithAPIKey(token), option.WithMaxRetries(0))
+	tools := []responses.ToolUnionParam{responses.ToolParamOfFunction("lookup", map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"city": map[string]any{"type": "string"}},
+	}, false)}
+	first := responses.ResponseNewParams{
+		Model:           "public",
+		Input:           responses.ResponseNewParamsInputUnion{OfString: openai.String("weather in Oslo?")},
+		Tools:           tools,
+		Store:           openai.Bool(false),
+		MaxOutputTokens: openai.Int(64),
+	}
+
+	stream := client.Responses.NewStreaming(t.Context(), first)
+	var arguments string
+	var call responses.ResponseFunctionToolCall
+	for stream.Next() {
+		switch event := stream.Current().AsAny().(type) {
+		case responses.ResponseFunctionCallArgumentsDeltaEvent:
+			arguments += event.Delta
+		case responses.ResponseCompletedEvent:
+			for _, item := range event.Response.Output {
+				if item.Type == "function_call" {
+					call = item.AsFunctionCall()
+				}
+			}
+		}
+	}
+	require.NoError(t, stream.Err())
+	assert.JSONEq(t, `{"city":"Oslo"}`, arguments)
+	assert.Equal(t, "lookup", call.Name)
+	assert.JSONEq(t, `{"city":"Oslo"}`, call.Arguments)
+	require.NotEmpty(t, call.CallID)
+
+	callOutput := responses.ResponseInputItemParamOfFunctionCallOutput("sunny, 21C")
+	callOutput.OfFunctionCallOutput.CallID = openai.String(call.CallID)
+	second := responses.ResponseNewParams{
+		Model: "public",
+		Input: responses.ResponseNewParamsInputUnion{OfInputItemList: responses.ResponseInputParam{
+			responses.ResponseInputItemParamOfMessage("weather in Oslo?", responses.EasyInputMessageRoleUser),
+			responses.ResponseInputItemParamOfFunctionCall(call.Arguments, call.CallID, call.Name),
+			callOutput,
+		}},
+		Tools:           tools,
+		Store:           openai.Bool(false),
+		MaxOutputTokens: openai.Int(64),
+	}
+	var text string
+	continued := client.Responses.NewStreaming(t.Context(), second)
+	for continued.Next() {
+		if event, ok := continued.Current().AsAny().(responses.ResponseTextDeltaEvent); ok {
+			text += event.Delta
+		}
+	}
+	require.NoError(t, continued.Err())
+	assert.Equal(t, "firstsecond", text)
+
+	h.anthropic.mu.Lock()
+	last := h.anthropic.bodies[len(h.anthropic.bodies)-1]
+	h.anthropic.mu.Unlock()
+	assert.Contains(t, last, `"type":"tool_use"`)
+	assert.Contains(t, last, `"type":"tool_result"`)
+	assert.Contains(t, last, "sunny, 21C")
+}

@@ -18,7 +18,7 @@
 ## 4. Test host evidence
 
 - [x] 4.1 Add Responses scenarios in `pkg/internal/gateway` with a fake provider: unary, streaming, refused caller, missing `store`, through the official `openai-go` client on both routes; verify they pass
-- [ ] 4.2 Add a tool call and continuation scenario; needs a fake provider that emits tool use (the Anthropic fake emits text only)
+- [x] 4.2 Add a tool call and continuation scenario (the Anthropic fake has a tool use mode)
 - [x] 4.3 Add the credential isolation scenario; verify the fake provider never records the inbound token
 - [x] 4.4 Add the incremental streaming scenario and caller cancel reaching the provider; verify the provider request is canceled
 - [ ] 4.5 Exercise the route deadline with the host's real 60 second limit; the in-process host sets no such deadline, so this needs a decision
