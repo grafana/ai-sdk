@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 export interface OfficialProtocol {
   name: string;
@@ -147,18 +148,22 @@ export function readAcquisition(dir: string, version: string, inputFiles: readon
     assert.ok(lstatSync(path).isFile(), `not a regular acquisition file: ${name}`);
     return readFileSync(path);
   };
+  const parse = (bytes: Buffer, name: string) => {
+    try { return JSON.parse(bytes.toString("utf8")); }
+    catch { throw new Error(`invalid acquisition JSON: ${name}`); }
+  };
   const metadata = read(acquisitionMetadataFile);
-  const record = JSON.parse(metadata.toString("utf8"));
-  assert.equal(record.profile, identity.protocol.name, "wrong acquisition profile");
-  assert.equal(record.source, "live", "expected a live acquisition");
-  assert.equal(record.origin, identity.protocol.origin, "unexpected acquisition origin");
-  assert.deepEqual(record.client, { name: identity.client, version }, "acquisition SDK pin differs from the reference");
+  const record = parse(metadata, acquisitionMetadataFile);
+  assert.ok(record?.profile === identity.protocol.name, "wrong acquisition profile");
+  assert.ok(record.source === "live", "expected a live acquisition");
+  assert.ok(record.origin === identity.protocol.origin, "unexpected acquisition origin");
+  assert.ok(isDeepStrictEqual(record.client, { name: identity.client, version }), "acquisition SDK pin differs from the reference");
   const names = ["config.yaml", ...inputFiles, acquisitionRequestFile, acquisitionSDKFile];
   const bytes = Object.fromEntries(names.map(name => [name, read(name)]));
   const inputs = Object.fromEntries(names.map(name => [name, digest(bytes[name])]));
-  assert.deepEqual(record.inputs, inputs, "live acquisition inputs did not match their provenance");
+  assert.ok(isDeepStrictEqual(record.inputs, inputs), "live acquisition inputs did not match their provenance");
   const headers = identity.headersForConfig ? identity.headersForConfig(bytes["config.yaml"]) : identity.protocol.requestHeaders;
-  assert.deepEqual(record.protocolHeaders, headers, "unexpected acquisition protocol headers");
+  assert.ok(isDeepStrictEqual(record.protocolHeaders, headers), "unexpected acquisition protocol headers");
   return { bytes, inputs: { ...inputs, [acquisitionMetadataFile]: digest(metadata) }, model: record.model,
-    observedSDK: JSON.parse(bytes[acquisitionSDKFile].toString("utf8")) as unknown };
+    observedSDK: parse(bytes[acquisitionSDKFile], acquisitionSDKFile) as unknown };
 }

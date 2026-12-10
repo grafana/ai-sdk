@@ -33,8 +33,9 @@ import { replayInputFiles } from "./replay.mts";
 import { acquisitionFiles, acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile, anthropicMessages, digest,
   isResponsesSelector, officialClientPin, officialProfile, officialProfileRoot, officialResponseLimit, officialStreamValues, officialUnaryValue,
   openAIChat, openAIResponses, type OfficialProtocol } from "./official-profile.mts";
-import { captureIncompleteResponse, nativeIncompleteResponse, verifyResponsesReferenceVersion } from "./responses-incomplete.mts";
-import { checkResponsesAcquisition, responsesClient, responsesConfig, responsesDirectory, responsesRequest, responsesSelector } from "./responses-output-limit-case.mts";
+import { captureIncompleteResponse, verifyResponsesReferenceVersion } from "./responses-incomplete.mts";
+import { checkResponsesAcquisition, checkResponsesNativeCase, responsesClient, responsesConfig, responsesDirectory,
+  responsesRequest, responsesSelector } from "./responses-output-limit-case.mts";
 import {
   type RequestSnapshot,
   type TestCase,
@@ -84,12 +85,19 @@ export function compatibleRecordingEndpoint(env: NodeJS.ProcessEnv) {
   return { target: url.origin, apiKey };
 }
 
+const standardHTTPSAgentOptions = new Set([
+  "keepAlive", "keepAliveMsecs", "maxSockets", "maxFreeSockets", "maxTotalSockets", "scheduling", "timeout", "proxyEnv",
+  "defaultPort", "protocol", "noDelay", "path", "rejectUnauthorized",
+]);
+
 function responsesNativeTransport() {
   const env = process.env;
   const pairs = [["HTTPS_PROXY", "https_proxy"], ["HTTP_PROXY", "http_proxy"], ["NO_PROXY", "no_proxy"]] as const;
-  const { proxyEnv, lookup, servername, checkServerIdentity } = httpsAgent.options;
+  const { proxyEnv, rejectUnauthorized, defaultPort, protocol, path } = httpsAgent.options;
   const untrustedAgent = Object.getPrototypeOf(httpsAgent) !== HTTPSAgent.prototype ||
-    httpsAgent.createConnection !== HTTPSAgent.prototype.createConnection || lookup || servername || checkServerIdentity;
+    httpsAgent.createConnection !== HTTPSAgent.prototype.createConnection || Object.keys(httpsAgent.options).some(key => !standardHTTPSAgentOptions.has(key)) ||
+    rejectUnauthorized === false || (defaultPort !== undefined && defaultPort !== 443) ||
+    (protocol !== undefined && protocol !== "https:") || path != null;
   const conflict = pairs.some(([upper, lower]) => env[upper] && env[lower] && env[upper] !== env[lower]);
   const configured = Boolean(env.HTTPS_PROXY || env.https_proxy);
   const otherProxy = env.ALL_PROXY || env.all_proxy || env.HTTP_PROXY || env.http_proxy;
@@ -314,7 +322,7 @@ export function relayOfficialStream(upstream: IncomingMessage, sdk: ServerRespon
       if (secrets) {
         assertPublicRecordingContent(body.toString("utf8"), secrets);
         assertPublicRecordingContent(values, secrets);
-        assertPublicRecordingContent(nativeIncompleteResponse(values), secrets);
+        assertPublicRecordingContent(checkResponsesNativeCase(values), secrets);
         sdk.writeHead(200, { "content-type": "text/event-stream" });
       }
       capture(body);

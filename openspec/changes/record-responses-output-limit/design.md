@@ -15,8 +15,9 @@ and credential and apply its own route-specific comparison.
 
 - Reuse the guarded official acquisition proxy and staging path. Admit one
   fixed public request against the OpenAI Responses HTTPS path and check status,
-  SSE framing and completeness before publishing. Screen the response headers
-  and body, including its assembled text, before handing it to the loopback SDK.
+  SSE framing and completeness before publishing. Discard provider response
+  headers and validate and screen the native body, including assembled text,
+  before handing it to the loopback SDK.
   The native dial follows the host's standard HTTPS policy and does not fall
   back to another route; payload preflight is not a connectivity test. The
   acquisition record binds the version, request, SDK observation and exact

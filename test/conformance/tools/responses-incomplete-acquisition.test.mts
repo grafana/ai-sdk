@@ -144,7 +144,7 @@ test("the Responses proxy rejects wrong origin, request and credential role befo
   assert.equal(egress.mock.callCount(), 0);
 });
 
-test("Responses refuses an HTTPS agent using a different proxy configuration before any native request", async t => {
+test("Responses refuses mismatched proxy and TLS-disabled agents before any native request", async t => {
   const native = blockHTTPS(t);
   const { openAIResponses } = await import("./official-profile.mts");
   const { responsesRequest } = await import("./responses-output-limit-case.mts");
@@ -155,19 +155,24 @@ test("Responses refuses an HTTPS agent using a different proxy configuration bef
     official: { protocol: openAIResponses, apiKey: key, proxyToken, requests: [request] },
     onResponse: () => assert.fail("wrong agent produced evidence"), onRequest: () => assert.fail("wrong agent produced a snapshot"),
   };
-  const running = await startRecordingProxy(setup);
-  const unexpected = new https.Agent({ proxyEnv: { HTTPS_PROXY: "http://unexpected.invalid", https_proxy: "http://unexpected.invalid" } });
-  const swap = t.mock.property(https, "globalAgent", unexpected);
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(startRecordingProxy(setup), /native transport configuration is ambiguous/);
-    const response = await fetch(`http://127.0.0.1:${running.port}/v1/responses`, { method: "POST", headers: {
-      authorization: `Bearer ${proxyToken}`, "content-type": "application/json",
-    }, body: JSON.stringify(request) });
-    assert.equal(response.status, 400);
-    await response.arrayBuffer();
-    assert.equal(native.mock.callCount(), 0);
-  } finally { swap.mock.restore(); syncBuiltinESMExports(); unexpected.destroy(); await running.close(); }
+  for (const [name, options] of [
+    ["mismatched proxy", { proxyEnv: { HTTPS_PROXY: "http://unexpected.invalid", https_proxy: "http://unexpected.invalid" } }],
+    ["stock agent disables certificate verification", { ...https.globalAgent.options, rejectUnauthorized: false }],
+  ] as const) await t.test(name, async t => {
+    const running = await startRecordingProxy(setup);
+    const unexpected = new https.Agent(options);
+    const swap = t.mock.property(https, "globalAgent", unexpected);
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(startRecordingProxy(setup), /native transport configuration is ambiguous/);
+      const response = await fetch(`http://127.0.0.1:${running.port}/v1/responses`, { method: "POST", headers: {
+        authorization: `Bearer ${proxyToken}`, "content-type": "application/json",
+      }, body: JSON.stringify(request) });
+      assert.equal(response.status, 400);
+      await response.arrayBuffer();
+      assert.equal(native.mock.callCount(), 0);
+    } finally { swap.mock.restore(); syncBuiltinESMExports(); unexpected.destroy(); await running.close(); }
+  });
 });
 
 test("Responses SDK rejects external endpoints and ambient custom headers before local or external fetch", async t => {
@@ -195,10 +200,10 @@ test("Responses SDK rejects external endpoints and ambient custom headers before
   assert.deepEqual(replay.stray, []);
 });
 
-test("Responses never relays provider credential echoes through loopback headers or SSE", async t => {
+test("Responses screens the native exchange before SDK relay or evidence publication", async t => {
   const { openAIResponses } = await import("./official-profile.mts");
   const { responsesRequest } = await import("./responses-output-limit-case.mts");
-  const { startRecordingProxy } = await import("./record.mts");
+  const { recordOfficialResponses, startRecordingProxy } = await import("./record.mts");
   const halves = [key.slice(0, 11), key.slice(11)];
   const splitText = halves.map((text, n) => ({ ...item, id: `msg_${n}`, content: [{ ...item.content[0], text }] }));
   const openItems = splitText.flatMap((message, i) => {
@@ -219,16 +224,23 @@ test("Responses never relays provider credential echoes through loopback headers
   const splitDeltas = sse([...events.slice(0, 4), ...halves.map((delta, i) => ({ ...events[4 + i], delta })), {
     type: "response.incomplete", sequence_number: 6, response: terminalWithoutOutput,
   }]);
+  const terminalWith = (response: typeof terminal) => sse([...events.slice(0, -1), { ...events.at(-1)!, response }]);
   for (const [kind, payload, options] of [
     ["header", sse(events), { responseHeaders: { "x-provider-echo": key } }],
     ["body", sse(events.map(event => ({ ...event, opaque: key }))), {}],
     ["split across observed items", assembledOnly, {}],
     ["split deltas with omitted terminal output", splitDeltas, {}],
+    ["gap in otherwise coherent native events", sse(events.map(({ sequence_number, ...event }) => ({ ...event, sequence_number: sequence_number + 1 }))), {}],
+    ["wrong returned model", sse(events.map(event => "response" in event && event.response ?
+      { ...event, response: { ...event.response, model: "unexpected-model" } } : event)), {}],
+    ["usage exceeds case budget", terminalWith({ ...terminal, usage: { ...terminal.usage, output_tokens: 17, total_tokens: 47 } }), {}],
   ] as const) await t.test(kind, async t => {
+    const { root, dir } = sandbox(t);
     const egress = blockHTTPS(t, payload, options);
     const proxyToken = "local-sdk-only-token";
     const request = responsesRequest();
-    const proxy = await startRecordingProxy({ provider: openAIResponses.provider, onRequest() {}, onResponse() {},
+    const responses = t.mock.fn();
+    const proxy = await startRecordingProxy({ provider: openAIResponses.provider, onRequest() {}, onResponse: responses,
       official: { protocol: openAIResponses, proxyToken, apiKey: key, requests: [request] },
     });
     try {
@@ -242,8 +254,11 @@ test("Responses never relays provider credential echoes through loopback headers
         assert.deepEqual(Buffer.from(await response.arrayBuffer()), payload);
       } else {
         await assert.rejects(call(), /fetch failed/);
+        await assert.rejects(recordOfficialResponses(root, selector, false, key));
+        assert.deepEqual(readdirSync(dir), ["config.yaml"]);
       }
-      assert.equal(egress.mock.callCount(), 1);
+      assert.equal(responses.mock.callCount(), kind === "header" ? 1 : 0);
+      assert.equal(egress.mock.callCount(), kind === "header" ? 1 : 2);
     } finally { await proxy.close(); }
   });
 });
@@ -340,7 +355,17 @@ test("synthetic transport exercises publication, byte equality, audit and direct
     capture.response.output_text = "unobserved";
     return Buffer.from(JSON.stringify(capture));
   }, () => assert.throws(() => loadResponsesCase(root, "7.65.0"), /SDK observation is not canonical/));
-  mutateEvidence("recorded-requests.jsonl", () => Buffer.from(`Bearer ${key}`), () => {
+  const malformed = Buffer.from(`Bearer ${key}`);
+  writeFileSync(metaPath, malformed);
+  try { assert.throws(() => loadResponsesCase(root, "7.65.0"), { message: "invalid acquisition JSON: recording.json" }); }
+  finally { writeFileSync(metaPath, originalMeta); }
+  mutateEvidence("recorded-sdk.json", () => malformed, () => {
+    assert.throws(() => loadResponsesCase(root, "7.65.0"), { message: "invalid acquisition JSON: recorded-sdk.json" });
+  });
+  mutateEvidence("config.yaml", () => Buffer.from(`bad: { ${key}`), () => {
+    assert.throws(() => loadResponsesCase(root, "7.65.0"), { message: "invalid Responses acquisition config" });
+  });
+  mutateEvidence("recorded-requests.jsonl", () => malformed, () => {
     assert.throws(() => loadResponsesCase(root, "7.65.0"), { message: "invalid Responses native request snapshot JSON" });
   });
   mutateEvidence("recorded-requests.jsonl", bytes => Buffer.from(bytes.toString("utf8").replace("<redacted>", key)), () => {
