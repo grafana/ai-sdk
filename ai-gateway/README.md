@@ -535,7 +535,9 @@ earlier incoming deadline takes precedence. The budget starts before model
 selection and covers every fallback attempt and the stream without resetting.
 When it expires, the Gateway reports a timeout in the response or as a terminal
 event on an established stream, if the connection still allows a write.
-Grafana's timeout can reach the plugin as cancellation instead.
+Grafana's timeout can reach the plugin as cancellation instead. The Gateway
+counts cancellations and logs them at Debug level, separately from budget
+expiry. See [text observability](docs/text-observability.md).
 
 Clients and proxies can impose shorter limits, and a Grafana or proxy restart
 can still end an in-progress request. Allow a termination grace period longer
