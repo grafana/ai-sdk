@@ -1,3 +1,5 @@
+import { shellQuote } from './shell';
+
 export function claudeCodeSnippets(catalogURL: string, token: string) {
   const env = {
     ANTHROPIC_BASE_URL: catalogURL,
@@ -7,8 +9,4 @@ export function claudeCodeSnippets(catalogURL: string, token: string) {
   };
   const exports = Object.entries(env).map(([name, value]) => `export ${name}=${shellQuote(value)}`);
   return { shell: exports.join('\n'), settings: JSON.stringify({ env }, null, 2) };
-}
-
-function shellQuote(value: string): string {
-  return value === '' ? '""' : `'${value.replace(/'/g, "'\\''")}'`;
 }

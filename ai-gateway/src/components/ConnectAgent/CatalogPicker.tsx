@@ -5,13 +5,18 @@ import { listModelCatalogs } from '../../api/modelCatalogs';
 import { prefixRoute, ROUTES } from '../../constants';
 import { NoCatalogAccess } from '../NoCatalogAccess/NoCatalogAccess';
 
-type CatalogState = { kind: 'loading' | 'denied' | 'error' } | { kind: 'ready'; names: string[] };
+export interface CatalogSelection {
+  name: string;
+  models: Array<{ id: string; name: string }>;
+}
+
+type CatalogState = { kind: 'loading' | 'denied' | 'error' } | { kind: 'ready'; catalogs: CatalogSelection[] };
 
 interface Props {
   canRead: boolean;
   canCreate: boolean;
   selected?: string;
-  onChange: (name: string) => void;
+  onChange: (catalog: CatalogSelection) => void;
 }
 
 export function CatalogPicker({ canRead, canCreate, selected, onChange }: Props) {
@@ -26,7 +31,13 @@ export function CatalogPicker({ canRead, canCreate, selected, onChange }: Props)
     listModelCatalogs().then(
       (catalogs) => {
         if (current) {
-          setState({ kind: 'ready', names: catalogs.map(({ metadata }) => metadata.name) });
+          setState({
+            kind: 'ready',
+            catalogs: catalogs.map(({ metadata, spec }) => ({
+              name: metadata.name,
+              models: Object.entries(spec.models).map(([id, model]) => ({ id, name: model.name })),
+            })),
+          });
         }
       },
       (error) => {
@@ -62,7 +73,7 @@ export function CatalogPicker({ canRead, canCreate, selected, onChange }: Props)
       </Alert>
     );
   }
-  if (state.names.length === 0) {
+  if (state.catalogs.length === 0) {
     return (
       <Stack direction="column" gap={1} alignItems="flex-start">
         <Text element="p" color="secondary">
@@ -80,10 +91,15 @@ export function CatalogPicker({ canRead, canCreate, selected, onChange }: Props)
     <Box maxWidth={40}>
       <Combobox
         aria-label="Catalog"
-        options={state.names.map((value) => ({ value }))}
+        options={state.catalogs.map(({ name }) => ({ value: name }))}
         value={selected ?? null}
         placeholder="Choose a catalog"
-        onChange={(option) => onChange(option.value)}
+        onChange={({ value }) => {
+          const catalog = state.catalogs.find(({ name }) => name === value);
+          if (catalog) {
+            onChange(catalog);
+          }
+        }}
       />
     </Box>
   );
