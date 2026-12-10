@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { devNull } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { z } from "zod";
 import { inboundPins, pinnedModule, wireIdentity } from "./gateway-conformance.mts";
@@ -77,15 +77,15 @@ function runGit(repository: string, args: string[], configEnv: NodeJS.ProcessEnv
     env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT,
       GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", ...configEnv },
   });
-  return result.status === 0 ? result.stdout.trimEnd() : undefined;
+  return result.status === 0 ? result.stdout : undefined;
 }
 
 function verifiedCheckout(repository: string) {
   try {
     const intended = realpathSync(repository);
     const discovered = runGit(intended, ["--no-replace-objects", "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"],
-      { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME });
-    if (discovered && realpathSync(discovered) === intended) return intended;
+      { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME })?.replace(/\n$/, "");
+    if (discovered && isAbsolute(discovered) && realpathSync(discovered) === intended) return intended;
   } catch {
     throw new Error(checkoutVerificationError);
   }
@@ -94,7 +94,7 @@ function verifiedCheckout(repository: string) {
 
 function git(repository: string, ...args: string[]) {
   return runGit(repository, ["--git-dir=.git", "--work-tree=.", "--no-replace-objects", "-c", "core.fsmonitor=false", ...args],
-    { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull });
+    { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull })?.trimEnd();
 }
 
 function tree(repository: string, revision: string) {

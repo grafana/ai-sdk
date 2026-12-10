@@ -3,7 +3,7 @@ import childProcess, { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { markdown, preview } from "./gateway-compatibility-preview.mts";
@@ -15,7 +15,10 @@ import { replayInputFiles } from "./replay.mts";
 const root = resolve(import.meta.dirname, "..");
 const repository = resolve(root, "../..");
 const deps = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).dependencies;
-const git = (...args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+const git = (...args: string[]) => execFileSync("git", args, {
+  cwd: repository, encoding: "utf8",
+  env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull },
+}).trim();
 const revision = git("rev-parse", "HEAD");
 const tree = git("rev-parse", "HEAD^{tree}");
 const inventory = discoverGatewayInventory(root, join(repository, "ai-gateway"), deps, { lane: "inbound" }).rows;
@@ -412,7 +415,7 @@ test("preview Git checks ignore the caller's unrelated repository, index, object
 test("checkout discovery accepts a normal checkout through its physical path", t => {
   const { directory, report } = wireScenario(t);
   const [row] = report.rows;
-  const checkout = join(directory, "standalone");
+  const checkout = join(directory, process.platform === "win32" ? "standalone" : "standalone ");
   const alias = join(directory, "checkout-link");
   for (const file of [relative(repository, row.dir), "test/conformance/go.mod", "test/conformance/tools/package.json"]) {
     const target = join(checkout, file);
@@ -434,6 +437,7 @@ test("checkout discovery accepts a normal checkout through its physical path", t
 test("checkout discovery rejects an unexpected root or trust failure before evidence reads", async t => {
   for (const [name, response] of Object.entries({
     "unexpected root": { status: 0, stderr: "" },
+    "whitespace-distinct root": { status: 0, stdout: `${realpathSync(repository)} \n`, stderr: "" },
     "trust rejected": { status: 128, stderr: "fatal: detected dubious ownership" },
   })) {
     await t.test(name, t => {
@@ -441,7 +445,7 @@ test("checkout discovery rejects an unexpected root or trust failure before evid
       let calls = 0;
       t.mock.method(childProcess, "spawnSync", () => {
         calls++;
-        return { ...response, stdout: `${directory}\n` };
+        return { stdout: `${directory}\n`, ...response };
       });
       syncBuiltinESMExports();
       try {
