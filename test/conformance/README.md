@@ -336,14 +336,16 @@ JSON object with these fields from an authoritative CI record for that attempt:
 | `sourceRevision`, `checkoutRevision`, `checkoutTree` | Full Git SHAs for the candidate, checkout and checkout tree. The tool checks the source tree in local Git and the checkout SHA against the report. A different checkout SHA is shown as tree equivalence, not as the same commit. If the checkout object is absent locally, tree equivalence relies on the caller-supplied checkout tree. |
 | `reportSha256` | Lowercase SHA-256 of the exact extracted `report.json` bytes from that artifact. The preview verifies the digest. |
 
-Keep the original extraction together. The tool checks matching row facts and
-request counts; it does not authenticate each extracted file or attest to a
-run independently. The current fixture directories must match the bound
+Keep the original extraction together. The tool checks matching row facts,
+native request envelopes and counts, and the presence of the expected capture
+shape for passing rows. It does not replay SDK assertions, authenticate each
+extracted file, or attest to a run independently. The current fixture directories must match the bound
 candidate (local `HEAD` for an unbound preview). Prepare an appropriate checkout
 if the inventories differ. Pins are checked against that candidate's package
 and module manifests, the reported SDK pin where present, and the inbound Go
-driver's module evidence. The ProviderWire Go version is a manifest pin with a
-local checkout replacement, not proof of a published module build. An uninvoked
+driver's module evidence. The ProviderWire Go version is shown only with a
+bound candidate and is a manifest pin with a local checkout replacement, not
+proof of a published module build. An uninvoked
 row shows configuration, not a client observed at runtime.
 
 The preview only prints recognized case identities and checked fields, never

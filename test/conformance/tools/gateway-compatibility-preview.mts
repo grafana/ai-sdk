@@ -5,9 +5,9 @@ import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { z } from "zod";
 import { inboundPins, pinnedModule, wireIdentity } from "./gateway-conformance.mts";
-import { checkResults, identityOnly, scope, selectRows, selector, type Identity, type Result } from "./gateway-conformance-report.mts";
+import { identityOnly, scope, selectRows, selector, type Identity, type Result } from "./gateway-conformance-report.mts";
 import { inboundInventory } from "./gateway-inbound.mts";
-import { discoverMatrix } from "./gateway-matrix.mts";
+import { discoverMatrix, reconcile } from "./gateway-matrix.mts";
 import { officialProfileRoot } from "./official-profile.mts";
 
 const sha = z.string().regex(/^[0-9a-f]{40}$/);
@@ -49,7 +49,8 @@ const wireReport = z.object({
   metadata: z.object({
     sourceRevision: sha.optional(), checkoutStatus: z.string().optional(),
     clientPackages: z.object({ "@ai-sdk/gateway": version.optional() }).optional(),
-    plugin: z.object({ sourceRevision: sha, revisionVerified: z.boolean() }).optional(),
+    plugin: z.object({ sourceRevision: z.union([sha, z.literal("local-unverified: development build from an unverified working tree")]),
+      revisionVerified: z.boolean(), backendModules: z.string().optional() }).optional(),
     boots: z.array(z.object({ outcome: z.string() })).optional(),
   }),
   rows: z.array(wireResult), errors,
@@ -74,17 +75,19 @@ function git(repository: string, ...args: string[]) {
 }
 
 function tree(repository: string, revision: string) {
-  return git(repository, "rev-parse", "--verify", `${revision}^{commit}^{tree}`);
+  return git(repository, "rev-parse", "--verify", `${revision}^{tree}`);
 }
 
 function boundRun(repository: string, envelope: Envelope | undefined, reportBytes: Buffer, revision: string | undefined) {
   if (!envelope || envelope.checkoutRevision !== revision ||
       createHash("sha256").update(reportBytes).digest("hex") !== envelope.reportSha256 ||
+      git(repository, "cat-file", "-t", envelope.sourceRevision) !== "commit" ||
       tree(repository, envelope.sourceRevision) !== envelope.checkoutTree) return null;
   if (envelope.sourceRevision === revision) return { ...envelope, binding: "same-commit" as const };
-  const checkoutTree = tree(repository, envelope.checkoutRevision);
-  if (checkoutTree && checkoutTree !== envelope.checkoutTree) return null;
-  return { ...envelope, binding: checkoutTree ? "same-tree" as const : "caller-supplied-tree" as const };
+  const type = git(repository, "cat-file", "-t", envelope.checkoutRevision);
+  if (type === undefined) return { ...envelope, binding: "caller-supplied-tree" as const };
+  if (type !== "commit" || tree(repository, envelope.checkoutRevision) !== envelope.checkoutTree) return null;
+  return { ...envelope, binding: "same-tree" as const };
 }
 
 function fixtureInventoryMatches(repository: string, source: string, lane: Identity["lane"]) {
@@ -117,7 +120,21 @@ type PreviewRow = Omit<Result, "errors" | "artifact" | "clientVersion"> & {
   evidence: { path: string; nativeRequests: number } | null;
 };
 
-const witness = <T extends z.ZodType>(result: T) => z.object({ result, requestCount: z.number().int().nonnegative(), requests: z.array(z.unknown()) });
+const nativeRequest = z.object({ method: z.literal("POST"), path: z.string().startsWith("/"),
+  headers: z.record(z.string(), z.unknown()), body: z.record(z.string(), z.unknown()) });
+const chatCapture = z.object({ completed: z.literal(true), choices: z.array(z.unknown()).nonempty() });
+const messagesCapture = z.object({ completed: z.literal(true), events: z.array(z.unknown()), message: z.object({}) });
+const wireCapture = z.object({ chunks: z.array(z.unknown()), usage: z.array(z.unknown()) });
+
+function capturePresent(row: Identity, capture: unknown) {
+  if (row.lane === "providerwire") return wireCapture.safeParse(capture).success;
+  const schema = row.inboundAPI === "anthropic-messages" ? messagesCapture : chatCapture;
+  return Array.isArray(capture) ? capture.length > 0 && capture.every(turn => schema.safeParse(turn).success) : schema.safeParse(capture).success;
+}
+
+const witness = <T extends z.ZodType>(result: T) => z.object({
+  result, requestCount: z.number().int().nonnegative(), requests: z.array(nativeRequest), capture: z.unknown().optional(),
+});
 
 function projectRows<T extends z.infer<typeof execution>>(
   planned: { identity: Identity; reportId: string }[], actual: T[], directory: string, prefix: "row" | "inbound",
@@ -134,10 +151,7 @@ function projectRows<T extends z.infer<typeof execution>>(
     if (row.artifact && links.has(row.artifact)) duplicateLinks.add(row.artifact);
     if (row.artifact) links.add(row.artifact);
   }
-  const normalizeId = new Map(planned.map(row => [row.reportId, row.identity.id]));
-  const inventoryErrors = checkResults(planned.map(row => row.identity), actual.map(row => ({
-    id: normalizeId.get(row.id) ?? `unexpected:${row.id}`, invoked: row.invoked, outcome: row.outcome,
-  })));
+  const inventoryErrors = reconcile(planned.map(row => ({ id: row.reportId })), actual);
   let invalidRows = 0;
   const rows = planned.flatMap(({ identity, reportId }): PreviewRow[] => {
     const entries = byId.get(reportId);
@@ -154,7 +168,7 @@ function projectRows<T extends z.infer<typeof execution>>(
     if (artifact && !duplicateLinks.has(artifact) && new RegExp(`^${prefix}-[0-9]+\\.json$`).test(artifact)) {
       const observed = readEvidence(directory, artifact, witness(resultSchema));
       if (observed && isDeepStrictEqual(observed.result, row) && observed.requestCount === observed.requests.length &&
-          (row.outcome !== "passed" || observed.requestCount > 0)) {
+          (row.outcome !== "passed" || (observed.requestCount > 0 && capturePresent(identity, observed.capture)))) {
         evidence = { path: `./${artifact}`, nativeRequests: observed.requestCount };
       }
     }
@@ -215,10 +229,11 @@ export function preview(repository: string, path: string, reportBytes: Buffer, e
     expectedCount = matrix.rows.length;
     const go = pinnedModule(readPin("test/conformance/go.mod"), "github.com/grafana/ai-sdk/providers/grafana");
     const node = deps["@ai-sdk/gateway"];
-    buildMatched = !!revision && metadata.plugin?.sourceRevision === revision && metadata.plugin.revisionVerified;
+    buildMatched = !!revision && metadata.plugin?.sourceRevision === revision && metadata.plugin.revisionVerified &&
+      checkoutBuild(metadata.plugin.backendModules?.split("\n"), revision);
     projected = projectRows(matrix.rows.map(row => ({ identity: wireIdentity(row, go, node), reportId: row.id })), rows, directory, "row", wireResult,
       row => row.outcome === "passed" ? null : row.stage,
-      row => row.client === "go" ? version.safeParse(go).success : version.safeParse(node).success && node === metadata.clientPackages?.["@ai-sdk/gateway"],
+      row => row.client === "go" ? !!ci && version.safeParse(go).success : version.safeParse(node).success && node === metadata.clientPackages?.["@ai-sdk/gateway"],
       (row, identity) => row.name === identity.scenario && row.provider === identity.scenario.split("/")[0] && row.client === identity.client &&
         (row.outcome !== "passed" || row.stage === "comparison"));
     if (matrix.scope !== wire.data!.scope) projected.inventoryErrors++;
@@ -256,7 +271,7 @@ export function markdown(value: ReturnType<typeof preview>) {
   const { lane, scope, expectedCount, reportedCount, counts, limitations, ci } = value;
   return [
     "# Gateway compatibility evidence preview", "",
-    "One attempt, not a support statement. Unlisted combinations were not tested by this report.", "",
+    "One attempt, not a support statement. Only reconciled rows are shown; omitted combinations have no established outcome here.", "",
     `Lane: ${lane}; selection: ${scope}. ${reportedCount} reported / ${expectedCount} selected.`,
     `Reported checkout: ${value.reportedCheckoutRevision ?? "unverified"}.`,
     ...(ci ? [`Source: ${ci.sourceRevision}; tree: ${ci.checkoutTree}; binding: ${ci.binding}.`,

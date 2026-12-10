@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { markdown, preview } from "./gateway-compatibility-preview.mts";
 import { discoverGatewayInventory } from "./gateway-conformance.mts";
@@ -20,6 +20,7 @@ const inventory = discoverGatewayInventory(root, join(repository, "ai-gateway"),
 const build = [`\tbuild\tvcs.revision=${revision}`, "\tbuild\tvcs.modified=false"];
 const encoded = (object: unknown) => Buffer.from(JSON.stringify(object));
 const privateText = "[private](javascript:disallowed)";
+const native = { method: "POST", path: "/v1/messages", headers: { authorization: privateText }, body: { text: privateText } };
 
 function scenario(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "gateway-preview-test-"));
@@ -39,7 +40,10 @@ function scenario(t: TestContext) {
   };
   const provenance = { sourceRevision: revision, checkoutRevision: revision, checkoutTree: tree,
     runId: 1, jobId: 2, artifactId: 3, attempt: 1, verifiedAt: "2026-01-01T00:01:00Z", stepConclusion: "success" };
-  const witness = (row: typeof fixture.rows[number]) => encoded({ result: row, requestCount: 1, requests: [{ body: privateText }], hostLogs: privateText });
+  const witness = (row: typeof fixture.rows[number]) => encoded({
+    result: row, requestCount: 1, requests: [native], hostLogs: privateText,
+    capture: row.inboundAPI === "anthropic-messages" ? { completed: true, message: {}, events: [] } : { completed: true, choices: [{}] },
+  });
   for (const row of fixture.rows) writeFileSync(join(directory, row.artifact), witness(row));
   const project = (report: unknown = fixture, options: Partial<typeof provenance> & { reportSha256?: string } = {}) => {
     const bytes = encoded(report);
@@ -74,6 +78,8 @@ test("preview distinguishes commit and tree attribution and rejects contradictor
   assert.throws(() => project(fixture, { verifiedAt: "2026-01-01T01:00:00+01:00" }), /unsupported provenance/);
   const artificialCheckout = "0".repeat(39) + "1";
   assert.equal(project(fixture, { checkoutRevision: artificialCheckout }).ci, null);
+  fixture.candidate.revision = tree;
+  assert.equal(project(fixture, { checkoutRevision: tree }).ci, null);
   fixture.candidate.revision = artificialCheckout;
   for (const key of ["hostBuildInfo", "pluginBuildInfo", "goDriverBuildInfo"] as const) {
     fixture.laneEvidence.inbound[key][0] = `\tbuild\tvcs.revision=${artificialCheckout}`;
@@ -101,6 +107,14 @@ test("preview refuses to upgrade filtered, dirty, partial, duplicate or uninvoke
     ["missing-or-invalid-row-evidence", ({ fixture, directory }) => {
       const row = fixture.rows[0];
       writeFileSync(join(directory, row.artifact), encoded({ result: row, requestCount: 0, requests: [] }));
+    }],
+    ["missing-or-invalid-row-evidence", ({ fixture, directory }) => {
+      const row = fixture.rows[0];
+      writeFileSync(join(directory, row.artifact), encoded({ result: row, requestCount: 1, requests: [native] }));
+    }],
+    ["missing-or-invalid-row-evidence", ({ fixture, directory, witness }) => {
+      const row = fixture.rows[0];
+      writeFileSync(join(directory, row.artifact), encoded({ ...JSON.parse(witness(row).toString()), requests: [null] }));
     }],
     ["missing-or-invalid-row-evidence", ({ fixture, directory }) => {
       const path = join(directory, fixture.rows[0].artifact);
@@ -163,6 +177,52 @@ test("preview preserves failed and not-executed Wire facts without treating them
   assert.equal(projected.rows[0].evidence?.nativeRequests, 0);
   assert.equal(projected.rows[1].evidence, null);
   assert.doesNotMatch(markdown(projected) + JSON.stringify(projected), /private|javascript:|refused|"dir"/);
+  assert.ok(!projected.limitations.includes("row-reconciliation-errors"));
+});
+
+test("Wire requires matching package build stamps and does not borrow an unbound Go pin", t => {
+  const { directory, project } = scenario(t);
+  const rows = discoverMatrix(root).rows.map((row, i) => ({ ...row, outcome: "passed", invoked: true,
+    artifact: `row-${i}.json`, stage: "comparison", errors: [] }));
+  for (const row of rows) writeFileSync(join(directory, row.artifact), encoded({
+    result: row, requests: [native], requestCount: 1, capture: { chunks: [], usage: [] },
+  }));
+  const plugin = { sourceRevision: revision, revisionVerified: true, backendModules: build.join("\n") };
+  const report = { scope: "full", filter: {}, metadata: { sourceRevision: revision, checkoutStatus: "", plugin,
+    clientPackages: { "@ai-sdk/gateway": deps["@ai-sdk/gateway"] }, boots: [{ outcome: "ready" }] }, rows, errors: [] };
+  assert.equal(project(report).completePass, true);
+  const unbound = preview(repository, join(directory, "report.json"), encoded(report));
+  assert.equal(unbound.rows.find(row => row.client === "go")?.clientVersion, null);
+  assert.equal(unbound.completePass, false);
+  for (const backendModules of [undefined, build[0], `${build[0]}\n\tbuild\tvcs.modified=true`,
+    `\tbuild\tvcs.revision=${tree}\n${build[1]}`]) {
+    const result = project({ ...report, metadata: { ...report.metadata, plugin: { ...plugin, backendModules } } });
+    assert.ok(result.limitations.includes("build-revision-unverified"));
+    assert.equal(result.completePass, false);
+  }
+  const result = project({ ...report, metadata: { ...report.metadata, plugin: {
+    ...plugin, sourceRevision: "local-unverified: development build from an unverified working tree", revisionVerified: false,
+  } } });
+  assert.ok(result.limitations.includes("build-revision-unverified"));
+  assert.doesNotMatch(markdown(result) + JSON.stringify(result), /development build/);
+});
+
+test("package preview CLI resolves caller-relative paths and sanitizes parse failures", t => {
+  const { directory, fixture } = scenario(t);
+  const path = join(directory, "report with spaces.json");
+  writeFileSync(path, encoded(fixture));
+  const args = ["--filter", "@ai-sdk/conformance-tools", "gateway:compatibility-preview", "--report", relative(repository, path)];
+  const run = (...extra: string[]) => spawnSync("pnpm", [...args, ...extra], { cwd: repository, encoding: "utf8" });
+  const md = run();
+  assert.equal(md.status, 0);
+  assert.match(md.stdout, /^# Gateway compatibility evidence preview/);
+  assert.equal(JSON.parse(run("--format", "json").stdout).schemaVersion, 1);
+  writeFileSync(path, privateText);
+  const failure = run();
+  assert.notEqual(failure.status, 0);
+  assert.equal(failure.stdout, "");
+  assert.match(failure.stderr, /Cannot preview evidence/);
+  assert.doesNotMatch(failure.stderr, /javascript:|\[private\]/);
 });
 
 test("preview omits foreign identities and rejects Markdown labels from unsupported report shapes", t => {
