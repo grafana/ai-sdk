@@ -12,8 +12,9 @@ SDK matrix.
 #### Scenario: Fresh and explicit acquisition
 
 - **WHEN** the operator selects the exact profile and fresh case
-- **THEN** preflight validates the request scope and installed pin without contacting the provider
-- **AND** the actual acquisition sends only the approved public request, with the native credential confined to the HTTPS request
+- **THEN** preflight validates the request scope and installed pin without contacting the provider or attesting host transport readiness
+- **AND** the actual acquisition sends only the approved public request over the standard TLS-verifying HTTPS transport, with the native credential confined to that request
+- **AND** the recorder does not override inherited host egress policy and refuses ambiguous proxy or agent configuration
 - **AND** a rejected, redirected, or incomplete HTTP exchange does not write evidence
 
 #### Scenario: The model exhausts its output budget

@@ -45,6 +45,7 @@ export function checkResponsesAcquisition(bytes: Buffer, value: unknown) {
     "native Responses model does not match the approved model");
   assert.ok(usage.output_tokens <= outputBudget, "native Responses usage exceeds the approved output budget");
   const observedSDK = checkIncompleteResponse(value);
+  assert.ok(isDeepStrictEqual(value, observedSDK), "stored Responses SDK observation is not canonical");
   assert.ok(isDeepStrictEqual(observedSDK, native), "recorded Responses SDK observation differs from native SSE");
   return observedSDK;
 }
@@ -60,8 +61,10 @@ export function loadResponsesCase(root: string, version: string) {
   assert.ok(isDeepStrictEqual(parseConfig(bytes["config.yaml"].toString("utf8"), "Responses acquisition config"), responsesConfig),
     "unexpected Responses acquisition config");
   assert.ok(model === responsesConfig.model, "unexpected Responses acquisition model");
-  assert.ok(isDeepStrictEqual(parseRequestSnapshots(bytes[acquisitionRequestFile].toString("utf8")), [expectedResponsesRequest()]),
-    "Responses acquisition native request differs from the approved profile");
+  let recordedRequests: RequestSnapshot[];
+  try { recordedRequests = parseRequestSnapshots(bytes[acquisitionRequestFile].toString("utf8")); }
+  catch { throw new Error("invalid Responses native request snapshot JSON"); }
+  assert.ok(isDeepStrictEqual(recordedRequests, [expectedResponsesRequest()]), "Responses acquisition native request differs from the approved profile");
   const capture = checkResponsesAcquisition(bytes[inputFile], observedSDK);
   return { fixture: { unary: false, responses: [bytes[inputFile]] }, observedSDK: capture, inputs, version };
 }

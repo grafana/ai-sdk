@@ -9,7 +9,7 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { request as httpsRequest } from "node:https";
+import { Agent as HTTPSAgent, globalAgent as httpsAgent, request as httpsRequest } from "node:https";
 import {
   existsSync,
   lstatSync,
@@ -33,7 +33,7 @@ import { replayInputFiles } from "./replay.mts";
 import { acquisitionFiles, acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile, anthropicMessages, digest,
   isResponsesSelector, officialClientPin, officialProfile, officialProfileRoot, officialResponseLimit, officialStreamValues, officialUnaryValue,
   openAIChat, openAIResponses, type OfficialProtocol } from "./official-profile.mts";
-import { captureIncompleteResponse, verifyResponsesReferenceVersion } from "./responses-incomplete.mts";
+import { captureIncompleteResponse, nativeIncompleteResponse, verifyResponsesReferenceVersion } from "./responses-incomplete.mts";
 import { checkResponsesAcquisition, responsesClient, responsesConfig, responsesDirectory, responsesRequest, responsesSelector } from "./responses-output-limit-case.mts";
 import {
   type RequestSnapshot,
@@ -84,6 +84,23 @@ export function compatibleRecordingEndpoint(env: NodeJS.ProcessEnv) {
   return { target: url.origin, apiKey };
 }
 
+function responsesNativeTransport() {
+  const env = process.env;
+  const pairs = [["HTTPS_PROXY", "https_proxy"], ["HTTP_PROXY", "http_proxy"], ["NO_PROXY", "no_proxy"]] as const;
+  const { proxyEnv, lookup, servername, checkServerIdentity } = httpsAgent.options;
+  const untrustedAgent = Object.getPrototypeOf(httpsAgent) !== HTTPSAgent.prototype ||
+    httpsAgent.createConnection !== HTTPSAgent.prototype.createConnection || lookup || servername || checkServerIdentity;
+  const conflict = pairs.some(([upper, lower]) => env[upper] && env[lower] && env[upper] !== env[lower]);
+  const configured = Boolean(env.HTTPS_PROXY || env.https_proxy);
+  const otherProxy = env.ALL_PROXY || env.all_proxy || env.HTTP_PROXY || env.http_proxy;
+  const mismatchedAgent = proxyEnv && pairs.some(pair => pair.some(key => (proxyEnv[key] ?? "") !== (env[key] ?? "")));
+  if (untrustedAgent || conflict || (configured && !proxyEnv) || (!configured && otherProxy) || mismatchedAgent ||
+      env.NODE_TLS_REJECT_UNAUTHORIZED === "0" || env.NODE_DEBUG) {
+    throw new AcquisitionError("Responses native transport configuration is ambiguous; verify the standard Node HTTPS agent and host egress policy before recording");
+  }
+  return configured ? "inherited host HTTPS proxy configuration" : "standard Node HTTPS configuration";
+}
+
 export async function startRecordingProxy({ provider, operation = "stream", onResponse, onRequest, target = PROVIDER_BASE_URLS[provider], official }: {
   provider: string;
   operation?: "stream" | "generate";
@@ -110,6 +127,7 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
     if (targetURL.protocol !== "https:" || targetURL.href !== official.protocol.origin + "/" || provider !== official.protocol.provider) {
       throw new Error("official recording requires the approved provider HTTPS endpoint");
     }
+    if (responses) responsesNativeTransport();
     assertPublicRecordingContent(official.requests, [official.apiKey, official.proxyToken]);
   }
   const protocolHeaders = Object.entries(official?.protocol.requestHeaders ?? {}).map(([name, value]) => [name.toLowerCase(), value] as const);
@@ -143,9 +161,12 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
                 clientReq.headers.authorization !== `Bearer ${official.proxyToken}` || !isDeepStrictEqual(received, approved)) {
               throw new Error("official SDK request did not match the authorized request");
             }
-            if (responses && (currentIndex !== 0 || !isDeepStrictEqual(received, responsesRequest()) ||
-                clientReq.headers["x-api-key"] !== undefined || clientReq.headers["content-type"] !== "application/json")) {
-              throw new Error("Responses request did not match the public streaming profile");
+            if (responses) {
+              if (currentIndex !== 0 || !isDeepStrictEqual(received, responsesRequest()) ||
+                  clientReq.headers["x-api-key"] !== undefined || clientReq.headers["content-type"] !== "application/json") {
+                throw new Error("Responses request did not match the public streaming profile");
+              }
+              responsesNativeTransport();
             }
             if (official.protocol.name === anthropicMessages.name && clientReq.headers["anthropic-beta"] !== undefined &&
                 !protocolHeaders.some(([name]) => name === "anthropic-beta")) {
@@ -293,6 +314,7 @@ export function relayOfficialStream(upstream: IncomingMessage, sdk: ServerRespon
       if (secrets) {
         assertPublicRecordingContent(body.toString("utf8"), secrets);
         assertPublicRecordingContent(values, secrets);
+        assertPublicRecordingContent(nativeIncompleteResponse(values), secrets);
         sdk.writeHead(200, { "content-type": "text/event-stream" });
       }
       capture(body);
@@ -926,8 +948,10 @@ export async function recordOfficialResponses(root: string, selector: string | n
   const version = officialClientPin("openai");
   verifyResponsesReferenceVersion(version);
   const request = responsesRequest();
+  const transport = responsesNativeTransport();
   if (preflight) {
     console.log(`Official Responses recording preflight passed: ${selector}; Node OpenAI ${version}; config sha256=${digest(configBytes)}; no request sent`);
+    console.log(`Native transport configuration: ${transport}; egress policy and connectivity not verified by preflight`);
     return;
   }
   if (!apiKey?.trim()) throw new AcquisitionError("OPENAI_API_KEY is absent or empty");

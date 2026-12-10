@@ -621,6 +621,15 @@ sets `store: false` and `max_output_tokens: 16`, and does not retry or follow
 redirects. The recorder writes nothing on rejection and refuses to overwrite
 an acquisition. The native request snapshot redacts the Authorization header.
 
+Payload preflight does not verify host egress policy or connectivity. The
+native request uses standard `node:https` with certificate verification and
+inherited proxy settings. On a governed host, first confirm the authorized
+proxy path for the OpenAI origin and enable Node's `--use-env-proxy` through
+its supported configuration if it is not already enabled. Keep the inherited
+proxy and `NO_PROXY` settings unchanged. Stop on ambiguity or a failed
+transport check; don't switch origins or bypass the proxy. A credential-free
+HEAD probe can establish an HTTP responder, not authentication or inference.
+
 After acquisition, replay and check freshness without credentials:
 
 ```bash

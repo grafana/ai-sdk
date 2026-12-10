@@ -144,6 +144,32 @@ test("the Responses proxy rejects wrong origin, request and credential role befo
   assert.equal(egress.mock.callCount(), 0);
 });
 
+test("Responses refuses an HTTPS agent using a different proxy configuration before any native request", async t => {
+  const native = blockHTTPS(t);
+  const { openAIResponses } = await import("./official-profile.mts");
+  const { responsesRequest } = await import("./responses-output-limit-case.mts");
+  const { startRecordingProxy } = await import("./record.mts");
+  const request = responsesRequest();
+  const proxyToken = "dummy-loopback";
+  const setup = { provider: openAIResponses.provider,
+    official: { protocol: openAIResponses, apiKey: key, proxyToken, requests: [request] },
+    onResponse: () => assert.fail("wrong agent produced evidence"), onRequest: () => assert.fail("wrong agent produced a snapshot"),
+  };
+  const running = await startRecordingProxy(setup);
+  const unexpected = new https.Agent({ proxyEnv: { HTTPS_PROXY: "http://unexpected.invalid", https_proxy: "http://unexpected.invalid" } });
+  const swap = t.mock.property(https, "globalAgent", unexpected);
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(startRecordingProxy(setup), /native transport configuration is ambiguous/);
+    const response = await fetch(`http://127.0.0.1:${running.port}/v1/responses`, { method: "POST", headers: {
+      authorization: `Bearer ${proxyToken}`, "content-type": "application/json",
+    }, body: JSON.stringify(request) });
+    assert.equal(response.status, 400);
+    await response.arrayBuffer();
+    assert.equal(native.mock.callCount(), 0);
+  } finally { swap.mock.restore(); syncBuiltinESMExports(); unexpected.destroy(); await running.close(); }
+});
+
 test("Responses SDK rejects external endpoints and ambient custom headers before local or external fetch", async t => {
   const { captureIncompleteResponse, verifyResponsesReferenceVersion } = await import("./responses-incomplete.mts");
   const { responsesRequest } = await import("./responses-output-limit-case.mts");
@@ -173,9 +199,33 @@ test("Responses never relays provider credential echoes through loopback headers
   const { openAIResponses } = await import("./official-profile.mts");
   const { responsesRequest } = await import("./responses-output-limit-case.mts");
   const { startRecordingProxy } = await import("./record.mts");
-  for (const kind of ["header", "body"] as const) await t.test(kind, async t => {
-    const payload = sse(kind === "header" ? events : events.map(event => ({ ...event, opaque: key })));
-    const egress = blockHTTPS(t, payload, { responseHeaders: { "x-provider-echo": key } });
+  const halves = [key.slice(0, 11), key.slice(11)];
+  const splitText = halves.map((text, n) => ({ ...item, id: `msg_${n}`, content: [{ ...item.content[0], text }] }));
+  const openItems = splitText.flatMap((message, i) => {
+    const fields = { ...index, output_index: i, item_id: message.id };
+    return [
+      { type: "response.output_item.added", output_index: i, item: { ...message, content: [], status: "in_progress" } },
+      { type: "response.content_part.added", ...fields, part: { ...message.content[0], text: "" } },
+      { type: "response.output_text.delta", ...fields, delta: message.content[0].text },
+    ];
+  });
+  const assembledOnly = sse([...events.slice(0, 2), ...openItems, {
+    type: "response.incomplete", response: { ...terminal, output: splitText },
+  }].map((event, sequence_number) => ({ ...event, sequence_number })));
+  assert.ok(!assembledOnly.includes(key));
+  const { rawIncompleteResponse } = await import("./responses-incomplete.mts");
+  assert.equal(rawIncompleteResponse(assembledOnly).outputText, key);
+  const terminalWithoutOutput = { ...terminal, output: undefined };
+  const splitDeltas = sse([...events.slice(0, 4), ...halves.map((delta, i) => ({ ...events[4 + i], delta })), {
+    type: "response.incomplete", sequence_number: 6, response: terminalWithoutOutput,
+  }]);
+  for (const [kind, payload, options] of [
+    ["header", sse(events), { responseHeaders: { "x-provider-echo": key } }],
+    ["body", sse(events.map(event => ({ ...event, opaque: key }))), {}],
+    ["split across observed items", assembledOnly, {}],
+    ["split deltas with omitted terminal output", splitDeltas, {}],
+  ] as const) await t.test(kind, async t => {
+    const egress = blockHTTPS(t, payload, options);
     const proxyToken = "local-sdk-only-token";
     const request = responsesRequest();
     const proxy = await startRecordingProxy({ provider: openAIResponses.provider, onRequest() {}, onResponse() {},
@@ -221,6 +271,7 @@ test("the SDK snapshot detects a dropped text delta even when finalResponse is r
   const open = sse([...events.slice(0, 6), { ...last, sequence_number: 6 }]);
   const partial = await capture(open);
   assert.deepEqual(checkResponsesAcquisition(open, partial), partial);
+  assert.throws(() => checkResponsesAcquisition(sse(events), partial), /SDK observation differs from native SSE/);
   const gapped = sse([...events.slice(0, 6), last]);
   assert.throws(() => checkResponsesAcquisition(gapped, partial), /contiguous native sequence/);
 
@@ -284,6 +335,14 @@ test("synthetic transport exercises publication, byte equality, audit and direct
     capture.snapshots.pop();
     return Buffer.from(JSON.stringify(capture));
   }, () => assert.throws(() => loadResponsesCase(root, "7.65.0"), /interim snapshots/));
+  mutateEvidence("recorded-sdk.json", bytes => {
+    const capture = JSON.parse(bytes.toString("utf8"));
+    capture.response.output_text = "unobserved";
+    return Buffer.from(JSON.stringify(capture));
+  }, () => assert.throws(() => loadResponsesCase(root, "7.65.0"), /SDK observation is not canonical/));
+  mutateEvidence("recorded-requests.jsonl", () => Buffer.from(`Bearer ${key}`), () => {
+    assert.throws(() => loadResponsesCase(root, "7.65.0"), { message: "invalid Responses native request snapshot JSON" });
+  });
   mutateEvidence("recorded-requests.jsonl", bytes => Buffer.from(bytes.toString("utf8").replace("<redacted>", key)), () => {
     assert.throws(() => loadResponsesCase(root, "7.65.0"), error => {
       assert.ok(error instanceof Error);

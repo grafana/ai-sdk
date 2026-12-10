@@ -137,9 +137,13 @@ export function checkIncompleteResponse(value: unknown): IncompleteResponseCaptu
   return capture;
 }
 
-export function rawIncompleteResponse(bytes: Buffer): IncompleteResponseCapture {
-  const events = officialStreamValues(bytes, openAIResponses.terminal).map(value => responseEvent.parse(value));
+export function nativeIncompleteResponse(values: readonly unknown[]): IncompleteResponseCapture {
+  const events = values.map(value => responseEvent.parse(value));
   return { completed: true, events, ...observeEvents(events) };
+}
+
+export function rawIncompleteResponse(bytes: Buffer) {
+  return nativeIncompleteResponse(officialStreamValues(bytes, openAIResponses.terminal));
 }
 
 export function verifyResponsesReferenceVersion(version: string) {
