@@ -1,4 +1,8 @@
+# Replay the unchanged pinned phase response with JSON options to prove unary selection.
+# This fixture proves selection of text, not JSON validity or live API acceptance.
 # "should include phase in provider metadata for message output items" in openai-responses-language-model.test.ts
 operation: generate
 model: gpt-5.3-codex
 prompt: Hello
+responseFormat:
+  type: json

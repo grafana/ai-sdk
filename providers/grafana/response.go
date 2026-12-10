@@ -127,11 +127,15 @@ func decodeGenerate(body []byte) (*provider.GenerateResult, error) {
 	var value struct {
 		wirePartMetadata
 		wireCompletion
-		Content  []json.RawMessage `json:"content"`
-		Warnings []json.RawMessage `json:"warnings"`
+		StructuredOutputText optionalNonNull[string] `json:"structuredOutputText"`
+		Content              []json.RawMessage       `json:"content"`
+		Warnings             []json.RawMessage       `json:"warnings"`
 	}
 	if !utf8.Valid(body) || json.Unmarshal(body, &value) != nil {
 		return nil, errors.New("grafana: malformed unary result")
+	}
+	if !value.StructuredOutputText.valid() {
+		return nil, errors.New("grafana: invalid structured output text")
 	}
 	if value.Content == nil {
 		return nil, errors.New("grafana: missing content")
@@ -156,7 +160,7 @@ func decodeGenerate(body []byte) (*provider.GenerateResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &provider.GenerateResult{Content: content, FinishReason: finish, Usage: usage, Warnings: warnings, ProviderMetadata: metadata}, nil
+	return &provider.GenerateResult{StructuredOutputText: value.StructuredOutputText.value, Content: content, FinishReason: finish, Usage: usage, Warnings: warnings, ProviderMetadata: metadata}, nil
 }
 
 func decodeContent(raw []byte) (provider.GenerateContentPart, error) {

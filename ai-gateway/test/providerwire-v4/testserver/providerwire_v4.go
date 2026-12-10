@@ -389,6 +389,20 @@ func (m *providerWireV4Model) DoStream(ctx context.Context, options provider.Cal
 
 func (m *providerWireV4Model) DoGenerate(ctx context.Context, options provider.CallOptions) (*provider.GenerateResult, error) {
 	switch m.kind {
+	case "selection-present", "selection-empty", "selection-absent":
+		m.stats.recordSuccess(options)
+		result := &provider.GenerateResult{
+			Content:      []provider.GenerateContentPart{{Type: provider.ContentText, Text: "draft"}, {Type: provider.ContentText, Text: `{"ok":true}`}},
+			FinishReason: provider.FinishReason{Unified: provider.FinishReasonStop},
+		}
+		if m.kind == "selection-present" {
+			result.StructuredOutputText = new(`{"ok":true}`)
+		}
+		if m.kind == "selection-empty" {
+			result.StructuredOutputText = new("")
+		}
+		return result, nil
+
 	case "execution-failure":
 		m.stats.executionFailures.Add(1)
 		return nil, provider.NewAPICallError(provider.APICallErrorOptions{StatusCode: 503, Message: "native unavailable"})
@@ -505,7 +519,7 @@ type providerWireV4Scenario struct {
 func newProviderWireV4Scenario() (*providerWireV4Scenario, error) {
 	stats := &providerWireV4Stats{}
 	entries := make([]catalog.StaticEntry, 0, 32)
-	for _, id := range []string{"generated-files", "structured", "structured-invalid", "native-values", "native-empty", "native-partial", "native-absent", "reasoning-files", "reasoning", "sources", "citations", "custom", "unsupported-functionality", "success", "raw", "raw-usage", "raw-usage-empty", "blocking", "stream-errors", "stream-status-less", "stream-timeout", "stream-blocking", "unary-tools", "unary-tools-provider-executed", "unary-tools-dynamic", "stream-tools", "stream-tool-results", "stream-tool-arguments", "hosted-deferred", "hosted-deferred-error", "sequential-segments-anthropic", "sequential-segments-openai", "stream-interrupted", "stream-superseded-text-late-delta"} {
+	for _, id := range []string{"selection-present", "selection-empty", "selection-absent", "generated-files", "structured", "structured-invalid", "native-values", "native-empty", "native-partial", "native-absent", "reasoning-files", "reasoning", "sources", "citations", "custom", "unsupported-functionality", "success", "raw", "raw-usage", "raw-usage-empty", "blocking", "stream-errors", "stream-status-less", "stream-timeout", "stream-blocking", "unary-tools", "unary-tools-provider-executed", "unary-tools-dynamic", "stream-tools", "stream-tool-results", "stream-tool-arguments", "hosted-deferred", "hosted-deferred-error", "sequential-segments-anthropic", "sequential-segments-openai", "stream-interrupted", "stream-superseded-text-late-delta"} {
 		entries = append(entries, catalog.StaticEntry{
 			Info:  catalog.ModelInfo{ID: id},
 			Model: &providerWireV4Model{kind: id, stats: stats},

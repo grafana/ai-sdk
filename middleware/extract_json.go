@@ -30,6 +30,9 @@ func ExtractJSON(opts ExtractJSONOptions) Middleware {
 			if err != nil {
 				return nil, err
 			}
+			if result.StructuredOutputText != nil {
+				result.StructuredOutputText = new(transform(*result.StructuredOutputText))
+			}
 			for i, part := range result.Content {
 				if part.Type == provider.ContentText {
 					result.Content[i].Text = transform(part.Text)

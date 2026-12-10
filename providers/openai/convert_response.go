@@ -3,6 +3,7 @@ package openai
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -28,6 +29,7 @@ func convertResponse(resp *responses.Response, br buildResult, generateID func()
 	}
 
 	var content []provider.GenerateContentPart
+	var structuredOutputText *string
 	var logprobs [][]responseLogprob
 	hasFunctionCall, hasRefusal := false, false
 	var hostedToolSearchCallIDs []string
@@ -49,6 +51,18 @@ func convertResponse(resp *responses.Response, br buildResult, generateID func()
 	for _, item := range resp.Output {
 		switch v := item.AsAny().(type) {
 		case responses.ResponseOutputMessage:
+			if br.jsonResponseFormat && v.Phase == "final_answer" {
+				var selected strings.Builder
+				for _, part := range v.Content {
+					switch value := part.AsAny().(type) {
+					case responses.ResponseOutputText:
+						selected.WriteString(value.Text)
+					case responses.ResponseOutputRefusal:
+						selected.WriteString(value.Refusal)
+					}
+				}
+				structuredOutputText = new(selected.String())
+			}
 			for _, c := range v.Content {
 				if t := c.AsAny(); t != nil {
 					if refusal, ok := t.(responses.ResponseOutputRefusal); ok {
@@ -370,10 +384,11 @@ func convertResponse(resp *responses.Response, br buildResult, generateID func()
 	}
 
 	result := &provider.GenerateResult{
-		Content:          content,
-		FinishReason:     mapFinishReason(resp.IncompleteDetails.Reason, hasFunctionCall, hasRefusal),
-		Usage:            convertResponseUsage(resp.Usage),
-		ProviderMetadata: responseMeta(providerOptionsName, resp, logprobs),
+		StructuredOutputText: structuredOutputText,
+		Content:              content,
+		FinishReason:         mapFinishReason(resp.IncompleteDetails.Reason, hasFunctionCall, hasRefusal),
+		Usage:                convertResponseUsage(resp.Usage),
+		ProviderMetadata:     responseMeta(providerOptionsName, resp, logprobs),
 		Response: &provider.GenerateResponse{
 			ResponseMetadata: provider.ResponseMetadata{
 				ID:        resp.ID,

@@ -119,6 +119,19 @@ and stored continuations.
 Provider-executed tools are different from Go tools with an `Execute` function:
 they run in OpenAI's environment and follow OpenAI's data and security model.
 
+## Select a unary structured answer
+
+For direct `DoGenerate` calls with a JSON response format, OpenAI Responses and
+Bedrock Mantle select the last `final_answer` message for structured parsing.
+Read [`GenerateResult.StructuredOutputText`](https://pkg.go.dev/github.com/grafana/ai-sdk/provider#GenerateResult)
+when present, including an explicitly empty string; otherwise concatenate the
+text content as usual. Full content, citations and phase metadata remain
+available for display and conversation history. ExtractJSON and ExtractReasoning
+transform the selected text too, and ProviderWire carries it to both clients.
+
+Go `GenerateText`, `Agent.Generate` and the structured-output helpers collect
+streams, so this unary selection does not change their parsing behavior.
+
 ## Recognize refusals
 
 When the model refuses, the refusal arrives as ordinary text and the response
