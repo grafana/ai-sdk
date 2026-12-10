@@ -374,9 +374,19 @@ describe("Gateway inference stream headers", () => {
           });
           assert.equal(response.status, 200);
           assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream/);
+          const [probe, stream] = response.body!.tee();
+          const reader = probe.getReader();
+          const firstRead = reader.read();
+          const hasBody = await Promise.race([
+            firstRead.then(() => true),
+            new Promise<false>(resolve => setTimeout(() => resolve(false), 50)),
+          ]);
+          assert.equal(hasBody, false, "the Gateway must flush headers without writing a body event");
           release();
+          await firstRead;
+          const canceledProbe = reader.cancel();
           const events: unknown[] = [];
-          for await (const parsed of parseJsonEventStream({ stream: response.body!, schema: jsonSchema({ type: "object" }) })) {
+          for await (const parsed of parseJsonEventStream({ stream, schema: jsonSchema({ type: "object" }) })) {
             if (!parsed.success) throw parsed.error;
             events.push(parsed.value);
           }
@@ -386,6 +396,7 @@ describe("Gateway inference stream headers", () => {
           } else {
             assert.ok(events.some(event => (event as { choices?: Array<{ finish_reason?: string }> }).choices?.[0]?.finish_reason === "stop"));
           }
+          await canceledProbe;
           assert.match(JSON.stringify(events), /hello from fake compatible stream/);
         } finally {
           release();

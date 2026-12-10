@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,54 +33,83 @@ type slowResponseWriter struct {
 	*httptest.ResponseRecorder
 	flushing chan struct{}
 	release  chan struct{}
+	err      error
 }
 
-func (w *slowResponseWriter) Flush() {
+func (w *slowResponseWriter) FlushError() error {
 	if !w.Flushed {
 		close(w.flushing)
 		<-w.release
 	}
 	w.ResponseRecorder.Flush()
+	return w.err
 }
 
-func TestStreamWriter_BudgetCancelsProviderWhileFlushIsBlocked(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		modelStopped := make(chan error, 1)
-		model := &fakeModel{stream: func(ctx context.Context, _ provider.CallOptions) (*provider.StreamResult, error) {
-			parts := make(chan provider.StreamPart)
-			go func() {
-				<-ctx.Done()
-				modelStopped <- ctx.Err()
-				close(parts)
-			}()
-			return &provider.StreamResult{Stream: parts}, nil
-		}}
-		runtime, err := execution.New(execution.Config{
-			Selector: func(_ context.Context, id string, _ provider.CallOptions, _ json.RawMessage) (execution.Selection, error) {
-				return execution.Selection{ID: id, Model: model}, nil
-			},
-			Limits: execution.DefaultLimits, RequestBudget: time.Second,
+func TestStreamWriter_TerminationWhileFlushIsBlocked(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		flushErr   error
+		cancel     bool
+		reason     execution.Termination
+		contextErr error
+		wantBody   string
+	}{
+		{name: "budget expiry with usable writer", reason: execution.TerminationBudget, contextErr: context.DeadlineExceeded, wantBody: `"code":"timeout"`},
+		{name: "budget expiry with failed writer", flushErr: io.ErrClosedPipe, reason: execution.TerminationBudget, contextErr: context.DeadlineExceeded},
+		{name: "caller cancellation with usable writer", cancel: true, reason: execution.TerminationCanceled, contextErr: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				modelStopped := make(chan error, 1)
+				model := &fakeModel{stream: func(ctx context.Context, _ provider.CallOptions) (*provider.StreamResult, error) {
+					parts := make(chan provider.StreamPart)
+					go func() {
+						<-ctx.Done()
+						modelStopped <- ctx.Err()
+						close(parts)
+					}()
+					return &provider.StreamResult{Stream: parts}, nil
+				}}
+				var observed []execution.Termination
+				runtime, err := execution.New(execution.Config{
+					Selector: func(_ context.Context, id string, _ provider.CallOptions, _ json.RawMessage) (execution.Selection, error) {
+						return execution.Selection{ID: id, Model: model}, nil
+					},
+					Limits: execution.DefaultLimits, RequestBudget: time.Second,
+					ObserveTermination: func(_ context.Context, reason execution.Termination) { observed = append(observed, reason) },
+				})
+				require.NoError(t, err)
+				h, err := New(runtime)
+				require.NoError(t, err)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, Path, strings.NewReader(strings.TrimSuffix(basic, "}")+`,"stream":true}`))
+				req.Header.Set("Content-Type", "application/json")
+				writer := &slowResponseWriter{ResponseRecorder: httptest.NewRecorder(), flushing: make(chan struct{}), release: make(chan struct{}), err: tc.flushErr}
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					h.ServeHTTP(writer, req)
+				}()
+				<-writer.flushing
+				if tc.cancel {
+					cancel()
+				}
+				err = <-modelStopped
+				close(writer.release)
+				<-done
+				require.ErrorIs(t, err, tc.contextErr)
+				assert.Equal(t, []execution.Termination{tc.reason}, observed)
+				assert.Equal(t, http.StatusOK, writer.Code)
+				if tc.wantBody == "" {
+					assert.Empty(t, writer.Body.String())
+				} else {
+					assert.Contains(t, writer.Body.String(), tc.wantBody)
+				}
+				assert.NotContains(t, writer.Body.String(), "[DONE]")
+			})
 		})
-		require.NoError(t, err)
-		h, err := New(runtime)
-		require.NoError(t, err)
-		req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(strings.TrimSuffix(basic, "}")+`,"stream":true}`))
-		req.Header.Set("Content-Type", "application/json")
-		writer := &slowResponseWriter{ResponseRecorder: httptest.NewRecorder(), flushing: make(chan struct{}), release: make(chan struct{})}
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			h.ServeHTTP(writer, req)
-		}()
-		<-writer.flushing
-		err = <-modelStopped
-		close(writer.release)
-		<-done
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		assert.Equal(t, http.StatusOK, writer.Code)
-		assert.Contains(t, writer.Body.String(), `"code":"timeout"`)
-		assert.NotContains(t, writer.Body.String(), "[DONE]")
-	})
+	}
 }
 
 func TestStreamWriter_RequestDeadline(t *testing.T) {

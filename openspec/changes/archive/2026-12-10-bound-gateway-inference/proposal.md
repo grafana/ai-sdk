@@ -17,6 +17,7 @@ None.
 ### Modified Capabilities
 
 - `gateway-resource-policy`: inference budget and documented limit ownership.
+- `gateway-execution-runtime`: accepts the budget separately from idle and drain limits.
 - `gateway-plugin-host`: inherited deadlines and Gateway-owned execution budget.
 - `providerwire-v4-unary-runtime`: one effective execution deadline.
 - `providerwire-v4-streaming-runtime`: shared deadline, idle and drain responsibilities.
