@@ -87,9 +87,9 @@ block and, if no other agent uses it, remove the export from your shell profile.
 If the catalog serves all models from a provider without configured entries,
 ask an administrator for a served model ID (for example,
 `anthropic/claude-sonnet-5`, where `anthropic` is the catalog's provider name).
-Use the catalog URL shown in Grafana and append `/v1`. Export your Gateway token
-as `GRAFANA_AI_GATEWAY_TOKEN` in your personal shell profile and add this provider
-to your OpenCode config:
+Copy the catalog URL from **AI Gateway → Overview** and append `/v1`. Export
+your Gateway token as `GRAFANA_AI_GATEWAY_TOKEN` in your personal shell profile
+and add this provider to your OpenCode config:
 
 ```json
 {
@@ -132,8 +132,8 @@ the provider and, if no other agent uses it, remove the export.
 ### Add a served model ID manually in Pi
 
 For a catalog with no configured models, ask its owner for a served model ID.
-Set the same environment variable and add this provider to your `models.json`,
-using the catalog URL plus `/v1` and the model ID you were given:
+Copy the catalog URL from **AI Gateway → Overview** and append `/v1`. Set the
+same environment variable and add this provider to your `models.json`:
 
 ```json
 {

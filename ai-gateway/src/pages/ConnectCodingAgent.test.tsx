@@ -51,7 +51,10 @@ beforeEach(() => {
           },
         },
       },
-      { metadata: { name: 'sandbox' }, spec: { models: { 'sandbox/review': { name: 'Sandbox Review' } } } },
+      {
+        metadata: { name: 'sandbox' },
+        spec: { models: { 'sandbox/review': { name: 'Sandbox "Review" {env:LABEL} {file:label}' } } },
+      },
     ],
   });
   backend.get.mockImplementation((url) => {
@@ -226,8 +229,10 @@ test('copies OpenCode configuration from the selected catalog while keeping one 
   await copy(
     'OpenCode configuration',
     expectedSettings(`https://grafana.example${CATALOGS_URL}/sandbox/v1`, {
-      'sandbox/review': { name: 'Sandbox Review' },
+      'sandbox/review': { name: 'Sandbox "Review" {env:LABEL} {file:label}' },
     })
+      .replace('{env:LABEL}', '\\u007benv:LABEL}')
+      .replace('{file:label}', '\\u007bfile:label}')
   );
   await copy('OpenCode token export', `export GRAFANA_AI_GATEWAY_TOKEN='${ISSUED_TOKEN}'`);
   expect(list).toHaveBeenCalledTimes(1);
@@ -275,7 +280,9 @@ test('copies Pi configuration from the selected catalog with the same key as Ope
   await selectCatalog('sandbox');
   await copy(
     'Pi configuration',
-    expected(`https://grafana.example${CATALOGS_URL}/sandbox/v1`, [{ id: 'sandbox/review', name: 'Sandbox Review' }])
+    expected(`https://grafana.example${CATALOGS_URL}/sandbox/v1`, [
+      { id: 'sandbox/review', name: 'Sandbox "Review" {env:LABEL} {file:label}' },
+    ])
   );
   await copy('Pi token export', tokenExport);
   expect(list).toHaveBeenCalledTimes(1);
@@ -316,6 +323,10 @@ test.each([
     expect.stringMatching(new RegExp(`connect-coding-agents\\.md#${anchor}$`))
   );
   expect(screen.queryByRole('button', { name: `Copy ${agent} configuration` })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('radio', { name: 'Claude Code' }));
+  expect(screen.queryByRole('link', { name: 'add a served model ID manually' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Copy environment variables' })).toBeEnabled();
 });
 
 test('warns before replacement, then revokes with confirmation and clears the issued token', async () => {
