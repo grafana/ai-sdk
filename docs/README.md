@@ -79,7 +79,7 @@ the service your application calls:
   Chat Completions-compatible servers.
 - [Grafana AI Gateway](providers/grafana-gateway.md) for authenticated public-model discovery and text calls.
 - [Authenticate to Grafana AI Gateway](guides/gateway-authentication.md) to choose the right Grafana credential for your application, in Go or server-side TypeScript.
-- [Connect a coding agent](guides/connect-coding-agents.md) to use a stack catalog from Claude Code or OpenCode (Preview).
+- [Connect a coding agent](guides/connect-coding-agents.md) to use a stack catalog from Claude Code, OpenCode, or Pi (Preview).
 - [Use official OpenAI clients](guides/openai-chat-completions.md) with the Gateway Chat Completions adapter.
 - [Use Anthropic clients and Claude Code](guides/anthropic-messages.md) with the Gateway Messages adapter.
 
