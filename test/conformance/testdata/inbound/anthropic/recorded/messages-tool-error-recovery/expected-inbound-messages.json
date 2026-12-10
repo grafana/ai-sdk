@@ -1,0 +1,484 @@
+{
+  "reference": {
+    "client": "anthropic-node",
+    "version": "1.14.0"
+  },
+  "inputs": {
+    "config.yaml": "42ad8ce1e7b0e22f3b1c8802fbbc8bcd69549cc9fe448d9e04b1d299d4b0a0f5",
+    "input-1.chunks.txt": "ec71b5020b930d79ba98ec3fb69f7846881ae21df9da295a0bbc87dea6a4cf96",
+    "input-2.chunks.txt": "2745e258d801acb08d26a797b10ba6aad6afe55362b55b382c9220ecfddc373f",
+    "input-3.chunks.txt": "fda82d2c501b344a8232897e3ab65d92e8f809d50354a753612ed6f736f6f17a",
+    "recorded-requests.jsonl": "06c5100f5b8e2d62df09a717e0796f137bd825f63ef731bcf05336335b1aad7f",
+    "recorded-sdk.json": "109bc47619f3d8107b5c71161521f40a50dae7e093c9830c2498fc5890e6f67f",
+    "recording.json": "832b29684f7e2f87fff9a5ae56cacc7c15fc90e31ea9de25ad0040879790618f"
+  },
+  "capture": [
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-haiku-4-5-20251001",
+        "id": "msg_011ChrhjbzzzYh2uC6CtUBCV",
+        "role": "assistant",
+        "stopReason": "tool_use",
+        "stopSequence": null,
+        "usage": [
+          694,
+          33,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_01Rd8naDEgm8PZ4uzLX7RZg4",
+            "name": "lookup_weather",
+            "input": {
+              "city": "Oslo"
+            }
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "toolStart": {
+            "id": "toolu_01Rd8naDEgm8PZ4uzLX7RZg4",
+            "name": "lookup_weather",
+            "input": {}
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "inputJSONDelta": ""
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "inputJSONDelta": "{\"city\": \"Oslo"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "inputJSONDelta": "\"}"
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-haiku-4-5-20251001"
+        }
+      ]
+    },
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-haiku-4-5-20251001",
+        "id": "msg_011Chrhjhho7YFUStYo8gp95",
+        "role": "assistant",
+        "stopReason": "tool_use",
+        "stopSequence": null,
+        "usage": [
+          768,
+          38,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_01B4stBZjT8xFz3fAASDyZJ9",
+            "name": "lookup_weather",
+            "input": {
+              "city": "Oslo"
+            }
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "toolStart": {
+            "id": "toolu_01B4stBZjT8xFz3fAASDyZJ9",
+            "name": "lookup_weather",
+            "input": {}
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "inputJSONDelta": ""
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "inputJSONDelta": "{\"city\": \"Oslo"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "inputJSONDelta": "\"}"
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-haiku-4-5-20251001"
+        }
+      ]
+    },
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-haiku-4-5-20251001",
+        "id": "msg_011ChrhjmU1Z2vYukx1e31Bz",
+        "role": "assistant",
+        "stopReason": "end_turn",
+        "stopSequence": null,
+        "usage": [
+          752,
+          14,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "text",
+            "text": "The weather in Oslo is currently showing **light rain**."
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "The"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " weather in"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " Oslo is"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " currently"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " showing **"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "light rain**."
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-haiku-4-5-20251001"
+        }
+      ]
+    }
+  ],
+  "nativeRequest": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-beta": "structured-outputs-2025-11-13",
+        "anthropic-version": "2023-06-01",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-haiku-4-5-20251001",
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Use the weather tool to check Oslo. If the tool is temporarily unavailable, call it again before reporting the weather."
+              }
+            ]
+          }
+        ],
+        "max_tokens": 192,
+        "stream": true,
+        "tools": [
+          {
+            "name": "lookup_weather",
+            "description": "Look up a local weather report for a city.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string",
+                  "const": "Oslo"
+                }
+              },
+              "required": [
+                "city"
+              ],
+              "additionalProperties": false
+            },
+            "eager_input_streaming": true,
+            "strict": true
+          }
+        ],
+        "tool_choice": {
+          "type": "tool",
+          "name": "lookup_weather"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-beta": "structured-outputs-2025-11-13",
+        "anthropic-version": "2023-06-01",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-haiku-4-5-20251001",
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Use the weather tool to check Oslo. If the tool is temporarily unavailable, call it again before reporting the weather."
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "toolu_01Rd8naDEgm8PZ4uzLX7RZg4",
+                "name": "lookup_weather",
+                "input": {
+                  "city": "Oslo"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_01Rd8naDEgm8PZ4uzLX7RZg4",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Weather lookup is temporarily unavailable."
+                  }
+                ],
+                "is_error": true
+              }
+            ]
+          }
+        ],
+        "max_tokens": 192,
+        "stream": true,
+        "tools": [
+          {
+            "name": "lookup_weather",
+            "description": "Look up a local weather report for a city.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string",
+                  "const": "Oslo"
+                }
+              },
+              "required": [
+                "city"
+              ],
+              "additionalProperties": false
+            },
+            "eager_input_streaming": true,
+            "strict": true
+          }
+        ],
+        "tool_choice": {
+          "type": "any"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-beta": "structured-outputs-2025-11-13",
+        "anthropic-version": "2023-06-01",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-haiku-4-5-20251001",
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Use the weather tool to check Oslo. If the tool is temporarily unavailable, call it again before reporting the weather."
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "toolu_01Rd8naDEgm8PZ4uzLX7RZg4",
+                "name": "lookup_weather",
+                "input": {
+                  "city": "Oslo"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_01Rd8naDEgm8PZ4uzLX7RZg4",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Weather lookup is temporarily unavailable."
+                  }
+                ],
+                "is_error": true
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "toolu_01B4stBZjT8xFz3fAASDyZJ9",
+                "name": "lookup_weather",
+                "input": {
+                  "city": "Oslo"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_01B4stBZjT8xFz3fAASDyZJ9",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "{\"city\":\"Oslo\",\"conditions\":\"light rain\"}"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "max_tokens": 192,
+        "stream": true,
+        "tools": [
+          {
+            "name": "lookup_weather",
+            "description": "Look up a local weather report for a city.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string",
+                  "const": "Oslo"
+                }
+              },
+              "required": [
+                "city"
+              ],
+              "additionalProperties": false
+            },
+            "eager_input_streaming": true,
+            "strict": true
+          }
+        ],
+        "tool_choice": {
+          "type": "none"
+        }
+      }
+    }
+  ]
+}

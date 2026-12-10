@@ -709,13 +709,15 @@ jobs:
             printf '\n[Download full report and per-row evidence](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Verify and replay the full recorded Chat inventory
+      - name: Verify and replay the full recorded inbound inventory
         id: recorded-inbound
         if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.gateway-test-deps.outcome == 'success' }}
         shell: bash
         run: |
-          unset SCENARIO
-          CONFORMANCE_PROFILE=openai-chat CONFORMANCE_CHECK=1 pnpm --filter @ai-sdk/conformance-tools generate
+          unset SCENARIO ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY OPENAI_COMPATIBLE_API_KEY
+          for profile in openai-chat anthropic-messages; do
+            CONFORMANCE_PROFILE="$profile" CONFORMANCE_CHECK=1 pnpm --filter @ai-sdk/conformance-tools generate
+          done
           evidence="$(mktemp -d "$RUNNER_TEMP/recorded-inbound-XXXXXX")"
           printf 'evidence=%s\n' "$evidence" >> "$GITHUB_OUTPUT"
           mise run gateway-conformance -- --lane inbound --output "$evidence"

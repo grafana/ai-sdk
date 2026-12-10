@@ -1378,12 +1378,12 @@ independently, without modifying fixture inputs or expectations.
 
 ### Requirement: Required recorded Chat replay
 
-The Gateway CI worker SHALL verify the independent direct SDK expectations and run one complete offline recorded Chat replay on the candidate checkout. Its result SHALL contribute to required conformance without replacing the direct, ProviderWire, or standalone Chat checks.
+The Gateway CI worker SHALL verify the independent direct SDK expectations for the recorded Chat and Messages profiles and run one complete offline mounted inbound replay on the candidate checkout. Its result SHALL contribute to required conformance without replacing the direct, ProviderWire, or standalone Chat checks.
 
 #### Scenario: Required source candidates
 
 - **WHEN** CI validates a source pull request, a merge group, or a push to the default branch
-- **THEN** it checks every discovered recorded Chat expectation and runs the full mounted inbound lane without external provider credentials
+- **THEN** it checks every discovered recorded Chat and Messages expectation and runs the full mounted inbound lane once without external provider credentials
 - **AND** missing or stale expectations, failed replay, or an absent report prevent required conformance from passing
 - **AND** a filtered run does not satisfy the required check
 
@@ -1392,3 +1392,34 @@ The Gateway CI worker SHALL verify the independent direct SDK expectations and r
 - **WHEN** the classifier confirms a narrative-only pull request
 - **THEN** CI skips recorded inbound work
 - **AND** failed or unknown classification does not bypass required replay
+
+### Requirement: Official recorded Messages profiles
+
+The inbound harness SHALL audit recorded Messages cases independently of Chat.
+Acquisition SHALL use the pinned official SDK on the explicit compatibility
+API version. Missing, stale or partial evidence SHALL fail verification.
+
+#### Scenario: Text and history
+
+- **WHEN** a declared Messages request uses string content or explicit text blocks
+- **THEN** acquisition and direct replay SHALL preserve the declared shape and ordered history
+- **AND** mounted native comparison SHALL report equivalent string-to-block conversion or coalescing of contiguous plain-text turns of the same role without accepting any changed text, order or metadata
+
+#### Scenario: Native tool negotiation
+
+- **WHEN** an applicable Messages case declares client function tools on a model that requires a beta header in the native provider profile
+- **THEN** the official SDK SHALL send that header explicitly and the recorder SHALL verify and preserve the observed value
+- **AND** mounted replay SHALL compare the header and the tool declarations without deleting either from the evidence
+- **AND** a text-only case SHALL NOT send the tool beta
+
+#### Scenario: Unary and streamed tool responses
+
+- **WHEN** a declared case includes a unary request or numbered streamed client-tool exchanges
+- **THEN** the recorder SHALL retain the complete native JSON entity or each ordered response respectively
+- **AND** each continuation SHALL use actual SDK-observed assistant calls and IDs with their validated fixture-owned local results
+- **AND** every materialized request SHALL be guarded before outbound I/O, including appended tool results
+
+#### Scenario: Separate acquisition and proof
+
+- **WHEN** a profile has no complete live acquisition or a case fails replay
+- **THEN** the harness SHALL report the missing or mismatched evidence and SHALL NOT call an offline control a live or mounted pass

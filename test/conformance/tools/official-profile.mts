@@ -10,6 +10,7 @@ export interface OfficialProtocol {
   path: string;
   credential: "authorization" | "x-api-key";
   terminal: "done" | "message_stop";
+  sdkBasePath?: string;
   requestHeaders?: Readonly<Record<string, string>>;
 }
 
@@ -22,6 +23,17 @@ export const openAIChat: OfficialProtocol = {
   terminal: "done",
 };
 
+export const anthropicMessages = {
+  name: "anthropic-messages",
+  provider: "anthropic",
+  origin: "https://api.anthropic.com",
+  path: "/v1/messages",
+  credential: "x-api-key",
+  terminal: "message_stop",
+  sdkBasePath: "/",
+  requestHeaders: { "anthropic-version": "2023-06-01" },
+} satisfies OfficialProtocol;
+
 export const profile = openAIChat.name;
 export const acquisitionRequestFile = "recorded-requests.jsonl";
 export const acquisitionSDKFile = "recorded-sdk.json";
@@ -31,7 +43,7 @@ export const acquisitionFiles = [acquisitionRequestFile, acquisitionSDKFile, acq
 export function officialProfile(env = process.env) {
   const name = env.CONFORMANCE_PROFILE;
   if (name === undefined) return false;
-  assert.equal(name, profile, "unsupported conformance profile");
+  assert.ok(name === profile || name === anthropicMessages.name, "unsupported conformance profile");
   return true;
 }
 
@@ -49,11 +61,19 @@ export function officialStreamValues(body: Buffer, terminal: OfficialProtocol["t
   if (body.length > officialResponseLimit) throw new Error("official SSE response exceeded the capture limit");
   const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body);
   const blocks = text.split(/\r?\n\r?\n/);
-  if (/\r(?!\n)|(?:^|\n)\uFEFF/.test(text) || blocks.pop() !== "") throw new Error("unsupported Chat SSE framing");
+  const dialect = terminal === "done" ? "Chat" : "Messages";
+  if (/\r(?!\n)|(?:^|\n)\uFEFF/.test(text) || blocks.pop() !== "") throw new Error(`unsupported ${dialect} SSE framing`);
+  const messagesEvents: string[] = [];
   const data = blocks.flatMap(block => {
-    const fields = block.split(/\r?\n/).filter(line => line === "data" || line.startsWith("data:"));
+    const lines = block.split(/\r?\n/);
+    const fields = lines.filter(line => line === "data" || line.startsWith("data:"));
     if (!fields.length) return [];
-    if (fields.length !== 1 || !fields[0].startsWith("data: ")) throw new Error("unsupported Chat SSE data event");
+    if (fields.length !== 1 || !fields[0].startsWith("data: ")) throw new Error(`unsupported ${dialect} SSE data event`);
+    if (terminal === "message_stop") {
+      const names = lines.filter(line => line === "event" || line.startsWith("event:"));
+      if (names.length !== 1 || !names[0].startsWith("event:")) throw new Error("expected one named Messages SSE event");
+      messagesEvents.push(names[0].slice(6).replace(/^ /, ""));
+    }
     return [fields[0].slice(6)];
   });
   if (terminal === "done") {
@@ -66,7 +86,13 @@ export function officialStreamValues(body: Buffer, terminal: OfficialProtocol["t
       return value;
     });
   }
-  const values: unknown[] = data.map(line => JSON.parse(line));
+  const values: unknown[] = data.map((line, index) => {
+    const value: unknown = JSON.parse(line);
+    if (!value || typeof value !== "object" || !("type" in value) || value.type !== messagesEvents[index]) {
+      throw new Error("Messages SSE event name differs from its payload type");
+    }
+    return value;
+  });
   const isTerminal = (value: unknown) => value && typeof value === "object" && "type" in value && value.type === terminal;
   if (values.length < 2 || !isTerminal(values.at(-1)) || values.findIndex(isTerminal) !== values.length - 1) {
     throw new Error("expected one terminal SSE event");
@@ -74,9 +100,15 @@ export function officialStreamValues(body: Buffer, terminal: OfficialProtocol["t
   return values;
 }
 
-export function officialUnaryValue(body: Buffer): unknown {
+export function officialUnaryValue(body: Buffer, terminal: OfficialProtocol["terminal"] = "done"): unknown {
   if (body.length > officialResponseLimit) throw new Error("official unary response exceeded the capture limit");
   const value = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body));
+  if (terminal === "message_stop") {
+    if (value?.type !== "message" || value.role !== "assistant" || typeof value.id !== "string" || !value.id || !Array.isArray(value.content)) {
+      throw new Error("not a complete native unary Messages response");
+    }
+    return value;
+  }
   if ((value?.object !== undefined && value.object !== "chat.completion") ||
       !Array.isArray(value?.choices) || !value.choices.length || value.choices.some((choice: { message?: unknown }) =>
         !choice?.message || typeof choice.message !== "object" || Array.isArray(choice.message))) {
@@ -85,7 +117,9 @@ export function officialUnaryValue(body: Buffer): unknown {
   return value;
 }
 
-export function readAcquisition(dir: string, version: string, inputFiles: readonly string[]) {
+export function readAcquisition(dir: string, version: string, inputFiles: readonly string[],
+  identity: { protocol: OfficialProtocol; client: string; headersForConfig?: (bytes: Buffer) => OfficialProtocol["requestHeaders"] } =
+    { protocol: openAIChat, client: "openai-node" }) {
   const read = (name: string) => {
     const path = join(dir, name);
     assert.ok(lstatSync(path).isFile(), `not a regular acquisition file: ${name}`);
@@ -93,14 +127,16 @@ export function readAcquisition(dir: string, version: string, inputFiles: readon
   };
   const metadata = read(acquisitionMetadataFile);
   const record = JSON.parse(metadata.toString("utf8"));
-  assert.equal(record.profile, profile, "wrong acquisition profile");
+  assert.equal(record.profile, identity.protocol.name, "wrong acquisition profile");
   assert.equal(record.source, "live", "expected a live acquisition");
-  assert.equal(record.origin, "https://api.openai.com", "unexpected acquisition origin");
-  assert.deepEqual(record.client, { name: "openai-node", version }, "acquisition SDK pin differs from the reference");
+  assert.equal(record.origin, identity.protocol.origin, "unexpected acquisition origin");
+  assert.deepEqual(record.client, { name: identity.client, version }, "acquisition SDK pin differs from the reference");
   const names = ["config.yaml", ...inputFiles, acquisitionRequestFile, acquisitionSDKFile];
   const bytes = Object.fromEntries(names.map(name => [name, read(name)]));
   const inputs = Object.fromEntries(names.map(name => [name, digest(bytes[name])]));
   assert.deepEqual(record.inputs, inputs, "live acquisition inputs did not match their provenance");
+  const headers = identity.headersForConfig ? identity.headersForConfig(bytes["config.yaml"]) : identity.protocol.requestHeaders;
+  assert.deepEqual(record.protocolHeaders, headers, "unexpected acquisition protocol headers");
   return { bytes, inputs: { ...inputs, [acquisitionMetadataFile]: digest(metadata) }, model: record.model,
     observedSDK: JSON.parse(bytes[acquisitionSDKFile].toString("utf8")) as unknown };
 }

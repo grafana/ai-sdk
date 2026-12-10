@@ -6,7 +6,7 @@ import { parse } from "yaml";
 import { runProviderWire } from "./gateway.mts";
 import { discoverMatrix, type Execution, type Row } from "./gateway-matrix.mts";
 import { command } from "./gateway-runtime.mts";
-import { officialProfileRoot, profile } from "./official-profile.mts";
+import { anthropicMessages, officialProfileRoot, openAIChat } from "./official-profile.mts";
 import { inboundInventory, runInbound, type InboundRow } from "./gateway-inbound.mts";
 import { checkResults, rowResult, scope, selectRows, type Identity, type Result, type Selection } from "./gateway-conformance-report.mts";
 
@@ -67,6 +67,8 @@ export function discoverGatewayInventory(root: string, gateway: string, deps: Re
   const inbound = includesLane("inbound") ? inboundInventory(officialProfileRoot(root), {
     "openai-go": pinnedModule(gateway, "github.com/openai/openai-go/v3"),
     "openai-node": deps.openai,
+    "anthropic-go": pinnedModule(gateway, "github.com/anthropics/anthropic-sdk-go/v2"),
+    "anthropic-node": deps["@anthropic-ai/sdk"],
   }) : [];
   const rows = selectRows<WirePlan | InboundRow>([...wirePlans, ...inbound], filter);
   return {
@@ -107,7 +109,9 @@ async function main() {
   };
   const protect = (...values: string[]) => values.forEach(value => { if (value) secrets.add(value); });
   const report = {
-    scope: scope(filter), filter, profile,
+    scope: scope(filter), filter,
+    profiles: [...new Set(rows.filter(row => row.lane === "inbound").map(row =>
+      row.inboundAPI === anthropicMessages.name ? anthropicMessages.name : openAIChat.name))],
     candidate: { revision: "unknown", checkoutStatus: "unknown" }, baseline,
     laneEvidence: {} as Record<string, unknown>, expectedRows: rows.map(row => row.id),
     rows: [] as Result[], errors: [] as string[],

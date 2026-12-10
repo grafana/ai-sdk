@@ -1,0 +1,553 @@
+{
+  "reference": {
+    "client": "anthropic-node",
+    "version": "1.14.0"
+  },
+  "inputs": {
+    "config.yaml": "16d67f336f050fbba7c89ef360ed1ca58f1688808953d7c5bf171d2032e8cacd",
+    "input-1.chunks.txt": "3d4e1f2bc5f4306997dfe47e02bacbc51778a3e080a60a7b9dfb60ab527c4074",
+    "input-2.chunks.txt": "eadfe0ffe941c0c3af651ccbb8b6c323d25fe2cef96f8846321c8071fa106047",
+    "input-3.chunks.txt": "db7239cd24421ccd53dc30c920cb9e312f28d2bfd9741a59ac833d1548299e2f",
+    "recorded-requests.jsonl": "88dd4e7141fa591f9195f1d8e1472505cc91e025e3ac4116660d430145b2b53b",
+    "recorded-sdk.json": "991dda911985903660994bd682bc814a6c373c21e1ab0aa4aa9c8316379b062f",
+    "recording.json": "f26fe9f39a636666060a4f83ab04305de3f5ae412701747a8137a5df497bda88"
+  },
+  "capture": [
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-haiku-4-5-20251001",
+        "id": "msg_011ChrheVgbdp8Unszbv3k5D",
+        "role": "assistant",
+        "stopReason": "tool_use",
+        "stopSequence": null,
+        "usage": [
+          755,
+          33,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_01Vh7VE7LEx52TFno2KVeiWo",
+            "name": "lookup_route",
+            "input": {
+              "city": "Bergen"
+            }
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "toolStart": {
+            "id": "toolu_01Vh7VE7LEx52TFno2KVeiWo",
+            "name": "lookup_route",
+            "input": {}
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "inputJSONDelta": ""
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "inputJSONDelta": "{\"city\": \"Bergen"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "inputJSONDelta": "\"}"
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-haiku-4-5-20251001"
+        }
+      ]
+    },
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-haiku-4-5-20251001",
+        "id": "msg_011ChrhekHgRVApiHR9QgNE4",
+        "role": "assistant",
+        "stopReason": "tool_use",
+        "stopSequence": null,
+        "usage": [
+          827,
+          43,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_01S5waQ466Ye9aXodDkrk9y8",
+            "name": "lookup_map",
+            "input": {
+              "key": "map-wren-729"
+            }
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "toolStart": {
+            "id": "toolu_01S5waQ466Ye9aXodDkrk9y8",
+            "name": "lookup_map",
+            "input": {}
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "inputJSONDelta": ""
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "inputJSONDelta": "{\"key\": \"map-"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "inputJSONDelta": "wren-729"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "inputJSONDelta": "\"}"
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-haiku-4-5-20251001"
+        }
+      ]
+    },
+    {
+      "completed": true,
+      "message": {
+        "model": "claude-haiku-4-5-20251001",
+        "id": "msg_011Chrheq5AipCN8UXTjKrVC",
+        "role": "assistant",
+        "stopReason": "end_turn",
+        "stopSequence": null,
+        "usage": [
+          814,
+          27,
+          0,
+          0
+        ],
+        "content": [
+          {
+            "type": "text",
+            "text": "The map key for Bergen is **map-wren-729**, and the destination is **Bryggen**."
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "message_start"
+        },
+        {
+          "type": "content_block_start",
+          "index": 0
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "The"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " map key"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " for Bergen is"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " **"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "map-wren-729"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "**,"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " and"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": " the destination is **Br"
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": "yggen**."
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta"
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "credential": "bearer",
+          "status": 200,
+          "model": "claude-haiku-4-5-20251001"
+        }
+      ]
+    }
+  ],
+  "nativeRequest": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-beta": "structured-outputs-2025-11-13",
+        "anthropic-version": "2023-06-01",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-haiku-4-5-20251001",
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Look up the route for Bergen. Then use the returned map key with the map tool on a separate turn, and tell me the destination."
+              }
+            ]
+          }
+        ],
+        "max_tokens": 192,
+        "stream": true,
+        "tools": [
+          {
+            "name": "lookup_route",
+            "description": "Find a map key for a city.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ],
+              "additionalProperties": false
+            },
+            "eager_input_streaming": true,
+            "strict": true
+          },
+          {
+            "name": "lookup_map",
+            "description": "Resolve a map key returned by the route lookup.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key"
+              ],
+              "additionalProperties": false
+            },
+            "eager_input_streaming": true,
+            "strict": true
+          }
+        ],
+        "tool_choice": {
+          "type": "tool",
+          "name": "lookup_route"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-beta": "structured-outputs-2025-11-13",
+        "anthropic-version": "2023-06-01",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-haiku-4-5-20251001",
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Look up the route for Bergen. Then use the returned map key with the map tool on a separate turn, and tell me the destination."
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "toolu_01Vh7VE7LEx52TFno2KVeiWo",
+                "name": "lookup_route",
+                "input": {
+                  "city": "Bergen"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_01Vh7VE7LEx52TFno2KVeiWo",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "{\"map_key\":\"map-wren-729\"}"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "max_tokens": 192,
+        "stream": true,
+        "tools": [
+          {
+            "name": "lookup_route",
+            "description": "Find a map key for a city.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ],
+              "additionalProperties": false
+            },
+            "eager_input_streaming": true,
+            "strict": true
+          },
+          {
+            "name": "lookup_map",
+            "description": "Resolve a map key returned by the route lookup.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key"
+              ],
+              "additionalProperties": false
+            },
+            "eager_input_streaming": true,
+            "strict": true
+          }
+        ],
+        "tool_choice": {
+          "type": "any"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-beta": "structured-outputs-2025-11-13",
+        "anthropic-version": "2023-06-01",
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "claude-haiku-4-5-20251001",
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Look up the route for Bergen. Then use the returned map key with the map tool on a separate turn, and tell me the destination."
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "toolu_01Vh7VE7LEx52TFno2KVeiWo",
+                "name": "lookup_route",
+                "input": {
+                  "city": "Bergen"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_01Vh7VE7LEx52TFno2KVeiWo",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "{\"map_key\":\"map-wren-729\"}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "toolu_01S5waQ466Ye9aXodDkrk9y8",
+                "name": "lookup_map",
+                "input": {
+                  "key": "map-wren-729"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "toolu_01S5waQ466Ye9aXodDkrk9y8",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "{\"destination\":\"Bryggen\"}"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "max_tokens": 192,
+        "stream": true,
+        "tools": [
+          {
+            "name": "lookup_route",
+            "description": "Find a map key for a city.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ],
+              "additionalProperties": false
+            },
+            "eager_input_streaming": true,
+            "strict": true
+          },
+          {
+            "name": "lookup_map",
+            "description": "Resolve a map key returned by the route lookup.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key"
+              ],
+              "additionalProperties": false
+            },
+            "eager_input_streaming": true,
+            "strict": true
+          }
+        ],
+        "tool_choice": {
+          "type": "none"
+        }
+      }
+    }
+  ]
+}

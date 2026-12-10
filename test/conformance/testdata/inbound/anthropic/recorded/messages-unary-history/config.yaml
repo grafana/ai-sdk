@@ -1,0 +1,18 @@
+model: claude-haiku-4-5-20251001
+operation: generate
+system: "Answer in one short, factual sentence."
+messages:
+  - role: user
+    content: "My notebook has a blue cover.  "
+  - role: user
+    content:
+      - type: text
+        text: "Its bookmark is yellow."
+  - role: assistant
+    content: "I will use those details.  "
+  - role: user
+    content: "What are the colors of the notebook cover and its bookmark?"
+maxRetries: 0
+providerOptions:
+  anthropic-messages:
+    stopReason: end_turn
