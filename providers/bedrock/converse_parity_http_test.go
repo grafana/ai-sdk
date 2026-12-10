@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -95,6 +97,87 @@ func TestConverseParity_JSONToolRequestCapture(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestConverse_CanonicalTypedAndRawOptions(t *testing.T) {
+	const extension = `{"latency":"optimized"}`
+	typed := BedrockOptions{
+		ReasoningConfig:              &ReasoningConfig{Type: "enabled", BudgetTokens: 2048},
+		ServiceTier:                  "priority",
+		RequestMetadata:              map[string]string{"TeamID": "build", "teamID": "review"},
+		AdditionalModelRequestFields: map[string]any{"thinking": map[string]any{"type": "disabled"}, "custom": true},
+	}
+	raw := provider.RawProviderOption{Raw: json.RawMessage(`{
+		"reasoningConfig":{"type":"enabled","budgetTokens":2048},
+		"serviceTier":"priority",
+		"requestMetadata":{"TeamID":"build","teamID":"review"},
+		"additionalModelRequestFields":{"thinking":{"type":"disabled"},"custom":true},
+		"performanceConfig":` + extension + `
+	}`)}
+	for _, endpoint := range []string{"converse", "converse-stream"} {
+		t.Run(endpoint, func(t *testing.T) {
+			var requests atomic.Int32
+			streaming := endpoint == "converse-stream"
+			streamBody := encodeFixtures(t, `{"messageStart":{"role":"assistant"}}`, `{"messageStop":{"stopReason":"end_turn"}}`, `{"metadata":{"usage":{"inputTokens":1,"outputTokens":1}}}`)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				assert.True(t, strings.HasSuffix(r.URL.Path, "/"+endpoint))
+				if streaming {
+					w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+					_, err := w.Write(streamBody)
+					assert.NoError(t, err)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, err := io.WriteString(w, `{"output":{"message":{"role":"assistant","content":[{"text":"ok"}]}},"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":1}}`)
+				assert.NoError(t, err)
+			}))
+			defer server.Close()
+			model := New(testAnthropicModel, WithBaseURL(server.URL), WithBearerToken("test-token"))
+			maxTokens := 1024
+			call := func(option provider.ProviderOption) (json.RawMessage, error) {
+				opts := provider.CallOptions{
+					Prompt: []provider.Message{provider.UserText("hi")}, Reasoning: provider.ReasoningHigh, MaxOutputTokens: &maxTokens,
+					ProviderOptions: provider.ProviderOptions{"amazonBedrock": option},
+				}
+				if streaming {
+					result, err := model.DoStream(t.Context(), opts)
+					if err != nil {
+						return nil, err
+					}
+					for part := range result.Stream {
+						assert.NotEqual(t, provider.PartError, part.Type)
+					}
+					return result.Request.Body, nil
+				}
+				result, err := model.DoGenerate(t.Context(), opts)
+				if err != nil {
+					return nil, err
+				}
+				return result.Request.Body, nil
+			}
+			typedBody, err := call(typed)
+			require.NoError(t, err)
+			rawBody, err := call(raw)
+			require.NoError(t, err)
+			var typedRequest, rawRequest map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(typedBody, &typedRequest))
+			require.NoError(t, json.Unmarshal(rawBody, &rawRequest))
+			assert.NotContains(t, typedRequest, "performanceConfig")
+			assert.JSONEq(t, extension, string(rawRequest["performanceConfig"]))
+			delete(rawRequest, "performanceConfig")
+			assert.Equal(t, typedRequest, rawRequest)
+			assert.NotContains(t, typedRequest, "reasoningConfig")
+			assert.JSONEq(t, `{"type":"priority"}`, string(typedRequest["serviceTier"]))
+			assert.JSONEq(t, `{"TeamID":"build","teamID":"review"}`, string(typedRequest["requestMetadata"]))
+			assert.JSONEq(t, `{"maxTokens":3072}`, string(typedRequest["inferenceConfig"]))
+			assert.JSONEq(t, `{"thinking":{"type":"enabled","budget_tokens":2048},"custom":true}`, string(typedRequest["additionalModelRequestFields"]))
+
+			_, err = call(provider.RawProviderOption{Raw: json.RawMessage(`{"reasoningConfig":{"budgetTokens":"not a number"}}`)})
+			require.ErrorContains(t, err, "budgetTokens")
+			assert.EqualValues(t, 2, requests.Load(), "invalid known option must not reach HTTP")
+		})
 	}
 }
 

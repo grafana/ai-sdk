@@ -1,12 +1,11 @@
 package bedrock
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
+	jsonv2 "encoding/json/v2"
+	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/grafana/ai-sdk/provider"
@@ -159,10 +158,10 @@ func (o BedrockOptions) topLevelPassthrough() map[string]json.RawMessage {
 	for key, value := range o.passthrough {
 		fields[key] = value
 	}
-	if _, ok := fields["anthropicBeta"]; !ok && o.AnthropicBeta != nil {
+	if o.AnthropicBeta != nil {
 		fields["anthropicBeta"] = jsonRawOrZero(o.AnthropicBeta)
 	}
-	if _, ok := fields["cachePoint"]; !ok && o.CachePoint != nil {
+	if o.CachePoint != nil {
 		fields["cachePoint"] = jsonRawOrZero(o.CachePoint)
 	}
 	if len(fields) == 0 {
@@ -172,63 +171,56 @@ func (o BedrockOptions) topLevelPassthrough() map[string]json.RawMessage {
 }
 
 func (o *BedrockOptions) UnmarshalJSON(data []byte) error {
-	type bedrockOptions BedrockOptions
-
-	var decoded struct {
-		bedrockOptions
-		RequestMetadata json.RawMessage `json:"requestMetadata"`
+	type options BedrockOptions
+	type reasoningConfig ReasoningConfig
+	var wire struct {
+		options
+		ReasoningConfig *struct {
+			reasoningConfig
+			BudgetTokens *int `json:"budgetTokens"`
+		} `json:"reasoningConfig"`
+		RequestMetadata json.RawMessage            `json:"requestMetadata"`
+		Extensions      map[string]json.RawMessage `json:",embed"`
 	}
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	if err := jsonv2.Unmarshal(data, &wire, json.DefaultOptionsV1()); err != nil {
 		return err
 	}
 
-	if decoded.RequestMetadata != nil {
-		var values map[string]json.RawMessage
-		if err := json.Unmarshal(decoded.RequestMetadata, &values); err != nil || values == nil {
-			return fmt.Errorf("bedrock: requestMetadata must be an object with string values")
+	out := BedrockOptions(wire.options)
+	if rc := wire.ReasoningConfig; rc != nil {
+		config := ReasoningConfig(rc.reasoningConfig)
+		if rc.BudgetTokens != nil {
+			config.BudgetTokens, config.budgetTokensPresent = *rc.BudgetTokens, true
 		}
-		decoded.bedrockOptions.RequestMetadata = make(map[string]string, len(values))
-		for key, raw := range values {
-			var value *string
-			if err := json.Unmarshal(raw, &value); err != nil || value == nil {
-				return fmt.Errorf("bedrock: requestMetadata must be an object with string values")
-			}
-			decoded.bedrockOptions.RequestMetadata[key] = *value
-		}
+		out.ReasoningConfig = &config
 	}
-
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	if decoded.ReasoningConfig != nil {
-		var reasoningFields map[string]json.RawMessage
-		if err := json.Unmarshal(fields["reasoningConfig"], &reasoningFields); err != nil {
+	if wire.RequestMetadata != nil {
+		metadata, err := decodeRequestMetadata(wire.RequestMetadata)
+		if err != nil {
 			return err
 		}
-		budget, present := reasoningFields["budgetTokens"]
-		decoded.ReasoningConfig.budgetTokensPresent = present && !bytes.Equal(bytes.TrimSpace(budget), []byte("null"))
-	}
-	for _, key := range []string{
-		"reasoningConfig",
-		"structuredOutputMode",
-		"additionalModelRequestFields",
-		"serviceTier",
-	} {
-		delete(fields, key)
+		out.RequestMetadata = metadata
 	}
 
-	for key := range fields {
-		if strings.EqualFold(key, "requestMetadata") {
-			delete(fields, key)
-		}
-	}
-
-	*o = BedrockOptions(decoded.bedrockOptions)
-	if len(fields) > 0 {
-		o.passthrough = fields
-	}
+	out.passthrough = wire.Extensions
+	*o = out
 	return nil
+}
+
+func decodeRequestMetadata(raw json.RawMessage) (map[string]string, error) {
+	const invalid = "bedrock: requestMetadata must be an object with string values"
+	var values map[string]*string
+	if err := json.Unmarshal(raw, &values); err != nil || values == nil {
+		return nil, errors.New(invalid)
+	}
+	metadata := make(map[string]string, len(values))
+	for key, value := range values {
+		if value == nil {
+			return nil, errors.New(invalid)
+		}
+		metadata[key] = *value
+	}
+	return metadata, nil
 }
 
 // ProviderKey returns the provider option namespace. Matches upstream
