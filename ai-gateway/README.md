@@ -433,6 +433,9 @@ for example
 - For an [OpenAI client](../docs/guides/openai-chat-completions.md), append
   `/v1` to the catalog base URL so the SDK calls
   `POST .../modelcatalogs/{name}/v1/chat/completions`.
+- For a [Responses API client](../docs/guides/openai-responses.md), append `/v1`
+  to the catalog base URL so the SDK calls
+  `POST .../modelcatalogs/{name}/v1/responses`, and send `store: false`.
 - For an [Anthropic client or Claude Code](../docs/guides/anthropic-messages.md),
   use the catalog URL as the base URL. The client calls
   `POST .../modelcatalogs/{name}/v1/messages`, and lists the catalog's models

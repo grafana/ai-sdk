@@ -134,7 +134,7 @@ test.describe('ModelCatalog routes', () => {
   });
 
   test('the invoker role is registered and bound to Editor', async ({ accounts }) => {
-    const routeActions = ['language-model', 'config', 'chat-completions'].map(
+    const routeActions = ['language-model', 'config', 'chat-completions', 'responses'].map(
       (route) => `${API_GROUP}/modelcatalogs/${route}:get`
     );
     for (const role of ROLES) {

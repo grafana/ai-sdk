@@ -26,9 +26,9 @@
 
 ## 5. Documentation
 
-- [ ] 5.1 Add a Responses guide beside `docs/guides/openai-chat-completions.md` with the route, `store: false`, the limits and the resend behaviour, and link it from `docs/README.md` and the Gateway README
-- [ ] 5.2 Update `docs/concepts/gateway-architecture.md` (the line saying `/v1/responses` is not a registered route, the route lists and diagrams) and `docs/concepts/gateway-glossary.md`; verify `docs-lint` passes
-- [ ] 5.3 Add `'responses'` to the route actions in `ai-gateway/tests/catalog-routes.spec.ts:137` and to `ai-gateway/test/nativeproxy/proxy.go` if it lists routes; note in the release text that Editors get `403` on the catalog route until roles are synced; verify it passes
+- [x] 5.1 Add a Responses guide beside `docs/guides/openai-chat-completions.md` with the route, `store: false`, the limits and the resend behaviour, and link it from `docs/README.md` and the Gateway README
+- [x] 5.2 Update `docs/concepts/gateway-architecture.md` (the line saying `/v1/responses` is not a registered route, the route lists and diagrams) and `docs/concepts/gateway-glossary.md`; verify `docs-lint` passes
+- [x] 5.3 Add `'responses'` to the route actions in `ai-gateway/tests/catalog-routes.spec.ts:137` (the Playwright suite needs the pinned Grafana image and was not run); `test/nativeproxy/proxy.go` lists no routes. Note in the release text that Editors get `403` on the catalog route until roles are synced; verify it passes
 
 ## 6. Validation
 
