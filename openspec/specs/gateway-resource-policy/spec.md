@@ -1,7 +1,7 @@
 # gateway-resource-policy Specification
 
 ## Purpose
-Assign every Gateway resource limit to one owner (the plugin host for request size, request deadline, concurrency and memory; the Gateway for provider attempts, the outbound model transport and stream durations), so that API adapters own no size accounting and never reject, omit or truncate output because of its size.
+Assign every Gateway resource limit to one owner (the plugin host for request size, the incoming route deadline, concurrency and memory; the Gateway for the inference budget, provider attempts, the outbound model transport and stream idle and drain time), so that API adapters own no size accounting and never reject, omit or truncate output because of its size.
 
 ## Requirements
 
@@ -50,17 +50,22 @@ All configured and BYOK model candidates SHALL use one shared HTTP client. It SH
 - **AND** a disconnect after receiving a signed request on a reused connection SHALL NOT cause a second outbound delivery by the transport
 
 ### Requirement: Execution time bounds
-The language-model handler SHALL bound selection and the logical model call by the request context's deadline, which the platform's route deadline sets, and SHALL add no total duration of its own. It SHALL bound each established stream by a fixed 30-second idle duration between represented parts, and each post-terminal drain by a fixed 1-second drain duration. Drain SHALL be bounded by its duration alone, without a part count.
+Production inference operations SHALL use one absolute execution deadline, the earlier of the incoming deadline and `inference_request_budget` elapsed time. The shared runtime SHALL start the budget before model selection, without resetting it at any attempt. Established streams SHALL retain the 30-second idle limit between represented parts and one post-terminal drain bounded by one second, not by a part count.
 
 #### Scenario: Request deadline ends the call
-- **WHEN** the request context's deadline expires during selection, an attempt or stream consumption
+- **WHEN** the effective execution deadline expires during selection, an attempt or stream consumption
 - **THEN** the model context SHALL be canceled, no later attempt SHALL begin, and the handler SHALL write an error before commitment or a terminal event after it, if the writer is still usable
-- **AND** its category SHALL follow the request context's error: timeout for `DeadlineExceeded`, cancellation for `Canceled`
+- **AND** its category SHALL follow the execution context's error: timeout for `DeadlineExceeded`, cancellation for `Canceled`; logs and metrics SHALL distinguish Gateway budget expiry from incoming cancellation or deadline expiry
 
 #### Scenario: No platform deadline
-- **WHEN** the request context carries no deadline
-- **THEN** the handler SHALL apply no total deadline, and the call SHALL end only at completion, caller cancellation, an attempt's response-header timeout or the stream idle duration
-- **AND** a unary Anthropic attempt whose token budget the Anthropic SDK estimates above 10 minutes SHALL fail before any native request, as `anthropic-unary-context-deadline` specifies for a call without a deadline
+- **WHEN** the incoming request has no deadline
+- **THEN** the Gateway's budget SHALL bound the inference operation, and caller cancellation SHALL still propagate
+- **AND** an Anthropic unary attempt SHALL receive the execution deadline, including for large-token requests that require a context deadline
+
+#### Scenario: Configure the inference request budget
+- **WHEN** the serving plugin starts
+- **THEN** an unset or empty `inference_request_budget` SHALL default to 4 minutes 30 seconds
+- **AND** a configured value SHALL be a positive duration; an invalid value SHALL fail startup without echoing its contents
 
 #### Scenario: Continuously ready provider during drain
 - **WHEN** a canceled provider channel stays ready with parts after terminal handling
@@ -105,9 +110,9 @@ The "Limits" section of `ai-gateway/README.md` SHALL list, for operators, each l
 
 #### Scenario: Ledger content
 - **WHEN** an operator reads the Limits section
-- **THEN** it SHALL list the Gateway's provider attempt bound, non-streamed response size, response-header timeout, redirect rejection, stream idle limit, and the operator and stack catalog limits
+- **THEN** it SHALL list the Gateway's inference request budget, provider attempt bound, non-streamed response size, response-header timeout, redirect rejection, stream idle limit, and the operator and stack catalog limits
 - **AND** it SHALL list Grafana's request duration, request size and concurrency, and the container memory limit
-- **AND** it SHALL state that a request reaching Grafana's route timeout is recorded as canceled in Gateway logs and metrics, and that the termination grace period must exceed the route timeout
+- **AND** it SHALL state that a request reaching Grafana's route timeout is recorded as canceled in Gateway logs and metrics, that the Gateway separately records its own budget expiry, and that the termination grace period must exceed the effective request bound
 - **AND** it SHALL state that memory per request grows with the request and response size and JSON encoding, that total memory grows with concurrency, and recommend setting `GOMEMLIMIT` to about 85–90% of the container memory limit
 
 ### Requirement: Large-output client evidence

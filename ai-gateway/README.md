@@ -215,6 +215,12 @@ settings cannot contain newlines, pass the catalog as single-line JSON, which is
 also valid YAML. If the file that `$__file{}` names is missing or unreadable,
 Grafana itself fails to start.
 
+Set `inference_request_budget` in the plugin section (or
+`GF_PLUGIN_INFERENCE_REQUEST_BUDGET` in the plugin environment) to a positive
+duration such as `4m30s`, the default. It applies to unary and streaming
+inference in both operator and stack catalogs. It cannot extend Grafana's
+route deadline. An unset or empty value uses the default.
+
 The Gateway checks its settings and the catalog when Grafana starts it. If
 something is wrong, it does not start, and Grafana's log says why.
 
@@ -481,7 +487,8 @@ user and gets the Gateway's `403 forbidden` error instead of Grafana's `401`.
 
 | Limit | Set by |
 |---|---|
-| Request duration, including a streamed response: 60 seconds | Grafana's plugin route timeout |
+| Plugin route deadline, including a streamed response: 60 seconds | Grafana |
+| Inference execution budget, unary and streaming: 4 minutes 30 seconds by default | Gateway (`inference_request_budget`) |
 | Request size: 16 MiB | Grafana's plugin message size |
 | Requests running at once | Grafana |
 | Process memory | The container memory limit |
@@ -495,10 +502,16 @@ user and gets the Gateway's `403 forbidden` error instead of Grafana's `401`.
 
 ### Request duration
 
-A request ends at Grafana's route timeout, including every fallback attempt and
-a streamed response. The Gateway records a request that reaches the timeout as
-canceled in its logs and metrics. Set the plugin's termination grace period
-longer than the route timeout, so that requests in progress can finish.
+Inference uses the earlier of Grafana's route deadline and the Gateway's
+execution budget. The budget starts before model selection and covers every
+fallback attempt and the stream without resetting. The default budget does not
+lift Grafana's 60-second deadline. When the Gateway budget expires, the Gateway
+reports a timeout, in the response or as a terminal event on an established
+stream. Grafana's timeout can reach the plugin as cancellation instead.
+
+Allow a termination grace period longer than the effective request bound plus
+cleanup time so in-progress requests can finish. Host tracer shutdown shares
+the final-flush window.
 
 ### Memory
 

@@ -266,7 +266,7 @@ sequenceDiagram
   W->>W: Validate request shape, decode and map
   W->>R: Call with mapped options
   R->>R: Check tool history and apply host request policy
-  R->>M: Resolve public model under request deadline
+  R->>M: Resolve public model under effective execution deadline
   M-->>R: Canonical model and configured candidates
   R->>R: Wrap the selection in its extension pipeline and logical observers
   R->>R: Run admit, request transforms and request inspection
@@ -319,8 +319,9 @@ sequenceDiagram
 3. **Selection resolves a public name.** The shared
    [execution runtime](../../ai-gateway/internal/execution/runtime.go) selects
    and invokes the model for every API adapter, on the request goroutine. The
-   request deadline, which Grafana's route deadline sets, covers selection plus
-   model execution. One access-aware selector, `NewSelector`, serves every
+   earlier of Grafana's route deadline and the Gateway's inference budget
+   covers selection, all provider attempts, and stream consumption. It does not
+   reset on fallback. One access-aware selector, `NewSelector`, serves every
    caller, so each adapter needs one runtime. For configured access it
    delegates to `CatalogSelector` to resolve `assistant` or an alias to its
    canonical model. When the call carries `gateway.models`, `order` or `only`,
@@ -505,12 +506,12 @@ Cancellation propagates through contexts, and cleanup drains remaining parts
 only within a configured duration. It cannot undo work already
 performed by a remote provider or tool.
 
-Each resource limit has one owner. Grafana's plugin host owns the request
-deadline, the request size, admission and, through the container, process
-memory. The Gateway keeps only what it owns: 8 provider attempts per request,
-checked when the catalog loads, when request keys are decoded and when routing
-controls compose a chain; 16 MiB per decoded non-streamed provider response;
-and stream idle time and cleanup in the execution runtime. Bedrock unary and
+Grafana's plugin host owns the incoming route deadline, request size, admission
+and, through the container, process memory. The Gateway owns the inference
+execution budget, 8 provider attempts per request (checked when the catalog
+loads, when request keys are decoded and when routing controls compose a chain),
+16 MiB per decoded non-streamed provider response, and stream idle time and
+cleanup. The incoming deadline can only shorten the execution budget. Bedrock unary and
 error responses keep the body limit even if they claim a streaming media type.
 Successful ConverseStream responses are decoded incrementally and bounded by
 frame size and the call lifecycle. No API adapter

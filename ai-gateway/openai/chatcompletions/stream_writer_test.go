@@ -2,13 +2,16 @@ package chatcompletions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,6 +26,60 @@ type deadlineResponseWriter struct {
 func (w *deadlineResponseWriter) SetWriteDeadline(deadline time.Time) error {
 	w.deadlines = append(w.deadlines, deadline)
 	return w.err
+}
+
+type slowResponseWriter struct {
+	*httptest.ResponseRecorder
+	flushing chan struct{}
+	release  chan struct{}
+}
+
+func (w *slowResponseWriter) Flush() {
+	if !w.Flushed {
+		close(w.flushing)
+		<-w.release
+	}
+	w.ResponseRecorder.Flush()
+}
+
+func TestStreamWriter_BudgetCancelsProviderWhileFlushIsBlocked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		modelStopped := make(chan error, 1)
+		model := &fakeModel{stream: func(ctx context.Context, _ provider.CallOptions) (*provider.StreamResult, error) {
+			parts := make(chan provider.StreamPart)
+			go func() {
+				<-ctx.Done()
+				modelStopped <- ctx.Err()
+				close(parts)
+			}()
+			return &provider.StreamResult{Stream: parts}, nil
+		}}
+		runtime, err := execution.New(execution.Config{
+			Selector: func(_ context.Context, id string, _ provider.CallOptions, _ json.RawMessage) (execution.Selection, error) {
+				return execution.Selection{ID: id, Model: model}, nil
+			},
+			Limits: execution.DefaultLimits, RequestBudget: time.Second,
+		})
+		require.NoError(t, err)
+		h, err := New(runtime)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(strings.TrimSuffix(basic, "}")+`,"stream":true}`))
+		req.Header.Set("Content-Type", "application/json")
+		writer := &slowResponseWriter{ResponseRecorder: httptest.NewRecorder(), flushing: make(chan struct{}), release: make(chan struct{})}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			h.ServeHTTP(writer, req)
+		}()
+		<-writer.flushing
+		err = <-modelStopped
+		close(writer.release)
+		<-done
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, http.StatusOK, writer.Code)
+		assert.Contains(t, writer.Body.String(), `"code":"timeout"`)
+		assert.NotContains(t, writer.Body.String(), "[DONE]")
+	})
 }
 
 func TestStreamWriter_RequestDeadline(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"sync/atomic"
 
+	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -35,6 +36,7 @@ type Telemetry struct {
 	agentExportFailures   *prometheus.CounterVec
 	physicalDrops         *prometheus.CounterVec
 	customerOmissions     *prometheus.CounterVec
+	inferenceTerminations *prometheus.CounterVec
 	generateCorrelationID func() string
 }
 
@@ -66,6 +68,10 @@ func NewTelemetry(logger *slog.Logger, options ...TelemetryOptions) (*Telemetry,
 			Namespace: "grafana_ai_gateway", Name: "customer_recording_omissions_total",
 			Help: "Customer recordings omitted at lookup or signal acquisition by fixed reason.",
 		}, []string{"signal", "reason"}),
+		inferenceTerminations: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "grafana_ai_gateway", Name: "inference_terminations_total",
+			Help: "Inference calls ended by their execution context, by reason.",
+		}, []string{"reason"}),
 		physicalDrops: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "grafana_ai_gateway", Name: "physical_attempt_dropped_total",
 			Help: "Dropped private physical attempt records by fixed class.",
@@ -76,12 +82,18 @@ func NewTelemetry(logger *slog.Logger, options ...TelemetryOptions) (*Telemetry,
 		telemetry.agentExportFailures,
 		telemetry.physicalDrops,
 		telemetry.customerOmissions,
+		telemetry.inferenceTerminations,
 	} {
 		if err := registerer.Register(collector); err != nil {
 			return nil, fmt.Errorf("gateway service: registering metrics: %w", err)
 		}
 	}
 	return telemetry, nil
+}
+
+func (telemetry *Telemetry) ObserveInferenceTermination(ctx context.Context, reason execution.Termination) {
+	telemetry.inferenceTerminations.WithLabelValues(string(reason)).Inc()
+	telemetry.logger.InfoContext(ctx, "inference request ended", "reason", string(reason))
 }
 
 // ObserveCustomerOmission counts the recording controller's bounded signal and reason.

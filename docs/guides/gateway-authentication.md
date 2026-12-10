@@ -535,7 +535,7 @@ that discovery is unsupported with your own key.
 | `403` Gateway permission error on a self-hosted namespace route | A service or app calls without a user or service account. Call on behalf of a user instead. |
 | `400` unsupported gateway control | You sent your own provider key in `providerOptions.gateway.byok` to a Gateway that uses its configured provider accounts, such as a self-hosted Gateway or a stored model catalog, or you sent a control other than `models`, `order` and `only`. The message lists `byok` as supported, but only Gateways that accept request credentials take it. |
 | `429 Too Many Requests` from Grafana with `received message larger than max` | The request body is over Grafana's 16 MiB limit. Retrying sends the same body, so make it smaller. |
-| Request ends after 60 seconds | Grafana limits how long a request can run, including a streamed response. |
+| Request ends after 60 seconds | Grafana limits how long a request can run, including a streamed response. The Gateway inference budget can shorten, but not extend, that limit. |
 
 Grafana answers some of these before the request reaches the Gateway, in its own
 error format rather than a Gateway error. The Go client reports them as

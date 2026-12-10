@@ -339,6 +339,10 @@ response SHALL include `X-Accel-Buffering: no` to disable nginx response bufferi
 - **WHEN** the model cannot be selected or the stream cannot be established
 - **THEN** the adapter returns a fixed Anthropic error with the mapped status instead of an event stream
 
+#### Scenario: Headers precede SSE events
+- **WHEN** the provider stream is established successfully but no Messages event is ready
+- **THEN** the adapter SHALL commit and flush SSE response headers without synthesizing a body event
+
 ### Requirement: Fixed Anthropic error documents
 
 Every adapter-owned failure SHALL return a fixed document of the form
@@ -362,9 +366,9 @@ not use this document.
 
 The adapter SHALL obtain a call from the shared execution runtime and SHALL add
 no request-size, output-size, part-count, selection or total-duration limit of
-its own. Request size, deadlines and admission belong to the platform; attempts,
-non-stream response bytes and stream idle and drain time belong to the shared
-runtime.
+its own. Request size, the incoming route deadline and admission belong to the platform;
+the Gateway owns its inference budget, attempts, non-stream response bytes, and
+stream idle and drain time.
 
 #### Scenario: Large body without an adapter limit
 - **WHEN** a request body is multiple megabytes but within the platform's limit

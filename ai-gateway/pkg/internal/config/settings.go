@@ -60,6 +60,10 @@ const CustomEndpointsSetting = "custom_endpoints"
 // configuration document.
 const ExtensionsSetting = "extensions"
 
+const InferenceRequestBudgetSetting = "inference_request_budget"
+
+const defaultInferenceRequestBudget = 4*time.Minute + 30*time.Second
+
 // AgentObservabilityTokenSetting is the setting key of the Agent
 // Observability bearer token. The token is read only by ResolveAuthSecret,
 // after the other settings and the model configuration are validated.
@@ -77,10 +81,11 @@ type AgentObservabilitySettings struct {
 type Settings struct {
 	// ModelCatalog is the operator catalog document. Without one, see
 	// [Settings.HasModelCatalog], the Gateway serves no configured models.
-	ModelCatalog       string
-	Extensions         string
-	Access             auth.AccessPolicy
-	AgentObservability AgentObservabilitySettings
+	ModelCatalog           string
+	Extensions             string
+	InferenceRequestBudget time.Duration
+	Access                 auth.AccessPolicy
+	AgentObservability     AgentObservabilitySettings
 	// Endpoints are the custom endpoints customers may use.
 	Endpoints outbound.CustomEndpoints
 }
@@ -129,12 +134,25 @@ func (e *environment) bool(key string, fallback bool) bool {
 	return parsed
 }
 
+func (e *environment) duration(key string, fallback time.Duration) time.Duration {
+	name, value, ok := e.raw(key)
+	if !ok {
+		return fallback
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil || parsed <= 0 {
+		e.invalid(name)
+	}
+	return parsed
+}
+
 // ParseSettings reads and validates the plugin settings from the environment.
 func ParseSettings(lookupEnv LookupEnv) (Settings, error) {
 	env := environment{lookup: lookupEnv}
 	settings := Settings{
-		ModelCatalog: env.string(ModelCatalogSetting, ""),
-		Extensions:   env.string(ExtensionsSetting, ""),
+		ModelCatalog:           env.string(ModelCatalogSetting, ""),
+		Extensions:             env.string(ExtensionsSetting, ""),
+		InferenceRequestBudget: env.duration(InferenceRequestBudgetSetting, defaultInferenceRequestBudget),
 		AgentObservability: AgentObservabilitySettings{
 			Enabled:  env.bool("agento11y_enabled", false),
 			Protocol: AgentObservabilityProtocol(env.string("agento11y_protocol", string(AgentObservabilityGRPC))),
