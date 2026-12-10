@@ -3,7 +3,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { addRowErrors, discoverMatrix, parseComparisonErrors, reconcile, runMatrix, type RowResult, type Stage } from "./gateway-matrix.mts";
+import { runProviderWire } from "./gateway.mts";
+import { addRowErrors, discoverMatrix, invokeClient, parseComparisonErrors, reconcile, rowID, runMatrix, type RowResult, type Stage } from "./gateway-matrix.mts";
 
 test("matrix discovers all providers and categories without a capabilities list", () => {
   const root = mkdtempSync(join(tmpdir(), "gateway-inventory-"));
@@ -21,7 +22,7 @@ test("matrix discovers all providers and categories without a capabilities list"
     const selected = discoverMatrix(root, { scenario: "future", client: "go" });
     assert.equal(selected.scope, "filtered");
     assert.equal(selected.rows.length, 1);
-    assert.equal(selected.rows[0].provider, "future");
+    assert.equal(selected.rows[0].id, rowID("future/upstream/new", "go"));
     assert.throws(() => discoverMatrix(root, { scenario: "missing" }), /no fixtures/);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -85,18 +86,83 @@ test("row summary keeps its primary failure stage and all later diagnostics", ()
   }
 });
 
-test("failed attempts do not hide later rows and aborts are unexecuted", async () => {
-  const rows = ["a", "b", "c"].map(id => ({ id, name: id, dir: id, provider: "p", client: "go" as const }));
+test("the selected runner retains row identity and only the inner client spawn counts", async () => {
+  const rows = ["no-op", "missing", "ran", "canceled"].map(id => ({ id, identity: { scenario: id } }));
   const controller = new AbortController();
-  const visited: string[] = [];
-  const results = await runMatrix(rows, async row => {
-    visited.push(row.id);
-    if (row.id === "a") throw new Error("broken executor");
-    controller.abort();
-    return { ...row, invoked: true, outcome: "failed", stage: "comparison", errors: ["text differs"] };
-  }, controller.signal);
-  assert.deepEqual(visited, ["a", "b"]);
-  assert.deepEqual(results.map(row => row.outcome), ["failed", "failed", "not-executed"]);
-  assert.equal(results[0].stage, "harness");
-  assert.deepEqual(reconcile(rows, results), []);
+  const { rows: results, errors } = await runMatrix<typeof rows[number], Stage>(rows, {
+    signal: controller.signal, stage: "harness",
+    attempt: async (row, execution) => {
+      if (row.id === "no-op") return;
+      execution.stage = "execution";
+      if (row.id === "missing") await invokeClient(execution, "missing-gateway-replay-executable", []);
+      if (row.id === "ran") {
+        try { await invokeClient(execution, process.execPath, ["-e", "process.exit(7)"]); }
+        finally { controller.abort(); }
+      }
+      assert.fail("unexpected invocation");
+    },
+  });
+  assert.deepEqual(errors, []);
+  assert.deepEqual(results.map(row => row.identity), rows.map(row => row.identity));
+  assert.deepEqual(results.map(row => [row.id, row.invoked, row.outcome, row.stage]), [
+    ["no-op", false, "not-executed", "harness"],
+    ["missing", false, "failed", "execution"],
+    ["ran", true, "failed", "execution"],
+    ["canceled", false, "not-executed", "harness"],
+  ]);
+  assert.match(results[0].errors.join(), /client never invoked/);
+  assert.match(results[1].errors.join(), /ENOENT/);
+  assert.match(results[2].errors.join(), /exited 7/);
+  assert.match(results[3].errors.join(), /canceled before invocation/);
+});
+
+test("evidence failures cannot leave a passing row or skip inventory accounting", async () => {
+  const rows = ["writer failed", "report failed", "skipped"].map(id => ({ id }));
+  const seen: string[] = [];
+  const { rows: results, errors } = await runMatrix(rows, {
+    signal: new AbortController().signal, stage: "harness",
+    attempt: async (row, execution) => {
+      seen.push(row.id);
+      await invokeClient(execution, process.execPath, ["-e", ""]);
+      execution.artifact = `${row.id}.json`;
+      return result => {
+        assert.equal(result.outcome, "passed");
+        if (row.id === "writer failed") throw new Error("disk error");
+      };
+    },
+    record: result => {
+      if (result.id === "report failed") throw new Error("summary unavailable");
+    },
+  });
+  assert.deepEqual(seen, ["writer failed", "report failed"]);
+  assert.match(errors.join(), /recording result report failed.*summary unavailable/);
+  assert.deepEqual(results.map(result => [result.outcome, result.invoked, result.artifact]), [
+    ["failed", true, undefined], ["passed", true, "report failed.json"], ["not-executed", false, undefined],
+  ]);
+  assert.match(results[0].errors.join(), /saving row evidence.*disk error/);
+  assert.match(results[2].errors.join(), /recording result report failed/);
+});
+
+test("duplicate selected IDs fail without invoking either row", async () => {
+  const { rows, errors } = await runMatrix([{ id: "duplicate" }, { id: "duplicate" }], {
+    signal: new AbortController().signal, stage: "harness",
+    attempt: async () => assert.fail("duplicate ID reached the executor"),
+  });
+  assert.deepEqual(rows, []);
+  assert.match(errors.join(), /duplicate inventory rows/);
+});
+
+test("ProviderWire accounts for the exact selected rows when startup cannot begin", async () => {
+  const { rows: [row] } = discoverMatrix(resolve(import.meta.dirname, ".."), { client: "go" });
+  const selected = { ...row, publicID: rowID(`providerwire/${row.name}`, row.client) };
+  const signal = AbortSignal.abort(new Error("stopped before setup"));
+  const seen: string[] = [];
+  const result = await runProviderWire([selected], {
+    pluginDirectory: ".", image: "unused", signal,
+    save: () => assert.fail("setup produced unexpected evidence"), protect: () => {},
+    record: row => seen.push(row.publicID),
+  });
+  assert.deepEqual(seen, [selected.publicID]);
+  assert.deepEqual(result.rows.map(({ id, invoked, outcome }) => ({ id, invoked, outcome })), [{ id: row.id, invoked: false, outcome: "not-executed" }]);
+  assert.match(result.errors.join(), /stopped before setup/);
 });

@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { TestCase } from "./common.mts";
+import { command } from "./gateway-runtime.mts";
 
 export type Client = "typescript" | "go";
 export type Stage = "provider-setup" | "execution" | "comparison" | "harness";
@@ -8,12 +9,17 @@ export interface Row extends TestCase {
   id: string;
   client: Client;
 }
-export interface RowResult extends Row {
+export interface Execution<S extends string> {
   outcome: "passed" | "failed" | "not-executed";
-  stage: Stage;
+  stage: S;
   invoked: boolean;
   errors: string[];
   artifact?: string;
+}
+export type RowResult = Row & Execution<Stage>;
+
+export function rowID(name: string, client: string) {
+  return `${name}/${client}`;
 }
 
 export function discoverCases(root: string): TestCase[] {
@@ -41,7 +47,7 @@ export function discoverMatrix(root: string, filter: { scenario?: string; client
   return {
     scope: filter.scenario || filter.client ? "filtered" : "full",
     filter,
-    rows: cases.flatMap(tc => clients.map(client => ({ ...tc, client, id: `${tc.name}/${client}` }))),
+    rows: cases.flatMap(tc => clients.map(client => ({ ...tc, client, id: rowID(tc.name, client) }))),
   };
 }
 
@@ -53,13 +59,13 @@ export function parseComparisonErrors(output: string): string[] {
   return errors;
 }
 
-export function addRowErrors(result: RowResult, stage: Stage, errors: string[]) {
+export function addRowErrors<S extends string>(result: Pick<Execution<S>, "errors" | "stage">, stage: NoInfer<S>, errors: readonly string[]) {
   if (!errors.length) return;
   if (!result.errors.length) result.stage = stage;
   result.errors.push(...errors);
 }
 
-export function reconcile(rows: Row[], results: RowResult[]): string[] {
+export function reconcile(rows: readonly { id: string }[], results: readonly Pick<RowResult, "id" | "outcome" | "invoked">[]): string[] {
   const expected = new Set(rows.map(row => row.id));
   const seen = new Set<string>();
   const errors: string[] = [];
@@ -75,23 +81,56 @@ export function reconcile(rows: Row[], results: RowResult[]): string[] {
   return errors;
 }
 
-export async function runMatrix(rows: Row[], attempt: (row: Row) => Promise<RowResult>, signal: AbortSignal, record: (row: RowResult) => void = () => {}) {
-  const results: RowResult[] = [];
-  for (const row of rows) {
-    let result: RowResult;
-    if (signal.aborted) {
-      result = { ...row, outcome: "not-executed", stage: "harness", invoked: false, errors: ["run canceled before invocation"] };
-    } else {
-      try {
-        result = await attempt(row);
-      } catch (error) {
-        result = { ...row, outcome: "failed", stage: "harness", invoked: false, errors: [String(error)] };
-      }
+export function invokeClient(execution: Pick<Execution<string>, "invoked">, file: string, args: string[], options: Omit<NonNullable<Parameters<typeof command>[2]>, "onSpawn"> = {}) {
+  options.signal?.throwIfAborted();
+  return command(file, args, { ...options, onSpawn: () => { execution.invoked = true; } });
+}
+
+export async function runMatrix<R extends { id: string }, S extends string>(rows: readonly R[], {
+  signal, stage, attempt, record, unavailable,
+}: {
+  signal: AbortSignal;
+  stage: S;
+  attempt: (row: R, execution: Execution<NoInfer<S>>, index: number) => Promise<((result: R & Execution<S>) => void) | void>;
+  record?: (result: R & Execution<NoInfer<S>>) => void;
+  unavailable?: () => string | undefined;
+}) {
+  const results: (R & Execution<S>)[] = [];
+  const errors: string[] = [];
+  if (!rows.length || new Set(rows.map(row => row.id)).size !== rows.length) {
+    return { rows: results, errors: reconcile(rows, results) };
+  }
+  let recordFailure: string | undefined;
+  for (const [index, row] of rows.entries()) {
+    const execution: Execution<S> = { stage, invoked: false, outcome: "not-executed", errors: [] };
+    let save: ((result: R & Execution<S>) => void) | void = undefined;
+    const skip = recordFailure ?? unavailable?.() ?? (signal.aborted ? "run canceled before invocation" : undefined);
+    if (skip !== undefined) execution.errors.push(skip);
+    else {
+      try { save = await attempt(row, execution, index); }
+      catch (error) { addRowErrors(execution, execution.stage, [String(error)]); }
+      if (execution.errors.length) execution.outcome = "failed";
+      else if (execution.invoked) execution.outcome = "passed";
+      else execution.errors.push("client never invoked");
+    }
+    if (!save) delete execution.artifact;
+    const result = { ...row, ...execution };
+    try { save?.(result); }
+    catch (error) {
+      addRowErrors(result, stage, [`saving row evidence: ${error}`]);
+      if (result.outcome === "passed") result.outcome = "failed";
+      delete result.artifact;
     }
     results.push(result);
-    record(result);
+    if (!recordFailure) {
+      try { record?.(result); }
+      catch (error) {
+        recordFailure = `recording result ${row.id}: ${error}`;
+        errors.push(recordFailure);
+      }
+    }
   }
-  return results;
+  return { rows: results, errors: [...errors, ...reconcile(rows, results)] };
 }
 
 export function summarize(results: RowResult[]): string {

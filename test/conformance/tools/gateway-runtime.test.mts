@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { catalog, command, grafanaSettings, providerRejection, route, routePrefix, StackError, startStack, type Route, type Run } from "./gateway-runtime.mts";
+import { buildModuleEvidence, catalog, command, grafanaSettings, providerRejection, route, routePrefix, StackError, startStack, type Route, type Run } from "./gateway-runtime.mts";
 import { redactReplaySecrets } from "./gateway-native-replay.mts";
 
 test("commands fail on exit, timeout, cancellation and excessive output", async () => {
@@ -25,6 +25,27 @@ test("only a successfully spawned subprocess counts as a client invocation", asy
   assert.equal(invoked, 0);
   await assert.rejects(command(process.execPath, ["-e", "process.exit(7)"], { onSpawn }), /exited 7/);
   assert.equal(invoked, 1);
+});
+
+test("module evidence excludes executable and local replacement paths", () => {
+  const output = [
+    '"/private/tmp/tool \\"quoted\\"/driver"\tgo1.27.4',
+    "\tpath\tgithub.com/grafana/ai-sdk/test/conformance/cmd/gateway-client",
+    "\tmod\tgithub.com/grafana/ai-sdk/test/conformance\t(devel)",
+    "\tdep\tgithub.com/grafana/ai-sdk\tv0.1.0",
+    "\t=>\t/private/tmp/work tree\t(devel)\t",
+    "\tdep\texample.com/module\tv1.0.0",
+    "\t=>\texample.com/replacement\tv1.0.1\th1:checksum",
+    "\tbuild\t-ldflags=/private/tmp/compiler-args",
+    "\tbuild\tvcs.revision=abc",
+    "\tbuild\tGOOS=linux",
+  ].join("\n");
+  const evidence = buildModuleEvidence(output);
+  assert.doesNotMatch(evidence, /private\/tmp|quoted|work tree|ldflags/);
+  assert.match(evidence, /\t=>\t<local replacement>\t\(devel\)/);
+  assert.match(evidence, /example.com\/replacement\tv1.0.1/);
+  assert.match(evidence, /vcs.revision=abc/);
+  assert.match(evidence, /GOOS=linux/);
 });
 
 test("command captures UTF-8 across subprocess writes", async () => {
