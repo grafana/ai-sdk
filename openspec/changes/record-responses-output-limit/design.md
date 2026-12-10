@@ -1,0 +1,32 @@
+## Context
+
+The upstream provider fixture set has no recorded Responses stream ending in
+`response.incomplete`. The official OpenAI Node SDK can resolve a final response
+after missing an event, so `finalResponse()` alone cannot establish validity.
+
+## Goals / Non-Goals
+
+Prove one exact output-budget-limited model exchange and replay it without
+credentials. Do not add a route, a new required SDK matrix, or synthetic corpus
+inputs. A later mounted test can use the same capture with a different base URL
+and credential and apply its own route-specific comparison.
+
+## Decisions
+
+- Reuse the guarded official acquisition proxy and staging path. Admit one
+  fixed public request against the OpenAI Responses HTTPS path and check status,
+  SSE framing and completeness before publishing. The acquisition record binds
+  the version, request, SDK observation and exact native bytes by digest.
+- Compare an independently projected native SSE lifecycle with SDK iterator
+  events, text snapshot callbacks and its final typed response. An application
+  response can be `incomplete` while its HTTP exchange is complete. Zero
+  observed text does not become a synthetic text observation.
+- Make direct replay explicit and check the acquired fixture in the inventory
+  when present. No generated expectations can silently repair stale acquisition
+  evidence.
+
+## Risks / Trade-offs
+
+Unexpected provider event shapes are rejected rather than normalized into this
+single-case text profile. A provider or transport failure leaves no fixture;
+only a separately approved real call can supply the first acquisition.

@@ -31,8 +31,10 @@ import { convertToModelMessages, streamText, stepCountIs } from "ai";
 import { captureBedrockFixture } from "./bedrock-framing.mts";
 import { replayInputFiles } from "./replay.mts";
 import { acquisitionFiles, acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile, anthropicMessages, digest,
-  officialClientPin, officialProfile, officialProfileRoot, officialResponseLimit, officialStreamValues, officialUnaryValue, openAIChat,
-  type OfficialProtocol } from "./official-profile.mts";
+  officialClientPin, officialProfile, officialProfileRoot, officialResponseLimit, officialStreamValues, officialUnaryValue, openAIChat, openAIResponses,
+  responsesCase, responsesSelector, type OfficialProtocol } from "./official-profile.mts";
+import { captureIncompleteResponse, checkIncompleteResponse, rawIncompleteResponse, responsesConfig, responsesDirectory,
+  responsesRequest, verifyResponsesReferenceVersion } from "./responses-incomplete.mts";
 import {
   type RequestSnapshot,
   type TestCase,
@@ -97,6 +99,10 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
   const targetURL = new URL(target);
   if (targetURL.protocol !== "https:" && targetURL.protocol !== "http:") throw new Error("recording requires an HTTP(S) provider endpoint");
   const unary = operation === "generate";
+  const responses = official?.protocol.name === openAIResponses.name;
+  if (responses && (unary || !isDeepStrictEqual(official.protocol, openAIResponses))) {
+    throw new Error("Responses acquisition requires its fixed streaming HTTPS profile");
+  }
   if (unary && (!official || (provider !== "openai-compatible" && provider !== anthropicMessages.provider))) {
     throw new Error("unsupported official unary recording operation");
   }
@@ -137,6 +143,10 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
                 clientReq.headers.authorization !== `Bearer ${official.proxyToken}` || !isDeepStrictEqual(received, approved)) {
               throw new Error("official SDK request did not match the authorized request");
             }
+            if (responses && (currentIndex !== 0 || !isDeepStrictEqual(received, responsesRequest()) ||
+                clientReq.headers["x-api-key"] !== undefined || clientReq.headers["content-type"] !== "application/json")) {
+              throw new Error("Responses request did not match the public streaming profile");
+            }
             if (official.protocol.name === anthropicMessages.name && clientReq.headers["anthropic-beta"] !== undefined &&
                 !protocolHeaders.some(([name]) => name === "anthropic-beta")) {
               throw new Error("official Messages SDK sent an undeclared beta header");
@@ -148,7 +158,7 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
           }
           onRequest(currentIndex, normalizeRequestSnapshot(provider, { method: clientReq.method, url: clientReq.url, headers }, requestBody.toString("utf8")));
         } catch (err) {
-          errors.push(official ? "official Chat request failed local admission" : String(err));
+          errors.push(official ? `official ${responses ? "Responses" : "Chat"} request failed local admission` : String(err));
           clientRes.writeHead(400);
           clientRes.end("Invalid request snapshot");
           return;
@@ -263,12 +273,13 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
 }
 
 export function relayOfficialStream(upstream: IncomingMessage, sdk: ServerResponse, capture: (body: Buffer) => void, fail: (error: string) => void, terminal: OfficialProtocol["terminal"] = "done") {
+  const dialect = terminal === openAIResponses.terminal ? "Responses" : "Chat";
   const chunks: Buffer[] = [];
   let length = 0;
   upstream.on("data", (chunk: Buffer) => {
     length += chunk.length;
     if (length > officialResponseLimit) {
-      fail("official Chat response exceeded the capture limit");
+      fail(`official ${dialect} response exceeded the capture limit`);
       upstream.destroy();
       sdk.destroy();
       return;
@@ -283,7 +294,7 @@ export function relayOfficialStream(upstream: IncomingMessage, sdk: ServerRespon
       capture(body);
       sdk.end(body);
     } catch {
-      fail("official Chat stream did not complete native SSE capture");
+      fail(`official ${dialect} stream did not complete native SSE capture`);
       sdk.destroy();
     }
   });
@@ -891,6 +902,31 @@ async function recordOfficialMessages(selector: string | null, preflight: boolea
   });
 }
 
+export async function recordOfficialResponses(root: string, selector: string | null, preflight: boolean, apiKey: string | undefined) {
+  if (selector !== responsesSelector) throw new AcquisitionError(`official Responses recording requires one exact --scenario ${responsesSelector}`);
+  let dir: string;
+  try {
+    dir = responsesDirectory(root);
+    if (!lstatSync(join(dir, "config.yaml")).isFile() || !hasOnlyConfig(dir)) throw new Error("not a fresh regular config");
+  } catch {
+    throw new AcquisitionError("official Responses recording requires one fresh config-only case directory using regular paths");
+  }
+  const { configBytes, config } = readOfficialConfig(join(dir, "config.yaml"), preflight ? "" : apiKey ?? "");
+  if (!isDeepStrictEqual(config, responsesConfig)) throw new AcquisitionError("expected the approved Responses config");
+  const version = officialClientPin("openai");
+  verifyResponsesReferenceVersion(version);
+  const request = responsesRequest();
+  if (preflight) {
+    console.log(`Official Responses recording preflight passed: ${selector}; Node OpenAI ${version}; config sha256=${digest(configBytes)}; no request sent`);
+    return;
+  }
+  if (!apiKey?.trim()) throw new AcquisitionError("OPENAI_API_KEY is absent or empty");
+  await acquireOfficialCase({ tc: { dir, name: selector, provider: openAIResponses.provider }, configBytes, protocol: openAIResponses,
+    model: responsesConfig.model, apiKey, client: { name: "openai-node", version }, operation: "stream", count: 1,
+    execute: invoke => invoke(request, captureIncompleteResponse),
+  });
+}
+
 type OfficialDriver<T> = (input: { baseURL: string; token: string; request: Record<string, unknown> }, signal: AbortSignal) => Promise<T>;
 type OfficialInvoke = <T extends { completed: boolean }>(request: Record<string, unknown>, driver: OfficialDriver<T>) => Promise<T>;
 
@@ -923,7 +959,10 @@ export async function acquireOfficialCase({ tc, configBytes, protocol, model, ap
     if (approved.length >= count) throw new AcquisitionError("official SDK exceeded the declared exchange count");
     assertPublicRecordingContent(request, secrets);
     approved.push(request);
-    const result = await driver({ baseURL: `http://127.0.0.1:${proxy.port}${protocol.sdkBasePath ?? "/v1/"}`, token: proxyToken, request }, signal);
+    const result = await driver({ baseURL: `http://127.0.0.1:${proxy.port}${protocol.sdkBasePath ?? "/v1/"}`, token: proxyToken, request }, signal)
+      .catch(error => {
+        if (protocol.name !== openAIResponses.name) throw error;
+      });
     const status = proxy.providerStatus;
     if (status === 401 || status === 403) throw new AcquisitionError(`Provider rejected authentication or access (HTTP ${status})`);
     if (status === 429) throw new AcquisitionError("Provider rejected the request due to quota or rate limiting (HTTP 429)");
@@ -933,12 +972,19 @@ export async function acquireOfficialCase({ tc, configBytes, protocol, model, ap
       throw new AcquisitionError(transport ?? "official capture failed proxy validation; no evidence published");
     }
     const response = responses.get(approved.length - 1);
-    if (!result.completed || status !== 200 || !response) {
+    if (!result?.completed || status !== 200 || !response) {
       throw new AcquisitionError("official SDK did not complete a live native exchange");
     }
     assertPublicRecordingContent(response.toString("utf8"), secrets);
     assertPublicRecordingContent(operation === "generate" ? officialUnaryValue(response, protocol.terminal) : officialStreamValues(response, protocol.terminal), secrets);
     assertPublicRecordingContent(result, secrets);
+    if (protocol.name === openAIResponses.name) {
+      try {
+        if (!isDeepStrictEqual(checkIncompleteResponse(result), rawIncompleteResponse(response))) throw new Error("different observations");
+      } catch {
+        throw new AcquisitionError("official Responses SDK and native incomplete stream failed semantic validation; no evidence published");
+      }
+    }
     return result;
   }).finally(async () => {
     try { await proxy.close(); }
@@ -950,11 +996,11 @@ export async function acquireOfficialCase({ tc, configBytes, protocol, model, ap
     }
   });
   if (proxy.requestCount !== count || responses.size !== count || requests.size !== count) {
-    throw new AcquisitionError("official Chat capture did not complete exactly the declared native exchanges");
+    throw new AcquisitionError(`official ${protocol.name === openAIResponses.name ? "Responses" : "Chat"} capture did not complete exactly the declared native exchanges`);
   }
   const inputs = Array.from({ length: count }, (_, index) => {
     const input = responses.get(index);
-    if (!input?.toString("utf8").trim() || !requests.get(index)) throw new AcquisitionError("official Chat native exchange was incomplete");
+    if (!input?.toString("utf8").trim() || !requests.get(index)) throw new AcquisitionError(`official ${protocol.name === openAIResponses.name ? "Responses" : "Chat"} native exchange was incomplete`);
     const name = operation === "generate" ? "input.response.json" : count > 1 ? `input-${index + 1}.sse` : "input.sse";
     return [name, input] as const;
   });
@@ -992,6 +1038,18 @@ async function main() {
     throw new AcquisitionError("explicit recording profile differs from CONFORMANCE_PROFILE");
   }
   const scenarioFilter = values.scenario ?? null;
+  if (values.profile === openAIResponses.name || envProfile === openAIResponses.name) {
+    if (values.profile !== openAIResponses.name) throw new AcquisitionError("official Responses recording requires --profile openai-responses");
+    try { await recordOfficialResponses(CONFORMANCE_ROOT, scenarioFilter, values.preflight === true, process.env.OPENAI_API_KEY); }
+    catch (error) {
+      console.error(error instanceof AcquisitionError ? error.message : "official Responses recording failed validation or setup; no evidence authorized");
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (scenarioFilter === responsesSelector || scenarioFilter === responsesCase) {
+    throw new AcquisitionError("official Responses recording requires --profile openai-responses");
+  }
   const profileRoot = officialProfileRoot(CONFORMANCE_ROOT);
   if (values.profile === undefined && envProfile === undefined && scenarioFilter !== null &&
       existsSync(join(profileRoot, "openai-compatible", "recorded"))) {

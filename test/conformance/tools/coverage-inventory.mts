@@ -9,7 +9,8 @@ import { parse as parseYaml } from "yaml";
 import { listProviderInputFiles } from "./fixture-inventory.mts";
 import { loadChatCase, loadChatExpectation } from "./gateway-inbound-scenarios.mts";
 import { loadMessagesCase, loadMessagesExpectation } from "./gateway-messages-fixtures.mts";
-import { officialProfileRoot } from "./official-profile.mts";
+import { officialProfileRoot, responsesCase } from "./official-profile.mts";
+import { loadResponsesCase } from "./responses-incomplete.mts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..", "..", "..");
@@ -100,7 +101,7 @@ function verifyReleaseCommit(root: string, release: ReturnType<typeof providerFi
 function listConfigDirs(root: string, errors: string[]): string[] {
   const dirs: string[] = [];
   const inboundRoot = officialProfileRoot(root);
-  const inboundCases = ["openai-compatible", "anthropic"].map(provider => join(inboundRoot, provider, "recorded"));
+  const inboundCases = ["openai-compatible", "anthropic", "openai"].map(provider => join(inboundRoot, provider, "recorded"));
   function walk(dir: string): void {
     for (const entry of readdirSync(dir)) {
       const path = join(dir, entry);
@@ -302,9 +303,11 @@ export function checkFixtureEvidence(root: string, version: string, messagesVers
   const inboundRoot = officialProfileRoot(root);
   const chatCases = join(inboundRoot, "openai-compatible", "recorded");
   const messagesCases = join(inboundRoot, "anthropic", "recorded");
+  const responsesCaseDir = join(inboundRoot, "openai", "recorded", responsesCase);
   let expectedObjects = 0;
   let inboundCount = 0;
   let messagesInboundCount = 0;
+  let directResponsesCount = 0;
 
   for (const dir of listConfigDirs(root, errors)) {
     const rel = relative(root, dir);
@@ -319,6 +322,9 @@ export function checkFixtureEvidence(root: string, version: string, messagesVers
           if (!messagesVersion) throw new Error("missing official Messages SDK audit pin");
           const recording = loadMessagesCase({ name: `anthropic/recorded/${basename(dir)}`, dir, provider: "anthropic" }, messagesVersion);
           loadMessagesExpectation(recording, messagesVersion);
+        } else if (dir === responsesCaseDir) {
+          loadResponsesCase(root, version);
+          directResponsesCount++;
         } else errors.push(`${rel} has no recognized inbound acquisition profile`);
       } catch (error) {
         errors.push(`${rel}: ${error}`);
@@ -346,12 +352,13 @@ export function checkFixtureEvidence(root: string, version: string, messagesVers
 
   if (!inboundCount) errors.push("no recorded inbound Chat cases");
   if (messagesVersion && !messagesInboundCount) errors.push("no recorded inbound Messages cases");
-  return { errors, providerCounts, expectedObjects, inboundCount, messagesInboundCount };
+  return { errors, providerCounts, expectedObjects, inboundCount, messagesInboundCount, directResponsesCount };
 }
 
 function main(): void {
   const deps = JSON.parse(readFileSync(join(__dirname, "package.json"), "utf8")).dependencies;
-  const { errors, providerCounts, expectedObjects, inboundCount, messagesInboundCount } = checkFixtureEvidence(conformanceRoot, deps.openai, deps["@anthropic-ai/sdk"]);
+  const { errors, providerCounts, expectedObjects, inboundCount, messagesInboundCount, directResponsesCount } =
+    checkFixtureEvidence(conformanceRoot, deps.openai, deps["@anthropic-ai/sdk"]);
   errors.push(...checkProviderInventories(conformanceRoot, upstreamRoot()));
   for (const [provider, count] of [...providerCounts.entries()].sort()) {
     console.log(`parity coverage: ${provider} fixtures=${count}`);
@@ -359,6 +366,7 @@ function main(): void {
   console.log(`parity coverage: structured-output fixtures=${expectedObjects}`);
   console.log(`parity coverage: mounted inbound Chat fixtures=${inboundCount}`);
   console.log(`parity coverage: mounted inbound Messages fixtures=${messagesInboundCount}`);
+  console.log(`parity coverage: direct Responses acquisitions=${directResponsesCount}`);
 
   if (errors.length > 0) {
     for (const error of errors) {

@@ -2,9 +2,14 @@
 
 import { resolve } from "node:path";
 import { main as generateFixtures } from "./generate-fixtures.mts";
-import { anthropicMessages, officialProfile, officialProfileRoot } from "./official-profile.mts";
+import { anthropicMessages, officialProfile, officialProfileRoot, openAIResponses, responsesCase, responsesSelector } from "./official-profile.mts";
 
 async function main() {
+  const selectors = [process.env.SCENARIO, ...process.argv.slice(2)];
+  if (process.env.CONFORMANCE_PROFILE === openAIResponses.name || selectors.includes(openAIResponses.name) ||
+      selectors.some(value => value === responsesSelector || value === responsesCase)) {
+    throw new Error("Responses does not generate expectations; use replay:responses-incomplete to check its acquisition");
+  }
   if (!officialProfile()) return generateFixtures();
 
   const index = process.argv.indexOf("--scenario");

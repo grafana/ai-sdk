@@ -15,7 +15,9 @@
     "gateway:conformance": "tsx gateway-conformance.mts",
     "gateway:compatibility-preview": "tsx gateway-compatibility-preview.mts",
     "generate": "tsx generate.mts",
-    "record": "tsx record.mts"
+    "record": "tsx record.mts",
+    "replay:responses-incomplete": "tsx replay-responses-incomplete.mts",
+    "test:responses-incomplete": "tsx --test responses-incomplete-acquisition.test.mts"
   },
   "dependencies": {
     "@ai-sdk/amazon-bedrock": "5.0.160",

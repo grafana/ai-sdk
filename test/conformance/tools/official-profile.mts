@@ -9,7 +9,7 @@ export interface OfficialProtocol {
   origin: string;
   path: string;
   credential: "authorization" | "x-api-key";
-  terminal: "done" | "message_stop";
+  terminal: "done" | "message_stop" | "response.incomplete";
   sdkBasePath?: string;
   requestHeaders?: Readonly<Record<string, string>>;
 }
@@ -33,6 +33,18 @@ export const anthropicMessages = {
   sdkBasePath: "/",
   requestHeaders: { "anthropic-version": "2023-06-01" },
 } satisfies OfficialProtocol;
+
+export const openAIResponses = Object.freeze({
+  name: "openai-responses",
+  provider: "openai",
+  origin: "https://api.openai.com",
+  path: "/v1/responses",
+  credential: "authorization",
+  terminal: "response.incomplete",
+} satisfies OfficialProtocol);
+
+export const responsesCase = "responses-max-output-tokens";
+export const responsesSelector = `openai/recorded/${responsesCase}`;
 
 export const profile = openAIChat.name;
 export const acquisitionRequestFile = "recorded-requests.jsonl";
@@ -65,19 +77,22 @@ export function officialStreamValues(body: Buffer, terminal: OfficialProtocol["t
   if (body.length > officialResponseLimit) throw new Error("official SSE response exceeded the capture limit");
   const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body);
   const blocks = text.split(/\r?\n\r?\n/);
-  const dialect = terminal === "done" ? "Chat" : "Messages";
+  const dialect = terminal === "done" ? "Chat" : terminal === "message_stop" ? "Messages" : "Responses";
   if (/\r(?!\n)|(?:^|\n)\uFEFF/.test(text) || blocks.pop() !== "") throw new Error(`unsupported ${dialect} SSE framing`);
-  const messagesEvents: string[] = [];
+  const namedEvents: string[] = [];
   const data = blocks.flatMap(block => {
     const lines = block.split(/\r?\n/);
     const fields = lines.filter(line => line === "data" || line.startsWith("data:"));
-    if (!fields.length) return [];
+    const names = lines.filter(line => line === "event" || line.startsWith("event:"));
+    if (!fields.length) {
+      if (terminal === "response.incomplete" && names.length) throw new Error("Responses SSE event has no data");
+      return [];
+    }
     if (fields.length !== 1 || !fields[0].startsWith("data: ")) throw new Error(`unsupported ${dialect} SSE data event`);
-    if (terminal === "message_stop") {
-      const names = lines.filter(line => line === "event" || line.startsWith("event:"));
+    if (terminal !== "done") {
       const name = names[0]?.slice(6).replace(/^ /, "");
-      if (names.length !== 1 || !name) throw new Error("expected one named Messages SSE event");
-      messagesEvents.push(name);
+      if (names.length !== 1 || !name) throw new Error(`expected one named ${dialect} SSE event`);
+      namedEvents.push(name);
     }
     return [fields[0].slice(6)];
   });
@@ -93,8 +108,8 @@ export function officialStreamValues(body: Buffer, terminal: OfficialProtocol["t
   }
   const values: unknown[] = data.map((line, index) => {
     const value: unknown = JSON.parse(line);
-    if (!value || typeof value !== "object" || !("type" in value) || value.type !== messagesEvents[index]) {
-      throw new Error("Messages SSE event name differs from its payload type");
+    if (!value || typeof value !== "object" || !("type" in value) || value.type !== namedEvents[index]) {
+      throw new Error(`${dialect} SSE event name differs from its payload type`);
     }
     return value;
   });
@@ -106,6 +121,7 @@ export function officialStreamValues(body: Buffer, terminal: OfficialProtocol["t
 }
 
 export function officialUnaryValue(body: Buffer, terminal: OfficialProtocol["terminal"] = "done"): unknown {
+  if (terminal === "response.incomplete") throw new Error("official Responses acquisition is stream-only");
   if (body.length > officialResponseLimit) throw new Error("official unary response exceeded the capture limit");
   const value = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body));
   if (terminal === "message_stop") {

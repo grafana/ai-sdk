@@ -584,6 +584,51 @@ The recorder still takes provider output, argument values and call IDs from
 the real SDK. A different stop reason, missing call or premature text reply
 does not satisfy a declared case.
 
+## Direct OpenAI Responses acquisition
+
+`openai-responses` is an opt-in, direct-only profile. It does not mount or test
+an inbound Gateway route. It observes one output-limited `gpt-4.1-mini`
+stream with the pinned OpenAI Node SDK and preserves the original SSE bytes.
+A complete HTTP response must carry a final `response.incomplete` event with
+`incomplete_details.reason: max_output_tokens`; a truncated HTTP response or
+stream without that event is not evidence. The recorded SDK observation includes
+ordered events, typed status, usage, and only the interim text actually observed.
+
+For an approved acquisition, install test dependencies without credentials.
+In a fresh `test/conformance/testdata/inbound/openai/recorded/responses-max-output-tokens/`
+case directory, the only entry must be a regular `config.yaml` with this content:
+
+```yaml
+model: gpt-4.1-mini
+prompt: "Write a numbered list of 100 different colors, one color per line. Do not summarize or stop early."
+maxRetries: 0
+```
+
+Run the exact preflight without a key:
+
+```bash
+mise run record-conformance -- --profile openai-responses \
+  --scenario openai/recorded/responses-max-output-tokens --preflight
+```
+
+Only for an authorized acquisition, provide `OPENAI_API_KEY` to that same command
+with `--preflight` removed. It admits one HTTPS POST to `api.openai.com/v1/responses`,
+sets `store: false` and `max_output_tokens: 16`, and does not retry or follow
+redirects. The recorder writes nothing on rejection and refuses to overwrite
+an acquisition. The native request snapshot redacts the Authorization header.
+
+After acquisition, replay and check freshness without credentials:
+
+```bash
+pnpm --filter @ai-sdk/conformance-tools replay:responses-incomplete
+```
+
+This checks the acquisition hashes, pinned SDK, exact native request, and native
+SSE against an independent SDK replay. It fails if the acquisition is absent or
+stale; there is no generated expectation to refresh. The general fixture
+inventory audits this directory when present. The replay is not part of the
+required mounted Chat/Messages matrix.
+
 ## Structure
 
 ```text
