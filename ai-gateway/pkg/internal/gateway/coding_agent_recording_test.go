@@ -134,7 +134,10 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, body)
 		return body
 	}
-	assert.Equal(t, wire(nil), wire(http.Header{openSession: {nativeID}, piSession: {nativeID}, piMarker: {"pi"}}))
+	wireControl := wire(nil)
+	for _, hint := range []http.Header{open, pi} {
+		assert.Equal(t, wireControl, wire(hint))
+	}
 	call("1", "other", primary, claude, false, false)
 	call("1", "team", account(accountID, "wrong-uid-canary", "1"), claude, false, false)
 	call("1", "team", account(accountID+1, "miss-uid-canary", "1"), claude, false, false)
@@ -167,7 +170,7 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 		flushRecording(t, h, "1")
 		recv.mu.Lock()
 		defer recv.mu.Unlock()
-		return len(recv.spans["1"]) == 17
+		return len(recv.spans["1"]) == 18
 	}, 5*time.Second, 20*time.Millisecond)
 	flushRecording(t, h, "2")
 	select {
@@ -228,7 +231,7 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 			}
 		}
 	}
-	assert.Equal(t, 5, generics)
+	assert.Equal(t, 6, generics)
 	want := map[observation]int{}
 	for _, tc := range []struct {
 		stack, catalog, uid, owner string
@@ -254,7 +257,10 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 	assert.Equal(t, want, observed)
 	assert.EqualValues(t, 1, recv.durations["1"]["canceled"])
 	type series struct{ agent, tokenType string }
-	type measured struct{ count, sum uint64 }
+	type measured struct {
+		count uint64
+		sum   float64
+	}
 	for _, stack := range []string{"1", "2"} {
 		got := map[series]measured{}
 		for _, point := range recv.tokenMetrics[stack] {
@@ -273,12 +279,12 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 			}
 			key := series{agent, prom["gen_ai_token_type"]}
 			assert.NotContains(t, got, key)
-			got[key] = measured{point.GetCount(), uint64(point.GetSum())}
+			got[key] = measured{point.GetCount(), point.GetSum()}
 		}
 		want := map[series]measured{{"claude-code", "input"}: {1, 1}, {"claude-code", "output"}: {1, 1}}
 		if stack == "1" {
 			want = map[series]measured{
-				{"", "input"}: {5, 5}, {"", "output"}: {5, 6},
+				{"", "input"}: {6, 6}, {"", "output"}: {6, 7},
 				{"claude-code", "input"}: {8, 8}, {"claude-code", "output"}: {7, 8},
 				{"opencode", "input"}: {2, 2}, {"opencode", "output"}: {2, 3},
 				{"pi", "input"}: {2, 2}, {"pi", "output"}: {2, 3},

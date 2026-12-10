@@ -6,4 +6,4 @@
 ## 2. Verify
 
 - [x] 2.1 Test ingress, auth, isolation, unary and stream outcomes, fallback, cancellation and exported signals.
-- [ ] 2.2 Update the architecture and glossary; validate pinned upstream parity and review the exact candidate.
+- [x] 2.2 Update the architecture and glossary; validate pinned upstream parity and review the exact candidate.

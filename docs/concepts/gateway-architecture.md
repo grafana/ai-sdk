@@ -300,6 +300,7 @@ sequenceDiagram
    Chat Completions accepts `x-opencode-session-id` for OpenCode or
    `x-session-affinity` with the exact `X-Grafana-Coding-Agent: pi` marker.
    A request class alone does not enable grouping or identify a user turn.
+   A call with both valid Chat Completions profiles stays generic.
    The validated snapshot stays in private Go context; raw hints do not enter
    provider requests, public extension data or telemetry. The local app-SDK
    mount does not enforce Grafana's catalog RBAC or prove deployed header

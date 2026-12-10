@@ -32,7 +32,7 @@ The `metadata-only-v3` customer profile SHALL attribute authorized named-catalog
 
 - **WHEN** catalog Messages receives a valid Claude Code session header or catalog Chat Completions receives a valid OpenCode session header or Pi session-affinity header with the exact Pi marker
 - **THEN** customer generations carry a hashed session and closed agent name, with `claude-code/subagent` only for the recognized Claude subagent class
-- **AND** missing or invalid session evidence leaves a generic call-only generation
+- **AND** missing or invalid session evidence, or competing valid OpenCode and Pi profiles on the same call, leaves a generic call-only generation
 
 #### Scenario: Session isolation
 
