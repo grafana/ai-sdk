@@ -32,10 +32,11 @@ test("ProviderWire keeps malformed output evidence without inventing capture or 
       rmSync(operations, { force: true });
       const controller = new AbortController();
       const visited: string[] = [];
+      const replayErrors: string[] = [];
       const session: ReplaySession = {
         requestCount: 0, requests: [],
         get errors() {
-          return existsSync(operations) && readFileSync(operations, "utf8").includes("compare") ? ["late replay error"] : [];
+          return existsSync(operations) && readFileSync(operations, "utf8").includes("compare") ? [...replayErrors, "late replay error"] : replayErrors;
         },
       };
       const replay: ReplayServer = {
@@ -44,6 +45,7 @@ test("ProviderWire keeps malformed output evidence without inventing capture or 
         deactivate: () => {
           visited.push("deactivate");
           if (scenario === "malformed") throw new Error("deactivate failed");
+          if (scenario === "missing") replayErrors.push("replay consumed 0 of 2 inputs");
         },
         close: async () => {},
       };
@@ -86,8 +88,9 @@ test("ProviderWire keeps malformed output evidence without inventing capture or 
         assert.equal(attempted, "");
         assert.deepEqual(visited, scenario === "missing" ? ["activate", "deactivate"] : []);
         assert.equal(result.outcome, "not-executed");
-        assert.equal(result.errors.length, 1);
+        assert.equal(result.stage, scenario === "missing" ? "execution" : "harness");
         assert.match(result.errors[0], scenario === "missing" ? /ENOENT/ : /canceled before SDK spawn/);
+        assert.deepEqual(result.errors.slice(1), scenario === "missing" ? ["replay consumed 0 of 2 inputs"] : []);
         assert.equal("driverOutput" in evidence, false);
       }
     });
