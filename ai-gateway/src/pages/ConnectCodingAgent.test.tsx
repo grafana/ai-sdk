@@ -323,6 +323,9 @@ test.each([
     expect.stringMatching(new RegExp(`connect-coding-agents\\.md#${anchor}$`))
   );
   expect(screen.queryByRole('button', { name: `Copy ${agent} configuration` })).not.toBeInTheDocument();
+  if (agent === 'Pi') {
+    await copy('Pi token export', "export GRAFANA_AI_GATEWAY_TOKEN='example-token'");
+  }
 
   fireEvent.click(screen.getByRole('radio', { name: 'Claude Code' }));
   expect(screen.queryByRole('link', { name: 'add a served model ID manually' })).not.toBeInTheDocument();

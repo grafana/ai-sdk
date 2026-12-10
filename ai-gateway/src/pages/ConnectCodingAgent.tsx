@@ -20,7 +20,7 @@ import { CodeSnippet } from '../components/CodeSnippet/CodeSnippet';
 import { CatalogPicker, CatalogSelection } from '../components/ConnectAgent/CatalogPicker';
 import { ClaudeCodeSetup, StartClaudeCode } from '../components/ConnectAgent/ClaudeCodeSetup';
 import { OpenCodeSetup } from '../components/ConnectAgent/OpenCodeSetup';
-import { PiSetup, StartPi } from '../components/ConnectAgent/PiSetup';
+import { PiSetup, PiTokenExport, StartPi } from '../components/ConnectAgent/PiSetup';
 import { useCodingAgentKey } from '../components/ConnectAgent/useCodingAgentKey';
 import { AccountUnusableAlert, YourKey } from '../components/ConnectAgent/YourKey';
 import { SetupStep } from '../components/SetupStep/SetupStep';
@@ -189,13 +189,16 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
         </SetupStep>
         <SetupStep index={4} title={`Configure ${agentName}`} headingElement="h2">
           {missingModels ? (
-            <Text color="secondary">
-              This catalog has no configured model to copy;{' '}
-              <TextLink href={isPi ? LINKS.piManualModel : LINKS.openCodeManualModel} external>
-                add a served model ID manually
-              </TextLink>
-              .
-            </Text>
+            <>
+              <Text color="secondary">
+                This catalog has no configured model to copy;{' '}
+                <TextLink href={isPi ? LINKS.piManualModel : LINKS.openCodeManualModel} external>
+                  add a served model ID manually
+                </TextLink>
+                .
+              </Text>
+              {isPi && token && <PiTokenExport token={token} />}
+            </>
           ) : catalog && catalogURL && token ? (
             isOpenCode ? (
               <OpenCodeSetup catalogURL={catalogURL} models={catalog.models} token={token} />

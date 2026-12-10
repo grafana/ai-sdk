@@ -29,3 +29,4 @@ The page SHALL offer Pi JSON in the native `models.json` provider format for Cha
 
 - **WHEN** the selected catalog has no configured model entries
 - **THEN** the page SHALL link to instructions for adding a served model ID manually instead of generating a placeholder configuration
+- **AND** if a token is available, the page SHALL still offer its shell export

@@ -28,15 +28,23 @@ export function PiSetup({ catalogURL, models, token }: Props) {
 
   return (
     <Stack direction="column" gap={1}>
-      <Text element="p">
-        Set this variable in the shell that starts Pi, or in your personal shell profile. Never commit the export.
-      </Text>
-      <CodeSnippet code={gatewayTokenExport(token)} label="Pi token export" wrap />
+      <PiTokenExport token={token} />
       <Text element="p">
         Merge this provider into <code>~/.pi/agent/models.json</code>. Replace just this provider if it already exists.
       </Text>
       <CodeSnippet code={settings} label="Pi configuration" wrap />
     </Stack>
+  );
+}
+
+export function PiTokenExport({ token }: { token: string }) {
+  return (
+    <>
+      <Text element="p">
+        Set this variable in the shell that starts Pi, or in your personal shell profile. Never commit the export.
+      </Text>
+      <CodeSnippet code={gatewayTokenExport(token)} label="Pi token export" wrap />
+    </>
   );
 }
 

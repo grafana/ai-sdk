@@ -122,8 +122,7 @@ These instructions use Pi 1.8.0.
 2. Merge the copied `grafana-ai-gateway` provider into `~/.pi/agent/models.json`.
    Keep the literal `$GRAFANA_AI_GATEWAY_TOKEN` in the JSON. When changing
    catalogs, replace just that provider block.
-3. Run `pi` and use `/model` to choose a Grafana AI Gateway model, or run
-   `pi --model grafana-ai-gateway/<model-id>` with the catalog model ID.
+3. Run `pi` and use `/model` to choose a Grafana AI Gateway model.
 
 Pi uses Chat Completions and doesn't discover models for this custom provider.
 If the list changes, copy the configuration again. To undo the setup, remove
@@ -132,8 +131,8 @@ the provider and, if no other agent uses it, remove the export.
 ### Add a served model ID manually in Pi
 
 For a catalog with no configured models, ask its owner for a served model ID.
-Copy the catalog URL from **AI Gateway → Overview** and append `/v1`. Set the
-same environment variable and add this provider to your `models.json`:
+Copy the catalog URL from **AI Gateway → Overview** and append `/v1`. Use the
+page's token export and add this provider to your `models.json`:
 
 ```json
 {
