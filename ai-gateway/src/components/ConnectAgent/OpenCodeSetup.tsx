@@ -20,14 +20,16 @@ export function OpenCodeSetup({ catalogURL, models, token }: Props) {
         'grafana-ai-gateway': {
           name: 'Grafana AI Gateway',
           package: '@opencode/ai/providers/openai-compatible',
-          settings: { baseURL: `${catalogURL}/v1`, apiKey: `{env:${TOKEN_ENV}}` },
+          settings: { baseURL: `${catalogURL}/v1`, apiKey: null },
           models: Object.fromEntries(models.map(({ id, name }) => [id, { name }])),
         },
       },
     },
     null,
     2
-  );
+  )
+    .replace(/\{(?=(env|file):)/g, '\\u007b')
+    .replace('"apiKey": null', `"apiKey": "{env:${TOKEN_ENV}}"`);
 
   return (
     <Stack direction="column" gap={1}>
