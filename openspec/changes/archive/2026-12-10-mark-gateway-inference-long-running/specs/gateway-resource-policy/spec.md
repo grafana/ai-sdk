@@ -7,7 +7,7 @@ The "Limits" section of `ai-gateway/README.md` SHALL list, for operators, each l
 - **WHEN** an operator reads the Limits section
 - **THEN** it SHALL list the Gateway's inference request budget, provider attempt bound, non-streamed response size, response-header timeout, redirect rejection, stream idle limit, and the operator and stack catalog limits
 - **AND** it SHALL list Grafana's 60-second route timeout, request size and concurrency, and the container memory limit
-- **AND** it SHALL explain that, where Grafana's ordinary in-flight request filters are enabled, marked operations bypass those filters
+- **AND** it SHALL explain that marked inference operations bypass ordinary in-flight request filters on Grafana 13.4 or later where those filters are enabled
 - **AND** it SHALL distinguish Grafana 13.4 or later, which omits the route timeout on marked inference operations, from older supported versions, which retain it for both unary and streaming requests
 - **AND** it SHALL explain that the Gateway's absolute inference budget still applies even without a host deadline
 - **AND** it SHALL state that a request reaching Grafana's route timeout is recorded as canceled in Gateway logs and metrics, that the Gateway separately records its own budget expiry, and that the termination grace period must exceed the effective request bound
