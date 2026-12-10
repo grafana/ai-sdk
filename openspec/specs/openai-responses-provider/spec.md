@@ -1130,6 +1130,31 @@ Tool-call input strings that the OpenAI Responses adapter builds from structured
 - **WHEN** a local shell call completes
 - **THEN** its action SHALL serialize `type`, `command`, then any of `env`, `timeoutMs`, `user` and `workingDirectory`
 
+### Requirement: Streamed code interpreter and apply-patch arguments
+
+The adapter SHALL JSON-escape string fragments when building input deltas for
+code interpreter and apply-patch, including container IDs, patch call IDs and
+paths. For a consistent provider event sequence, the concatenated deltas SHALL
+decode to the same arguments as the final tool call. Nonempty code or diff
+fragments SHALL stream before the end of input.
+
+#### Scenario: Completion supplies the whole code or diff
+
+- **WHEN** an input starts but no nonempty code or diff delta arrives before the completion event supplies the field
+- **THEN** the adapter emits the escaped completed field before closing the input and publishing the call
+
+#### Scenario: Provider completion disagrees with earlier deltas
+
+- **WHEN** the provider supplies completed arguments that contradict already published fragments
+- **THEN** the completed provider value remains authoritative for the tool call
+- **AND** append-only input deltas are not replayed, repaired or treated as final arguments
+
+#### Scenario: Code interpreter completes before its output item
+
+- **WHEN** the code interpreter's code-completion event arrives before item completion
+- **THEN** the call uses that code and the container ID from item start, and the later item completion publishes the result without revising the call
+- **AND** if code completion is absent, item completion supplies the final code and, when present, the final container ID
+
 ### Requirement: Streaming finish reports the created response ID
 
 The streaming finish part SHALL report the response ID from `response.created` as `responseId` provider metadata, even when a later event carries a different ID.

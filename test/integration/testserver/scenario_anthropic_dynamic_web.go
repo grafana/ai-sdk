@@ -31,7 +31,10 @@ event: content_block_start
 data: {"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"code-1","name":"code_execution","input":{}}}
 
 event: content_block_delta
-data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":" {\n\"code\""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":" : \"print(\\\"snowman ☃\\\")\\n\"} "}}
 
 event: content_block_stop
 data: {"type":"content_block_stop","index":0}
