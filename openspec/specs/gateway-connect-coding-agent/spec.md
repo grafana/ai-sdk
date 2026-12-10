@@ -61,7 +61,7 @@ The page SHALL offer copyable shell exports and a `~/.claude/settings.json` envi
 
 ### Requirement: Copy OpenCode configuration
 
-The page SHALL offer OpenCode JSON in the native provider format for Chat Completions at the selected catalog URL plus `/v1`. The JSON SHALL reference the Gateway token through an environment variable, never include its value, and list the selected catalog's configured model IDs and display names. The page SHALL offer a separate copyable token export.
+The page SHALL offer OpenCode JSON in the native provider format for Chat Completions at the selected catalog URL plus `/v1`. The JSON SHALL reference the Gateway token through an environment variable, never include its value, and list the selected catalog's configured model IDs and display names as literal data, not config substitutions. The page SHALL offer a separate copyable token export.
 
 #### Scenario: Start with a configured catalog model
 
