@@ -21,7 +21,7 @@
 - [x] 4.2 Add a tool call and continuation scenario (the Anthropic fake has a tool use mode)
 - [x] 4.3 Add the credential isolation scenario; verify the fake provider never records the inbound token
 - [x] 4.4 Add the incremental streaming scenario and caller cancel reaching the provider; verify the provider request is canceled
-- [ ] 4.5 Exercise the route deadline with the host's real 60 second limit; the in-process host sets no such deadline, so this needs a decision
+- [x] 4.5 Exercise the route deadline through the host's RouteDeadline setting (300ms, not the real 60 seconds, the same code path): provider request is canceled before output and mid stream; a mid stream deadline currently ends the stream without a terminal event, which waits on the #1171 termination design
 - [ ] 4.6 Add a Node `openai` client scenario through the test host; verify `mise run test-openai-responses-codec` or its route counterpart passes
 
 ## 5. Documentation

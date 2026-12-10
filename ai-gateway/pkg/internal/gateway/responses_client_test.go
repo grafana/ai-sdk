@@ -3,6 +3,7 @@ package gateway
 import (
 	"bufio"
 	"context"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -174,4 +175,55 @@ func TestResponses_ToolCallAndContinuation(t *testing.T) {
 	assert.Contains(t, last, `"type":"tool_use"`)
 	assert.Contains(t, last, `"type":"tool_result"`)
 	assert.Contains(t, last, "sunny, 21C")
+}
+
+func TestResponses_RouteDeadlineEndsTheModelCall(t *testing.T) {
+	const routeDeadline = 300 * time.Millisecond
+	post := func(h *harness, body string) (*http.Response, error) {
+		token := h.host.AddServiceAccount("responses-deadline", testNamespace)
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.url("v1/responses"), strings.NewReader(body))
+		require.NoError(t, err)
+		request.Header.Set("Content-Type", "application/json")
+		bearer(token)(request)
+		return http.DefaultClient.Do(request)
+	}
+
+	for _, stream := range []string{"false", "true"} {
+		t.Run("before output/stream="+stream, func(t *testing.T) {
+			h := newHarnessWithOptions(t, platformhost.TopologySelfHosted, harnessOptions{routeDeadline: routeDeadline})
+			h.anthropic.block.Store(true)
+			start := time.Now()
+			response, err := post(h, `{"model":"public","input":"hi","store":false,"stream":`+stream+`,"max_output_tokens":16}`)
+			if err == nil {
+				_, _ = io.Copy(io.Discard, response.Body)
+				_ = response.Body.Close()
+				assert.NotEqual(t, http.StatusOK, response.StatusCode)
+			}
+			select {
+			case err := <-h.anthropic.blocked:
+				require.Error(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("route deadline did not cancel the provider request")
+			}
+			assert.GreaterOrEqual(t, time.Since(start), routeDeadline)
+			assert.Less(t, time.Since(start), 5*time.Second)
+		})
+	}
+
+	t.Run("mid stream", func(t *testing.T) {
+		h := newHarnessWithOptions(t, platformhost.TopologySelfHosted, harnessOptions{routeDeadline: routeDeadline})
+		release := h.anthropic.hold()
+		defer close(release)
+		response, err := post(h, `{"model":"public","input":"hi","store":false,"stream":true,"max_output_tokens":16}`)
+		require.NoError(t, err)
+		defer response.Body.Close()
+		body, _ := io.ReadAll(response.Body)
+		select {
+		case <-h.anthropic.canceled:
+		case <-time.After(5 * time.Second):
+			t.Fatal("route deadline did not cancel the provider request")
+		}
+		assert.Contains(t, string(body), `"delta":"first"`)
+		assert.NotContains(t, string(body), "response.completed")
+	})
 }
