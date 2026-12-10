@@ -293,7 +293,7 @@ export async function executeWireRow(row: Row, execution: Execution<Stage>, bina
   }
   return {
     ...(capture && { capture }), ...(driverOutput !== undefined && { driverOutput }),
-    ...(requests ? { requestCount: session?.requestCount ?? 0, requests } : { nativeEvidence: "unavailable" }),
+    ...(requests ? { requestCount: session?.requestCount ?? 0, requests } : { nativeEvidence: "unavailable", comparisonSkipped: "native evidence unavailable" }),
   };
 }
 

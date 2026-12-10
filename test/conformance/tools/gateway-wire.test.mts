@@ -102,6 +102,7 @@ test("ProviderWire distinguishes absent native evidence, malformed SDK output, a
         assert.deepEqual(evidence.capture, { chunks: [], usage: [] });
         assert.ok("nativeEvidence" in evidence);
         assert.equal(evidence.nativeEvidence, "unavailable");
+        assert.equal(evidence.comparisonSkipped, "native evidence unavailable");
         assert.equal("requestCount" in evidence, false);
         assert.equal("requests" in evidence, false);
       } else if (scenario === "provider-rejection") {
