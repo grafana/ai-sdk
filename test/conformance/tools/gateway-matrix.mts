@@ -65,12 +65,15 @@ export function addRowErrors<S extends string>(result: Pick<Execution<S>, "error
   result.errors.push(...errors);
 }
 
+export function inventoryErrors(rows: readonly { id: string }[]): string[] {
+  if (!rows.length) return ["empty inventory"];
+  return new Set(rows.map(row => row.id)).size === rows.length ? [] : ["duplicate inventory rows"];
+}
+
 export function reconcile(rows: readonly { id: string }[], results: readonly Pick<RowResult, "id" | "outcome" | "invoked">[]): string[] {
   const expected = new Set(rows.map(row => row.id));
   const seen = new Set<string>();
-  const errors: string[] = [];
-  if (!rows.length) errors.push("empty inventory");
-  if (expected.size !== rows.length) errors.push("duplicate inventory rows");
+  const errors = inventoryErrors(rows);
   for (const result of results) {
     if (!expected.has(result.id)) errors.push(`unexpected result: ${result.id}`);
     if (seen.has(result.id)) errors.push(`duplicate result: ${result.id}`);
@@ -91,31 +94,31 @@ export async function runMatrix<R extends { id: string }, S extends string>(rows
 }: {
   signal: AbortSignal;
   stage: S;
-  attempt: (row: R, execution: Execution<NoInfer<S>>, index: number) => Promise<((result: R & Execution<S>) => void) | void>;
-  record?: (result: R & Execution<NoInfer<S>>) => void;
+  attempt: (row: R, execution: Execution<NoInfer<S>>, index: number) => Promise<((result: R & Execution<S>) => void | Promise<void>) | void>;
+  record?: (result: R & Execution<NoInfer<S>>) => void | Promise<void>;
   unavailable?: () => string | undefined;
 }) {
   const results: (R & Execution<S>)[] = [];
-  const errors: string[] = [];
-  if (!rows.length || new Set(rows.map(row => row.id)).size !== rows.length) {
-    return { rows: results, errors: reconcile(rows, results) };
-  }
+  const errors = inventoryErrors(rows);
+  if (errors.length) return { rows: results, errors };
   let recordFailure: string | undefined;
   for (const [index, row] of rows.entries()) {
     const execution: Execution<S> = { stage, invoked: false, outcome: "not-executed", errors: [] };
-    let save: ((result: R & Execution<S>) => void) | void = undefined;
+    let save: ((result: R & Execution<S>) => void | Promise<void>) | void = undefined;
     const skip = recordFailure ?? unavailable?.() ?? (signal.aborted ? "run canceled before invocation" : undefined);
     if (skip !== undefined) execution.errors.push(skip);
     else {
       try { save = await attempt(row, execution, index); }
       catch (error) { addRowErrors(execution, execution.stage, [String(error)]); }
-      if (execution.errors.length) execution.outcome = "failed";
-      else if (execution.invoked) execution.outcome = "passed";
-      else execution.errors.push("client never invoked");
+      if (execution.invoked) execution.outcome = execution.errors.length ? "failed" : "passed";
+      else {
+        if (execution.outcome !== "failed" || !execution.errors.length) execution.outcome = "not-executed";
+        if (!execution.errors.length) execution.errors.push("client never invoked");
+      }
     }
     if (!save) delete execution.artifact;
     const result = { ...row, ...execution };
-    try { save?.(result); }
+    try { await save?.(result); }
     catch (error) {
       addRowErrors(result, stage, [`saving row evidence: ${error}`]);
       if (result.outcome === "passed") result.outcome = "failed";
@@ -123,7 +126,7 @@ export async function runMatrix<R extends { id: string }, S extends string>(rows
     }
     results.push(result);
     if (!recordFailure) {
-      try { record?.(result); }
+      try { await record?.(result); }
       catch (error) {
         recordFailure = `recording result ${row.id}: ${error}`;
         errors.push(recordFailure);

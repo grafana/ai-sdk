@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { runProviderWire } from "./gateway.mts";
 import { addRowErrors, discoverMatrix, invokeClient, parseComparisonErrors, reconcile, rowID, runMatrix, type RowResult, type Stage } from "./gateway-matrix.mts";
+import { command } from "./gateway-runtime.mts";
 
 test("matrix discovers all providers and categories without a capabilities list", () => {
   const root = mkdtempSync(join(tmpdir(), "gateway-inventory-"));
@@ -22,7 +23,7 @@ test("matrix discovers all providers and categories without a capabilities list"
     const selected = discoverMatrix(root, { scenario: "future", client: "go" });
     assert.equal(selected.scope, "filtered");
     assert.equal(selected.rows.length, 1);
-    assert.equal(selected.rows[0].id, rowID("future/upstream/new", "go"));
+    assert.equal(selected.rows[0].id, "future/upstream/new/go");
     assert.throws(() => discoverMatrix(root, { scenario: "missing" }), /no fixtures/);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -87,12 +88,17 @@ test("row summary keeps its primary failure stage and all later diagnostics", ()
 });
 
 test("the selected runner retains row identity and only the inner client spawn counts", async () => {
-  const rows = ["no-op", "missing", "ran", "canceled"].map(id => ({ id, identity: { scenario: id } }));
+  const rows = ["no-op", "rejected", "missing", "ran", "canceled"].map(id => ({ id, identity: { scenario: id } }));
   const controller = new AbortController();
   const { rows: results, errors } = await runMatrix<typeof rows[number], Stage>(rows, {
     signal: controller.signal, stage: "harness",
     attempt: async (row, execution) => {
       if (row.id === "no-op") return;
+      if (row.id === "rejected") {
+        execution.outcome = "failed";
+        addRowErrors(execution, "provider-setup", ["catalog rejected"]);
+        return;
+      }
       execution.stage = "execution";
       if (row.id === "missing") await invokeClient(execution, "missing-gateway-replay-executable", []);
       if (row.id === "ran") {
@@ -106,18 +112,20 @@ test("the selected runner retains row identity and only the inner client spawn c
   assert.deepEqual(results.map(row => row.identity), rows.map(row => row.identity));
   assert.deepEqual(results.map(row => [row.id, row.invoked, row.outcome, row.stage]), [
     ["no-op", false, "not-executed", "harness"],
-    ["missing", false, "failed", "execution"],
+    ["rejected", false, "failed", "provider-setup"],
+    ["missing", false, "not-executed", "execution"],
     ["ran", true, "failed", "execution"],
     ["canceled", false, "not-executed", "harness"],
   ]);
   assert.match(results[0].errors.join(), /client never invoked/);
-  assert.match(results[1].errors.join(), /ENOENT/);
-  assert.match(results[2].errors.join(), /exited 7/);
-  assert.match(results[3].errors.join(), /canceled before invocation/);
+  assert.match(results[1].errors.join(), /catalog rejected/);
+  assert.match(results[2].errors.join(), /ENOENT/);
+  assert.match(results[3].errors.join(), /exited 7/);
+  assert.match(results[4].errors.join(), /canceled before invocation/);
 });
 
 test("evidence failures cannot leave a passing row or skip inventory accounting", async () => {
-  const rows = ["writer failed", "report failed", "skipped"].map(id => ({ id }));
+  const rows = ["writer failed", "async writer failed", "report failed", "skipped"].map(id => ({ id }));
   const seen: string[] = [];
   const { rows: results, errors } = await runMatrix(rows, {
     signal: new AbortController().signal, stage: "harness",
@@ -128,19 +136,22 @@ test("evidence failures cannot leave a passing row or skip inventory accounting"
       return result => {
         assert.equal(result.outcome, "passed");
         if (row.id === "writer failed") throw new Error("disk error");
+        if (row.id === "async writer failed") return Promise.resolve().then(() => { throw new Error("remote disk error"); });
       };
     },
-    record: result => {
+    record: async result => {
+      await Promise.resolve();
       if (result.id === "report failed") throw new Error("summary unavailable");
     },
   });
-  assert.deepEqual(seen, ["writer failed", "report failed"]);
+  assert.deepEqual(seen, ["writer failed", "async writer failed", "report failed"]);
   assert.match(errors.join(), /recording result report failed.*summary unavailable/);
   assert.deepEqual(results.map(result => [result.outcome, result.invoked, result.artifact]), [
-    ["failed", true, undefined], ["passed", true, "report failed.json"], ["not-executed", false, undefined],
+    ["failed", true, undefined], ["failed", true, undefined], ["passed", true, "report failed.json"], ["not-executed", false, undefined],
   ]);
   assert.match(results[0].errors.join(), /saving row evidence.*disk error/);
-  assert.match(results[2].errors.join(), /recording result report failed/);
+  assert.match(results[1].errors.join(), /saving row evidence.*remote disk error/);
+  assert.match(results[3].errors.join(), /recording result report failed/);
 });
 
 test("duplicate selected IDs fail without invoking either row", async () => {
@@ -152,6 +163,36 @@ test("duplicate selected IDs fail without invoking either row", async () => {
   assert.match(errors.join(), /duplicate inventory rows/);
 });
 
+test("the standalone report keeps unfinished rows if the first checkpoint cannot be written", async () => {
+  const output = mkdtempSync(join(tmpdir(), "gateway-incomplete-report-"));
+  const scenario = "anthropic/recorded/parallel-tool-calls";
+  const hook = `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+    const rename = fs.renameSync;
+    fs.renameSync = (source, target) => {
+      if (target.endsWith('/report.json')) {
+        fs.renameSync = rename; syncBuiltinESMExports();
+        fs.copyFileSync(source, target + '.checkpoint');
+        throw new Error('checkpoint unavailable');
+      }
+      return rename(source, target);
+    };
+    syncBuiltinESMExports();`;
+  try {
+    await assert.rejects(command(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(hook)}`, "--import", "tsx", "gateway.mts",
+      "--plugin-dir", ".", "--grafana-image", "unused", "--scenario", scenario, "--output", output,
+    ], { cwd: import.meta.dirname }), /exited 1/);
+    for (const name of ["report.json.checkpoint", "report.json"]) {
+      const report = JSON.parse(readFileSync(join(output, name), "utf8"));
+      assert.deepEqual(report.rows.map(({ id, invoked, outcome }: RowResult) => [id, invoked, outcome]), [
+        [`${scenario}/typescript`, false, "not-executed"], [`${scenario}/go`, false, "not-executed"],
+      ]);
+      assert.match(report.errors.join(), name.endsWith(".checkpoint") ? /runner did not complete/ : /checkpoint unavailable/);
+    }
+  } finally {
+    rmSync(output, { recursive: true, force: true });
+  }
+});
+
 test("ProviderWire accounts for the exact selected rows when startup cannot begin", async () => {
   const { rows: [row] } = discoverMatrix(resolve(import.meta.dirname, ".."), { client: "go" });
   const selected = { ...row, publicID: rowID(`providerwire/${row.name}`, row.client) };
@@ -160,7 +201,7 @@ test("ProviderWire accounts for the exact selected rows when startup cannot begi
   const result = await runProviderWire([selected], {
     pluginDirectory: ".", image: "unused", signal,
     save: () => assert.fail("setup produced unexpected evidence"), protect: () => {},
-    record: row => seen.push(row.publicID),
+    record: row => { seen.push(row.publicID); },
   });
   assert.deepEqual(seen, [selected.publicID]);
   assert.deepEqual(result.rows.map(({ id, invoked, outcome }) => ({ id, invoked, outcome })), [{ id: row.id, invoked: false, outcome: "not-executed" }]);

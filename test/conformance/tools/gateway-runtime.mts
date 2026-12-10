@@ -227,11 +227,11 @@ export interface Stack {
 export async function startStack(options: StackOptions): Promise<Stack> {
   const run = options.run ?? command;
   const http = options.fetch ?? fetch;
-  const directory = mkdtempSync(join(tmpdir(), "gateway-conformance-stack-"));
   const name = `conformance-grafana-${randomUUID()}`;
   const adminPassword = randomUUID();
   const adminBasic = Buffer.from(`admin:${adminPassword}`).toString("base64");
   options.trackSecrets?.(adminPassword, adminBasic);
+  const directory = mkdtempSync(join(tmpdir(), "gateway-conformance-stack-"));
   const rejected = new Map<string, ProviderRejection>();
   const boots: Stack["boots"] = [];
   let admitted = options.routes;

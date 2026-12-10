@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parse } from "yaml";
-import { createSourceIdNormalizer, loadConfig } from "./common.mts";
-import { addRowErrors, discoverMatrix, invokeClient, parseComparisonErrors, runMatrix, summarize, type Execution, type Row, type RowResult, type Stage } from "./gateway-matrix.mts";
+import { createSourceIdNormalizer, loadConfig, type TestCase } from "./common.mts";
+import { addRowErrors, discoverMatrix, inventoryErrors, invokeClient, parseComparisonErrors, runMatrix, summarize, type Execution, type Row, type RowResult, type Stage } from "./gateway-matrix.mts";
 import { backendKey, buildModuleEvidence, command, route, routePrefix, StackError, startStack, type Route, type Stack } from "./gateway-runtime.mts";
 import { loadReplayFixture, replayRequestErrors, startReplayServer, type ReplayFixture, type ReplayServer, type ReplaySession } from "./replay.mts";
 import { normalizeOpenAIApprovalToolCallIds, type ScenarioResult } from "./scenario.mts";
@@ -47,6 +47,8 @@ async function main() {
   const report = { scope: scenario || client ? "filtered" : "full", filter: values, metadata: {} as Record<string, unknown>, rows: [] as RowResult[], errors: [] as string[] };
   try {
     const { rows } = discoverMatrix(root, { scenario, client });
+    report.rows = rows.map(row => ({ ...row, outcome: "not-executed", stage: "harness", invoked: false, errors: ["runner did not complete"] }));
+    let completed = 0;
     const checkpoint = (metadata: Record<string, unknown>) => {
       saveJSON("report.json", { ...report, metadata, errors: ["runner did not complete"] });
     };
@@ -55,7 +57,7 @@ async function main() {
       pluginDirectory: resolve(values["plugin-dir"]), image: values["grafana-image"], signal: controller.signal,
       save: saveJSON, protect: (...values) => { secrets.push(...values); },
       record: (row, metadata) => {
-        report.rows.push(row);
+        report.rows[completed++] = row;
         console.log(`${row.outcome}: ${row.id} (${row.stage})`);
         checkpoint(metadata);
       },
@@ -84,14 +86,15 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
   pluginDirectory: string;
   image: string;
   signal: AbortSignal;
-  save: (artifact: string, value: unknown) => void;
+  save: (artifact: string, value: unknown) => void | Promise<void>;
   protect: (...values: string[]) => void;
-  record?: (result: R & Execution<Stage>, metadata: Record<string, unknown>) => void;
+  record?: (result: R & Execution<Stage>, metadata: Record<string, unknown>) => void | Promise<void>;
 }) {
+  const errors = inventoryErrors(rows);
+  const metadata: Record<string, unknown> = {};
+  if (errors.length) return { rows: [], errors, metadata };
   const bedrockCredentials = bedrockReplayCredentials();
   const { AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN } = bedrockCredentials;
-  const metadata: Record<string, unknown> = {};
-  const errors: string[] = [];
   const replays = new Map<string, ReplayServer>();
   const routes = new Map<string, { route: Route; replay: ReplayServer; fixture: ReplayFixture }>();
   const unrouted = new Map<string, string>();
@@ -139,7 +142,7 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
       errors.push(String(error));
       unavailable = "infrastructure setup did not finish";
       if (error instanceof StackError) {
-        try { save("stack-startup.json", { error: error.message, ...error.evidence }); }
+        try { await save("stack-startup.json", { error: error.message, ...error.evidence }); }
         catch (saveError) { errors.push(`saving stack startup evidence: ${saveError}`); }
       }
     }
@@ -154,6 +157,7 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
         const evidence = await executeWireRow(row, execution, binary, signal, () => {
           if (!target || !running) throw new Error(unrouted.get(row.id) ?? "row has no replay route");
           if (rejection) {
+            execution.outcome = "failed";
             execution.stage = "provider-setup";
             throw new Error(`gateway rejected the ${row.provider} provider configuration at startup; client not invoked`);
           }
@@ -202,6 +206,8 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
 type WireTarget = { replay: ReplayServer; fixture: ReplayFixture; baseURL: string; token: string; modelID: string };
 
 export async function executeWireRow(row: Row, execution: Execution<Stage>, binary: string, signal: AbortSignal, connect: () => WireTarget) {
+  const { name, dir, provider } = row;
+  const testCase = { name, dir, provider };
   let replay: ReplayServer | undefined;
   let session: ReplaySession | undefined;
   let capture: ScenarioResult = { chunks: [], usage: [], object: null };
@@ -210,7 +216,7 @@ export async function executeWireRow(row: Row, execution: Execution<Stage>, bina
     replay = target.replay;
     session = replay.activate(row.id, target.fixture);
     execution.stage = "execution";
-    const input = { operation: "execute", directory: row.dir, testCase: row, baseURL: target.baseURL, token: target.token, modelID: target.modelID };
+    const input = { operation: "execute", directory: dir, testCase, baseURL: target.baseURL, token: target.token, modelID: target.modelID };
     const options = { input, timeout: clientTimeout, signal };
     const captured = row.client === "go"
       ? await invokeClient(execution, binary, [], options)
@@ -226,23 +232,23 @@ export async function executeWireRow(row: Row, execution: Execution<Stage>, bina
   } catch (error) {
     addRowErrors(execution, execution.stage, [String(error)]);
   }
-  let replayCleanupError: string | undefined;
   try { if (session) replay?.deactivate(); }
-  catch (error) { replayCleanupError = `deactivating replay: ${error}`; }
+  catch (error) { addRowErrors(execution, "harness", [`deactivating replay: ${error}`]); }
   const requests = session?.requests ?? [];
+  const replayErrors = session ? replayRequestErrors(session) : [];
+  addRowErrors(execution, "harness", replayErrors);
   if (!signal.aborted) {
-    try { addRowErrors(execution, "comparison", await compareWireCapture(binary, row, capture, requests, signal)); }
+    try { addRowErrors(execution, "comparison", await compareWireCapture(binary, testCase, capture, requests, signal)); }
     catch (error) { addRowErrors(execution, "harness", [`comparison failed: ${error}`]); }
   } else {
     addRowErrors(execution, execution.stage, ["run canceled before comparison"]);
   }
-  if (replayCleanupError) addRowErrors(execution, "harness", [replayCleanupError]);
-  if (session) addRowErrors(execution, "harness", replayRequestErrors(session));
+  if (session) addRowErrors(execution, "harness", replayRequestErrors(session).slice(replayErrors.length));
   return { capture, requestCount: session?.requestCount ?? 0, requests };
 }
 
-export async function compareWireCapture(binary: string, row: Row, result: ScenarioResult, requests: ReplaySession["requests"], signal: AbortSignal) {
-  const input = { operation: "compare", testCase: row, result, requests, gateway: true };
+export async function compareWireCapture(binary: string, { name, dir, provider }: TestCase, result: ScenarioResult, requests: ReplaySession["requests"], signal: AbortSignal) {
+  const input = { operation: "compare", testCase: { name, dir, provider }, result, requests, gateway: true };
   return parseComparisonErrors(await command(binary, [], { input, signal }));
 }
 

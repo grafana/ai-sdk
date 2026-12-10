@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -150,6 +150,17 @@ function withPlugin<T>(body: (directory: string) => Promise<T>) {
 const settingsSource = "[feature_toggles]\n[plugin.grafana-aigateway-app]\n";
 const routes = [route("anthropic/recorded/a/go", "anthropic", { model: "m" }, 1), route("bedrock/recorded/b/go", "bedrock", { model: "m" }, 2), route("bedrock/recorded/c/go", "bedrock", { model: "n" }, 2)];
 const rejectionLog = 'msg="gateway plugin failed to start" reason="config: providers.bedrock.type \\"bedrock\\" is unsupported"';
+
+test("a rejected secret registration leaves no stack staging", async () => {
+  const staged = () => readdirSync(tmpdir()).filter(name => name.startsWith("gateway-conformance-stack-")).sort();
+  const before = staged();
+  await assert.rejects(startStack({
+    image: "unused", pluginDirectory: ".", settingsSource, provisioningSource: "apps", routes,
+    signal: new AbortController().signal, trackSecrets: () => { throw new Error("secret registration failed"); },
+    run: async () => assert.fail("unexpected Docker operation"),
+  }), /secret registration failed/);
+  assert.deepEqual(staged(), before);
+});
 
 test("stack drops an explicitly rejected provider and boots once more", () => withPlugin(async pluginDirectory => {
   const fake = fakeStack([{ running: false, logs: rejectionLog }, { running: true }]);
