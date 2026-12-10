@@ -442,7 +442,8 @@
                                     },
                                     "x-grafana-declared-authz-resource": "modelcatalogs",
                                     "x-grafana-declared-authz-subresource": "language-model",
-                                    "x-grafana-declared-authz-verb": "get"
+                                    "x-grafana-declared-authz-verb": "get",
+                                    "x-grafana-long-running": true
                                 }
                             },
                             "/v1/chat/completions": {
@@ -473,7 +474,8 @@
                                     },
                                     "x-grafana-declared-authz-resource": "modelcatalogs",
                                     "x-grafana-declared-authz-subresource": "chat-completions",
-                                    "x-grafana-declared-authz-verb": "get"
+                                    "x-grafana-declared-authz-verb": "get",
+                                    "x-grafana-long-running": true
                                 }
                             },
                             "/v1/messages": {
@@ -504,7 +506,8 @@
                                     },
                                     "x-grafana-declared-authz-resource": "modelcatalogs",
                                     "x-grafana-declared-authz-subresource": "messages",
-                                    "x-grafana-declared-authz-verb": "get"
+                                    "x-grafana-declared-authz-verb": "get",
+                                    "x-grafana-long-running": true
                                 }
                             },
                             "/v1/models": {
@@ -783,7 +786,8 @@
                                     "default": {
                                         "description": "ProviderWire language-model response"
                                     }
-                                }
+                                },
+                                "x-grafana-long-running": true
                             }
                         },
                         "/v1/chat/completions": {
@@ -803,7 +807,8 @@
                                     "default": {
                                         "description": "OpenAI Chat Completions response"
                                     }
-                                }
+                                },
+                                "x-grafana-long-running": true
                             }
                         },
                         "/v1/messages": {
@@ -823,7 +828,8 @@
                                     "default": {
                                         "description": "Anthropic Messages response"
                                     }
-                                }
+                                },
+                                "x-grafana-long-running": true
                             }
                         }
                     }
@@ -962,7 +968,8 @@
                                     "default": {
                                         "description": "ProviderWire language-model response"
                                     }
-                                }
+                                },
+                                "x-grafana-long-running": true
                             }
                         },
                         "/namespaces/{namespace}/modelcatalogs/{name}/available-models": {
@@ -1168,7 +1175,8 @@
                                 },
                                 "x-grafana-declared-authz-resource": "modelcatalogs",
                                 "x-grafana-declared-authz-subresource": "language-model",
-                                "x-grafana-declared-authz-verb": "get"
+                                "x-grafana-declared-authz-verb": "get",
+                                "x-grafana-long-running": true
                             }
                         },
                         "/namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions": {
@@ -1217,7 +1225,8 @@
                                 },
                                 "x-grafana-declared-authz-resource": "modelcatalogs",
                                 "x-grafana-declared-authz-subresource": "chat-completions",
-                                "x-grafana-declared-authz-verb": "get"
+                                "x-grafana-declared-authz-verb": "get",
+                                "x-grafana-long-running": true
                             }
                         },
                         "/namespaces/{namespace}/modelcatalogs/{name}/v1/messages": {
@@ -1266,7 +1275,8 @@
                                 },
                                 "x-grafana-declared-authz-resource": "modelcatalogs",
                                 "x-grafana-declared-authz-subresource": "messages",
-                                "x-grafana-declared-authz-verb": "get"
+                                "x-grafana-declared-authz-verb": "get",
+                                "x-grafana-long-running": true
                             }
                         },
                         "/namespaces/{namespace}/modelcatalogs/{name}/v1/models": {
@@ -1369,7 +1379,8 @@
                                     "default": {
                                         "description": "OpenAI Chat Completions response"
                                     }
-                                }
+                                },
+                                "x-grafana-long-running": true
                             }
                         },
                         "/namespaces/{namespace}/v1/messages": {
@@ -1399,7 +1410,8 @@
                                     "default": {
                                         "description": "Anthropic Messages response"
                                     }
-                                }
+                                },
+                                "x-grafana-long-running": true
                             }
                         }
                     }

@@ -91,6 +91,47 @@ func TestManifest_CatalogObservabilityOptOut(t *testing.T) {
 	assert.Nil(t, field.Value.Default, "the effective default is applied without storing it")
 }
 
+func TestManifest_LongRunningInferenceOperations(t *testing.T) {
+	want := []string{
+		"POST /namespaces/{namespace}/language-model",
+		"POST /namespaces/{namespace}/v1/chat/completions",
+		"POST /namespaces/{namespace}/v1/messages",
+		"POST /namespaces/{namespace}/modelcatalogs/{name}/language-model",
+		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions",
+		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/messages",
+	}
+	assertOperations := func(t *testing.T, version app.ManifestVersion) {
+		t.Helper()
+		var marked []string
+		for path, props := range version.OpenAPI.Paths {
+			for method, operation := range routes.Operations(&props) {
+				if value, exists := operation.Extensions["x-grafana-long-running"]; exists {
+					key := method + " " + path
+					assert.Equal(t, true, value, key)
+					marked = append(marked, key)
+				}
+			}
+		}
+		assert.ElementsMatch(t, want, marked)
+	}
+
+	t.Run("Go", func(t *testing.T) {
+		assertOperations(t, LocalManifest().ManifestData.Versions[0])
+	})
+	t.Run("JSON", func(t *testing.T) {
+		raw, err := os.ReadFile("../../../src/app-sdk-manifest.json")
+		require.NoError(t, err)
+		var manifest struct {
+			Spec struct {
+				Versions []app.ManifestVersion `json:"versions"`
+			} `json:"spec"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &manifest))
+		require.Len(t, manifest.Spec.Versions, 1)
+		assertOperations(t, manifest.Spec.Versions[0])
+	})
+}
+
 func TestManifest_MiddlewareSchema(t *testing.T) {
 	kind := manifestKind(t, LocalManifest().ManifestData.Versions[0], "Middleware")
 	require.NotNil(t, kind.Schema)

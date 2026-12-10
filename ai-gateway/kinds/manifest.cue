@@ -63,14 +63,17 @@ v1alpha1: {
 		}
 		"/namespaces/{namespace}/v1/chat/completions": post: {
 			operationId: "createChatCompletion"
+			"x-grafana-long-running": true
 			responses: default: description: "OpenAI Chat Completions response"
 		}
 		"/namespaces/{namespace}/v1/messages": post: {
 			operationId: "createAnthropicMessage"
+			"x-grafana-long-running": true
 			responses: default: description: "Anthropic Messages response"
 		}
 		"/namespaces/{namespace}/language-model": post: {
 			operationId: "createLanguageModel"
+			"x-grafana-long-running": true
 			responses: default: description: "ProviderWire language-model response"
 		}
 		"/namespaces/{namespace}/coding-agent-keys": {
@@ -108,6 +111,7 @@ v1alpha1: {
 			"x-grafana-declared-authz-resource":    "modelcatalogs"
 			"x-grafana-declared-authz-subresource": "messages"
 			"x-grafana-declared-authz-verb":        "get"
+			"x-grafana-long-running":              true
 			responses: default: description: "Anthropic Messages response for the catalog"
 		}
 		"/namespaces/{namespace}/modelcatalogs/{name}/v1/models": get: {
@@ -159,6 +163,7 @@ v1alpha1: {
 			"x-grafana-declared-authz-resource":    "modelcatalogs"
 			"x-grafana-declared-authz-subresource": "language-model"
 			"x-grafana-declared-authz-verb":        "get"
+			"x-grafana-long-running":              true
 			responses: default: description: "ProviderWire language-model response for the catalog"
 		}
 		"/namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions": post: {
@@ -166,6 +171,7 @@ v1alpha1: {
 			"x-grafana-declared-authz-resource":    "modelcatalogs"
 			"x-grafana-declared-authz-subresource": "chat-completions"
 			"x-grafana-declared-authz-verb":        "get"
+			"x-grafana-long-running":              true
 			responses: default: description: "OpenAI Chat Completions response for the catalog"
 		}
 	}

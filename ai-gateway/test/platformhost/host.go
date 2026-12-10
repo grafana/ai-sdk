@@ -56,6 +56,8 @@ type Config struct {
 	// RouteDeadline, when positive, bounds each forwarded route call, as a
 	// platform route deadline does.
 	RouteDeadline time.Duration
+	// IsLongRunning identifies operations exempt from the simulated route deadline.
+	IsLongRunning func(*http.Request) bool
 	// Kinds are the manifest kinds the host stores in memory, with admission
 	// reviews for the operations each declares. The host does not validate,
 	// prune or authorize kind objects beyond the caller's namespace.
@@ -282,7 +284,7 @@ func (h *Host) Handler(client clientv3.Client) http.Handler {
 			info.Path, info.Parent = subresource, parent
 		}
 		ctx = httpadapter.WithRouteInfo(types.WithAuthInfo(ctx, caller), info)
-		if h.config.RouteDeadline > 0 {
+		if h.config.RouteDeadline > 0 && (h.config.IsLongRunning == nil || !h.config.IsLongRunning(r)) {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, h.config.RouteDeadline)
 			defer cancel()

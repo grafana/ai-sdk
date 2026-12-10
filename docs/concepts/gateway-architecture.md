@@ -282,7 +282,7 @@ sequenceDiagram
   participant M as Catalog and wrapped model
   participant P as Native provider API
   C->>H: POST model call with Gateway credentials
-  H->>H: Match route and method, authenticate
+  H->>H: Match route and method, authenticate, apply route timeout policy
   H->>W: Authenticated request and caller context
   W->>W: Validate request shape, decode and map
   W->>R: Call with mapped options
@@ -340,8 +340,8 @@ sequenceDiagram
 3. **Selection resolves a public name.** The shared
    [execution runtime](../../ai-gateway/internal/execution/runtime.go) selects
    and invokes the model for every API adapter, on the request goroutine. The
-   earlier of Grafana's route deadline and the Gateway's inference budget
-   covers selection, all provider attempts, and stream consumption. It does not
+   Gateway's inference budget covers selection, all provider attempts, and
+   stream consumption. An earlier incoming deadline wins. The budget does not
    reset on fallback. One access-aware selector, `NewSelector`, serves every
    caller, so each adapter needs one runtime. For configured access it
    delegates to `CatalogSelector` to resolve `assistant` or an alias to its
@@ -530,17 +530,23 @@ Cancellation propagates through contexts, and cleanup drains remaining parts
 only within a configured duration. It cannot undo work already
 performed by a remote provider or tool.
 
-Grafana's plugin host owns the incoming route deadline, request size, admission
-and, through the container, process memory. The Gateway owns the inference
-execution budget, 8 provider attempts per request (checked when the catalog
-loads, when request keys are decoded and when routing controls compose a chain),
-16 MiB per decoded non-streamed provider response, and stream idle time and
-cleanup. The incoming deadline can only shorten the execution budget. Bedrock
-Converse and Mantle unary and error responses keep the body limit even if they
-claim a streaming media type. Successful ConverseStream responses are decoded
-incrementally and bounded by frame size and the call lifecycle. Successful
-Mantle streams use Responses SSE and share the request's execution budget.
-No API adapter rejects or truncates output because of its size. See the
+Grafana's plugin host owns the route timeout policy, request size, admission
+and, through the container, process memory. Grafana 13.4+ skips the 60-second
+route timeout for the [six marked inference operations](../../ai-gateway/README.md#request-duration),
+whether unary or streaming. Older supported hosts keep the timeout. Other
+operations keep their existing host policy. A Grafana or proxy restart can still
+interrupt an in-progress request.
+
+The Gateway owns the inference budget (`inference_request_budget`), 8 provider
+attempts per request (checked when the catalog loads, when request keys are
+decoded and when routing controls compose a chain), 16 MiB per decoded
+non-streamed provider response, and stream idle time and cleanup. An incoming
+deadline can only shorten the execution budget. Bedrock Converse and Mantle
+unary and error responses keep the body limit even if they claim a streaming
+media type. Successful ConverseStream responses are decoded incrementally and
+bounded by frame size and the call lifecycle. Successful Mantle streams use
+Responses SSE and share the request's execution budget. No API adapter rejects
+or truncates output because of its size. See the
 [limits](../../ai-gateway/README.md#limits) for the full list.
 
 ## What the observations tell you
