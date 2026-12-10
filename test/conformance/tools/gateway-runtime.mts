@@ -7,7 +7,7 @@ import { stringify } from "yaml";
 import type { Config } from "./common.mts";
 import { replayAdapter } from "./replay.mts";
 import { command, maxLogBytes, type Run } from "./gateway-command.mts";
-import { imageArgs, type Image } from "./gateway-image.mts";
+import { imageArgs, imageReference, verifyRunningImage, type Image, type RunningImage } from "./gateway-image.mts";
 
 export { command, type Run } from "./gateway-command.mts";
 
@@ -172,7 +172,7 @@ export interface Stack {
   token: string;
   admitted: Route[];
   rejected: Map<string, ProviderRejection>;
-  boots: Array<{ providers: string[]; outcome: string }>;
+  boots: Array<{ providers: string[]; outcome: string; image?: RunningImage }>;
   logs(since: Date, until?: Date): Promise<string>;
   alive(): Promise<boolean>;
   close(): Promise<void>;
@@ -211,7 +211,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
       }
       writeFileSync(join(directory, "aigateway/models.yaml"), catalog(admitted), { mode: 0o644 });
       running = true;
-      const boot = { providers, outcome: "failed" };
+      const boot: Stack["boots"][number] = { providers, outcome: "failed" };
       boots.push(boot);
       await run("docker", ["run", "--detach", "--name", name, ...imageArgs(options.image), "--network", options.network, "--network-alias", grafanaHost,
         "--env", `GF_PATHS_CONFIG=${settingsMount}`, "--env", `GF_SECURITY_ADMIN_PASSWORD=${adminPassword}`,
@@ -231,7 +231,9 @@ export async function startStack(options: StackOptions): Promise<Stack> {
         "--volume", `${join(directory, "provisioning")}:${provisioningMount}:ro,z`,
         "--volume", `${join(directory, "aigateway")}:${catalogMount}:ro,z`,
         "--volume", `${options.pluginDirectory}:${pluginMount}:ro,z`,
-        options.image.id], { signal: options.signal });
+        imageReference(options.image)], { signal: options.signal });
+      boot.image = JSON.parse(await run("docker", ["inspect", "--format", '{"id":{{json .Image}},"manifest":{{json .ImageManifestDescriptor}}}', name], { signal: options.signal })) as RunningImage;
+      verifyRunningImage(options.image, boot.image);
       const url = options.url;
       if (await waitForGrafana(name, url, run, http, options.signal)) {
         const token = await serviceAccountToken(url, adminBasic, http);

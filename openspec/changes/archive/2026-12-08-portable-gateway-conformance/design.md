@@ -19,8 +19,11 @@ protocol, the providers, client versions, request normalization, or fixtures.
   bridge networks do not reliably support Docker port publication; opening a
   second, externally routed network to publish Grafana would weaken isolation.
   TCP forwarding does not reinterpret the callers' HTTP or SSE.
-- Inspect the selected image before launch and run its immutable image ID.
-  Select the corresponding Linux package executable, validate its build
+- Inspect the selected image before launch. Launch Grafana by its pinned
+  repository reference, or by the inspected image ID when no digest was
+  requested. Compare the running container identity with the selected image
+  ID or platform manifest; image stores can report different IDs for the
+  same manifest. Select the corresponding Linux package executable, validate its build
   architecture, and retain its digest and module inventory in evidence. The
   optional Grafana platform is for explicit selection, including emulation;
   host architecture is diagnostic only.

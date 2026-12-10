@@ -124,7 +124,7 @@ function fakeStack(boots: Array<{ running: boolean; logs?: string }>) {
     calls.push(args);
     switch (args[0]) {
       case "run": boot++; return "";
-      case "inspect": return JSON.stringify({ Running: boots[boot].running, Status: "", ExitCode: boots[boot].running ? 0 : 1, OOMKilled: false, Error: "" });
+      case "inspect": return JSON.stringify(args[2].includes(".ImageManifestDescriptor") ? runningImage : { Running: boots[boot].running, Status: "", ExitCode: boots[boot].running ? 0 : 1, OOMKilled: false, Error: "" });
       case "logs": return boots[boot].logs ?? "";
       default: return "";
     }
@@ -146,8 +146,9 @@ function withPlugin<T>(body: (directory: string) => Promise<T>) {
   return body(directory).finally(() => rmSync(directory, { recursive: true, force: true }));
 }
 
+const runningImage = { id: `sha256:${"a".repeat(64)}`, manifest: null };
 const stackOptions = {
-  image: { requested: "grafana", id: "sha256:fixture-grafana", digests: [], platform: "linux/amd64" as const },
+  image: { requested: "grafana", id: runningImage.id, digests: [], platform: "linux/amd64" as const },
   network: "conformance-test", url: "http://127.0.0.1:43210",
 };
 const settingsSource = "[feature_toggles]\n[plugin.grafana-aigateway-app]\n";
@@ -301,6 +302,21 @@ test("an ambiguous container creation failure still removes the named container"
   assert.ok(fake.calls.some(args => args[0] === "rm" && args.includes(name)));
 }));
 
+test("unexpected running image is retained as failed boot evidence and cleaned up before any probe", () => withPlugin(async pluginDirectory => {
+  const fake = fakeStack([{ running: true }]);
+  const boots: import("./gateway-runtime.mts").Stack["boots"] = [];
+  const unexpected = { id: `sha256:${"b".repeat(64)}`, manifest: null };
+  const run: Run = async (file, args, options) => {
+    const response = await fake.run(file, args, options);
+    return args[0] === "inspect" && args[2].includes(".ImageManifestDescriptor") ? JSON.stringify(unexpected) : response;
+  };
+  const http: typeof fetch = async () => assert.fail("Grafana must not be probed before verifying its image");
+  await assert.rejects(startStack({ ...stackOptions, pluginDirectory, settingsSource, provisioningSource: "apps", routes, boots, signal: new AbortController().signal, run, fetch: http }), /running image does not match/);
+  assert.deepEqual(boots, [{ providers: ["anthropic", "bedrock"], outcome: "failed", image: unexpected }]);
+  const name = fake.calls.find(args => args[0] === "run")![3];
+  assert.ok(fake.calls.some(args => args[0] === "rm" && args.includes(name)));
+}));
+
 test("cancellation after a rejected boot keeps both boot outcomes and removes the container", () => withPlugin(async pluginDirectory => {
   const fake = fakeStack([{ running: false, logs: rejectionLog }, { running: true, logs: "booting" }]);
   const boots: import("./gateway-runtime.mts").Stack["boots"] = [];
@@ -310,6 +326,6 @@ test("cancellation after a rejected boot keeps both boot outcomes and removes th
     startStack({ ...stackOptions, pluginDirectory, settingsSource, provisioningSource: "apps", routes, boots, signal: controller.signal, run: fake.run, fetch: http }),
     (error: unknown) => error instanceof StackError && error.evidence.logs === "booting",
   );
-  assert.deepEqual(boots, [{ providers: ["anthropic", "bedrock"], outcome: "rejected bedrock" }, { providers: ["anthropic"], outcome: "failed" }]);
+  assert.deepEqual(boots, [{ providers: ["anthropic", "bedrock"], outcome: "rejected bedrock", image: runningImage }, { providers: ["anthropic"], outcome: "failed", image: runningImage }]);
   assert.equal(fake.calls.filter(args => args[0] === "rm").length, 2);
 }));

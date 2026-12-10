@@ -4,7 +4,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { imageArgs, pluginIdentity, selectImage, stagePlugin } from "./gateway-image.mts";
+import { imageArgs, imageReference, pluginIdentity, selectImage, stagePlugin, verifyRunningImage } from "./gateway-image.mts";
 import type { Run } from "./gateway-command.mts";
 
 const signal = new AbortController().signal;
@@ -33,6 +33,24 @@ test("image selection rejects a nonmatching platform or a missing immutable ID",
   await assert.rejects(selectImage("grafana", "linux/arm64", signal, run), /linux\/amd64.*wanted linux\/arm64/);
   await assert.rejects(selectImage("grafana", undefined, signal, async () => JSON.stringify([{ ...imageInfo, Os: "windows" }])), /unexpected.*windows\/amd64/);
   await assert.rejects(selectImage("grafana", undefined, signal, async () => JSON.stringify([{ ...imageInfo, Id: "tag" }])), /missing immutable image ID/);
+});
+
+test("digest-pinned selection accepts Desktop’s distinct variant and container IDs only when identity matches", async () => {
+  const root = `sha256:${"b".repeat(64)}`;
+  const reference = `grafana/grafana:nightly@${root}`;
+  const manifest = { digest: id, platform: { os: "linux", architecture: "amd64" } };
+  const run: Run = async () => JSON.stringify([{ ...imageInfo, Descriptor: manifest, RepoDigests: [`grafana/grafana@${root}`] }]);
+  const selected = await selectImage(reference, "linux/amd64", signal, run);
+  assert.equal(imageReference(selected), reference);
+  assert.equal(selected.manifestDigest, id);
+  verifyRunningImage(selected, { id: root, manifest });
+  verifyRunningImage(selected, { id, manifest: null });
+  assert.throws(() => verifyRunningImage(selected, { id: root, manifest: null }), /running image does not match/);
+  assert.throws(() => verifyRunningImage(selected, { id, manifest: { ...manifest, digest: root } }), /running image does not match/);
+  assert.throws(() => verifyRunningImage(selected, { id, manifest: { ...manifest, platform: { os: "linux", architecture: "arm64" } } }), /running image does not match/);
+  await assert.rejects(selectImage(reference, "linux/amd64", signal, async () => JSON.stringify([imageInfo])), /missing pinned repository digest/);
+  const unpinned = await selectImage("grafana/grafana:nightly", undefined, signal, run);
+  assert.equal(imageReference(unpinned), id);
 });
 
 test("staging a symlinked package root copies the directory rather than the link", t => {

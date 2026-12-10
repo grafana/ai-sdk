@@ -251,7 +251,8 @@ Results are written to the ignored `test/conformance/gateway-results/` directory
 - `summary.md`: per-provider/client totals, invocation counts, and evidence filenames.
 - `report.json`: every fixture/client row, scope, source revision, host and Docker
   server versions, selected Grafana and replay image identities/platforms,
-  plugin revision and backend digest/modules, stack boots, rejected providers,
+  the running Grafana image identity for each boot, plugin revision and backend
+  digest/modules, rejected providers,
   stages, outcomes, and infrastructure errors.
 - `row-*.json`: route, client capture, backend requests, comparison diffs, and
   bounded, credential-redacted plugin logs for the row's time window.

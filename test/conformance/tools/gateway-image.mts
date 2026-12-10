@@ -10,6 +10,21 @@ export interface Image {
   id: string;
   digests: string[];
   platform: LinuxPlatform;
+  manifestDigest?: string;
+}
+
+interface ManifestDescriptor {
+  digest: string;
+  platform?: { os: string; architecture: string };
+}
+
+export interface RunningImage {
+  id: string;
+  manifest: ManifestDescriptor | null;
+}
+
+function pinnedDigest(reference: string) {
+  return /@(sha256:[0-9a-f]{64})$/.exec(reference)?.[1];
 }
 
 function isLinuxPlatform(platform: string): platform is LinuxPlatform {
@@ -29,11 +44,30 @@ export async function selectImage(image: string, platform: string | undefined, s
   const actual = `${info?.Os}/${info?.Architecture}`;
   if (!isLinuxPlatform(actual) || (platform && platform !== actual)) throw new Error(`unexpected ${image} platform: ${actual}${platform ? ` (wanted ${platform})` : ""}`);
   if (typeof info.Id !== "string" || !/^sha256:[0-9a-f]{64}$/.test(info.Id)) throw new Error(`missing immutable image ID for ${image}`);
-  return { requested: image, id: info.Id, digests: info.RepoDigests ?? [], platform: actual };
+  const digests: string[] = info.RepoDigests ?? [];
+  const pinned = pinnedDigest(image);
+  if (pinned && !digests.some(digest => pinnedDigest(digest) === pinned)) throw new Error(`missing pinned repository digest for ${image}`);
+  return { requested: image, id: info.Id, digests, platform: actual, ...(info.Descriptor?.digest && { manifestDigest: info.Descriptor.digest }) };
 }
 
 export function imageArgs(image: Image): string[] {
   return ["--pull", "never", "--platform", image.platform];
+}
+
+export function imageReference(image: Image): string {
+  return pinnedDigest(image.requested) ? image.requested : image.id;
+}
+
+export function verifyRunningImage(expected: Image, actual: RunningImage) {
+  const descriptor = actual.manifest;
+  const platform = descriptor?.platform;
+  const manifestMatches = expected.manifestDigest && descriptor?.digest === expected.manifestDigest;
+  if (!/^sha256:[0-9a-f]{64}$/.test(actual.id) ||
+      (platform && `${platform.os}/${platform.architecture}` !== expected.platform) ||
+      (expected.manifestDigest && descriptor && !manifestMatches) ||
+      (actual.id !== expected.id && !manifestMatches)) {
+    throw new Error(`running image does not match ${imageReference(expected)} on ${expected.platform}: ${JSON.stringify(actual)}`);
+  }
 }
 
 export function stagePlugin(source: string, destination: string) {
