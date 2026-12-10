@@ -1,23 +1,23 @@
 ## Why
 
-OpenAI Responses can load tool definitions immediately after an ordinary tool result. The Go adapter drops these result options, so a request cannot replay the original insertion points of tools discovered during a conversation.
+The OpenAI adapter drops tools selected by ordinary function result history, so a subsequent request cannot replay the insertion points of tools discovered during a conversation.
 
 ## What Changes
 
-- Expose a typed OpenAI result-part option; accept the same definitions from raw JSON options.
-- Emit ordered developer `additional_tools` items next to ordinary function results and grouped parallel wrapper results.
-- Reject malformed definitions before either unary or streaming HTTP requests.
+- Expose typed and raw result-part options for selecting registered functions, custom tools and namespace members.
+- Emit the selected registered definitions after ordinary function outputs and grouped parallel wrapper outputs. Do not send history-supplied definition content.
+- Reject malformed options before HTTP and warn when registered options differ or tools cannot be loaded.
 
 ## Non-goals
 
-Do not change the discovery matcher, application tool registration or execution, request-level tool declarations, or system-message controls.
+Do not change discovery matching, application tool execution, request-level tool omission, or system-message controls.
 
 ## Capabilities
 
 ### Modified Capabilities
 
-- `openai-responses-provider`: Replay additional tools from function result history.
+- `openai-responses-provider`: Replay registered additional tools from function result history.
 
 ## Impact
 
-The OpenAI provider module gains an additive option and changes request conversion only when a participating result carries that option. Core forwarding is verified, not changed.
+The OpenAI provider module gains an additive result option. Core forwarding and execution boundaries are verified, not changed.

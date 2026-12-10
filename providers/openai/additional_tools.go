@@ -1,13 +1,13 @@
 package openai
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
 )
 
@@ -23,9 +23,10 @@ const (
 	OpenAIAdditionalToolNamespace OpenAIAdditionalToolType = "namespace"
 )
 
-// OpenAIAdditionalTool is a native Responses definition, not an executable Go tool.
-// Function tools require Parameters. Custom tools can specify Format. Namespaces
-// require Description and at least one function in Tools.
+// OpenAIAdditionalTool is a native Responses definition used to select a tool
+// registered for the request by type and name. A namespace also selects members
+// by name. The provider sends the registered definitions, not history values.
+// Function selectors require Parameters; namespaces require Description and Tools.
 type OpenAIAdditionalTool struct {
 	Type         OpenAIAdditionalToolType    `json:"type"`
 	Name         string                      `json:"name"`
@@ -65,34 +66,42 @@ type OpenAIAdditionalToolFormat struct {
 	Definition *string                           `json:"definition,omitempty"`
 }
 
-func appendAdditionalTools(items []responses.ResponseInputItemUnionParam, part provider.ContentPart, namespace string) ([]responses.ResponseInputItemUnionParam, error) {
+func (r *additionalToolResolver) appendItems(items []responses.ResponseInputItemUnionParam, warnings []provider.Warning, part provider.ContentPart) ([]responses.ResponseInputItemUnionParam, []provider.Warning, error) {
+	namespace := r.optionsName
 	raw, err := resultAdditionalToolsOption(part.ProviderOptions, namespace)
 	if err == nil && raw == nil && namespace != providerName {
 		namespace = providerName
 		raw, err = resultAdditionalToolsOption(part.ProviderOptions, namespace)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("openai: %s.additionalTools: %w", namespace, err)
+		return nil, nil, fmt.Errorf("openai: %s.additionalTools: %w", namespace, err)
 	}
 	if raw == nil {
-		return items, nil
+		return items, warnings, nil
 	}
 	var definitions []json.RawMessage
 	if err := json.Unmarshal(raw, &definitions); err != nil || definitions == nil {
-		return nil, fmt.Errorf("openai: %s.additionalTools must be an array", namespace)
+		return nil, nil, fmt.Errorf("openai: %s.additionalTools must be an array", namespace)
 	}
 	if len(definitions) == 0 {
-		return items, nil
+		return items, warnings, nil
 	}
-	tools := make([]responses.ToolUnionParam, len(definitions))
+	entries := make([]additionalToolSelector, len(definitions))
 	for i, definition := range definitions {
-		validated, err := validateAdditionalTool(definition, false)
+		entry, err := validateAdditionalTool(definition, false)
 		if err != nil {
-			return nil, fmt.Errorf("openai: %s.additionalTools[%d]: %w", namespace, i, err)
+			return nil, nil, fmt.Errorf("openai: %s.additionalTools[%d]: %w", namespace, i, err)
 		}
-		tools[i] = param.Override[responses.ToolUnionParam](validated)
+		entries[i] = entry
 	}
-	return append(items, responses.ResponseInputItemParamOfAdditionalTools(tools)), nil
+	tools, warnings, err := r.resolveEntries(entries, warnings)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(tools) > 0 {
+		items = append(items, responses.ResponseInputItemParamOfAdditionalTools(tools))
+	}
+	return items, warnings, nil
 }
 
 func resultAdditionalToolsOption(opts provider.ProviderOptions, namespace string) (json.RawMessage, error) {
@@ -123,7 +132,7 @@ func resultAdditionalToolsOption(opts provider.ProviderOptions, namespace string
 type additionalToolFields map[string]json.RawMessage
 
 func (f additionalToolFields) matches(key, prefixes string, optional bool) bool {
-	value := f[key]
+	value := bytes.TrimSpace(f[key])
 	if len(value) == 0 {
 		return optional
 	}
@@ -145,79 +154,86 @@ func (f additionalToolFields) allows(keys ...string) bool {
 	return true
 }
 
-func validateAdditionalTool(raw json.RawMessage, functionOnly bool) (additionalToolFields, error) {
+type additionalToolSelector struct {
+	key          additionalToolKey
+	strict       *bool
+	deferLoading *bool
+	members      []string
+}
+
+func validateAdditionalTool(raw json.RawMessage, functionOnly bool) (additionalToolSelector, error) {
+	var selector additionalToolSelector
 	var fields additionalToolFields
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-		return nil, fmt.Errorf("definition must be an object")
+		return selector, fmt.Errorf("definition must be an object")
 	}
-	if fields.string("name") == "" || !fields.matches("description", `"`, true) {
-		return nil, fmt.Errorf("expected a nonempty name and a string description if present")
+	selector.key = additionalToolKey{kind: OpenAIAdditionalToolType(fields.string("type")), name: fields.string("name")}
+	if selector.key.name == "" || !fields.matches("description", `"`, true) {
+		return selector, fmt.Errorf("expected a nonempty name and a string description if present")
 	}
-	typ := OpenAIAdditionalToolType(fields.string("type"))
-	if functionOnly && typ != OpenAIAdditionalToolFunction {
-		return nil, fmt.Errorf("namespace children must be function definitions")
+	if functionOnly && selector.key.kind != OpenAIAdditionalToolFunction {
+		return selector, fmt.Errorf("namespace children must be function definitions")
 	}
-	switch typ {
+	switch selector.key.kind {
 	case OpenAIAdditionalToolFunction:
 		if !fields.allows("type", "name", "description", "parameters", "strict", "defer_loading") ||
 			!fields.matches("parameters", "{", false) || !fields.matches("strict", "tf", true) || !fields.matches("defer_loading", "tf", true) {
-			return nil, fmt.Errorf("invalid function definition")
+			return selector, fmt.Errorf("invalid function definition")
+		}
+		if raw := fields["strict"]; raw != nil {
+			selector.strict = new(string(bytes.TrimSpace(raw)) == "true")
+		}
+		if raw := fields["defer_loading"]; raw != nil {
+			selector.deferLoading = new(string(bytes.TrimSpace(raw)) == "true")
 		}
 	case OpenAIAdditionalToolCustom:
 		if !fields.allows("type", "name", "description", "format") {
-			return nil, fmt.Errorf("invalid custom definition")
+			return selector, fmt.Errorf("invalid custom definition")
 		}
 		if raw := fields["format"]; raw != nil {
-			format, err := validateAdditionalToolFormat(raw)
-			if err != nil {
-				return nil, err
+			var format additionalToolFields
+			if err := json.Unmarshal(raw, &format); err != nil {
+				return selector, fmt.Errorf("custom format must be an object")
 			}
-			fields["format"], err = json.Marshal(format)
-			if err != nil {
-				return nil, err
+			if err := validateAdditionalToolFormat(format); err != nil {
+				return selector, err
 			}
 		}
 	case OpenAIAdditionalToolNamespace:
 		var children []json.RawMessage
 		if !fields.allows("type", "name", "description", "tools") || !fields.matches("description", `"`, false) ||
 			json.Unmarshal(fields["tools"], &children) != nil || len(children) == 0 {
-			return nil, fmt.Errorf("expected a namespace description and a nonempty tools list")
+			return selector, fmt.Errorf("expected a namespace description and a nonempty tools list")
 		}
-		validated := make([]additionalToolFields, len(children))
+		selector.members = make([]string, 0, len(children))
 		for i, child := range children {
-			var err error
-			validated[i], err = validateAdditionalTool(child, true)
+			member, err := validateAdditionalTool(child, true)
 			if err != nil {
-				return nil, fmt.Errorf("tools[%d]: %w", i, err)
+				return selector, fmt.Errorf("tools[%d]: %w", i, err)
 			}
-		}
-		var err error
-		fields["tools"], err = json.Marshal(validated)
-		if err != nil {
-			return nil, err
+			selector.members = append(selector.members, member.key.name)
 		}
 	default:
-		return nil, fmt.Errorf("expected a function, custom or namespace definition")
+		return selector, fmt.Errorf("expected a function, custom or namespace definition")
 	}
-	return fields, nil
+	return selector, nil
 }
 
-func validateAdditionalToolFormat(raw json.RawMessage) (additionalToolFields, error) {
-	var fields additionalToolFields
-	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-		return nil, fmt.Errorf("custom format must be an object")
+func validateAdditionalToolFormat(fields additionalToolFields) error {
+	if fields == nil {
+		return fmt.Errorf("custom format must be an object")
 	}
 	switch OpenAIAdditionalToolFormatType(fields.string("type")) {
 	case OpenAIAdditionalToolFormatText:
 		if fields.allows("type") {
-			return fields, nil
+			return nil
 		}
 	case OpenAIAdditionalToolFormatGrammar:
 		syntax := OpenAIAdditionalToolGrammarSyntax(fields.string("syntax"))
 		if fields.allows("type", "syntax", "definition") && fields.matches("definition", `"`, false) &&
 			(syntax == OpenAIAdditionalToolGrammarRegex || syntax == OpenAIAdditionalToolGrammarLark) {
-			return fields, nil
+			return nil
 		}
 	}
-	return nil, fmt.Errorf("invalid custom format")
+	return fmt.Errorf("invalid custom format")
 }

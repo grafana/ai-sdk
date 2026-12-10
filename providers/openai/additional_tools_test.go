@@ -13,12 +13,23 @@ import (
 )
 
 const (
-	additionalFunction  = `{"type":"function","name":"lookup","description":"","parameters":{"default":null,"properties":{"value":{"const":9007199254740993}}},"strict":false,"defer_loading":true}`
+	additionalFunction  = `{"type":"function","name":"lookup","parameters":{"default":null,"properties":{"value":{"const":9007199254740993}}},"strict":false,"defer_loading":true}`
 	additionalCustom    = `{"type":"custom","name":"query","format":{"type":"grammar","syntax":"lark","definition":"start: WORD"}}`
-	additionalNamespace = `{"type":"namespace","name":"catalog","description":"","tools":[` + additionalFunction + `]}`
+	additionalChild     = `{"type":"function","name":"child","parameters":{},"strict":false}`
+	additionalNamespace = `{"type":"namespace","name":"catalog","description":"","tools":[` + additionalChild + `]}`
 	additionalList      = `[` + additionalFunction + `,` + additionalCustom + `,` + additionalNamespace + `]`
 	additionalResult    = `{"type":"function_call_output","call_id":"lookup_1","output":"found"}`
 )
+
+func additionalReplayTools() []provider.Tool {
+	return []provider.Tool{
+		{Type: provider.ToolTypeFunction, Name: "lookup", InputSchema: json.RawMessage(`{"default":null,"properties":{"value":{"const":9007199254740993}}}`),
+			ProviderOptions: provider.BuildProviderOptions(OpenAIToolOptions{DeferLoading: new(true)})},
+		{Type: provider.ToolTypeProvider, ID: toolIDCustom, Name: "query", Args: map[string]json.RawMessage{"format": json.RawMessage(`{"type":"grammar","syntax":"lark","definition":"start: WORD"}`)}},
+		{Type: provider.ToolTypeFunction, Name: "child", InputSchema: json.RawMessage(`{}`),
+			ProviderOptions: provider.BuildProviderOptions(OpenAIToolOptions{Namespace: &OpenAIToolNamespaceOptions{Name: "catalog"}})},
+	}
+}
 
 func additionalToolItem(list string) string {
 	return `{"type":"additional_tools","role":"developer","tools":` + list + `}`
@@ -39,9 +50,11 @@ func additionalOptions(t *testing.T, raw string) provider.ProviderOptions {
 
 // These synthetic HTTP captures exercise request conversion, not live provider acceptance.
 type additionalToolsRequest struct {
-	Input  json.RawMessage `json:"input"`
-	Tools  json.RawMessage `json:"tools"`
-	Stream bool            `json:"stream"`
+	Input      json.RawMessage    `json:"input"`
+	Tools      json.RawMessage    `json:"tools"`
+	ToolChoice json.RawMessage    `json:"tool_choice"`
+	Stream     bool               `json:"stream"`
+	Warnings   []provider.Warning `json:"-"`
 }
 
 func additionalToolsModel(transport roundTripFunc, opts ...Option) provider.LanguageModel {
@@ -49,19 +62,27 @@ func additionalToolsModel(transport roundTripFunc, opts ...Option) provider.Lang
 	return NewResponses("test-key", "gpt-5.4", append(opts, WithRequestOptions(option.WithHTTPClient(httpClient), option.WithMaxRetries(0)))...)
 }
 
-func runAdditionalToolsRequest(t *testing.T, model provider.LanguageModel, streaming bool, opts provider.CallOptions) error {
+func runAdditionalToolsRequest(t *testing.T, model provider.LanguageModel, streaming bool, opts provider.CallOptions) ([]provider.Warning, error) {
 	t.Helper()
 	if streaming {
 		result, err := model.DoStream(t.Context(), opts)
-		if err == nil {
-			for part := range result.Stream {
-				assert.NotEqual(t, provider.PartError, part.Type)
+		if err != nil {
+			return nil, err
+		}
+		var warnings []provider.Warning
+		for part := range result.Stream {
+			assert.NotEqual(t, provider.PartError, part.Type)
+			if part.Type == provider.PartStreamStart {
+				warnings = part.Warnings
 			}
 		}
-		return err
+		return warnings, nil
 	}
-	_, err := model.DoGenerate(t.Context(), opts)
-	return err
+	result, err := model.DoGenerate(t.Context(), opts)
+	if err != nil {
+		return nil, err
+	}
+	return result.Warnings, nil
 }
 
 func captureAdditionalToolsRequest(t *testing.T, opts provider.CallOptions, streaming bool, modelOpts ...Option) additionalToolsRequest {
@@ -76,7 +97,9 @@ func captureAdditionalToolsRequest(t *testing.T, opts provider.CallOptions, stre
 		}
 		return transportResponse(r, streaming), nil
 	}, modelOpts...)
-	require.NoError(t, runAdditionalToolsRequest(t, m, streaming, opts))
+	warnings, err := runAdditionalToolsRequest(t, m, streaming, opts)
+	require.NoError(t, err)
+	body.Warnings = warnings
 	require.Equal(t, 1, requests)
 	assert.Equal(t, streaming, body.Stream)
 	return body
@@ -111,7 +134,7 @@ func TestAdditionalTools_ResultHistory(t *testing.T) {
 					second := provider.ToolResultPart("lookup_2", "search", &provider.ToolResultOutput{Type: provider.ToolOutputText, Text: "found more"})
 					second.ProviderOptions = additionalOptions(t, `{"openai":{"additionalTools":[`+additionalFunction+`]}}`)
 					prompt[0].Content = append(prompt[0].Content, second)
-					opts := provider.CallOptions{Prompt: prompt, Tools: []provider.Tool{{Type: provider.ToolTypeFunction, Name: "search", InputSchema: json.RawMessage(`{"type":"object"}`)}}}
+					opts := provider.CallOptions{Prompt: prompt, Tools: additionalReplayTools()}
 					body := captureAdditionalToolsRequest(t, opts, streaming, tc.modelOpts...)
 					want := additionalResult
 					if tc.wantList != "" {
@@ -120,7 +143,8 @@ func TestAdditionalTools_ResultHistory(t *testing.T) {
 					want += `,{"type":"function_call_output","call_id":"lookup_2","output":"found more"},` + additionalToolItem(`[`+additionalFunction+`]`)
 					assert.JSONEq(t, "["+want+"]", string(body.Input))
 					assert.Contains(t, string(body.Input), "9007199254740993")
-					assert.JSONEq(t, `[{"type":"function","name":"search","parameters":{"type":"object"},"strict":false}]`, string(body.Tools))
+					assert.JSONEq(t, additionalList, string(body.Tools))
+					assert.Empty(t, body.Warnings)
 				})
 			}
 		})
@@ -140,15 +164,19 @@ func TestAdditionalTools_TypedOptions(t *testing.T) {
 			{Type: OpenAIAdditionalToolCustom, Name: "text", Format: &OpenAIAdditionalToolFormat{Type: OpenAIAdditionalToolFormatText}},
 			{Type: OpenAIAdditionalToolCustom, Name: "regex", Format: &OpenAIAdditionalToolFormat{Type: OpenAIAdditionalToolFormatGrammar, Syntax: OpenAIAdditionalToolGrammarRegex, Definition: new("")}},
 			{Type: OpenAIAdditionalToolNamespace, Name: "catalog", Description: new(""), Tools: []OpenAIAdditionalTool{{Type: OpenAIAdditionalToolFunction, Name: "child", Parameters: json.RawMessage(`{}`)}}},
-		}, wantList: `[{"type":"function","name":"lookup","parameters":{},"strict":false},{"type":"custom","name":"text","format":{"type":"text"}},{"type":"custom","name":"regex","format":{"type":"grammar","syntax":"regex","definition":""}},{"type":"namespace","name":"catalog","description":"","tools":[{"type":"function","name":"child","parameters":{}}]}]`},
+		}, wantList: `[` + additionalFunction + `,{"type":"custom","name":"text","format":{"type":"text"}},{"type":"custom","name":"regex","format":{"type":"grammar","syntax":"regex","definition":""}},` + additionalNamespace + `]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := additionalOptions(t, `{"openai":{"additionalTools":`+additionalList+`}}`)
 			opts["azure"] = OpenAIPartOptions{AdditionalTools: tc.tools}
 			wire, err := json.Marshal(opts)
 			require.NoError(t, err)
+			tools := append(additionalReplayTools(),
+				provider.Tool{Type: provider.ToolTypeProvider, ID: toolIDCustom, Name: "text", Args: map[string]json.RawMessage{"format": json.RawMessage(`{"type":"text"}`)}},
+				provider.Tool{Type: provider.ToolTypeProvider, ID: toolIDCustom, Name: "regex", Args: map[string]json.RawMessage{"format": json.RawMessage(`{"type":"grammar","syntax":"regex","definition":""}`)}},
+			)
 			for _, partOpts := range []provider.ProviderOptions{opts, additionalOptions(t, string(wire))} {
-				body := captureAdditionalToolsRequest(t, provider.CallOptions{Prompt: additionalResultPrompt(partOpts)}, false, WithProviderName("custom.azure"))
+				body := captureAdditionalToolsRequest(t, provider.CallOptions{Prompt: additionalResultPrompt(partOpts), Tools: tools}, false, WithProviderName("custom.azure"))
 				want := additionalResult
 				if tc.wantList != "" {
 					want += "," + additionalToolItem(tc.wantList)
@@ -207,7 +235,8 @@ func assertAdditionalToolsRejected(t *testing.T, prompt []provider.Message, want
 			requests++
 			return transportResponse(r, streaming), nil
 		}, modelOpts...)
-		assert.ErrorContains(t, runAdditionalToolsRequest(t, m, streaming, provider.CallOptions{Prompt: prompt}), wantErr)
+		_, err := runAdditionalToolsRequest(t, m, streaming, provider.CallOptions{Prompt: prompt})
+		assert.ErrorContains(t, err, wantErr)
 	}
 	assert.Zero(t, requests)
 }
@@ -226,13 +255,7 @@ func TestAdditionalTools_ParallelContinuation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			prompt := parallelHistory(t) // results are deliberately reversed
 			for i, def := range []string{additionalCustom, additionalFunction} {
-				p := &prompt[1].Content[i]
-				fields, _, err := provider.ResolveOption[map[string]json.RawMessage](p.ProviderOptions, "openai")
-				require.NoError(t, err)
-				fields["additionalTools"] = json.RawMessage("[" + def + "]")
-				raw, err := json.Marshal(fields)
-				require.NoError(t, err)
-				p.ProviderOptions["openai"] = provider.RawProviderOption{Key: "openai", Raw: raw}
+				setAdditionalToolsOnParallelResult(t, &prompt[1].Content[i], "["+def+"]")
 			}
 			if tc.incomplete {
 				prompt[1].Content = prompt[1].Content[:1]
@@ -244,11 +267,22 @@ func TestAdditionalTools_ParallelContinuation(t *testing.T) {
 				want = fmt.Sprintf(want, input)
 			}
 			for _, streaming := range []bool{false, true} {
-				body := captureAdditionalToolsRequest(t, provider.CallOptions{Prompt: prompt, ProviderOptions: withOpenAIOptions(tc.opts)}, streaming)
+				body := captureAdditionalToolsRequest(t, provider.CallOptions{Prompt: prompt, Tools: additionalReplayTools(), ProviderOptions: withOpenAIOptions(tc.opts)}, streaming)
 				assert.JSONEq(t, "["+want+"]", string(body.Input))
 			}
 		})
 	}
+}
+
+func setAdditionalToolsOnParallelResult(t *testing.T, part *provider.ContentPart, list string) {
+	t.Helper()
+	fields, _, err := provider.ResolveOption[map[string]json.RawMessage](part.ProviderOptions, "openai")
+	require.NoError(t, err)
+	require.NotNil(t, fields)
+	fields["additionalTools"] = json.RawMessage(list)
+	raw, err := json.Marshal(fields)
+	require.NoError(t, err)
+	part.ProviderOptions["openai"] = provider.RawProviderOption{Key: "openai", Raw: raw}
 }
 
 func TestAdditionalTools_NativeResultBoundaries(t *testing.T) {
@@ -268,12 +302,14 @@ func TestAdditionalTools_NativeResultBoundaries(t *testing.T) {
 		Tools: []provider.Tool{
 			{Type: provider.ToolTypeProvider, ID: toolIDToolSearch, Name: "discover"},
 			{Type: provider.ToolTypeProvider, ID: toolIDCustom, Name: "custom_lookup", Args: map[string]json.RawMessage{"name": json.RawMessage(`"custom_lookup"`)}},
+			{Type: provider.ToolTypeFunction, Name: "lookup", InputSchema: json.RawMessage(`{}`)},
 		},
 	}
 	for _, streaming := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stream=%t", streaming), func(t *testing.T) {
 			body := captureAdditionalToolsRequest(t, callOpts, streaming)
 			assert.JSONEq(t, `[{"type":"item_reference","id":"ws_item"},{"type":"tool_search_output","execution":"client","call_id":"search_1","status":"completed","tools":[]},{"type":"custom_tool_call_output","call_id":"custom_1","output":"found"},{"type":"function_call_output","call_id":"bare_1","output":"found"}]`, string(body.Input))
+			assert.Empty(t, body.Warnings)
 		})
 	}
 }

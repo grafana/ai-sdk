@@ -301,9 +301,9 @@ type OpenAIPartOptions struct {
 	Caller *OpenAIToolCaller `json:"caller,omitempty"`
 	// Phase is the message phase ("commentary","final_answer").
 	Phase string `json:"phase,omitempty"`
-	// AdditionalTools loads definitions immediately after an ordinary function result.
-	// Use only with trusted application-supplied result history. A nil slice leaves
-	// the option absent; an empty slice suppresses fallback to the openai namespace.
+	// AdditionalTools selects registered definitions to load immediately after an
+	// ordinary function result. Definitions in history are validated but not sent.
+	// A nil slice is absent; an empty slice suppresses fallback to openai.
 	AdditionalTools []OpenAIAdditionalTool `json:"additionalTools,omitzero"`
 	// ReasoningEffortUpdate, on a system message with empty content, emits a
 	// configuration update at that position in the Responses input. Unsupported

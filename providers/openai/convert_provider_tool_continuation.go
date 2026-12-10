@@ -25,6 +25,7 @@ type inputConversionContext struct {
 	customProviderToolNames              map[string]struct{}
 	outputSchemaToolNames                map[string]struct{}
 	processedApprovalIDs                 map[string]struct{}
+	additionalTools                      *additionalToolResolver
 	parallelResults                      map[string]*parallelToolResultGroup
 	emittedParallelCalls                 map[string]bool
 	emittedParallelResults               map[string]bool
@@ -279,7 +280,7 @@ func appendProviderToolResult(items []responses.ResponseInputItemUnionParam, par
 		}
 		items = append(items, *item)
 		for i := range group.metadata.Count {
-			items, err = appendAdditionalTools(items, group.results[i], ctx.providerOptionsName)
+			items, warnings, err = ctx.additionalTools.appendItems(items, warnings, group.results[i])
 			if err != nil {
 				return nil, nil, err
 			}
@@ -293,7 +294,7 @@ func appendProviderToolResult(items []responses.ResponseInputItemUnionParam, par
 	}
 	items = append(items, *item)
 	if item.OfFunctionCallOutput != nil {
-		items, err = appendAdditionalTools(items, part, ctx.providerOptionsName)
+		items, warnings, err = ctx.additionalTools.appendItems(items, warnings, part)
 	}
 	return items, warnings, err
 }
