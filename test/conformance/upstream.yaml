@@ -22,6 +22,17 @@ verification:
     conformance: mise run test-conformance
     regenerate: mise run generate-conformance
 knownGaps:
+  - id: tool-metadata-provider-fallback
+    surface: core-streamtext
+    status: intentional-deviation
+    description: Application Tool.Metadata follows the registered upstream's
+      toolMetadata propagation on calls, results, errors and UI chunks. Go also
+      preserves its legacy providerMetadata.toolMetadata fallback on input UI
+      chunks when application metadata is absent; application metadata, including
+      an empty object, takes precedence. This input-only compatibility extension
+      does not populate application result metadata. Focused core tests and
+      schema-parsed frontend assembly cover synthetic tool lifecycles, not live
+      provider attribution.
   - id: openai-compatible-chat-completion-metadata
     surface: provider-openai-compatible
     status: intentional-deviation

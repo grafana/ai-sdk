@@ -82,6 +82,7 @@ type ToolCallContent struct {
 	Dynamic          *bool                     `json:"dynamic,omitempty"`
 	Title            string                    `json:"title,omitempty"`
 	ProviderMetadata provider.ProviderMetadata `json:"providerMetadata,omitempty"`
+	ToolMetadata     json.RawMessage           `json:"toolMetadata,omitempty"`
 }
 
 func (ToolCallContent) contentPart() {}
@@ -111,6 +112,7 @@ type ToolResultContent struct {
 	Preliminary      bool                      `json:"preliminary,omitempty"`
 	Title            string                    `json:"title,omitempty"`
 	ProviderMetadata provider.ProviderMetadata `json:"providerMetadata,omitempty"`
+	ToolMetadata     json.RawMessage           `json:"toolMetadata,omitempty"`
 }
 
 func (ToolResultContent) contentPart() {}
@@ -125,6 +127,7 @@ type ToolErrorContent struct {
 	Dynamic          *bool                     `json:"dynamic,omitempty"`
 	Title            string                    `json:"title,omitempty"`
 	ProviderMetadata provider.ProviderMetadata `json:"providerMetadata,omitempty"`
+	ToolMetadata     json.RawMessage           `json:"toolMetadata,omitempty"`
 }
 
 func (ToolErrorContent) contentPart() {}
