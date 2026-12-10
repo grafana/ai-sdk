@@ -111,6 +111,9 @@ export async function pluginIdentity(directory: string, image: Image, checkoutRe
   if (!settings.includes(`build\tGOOS=${os}`) || !settings.includes(`build\tGOARCH=${arch}`)) {
     throw new Error(`${backend} does not contain Go build settings for ${image.platform}`);
   }
+  if (revisionVerified && (!settings.includes(`build\tvcs.revision=${checkoutRevision}`) || !settings.includes("build\tvcs.modified=false"))) {
+    throw new Error(`${backend} does not contain clean Go VCS build settings matching SOURCE_REVISION`);
+  }
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
   return { sourceRevision, revisionVerified, backend, backendSHA256: hash.digest("hex"), backendModules };

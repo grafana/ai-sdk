@@ -107,8 +107,8 @@ test("packaged backend evidence follows the image architecture, not the Node hos
   writeFileSync(join(directory, backend), "candidate");
   writeFileSync(join(directory, "SOURCE_REVISION"), "candidate-revision\n");
   writeFileSync(join(directory, "plugin.json"), JSON.stringify({ executable: "gpx_aigateway" }));
-  const modules = `module\n\tbuild\tGOOS=linux\n\tbuild\tGOARCH=${arch}\n`;
   const checkout = "candidate-revision";
+  const modules = `module\n\tbuild\tGOOS=linux\n\tbuild\tGOARCH=${arch}\n\tbuild\tvcs.revision=${checkout}\n\tbuild\tvcs.modified=false\n`;
   const identity = await pluginIdentity(directory, image, checkout, signal, async (file, args) => {
     assert.equal(file, "go");
     assert.deepEqual(args, ["version", "-m", join(directory, backend)]);
@@ -119,6 +119,8 @@ test("packaged backend evidence follows the image architecture, not the Node hos
     sourceRevision: checkout, revisionVerified: true, backendModules: modules,
   });
   await assert.rejects(pluginIdentity(directory, image, checkout, signal, async () => modules.replace("GOOS=linux", "GOOS=darwin")), /does not contain Go build settings/);
+  await assert.rejects(pluginIdentity(directory, image, checkout, signal, async () => modules.replace("vcs.modified=false", "vcs.modified=true")), /does not contain clean Go VCS build settings/);
+  await assert.rejects(pluginIdentity(directory, image, checkout, signal, async () => modules.replace("vcs.revision=candidate-revision", "vcs.revision=another-build")), /does not contain clean Go VCS build settings/);
   await assert.rejects(pluginIdentity(directory, image, "other", signal, async () => modules), /does not match/);
   const marker = "local-unverified: development build from an unverified working tree";
   writeFileSync(join(directory, "SOURCE_REVISION"), `${marker}\n`);

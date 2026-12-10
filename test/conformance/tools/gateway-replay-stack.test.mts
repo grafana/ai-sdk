@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,11 +34,27 @@ test("bundled sidecar reuses checked-in replay, captures row boundaries, and req
   const credentials = bedrockReplayCredentials();
   const { host, providers, proxy } = await send<ReplayPorts>({ operation: "start", providers: ["anthropic", "bedrock"], credentials });
   assert.equal(host, local);
-  const activate = (provider: string, row: string) => {
-    const fixture = loadReplayFixture({ provider, dir: join(import.meta.dirname, `../${provider}/recorded/simple-text`), name: `${provider}/recorded/simple-text` });
+  const activate = (provider: string, row: string, dir = join(import.meta.dirname, `../${provider}/recorded/simple-text`)) => {
+    const fixture = loadReplayFixture({ provider, dir, name: row });
     return send({ operation: "activate", provider, row, fixture: { unary: fixture.unary, responses: fixture.responses.map(response => response.toString("base64")) } });
   };
   const endpoint = `http://${local}:${providers.anthropic}/v1/messages`;
+  const raw = join(directory, "raw");
+  mkdirSync(raw);
+  writeFileSync(join(raw, "config.yaml"), '{"model":"fixture"}');
+  writeFileSync(join(raw, "input.sse"), ': comment\r\nevent: message_stop\r\ndata: {}\r\n\r\n');
+  const unary = join(import.meta.dirname, "../anthropic/upstream/unary-text-generation");
+  for (const { dir, input, contentType } of [
+    { dir: raw, input: "input.sse", contentType: "text/event-stream" },
+    { dir: unary, input: "input.response.json", contentType: "application/json" },
+  ]) {
+    await activate("anthropic", input, dir);
+    const response = await fetch(endpoint, { method: "POST", body: "{}" });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), contentType);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), readFileSync(join(dir, input)));
+    assert.deepEqual(replayRequestErrors(await send<ReplaySession>({ operation: "deactivate", provider: "anthropic" })), []);
+  }
   for (const row of ["go", "typescript"]) {
     await activate("anthropic", row);
     const response = await fetch(endpoint, { method: "POST", body: '{"model":"fixture"}' });

@@ -11,7 +11,7 @@ import { addRowErrors, discoverMatrix, inventoryErrors, invokeClient, parseCompa
 import { backendKey, buildModuleEvidence, command, route, routePrefix, StackError, startStack, type Route, type Stack } from "./gateway-runtime.mts";
 import { replayImage, startReplayStack } from "./gateway-replay-stack.mts";
 import { pluginIdentity, selectGrafanaImage, selectImage, stagePlugin } from "./gateway-image.mts";
-import { loadReplayFixture, replayRequestErrors, type ReplayFixture, type ReplaySession } from "./replay.mts";
+import { loadReplayFixture, replayAdapter, replayRequestErrors, type ReplayFixture, type ReplaySession } from "./replay.mts";
 import { normalizeOpenAIApprovalToolCallIds, type ScenarioResult } from "./scenario.mts";
 import { bedrockReplayCredentials, redactReplaySecrets } from "./gateway-native-replay.mts";
 
@@ -84,6 +84,28 @@ async function main() {
   if (report.errors.length || report.rows.some(row => row.outcome !== "passed")) process.exitCode = 1;
 }
 
+export async function prepareWireRoutes<R extends Row, B extends { ports: Record<string, number> }>(rows: readonly R[], signal: AbortSignal, startReplay: (providers: string[]) => Promise<B>) {
+  const prepared = new Map<R, { fixture: ReplayFixture; config: ReturnType<typeof loadConfig> }>();
+  const routes = new Map<R, { route: Route; fixture: ReplayFixture }>();
+  const unrouted = new Map<R, string>();
+  for (const row of rows) {
+    signal.throwIfAborted();
+    try {
+      replayAdapter(row.provider);
+      prepared.set(row, { fixture: loadReplayFixture(row), config: loadConfig(row.dir) });
+    } catch (error) { unrouted.set(row, String(error)); }
+  }
+  const providers = [...new Set([...prepared.keys()].map(row => row.provider))];
+  const replay = providers.length ? await startReplay(providers) : undefined;
+  if (replay) {
+    for (const [row, { fixture, config }] of prepared) {
+      try { routes.set(row, { fixture, route: route(row.id, row.provider, config, replay.ports[row.provider]) }); }
+      catch (error) { unrouted.set(row, String(error)); }
+    }
+  }
+  return { routes, unrouted, replay };
+}
+
 export async function runProviderWire<R extends Row>(rows: readonly R[], { pluginDirectory, image, platform, signal, save, protect, record }: {
   pluginDirectory: string;
   image: string;
@@ -103,10 +125,10 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
     protectedValues.push(...values);
     protect(...values);
   };
-  const routes = new Map<R, { route: Route; fixture: ReplayFixture }>();
-  const unrouted = new Map<R, string>();
+  type Replay = Awaited<ReturnType<typeof startReplayStack>>;
+  let targets: Awaited<ReturnType<typeof prepareWireRoutes<R, Replay>>> | undefined;
   let stack: Stack | undefined;
-  let replay: Awaited<ReturnType<typeof startReplayStack>> | undefined;
+  let replay: Replay | undefined;
   let buildDirectory: string | undefined;
   let binary = "";
   let unavailable: string | undefined;
@@ -130,26 +152,19 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
       metadata.replayImage = sidecar;
       binary = join(buildDirectory, "gateway-client");
       await command("go", ["build", "-mod=readonly", "-tags", "conformance", "-o", binary, "./cmd/gateway-client"], { cwd: root, timeout: 180_000, signal });
-      const prepared = new Map<R, { fixture: ReplayFixture; config: ReturnType<typeof loadConfig> }>();
-      for (const row of rows) {
-        signal.throwIfAborted();
-        try { prepared.set(row, { fixture: loadReplayFixture(row), config: loadConfig(row.dir) }); }
-        catch (error) { unrouted.set(row, String(error)); }
+      targets = await prepareWireRoutes(rows, signal, providers => startReplayStack({ image: sidecar, providers, credentials: bedrockCredentials, signal }));
+      replay = targets.replay;
+      if (replay && targets.routes.size) {
+        const boots: Stack["boots"] = [];
+        metadata.boots = boots;
+        stack = await startStack({
+          boots, image: grafana, pluginDirectory: stagedPlugin, network: replay.network, url: replay.url,
+          routes: [...targets.routes.values()].map(target => target.route), native: replay.native, signal, trackSecrets,
+          settingsSource: readFileSync(join(repository, "ai-gateway/provisioning/grafana.ini"), "utf8"),
+          provisioningSource: readFileSync(join(repository, "ai-gateway/provisioning/plugins/apps.yaml"), "utf8"),
+        });
+        metadata.rejectedProviders = Object.fromEntries(stack.rejected);
       }
-      const providers = [...new Set([...prepared.keys()].map(row => row.provider))];
-      const backend = replay = await startReplayStack({ image: sidecar, providers, credentials: bedrockCredentials, signal });
-      for (const [row, { fixture, config }] of prepared) {
-        routes.set(row, { fixture, route: route(row.id, row.provider, config, backend.ports[row.provider]) });
-      }
-      const boots: Stack["boots"] = [];
-      metadata.boots = boots;
-      stack = await startStack({
-        boots, image: grafana, pluginDirectory: stagedPlugin, network: backend.network, url: backend.url,
-        routes: [...routes.values()].map(target => target.route), native: backend.native, signal, trackSecrets,
-        settingsSource: readFileSync(join(repository, "ai-gateway/provisioning/grafana.ini"), "utf8"),
-        provisioningSource: readFileSync(join(repository, "ai-gateway/provisioning/plugins/apps.yaml"), "utf8"),
-      });
-      metadata.rejectedProviders = Object.fromEntries(stack.rejected);
     } catch (error) {
       errors.push(String(error));
       unavailable = "infrastructure setup did not finish";
@@ -164,11 +179,11 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
     run = await runMatrix<R, Stage>(rows, {
       signal, stage: "harness", unavailable: () => unavailable, record: record && (row => record(row, metadata)),
       attempt: async (row, execution, index) => {
-        const target = routes.get(row);
+        const target = targets?.routes.get(row);
         const rejection = running?.rejected.get(row.provider);
         const started = new Date();
         const evidence = await executeWireRow(row, execution, binary, signal, () => {
-          if (!target || !running || !backend) throw new Error(unrouted.get(row) ?? "row has no replay route");
+          if (!target || !running || !backend) throw new Error(targets?.unrouted.get(row) ?? "row has no replay route");
           if (rejection) {
             execution.outcome = "failed";
             execution.stage = "provider-setup";
@@ -266,9 +281,9 @@ export async function executeWireRow(row: Row, execution: Execution<Stage>, bina
   }
   try { if (finish) session = await finish(); }
   catch (error) { addRowErrors(execution, "harness", [`deactivating replay: ${error}`]); }
-  const requests = session?.requests ?? [];
   if (session) addRowErrors(execution, "harness", replayRequestErrors(session));
-  if (execution.invoked || execution.stage === "provider-setup") {
+  const requests = session?.requests ?? (finish ? undefined : []);
+  if (requests && (execution.invoked || execution.stage === "provider-setup")) {
     if (!signal.aborted) {
       try { addRowErrors(execution, "comparison", await compareWireCapture(binary, testCase, capture, requests, signal)); }
       catch (error) { addRowErrors(execution, "harness", [`comparison failed: ${error}`]); }
@@ -276,7 +291,10 @@ export async function executeWireRow(row: Row, execution: Execution<Stage>, bina
       addRowErrors(execution, execution.stage, ["run canceled before comparison"]);
     }
   }
-  return { ...(capture && { capture }), ...(driverOutput !== undefined && { driverOutput }), requestCount: session?.requestCount ?? 0, requests };
+  return {
+    ...(capture && { capture }), ...(driverOutput !== undefined && { driverOutput }),
+    ...(requests ? { requestCount: session?.requestCount ?? 0, requests } : { nativeEvidence: "unavailable" }),
+  };
 }
 
 export async function compareWireCapture(binary: string, { name, dir, provider }: TestCase, capture: ScenarioResult | undefined, requests: ReplaySession["requests"], signal: AbortSignal) {

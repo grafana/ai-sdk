@@ -1,15 +1,39 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { executeWireRow } from "./gateway.mts";
+import { loadConfig } from "./common.mts";
+import { executeWireRow, prepareWireRoutes } from "./gateway.mts";
 import { runMatrix, type Row, type Stage } from "./gateway-matrix.mts";
 import type { ReplaySession } from "./replay.mts";
 
 const row = { id: "anthropic/recorded/fixture/go", name: "anthropic/recorded/fixture", dir: ".", provider: "anthropic", client: "go" } satisfies Row;
 
-test("ProviderWire keeps malformed output evidence without inventing capture or a client invocation", async t => {
+test("ProviderWire admission isolates unsupported unary replay and malformed routes from valid siblings", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "gateway-wire-admission-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const unary = join(import.meta.dirname, "../anthropic/upstream/unary-text-generation");
+  const malformed = join(directory, "malformed");
+  cpSync(unary, malformed, { recursive: true });
+  writeFileSync(join(malformed, "config.yaml"), JSON.stringify({
+    ...loadConfig(unary), providerOptions: { anthropic: { fallbacks: [null] } },
+  }));
+  const unsupported = { ...row, id: "unsupported-unary", dir: unary, provider: "unknown" };
+  const invalid = { ...row, id: "bad-route", dir: malformed };
+  const valid = { ...row, id: "valid-sibling", dir: unary };
+  const { routes, unrouted } = await prepareWireRoutes([unsupported, invalid, valid], new AbortController().signal, async providers => {
+    assert.deepEqual(providers, ["anthropic"]);
+    return { ports: { anthropic: 43210 } };
+  });
+  assert.deepEqual([...routes.keys()], [valid]);
+  assert.equal(routes.get(valid)?.route.replayURL, "http://replay:43210");
+  assert.deepEqual([...unrouted.keys()], [unsupported, invalid]);
+  assert.match(unrouted.get(unsupported) ?? "", /missing replay\/configuration adapter/);
+  assert.match(unrouted.get(invalid) ?? "", /null/);
+});
+
+test("ProviderWire distinguishes absent native evidence, malformed SDK output, and uninvoked clients", async t => {
   const directory = mkdtempSync(join(tmpdir(), "gateway-wire-evidence-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const binary = join(directory, "driver");
@@ -22,12 +46,12 @@ test("ProviderWire keeps malformed output evidence without inventing capture or 
     const fs = require('node:fs');
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
     fs.appendFileSync(${JSON.stringify(operations)}, input.operation + '\\n');
-    process.stdout.write(input.operation === 'execute' ? ${JSON.stringify(output)} : JSON.stringify([
-      'request count mismatch: expected 2, got ' + input.requests.length,
-    ]));
+    process.stdout.write(input.operation === 'execute'
+      ? input.modelID === 'valid' ? JSON.stringify({chunks: [], usage: []}) : ${JSON.stringify(output)}
+      : JSON.stringify(['request count mismatch: expected 2, got ' + input.requests.length]));
   `, { mode: 0o700 });
 
-  for (const scenario of ["malformed", "missing", "canceled", "canceled-after-activation", "provider-rejection", "replay-activation-failed"] as const) {
+  for (const scenario of ["malformed", "snapshot-lost", "missing", "canceled", "canceled-after-activation", "provider-rejection", "replay-activation-failed"] as const) {
     await t.test(scenario, async () => {
       rmSync(operations, { force: true });
       const controller = new AbortController();
@@ -39,7 +63,7 @@ test("ProviderWire keeps malformed output evidence without inventing capture or 
       };
       const deactivate = async (): Promise<ReplaySession> => {
         visited.push("deactivate");
-        if (scenario === "malformed") throw new Error("deactivate failed");
+        if (scenario === "malformed" || scenario === "snapshot-lost") throw new Error("deactivate failed");
         return { requestCount: 0, requests: [], errors: ["replay consumed 0 of 2 inputs"] };
       };
       let evidence: Awaited<ReturnType<typeof executeWireRow>> | undefined;
@@ -53,23 +77,33 @@ test("ProviderWire keeps malformed output evidence without inventing capture or 
               execution.stage = "provider-setup";
               throw new Error("provider configuration rejected");
             }
-            return { activate, deactivate, baseURL: "http://127.0.0.1", token, modelID: "fixture" };
+            return { activate, deactivate, baseURL: "http://127.0.0.1", token, modelID: scenario === "snapshot-lost" ? "valid" : "fixture" };
           }, [sharedSecret]);
         },
       });
       assert.ok(evidence);
-      assert.equal("capture" in evidence, false);
-      assert.equal(result.invoked, scenario === "malformed");
+      assert.equal("capture" in evidence, scenario === "snapshot-lost");
+      assert.equal(result.invoked, scenario === "malformed" || scenario === "snapshot-lost");
       const attempted = existsSync(operations) ? readFileSync(operations, "utf8") : "";
       if (scenario === "malformed") {
-        assert.equal(attempted, "execute\ncompare\n");
+        assert.equal(attempted, "execute\n");
         assert.deepEqual(visited, ["activate", "deactivate"]);
         assert.equal(result.outcome, "failed");
         assert.equal(result.stage, "harness");
-        assert.deepEqual(result.errors, ["Error: invalid client capture", "deactivating replay: Error: deactivate failed", "request count mismatch: expected 2, got 0"]);
+        assert.deepEqual(result.errors, ["Error: invalid client capture", "deactivating replay: Error: deactivate failed"]);
         assert.match(evidence.driverOutput ?? "", /^invalid JSON <redacted>/);
         assert.equal(evidence.driverOutput?.length, 64 * 1024);
         assert.doesNotMatch(JSON.stringify({ evidence, result }), /temp|tail/);
+      } else if (scenario === "snapshot-lost") {
+        assert.equal(attempted, "execute\n");
+        assert.equal(result.outcome, "failed");
+        assert.equal(result.stage, "harness");
+        assert.deepEqual(result.errors, ["deactivating replay: Error: deactivate failed"]);
+        assert.deepEqual(evidence.capture, { chunks: [], usage: [] });
+        assert.ok("nativeEvidence" in evidence);
+        assert.equal(evidence.nativeEvidence, "unavailable");
+        assert.equal("requestCount" in evidence, false);
+        assert.equal("requests" in evidence, false);
       } else if (scenario === "provider-rejection") {
         assert.equal(attempted, "compare\n");
         assert.deepEqual(visited, []);
