@@ -152,7 +152,7 @@ func TestGateway_StreamHeadersThroughRouteRPC(t *testing.T) {
 				body, err := io.ReadAll(response.Body)
 				require.NoError(t, err)
 				if budget == "" {
-					assert.True(t, strings.HasSuffix(string(body), tc.finish), "missing final success frame in %q", body)
+					assert.True(t, strings.HasSuffix(string(body), "\n\n"+tc.finish), "missing final success frame in %q", body)
 				} else {
 					assert.Equal(t, tc.timeout, string(body))
 				}
