@@ -17,6 +17,14 @@ The repository SHALL provide an opt-in preview that projects one existing record
 - **THEN** the preview does not claim a complete pass and makes the limitation visible
 - **AND** caller-supplied CI metadata is separate from report facts and binds only the supplied attempt
 
+#### Scenario: Match passing row evidence
+
+- **WHEN** the preview checks a passing row
+- **THEN** its native request count matches the fixture replay inputs
+- **AND** an inbound row has one captured SDK exchange and one successful native credential-role check per request, with an affirmative aggregate credential result
+- **AND** a standalone ProviderWire row's replay route identifies the same row and provider
+- **AND** missing or contradictory evidence prevents a complete pass without changing the recorded outcome of the row
+
 #### Scenario: Safe preview data
 
 - **WHEN** the source evidence contains logs, payloads, arbitrary labels or unsafe paths

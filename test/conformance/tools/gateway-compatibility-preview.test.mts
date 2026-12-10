@@ -45,7 +45,8 @@ function scenario(t: TestContext) {
     const requestCount = replayInputFiles(join(root, "testdata", "inbound", row.scenario)).length;
     const turn = row.inboundAPI === "anthropic-messages" ? { completed: true, message: {}, events: [] } : { completed: true, choices: [{}] };
     return encoded({ result: row, requestCount, requests: Array.from({ length: requestCount }, () => native), hostLogs: privateText,
-      capture: requestCount === 1 ? turn : Array.from({ length: requestCount }, () => turn) });
+      capture: requestCount === 1 ? turn : Array.from({ length: requestCount }, () => turn),
+      credentialMatched: true, credentialCheckResults: Array.from({ length: requestCount }, () => true) });
   };
   for (const row of fixture.rows) writeFileSync(join(directory, row.artifact), witness(row));
   const project = (report: unknown = fixture, options: Partial<typeof provenance> & { reportSha256?: string } = {}) => {
@@ -166,6 +167,32 @@ test("a passing multi-turn row needs the fixture's full capture and native reque
   data.requestCount--;
   writeFileSync(file, encoded(data));
   assert.ok(project().limitations.includes("missing-or-invalid-row-evidence"));
+  data.capture = JSON.parse(witness(row).toString()).capture;
+  data.credentialCheckResults.pop();
+  writeFileSync(file, encoded(data));
+  assert.ok(project().limitations.includes("missing-or-invalid-row-evidence"));
+});
+
+test("a passing inbound row needs one successful native credential check per request", async t => {
+  const { fixture, directory, project, witness } = scenario(t);
+  const row = fixture.rows.find(row => row.id.includes("/messages-dependent-tool-turns/"))!;
+  for (const [name, changes] of Object.entries({
+    "false aggregate and false result": { credentialMatched: false, credentialCheckResults: [true, false, true] },
+    "missing aggregate": { credentialMatched: undefined },
+    "false individual result": { credentialCheckResults: [true, false, true] },
+    "short results": { credentialCheckResults: [true, true] },
+    "missing results": { credentialCheckResults: undefined },
+  })) {
+    await t.test(name, () => {
+      writeFileSync(join(directory, row.artifact), encoded({ ...JSON.parse(witness(row).toString()), ...changes }));
+      const result = project();
+      assert.equal(result.completePass, false);
+      assert.ok(result.limitations.includes("missing-or-invalid-row-evidence"));
+      assert.equal(result.counts.evidence, fixture.rows.length - 1);
+      assert.equal(result.rows.find(result => result.id === row.id)?.evidence, null);
+      assert.doesNotMatch(markdown(result) + JSON.stringify(result), /credential(Matched|CheckResults)/);
+    });
+  }
 });
 
 test("preview preserves an invoked failure separately from uninvoked evidence", t => {
@@ -174,7 +201,8 @@ test("preview preserves an invoked failure separately from uninvoked evidence", 
   row.outcome = "failed";
   row.failedStage = "native-request";
   row.errors = [privateText];
-  writeFileSync(join(directory, row.artifact), witness(row));
+  writeFileSync(join(directory, row.artifact), encoded({ ...JSON.parse(witness(row).toString()),
+    credentialMatched: undefined, credentialCheckResults: undefined }));
   const result = project(fixture, { stepConclusion: "failure" });
   assert.equal(result.completePass, false);
   assert.equal(result.counts.failed, 1);
@@ -206,7 +234,7 @@ test("preview preserves failed and not-executed Wire facts without treating them
   assert.ok(!projected.limitations.includes("row-reconciliation-errors"));
 });
 
-test("Wire requires matching package build stamps and does not borrow an unbound Go pin", t => {
+function wireScenario(t: TestContext) {
   const { directory, project } = scenario(t);
   const rows = discoverMatrix(root).rows.map((row, i) => ({ ...row, outcome: "passed", invoked: true,
     artifact: `row-${i}.json`, stage: "comparison", errors: [] }));
@@ -214,11 +242,18 @@ test("Wire requires matching package build stamps and does not borrow an unbound
     const requestCount = replayInputFiles(row.dir).length;
     writeFileSync(join(directory, row.artifact), encoded({
       result: row, requests: Array.from({ length: requestCount }, () => native), requestCount, capture: { chunks: [], usage: [] },
+      route: { rowID: row.id, provider: row.provider },
     }));
   }
   const plugin = { sourceRevision: revision, revisionVerified: true, backendModules: build.join("\n") };
   const report = { scope: "full", filter: {}, metadata: { sourceRevision: revision, checkoutStatus: "", plugin,
     clientPackages: { "@ai-sdk/gateway": deps["@ai-sdk/gateway"] }, boots: [{ outcome: "ready" }] }, rows, errors: [] };
+  return { directory, project, report };
+}
+
+test("Wire requires matching package build stamps and does not borrow an unbound Go pin", t => {
+  const { directory, project, report } = wireScenario(t);
+  const { plugin } = report.metadata;
   assert.equal(project(report).completePass, true);
   const unbound = preview(repository, join(directory, "report.json"), encoded(report));
   assert.equal(unbound.rows.find(row => row.client === "go")?.clientVersion, null);
@@ -234,6 +269,28 @@ test("Wire requires matching package build stamps and does not borrow an unbound
   } } });
   assert.ok(result.limitations.includes("build-revision-unverified"));
   assert.doesNotMatch(markdown(result) + JSON.stringify(result), /development build/);
+});
+
+test("a passing Wire row needs a route for the same row and provider", async t => {
+  const { directory, project, report } = wireScenario(t);
+  const row = report.rows[0];
+  const file = join(directory, row.artifact);
+  const data = JSON.parse(readFileSync(file, "utf8"));
+  for (const [name, route] of Object.entries({
+    "different route row": { ...data.route, rowID: "other-row" },
+    "different route provider": { ...data.route, provider: "other-provider" },
+    "missing route": undefined,
+  })) {
+    await t.test(name, () => {
+      writeFileSync(file, encoded({ ...data, route }));
+      const result = project(report);
+      assert.equal(result.completePass, false);
+      assert.ok(result.limitations.includes("missing-or-invalid-row-evidence"));
+      assert.equal(result.counts.evidence, report.rows.length - 1);
+      assert.equal(result.rows.find(result => result.id === `providerwire/${row.id}`)?.evidence, null);
+      assert.doesNotMatch(markdown(result) + JSON.stringify(result), /other-row|other-provider/);
+    });
+  }
 });
 
 test("package preview CLI resolves caller-relative paths and sanitizes parse failures", t => {

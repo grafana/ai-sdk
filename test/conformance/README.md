@@ -336,10 +336,12 @@ JSON object with these fields from an authoritative CI record for that attempt:
 | `sourceRevision`, `checkoutRevision`, `checkoutTree` | Full Git SHAs for the candidate, checkout and checkout tree. The tool checks the source tree in local Git and the checkout SHA against the report. A different checkout SHA is shown as tree equivalence, not as the same commit. If the checkout object is absent locally, tree equivalence relies on the caller-supplied checkout tree. |
 | `reportSha256` | Lowercase SHA-256 of the exact extracted `report.json` bytes from that artifact. The preview verifies the digest. |
 
-Keep the original extraction together. The tool checks matching row facts,
-native request envelopes, and the expected request and inbound capture counts
-from the fixture's replay inputs for passing rows. It does not replay SDK assertions, authenticate each
-extracted file, or attest to a run independently. The current fixture directories must match the bound
+Keep the original extraction together. For passing rows the tool checks
+matching row facts, native request envelopes, and counts against the fixture's
+replay inputs. It also checks the inbound capture count and recorded native
+credential-role results, or the packaged ProviderWire replay route identity.
+It does not replay SDK assertions, authenticate each extracted file, or attest
+to a run independently. The current fixture directories must match the bound
 candidate (local `HEAD` for an unbound preview). Prepare an appropriate checkout
 if the inventories differ. Pins are checked against that candidate's package
 and module manifests, the reported SDK pin where present, and the inbound Go

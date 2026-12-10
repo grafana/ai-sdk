@@ -134,9 +134,22 @@ function capturePresent(row: Identity, expectedExchanges: number, capture: unkno
   return Array.isArray(capture) && capture.length === expectedExchanges && capture.every(turn => schema.safeParse(turn).success);
 }
 
-const witness = <T extends z.ZodType>(result: T) => z.object({
-  result, requestCount: z.number().int().nonnegative(), requests: z.array(nativeRequest), capture: z.unknown().optional(),
+const witnessEvidence = z.object({
+  requestCount: z.number().int().nonnegative(), requests: z.array(nativeRequest), capture: z.unknown().optional(),
+  credentialMatched: z.unknown().optional(), credentialCheckResults: z.unknown().optional(), route: z.unknown().optional(),
 });
+const wireRoute = z.object({ rowID: id, provider: id });
+const witness = <T extends z.ZodType>(result: T) => witnessEvidence.extend({ result });
+
+function matchesPassingWitness(row: Identity, reportId: string, expectedExchanges: number, observed: z.infer<typeof witnessEvidence>) {
+  if (observed.requestCount !== expectedExchanges || !capturePresent(row, expectedExchanges, observed.capture)) return false;
+  if (row.lane === "inbound") {
+    const checks = observed.credentialCheckResults;
+    return observed.credentialMatched === true && Array.isArray(checks) && checks.length === observed.requestCount && checks.every(check => check === true);
+  }
+  const route = wireRoute.safeParse(observed.route).data;
+  return route?.rowID === reportId && route.provider === row.scenario.split("/")[0];
+}
 
 function projectRows<T extends z.infer<typeof execution>>(
   planned: { identity: Identity; reportId: string; fixture: string }[], actual: T[], directory: string, prefix: "row" | "inbound",
@@ -171,7 +184,7 @@ function projectRows<T extends z.infer<typeof execution>>(
       const observed = readEvidence(directory, artifact, witness(resultSchema));
       if (observed && isDeepStrictEqual(observed.result, row) && observed.requestCount === observed.requests.length) {
         const expectedExchanges = row.outcome === "passed" ? replayInputFiles(fixture).length : null;
-        if (expectedExchanges === null || (observed.requestCount === expectedExchanges && capturePresent(identity, expectedExchanges, observed.capture))) {
+        if (expectedExchanges === null || matchesPassingWitness(identity, reportId, expectedExchanges, observed)) {
           evidence = { path: `./${artifact}`, nativeRequests: observed.requestCount };
         }
       }
