@@ -16,9 +16,13 @@ type Config struct {
 	Selector RequestSelector
 	// Compose, when set, composes the model each call invokes from its
 	// selection. Without it, a call invokes the selected model.
-	Compose            ModelComposer
-	Limits             Limits
-	RequestBudget      time.Duration
+	Compose ModelComposer
+	Limits  Limits
+	// RequestBudget bounds selection and execution without extending an incoming
+	// deadline. Zero uses only the incoming deadline, if present.
+	RequestBudget time.Duration
+	// ObserveTermination, if set, reports an observed execution context ending
+	// at most once per call, before or during teardown.
 	ObserveTermination func(context.Context, Termination)
 	// ConfiguredAPIKeys are provider and exporter credentials redacted from native
 	// failure summaries.
@@ -124,11 +128,15 @@ func (r *Runtime) Call(ctx context.Context, modelID string, options provider.Cal
 	return &Call{modelID: selected.ID, ctx: withTranslator(attempts.withObserver(ctx), config.translator), cancel: cancel, contextErr: contextErr, model: selected.Model, options: options, history: history, attempts: attempts, limits: r.limits}, nil
 }
 
+// Termination identifies why an inference execution context ended.
 type Termination string
 
 const (
-	TerminationBudget   Termination = "budget_exhausted"
+	// TerminationBudget reports expiry of the Gateway's execution budget.
+	TerminationBudget Termination = "budget_exhausted"
+	// TerminationCanceled reports cancellation of the incoming context.
 	TerminationCanceled Termination = "canceled"
+	// TerminationDeadline reports expiry of the incoming context's deadline.
 	TerminationDeadline Termination = "deadline_exceeded"
 )
 

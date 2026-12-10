@@ -275,9 +275,12 @@ func newRouteHandler(providerLifetime context.Context, settings config.Settings,
 		byokOptions = &service.BYOKOptions{Client: nativeClient, Endpoints: settings.Endpoints, Factory: service.BYOKIdentity}
 	}
 	runtime, err := execution.New(execution.Config{
-		Selector: service.NewSelector(catalog, byokOptions, &service.StackCatalogOptions{Client: nativeClient, Endpoints: settings.Endpoints}),
-		Compose:  composeModel(sinks.extensions, observers), Limits: execution.DefaultLimits, ConfiguredAPIKeys: secrets,
-		RequestBudget: settings.InferenceRequestBudget, ObserveTermination: sinks.telemetry.ObserveInferenceTermination,
+		Selector:           service.NewSelector(catalog, byokOptions, &service.StackCatalogOptions{Client: nativeClient, Endpoints: settings.Endpoints}),
+		Compose:            composeModel(sinks.extensions, observers),
+		Limits:             execution.DefaultLimits,
+		ConfiguredAPIKeys:  secrets,
+		RequestBudget:      settings.InferenceRequestBudget,
+		ObserveTermination: sinks.telemetry.ObserveInferenceTermination,
 	})
 	if err != nil {
 		return nil, err

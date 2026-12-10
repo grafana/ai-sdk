@@ -60,6 +60,7 @@ const CustomEndpointsSetting = "custom_endpoints"
 // configuration document.
 const ExtensionsSetting = "extensions"
 
+// InferenceRequestBudgetSetting is the setting key for the inference execution budget.
 const InferenceRequestBudgetSetting = "inference_request_budget"
 
 const defaultInferenceRequestBudget = 4*time.Minute + 30*time.Second
@@ -81,8 +82,9 @@ type AgentObservabilitySettings struct {
 type Settings struct {
 	// ModelCatalog is the operator catalog document. Without one, see
 	// [Settings.HasModelCatalog], the Gateway serves no configured models.
-	ModelCatalog           string
-	Extensions             string
+	ModelCatalog string
+	Extensions   string
+	// InferenceRequestBudget bounds each logical inference call.
 	InferenceRequestBudget time.Duration
 	Access                 auth.AccessPolicy
 	AgentObservability     AgentObservabilitySettings
