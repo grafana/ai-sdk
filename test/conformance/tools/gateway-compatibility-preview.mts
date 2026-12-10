@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
+import { devNull } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { z } from "zod";
@@ -69,8 +70,11 @@ function json(bytes: Buffer, message: string): unknown {
 }
 
 function git(repository: string, ...args: string[]) {
-  const result = spawnSync("git", ["--no-replace-objects", ...args], {
-    cwd: repository, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+  const result = spawnSync("git", ["--git-dir=.git", "--work-tree=.", "--no-replace-objects", "-c", "core.fsmonitor=false", ...args], {
+    cwd: repository, encoding: "utf8", maxBuffer: 4 * 1024 * 1024,
+    env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT,
+      GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull, GIT_NO_LAZY_FETCH: "1",
+      GIT_ALLOW_PROTOCOL: "", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
   });
   return result.status === 0 ? result.stdout.trimEnd() : undefined;
 }
@@ -115,9 +119,13 @@ function normalized(row: Identity, run: z.infer<typeof execution>, failedStage: 
   return { ...identityOnly(row), outcome: run.outcome, invoked: run.invoked, artifact: run.artifact, errors: run.errors, failedStage, selector: selector(row) };
 }
 
+function comparePin(expected: string | undefined, observed: string | undefined) {
+  return version.safeParse(expected).success && version.safeParse(observed).success ? expected === observed : null;
+}
+
 type PreviewRow = Omit<Result, "errors" | "artifact" | "clientVersion"> & {
   clientVersion: string | null;
-  pinMatched: boolean;
+  pinMatched: boolean | null;
   evidence: { path: string; nativeRequests: number } | null;
 };
 
@@ -153,7 +161,7 @@ function matchesPassingWitness(row: Identity, reportId: string, expectedExchange
 
 function projectRows<T extends z.infer<typeof execution>>(
   planned: { identity: Identity; reportId: string; fixture: string }[], actual: T[], directory: string, prefix: "row" | "inbound",
-  resultSchema: z.ZodType<T>, stage: (row: T) => Result["failedStage"], matchesPin: (row: T, identity: Identity) => boolean,
+  resultSchema: z.ZodType<T>, stage: (row: T) => Result["failedStage"], matchesPin: (row: T, identity: Identity) => PreviewRow["pinMatched"],
   matchesIdentity: (row: T, identity: Identity) => boolean,
 ) {
   const byId = new Map<string, T[]>();
@@ -229,12 +237,14 @@ export function preview(repository: string, path: string, reportBytes: Buffer, e
       (!planned.some(row => row.client.endsWith("-go")) || checkoutBuild(build?.goDriverBuildInfo, revision));
     projected = projectRows(planned.map(identity => ({ identity, reportId: identity.id, fixture: identity.tc.dir })), rows, directory, "inbound", inboundResult,
       row => row.failedStage, (row, identity) => {
-        if (row.clientVersion !== identity.clientVersion || !version.safeParse(identity.clientVersion).success) return false;
+        const reportedPin = comparePin(identity.clientVersion, row.clientVersion);
+        if (reportedPin !== true) return reportedPin;
         if (row.client === "openai-go" || row.client === "anthropic-go") {
           const module = row.client === "openai-go" ? "github.com/openai/openai-go/v3" : "github.com/anthropics/anthropic-sdk-go/v2";
-          return build?.goDriverBuildInfo?.some(line => line.startsWith(`\tdep\t${module}\t${row.clientVersion}\t`)) ?? false;
+          const dependency = build?.goDriverBuildInfo?.find(line => line.startsWith(`\tdep\t${module}\t`));
+          return comparePin(identity.clientVersion, dependency?.split("\t")[3]);
         }
-        return true;
+        return reportedPin;
       },
       (row, identity) => row.scenario === identity.scenario && row.client === identity.client && row.inboundAPI === identity.inboundAPI &&
         row.nativeBackend === identity.nativeBackend && row.selector === selector(identity));
@@ -250,7 +260,10 @@ export function preview(repository: string, path: string, reportBytes: Buffer, e
       checkoutBuild(metadata.plugin.backendModules?.split("\n"), revision);
     projected = projectRows(matrix.rows.map(row => ({ identity: wireIdentity(row, go, node), reportId: row.id, fixture: row.dir })), rows, directory, "row", wireResult,
       row => row.outcome === "passed" ? null : row.stage,
-      row => row.client === "go" ? !!ci && version.safeParse(go).success : version.safeParse(node).success && node === metadata.clientPackages?.["@ai-sdk/gateway"],
+      row => {
+        if (row.client === "go") return ci && version.safeParse(go).success ? true : null;
+        return comparePin(node, metadata.clientPackages?.["@ai-sdk/gateway"]);
+      },
       (row, identity) => row.name === identity.scenario && row.provider === identity.scenario.split("/")[0] && row.client === identity.client &&
         (row.outcome !== "passed" || row.stage === "comparison"));
     if (matrix.scope !== wire.data!.scope) projected.inventoryErrors++;
@@ -274,7 +287,8 @@ export function preview(repository: string, path: string, reportBytes: Buffer, e
     ...(filtered ? ["filtered-selection"] : []),
     ...(report.errors.length ? ["runner-errors"] : []),
     ...(projected.inventoryErrors ? ["row-reconciliation-errors"] : []),
-    ...(rows.some(row => !row.pinMatched) ? ["pin-mismatch"] : []),
+    ...(rows.some(row => row.pinMatched === false) ? ["pin-mismatch"] : []),
+    ...(rows.some(row => row.pinMatched === null) ? ["pin-unverified"] : []),
     ...(rows.some(row => (row.invoked || row.outcome === "passed") && !row.evidence) ? ["missing-or-invalid-row-evidence"] : []),
     ...(counts.passed !== expectedCount || counts.invoked !== expectedCount ? ["not-all-expected-rows-passed-and-invoked"] : []),
   ];
@@ -299,7 +313,7 @@ export function markdown(value: ReturnType<typeof preview>) {
     ...limitations.map(reason => `- ${reason}`), "",
     "| Case / client | Pin | Inbound API / backend / host / source | Outcome / invoked | Native requests / evidence |",
     "| --- | --- | --- | --- | --- |",
-    ...value.rows.map(row => `| \`${row.id}\` | ${row.clientVersion ?? "unverified"} | ${row.inboundAPI} / ${row.nativeBackend} / ${row.host} / ${row.source} | ${row.outcome}${row.failedStage ? ` (${row.failedStage})` : ""} / ${row.invoked ? "yes" : "no"} | ${row.evidence ? `${row.evidence.nativeRequests} / [row](${row.evidence.path})` : "unavailable"} |`),
+    ...value.rows.map(row => `| \`${row.id}\` | ${row.clientVersion ?? (row.pinMatched === false ? "mismatch" : "unverified")} | ${row.inboundAPI} / ${row.nativeBackend} / ${row.host} / ${row.source} | ${row.outcome}${row.failedStage ? ` (${row.failedStage})` : ""} / ${row.invoked ? "yes" : "no"} | ${row.evidence ? `${row.evidence.nativeRequests} / [row](${row.evidence.path})` : "unavailable"} |`),
     "",
   ].join("\n");
 }

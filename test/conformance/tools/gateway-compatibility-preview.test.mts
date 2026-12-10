@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import childProcess, { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -106,7 +107,7 @@ test("preview refuses to upgrade filtered, dirty, partial, duplicate or uninvoke
     ["row-reconciliation-errors", ({ fixture }) => { fixture.expectedRows = fixture.expectedRows.slice(0, -1); }],
     ["row-reconciliation-errors", ({ fixture }) => { fixture.rows[0].invoked = false; }],
     ["pin-mismatch", ({ fixture }) => { fixture.rows[0].clientVersion = "9.9.9"; }],
-    ["pin-mismatch", ({ fixture }) => { fixture.laneEvidence.inbound.goDriverBuildInfo = [...build]; }],
+    ["pin-unverified", ({ fixture }) => { fixture.laneEvidence.inbound.goDriverBuildInfo = [...build]; }],
     ["missing-or-invalid-row-evidence", ({ fixture, directory }) => { rmSync(join(directory, fixture.rows[0].artifact)); }],
     ["missing-or-invalid-row-evidence", ({ fixture, directory }) => {
       const row = fixture.rows[0];
@@ -255,9 +256,6 @@ test("Wire requires matching package build stamps and does not borrow an unbound
   const { directory, project, report } = wireScenario(t);
   const { plugin } = report.metadata;
   assert.equal(project(report).completePass, true);
-  const unbound = preview(repository, join(directory, "report.json"), encoded(report));
-  assert.equal(unbound.rows.find(row => row.client === "go")?.clientVersion, null);
-  assert.equal(unbound.completePass, false);
   for (const backendModules of [undefined, build[0], `${build[0]}\n\tbuild\tvcs.modified=true`,
     `\tbuild\tvcs.revision=${tree}\n${build[1]}`]) {
     const result = project({ ...report, metadata: { ...report.metadata, plugin: { ...plugin, backendModules } } });
@@ -269,6 +267,29 @@ test("Wire requires matching package build stamps and does not borrow an unbound
   } } });
   assert.ok(result.limitations.includes("build-revision-unverified"));
   assert.doesNotMatch(markdown(result) + JSON.stringify(result), /development build/);
+});
+
+test("Wire distinguishes an unverified pin from contradictory version evidence", t => {
+  const { directory, project, report } = wireScenario(t);
+  const path = join(directory, "report.json");
+  const unbound = preview(repository, path, encoded(report));
+  assert.deepEqual(unbound.limitations, ["provenance-unverified", "pin-unverified"]);
+  assert.equal(unbound.completePass, false);
+  assert.equal(unbound.rows.find(row => row.client === "go")?.clientVersion, null);
+  assert.equal(unbound.rows.find(row => row.client === "go")?.pinMatched, null);
+  assert.equal(unbound.rows.find(row => row.client === "typescript")?.pinMatched, true);
+  assert.match(markdown(unbound), / \| unverified \| providerwire-v4/);
+
+  const missing = project({ ...report, metadata: { ...report.metadata, clientPackages: {} } });
+  assert.deepEqual(missing.limitations, ["pin-unverified"]);
+  assert.equal(missing.rows.find(row => row.client === "typescript")?.pinMatched, null);
+  assert.equal(missing.completePass, false);
+
+  const mismatch = project({ ...report, metadata: { ...report.metadata, clientPackages: { "@ai-sdk/gateway": "99.0.0" } } });
+  assert.deepEqual(mismatch.limitations, ["pin-mismatch"]);
+  assert.equal(mismatch.completePass, false);
+  assert.equal(mismatch.rows.find(row => row.client === "typescript")?.pinMatched, false);
+  assert.match(markdown(mismatch), / \| mismatch \| providerwire-v4/);
 });
 
 test("a passing Wire row needs a route for the same row and provider", async t => {
@@ -309,6 +330,46 @@ test("package preview CLI resolves caller-relative paths and sanitizes parse fai
   assert.equal(failure.stdout, "");
   assert.match(failure.stderr, /Cannot preview evidence/);
   assert.doesNotMatch(failure.stderr, /javascript:|\[private\]/);
+});
+
+test("preview Git checks ignore the caller's unrelated repository, index, objects, and config", t => {
+  const { directory, project } = scenario(t);
+  const unrelated = join(directory, "unrelated");
+  mkdirSync(unrelated);
+  git("init", "--quiet", unrelated);
+  const gitDir = join(unrelated, ".git");
+  const overrides = { GIT_DIR: gitDir, GIT_WORK_TREE: unrelated, GIT_COMMON_DIR: gitDir,
+    GIT_INDEX_FILE: join(gitDir, "index"), GIT_OBJECT_DIRECTORY: join(gitDir, "objects"), GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "core.worktree", GIT_CONFIG_VALUE_0: unrelated };
+  const saved = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]));
+  const realSpawn = childProcess.spawnSync;
+  const environments: NodeJS.ProcessEnv[] = [];
+  t.mock.method(childProcess, "spawnSync", (...args: Parameters<typeof realSpawn>) => {
+    environments.push(args[2]?.env ?? process.env);
+    return realSpawn(...args);
+  });
+  syncBuiltinESMExports();
+  Object.assign(process.env, overrides);
+  try {
+    const output = project();
+    assert.ok(environments.length > 0);
+    for (const env of environments) {
+      for (const key of Object.keys(overrides)) assert.ok(!Object.hasOwn(env, key), `forwarded ${key}`);
+      assert.equal(env.GIT_NO_LAZY_FETCH, "1");
+      assert.equal(env.GIT_ALLOW_PROTOCOL, "");
+      assert.equal(env.GIT_OPTIONAL_LOCKS, "0");
+    }
+    assert.equal(output.completePass, true);
+    assert.equal(output.ci?.binding, "same-commit");
+    assert.equal(output.ci?.sourceRevision, revision);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });
 
 test("preview omits foreign identities and rejects Markdown labels from unsupported report shapes", t => {

@@ -342,13 +342,16 @@ replay inputs. It also checks the inbound capture count and recorded native
 credential-role results, or the packaged ProviderWire replay route identity.
 It does not replay SDK assertions, authenticate each extracted file, or attest
 to a run independently. The current fixture directories must match the bound
-candidate (local `HEAD` for an unbound preview). Prepare an appropriate checkout
-if the inventories differ. Pins are checked against that candidate's package
-and module manifests, the reported SDK pin where present, and the inbound Go
-driver's module evidence. The ProviderWire Go version is shown only with a
-bound candidate and is a manifest pin with a local checkout replacement, not
-proof of a published module build. An uninvoked
-row shows configuration, not a client observed at runtime.
+candidate (local `HEAD` for an unbound preview). The Git checks use the tool's
+own checkout (including linked worktrees), not the caller's Git environment.
+Prepare an appropriate checkout if the inventories differ. Pins are checked
+against that candidate's package and module manifests, the reported SDK pin
+where present, and the inbound Go driver's module evidence. `pinMatched` is
+`null` when the evidence cannot establish a pin and `false` only when versions
+contradict. The ProviderWire Go version is shown only with a bound candidate
+and is a manifest pin with a local checkout replacement, not proof of a
+published module build. An uninvoked row shows configuration, not a client
+observed at runtime.
 
 The preview only prints recognized case identities and checked fields, never
 provider bodies, credentials, run logs, or caller-supplied links. Reported
