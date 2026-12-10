@@ -92,6 +92,30 @@ test("Chat continuation uses the real historical tool call and a computed result
   }
 });
 
+test("unary Chat retains completed choices when a later choice is unsupported", async () => {
+  let requests = 0;
+  await withLoopback((request, response) => {
+    requests++;
+    request.resume();
+    response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+      id: "chatcmpl-local", object: "chat.completion", created: 1, model: config.model,
+      choices: [
+        { index: 0, message: { role: "assistant", content: "first choice" }, finish_reason: "stop" },
+        { index: 1, message: { role: "assistant", content: null, tool_calls: [{
+          id: "call_local", type: "custom", custom: { name: "unsupported", input: "" },
+        }] }, finish_reason: "tool_calls" },
+      ],
+    }));
+  }, async input => {
+    const capture = await captureChat({ ...input, request: chatRequestForRecording({ ...config, operation: "generate" }) }, AbortSignal.timeout(4_000));
+    assert.equal(capture.completed, false);
+    assert.deepEqual(capture.error, { kind: "protocol" });
+    assert.deepEqual(capture.choices, [{ index: 0, text: "first choice", tools: [] }]);
+    assert.deepEqual(capture.finishes, [{ index: 0, reason: "stop" }]);
+  });
+  assert.equal(requests, 1);
+});
+
 test("the official SDK sends one POST and reports only the HTTP status on failure", async () => {
   const requests: unknown[] = [];
   const org = process.env.OPENAI_ORG_ID;

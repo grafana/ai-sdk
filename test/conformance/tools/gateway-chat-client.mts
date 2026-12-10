@@ -254,8 +254,10 @@ export async function captureChat({ baseURL, token, request }: DriverInput, sign
   } finally {
     await dispatcher.destroy();
   }
-  result.choices = [...choices].sort(([a], [b]) => a - b).map(([index, { text, tools }]) => ({
-    index, text, tools: [...tools].sort(([a], [b]) => a - b).map(([, tool]) => tool),
-  }));
+  if (streaming === true) {
+    result.choices = [...choices].sort(([a], [b]) => a - b).map(([index, { text, tools }]) => ({
+      index, text, tools: [...tools].sort(([a], [b]) => a - b).map(([, tool]) => tool),
+    }));
+  }
   return result;
 }
