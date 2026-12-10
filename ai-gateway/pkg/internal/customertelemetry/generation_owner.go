@@ -36,13 +36,11 @@ type generationExporter struct {
 }
 
 func (e generationExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
-	enrichment, release, err := e.gate.operation(ctx)
+	lookup, release, err := e.gate.operationBefore(ctx, ownerLookupBudget, otlpExportTimeout)
 	if err != nil {
-		return exportError(err)
+		return e.export(ctx, spans)
 	}
 	defer release()
-	lookup, cancel := context.WithTimeout(enrichment, ownerLookupBudget)
-	defer cancel()
 	var projected []sdktrace.ReadOnlySpan
 	for i, span := range spans {
 		if gen, ok := span.(generationSpan); ok && gen.account.ID != 0 {
@@ -56,5 +54,11 @@ func (e generationExporter) ExportSpans(ctx context.Context, spans []sdktrace.Re
 	if projected == nil {
 		projected = spans
 	}
-	return e.SpanExporter.ExportSpans(ctx, projected)
+	return e.export(ctx, projected)
+}
+
+func (e generationExporter) export(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
+	send, cancel := context.WithTimeout(ctx, otlpExportTimeout)
+	defer cancel()
+	return e.SpanExporter.ExportSpans(send, spans)
 }

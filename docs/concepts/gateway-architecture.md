@@ -300,6 +300,7 @@ sequenceDiagram
    Chat Completions accepts `x-opencode-session-id` for OpenCode or
    `x-session-affinity` with the exact `X-Grafana-Coding-Agent: pi` marker.
    A request class alone does not enable grouping or identify a user turn.
+   A call with both valid Chat Completions profiles stays generic.
    The validated snapshot stays in private Go context; raw hints do not enter
    provider requests, public extension data or telemetry. The local app-SDK
    mount does not enforce Grafana's catalog RBAC or prove deployed header
@@ -848,7 +849,8 @@ when a marked generation uses the same OTLP URL as ordinary traces.
 
 The generation middleware emits a single always-sampled root span. This marked span also supplies the customer trace for the call. Its trace ID,
 span ID and SDK generation ID identify the same observation. The conversation ID
-is the Gateway-generated request correlation ID. The provider is labelled
+is the Gateway-generated request correlation ID for generic calls and the
+derived session ID for attributed coding-agent calls. The provider is labelled
 `gateway`. The customer model label is `byok` or `catalog` according to the
 selection. The provider call and operator observers receive their original context, including its sampling state.
 
@@ -856,7 +858,9 @@ The SDK receives the explicit conversation seed and logical identity at start.
 At completion it receives normalized usage, finish reason and completion time.
 The OTLP projection admits the generation marker and IDs, logical model, stream
 flag, usage, finish reason, classified error and selected stack catalog candidate.
-Content, provider credentials,
+It also admits the closed agent name and verified account-name owner where
+available. Owner enrichment has a separate bounded budget and is skipped when
+the export deadline or authorization leaves no such budget. Content, provider credentials,
 raw errors, arbitrary context attributes, events and links are excluded. The
 one span represents the whole model stream. The final reported response supplies
 usage. EOF, errors and cancellation follow the middleware's completion rules,

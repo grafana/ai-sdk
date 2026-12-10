@@ -55,11 +55,7 @@ type TracePipeline struct {
 }
 
 // ForceFlush waits for queued spans within the caller's context and SDK limits.
-func (p TracePipeline) ForceFlush(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, otlpExportTimeout)
-	defer cancel()
-	return p.flush(ctx)
-}
+func (p TracePipeline) ForceFlush(ctx context.Context) error { return p.flush(ctx) }
 
 // MetricPipeline exposes an owned pipeline for recording and bounded flushing.
 type MetricPipeline struct {
@@ -213,12 +209,14 @@ func (f otlpFactories) traces(ctx context.Context, target ExportTarget, gate *Ex
 		return Resource[TracePipeline]{}, ErrBuild
 	}
 	var projected sdktrace.SpanExporter = safeTraceExporter{exporter}
+	batchTimeout := otlpExportTimeout
 	if target.Signal == SignalGenerations && f.owners != nil {
 		projected = generationExporter{SpanExporter: projected, namespace: target.Stack.Namespace(), owners: f.owners, gate: gate}
+		batchTimeout += ownerLookupBudget
 	}
 	batch := sdktrace.NewBatchSpanProcessor(projected,
 		sdktrace.WithMaxQueueSize(traceQueueSize), sdktrace.WithMaxExportBatchSize(traceBatchSize),
-		sdktrace.WithBatchTimeout(traceBatchDelay), sdktrace.WithExportTimeout(otlpExportTimeout))
+		sdktrace.WithBatchTimeout(traceBatchDelay), sdktrace.WithExportTimeout(batchTimeout))
 	attributeLimit := 16
 	var processor sdktrace.SpanProcessor = customerSpanProcessor{batch}
 	if target.Signal == SignalGenerations {
@@ -230,7 +228,11 @@ func (f otlpFactories) traces(ctx context.Context, target ExportTarget, gate *Ex
 		sdktrace.WithRawSpanLimits(sdktrace.SpanLimits{AttributeCountLimit: attributeLimit, AttributeValueLengthLimit: 96}),
 		sdktrace.WithSpanProcessor(processor))
 	return Resource[TracePipeline]{
-		Value: TracePipeline{TracerProvider: provider, flush: provider.ForceFlush},
+		Value: TracePipeline{TracerProvider: provider, flush: func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, batchTimeout)
+			defer cancel()
+			return provider.ForceFlush(ctx)
+		}},
 		Shutdown: func(ctx context.Context) error {
 			defer transport.CloseIdleConnections()
 			return provider.Shutdown(ctx)
