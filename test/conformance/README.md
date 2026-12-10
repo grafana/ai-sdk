@@ -307,6 +307,53 @@ and `GRAFANA_PLATFORM` (or `--grafana-platform`). The inbound lane still builds
 its separate race-enabled test host and requires the host C toolchain; it does
 not use Docker or require the Grafana image when selected alone.
 
+## Preview one Gateway evidence report
+
+From the repository root, with test dependencies installed:
+
+```bash
+pnpm --filter @ai-sdk/conformance-tools gateway:compatibility-preview \
+  --report "$REPORT" --format markdown
+```
+
+Use `--format json` for the versioned projection (Markdown is the default).
+Use an extracted `report.json` with its original sibling row artifacts, from
+one recorded inbound invocation or one standalone packaged ProviderWire
+invocation. Other report layouts (including combined-lane reports) are not
+accepted. Preview paths are relative to the calling directory. Save Markdown
+beside the source report if using its relative row evidence links; those links
+point to diagnostic artifacts, not to public or permanently hosted evidence.
+The preview does not read `summary.md`, publish artifacts, or determine CI
+status. A successful command means it rendered a preview, not that tests passed.
+
+For candidate attribution, optionally pass `--provenance "$PROVENANCE"`. Supply a
+JSON object with these fields from an authoritative CI record for that attempt:
+
+| Fields | Source and check |
+| --- | --- |
+| `runId`, `jobId`, `attempt`, `artifactId` | Positive numeric identifiers supplied by the caller. The tool does not query CI or verify these identifiers. |
+| `stepConclusion`, `verifiedAt` | Step result (`success`, `failure`, or `cancelled`) and step completion as an ISO UTC timestamp. Not the fixture acquisition, commit, or download date. |
+| `sourceRevision`, `checkoutRevision`, `checkoutTree` | Full Git SHAs for the candidate, checkout and checkout tree. The tool checks the source tree in local Git and the checkout SHA against the report. A different checkout SHA is shown as tree equivalence, not as the same commit. If the checkout object is absent locally, tree equivalence relies on the caller-supplied checkout tree. |
+| `reportSha256` | Lowercase SHA-256 of the exact extracted `report.json` bytes from that artifact. The preview verifies the digest. |
+
+Keep the original extraction together. The tool checks matching row facts and
+request counts; it does not authenticate each extracted file or attest to a
+run independently. The current fixture directories must match the bound
+candidate (local `HEAD` for an unbound preview). Prepare an appropriate checkout
+if the inventories differ. Pins are checked against that candidate's package
+and module manifests, the reported SDK pin where present, and the inbound Go
+driver's module evidence. The ProviderWire Go version is a manifest pin with a
+local checkout replacement, not proof of a published module build. An uninvoked
+row shows configuration, not a client observed at runtime.
+
+The preview only prints recognized case identities and checked fields, never
+provider bodies, credentials, run logs, or caller-supplied links. Reported
+passes are not a complete lane pass if execution was filtered or incomplete,
+required evidence was absent, the checkout was dirty, or candidate attribution
+could not be established. An absent workflow is not a recorded outcome and a
+failed or uninvoked row is not evidence of an expected refusal. No agent or
+live-provider support claim is generated.
+
 ## Recorded mounted Chat conformance
 
 The `openai-chat` profile checks unary, streaming, and multi-turn Chat through a
