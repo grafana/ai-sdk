@@ -20,7 +20,10 @@ and credential and apply its own route-specific comparison.
 - Compare an independently projected native SSE lifecycle with SDK iterator
   events, text snapshot callbacks and its final typed response. An application
   response can be `incomplete` while its HTTP exchange is complete. Zero
-  observed text does not become a synthetic text observation.
+  observed text does not become a synthetic text observation. The direct case
+  requires explicit terminal output and contiguous native event numbers from
+  zero. An item marked incomplete need not have emitted close events if its
+  observable content matches the terminal.
 - Make direct replay explicit and check the acquired fixture in the inventory
   when present. No generated expectations can silently repair stale acquisition
   evidence.

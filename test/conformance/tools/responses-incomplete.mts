@@ -1,39 +1,8 @@
 import assert from "node:assert/strict";
-import { lstatSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
-import type OpenAI from "openai";
+import { Agent } from "undici";
 import { z } from "zod";
-import { parseConfig, parseRequestSnapshots, type RequestSnapshot } from "./common.mts";
-import { acquisitionFiles, acquisitionRequestFile, officialProfileRoot, officialStreamValues, openAIResponses,
-  readAcquisition, responsesSelector } from "./official-profile.mts";
-import { replayRequestErrors, startReplayServer } from "./replay.mts";
-
-export const responsesConfig = Object.freeze({
-  model: "gpt-4.1-mini",
-  prompt: "Write a numbered list of 100 different colors, one color per line. Do not summarize or stop early.",
-  maxRetries: 0,
-});
-const outputBudget = 16;
-const inputFile = "input.sse";
-const client = "openai-node";
-
-export function responsesDirectory(root: string) {
-  const inbound = officialProfileRoot(root);
-  const paths = [join(root, "testdata"), inbound, join(inbound, "openai"), join(inbound, "openai", "recorded"), join(inbound, responsesSelector)];
-  for (const path of paths) assert.ok(lstatSync(path).isDirectory(), "Responses acquisition path must use regular directories");
-  return paths[paths.length - 1];
-}
-
-export function responsesRequest() {
-  return {
-    model: responsesConfig.model,
-    input: [{ role: "user", content: [{ type: "input_text", text: responsesConfig.prompt }] }],
-    stream: true,
-    store: false,
-    max_output_tokens: outputBudget,
-  } satisfies OpenAI.Responses.ResponseCreateParamsStreaming;
-}
+import { officialStreamValues, openAIResponses } from "./official-profile.mts";
 
 const index = z.number().int().nonnegative();
 const id = z.string().min(1);
@@ -47,7 +16,7 @@ const terminalResponse = responseIdentity.extend({
   error: z.null().optional(),
   usage: z.object({
     input_tokens: index, input_tokens_details: z.object({ cached_tokens: index }),
-    output_tokens: index.max(outputBudget), output_tokens_details: z.object({ reasoning_tokens: index }),
+    output_tokens: index, output_tokens_details: z.object({ reasoning_tokens: index }),
     total_tokens: index,
   }),
   output: z.array(message),
@@ -70,6 +39,7 @@ const snapshot = z.object({ ...partIndex, text: z.string() });
 const observation = z.object({
   completed: z.literal(true),
   response: terminalResponse,
+  outputText: z.string(),
   events: z.array(responseEvent),
   snapshots: z.array(snapshot),
 });
@@ -144,8 +114,18 @@ function observeEvents(events: IncompleteResponseCapture["events"]) {
         break;
     }
   }
-  assert.deepEqual(items.map(item => item.done), last.response.output, "Responses terminal output differs from ordered done items");
-  return { response: last.response, snapshots };
+  assert.equal(items.length, last.response.output.length, "Responses terminal changed the output item count");
+  for (const [i, item] of items.entries()) {
+    const final: z.infer<typeof message> = last.response.output[i];
+    assert.equal(final.id, item.id, "Responses terminal output changed item ID");
+    if (item.done) assert.deepEqual(item.done, final, "Responses terminal output differs from ordered done items");
+    else {
+      assert.equal(final.status, "incomplete", "open item must be marked incomplete at the terminal");
+      assert.deepEqual(final.content.map(part => part.text), item.parts.map(part => part.text), "Responses terminal changed assembled text of an incomplete item");
+    }
+  }
+  const outputText = last.response.output.flatMap(item => item.content.map(part => part.text)).join("");
+  return { response: last.response, outputText, snapshots };
 }
 
 export function checkIncompleteResponse(value: unknown): IncompleteResponseCapture {
@@ -153,16 +133,13 @@ export function checkIncompleteResponse(value: unknown): IncompleteResponseCaptu
   const expected = observeEvents(capture.events);
   assert.deepEqual(capture.snapshots, expected.snapshots, "Responses SDK interim snapshots differ from accumulated deltas");
   assert.deepEqual(capture.response, expected.response, "Responses SDK final response differs from the terminal event");
+  assert.equal(capture.outputText, expected.outputText, "Responses SDK output_text differs from assembled output");
   return capture;
 }
 
 export function rawIncompleteResponse(bytes: Buffer): IncompleteResponseCapture {
   const events = officialStreamValues(bytes, openAIResponses.terminal).map(value => responseEvent.parse(value));
-  const projected = observeEvents(events);
-  const model = projected.response.model;
-  assert.ok(model === responsesConfig.model || (model.startsWith(`${responsesConfig.model}-`) && /^\d{4}-\d{2}-\d{2}$/.test(model.slice(responsesConfig.model.length + 1))),
-    "native Responses model does not match the approved model");
-  return { completed: true, events, ...projected };
+  return { completed: true, events, ...observeEvents(events) };
 }
 
 export function verifyResponsesReferenceVersion(version: string) {
@@ -171,54 +148,47 @@ export function verifyResponsesReferenceVersion(version: string) {
 }
 
 export async function captureIncompleteResponse({ baseURL, token, request }: { baseURL: string; token: string; request: Record<string, unknown> }, signal: AbortSignal) {
-  const { default: OpenAI } = await import("openai");
-  const sdk = new OpenAI({ baseURL, apiKey: token, maxRetries: 0, organization: null, project: null,
-    adminAPIKey: null, webhookSecret: null, logLevel: "off",
-    fetch: (input, init) => fetch(input, { ...init, redirect: "error" }),
-  });
+  const loopbackError = "Responses SDK requires a loopback recording or replay endpoint";
+  assert.ok(typeof baseURL === "string" && URL.canParse(baseURL) && !/[?#]/.test(baseURL), loopbackError);
+  const endpoint = new URL(baseURL);
+  assert.ok(endpoint.protocol === "http:" && endpoint.hostname === "127.0.0.1" && endpoint.port && !endpoint.username && !endpoint.password,
+    loopbackError);
+  assert.ok(typeof token === "string" && token.trim(), "Responses SDK requires a loopback credential");
+  assert.ok(!process.env.OPENAI_CUSTOM_HEADERS, "Responses SDK does not accept ambient custom headers");
   const { model, stream: streaming } = request;
-  assert.ok(typeof model === "string" && streaming === true, "Responses observer expects a streaming request and model");
-  const stream = sdk.responses.stream({ ...request, model, stream: true }, { signal });
-  const snapshots: IncompleteResponseCapture["snapshots"] = [];
-  stream.on("response.output_text.delta", event => snapshots.push(snapshot.parse({ ...event, text: event.snapshot })));
-  const events: IncompleteResponseCapture["events"] = [];
-  for await (const event of stream) events.push(responseEvent.parse(event));
-  return { completed: true, events, snapshots, response: terminalResponse.parse(await stream.finalResponse()) } as const;
-}
+  assert.ok(typeof model === "string" && model.trim() && streaming === true, "Responses observer expects a streaming request and model");
+  signal.throwIfAborted();
 
-function expectedResponsesRequest(credential: string): RequestSnapshot {
-  return { method: "POST", path: openAIResponses.path, headers: { authorization: credential, "content-type": "application/json" }, body: responsesRequest() };
-}
-
-export function loadResponsesCase(root: string, version: string) {
-  const dir = responsesDirectory(root);
-  assert.deepEqual(readdirSync(dir).sort(), ["config.yaml", inputFile, ...acquisitionFiles].sort(), "expected one complete Responses acquisition");
-  const { bytes, inputs, model, observedSDK } = readAcquisition(dir, version, [inputFile], { protocol: openAIResponses, client });
-  assert.deepEqual(parseConfig(bytes["config.yaml"].toString("utf8"), "Responses acquisition config"), responsesConfig, "unexpected Responses acquisition config");
-  assert.equal(model, responsesConfig.model, "unexpected Responses acquisition model");
-  assert.deepEqual(parseRequestSnapshots(bytes[acquisitionRequestFile].toString("utf8")), [expectedResponsesRequest("<redacted>")],
-    "Responses acquisition native request differs from the approved profile");
-  const raw = rawIncompleteResponse(bytes[inputFile]);
-  assert.deepEqual(checkIncompleteResponse(observedSDK), raw, "recorded Responses SDK observation differs from native SSE");
-  return { fixture: { unary: false, responses: [bytes[inputFile]] }, observedSDK: raw, inputs, version };
-}
-
-export async function replayResponsesCase(recording: ReturnType<typeof loadResponsesCase>) {
-  verifyResponsesReferenceVersion(recording.version);
-  const token = "responses-direct-replay-token";
-  const server = await startReplayServer(openAIResponses.provider, undefined, request => {
-    assert.equal(request.headers.authorization, `Bearer ${token}`, "unexpected direct replay credential role");
-    assert.equal(request.headers["x-api-key"], undefined, "unexpected alternate direct replay credential");
-  });
+  const { default: OpenAI } = await import("openai");
+  const dispatcher = new Agent();
+  const path = endpoint.pathname.replace(/\/$/, "") + "/responses";
   try {
-    const session = server.activate(responsesSelector, recording.fixture);
-    const capture = checkIncompleteResponse(await captureIncompleteResponse({ baseURL: `${server.url}/v1`, token, request: responsesRequest() }, AbortSignal.timeout(10_000)));
-    server.deactivate();
-    assert.deepEqual(replayRequestErrors(session), []);
-    const requests = session.requests.map(({ method, path, headers, body }) => ({ method, path, headers, body }));
-    assert.deepEqual(requests, [expectedResponsesRequest("<redacted>")]);
-    assert.deepEqual(server.stray, []);
-    assert.deepEqual(capture, recording.observedSDK, "direct Responses replay differs from the acquired SDK observation");
-    return capture;
-  } finally { await server.close(); }
+    const sdk = new OpenAI({ baseURL: endpoint.href, apiKey: token, maxRetries: 0, organization: null, project: null,
+      adminAPIKey: null, webhookSecret: null, logLevel: "off",
+      fetch: async (input, init) => {
+        const wire = new Request(input, { ...init, redirect: "error" });
+        const url = new URL(wire.url);
+        assert.ok(url.origin === endpoint.origin && url.pathname === path && !url.search && wire.method === "POST", loopbackError);
+        assert.ok(wire.headers.get("authorization") === `Bearer ${token}` && !wire.headers.has("x-api-key"), "unexpected Responses SDK authorization");
+        assert.equal(wire.headers.get("content-type"), "application/json", "unexpected Responses SDK content type");
+        const options: RequestInit & { dispatcher: Agent } = { dispatcher, headers: {
+          authorization: `Bearer ${token}`, "content-type": "application/json", accept: "text/event-stream",
+        } };
+        const response = await fetch(wire, options);
+        assert.ok(response.status === 200 && response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() === "text/event-stream",
+          "Responses observer requires an HTTP 200 SSE stream");
+        return response;
+      },
+    });
+    const stream = sdk.responses.stream({ ...request, model, stream: true }, { signal });
+    const snapshots: IncompleteResponseCapture["snapshots"] = [];
+    stream.on("response.output_text.delta", event => snapshots.push(snapshot.parse({ ...event, text: event.snapshot })));
+    const events: IncompleteResponseCapture["events"] = [];
+    try {
+      for await (const event of stream) events.push(responseEvent.parse(event));
+      const result = await stream.finalResponse();
+      signal.throwIfAborted();
+      return { completed: true, events, snapshots, outputText: z.string().parse(result.output_text), response: terminalResponse.parse(result) } as const;
+    } finally { stream.abort(); }
+  } finally { await dispatcher.destroy(); }
 }

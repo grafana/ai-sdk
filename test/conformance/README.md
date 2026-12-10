@@ -593,6 +593,10 @@ A complete HTTP response must carry a final `response.incomplete` event with
 `incomplete_details.reason: max_output_tokens`; a truncated HTTP response or
 stream without that event is not evidence. The recorded SDK observation includes
 ordered events, typed status, usage, and only the interim text actually observed.
+This profile checks a text-only envelope with explicit terminal output and a
+contiguous native event sequence from zero. It can observe empty output or an
+open text item marked incomplete when the observed text agrees with the terminal.
+Those are evidence requirements for this case, not general limits of Responses.
 
 For an approved acquisition, install test dependencies without credentials.
 In a fresh `test/conformance/testdata/inbound/openai/recorded/responses-max-output-tokens/`
@@ -620,14 +624,17 @@ an acquisition. The native request snapshot redacts the Authorization header.
 After acquisition, replay and check freshness without credentials:
 
 ```bash
-pnpm --filter @ai-sdk/conformance-tools replay:responses-incomplete
+pnpm --filter @ai-sdk/conformance-tools replay:responses \
+  --scenario openai/recorded/responses-max-output-tokens
 ```
 
 This checks the acquisition hashes, pinned SDK, exact native request, and native
 SSE against an independent SDK replay. It fails if the acquisition is absent or
 stale; there is no generated expectation to refresh. The general fixture
-inventory audits this directory when present. The replay is not part of the
-required mounted Chat/Messages matrix.
+inventory audits this directory when present. Select the direct profile
+explicitly; `responses-*` case names are reserved and not sent to the legacy
+substring selector. Replay is not part of the required mounted Chat/Messages
+matrix.
 
 ## Structure
 

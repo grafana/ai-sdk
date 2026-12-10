@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
-import { officialClientPin, responsesSelector } from "./official-profile.mts";
-import { loadResponsesCase, replayResponsesCase } from "./responses-incomplete.mts";
+import { parseArgs } from "node:util";
+import { officialClientPin } from "./official-profile.mts";
+import { loadResponsesCase, replayResponsesCase, responsesSelector } from "./responses-output-limit-case.mts";
 
 try {
-  assert.equal(process.argv.length, 2, "Responses replay accepts no case or origin overrides");
+  const { values } = parseArgs({ options: { scenario: { type: "string", multiple: true } } });
+  assert.ok(values.scenario?.length === 1 && values.scenario[0] === responsesSelector,
+    `Responses replay requires one exact --scenario ${responsesSelector}`);
   const root = resolve(import.meta.dirname, "..");
   const recording = loadResponsesCase(root, officialClientPin("openai"));
   const { response, events, snapshots } = await replayResponsesCase(recording);

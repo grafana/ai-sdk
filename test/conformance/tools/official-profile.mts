@@ -43,8 +43,9 @@ export const openAIResponses = Object.freeze({
   terminal: "response.incomplete",
 } satisfies OfficialProtocol);
 
-export const responsesCase = "responses-max-output-tokens";
-export const responsesSelector = `openai/recorded/${responsesCase}`;
+export function isResponsesSelector(value: string | null | undefined) {
+  return typeof value === "string" && /^(?:openai\/recorded\/)?responses-/.test(value);
+}
 
 export const profile = openAIChat.name;
 export const acquisitionRequestFile = "recorded-requests.jsonl";

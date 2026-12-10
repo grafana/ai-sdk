@@ -9,8 +9,8 @@ import { parse as parseYaml } from "yaml";
 import { listProviderInputFiles } from "./fixture-inventory.mts";
 import { loadChatCase, loadChatExpectation } from "./gateway-inbound-scenarios.mts";
 import { loadMessagesCase, loadMessagesExpectation } from "./gateway-messages-fixtures.mts";
-import { officialProfileRoot, responsesCase } from "./official-profile.mts";
-import { loadResponsesCase } from "./responses-incomplete.mts";
+import { officialProfileRoot } from "./official-profile.mts";
+import { loadResponsesCase, responsesCase } from "./responses-output-limit-case.mts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..", "..", "..");
