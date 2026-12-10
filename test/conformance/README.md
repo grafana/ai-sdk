@@ -300,6 +300,13 @@ from the checkout and uses the same pinned Grafana image as the plugin
 end-to-end tests; it is not a prerequisite of plugin package validation.
 Existing direct parity commands remain unchanged.
 
+For a single report covering ProviderWire and recorded inbound Chat and
+Messages, run `GRAFANA_VERSION=nightly@sha256:... mise run gateway-conformance`
+without selectors. Its ProviderWire lane uses the same packaged Grafana runner
+and `GRAFANA_PLATFORM` (or `--grafana-platform`). The inbound lane still builds
+its separate race-enabled test host and requires the host C toolchain; it does
+not use Docker or require the Grafana image when selected alone.
+
 ## Recorded mounted Chat conformance
 
 The `openai-chat` profile checks unary, streaming, and multi-turn Chat through a

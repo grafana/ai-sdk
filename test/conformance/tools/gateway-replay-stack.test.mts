@@ -53,6 +53,24 @@ test("bundled sidecar reuses checked-in replay, captures row boundaries, and req
   assert.equal(stray.status, 409);
   await stray.text();
 
+  await activate("anthropic", "incomplete");
+  const pending = request(endpoint, { method: "POST", headers: { expect: "100-continue", "content-length": 2 } });
+  t.after(() => { pending.destroy(); });
+  const continued = once(pending, "continue");
+  pending.flushHeaders();
+  await continued;
+  const incomplete = await send<ReplaySession>({ operation: "deactivate", provider: "anthropic" });
+  assert.equal(incomplete.requestCount, 1);
+  assert.deepEqual(incomplete.requests, []);
+  assert.match(replayRequestErrors(incomplete).join("\n"), /captured 0 of 1 native requests\n.*incomplete request/);
+  const lateResponse = once(pending, "response");
+  pending.end("{}");
+  const [late] = await lateResponse;
+  assert.equal(late.statusCode, 409);
+  const drained = once(late, "end");
+  late.resume();
+  await drained;
+
   assert.ok(proxy);
   const [denied, deniedSocket] = await connectProxy(proxy, "api.openai.com:443");
   assert.equal(denied.statusCode, 403);
@@ -74,7 +92,10 @@ test("bundled sidecar reuses checked-in replay, captures row boundaries, and req
   assert.match(replayRequestErrors(rejected).join("\n"), /expected scoped SigV4/);
   const finished = await send<ReplayFinish>({ operation: "finish" });
   assert.deepEqual(finished.errors, []);
-  assert.deepEqual(finished.stray, ["anthropic replay received POST /v1/messages outside its row (after typescript)"]);
+  assert.deepEqual(finished.stray, [
+    "anthropic replay received POST /v1/messages outside its row (after typescript)",
+    "anthropic replay received POST /v1/messages outside its row (after incomplete)",
+  ]);
 });
 
 test("host loopback tunnel streams the response before backend close and tears down keepalive sockets", { timeout: 15_000 }, async t => {

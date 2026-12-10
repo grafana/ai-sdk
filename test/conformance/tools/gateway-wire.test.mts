@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { executeWireRow } from "./gateway.mts";
 import { runMatrix, type Row, type Stage } from "./gateway-matrix.mts";
-import type { ReplayServer, ReplaySession } from "./replay.mts";
+import type { ReplaySession } from "./replay.mts";
 
 const row = { id: "anthropic/recorded/fixture/go", name: "anthropic/recorded/fixture", dir: ".", provider: "anthropic", client: "go" } satisfies Row;
 
@@ -27,27 +27,20 @@ test("ProviderWire keeps malformed output evidence without inventing capture or 
     ]));
   `, { mode: 0o700 });
 
-  for (const scenario of ["malformed", "missing", "canceled", "provider-rejection"] as const) {
+  for (const scenario of ["malformed", "missing", "canceled", "canceled-after-activation", "provider-rejection", "replay-activation-failed"] as const) {
     await t.test(scenario, async () => {
       rmSync(operations, { force: true });
       const controller = new AbortController();
       const visited: string[] = [];
-      const replayErrors: string[] = [];
-      const session: ReplaySession = {
-        requestCount: 0, requests: [],
-        get errors() {
-          return existsSync(operations) && readFileSync(operations, "utf8").includes("compare") ? [...replayErrors, "late replay error"] : replayErrors;
-        },
+      const activate = async () => {
+        visited.push("activate");
+        if (scenario === "replay-activation-failed") throw new Error("replay control closed");
+        if (scenario === "canceled-after-activation") controller.abort(new Error("canceled after replay activation"));
       };
-      const replay: ReplayServer = {
-        url: "http://127.0.0.1", stray: [],
-        activate: () => { visited.push("activate"); return session; },
-        deactivate: () => {
-          visited.push("deactivate");
-          if (scenario === "malformed") throw new Error("deactivate failed");
-          if (scenario === "missing") replayErrors.push("replay consumed 0 of 2 inputs");
-        },
-        close: async () => {},
+      const deactivate = async (): Promise<ReplaySession> => {
+        visited.push("deactivate");
+        if (scenario === "malformed") throw new Error("deactivate failed");
+        return { requestCount: 0, requests: [], errors: ["replay consumed 0 of 2 inputs"] };
       };
       let evidence: Awaited<ReturnType<typeof executeWireRow>> | undefined;
       const { rows: [result] } = await runMatrix<Row, Stage>([row], {
@@ -60,7 +53,7 @@ test("ProviderWire keeps malformed output evidence without inventing capture or 
               execution.stage = "provider-setup";
               throw new Error("provider configuration rejected");
             }
-            return { replay, fixture: { responses: [], unary: false }, baseURL: replay.url, token, modelID: "fixture" };
+            return { activate, deactivate, baseURL: "http://127.0.0.1", token, modelID: "fixture" };
           }, [sharedSecret]);
         },
       });
@@ -73,7 +66,7 @@ test("ProviderWire keeps malformed output evidence without inventing capture or 
         assert.deepEqual(visited, ["activate", "deactivate"]);
         assert.equal(result.outcome, "failed");
         assert.equal(result.stage, "harness");
-        assert.deepEqual(result.errors, ["Error: invalid client capture", "deactivating replay: Error: deactivate failed", "request count mismatch: expected 2, got 0", "late replay error"]);
+        assert.deepEqual(result.errors, ["Error: invalid client capture", "deactivating replay: Error: deactivate failed", "request count mismatch: expected 2, got 0"]);
         assert.match(evidence.driverOutput ?? "", /^invalid JSON <redacted>/);
         assert.equal(evidence.driverOutput?.length, 64 * 1024);
         assert.doesNotMatch(JSON.stringify({ evidence, result }), /temp|tail/);
@@ -84,13 +77,20 @@ test("ProviderWire keeps malformed output evidence without inventing capture or 
         assert.equal(result.stage, "provider-setup");
         assert.deepEqual(result.errors, ["Error: provider configuration rejected", "request count mismatch: expected 2, got 0"]);
         assert.equal("driverOutput" in evidence, false);
-      } else {
+      } else if (scenario === "replay-activation-failed") {
         assert.equal(attempted, "");
-        assert.deepEqual(visited, scenario === "missing" ? ["activate", "deactivate"] : []);
+        assert.deepEqual(visited, ["activate"]);
         assert.equal(result.outcome, "not-executed");
-        assert.equal(result.stage, scenario === "missing" ? "execution" : "harness");
-        assert.match(result.errors[0], scenario === "missing" ? /ENOENT/ : /canceled before SDK spawn/);
-        assert.deepEqual(result.errors.slice(1), scenario === "missing" ? ["replay consumed 0 of 2 inputs"] : []);
+        assert.equal(result.stage, "harness");
+        assert.deepEqual(result.errors, ["Error: replay control closed"]);
+      } else {
+        const activated = scenario !== "canceled";
+        assert.equal(attempted, "");
+        assert.deepEqual(visited, activated ? ["activate", "deactivate"] : []);
+        assert.equal(result.outcome, "not-executed");
+        assert.equal(result.stage, activated ? "execution" : "harness");
+        assert.match(result.errors[0], scenario === "missing" ? /ENOENT/ : /canceled (?:before SDK spawn|after replay activation)/);
+        assert.deepEqual(result.errors.slice(1), activated ? ["replay consumed 0 of 2 inputs"] : []);
         assert.equal("driverOutput" in evidence, false);
       }
     });

@@ -159,7 +159,7 @@ test("a rejected secret registration leaves no stack staging", async () => {
   const staged = () => readdirSync(tmpdir()).filter(name => name.startsWith("gateway-conformance-stack-")).sort();
   const before = staged();
   await assert.rejects(startStack({
-    image: "unused", pluginDirectory: ".", settingsSource, provisioningSource: "apps", routes,
+    ...stackOptions, pluginDirectory: ".", settingsSource, provisioningSource: "apps", routes,
     signal: new AbortController().signal, trackSecrets: () => { throw new Error("secret registration failed"); },
     run: async () => assert.fail("unexpected Docker operation"),
   }), /secret registration failed/);

@@ -9,6 +9,11 @@ Gateway conformance SHALL use the same fixture and comparison workflow on native
 - **THEN** both public clients use the same fixture inputs and direct expectations
 - **AND** Bedrock replay still validates the regional scoped signature and dummy session credentials over verified TLS
 
+#### Scenario: Standalone and combined selection
+- **WHEN** either Gateway command selects ProviderWire rows
+- **THEN** it passes the selected rows to the same packaged Grafana runtime and honors the same platform selection
+- **AND** the combined command keeps inbound replay and its race-enabled test host independent
+
 ### Requirement: Gateway matrix attributes the mounted backend
 
 Reports SHALL identify the actual Grafana image digest and Linux platform, corresponding mounted plugin executable and digest, plugin source revision and backend module inventory, client versions, registered upstream baseline, and every stack boot.

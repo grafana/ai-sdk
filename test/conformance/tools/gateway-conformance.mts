@@ -28,7 +28,7 @@ function cli() {
   const { values } = parseArgs({ options: {
     lane: { type: "string" }, scenario: { type: "string" }, client: { type: "string" },
     backend: { type: "string" }, row: { type: "string" }, output: { type: "string" },
-    "plugin-dir": { type: "string" }, "grafana-image": { type: "string" },
+    "plugin-dir": { type: "string" }, "grafana-image": { type: "string" }, "grafana-platform": { type: "string" },
   } });
   const { lane, scenario, client, backend, row } = values;
   if (lane !== undefined && lane !== "inbound" && lane !== "providerwire") throw new Error("lane must be inbound or providerwire");
@@ -132,7 +132,6 @@ async function main() {
     }
     if (wireRows.length) {
       try {
-        if (process.platform !== "linux") throw new Error("ProviderWire requires Linux with a local Docker daemon");
         const image = values["grafana-image"] ?? (process.env.GRAFANA_VERSION && `grafana/${process.env.GRAFANA_IMAGE ?? "grafana"}:${process.env.GRAFANA_VERSION}`);
         if (!image) throw new Error("set GRAFANA_VERSION or pass --grafana-image");
         let plugin = values["plugin-dir"] ?? process.env.AI_GATEWAY_PLUGIN_DIR;
@@ -141,9 +140,12 @@ async function main() {
           plugin = join(gateway, "dist");
         }
         const evidence = await runProviderWire(wireRows, {
-          pluginDirectory: resolve(caller, plugin), image, signal: controller.signal, protect,
+          pluginDirectory: resolve(caller, plugin), image, platform: values["grafana-platform"] ?? process.env.GRAFANA_PLATFORM, signal: controller.signal, protect,
           save: (name, value) => save(`providerwire/${name}`, value),
-          record: row => record(wireResult(row)),
+          record: (row, metadata) => {
+            report.laneEvidence.providerwire = metadata;
+            record(wireResult(row));
+          },
         });
         report.rows = [...report.rows.filter(row => row.lane !== "providerwire"), ...evidence.rows.map(wireResult)];
         report.laneEvidence.providerwire = evidence.metadata;
