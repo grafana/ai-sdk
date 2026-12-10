@@ -13,6 +13,7 @@ Gateway customer remote write records model calls but cannot group calls from co
 ### Modified Capabilities
 
 - `gateway-customer-telemetry`: coding-agent session and owner projection and bounded token dimensions.
+- `gateway-anthropic-messages-adapter`: distinguish private raw hints from derived customer observations.
 - `gateway-coding-agent-keys`: document the account-name attribution boundary.
 
 ## Impact

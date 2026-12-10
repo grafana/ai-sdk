@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 )
 
 func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
@@ -30,6 +32,7 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 	)
 	var mu sync.Mutex
 	reads := map[string]int{}
+	slowCanceled := make(chan struct{})
 	mux := http.NewServeMux()
 	issuer := recordingTLS(t, mux.ServeHTTP)
 	mux.HandleFunc("GET /instances/{stack}", func(w http.ResponseWriter, req *http.Request) {
@@ -44,6 +47,11 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 		assert.Equal(t, "grafana-stacks-"+stack, req.Header.Get("X-Access-Token"))
 		assert.Empty(t, req.Header.Get("Authorization"))
 		w.Header().Set("Content-Type", "application/json")
+		if req.PathValue("id") == fmt.Sprint(accountID+2) {
+			<-req.Context().Done()
+			close(slowCanceled)
+			return
+		}
 		if req.PathValue("id") != fmt.Sprint(accountID) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"unknown account"}`)
@@ -82,9 +90,7 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 		url := namespacedURL(h.server.URL, "stacks-"+stack, "modelcatalogs/"+catalog+"/"+path)
 		req := chatRequest(t, url, body, auth).WithContext(ctx)
 		for key, values := range headers {
-			for _, value := range values {
-				req.Header.Add(key, value)
-			}
+			req.Header[key] = values
 		}
 		return req
 	}
@@ -104,12 +110,35 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 	h.anthropic.failModel.Store("native-primary")
 	call("1", "team", primary, subagent, false, true)
 	h.anthropic.failModel.Store("")
-	call("1", "team", primary, open, true, false)
-	call("1", "team", primary, pi, true, false)
-	call("1", "team", primary, http.Header{piSession: {nativeID}}, true, false)
+	volatileChat := regexp.MustCompile(`"id":"[^"]*"|"created":[0-9]+`)
+	for _, stream := range []bool{false, true} {
+		first := int(h.anthropic.requests.Load())
+		control := volatileChat.ReplaceAllString(call("1", "team", primary, http.Header{piSession: {nativeID}}, true, stream), "")
+		for _, hint := range []http.Header{open, pi} {
+			got := volatileChat.ReplaceAllString(call("1", "team", primary, hint, true, stream), "")
+			assert.Equal(t, control, got, "hint does not change Chat Completions response")
+		}
+		h.anthropic.mu.Lock()
+		assert.Equal(t, h.anthropic.bodies[first], h.anthropic.bodies[first+1])
+		assert.Equal(t, h.anthropic.bodies[first], h.anthropic.bodies[first+2])
+		assert.Equal(t, h.anthropic.headers[first], h.anthropic.headers[first+1])
+		assert.Equal(t, h.anthropic.headers[first], h.anthropic.headers[first+2])
+		h.anthropic.mu.Unlock()
+	}
+	wire := func(hints http.Header) string {
+		req := catalogLanguageRequest(t, h.catalogURL("language-model"), "logical", streamedCatalogBody, false, primary)
+		for key, values := range hints {
+			req.Header[key] = values
+		}
+		status, body := do(t, req)
+		require.Equal(t, http.StatusOK, status, body)
+		return body
+	}
+	assert.Equal(t, wire(nil), wire(http.Header{openSession: {nativeID}, piSession: {nativeID}, piMarker: {"pi"}}))
 	call("1", "other", primary, claude, false, false)
 	call("1", "team", account(accountID, "wrong-uid-canary", "1"), claude, false, false)
 	call("1", "team", account(accountID+1, "miss-uid-canary", "1"), claude, false, false)
+	call("1", "team", account(accountID+2, "slow-uid-canary", "1"), claude, false, false)
 	call("1", "team", session(h.host.AddSession(types.TypeUser, accountUID, "stacks-1")), claude, false, false)
 	call("2", "team", account(accountID, accountUID, "2"), claude, false, false)
 
@@ -138,11 +167,16 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 		flushRecording(t, h, "1")
 		recv.mu.Lock()
 		defer recv.mu.Unlock()
-		return len(recv.spans["1"]) == 11
+		return len(recv.spans["1"]) == 17
 	}, 5*time.Second, 20*time.Millisecond)
 	flushRecording(t, h, "2")
+	select {
+	case <-slowCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("stalled owner lookup did not time out")
+	}
 	mu.Lock()
-	assert.Equal(t, map[string]int{"1": 3, "2": 1}, reads, "one read per stack, SA ID and UID, not per call")
+	assert.Equal(t, map[string]int{"1": 4, "2": 1}, reads, "one read per stack, SA ID and UID, not per call")
 	mu.Unlock()
 
 	recv.mu.Lock()
@@ -163,6 +197,19 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 			assert.NotEmpty(t, id)
 			assert.False(t, ids[id])
 			ids[id] = true
+			if span.GetStatus().GetCode() != tracepb.Status_STATUS_CODE_ERROR {
+				stream := attrs["gen_ai.request.stream"].GetBoolValue()
+				output := int64(1)
+				if stream {
+					output = 2
+				}
+				assert.EqualValues(t, 1, attrs["gen_ai.usage.input_tokens"].GetIntValue())
+				assert.Equal(t, output, attrs["gen_ai.usage.output_tokens"].GetIntValue())
+				reasons := attrs["gen_ai.response.finish_reasons"].GetArrayValue().GetValues()
+				if assert.Len(t, reasons, 1) {
+					assert.Equal(t, "stop", reasons[0].GetStringValue())
+				}
+			}
 			agent := attrs["gen_ai.agent.name"].GetStringValue()
 			conversation := attrs["gen_ai.conversation.id"].GetStringValue()
 			owner, _ := metadata["agento11y.user.id"].(string)
@@ -178,12 +225,10 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 				assert.Equal(t, float64(2), metadata["gateway.candidate.position"])
 				assert.Equal(t, "native-backup", metadata["gateway.candidate.model"])
 				assert.True(t, attrs["gen_ai.request.stream"].GetBoolValue())
-				assert.EqualValues(t, 1, attrs["gen_ai.usage.input_tokens"].GetIntValue())
-				assert.EqualValues(t, 2, attrs["gen_ai.usage.output_tokens"].GetIntValue())
 			}
 		}
 	}
-	assert.Equal(t, 2, generics)
+	assert.Equal(t, 5, generics)
 	want := map[observation]int{}
 	for _, tc := range []struct {
 		stack, catalog, uid, owner string
@@ -192,11 +237,12 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 	}{
 		{"1", "team", accountUID, "alice_UID", clientagent.Hints{Agent: clientagent.ClaudeCode}, 2},
 		{"1", "team", accountUID, "alice_UID", clientagent.Hints{Agent: clientagent.ClaudeCode, Class: clientagent.Subagent}, 1},
-		{"1", "team", accountUID, "alice_UID", clientagent.Hints{Agent: clientagent.OpenCode}, 1},
-		{"1", "team", accountUID, "alice_UID", clientagent.Hints{Agent: clientagent.Pi}, 1},
+		{"1", "team", accountUID, "alice_UID", clientagent.Hints{Agent: clientagent.OpenCode}, 2},
+		{"1", "team", accountUID, "alice_UID", clientagent.Hints{Agent: clientagent.Pi}, 2},
 		{"1", "other", accountUID, "alice_UID", clientagent.Hints{Agent: clientagent.ClaudeCode}, 1},
 		{"1", "team", "wrong-uid-canary", "", clientagent.Hints{Agent: clientagent.ClaudeCode}, 1},
 		{"1", "team", "miss-uid-canary", "", clientagent.Hints{Agent: clientagent.ClaudeCode}, 1},
+		{"1", "team", "slow-uid-canary", "", clientagent.Hints{Agent: clientagent.ClaudeCode}, 1},
 		{"2", "team", accountUID, "bob_UID", clientagent.Hints{Agent: clientagent.ClaudeCode}, 1},
 	} {
 		tc.hint.SessionID = nativeID
@@ -207,10 +253,11 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 	want[observation{"1", "claude-code", userConversation, ""}] = 1
 	assert.Equal(t, want, observed)
 	assert.EqualValues(t, 1, recv.durations["1"]["canceled"])
+	type series struct{ agent, tokenType string }
+	type measured struct{ count, sum uint64 }
 	for _, stack := range []string{"1", "2"} {
-		points := recv.tokenMetrics[stack]
-		labels := map[string]bool{}
-		for _, point := range points {
+		got := map[series]measured{}
+		for _, point := range recv.tokenMetrics[stack] {
 			prom := map[string]string{}
 			for _, kv := range point.Attributes {
 				prom[model.EscapeName(kv.Key, model.UnderscoreEscaping)] = kv.Value.GetStringValue()
@@ -224,14 +271,20 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 			} else {
 				assert.Len(t, prom, 4)
 			}
-			assert.Positive(t, point.GetSum())
-			labels[agent] = true
+			key := series{agent, prom["gen_ai_token_type"]}
+			assert.NotContains(t, got, key)
+			got[key] = measured{point.GetCount(), uint64(point.GetSum())}
 		}
+		want := map[series]measured{{"claude-code", "input"}: {1, 1}, {"claude-code", "output"}: {1, 1}}
 		if stack == "1" {
-			assert.Equal(t, map[string]bool{"": true, "claude-code": true, "opencode": true, "pi": true}, labels)
-		} else {
-			assert.Equal(t, map[string]bool{"claude-code": true}, labels)
+			want = map[series]measured{
+				{"", "input"}: {5, 5}, {"", "output"}: {5, 6},
+				{"claude-code", "input"}: {8, 8}, {"claude-code", "output"}: {7, 8},
+				{"opencode", "input"}: {2, 2}, {"opencode", "output"}: {2, 3},
+				{"pi", "input"}: {2, 2}, {"pi", "output"}: {2, 3},
+			}
 		}
+		assert.Equal(t, want, got, "measured tokens for stack %s", stack)
 	}
 	for _, surface := range []string{h.metrics(t), h.logs.String()} {
 		for _, forbidden := range []string{nativeID, "parent-canary", "alice_UID", "bob_UID", "gen_ai_agent_name", "gen_ai_token_semantics"} {

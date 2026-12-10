@@ -56,14 +56,24 @@ func (g *ExportGate) limit(until time.Time) {
 func (g *ExportGate) revoke() { g.cancel() }
 
 func (g *ExportGate) operation(parent context.Context) (context.Context, func(), error) {
+	return g.operationBefore(parent, g.timeout, 0)
+}
+
+func (g *ExportGate) operationBefore(parent context.Context, timeout, reserve time.Duration) (context.Context, func(), error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.ctx.Err() != nil || !time.Now().Before(g.until) {
+	now := time.Now()
+	latest := g.until
+	if deadline, ok := parent.Deadline(); reserve > 0 && ok && deadline.Before(latest) {
+		latest = deadline
+	}
+	latest = latest.Add(-reserve)
+	if g.ctx.Err() != nil || !now.Before(latest) {
 		return nil, nil, ErrExportDenied
 	}
-	deadline := time.Now().Add(g.timeout)
-	if g.until.Before(deadline) {
-		deadline = g.until
+	deadline := now.Add(timeout)
+	if latest.Before(deadline) {
+		deadline = latest
 	}
 	ctx, cancel := context.WithDeadline(parent, deadline)
 	stop := context.AfterFunc(g.ctx, cancel)

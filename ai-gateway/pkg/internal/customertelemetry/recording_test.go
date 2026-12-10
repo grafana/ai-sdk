@@ -53,9 +53,18 @@ func TestRecordingClient_IndependentSignals(t *testing.T) {
 								if m.Name == tokenUsage {
 									foundTokens = true
 									assert.Len(t, m.GetHistogram().GetDataPoints(), 2, "cache/reasoning buckets must not contribute to token counts")
+									totals := map[string]float64{}
 									for _, point := range m.GetHistogram().GetDataPoints() {
-										assert.Len(t, point.Attributes, 3)
+										attrs := map[string]string{}
+										for _, kv := range point.Attributes {
+											attrs[kv.Key] = kv.Value.GetStringValue()
+										}
+										assert.Len(t, attrs, 3)
+										assert.Equal(t, "inclusive", attrs[tokenSemantics])
+										assert.EqualValues(t, 1, point.Count)
+										totals[attrs[tokenType]] = point.GetSum()
 									}
+									assert.Equal(t, map[string]float64{"input": 8, "output": 4}, totals)
 								}
 							}
 						}
@@ -80,7 +89,7 @@ func TestRecordingClient_IndependentSignals(t *testing.T) {
 			require.NotNil(t, record)
 			generationCtx, r := record.Client.StartGeneration(t.Context(), agento11y.GenerationStart{Model: agento11y.ModelRef{Provider: "gateway", Name: "public"}})
 			record.RecordCatalog(generationCtx, execution.CatalogOutcome{Catalog: "team", Decisions: []fallback.AttemptOutcome{fallback.AttemptFailed, fallback.AttemptSelected}, ProviderInstance: "secondary"})
-			r.SetResult(agento11y.Generation{Usage: agento11y.TokenUsage{InputTokens: 8, OutputTokens: 4, CacheReadInputTokens: 2, ReasoningTokens: 1}}, nil)
+			r.SetResult(agento11y.Generation{Usage: agento11y.TokenUsage{InputTokens: 8, OutputTokens: 4, CacheReadInputTokens: 2, ReasoningTokens: 1, InputSemantics: agento11y.TokenInputSemanticsInclusive}}, nil)
 			r.End()
 			record.Complete()
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
