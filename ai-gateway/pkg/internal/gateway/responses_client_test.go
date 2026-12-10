@@ -86,7 +86,7 @@ func TestResponses_StreamIsIncrementalAndCancelReachesProvider(t *testing.T) {
 	bearer(token)(request)
 	response, err := http.DefaultClient.Do(request)
 	require.NoError(t, err)
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	require.Equal(t, http.StatusOK, response.StatusCode)
 
 	var seen strings.Builder
@@ -216,7 +216,7 @@ func TestResponses_RouteDeadlineEndsTheModelCall(t *testing.T) {
 		defer close(release)
 		response, err := post(h, `{"model":"public","input":"hi","store":false,"stream":true,"max_output_tokens":16}`)
 		require.NoError(t, err)
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		body, _ := io.ReadAll(response.Body)
 		select {
 		case <-h.anthropic.canceled:

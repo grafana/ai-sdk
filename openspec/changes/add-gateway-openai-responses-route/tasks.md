@@ -32,5 +32,5 @@
 
 ## 6. Validation
 
-- [ ] 6.1 Run Gateway tests with `-race`, `go vet`, `golangci-lint`, `git diff --check` and `openspec validate --strict`; verify they pass
+- [x] 6.1 Run Gateway tests with `-race`, `go vet`, `golangci-lint`, `git diff --check` and `openspec validate --strict`; verify they pass
 - [x] 6.2 Run `mise run parity-check` and the module boundary check; verify they pass
