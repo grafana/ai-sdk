@@ -574,7 +574,7 @@ pnpm --filter @ai-sdk/openai-chat-completions-adapter-contract test
 """
 
 [tasks.test-openai-responses-codec]
-description = "Compare recorded OpenAI Responses inputs directly and through the codec with official OpenAI Go and TypeScript clients"
+description = "Compare recorded OpenAI Responses inputs directly and through the codec, and drive the Gateway Responses route, with official OpenAI Go and TypeScript clients"
 run = """
 mise deps install --only test
 (cd ai-gateway && GOWORK=off GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" go test -race ./test/openai-responses-codec/...)
