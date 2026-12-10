@@ -1192,8 +1192,8 @@ models:
     native.backendModel = "catalog-native";
     native.apiKey = CATALOG_KEY;
     native.holdModelListing = true;
-    const { promise: finishStream, resolve: releaseStream } = Promise.withResolvers<void>();
-    native.normalStreamGate = finishStream;
+    let releaseStream!: () => void;
+    native.normalStreamGate = new Promise<void>(resolve => { releaseStream = resolve; });
     try {
       await createCatalog(gateway, "catalog-native", CATALOG_KEY);
       const baseURL = `${gateway.baseURL}/modelcatalogs/${CATALOG_NAME}`;

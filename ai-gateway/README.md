@@ -512,7 +512,7 @@ user and gets the Gateway's `403 forbidden` error instead of Grafana's `401`.
 | Plugin route deadline: 60 seconds, except for the inference operations on Grafana 13.4+ | Grafana |
 | Inference execution budget, unary and streaming: 4 minutes 30 seconds by default | Gateway (`inference_request_budget`) |
 | Request size: 16 MiB | Grafana's plugin message size |
-| Requests running at once | Grafana |
+| Concurrency for ordinary routes, where configured | Grafana; marked inference on Grafana 13.4+ bypasses these ordinary in-flight limits |
 | Process memory | The container memory limit |
 | 8 provider attempts per request: a model's primary and fallbacks, or the provider keys a request brings for the selected provider | Gateway |
 | 16 MiB per decoded non-streamed provider response; for Bedrock Converse and Mantle, also applies to every error response | Gateway |
@@ -534,8 +534,8 @@ The Gateway's `inference_request_budget` still bounds execution, and any
 earlier incoming deadline takes precedence. The budget starts before model
 selection and covers every fallback attempt and the stream without resetting.
 When it expires, the Gateway reports a timeout in the response or as a terminal
-event on an established stream. Grafana's timeout can reach the plugin as
-cancellation instead.
+event on an established stream, if the connection still allows a write.
+Grafana's timeout can reach the plugin as cancellation instead.
 
 Clients and proxies can impose shorter limits, and a Grafana or proxy restart
 can still end an in-progress request. Allow a termination grace period longer
@@ -546,9 +546,10 @@ can finish. Host tracer shutdown shares the final-flush window.
 
 Each request holds its body and the provider response in memory, one event at a
 time for a streamed response. Encoding a response as JSON can need several times
-its size. Total memory grows with the number of requests running at once, which
-Grafana controls. Set `GOMEMLIMIT` to about 85–90% of the container memory
-limit, so that the Go runtime frees memory before the container runs out.
+its size. Total memory grows with the number of requests running at once.
+On Grafana 13.4+, marked inference bypasses Grafana's ordinary in-flight limits.
+Set `GOMEMLIMIT` to about 85–90% of the container memory limit, so that the Go
+runtime frees memory before the container runs out.
 
 ## Learn more
 
