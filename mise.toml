@@ -523,13 +523,23 @@ mise run validate-parity-baseline
 """
 
 [tasks.record-conformance]
-description = "Record conformance fixtures from live provider APIs"
+description = "Record live fixtures using already-installed test dependencies"
 run = """
-mise deps install --only test
+cd test/conformance/tools
+if ! command -v node >/dev/null || ! node --input-type=module -e '
+  import { existsSync, readFileSync } from "node:fs";
+  const { dependencies } = JSON.parse(readFileSync("package.json", "utf8"));
+  for (const name of ["tsx", ...Object.keys(dependencies)]) {
+    if (!existsSync(new URL(import.meta.resolve(name)))) process.exit(1);
+  }
+' 2>/dev/null; then
+  echo 'Recording requires installed test dependencies. Without provider credentials, run: mise deps install --only test' >&2
+  exit 1
+fi
 if [ "$#" -eq 0 ] && [ -n "${SCENARIO:-}" ]; then
   set -- --scenario "$SCENARIO"
 fi
-cd test && pnpm --filter @ai-sdk/conformance-tools record "$@"
+exec node --import tsx ./record.mts "$@"
 """
 
 [tasks.check]

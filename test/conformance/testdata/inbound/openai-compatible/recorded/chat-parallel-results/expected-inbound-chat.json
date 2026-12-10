@@ -1,0 +1,247 @@
+{
+  "reference": {
+    "client": "openai-node",
+    "version": "7.65.0"
+  },
+  "inputs": {
+    "config.yaml": "13d9265503b8872d748b295e42d56ba59307e386a780e6785ebe041f8a84aab7",
+    "input-1.chunks.txt": "57435e4abec14cd5b20306f9f2b6c7ce3a03f522279a64c204ae43399a78be5c",
+    "input-2.chunks.txt": "77d8d4c27b7401cdb6dcfee5a14e10a7e8fc2af8f479b7769a8e47ae957a4637",
+    "recorded-requests.jsonl": "8e78c12355e59103be5a637aacecf72ca8c3199a970a0e6f8e1935a6ab1b7077",
+    "recorded-sdk.json": "e3daf209ff76cc51d0e7a4c523865ba62e81da20e41a7d1e183e701bb443c99f",
+    "recording.json": "e54656e0888041a2889cba5fdbf0c5953df456c2195dcf4475ffefee46618ef5"
+  },
+  "capture": [
+    {
+      "id": "chatcmpl-EtBEHw3S7ieNyvx2B69dT8fzaQfNd",
+      "model": "gpt-4.1-mini-2025-04-14",
+      "created": 1796819913,
+      "choices": [
+        {
+          "index": 0,
+          "text": "",
+          "tools": [
+            {
+              "id": "call_VCEm3XuWTmTTlxdH70jzNkyC",
+              "name": "echo_flower",
+              "arguments": "{\"flower\": \"tulip\"}"
+            },
+            {
+              "id": "call_IWAOL20Q3Lqopw93Toa1K2c8",
+              "name": "echo_fruit",
+              "arguments": "{\"fruit\": \"pear\"}"
+            }
+          ]
+        }
+      ],
+      "finishes": [
+        {
+          "index": 0,
+          "reason": "tool_calls"
+        }
+      ],
+      "usage": [
+        {
+          "prompt": 106,
+          "completion": 48,
+          "total": 154
+        }
+      ],
+      "completed": true
+    },
+    {
+      "id": "chatcmpl-EtBEJoYHJZpDHPUHpmkF33U69ineW",
+      "model": "gpt-4.1-mini-2025-04-14",
+      "created": 1796819915,
+      "choices": [
+        {
+          "index": 0,
+          "text": "Here are the receipts with the names next to them:\n- Receipt 286b6127 corresponds to the flower: tulip.\n- Receipt 0ba9588f corresponds to the fruit: pear.",
+          "tools": []
+        }
+      ],
+      "finishes": [
+        {
+          "index": 0,
+          "reason": "stop"
+        }
+      ],
+      "usage": [
+        {
+          "prompt": 206,
+          "completion": 41,
+          "total": 247
+        }
+      ],
+      "completed": true
+    }
+  ],
+  "nativeRequest": [
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "headers": {
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "gpt-4.1-mini",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Call both echo_flower for tulip and echo_fruit for pear together in your first reply. After receiving both tool results, name each item next to its own receipt."
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "echo_flower",
+              "description": "Echo a flower argument and return its receipt.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "flower": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "flower"
+                ],
+                "additionalProperties": false
+              },
+              "strict": false
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "echo_fruit",
+              "description": "Echo a fruit argument and return its receipt.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "fruit": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "fruit"
+                ],
+                "additionalProperties": false
+              },
+              "strict": false
+            }
+          }
+        ],
+        "tool_choice": "required",
+        "parallel_tool_calls": true,
+        "store": false,
+        "max_tokens": 112
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "headers": {
+        "authorization": "<redacted>",
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "gpt-4.1-mini",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Call both echo_flower for tulip and echo_fruit for pear together in your first reply. After receiving both tool results, name each item next to its own receipt."
+          },
+          {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {
+                "id": "call_VCEm3XuWTmTTlxdH70jzNkyC",
+                "type": "function",
+                "function": {
+                  "name": "echo_flower",
+                  "arguments": "{\"flower\":\"tulip\"}"
+                }
+              },
+              {
+                "id": "call_IWAOL20Q3Lqopw93Toa1K2c8",
+                "type": "function",
+                "function": {
+                  "name": "echo_fruit",
+                  "arguments": "{\"fruit\":\"pear\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_IWAOL20Q3Lqopw93Toa1K2c8",
+            "content": "{\"args\":{\"fruit\":\"pear\"},\"receipt\":\"0ba9588f\"}"
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_VCEm3XuWTmTTlxdH70jzNkyC",
+            "content": "{\"args\":{\"flower\":\"tulip\"},\"receipt\":\"286b6127\"}"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "echo_flower",
+              "description": "Echo a flower argument and return its receipt.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "flower": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "flower"
+                ],
+                "additionalProperties": false
+              },
+              "strict": false
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "echo_fruit",
+              "description": "Echo a fruit argument and return its receipt.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "fruit": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "fruit"
+                ],
+                "additionalProperties": false
+              },
+              "strict": false
+            }
+          }
+        ],
+        "tool_choice": "none",
+        "parallel_tool_calls": true,
+        "store": false,
+        "max_tokens": 112
+      }
+    }
+  ]
+}

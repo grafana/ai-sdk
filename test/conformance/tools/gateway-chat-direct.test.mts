@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { checkBackendBearer, discoverChatCases, loadChatCase, loadChatExpectation } from "./gateway-inbound-scenarios.mts";
 import { captureInboundDriver, checkInboundRequests } from "./gateway-inbound.mts";
+import { runChatExchanges, type ChatCapture } from "./gateway-chat-client.mts";
 import type { Result } from "./gateway-conformance-report.mts";
 import { command } from "./gateway-runtime.mts";
 import { startReplayServer } from "./replay.mts";
@@ -28,8 +29,10 @@ test("the official Go driver matches the fresh Chat acquisition through direct r
       try {
         const session = replay.activate(tc.name, fixture.fixture);
         const result: Pick<Result, "invoked" | "outcome"> = { invoked: false, outcome: "not-executed" };
-        const actual = await captureInboundDriver(result, driver, [], {
-          input: { baseURL: `${replay.url}/v1/`, token, request: fixture.request }, signal,
+        const actual = await runChatExchanges(fixture.config, fixture.request, async request => {
+          return await captureInboundDriver(result, driver, [], {
+            input: { baseURL: `${replay.url}/v1/`, token, request }, signal,
+          }) as ChatCapture;
         });
         await replay.close();
         assert.equal(result.invoked, true, tc.name);
