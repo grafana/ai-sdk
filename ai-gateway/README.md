@@ -219,7 +219,9 @@ Set `inference_request_budget` in the plugin section (or
 `GF_PLUGIN_INFERENCE_REQUEST_BUDGET` in the plugin environment) to a positive
 duration such as `4m30s`, the default. It applies to unary and streaming
 inference in both operator and stack catalogs. It cannot extend Grafana's
-route deadline. An unset or empty value uses the default.
+route deadline. An unset or empty value uses the default. The budget cannot
+be disabled, and the Gateway imposes no separate maximum on the duration
+you configure.
 
 The Gateway checks its settings and the catalog when Grafana starts it. If
 something is wrong, it does not start, and Grafana's log says why.

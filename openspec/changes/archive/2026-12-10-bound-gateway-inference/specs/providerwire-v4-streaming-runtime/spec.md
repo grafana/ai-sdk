@@ -18,6 +18,7 @@ The earlier of the incoming deadline and the shared Gateway budget SHALL bound s
 #### Scenario: Terminal conditions race
 - **WHEN** provider output, request cancellation, the request deadline or the idle timeout become ready concurrently before terminal output
 - **THEN** the handler SHALL produce at most one applicable bounded terminal outcome and SHALL not leak or clean up the stream twice
+- **AND** if the runtime observes deadline expiry before returning a ready provider part, it SHALL report the timeout without returning that part, even if it is a finish
 
 #### Scenario: Selection exhausts streaming time
 - **WHEN** selection returns only after the request deadline expired

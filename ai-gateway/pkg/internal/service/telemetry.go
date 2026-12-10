@@ -94,7 +94,11 @@ func NewTelemetry(logger *slog.Logger, options ...TelemetryOptions) (*Telemetry,
 // ObserveInferenceTermination counts and logs an observed inference context ending.
 func (telemetry *Telemetry) ObserveInferenceTermination(ctx context.Context, reason execution.Termination) {
 	telemetry.inferenceTerminations.WithLabelValues(string(reason)).Inc()
-	telemetry.logger.InfoContext(ctx, "inference request ended", "reason", string(reason))
+	level := slog.LevelInfo
+	if reason == execution.TerminationCanceled {
+		level = slog.LevelDebug
+	}
+	telemetry.logger.Log(ctx, level, "inference request ended", "reason", string(reason))
 }
 
 // ObserveCustomerOmission counts the recording controller's bounded signal and reason.

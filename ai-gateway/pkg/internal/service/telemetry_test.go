@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 )
 
@@ -53,6 +55,38 @@ func TestTelemetry_AccessDecisionsUseFixedLabels(t *testing.T) {
 	assert.Contains(t, metrics, `grafana_ai_gateway_access_decisions_total{decision="configured"} 1`)
 	assert.Contains(t, metrics, `grafana_ai_gateway_access_decisions_total{decision="byok"} 1`)
 	assert.Contains(t, metrics, `grafana_ai_gateway_access_decisions_total{decision="refused"} 2`)
+}
+
+func TestTelemetry_InferenceTerminationLogLevels(t *testing.T) {
+	for _, tc := range []struct {
+		reason execution.Termination
+		level  slog.Level
+	}{
+		{execution.TerminationCanceled, slog.LevelDebug},
+		{execution.TerminationBudget, slog.LevelInfo},
+		{execution.TerminationDeadline, slog.LevelInfo},
+	} {
+		t.Run(string(tc.reason), func(t *testing.T) {
+			for _, threshold := range []slog.Level{slog.LevelDebug, slog.LevelInfo} {
+				t.Run(threshold.String(), func(t *testing.T) {
+					var logs bytes.Buffer
+					logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: threshold}))
+					telemetry, err := NewTelemetry(logger)
+					require.NoError(t, err)
+
+					telemetry.ObserveInferenceTermination(t.Context(), tc.reason)
+
+					if tc.level < threshold {
+						assert.Empty(t, logs.String())
+					} else {
+						assert.Contains(t, logs.String(), `"level":"`+tc.level.String()+`"`)
+						assert.Contains(t, logs.String(), `"reason":"`+string(tc.reason)+`"`)
+					}
+					assert.Contains(t, testMetrics(t, telemetry), `grafana_ai_gateway_inference_terminations_total{reason="`+string(tc.reason)+`"} 1`)
+				})
+			}
+		})
+	}
 }
 
 func TestResponseWriter_UnwrapStatusAndFlush(t *testing.T) {

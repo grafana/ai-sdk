@@ -84,7 +84,7 @@ func TestGateway_InferenceRequestBudget(t *testing.T) {
 			}
 			require.Eventually(t, func() bool {
 				return strings.Contains(h.metrics(t), `grafana_ai_gateway_inference_terminations_total{reason="`+reason+`"} 1`) &&
-					strings.Contains(h.logs.String(), `"reason":"`+reason+`"`)
+					(tc.cancel || strings.Contains(h.logs.String(), `"reason":"`+reason+`"`))
 			}, time.Second, 10*time.Millisecond)
 		})
 	}
