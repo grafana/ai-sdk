@@ -70,7 +70,7 @@ func NewTelemetry(logger *slog.Logger, options ...TelemetryOptions) (*Telemetry,
 		}, []string{"signal", "reason"}),
 		inferenceTerminations: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "grafana_ai_gateway", Name: "inference_terminations_total",
-			Help: "Inference calls ended by their execution context, by reason.",
+			Help: "Inference execution context endings observed before or during teardown, by reason.",
 		}, []string{"reason"}),
 		physicalDrops: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "grafana_ai_gateway", Name: "physical_attempt_dropped_total",

@@ -109,8 +109,8 @@ func TestGateway_StreamHeadersThroughRouteRPC(t *testing.T) {
 		finish  string
 		timeout string
 	}{
-		{"v1/chat/completions", `{"model":"public","messages":[{"role":"user","content":"hello"}],"stream":true}`, "data: [DONE]", `"code":"timeout"`},
-		{"v1/messages", `{"model":"public","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"stream":true}`, "event: message_stop", `"type":"timeout_error"`},
+		{"v1/chat/completions", `{"model":"public","messages":[{"role":"user","content":"hello"}],"stream":true}`, "data: [DONE]\n\n", "data: " + `{"error":{"message":"request timed out","type":"server_error","param":null,"code":"timeout"}}` + "\n\n"},
+		{"v1/messages", `{"model":"public","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"stream":true}`, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", "event: error\ndata: " + `{"type":"error","error":{"type":"timeout_error","message":"request timed out"}}` + "\n\n"},
 	} {
 		for _, budget := range []string{"", "500ms"} {
 			name := "normal finish"
@@ -152,10 +152,9 @@ func TestGateway_StreamHeadersThroughRouteRPC(t *testing.T) {
 				body, err := io.ReadAll(response.Body)
 				require.NoError(t, err)
 				if budget == "" {
-					assert.Contains(t, string(body), tc.finish)
+					assert.True(t, strings.HasSuffix(string(body), tc.finish), "missing final success frame in %q", body)
 				} else {
-					assert.Contains(t, string(body), tc.timeout)
-					assert.NotContains(t, string(body), tc.finish)
+					assert.Equal(t, tc.timeout, string(body))
 				}
 			})
 		}

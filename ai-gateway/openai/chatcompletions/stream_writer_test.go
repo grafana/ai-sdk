@@ -41,7 +41,7 @@ func (w *slowResponseWriter) FlushError() error {
 		close(w.flushing)
 		<-w.release
 	}
-	w.ResponseRecorder.Flush()
+	w.Flush()
 	return w.err
 }
 

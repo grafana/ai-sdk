@@ -303,7 +303,7 @@ func (c *Call) View(err error) View { return c.attempts.view(err) }
 // Close seals the call's attempt capture.
 func (c *Call) Close() {
 	if c.cancel != nil {
-		c.contextErr()
+		_ = c.contextErr()
 		c.cancel()
 		c.cancel = nil
 	}
