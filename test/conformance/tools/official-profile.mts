@@ -71,8 +71,9 @@ export function officialStreamValues(body: Buffer, terminal: OfficialProtocol["t
     if (fields.length !== 1 || !fields[0].startsWith("data: ")) throw new Error(`unsupported ${dialect} SSE data event`);
     if (terminal === "message_stop") {
       const names = lines.filter(line => line === "event" || line.startsWith("event:"));
-      if (names.length !== 1 || !names[0].startsWith("event:")) throw new Error("expected one named Messages SSE event");
-      messagesEvents.push(names[0].slice(6).replace(/^ /, ""));
+      const name = names[0]?.slice(6).replace(/^ /, "");
+      if (names.length !== 1 || !name) throw new Error("expected one named Messages SSE event");
+      messagesEvents.push(name);
     }
     return [fields[0].slice(6)];
   });

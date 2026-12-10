@@ -214,11 +214,13 @@ test("test-only Messages capture retains raw SSE and independently replays it wi
   assert.deepEqual(readFileSync(join(dir, "input.sse")), raw);
   const metadataPath = join(dir, acquisitionMetadataFile);
   const metadata = readFileSync(metadataPath);
-  const renamedStop = raw.toString("utf8").replace("event: message_stop\n", "event: message_delta\n");
-  assert.notEqual(renamedStop, raw.toString("utf8"), "test fixture must contain the original Messages terminal name");
+  const rawText = raw.toString("utf8");
+  const terminal = "event: message_stop\n";
+  assert.ok(rawText.includes(terminal), "test fixture must contain the original Messages terminal name");
   for (const [body, reason] of [
     [Buffer.concat([raw, Buffer.from("data: [DONE]\n\n")]), /named Messages SSE event/],
-    [Buffer.from(renamedStop), /event name differs from its payload type/],
+    [Buffer.from(rawText.replace(terminal, "event: message_delta\n")), /event name differs from its payload type/],
+    [Buffer.from(rawText.replace(terminal, `event: \ndata: {"type":""}\n\n${terminal}`)), /named Messages SSE event/],
   ] as const) {
     writeFileSync(join(dir, "input.sse"), body);
     const receipt = JSON.parse(metadata.toString("utf8"));
