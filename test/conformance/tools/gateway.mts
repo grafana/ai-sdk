@@ -9,7 +9,7 @@ import { parse } from "yaml";
 import { createSourceIdNormalizer, loadConfig } from "./common.mts";
 import { discoverMatrix, parseComparisonErrors, reconcile, summarize, type Row, type RowResult, type Stage } from "./gateway-matrix.mts";
 import { addRowErrors, invokeClient, runRows, type Execution } from "./gateway-row.mts";
-import { backendKey, command, fileSHA256, route, routePrefix, StackError, startStack, type Route, type Stack } from "./gateway-runtime.mts";
+import { backendKey, buildModuleEvidence, command, fileSHA256, route, routePrefix, StackError, startStack, type Route, type Stack } from "./gateway-runtime.mts";
 import { loadReplayFixture, replayRequestErrors, startReplayServer, type ReplayFixture, type ReplayServer, type ReplaySession } from "./replay.mts";
 import { normalizeOpenAIApprovalToolCallIds, type ScenarioResult } from "./scenario.mts";
 import { bedrockReplayCredentials, checkBedrockRequest, redactReplaySecrets, startBedrockProxy } from "./gateway-native-replay.mts";
@@ -87,7 +87,7 @@ export async function runProviderWire<R extends Row>(rows: R[], { pluginDirector
     const bridge = (await command("docker", ["network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}"], { signal })).trim();
     const binary = join(buildDirectory, "gateway-client");
     await command("go", ["build", "-mod=readonly", "-tags", "conformance", "-o", binary, "./cmd/gateway-client"], { cwd: root, timeout: 180_000, signal });
-    metadata.goDriver = { sha256: await fileSHA256(binary), modules: await command("go", ["version", "-m", binary], { signal }) };
+    metadata.goDriver = { sha256: await fileSHA256(binary), modules: buildModuleEvidence(await command("go", ["version", "-m", binary], { signal })) };
     const routes = new Map<string, Route>();
     const unrouted = new Map<string, string>();
     for (const row of rows) {

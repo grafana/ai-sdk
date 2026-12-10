@@ -7,10 +7,10 @@ import { request as postRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { checkResults, scope, selectRows, selector, type Result } from "./gateway-conformance-report.mts";
-import { buildModuleEvidence, captureInboundDriver, checkInboundRequests, inboundInventory } from "./gateway-inbound.mts";
+import { captureInboundDriver, checkInboundRequests, inboundInventory } from "./gateway-inbound.mts";
 import { compareWireRow, invokeWireDriver, readWireCapture } from "./gateway.mts";
 import { parseComparisonErrors, type RowResult } from "./gateway-matrix.mts";
-import { command } from "./gateway-runtime.mts";
+import { buildModuleEvidence, command } from "./gateway-runtime.mts";
 import { chatAPI, chatExpectedFile, checkBackendBearer, checkChatCapture, discoverChatCases, loadChatCase, loadChatExpectation } from "./gateway-inbound-scenarios.mts";
 import { generateChatExpectation } from "./gateway-generate-inbound.mts";
 import { startReplayServer, type ReplaySession } from "./replay.mts";
@@ -85,9 +85,9 @@ test("the mise task preserves a relative output path with spaces", async () => {
   }
 });
 
-test("inbound build evidence includes local and explicit-version replacements", () => {
+test("build evidence excludes the executable path and includes module replacements", () => {
   const lines = [
-    "gateway: go1.27.4", "\tpath\texample.com/gateway", "\tdep\texample.com/local\tv1.0.0",
+    '/tmp/build "with quotes" and \\slashes/gateway: go1.27.4', "\tpath\texample.com/gateway", "\tdep\texample.com/local\tv1.0.0",
     "\t=>\t../local\t(devel)", "\tdep\texample.com/remote\tv1.0.0",
     "\t=>\texample.com/remote\tv1.1.0\th1:sum", "\tbuild\tvcs.revision=abc",
   ];

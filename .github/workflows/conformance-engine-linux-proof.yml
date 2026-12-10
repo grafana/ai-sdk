@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      CANDIDATE: 84a75d9c130320cfc66a93e89d7f086d19d8a1f0
+      CANDIDATE: 72e8583a5375eac0d132454ea17b422dc27b28b5
       GRAFANA_IMAGE_REF: grafana/grafana:nightly@sha256:5d4bd69f298a7d45b3e14e93d65cd4636cc77619eea120bc1d065662c1b1ceb3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
