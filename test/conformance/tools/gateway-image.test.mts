@@ -4,7 +4,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { imageArgs, imageReference, pluginIdentity, selectImage, stagePlugin, verifyRunningImage } from "./gateway-image.mts";
+import { imageArgs, imageReference, pluginIdentity, selectGrafanaImage, selectImage, stagePlugin, verifyRunningImage } from "./gateway-image.mts";
 import type { Run } from "./gateway-command.mts";
 
 const signal = new AbortController().signal;
@@ -35,12 +35,40 @@ test("image selection rejects a nonmatching platform or a missing immutable ID",
   await assert.rejects(selectImage("grafana", undefined, signal, async () => JSON.stringify([{ ...imageInfo, Id: "tag" }])), /missing immutable image ID/);
 });
 
+const root = `sha256:${"b".repeat(64)}`;
+const reference = `grafana/grafana:nightly@${root}`;
+const manifest = { mediaType: "application/vnd.docker.distribution.manifest.v2+json", digest: id, platform: { os: "linux", architecture: "amd64" } };
+const index = { mediaType: "application/vnd.docker.distribution.manifest.list.v2+json", digest: root };
+const repoDigests = [`grafana/grafana@${root}`];
+
+test("Grafana resolves the default daemon platform rather than comparing its image index to the running variant", async () => {
+  const calls: string[][] = [];
+  const run: Run = async (_file, args) => {
+    calls.push(args);
+    const info = args.includes("--platform") ? { Id: id, Descriptor: manifest } : { Id: root, Descriptor: index };
+    return JSON.stringify([{ ...imageInfo, ...info, RepoDigests: repoDigests }]);
+  };
+  const selected = await selectGrafanaImage(reference, undefined, { Os: "linux", Arch: "amd64" }, signal, run);
+  assert.deepEqual(calls, [["image", "inspect", "--platform", "linux/amd64", reference]]);
+  assert.equal(selected.manifestDigest, id);
+  verifyRunningImage(selected, { id: root, manifest });
+  assert.throws(() => verifyRunningImage(selected, { id: root, manifest: { ...manifest, digest: `sha256:${"c".repeat(64)}` } }), /running image does not match/);
+  await assert.rejects(selectGrafanaImage(reference, undefined, { Os: "linux", Arch: "amd64" }, signal, async () => JSON.stringify([{ ...imageInfo, Id: root, Descriptor: index, RepoDigests: repoDigests }])), /did not resolve a platform manifest/);
+});
+
+test("replay image inspection keeps the daemon default launch ID", async () => {
+  const selected = await selectImage("node:24-alpine", undefined, signal, async (_file, args) => {
+    assert.deepEqual(args, ["image", "inspect", "node:24-alpine"]);
+    return JSON.stringify([{ ...imageInfo, Id: root, Descriptor: index }]);
+  });
+  assert.equal(selected.id, root);
+  assert.equal(imageReference(selected), root);
+  assert.equal(selected.manifestDigest, undefined);
+});
+
 test("digest-pinned selection accepts Desktop’s distinct variant and container IDs only when identity matches", async () => {
-  const root = `sha256:${"b".repeat(64)}`;
-  const reference = `grafana/grafana:nightly@${root}`;
-  const manifest = { digest: id, platform: { os: "linux", architecture: "amd64" } };
   const run: Run = async () => JSON.stringify([{ ...imageInfo, Descriptor: manifest, RepoDigests: [`grafana/grafana@${root}`] }]);
-  const selected = await selectImage(reference, "linux/amd64", signal, run);
+  const selected = await selectGrafanaImage(reference, "linux/amd64", { Os: "linux", Arch: "arm64" }, signal, run);
   assert.equal(imageReference(selected), reference);
   assert.equal(selected.manifestDigest, id);
   verifyRunningImage(selected, { id: root, manifest });
@@ -49,6 +77,8 @@ test("digest-pinned selection accepts Desktop’s distinct variant and container
   assert.throws(() => verifyRunningImage(selected, { id, manifest: { ...manifest, digest: root } }), /running image does not match/);
   assert.throws(() => verifyRunningImage(selected, { id, manifest: { ...manifest, platform: { os: "linux", architecture: "arm64" } } }), /running image does not match/);
   await assert.rejects(selectImage(reference, "linux/amd64", signal, async () => JSON.stringify([imageInfo])), /missing pinned repository digest/);
+  const classic = await selectGrafanaImage(reference, undefined, { Os: "linux", Arch: "amd64" }, signal, async () => JSON.stringify([{ ...imageInfo, RepoDigests: repoDigests }]));
+  verifyRunningImage(classic, { id, manifest: null });
   const unpinned = await selectImage("grafana/grafana:nightly", undefined, signal, run);
   assert.equal(imageReference(unpinned), id);
 });

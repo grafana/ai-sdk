@@ -10,7 +10,7 @@ import { createSourceIdNormalizer, loadConfig, type TestCase } from "./common.mt
 import { addRowErrors, discoverMatrix, inventoryErrors, invokeClient, parseComparisonErrors, runMatrix, summarize, type Execution, type Row, type RowResult, type Stage } from "./gateway-matrix.mts";
 import { backendKey, buildModuleEvidence, command, route, routePrefix, StackError, startStack, type Route, type Stack } from "./gateway-runtime.mts";
 import { replayImage, startReplayStack } from "./gateway-replay-stack.mts";
-import { pluginIdentity, selectImage, stagePlugin } from "./gateway-image.mts";
+import { pluginIdentity, selectGrafanaImage, selectImage, stagePlugin } from "./gateway-image.mts";
 import { loadReplayFixture, replayRequestErrors, type ReplayFixture, type ReplaySession } from "./replay.mts";
 import { normalizeOpenAIApprovalToolCallIds, type ScenarioResult } from "./scenario.mts";
 import { bedrockReplayCredentials, redactReplaySecrets } from "./gateway-native-replay.mts";
@@ -120,7 +120,7 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
       trackSecrets(buildDirectory);
       const host = await runMetadata(signal);
       Object.assign(metadata, host);
-      const grafana = await selectImage(image, platform, signal);
+      const grafana = await selectGrafanaImage(image, platform, host.dockerServer, signal);
       metadata.grafanaImage = grafana;
       const stagedPlugin = join(buildDirectory, "plugin");
       stagePlugin(pluginDirectory, stagedPlugin);

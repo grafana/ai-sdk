@@ -13,6 +13,8 @@ export interface Image {
   manifestDigest?: string;
 }
 
+const imageManifestTypes = new Set(["application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"]);
+
 interface ManifestDescriptor {
   digest: string;
   platform?: { os: string; architecture: string };
@@ -31,6 +33,10 @@ function isLinuxPlatform(platform: string): platform is LinuxPlatform {
   return platform === "linux/amd64" || platform === "linux/arm64";
 }
 
+export function selectGrafanaImage(image: string, platform: string | undefined, server: { Os: string; Arch: string }, signal: AbortSignal, run: Run = command): Promise<Image> {
+  return selectImage(image, platform ?? `${server.Os}/${server.Arch}`, signal, run);
+}
+
 export async function selectImage(image: string, platform: string | undefined, signal: AbortSignal, run: Run = command): Promise<Image> {
   if (platform !== undefined && !isLinuxPlatform(platform)) throw new Error(`unsupported image platform: ${platform}`);
   const selection = platform ? ["--platform", platform] : [];
@@ -47,7 +53,16 @@ export async function selectImage(image: string, platform: string | undefined, s
   const digests: string[] = info.RepoDigests ?? [];
   const pinned = pinnedDigest(image);
   if (pinned && !digests.some(digest => pinnedDigest(digest) === pinned)) throw new Error(`missing pinned repository digest for ${image}`);
-  return { requested: image, id: info.Id, digests, platform: actual, ...(info.Descriptor?.digest && { manifestDigest: info.Descriptor.digest }) };
+  const descriptor = info.Descriptor;
+  const manifestDigest = imageManifestTypes.has(descriptor?.mediaType) ? descriptor.digest : undefined;
+  if (platform && descriptor && !/^sha256:[0-9a-f]{64}$/.test(manifestDigest ?? "")) {
+    throw new Error(`image inspection did not resolve a platform manifest for ${image} on ${platform}`);
+  }
+  const manifestPlatform = descriptor?.platform;
+  if (manifestPlatform && `${manifestPlatform.os}/${manifestPlatform.architecture}` !== actual) {
+    throw new Error(`image manifest platform does not match ${actual} for ${image}`);
+  }
+  return { requested: image, id: info.Id, digests, platform: actual, ...(manifestDigest && { manifestDigest }) };
 }
 
 export function imageArgs(image: Image): string[] {

@@ -302,6 +302,24 @@ test("an ambiguous container creation failure still removes the named container"
   assert.ok(fake.calls.some(args => args[0] === "rm" && args.includes(name)));
 }));
 
+test("stack launches the pinned index reference and records its verified platform variant", () => withPlugin(async pluginDirectory => {
+  const fake = fakeStack([{ running: true }]);
+  const root = `sha256:${"b".repeat(64)}`;
+  const requested = `grafana/grafana:nightly@${root}`;
+  const image = { ...stackOptions.image, requested, manifestDigest: runningImage.id };
+  const actual = { id: root, manifest: { digest: runningImage.id, platform: { os: "linux", architecture: "amd64" } } };
+  const run: Run = async (file, args, options) => {
+    const response = await fake.run(file, args, options);
+    return args[0] === "inspect" && args[2].includes(".ImageManifestDescriptor") ? JSON.stringify(actual) : response;
+  };
+  fake.setCatalog(routes);
+  const stack = await startStack({ ...stackOptions, image, pluginDirectory, settingsSource, provisioningSource: "apps", routes, signal: new AbortController().signal, run, fetch: fake.http });
+  try {
+    assert.equal(fake.calls.find(args => args[0] === "run")?.at(-1), requested);
+    assert.deepEqual(stack.boots, [{ providers: ["anthropic", "bedrock"], outcome: "ready", image: actual }]);
+  } finally { await stack.close(); }
+}));
+
 test("unexpected running image is retained as failed boot evidence and cleaned up before any probe", () => withPlugin(async pluginDirectory => {
   const fake = fakeStack([{ running: true }]);
   const boots: import("./gateway-runtime.mts").Stack["boots"] = [];

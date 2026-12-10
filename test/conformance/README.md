@@ -168,8 +168,8 @@ expectations. Provider-independent `ui/` mock-model cases remain in the direct
 suite, not the gateway matrix.
 
 Run from the repository root on native Linux Docker or macOS Docker Desktop.
-Use Docker Engine 28 or later in Linux-container mode (Engine API 1.49+
-for explicit platform selection) and the repository tools and dependencies
+Use a local Docker daemon in Linux-container mode (Engine API 1.49+ for
+platform-specific image inspection) and the repository tools and dependencies
 managed by `mise`. The Docker daemon must be able to bind-mount the host temp
 folder. No provider accounts or credentials are needed. Cold setup can fetch
 build dependencies and the Grafana and `node:24-alpine` images.
@@ -187,7 +187,7 @@ AI_GATEWAY_PLUGIN_DIR=ai-gateway/dist SCENARIO=anthropic/recorded/simple-text \
 
 `CLIENT` accepts `typescript` or `go`; omit selectors for the full matrix.
 `GRAFANA_PLATFORM` optionally selects `linux/amd64` or `linux/arm64`; omit it
-for Docker's default selection. Docker Desktop may emulate the selected image
+to use the Docker daemon's platform. Docker Desktop may emulate the selected image
 if the pin has no native variant. The plugin package must come from the tested
 checkout and include the selected Linux backend. Locally built packages carry
 an unverified package marker, not a release attestation; the report records it
