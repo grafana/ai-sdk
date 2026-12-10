@@ -678,6 +678,71 @@
                 ],
                 "routes": {
                     "namespaced": {
+                        "/coding-agent-keys": {
+                            "get": {
+                                "operationId": "getCodingAgentKey",
+                                "parameters": [
+                                    {
+                                        "name": "namespace",
+                                        "in": "path",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "Coding-agent key metadata"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            },
+                            "post": {
+                                "operationId": "createCodingAgentKey",
+                                "parameters": [
+                                    {
+                                        "name": "namespace",
+                                        "in": "path",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "New coding-agent key"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            },
+                            "delete": {
+                                "operationId": "revokeCodingAgentKey",
+                                "parameters": [
+                                    {
+                                        "name": "namespace",
+                                        "in": "path",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "Revocation of the coding-agent key"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            }
+                        },
                         "/config": {
                             "get": {
                                 "operationId": "getConfig",
@@ -762,6 +827,81 @@
                 },
                 "openapi": {
                     "paths": {
+                        "/namespaces/{namespace}/coding-agent-keys": {
+                            "delete": {
+                                "operationId": "revokeCodingAgentKey",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "Revocation of the coding-agent key"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            },
+                            "get": {
+                                "operationId": "getCodingAgentKey",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "Coding-agent key metadata"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            },
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ],
+                            "post": {
+                                "operationId": "createCodingAgentKey",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "New coding-agent key"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "messages",
+                                "x-grafana-declared-authz-verb": "get"
+                            }
+                        },
                         "/namespaces/{namespace}/config": {
                             "get": {
                                 "operationId": "getConfig",

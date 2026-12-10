@@ -42,8 +42,10 @@ flowchart LR
     msgclient[Anthropic clients and Claude Code]
   end
   admin[Grafana catalog page]
+  signedIn[Signed-in Grafana user]
   subgraph gateway[Grafana AI Gateway plugin backend]
     host[HTTP routing and authentication]
+    keys[Coding-agent key management]
     health[Health and model picker admission]
     discovery[Authorized catalog discovery]
     catalogIngress[Catalog inference ingress: optional private client hints]
@@ -78,11 +80,15 @@ flowchart LR
   end
   apis[Upstream model APIs]
   grafanaapi[Grafana API: Middleware resources]
+  issuerapi[Grafana legacy API: service accounts, roles and tokens]
   go --> host
   ts --> host
   chatclient --> host
   msgclient --> host
   admin -->|Request health or open model suggestions| host
+  signedIn -->|Grafana checks catalog invoke access| host
+  host -->|Verified user only| keys
+  keys -->|Use the plugin issuer for the stack| issuerapi
   host --> health
   health -->|shared catalog checks| stack
   host --> discovery
@@ -137,6 +143,16 @@ production table matches the committed manifest: `GET {prefix}/config` and
 `POST {prefix}/language-model`, `POST {prefix}/v1/chat/completions` and
 `POST {prefix}/v1/messages`. A request that matches no entry does no access,
 selection or provider work, and is labeled `unmatched`.
+
+The manifest declares a separate `coding-agent-keys` route for key management.
+Grafana checks catalog invoke permission before delivering the request. The
+Gateway requires a verified user and derives the account name from that user,
+not the request body. It calls Grafana's legacy API using the managed plugin
+account in the default org, or using a per-stack service credential exchanged
+after resolving the Cloud stack URL. Key management does not enter model
+selection or execution. A returned key is an ordinary Grafana service account
+token: the agent uses it at the Grafana app router, not directly at the plugin.
+See [coding-agent keys](../guides/gateway-authentication.md#manage-a-coding-agent-key).
 
 The manifest also declares two kinds, `ModelCatalog` and `Middleware`. Grafana
 stores their objects, and catalog provider keys, itself, and asks the plugin's

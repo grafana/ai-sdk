@@ -34,6 +34,7 @@ func TestManifest_DeclaresGatewayRoutesAndKinds(t *testing.T) {
 	assert.Equal(t, "v1alpha1", version.Name)
 	assert.True(t, version.Served)
 	assert.Equal(t, map[string][]string{
+		"/namespaces/{namespace}/coding-agent-keys":                        {http.MethodDelete, http.MethodGet, http.MethodPost},
 		"/namespaces/{namespace}/config":                                   {http.MethodGet},
 		"/namespaces/{namespace}/language-model":                           {http.MethodPost},
 		"/namespaces/{namespace}/v1/chat/completions":                      {http.MethodPost},
@@ -434,6 +435,7 @@ func operations(paths map[string]spec3.PathProps) map[string][]string {
 				methods = append(methods, method)
 			}
 		}
+		slices.Sort(methods)
 		result[path] = methods
 	}
 	return result

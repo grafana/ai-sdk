@@ -73,6 +73,29 @@ v1alpha1: {
 			operationId: "createLanguageModel"
 			responses: default: description: "ProviderWire language-model response"
 		}
+		"/namespaces/{namespace}/coding-agent-keys": {
+			get: {
+				operationId:                            "getCodingAgentKey"
+				"x-grafana-declared-authz-resource":    "modelcatalogs"
+				"x-grafana-declared-authz-subresource": "messages"
+				"x-grafana-declared-authz-verb":        "get"
+				responses: default: description: "Coding-agent key metadata"
+			}
+			post: {
+				operationId:                            "createCodingAgentKey"
+				"x-grafana-declared-authz-resource":    "modelcatalogs"
+				"x-grafana-declared-authz-subresource": "messages"
+				"x-grafana-declared-authz-verb":        "get"
+				responses: default: description: "New coding-agent key"
+			}
+			delete: {
+				operationId:                            "revokeCodingAgentKey"
+				"x-grafana-declared-authz-resource":    "modelcatalogs"
+				"x-grafana-declared-authz-subresource": "messages"
+				"x-grafana-declared-authz-verb":        "get"
+				responses: default: description: "Revocation of the coding-agent key"
+			}
+		}
 		"/namespaces/{namespace}/modelcatalogs/{name}/config": get: {
 			operationId:                            "getModelCatalogConfig"
 			"x-grafana-declared-authz-resource":    "modelcatalogs"
