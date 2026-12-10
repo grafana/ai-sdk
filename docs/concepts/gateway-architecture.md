@@ -24,7 +24,7 @@ follows the Gateway plugin backend in `ai-gateway/pkg`. For setup, see
 
 The shipped plugin backend accepts **ProviderWire V4**, used by the Go Grafana provider
 and server-side Vercel Gateway client, a **Chat Completions subset** for
-official OpenAI clients and OpenCode, and an **Anthropic Messages subset** for
+official OpenAI clients, OpenCode, and Pi, and an **Anthropic Messages subset** for
 official Anthropic clients and Claude Code. These are separate adapters over one execution runtime.
 Neither is the
 browser UI message stream protocol. A Go application can consume Gateway output
@@ -42,7 +42,7 @@ flowchart LR
     msgclient[Official Anthropic clients]
   end
   claude[Local Claude Code]
-  opencode[Local OpenCode]
+  opencode[Local OpenCode or Pi]
   admin[Grafana catalog page]
   signedIn[Signed-in Grafana user]
   setup[Connect coding agent in Grafana]
@@ -168,9 +168,9 @@ available, manage the user's key. Otherwise it accepts only a manually supplied
 service account token. It holds the new or pasted token only on the page and
 produces copyable local configuration. The browser doesn't call model endpoints
 to verify the setup.
-Claude Code discovers models through the Anthropic model list. OpenCode uses
-the IDs from the browser's existing catalog listing, copied into its
-configuration. Both agents send inference requests with the token as a bearer
+Claude Code discovers models through the Anthropic model list. OpenCode and Pi
+use the IDs from the browser's existing catalog listing, copied into their
+configuration. All three send inference requests with the token as a bearer
 credential. See [coding-agent keys](../guides/gateway-authentication.md#manage-a-coding-agent-key).
 
 The manifest also declares two kinds, `ModelCatalog` and `Middleware`. Grafana
