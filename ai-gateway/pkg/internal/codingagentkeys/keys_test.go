@@ -30,6 +30,15 @@ type issuerStub struct {
 	roleErr  error
 }
 
+func (g *issuerStub) GetAccount(_ context.Context, id int64) (Account, error) {
+	for _, account := range g.accounts {
+		if account.ID == id {
+			return account, nil
+		}
+	}
+	return Account{}, nil
+}
+
 func (g *issuerStub) FindAccount(_ context.Context, name string) (Account, error) {
 	return g.accounts[name], nil
 }

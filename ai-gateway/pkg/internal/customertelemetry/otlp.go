@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/metric"
@@ -80,6 +81,7 @@ type otlpFactories struct {
 	allowed    map[Signal]map[string]bool
 	logger     *slog.Logger
 	now        func() time.Time
+	owners     *codingagentkeys.OwnerLookup
 }
 
 func otlpPath(signal Signal) string {
@@ -210,7 +212,11 @@ func (f otlpFactories) traces(ctx context.Context, target ExportTarget, gate *Ex
 		transport.CloseIdleConnections()
 		return Resource[TracePipeline]{}, ErrBuild
 	}
-	batch := sdktrace.NewBatchSpanProcessor(safeTraceExporter{exporter},
+	var projected sdktrace.SpanExporter = safeTraceExporter{exporter}
+	if target.Signal == SignalGenerations && f.owners != nil {
+		projected = generationExporter{SpanExporter: projected, namespace: target.Stack.Namespace(), owners: f.owners, gate: gate}
+	}
+	batch := sdktrace.NewBatchSpanProcessor(projected,
 		sdktrace.WithMaxQueueSize(traceQueueSize), sdktrace.WithMaxExportBatchSize(traceBatchSize),
 		sdktrace.WithBatchTimeout(traceBatchDelay), sdktrace.WithExportTimeout(otlpExportTimeout))
 	attributeLimit := 16

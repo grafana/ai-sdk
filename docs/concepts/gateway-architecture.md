@@ -295,16 +295,15 @@ sequenceDiagram
 
    Catalog inference routes declare their inbound protocol. After the parent
    and access checks, a shared ingress step looks for a recognized client
-   profile before decoding the body. The only profile today is Claude Code
-   over Messages: `x-claude-code-session-id` and the optional
-   `x-claude-code-request-class` are validated independently. A recognized class
-   without a usable session does not enable grouping. An absent class is not
-   `main`, and no class identifies a user turn. The immutable hint snapshot is
-   available in private Go context to logical model middleware for unary and
-   streaming calls. It does not identify the caller, replace server correlation,
-   change inference, or enter provider requests, public extension data, or
-   telemetry. The local app-SDK mount does not enforce Grafana's catalog RBAC or
-   prove deployed header forwarding or stock-client emission.
+   profile before decoding the body. Messages accepts Claude Code's
+   `x-claude-code-session-id` and optional `x-claude-code-request-class`.
+   Chat Completions accepts `x-opencode-session-id` for OpenCode or
+   `x-session-affinity` with the exact `X-Grafana-Coding-Agent: pi` marker.
+   A request class alone does not enable grouping or identify a user turn.
+   The validated snapshot stays in private Go context; raw hints do not enter
+   provider requests, public extension data or telemetry. The local app-SDK
+   mount does not enforce Grafana's catalog RBAC or prove deployed header
+   forwarding or stock-client emission.
 2. **ProviderWire translates the request.** The handler validates protocol
    headers and reads the whole UTF-8 JSON body within the host's route bound.
    The request schema checks required members, nullability and tagged shapes;
@@ -562,7 +561,7 @@ The contracts separate three decisions:
 | Which ingestion authority will it use? | A deployment-owned credential reference and rotation version are independent of recording policy. The contract carries no secret and does not reuse caller authentication or provider keys. |
 
 An eligible signal with no customer preference receives the fixed
-`metadata-only-v2` profile. Unknown eligibility, an explicit disablement, and
+`metadata-only-v3` profile. Unknown eligibility, an explicit disablement, and
 failed policy reads cannot enable recording. Expired policies and destinations
 cannot be used for new recording; snapshots from another namespace cannot be
 combined into a delivery target. Future policy resources can supply preferences
@@ -574,16 +573,37 @@ attributes, raw request/response data, and provider response identifiers. A stac
 catalog generation can identify its selected configured destination.
 Customer log recording is disabled even if a log destination is available.
 
+A named-catalog call with a valid coding-agent hint and verified user or service
+account records the closed agent name and a SHA-256 conversation ID. The hash
+combines the typed principal, catalog name, base agent and native session ID;
+the destination isolates stacks. Claude Code's recognized `subagent` class
+changes the generation name to `claude-code/subagent`, not the conversation or
+metric label. Ordinary calls keep request-scoped correlation and no agent name.
+The generation ID stays unique to the logical call, including across real
+resends, and independent of its conversation and request correlation.
+
+For an attributed Cloud service-account call, the generation exporter looks up
+the account by the signed numeric subject using the stack-scoped issuer. It
+checks the returned ID, org and signed UID and takes the owner UID only from an
+exact `coding-agent-<uid>` name. A miss or mismatch omits the owner. The bounded,
+cached lookup runs off the inference path. This is account-name attribution,
+not proof of who issued the key or used it: a service-account admin can create
+or rename an account to match. The owner appears only as `agento11y.user.id` in
+generation metadata.
+
 The default metric profile is fixed:
 
 | Instrument | Allowed dimensions |
 | --- | --- |
 | `gen_ai.client.operation.duration` | Operation name, closed error classification |
-| `gen_ai.client.token.usage` | Operation name, token type |
+| `gen_ai.client.token.usage` | Operation name, input/output token type, constant `inclusive` semantics, and optional base agent (`claude-code`, `opencode`, `pi`) |
 | `gen_ai.client.time_to_first_token` | Operation name |
 | `grafana.gateway.catalog.call.count` | Catalog name, terminal candidate position and outcome |
 | `grafana.gateway.catalog.attempt.count` | Catalog name, attempted candidate position and outcome |
 | `grafana.gateway.catalog.fallback.count` | Catalog name, terminal fallback position and outcome |
+
+Token usage has no owner, session, repo or branch labels. In Prometheus, the
+coding-agent dimensions are `gen_ai_agent_name` and `gen_ai_token_semantics`.
 
 For a stack catalog, the denominator is the number of invocations with an
 observed routing decision. To measure fallback rate, divide the increase in

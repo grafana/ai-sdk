@@ -54,7 +54,7 @@ func TestRecordingClient_IndependentSignals(t *testing.T) {
 									foundTokens = true
 									assert.Len(t, m.GetHistogram().GetDataPoints(), 2, "cache/reasoning buckets must not contribute to token counts")
 									for _, point := range m.GetHistogram().GetDataPoints() {
-										assert.Len(t, point.Attributes, 2)
+										assert.Len(t, point.Attributes, 3)
 									}
 								}
 							}

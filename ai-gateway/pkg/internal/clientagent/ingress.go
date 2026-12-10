@@ -21,8 +21,14 @@ const (
 // Agent is a recognized client-reported agent kind.
 type Agent string
 
-// ClaudeCode is the agent kind reported by the Claude Code profile.
-const ClaudeCode Agent = "claude-code"
+const (
+	// ClaudeCode, OpenCode and Pi are the supported base agents.
+	ClaudeCode Agent = "claude-code"
+	OpenCode   Agent = "opencode"
+	Pi         Agent = "pi"
+
+	claudeSubagent = "claude-code/subagent"
+)
 
 // RequestClass is an optional client-reported request classification.
 type RequestClass string
@@ -71,6 +77,19 @@ func extract(protocol Protocol, headers http.Header) Hints {
 	switch protocol {
 	case Messages:
 		return claudeCodeHints(headers)
+	case ChatCompletions:
+		openCodeID := singleHeader(headers, "X-Opencode-Session-Id")
+		piID := singleHeader(headers, "X-Session-Affinity")
+		openCode := validSessionID(openCodeID)
+		pi := singleHeader(headers, "X-Grafana-Coding-Agent") == string(Pi) && validSessionID(piID)
+		switch {
+		case openCode && !pi:
+			return Hints{Agent: OpenCode, SessionID: openCodeID}
+		case pi && !openCode:
+			return Hints{Agent: Pi, SessionID: piID}
+		default:
+			return Hints{}
+		}
 	default:
 		return Hints{}
 	}
