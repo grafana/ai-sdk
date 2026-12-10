@@ -12,6 +12,7 @@ export const LINKS = {
   codingAgents: `${BLOB_URL}/docs/guides/connect-coding-agents.md`,
   codingAgentToken: `${BLOB_URL}/docs/guides/connect-coding-agents.md#get-a-service-account-token`,
   claudeModelSelection: `${BLOB_URL}/docs/guides/anthropic-messages.md#claude-code`,
+  openCodeManualModel: `${BLOB_URL}/docs/guides/connect-coding-agents.md#add-a-served-model-id-manually`,
   findGatewayURL: `${BLOB_URL}/docs/guides/gateway-authentication.md#find-your-gateway-url`,
   byok: `${BLOB_URL}/docs/guides/gateway-authentication.md#bring-your-own-provider-key-in-grafana-cloud`,
   grafanaService: `${BLOB_URL}/docs/guides/gateway-authentication.md#call-from-a-grafana-service-in-grafana-cloud`,
