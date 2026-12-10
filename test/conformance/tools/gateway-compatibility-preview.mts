@@ -9,6 +9,7 @@ import { identityOnly, scope, selectRows, selector, type Identity, type Result }
 import { inboundInventory } from "./gateway-inbound.mts";
 import { discoverMatrix, reconcile } from "./gateway-matrix.mts";
 import { officialProfileRoot } from "./official-profile.mts";
+import { replayInputFiles } from "./replay.mts";
 
 const sha = z.string().regex(/^[0-9a-f]{40}$/);
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
@@ -121,15 +122,16 @@ type PreviewRow = Omit<Result, "errors" | "artifact" | "clientVersion"> & {
 };
 
 const nativeRequest = z.object({ method: z.literal("POST"), path: z.string().startsWith("/"),
-  headers: z.record(z.string(), z.unknown()), body: z.record(z.string(), z.unknown()) });
+  headers: z.record(z.string(), z.string()), body: z.record(z.string(), z.unknown()) });
 const chatCapture = z.object({ completed: z.literal(true), choices: z.array(z.unknown()).nonempty() });
 const messagesCapture = z.object({ completed: z.literal(true), events: z.array(z.unknown()), message: z.object({}) });
 const wireCapture = z.object({ chunks: z.array(z.unknown()), usage: z.array(z.unknown()) });
 
-function capturePresent(row: Identity, capture: unknown) {
+function capturePresent(row: Identity, expectedExchanges: number, capture: unknown) {
   if (row.lane === "providerwire") return wireCapture.safeParse(capture).success;
   const schema = row.inboundAPI === "anthropic-messages" ? messagesCapture : chatCapture;
-  return Array.isArray(capture) ? capture.length > 0 && capture.every(turn => schema.safeParse(turn).success) : schema.safeParse(capture).success;
+  if (expectedExchanges === 1) return schema.safeParse(capture).success;
+  return Array.isArray(capture) && capture.length === expectedExchanges && capture.every(turn => schema.safeParse(turn).success);
 }
 
 const witness = <T extends z.ZodType>(result: T) => z.object({
@@ -137,7 +139,7 @@ const witness = <T extends z.ZodType>(result: T) => z.object({
 });
 
 function projectRows<T extends z.infer<typeof execution>>(
-  planned: { identity: Identity; reportId: string }[], actual: T[], directory: string, prefix: "row" | "inbound",
+  planned: { identity: Identity; reportId: string; fixture: string }[], actual: T[], directory: string, prefix: "row" | "inbound",
   resultSchema: z.ZodType<T>, stage: (row: T) => Result["failedStage"], matchesPin: (row: T, identity: Identity) => boolean,
   matchesIdentity: (row: T, identity: Identity) => boolean,
 ) {
@@ -153,7 +155,7 @@ function projectRows<T extends z.infer<typeof execution>>(
   }
   const inventoryErrors = reconcile(planned.map(row => ({ id: row.reportId })), actual);
   let invalidRows = 0;
-  const rows = planned.flatMap(({ identity, reportId }): PreviewRow[] => {
+  const rows = planned.flatMap(({ identity, reportId, fixture }): PreviewRow[] => {
     const entries = byId.get(reportId);
     if (entries?.length !== 1) return [];
     const row = entries[0];
@@ -167,9 +169,11 @@ function projectRows<T extends z.infer<typeof execution>>(
     let evidence: PreviewRow["evidence"] = null;
     if (artifact && !duplicateLinks.has(artifact) && new RegExp(`^${prefix}-[0-9]+\\.json$`).test(artifact)) {
       const observed = readEvidence(directory, artifact, witness(resultSchema));
-      if (observed && isDeepStrictEqual(observed.result, row) && observed.requestCount === observed.requests.length &&
-          (row.outcome !== "passed" || (observed.requestCount > 0 && capturePresent(identity, observed.capture)))) {
-        evidence = { path: `./${artifact}`, nativeRequests: observed.requestCount };
+      if (observed && isDeepStrictEqual(observed.result, row) && observed.requestCount === observed.requests.length) {
+        const expectedExchanges = row.outcome === "passed" ? replayInputFiles(fixture).length : null;
+        if (expectedExchanges === null || (observed.requestCount === expectedExchanges && capturePresent(identity, expectedExchanges, observed.capture))) {
+          evidence = { path: `./${artifact}`, nativeRequests: observed.requestCount };
+        }
       }
     }
     if ((row.outcome === "passed" && (row.errors.length > 0 || failedStage !== null)) ||
@@ -210,7 +214,7 @@ export function preview(repository: string, path: string, reportBytes: Buffer, e
     const build = laneEvidence.inbound;
     buildMatched = checkoutBuild(build?.pluginBuildInfo, revision) && checkoutBuild(build?.hostBuildInfo, revision) &&
       (!planned.some(row => row.client.endsWith("-go")) || checkoutBuild(build?.goDriverBuildInfo, revision));
-    projected = projectRows(planned.map(identity => ({ identity, reportId: identity.id })), rows, directory, "inbound", inboundResult,
+    projected = projectRows(planned.map(identity => ({ identity, reportId: identity.id, fixture: identity.tc.dir })), rows, directory, "inbound", inboundResult,
       row => row.failedStage, (row, identity) => {
         if (row.clientVersion !== identity.clientVersion || !version.safeParse(identity.clientVersion).success) return false;
         if (row.client === "openai-go" || row.client === "anthropic-go") {
@@ -231,7 +235,7 @@ export function preview(repository: string, path: string, reportBytes: Buffer, e
     const node = deps["@ai-sdk/gateway"];
     buildMatched = !!revision && metadata.plugin?.sourceRevision === revision && metadata.plugin.revisionVerified &&
       checkoutBuild(metadata.plugin.backendModules?.split("\n"), revision);
-    projected = projectRows(matrix.rows.map(row => ({ identity: wireIdentity(row, go, node), reportId: row.id })), rows, directory, "row", wireResult,
+    projected = projectRows(matrix.rows.map(row => ({ identity: wireIdentity(row, go, node), reportId: row.id, fixture: row.dir })), rows, directory, "row", wireResult,
       row => row.outcome === "passed" ? null : row.stage,
       row => row.client === "go" ? !!ci && version.safeParse(go).success : version.safeParse(node).success && node === metadata.clientPackages?.["@ai-sdk/gateway"],
       (row, identity) => row.name === identity.scenario && row.provider === identity.scenario.split("/")[0] && row.client === identity.client &&

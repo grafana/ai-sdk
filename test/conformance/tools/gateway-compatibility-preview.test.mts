@@ -9,6 +9,7 @@ import { markdown, preview } from "./gateway-compatibility-preview.mts";
 import { discoverGatewayInventory } from "./gateway-conformance.mts";
 import { identityOnly, selector } from "./gateway-conformance-report.mts";
 import { discoverMatrix } from "./gateway-matrix.mts";
+import { replayInputFiles } from "./replay.mts";
 
 const root = resolve(import.meta.dirname, "..");
 const repository = resolve(root, "../..");
@@ -40,10 +41,12 @@ function scenario(t: TestContext) {
   };
   const provenance = { sourceRevision: revision, checkoutRevision: revision, checkoutTree: tree,
     runId: 1, jobId: 2, artifactId: 3, attempt: 1, verifiedAt: "2026-01-01T00:01:00Z", stepConclusion: "success" };
-  const witness = (row: typeof fixture.rows[number]) => encoded({
-    result: row, requestCount: 1, requests: [native], hostLogs: privateText,
-    capture: row.inboundAPI === "anthropic-messages" ? { completed: true, message: {}, events: [] } : { completed: true, choices: [{}] },
-  });
+  const witness = (row: typeof fixture.rows[number]) => {
+    const requestCount = replayInputFiles(join(root, "testdata", "inbound", row.scenario)).length;
+    const turn = row.inboundAPI === "anthropic-messages" ? { completed: true, message: {}, events: [] } : { completed: true, choices: [{}] };
+    return encoded({ result: row, requestCount, requests: Array.from({ length: requestCount }, () => native), hostLogs: privateText,
+      capture: requestCount === 1 ? turn : Array.from({ length: requestCount }, () => turn) });
+  };
   for (const row of fixture.rows) writeFileSync(join(directory, row.artifact), witness(row));
   const project = (report: unknown = fixture, options: Partial<typeof provenance> & { reportSha256?: string } = {}) => {
     const bytes = encoded(report);
@@ -60,7 +63,7 @@ test("preview binds a full inbound attempt to the source and sibling evidence wi
   assert.equal(result.schemaVersion, 1);
   assert.equal(result.completePass, true);
   assert.equal(result.ci?.binding, "same-commit");
-  assert.equal(result.counts.nativeRequests, fixture.rows.length);
+  assert.ok(result.counts.nativeRequests > fixture.rows.length);
   assert.equal(result.rows[0].clientVersion, fixture.rows[0].clientVersion);
   assert.equal(result.rows[0].evidence?.path, "./inbound-0.json");
   assert.match(markdown(result), /\[row\]\(\.\/inbound-0\.json\)/);
@@ -114,7 +117,15 @@ test("preview refuses to upgrade filtered, dirty, partial, duplicate or uninvoke
     }],
     ["missing-or-invalid-row-evidence", ({ fixture, directory, witness }) => {
       const row = fixture.rows[0];
-      writeFileSync(join(directory, row.artifact), encoded({ ...JSON.parse(witness(row).toString()), requests: [null] }));
+      const data = JSON.parse(witness(row).toString());
+      data.requests[0] = null;
+      writeFileSync(join(directory, row.artifact), encoded(data));
+    }],
+    ["missing-or-invalid-row-evidence", ({ fixture, directory, witness }) => {
+      const row = fixture.rows[0];
+      const data = JSON.parse(witness(row).toString());
+      data.requests[0].headers.authorization = null;
+      writeFileSync(join(directory, row.artifact), encoded(data));
     }],
     ["missing-or-invalid-row-evidence", ({ fixture, directory }) => {
       const path = join(directory, fixture.rows[0].artifact);
@@ -142,6 +153,21 @@ test("preview refuses to upgrade filtered, dirty, partial, duplicate or uninvoke
   }
 });
 
+test("a passing multi-turn row needs the fixture's full capture and native request counts", t => {
+  const { fixture, directory, project, witness } = scenario(t);
+  const row = fixture.rows.find(row => row.id.includes("/messages-dependent-tool-turns/"))!;
+  const file = join(directory, row.artifact);
+  const data = JSON.parse(witness(row).toString());
+  assert.equal(data.capture.length, 3);
+  data.capture.pop();
+  writeFileSync(file, encoded(data));
+  assert.ok(project().limitations.includes("missing-or-invalid-row-evidence"));
+  data.requests.pop();
+  data.requestCount--;
+  writeFileSync(file, encoded(data));
+  assert.ok(project().limitations.includes("missing-or-invalid-row-evidence"));
+});
+
 test("preview preserves an invoked failure separately from uninvoked evidence", t => {
   const { fixture, directory, project, witness } = scenario(t);
   const row = fixture.rows[0];
@@ -155,7 +181,7 @@ test("preview preserves an invoked failure separately from uninvoked evidence", 
   assert.equal(result.counts.notExecuted, 0);
   assert.equal(result.counts.invoked, fixture.rows.length);
   assert.equal(result.rows[0].failedStage, "native-request");
-  assert.equal(result.rows[0].evidence?.nativeRequests, 1);
+  assert.ok((result.rows[0].evidence?.nativeRequests ?? 0) >= 1);
   assert.doesNotMatch(markdown(result), /private|javascript:|refused/);
 });
 
@@ -184,9 +210,12 @@ test("Wire requires matching package build stamps and does not borrow an unbound
   const { directory, project } = scenario(t);
   const rows = discoverMatrix(root).rows.map((row, i) => ({ ...row, outcome: "passed", invoked: true,
     artifact: `row-${i}.json`, stage: "comparison", errors: [] }));
-  for (const row of rows) writeFileSync(join(directory, row.artifact), encoded({
-    result: row, requests: [native], requestCount: 1, capture: { chunks: [], usage: [] },
-  }));
+  for (const row of rows) {
+    const requestCount = replayInputFiles(row.dir).length;
+    writeFileSync(join(directory, row.artifact), encoded({
+      result: row, requests: Array.from({ length: requestCount }, () => native), requestCount, capture: { chunks: [], usage: [] },
+    }));
+  }
   const plugin = { sourceRevision: revision, revisionVerified: true, backendModules: build.join("\n") };
   const report = { scope: "full", filter: {}, metadata: { sourceRevision: revision, checkoutStatus: "", plugin,
     clientPackages: { "@ai-sdk/gateway": deps["@ai-sdk/gateway"] }, boots: [{ outcome: "ready" }] }, rows, errors: [] };
