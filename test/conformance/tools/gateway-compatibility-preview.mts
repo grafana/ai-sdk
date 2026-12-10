@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { devNull } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
@@ -69,14 +69,32 @@ function json(bytes: Buffer, message: string): unknown {
   catch { throw new Error(message); }
 }
 
-function git(repository: string, ...args: string[]) {
-  const result = spawnSync("git", ["--git-dir=.git", "--work-tree=.", "--no-replace-objects", "-c", "core.fsmonitor=false", ...args], {
+const checkoutVerificationError = "Cannot preview evidence: Git could not verify the intended checkout.";
+
+function runGit(repository: string, args: string[], configEnv: NodeJS.ProcessEnv) {
+  const result = spawnSync("git", args, {
     cwd: repository, encoding: "utf8", maxBuffer: 4 * 1024 * 1024,
     env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT,
-      GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull, GIT_NO_LAZY_FETCH: "1",
-      GIT_ALLOW_PROTOCOL: "", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
+      GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", ...configEnv },
   });
   return result.status === 0 ? result.stdout.trimEnd() : undefined;
+}
+
+function verifiedCheckout(repository: string) {
+  try {
+    const intended = realpathSync(repository);
+    const discovered = runGit(intended, ["--no-replace-objects", "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"],
+      { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME });
+    if (discovered && realpathSync(discovered) === intended) return intended;
+  } catch {
+    throw new Error(checkoutVerificationError);
+  }
+  throw new Error(checkoutVerificationError);
+}
+
+function git(repository: string, ...args: string[]) {
+  return runGit(repository, ["--git-dir=.git", "--work-tree=.", "--no-replace-objects", "-c", "core.fsmonitor=false", ...args],
+    { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull });
 }
 
 function tree(repository: string, revision: string) {
@@ -213,12 +231,13 @@ function projectRows<T extends z.infer<typeof execution>>(
   return { rows, inventoryErrors: inventoryErrors.length + invalidRows };
 }
 
-export function preview(repository: string, path: string, reportBytes: Buffer, envelopeBytes?: Buffer) {
+export function preview(checkout: string, path: string, reportBytes: Buffer, envelopeBytes?: Buffer) {
   const raw = json(reportBytes, "invalid report JSON");
   const envelope = envelopeBytes && parse(envelopeShape, json(envelopeBytes, "invalid provenance JSON"), "unsupported provenance envelope");
   const inbound = inboundReport.safeParse(raw);
   const wire = wireReport.safeParse(raw);
   if (inbound.success === wire.success) throw new Error("expected one recorded inbound or standalone ProviderWire report");
+  const repository = verifiedCheckout(checkout);
   const lane = inbound.success ? "inbound" : "providerwire";
   const directory = dirname(path);
   const report = inbound.data ?? wire.data!;
@@ -335,8 +354,9 @@ function main() {
     const envelope = values.provenance ? readFileSync(resolve(origin, values.provenance)) : undefined;
     const value = preview(resolve(import.meta.dirname, "../../.."), path, readFileSync(path), envelope);
     process.stdout.write(values.format === "json" ? `${JSON.stringify(value, null, 2)}\n` : markdown(value));
-  } catch {
-    console.error("Cannot preview evidence: expected a readable supported report, source inventory and optional provenance envelope; format is json or markdown.");
+  } catch (error) {
+    console.error(error instanceof Error && error.message === checkoutVerificationError ? checkoutVerificationError :
+      "Cannot preview evidence: expected a readable supported report, source inventory and optional provenance envelope; format is json or markdown.");
     process.exitCode = 1;
   }
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
@@ -376,14 +376,22 @@ test("preview Git checks ignore the caller's unrelated repository, index, object
   Object.assign(process.env, overrides);
   try {
     const output = project();
-    assert.ok(calls.length > 0);
-    for (const [file, args, options] of calls) {
+    assert.ok(calls.length > 1);
+    for (const [index, [file, args, options]] of calls.entries()) {
       assert.equal(file, "git");
-      assert.equal(options?.cwd, repository);
-      assert.deepEqual(args?.slice(0, 5), ["--git-dir=.git", "--work-tree=.", "--no-replace-objects", "-c", "core.fsmonitor=false"]);
+      assert.equal(options?.cwd, realpathSync(repository));
       const env = options?.env ?? process.env;
-      assert.deepEqual(Object.keys(env).sort(), ["GIT_ALLOW_PROTOCOL", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
-        "GIT_NO_LAZY_FETCH", "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT", "PATH", "SYSTEMROOT"]);
+      if (index === 0) {
+        assert.deepEqual(args, ["--no-replace-objects", "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"]);
+        assert.deepEqual(Object.keys(env).sort(), ["GIT_ALLOW_PROTOCOL", "GIT_NO_LAZY_FETCH", "GIT_OPTIONAL_LOCKS",
+          "GIT_TERMINAL_PROMPT", "HOME", "PATH", "SYSTEMROOT", "XDG_CONFIG_HOME"].sort());
+        assert.equal(env.HOME, process.env.HOME);
+        assert.equal(env.XDG_CONFIG_HOME, process.env.XDG_CONFIG_HOME);
+      } else {
+        assert.deepEqual(args?.slice(0, 5), ["--git-dir=.git", "--work-tree=.", "--no-replace-objects", "-c", "core.fsmonitor=false"]);
+        assert.deepEqual(Object.keys(env).sort(), ["GIT_ALLOW_PROTOCOL", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
+          "GIT_NO_LAZY_FETCH", "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT", "PATH", "SYSTEMROOT"]);
+      }
       assert.equal(env.GIT_NO_LAZY_FETCH, "1");
       assert.equal(env.GIT_ALLOW_PROTOCOL, "");
       assert.equal(env.GIT_OPTIONAL_LOCKS, "0");
@@ -398,6 +406,52 @@ test("preview Git checks ignore the caller's unrelated repository, index, object
     }
     t.mock.restoreAll();
     syncBuiltinESMExports();
+  }
+});
+
+test("checkout discovery accepts a normal checkout through its physical path", t => {
+  const { directory, report } = wireScenario(t);
+  const [row] = report.rows;
+  const checkout = join(directory, "standalone");
+  const alias = join(directory, "checkout-link");
+  for (const file of [relative(repository, row.dir), "test/conformance/go.mod", "test/conformance/tools/package.json"]) {
+    const target = join(checkout, file);
+    mkdirSync(resolve(target, ".."), { recursive: true });
+    cpSync(join(repository, file), target, { recursive: true });
+  }
+  git("init", "--quiet", "--initial-branch=preview-test", checkout);
+  git("-C", checkout, "add", "--all");
+  git("-C", checkout, "-c", "user.name=Preview test", "-c", "user.email=preview@example.invalid", "-c", "commit.gpgsign=false",
+    "-c", `core.hooksPath=${join(directory, "no-hooks")}`, "commit", "--quiet", "-m", "Preview fixture");
+  symlinkSync(checkout, alias, "dir");
+  const selection = { ...report, scope: "filtered", filter: { scenario: row.name, client: row.client }, rows: [row] };
+  const result = preview(alias, join(directory, "report.json"), encoded(selection));
+  assert.equal(result.scope, "filtered");
+  assert.equal(result.counts.evidence, 1);
+  assert.equal(result.rows[0].id, `providerwire/${row.id}`);
+});
+
+test("checkout discovery rejects an unexpected root or trust failure before evidence reads", async t => {
+  for (const [name, response] of Object.entries({
+    "unexpected root": { status: 0, stderr: "" },
+    "trust rejected": { status: 128, stderr: "fatal: detected dubious ownership" },
+  })) {
+    await t.test(name, t => {
+      const { directory, project } = scenario(t);
+      let calls = 0;
+      t.mock.method(childProcess, "spawnSync", () => {
+        calls++;
+        return { ...response, stdout: `${directory}\n` };
+      });
+      syncBuiltinESMExports();
+      try {
+        assert.throws(() => project(), { message: "Cannot preview evidence: Git could not verify the intended checkout." });
+        assert.equal(calls, 1);
+      } finally {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+      }
+    });
   }
 });
 

@@ -342,9 +342,12 @@ replay inputs. It also checks the inbound capture count and recorded native
 credential-role results, or the packaged ProviderWire replay route identity.
 It does not replay SDK assertions, authenticate each extracted file, or attest
 to a run independently. The current fixture directories must match the bound
-candidate (local `HEAD` for an unbound preview). The Git checks use the tool's
-own checkout (including linked worktrees), not the caller's Git environment.
-Prepare an appropriate checkout if the inventories differ. Pins are checked
+candidate (local `HEAD` for an unbound preview). The preview asks Git to
+verify the intended checkout, including linked worktrees, using normal Git
+ownership checks and the user and system trust policy. It does not add trust
+exceptions. Evidence reads then use that checkout without inheriting caller
+`GIT_*` overrides. Prepare an appropriate checkout if the inventories differ.
+Pins are checked
 against that candidate's package and module manifests, the reported SDK pin
 where present, and the inbound Go driver's unreplaced module evidence.
 `pinMatched` is `null` when evidence cannot establish a pin and `false` only when versions
