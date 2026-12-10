@@ -2,17 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chatExpectedFile, checkBackendBearer, checkChatExchanges, discoverChatCases, loadChatCase, type ChatExpectation } from "./gateway-inbound-scenarios.mts";
-import { captureChat, runChatExchanges, verifyChatReferenceVersion } from "./gateway-chat-client.mts";
-import { captureMessages, verifyMessagesReferenceVersion } from "./gateway-messages-client.mts";
-import { runMessagesExchanges } from "./gateway-messages-continuation.mts";
-import { checkDirectMessagesExchanges, checkMessagesCredential, directMessagesRequest, discoverMessagesCases, loadMessagesCase,
-  messagesExpectedFile, type MessagesExpectation } from "./gateway-messages-fixtures.mts";
+import type { ChatExpectation, loadChatCase } from "./gateway-inbound-scenarios.mts";
+import type { MessagesExpectation, loadMessagesCase } from "./gateway-messages-fixtures.mts";
+import { officialClientPin } from "./official-profile.mts";
 import { replayRequestErrors, startReplayServer, type ReplayFixture } from "./replay.mts";
 import type { IncomingHttpHeaders } from "node:http";
 import type { TestCase } from "./common.mts";
-
-const tools = import.meta.dirname;
 
 async function replayDirect<T>(tc: TestCase, fixture: ReplayFixture, credential: (headers: IncomingHttpHeaders, token: string) => void,
   run: (url: string, token: string) => Promise<T>) {
@@ -34,17 +29,22 @@ async function replayDirect<T>(tc: TestCase, fixture: ReplayFixture, credential:
 }
 
 export async function generateChatExpectation(recording: ReturnType<typeof loadChatCase>, version: string, signal: AbortSignal): Promise<ChatExpectation> {
-  const { requests, capture } = await replayDirect(recording.tc, recording.fixture, checkBackendBearer,
+  const { captureChat, runChatExchanges } = await import("./gateway-chat-client.mts");
+  const chat: typeof import("./gateway-inbound-scenarios.mts") = await import("./gateway-inbound-scenarios.mts");
+  const { requests, capture } = await replayDirect(recording.tc, recording.fixture, chat.checkBackendBearer,
     (url, token) => runChatExchanges(recording.config, recording.request,
       request => captureChat({ baseURL: `${url}/v1/`, token, request }, signal)));
   const nativeRequest = Array.isArray(recording.nativeRequest) ? requests : requests[0];
   assert.deepEqual(nativeRequest, recording.nativeRequest, "official SDK request differs from the explicit reference request projection");
-  checkChatExchanges(recording.config, capture);
+  chat.checkChatExchanges(recording.config, capture);
   assert.deepEqual(capture, recording.observedSDK, "independent direct replay differs from the observed live SDK result");
   return { reference: { client: "openai-node", version }, inputs: recording.inputs, capture, nativeRequest };
 }
 
 export async function generateMessagesExpectation(recording: ReturnType<typeof loadMessagesCase>, version: string, signal: AbortSignal): Promise<MessagesExpectation> {
+  const { captureMessages } = await import("./gateway-messages-client.mts");
+  const { runMessagesExchanges } = await import("./gateway-messages-continuation.mts");
+  const { checkDirectMessagesExchanges, checkMessagesCredential, directMessagesRequest } = await import("./gateway-messages-fixtures.mts");
   const { requests, capture: actual } = await replayDirect(recording.tc, recording.fixture,
     (headers, token) => checkMessagesCredential(headers, token, true, recording.protocol),
     (baseURL, token) => runMessagesExchanges(recording.config, recording.request, request => captureMessages({ baseURL, token, request }, signal)));
@@ -56,7 +56,7 @@ export async function generateMessagesExpectation(recording: ReturnType<typeof l
 }
 
 async function generateCases(cases: TestCase[], filename: string, options: { check?: boolean; scenario?: string },
-  generate: (tc: TestCase, signal: AbortSignal) => Promise<ChatExpectation | MessagesExpectation>) {
+  generate: (tc: TestCase, signal: AbortSignal) => Promise<unknown>) {
   const selected = cases.filter(tc => options.scenario === undefined || tc.name === options.scenario);
   assert.ok(selected.length, "no recorded SDK cases matched");
   const controller = new AbortController();
@@ -81,14 +81,18 @@ async function generateCases(cases: TestCase[], filename: string, options: { che
 }
 
 export async function generateChatCases(root: string, options: { check?: boolean; scenario?: string }) {
-  const version = JSON.parse(readFileSync(join(tools, "package.json"), "utf8")).dependencies.openai;
+  const { verifyChatReferenceVersion } = await import("./gateway-chat-client.mts");
+  const { chatExpectedFile, discoverChatCases, loadChatCase } = await import("./gateway-inbound-scenarios.mts");
+  const version = officialClientPin("openai");
   verifyChatReferenceVersion(version);
   await generateCases(discoverChatCases(root), chatExpectedFile, options,
     (tc, signal) => generateChatExpectation(loadChatCase(tc, version), version, signal));
 }
 
 export async function generateMessagesCases(root: string, options: { check?: boolean; scenario?: string }) {
-  const version = JSON.parse(readFileSync(join(tools, "package.json"), "utf8")).dependencies["@anthropic-ai/sdk"];
+  const { verifyMessagesReferenceVersion } = await import("./gateway-messages-client.mts");
+  const { messagesExpectedFile, discoverMessagesCases, loadMessagesCase } = await import("./gateway-messages-fixtures.mts");
+  const version = officialClientPin("@anthropic-ai/sdk");
   verifyMessagesReferenceVersion(version);
   await generateCases(discoverMessagesCases(root), messagesExpectedFile, options,
     (tc, signal) => generateMessagesExpectation(loadMessagesCase(tc, version), version, signal));
