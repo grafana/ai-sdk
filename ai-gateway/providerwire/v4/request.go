@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/grafana/ai-sdk/ai-gateway/internal/host"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -301,6 +302,9 @@ func mapWireHeaders(headers map[string]string) (map[string]string, *requestFailu
 	mapped := make(map[string]string, len(headers))
 	seen := make(map[string]struct{}, len(headers))
 	for name, value := range headers {
+		if strings.EqualFold(name, host.CodingAgentCaptureHeader) {
+			continue
+		}
 		// HTTP header names are case-insensitive, so two spellings of one name
 		// would reach a backend in map order, with a different value each run.
 		lower := strings.ToLower(name)

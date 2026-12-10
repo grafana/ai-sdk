@@ -17,7 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-type recordingClientResolver func(context.Context, customertelemetry.Stack) *customertelemetry.Recording
+type recordingClientResolver func(ctx context.Context, stack customertelemetry.Stack, routingCountersOnly bool) *customertelemetry.Recording
 
 func customerObserver(acquire recordingClientResolver, selected execution.Selection, label string, drain time.Duration) middleware.Middleware {
 	model := selected.Model
@@ -28,14 +28,17 @@ func customerObserver(acquire recordingClientResolver, selected execution.Select
 		if err != nil {
 			return middleware.Middleware{}, nil, codingagentkeys.OwnerAccount{}
 		}
-		record := acquire(ctx, stack)
-		if record == nil {
-			return middleware.Middleware{}, nil, codingagentkeys.OwnerAccount{}
+		catalog, named := StackCatalogFromContext(ctx)
+		hints, _ := clientagent.FromContext(ctx)
+		allowOptOut := catalog.Spec.AllowClientObservabilityOptOut
+		countersOnly := selected.Source == execution.SourceStackCatalog && named && hints.CLICapture && (allowOptOut == nil || *allowOptOut)
+		record := acquire(ctx, stack, countersOnly)
+		if record == nil || record.Client == nil {
+			return middleware.Middleware{}, record, codingagentkeys.OwnerAccount{}
 		}
 		var account codingagentkeys.OwnerAccount
 		attribution := agentmiddleware.ContextInfo{ConversationID: observationCorrelationID(ctx)}
-		if catalog, ok := StackCatalogFromContext(ctx); ok {
-			hints, _ := clientagent.FromContext(ctx)
+		if named {
 			if conversation, agent := hints.Attribution(caller.Identity, catalog.Name); agent != "" {
 				attribution.ConversationID, attribution.AgentName = conversation, agent
 				info, _ := types.AuthInfoFrom(ctx)
@@ -65,6 +68,12 @@ func customerObserver(acquire recordingClientResolver, selected execution.Select
 			if record == nil {
 				return p.DoGenerate(ctx)
 			}
+			if record.Client == nil {
+				defer record.Complete()
+				result, err := p.DoGenerate(ctx)
+				record.RecordCatalog(ctx, selected.CatalogOutcome(err))
+				return result, err
+			}
 			return observer.WrapGenerate(trace.ContextWithSpanContext(ctx, trace.SpanContext{}), middleware.WrapGenerateParams{
 				Model: identity, DoGenerate: func(generationCtx context.Context) (*provider.GenerateResult, error) {
 					customertelemetry.MarkOwnerAccount(generationCtx, account)
@@ -78,6 +87,12 @@ func customerObserver(acquire recordingClientResolver, selected execution.Select
 			observer, record, account := recording(ctx)
 			if record == nil {
 				return p.DoStream(ctx)
+			}
+			if record.Client == nil {
+				defer record.Complete()
+				result, err := p.DoStream(ctx)
+				record.RecordCatalog(ctx, selected.CatalogOutcome(err))
+				return result, err
 			}
 			return observer.WrapStream(trace.ContextWithSpanContext(ctx, trace.SpanContext{}), middleware.WrapStreamParams{
 				Model: identity, DoStream: func(generationCtx context.Context) (*provider.StreamResult, error) {

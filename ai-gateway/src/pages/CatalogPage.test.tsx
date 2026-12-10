@@ -176,6 +176,50 @@ describe('pages/CatalogPage', () => {
     jest.mocked(deleteModelCatalog).mockReset().mockResolvedValue();
   });
 
+  describe('client observability opt-out', () => {
+    const name = 'Allow clients to opt out of Gateway observability';
+
+    test('defaults on and keeps explicit false when the writer removes a provider', async () => {
+      signInAs(OrgRole.Admin, ALL);
+      await openPage();
+      const toggle = screen.getByRole('switch', { name });
+      expect(toggle).toBeChecked();
+
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle).not.toBeChecked());
+      const disabledSpec = { ...stored.spec, allowClientObservabilityOptOut: false };
+      expect(lastUpdate()).toEqual([stored, disabledSpec, {}]);
+
+      fireEvent.click(card('spare').getByRole('button', { name: 'Remove spare' }));
+      fireEvent.click(dialog().getByRole('button', { name: 'Remove' }));
+      await waitFor(() => expect(screen.queryByRole('region', { name: 'spare' })).not.toBeInTheDocument());
+      expect(lastUpdate()[0].spec).toEqual(disabledSpec);
+      expect(lastUpdate()[1]).toEqual({
+        ...disabledSpec,
+        providers: { anthropic: stored.spec.providers.anthropic, openai: stored.spec.providers.openai },
+      });
+      expect(toggle).not.toBeChecked();
+
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle).toBeChecked());
+      expect(lastUpdate()[1].allowClientObservabilityOptOut).toBe(true);
+    });
+
+    test('displays saved false to readers without letting them change it', async () => {
+      signInAs(OrgRole.Viewer, READ_ONLY);
+      jest.mocked(getModelCatalog).mockResolvedValue({
+        ...stored,
+        spec: { ...stored.spec, allowClientObservabilityOptOut: false },
+      });
+      await openPage();
+      const toggle = screen.getByRole('switch', { name });
+      expect(toggle).not.toBeChecked();
+      expect(toggle).toBeDisabled();
+      fireEvent.click(toggle);
+      expect(updateModelCatalog).not.toHaveBeenCalled();
+    });
+  });
+
   test('edits the Vertex destination without a secret, then replaces the write-only credential', async () => {
     signInAs(OrgRole.Admin, ALL);
     jest.mocked(getModelCatalog).mockResolvedValue(storedVertex);

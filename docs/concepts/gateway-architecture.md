@@ -552,6 +552,15 @@ Stack attribution retains only the verified route namespace. Customer recording
 uses it after selecting request BYOK or the stack catalog. Delivery also
 requires the signal policy and a write credential.
 
+On authenticated named-catalog inference, exactly one
+`X-Grafana-Coding-Agent-Capture: cli` header opts out of customer model
+generations and model metrics unless the catalog sets
+`spec.allowClientObservabilityOptOut` to `false`. The observer doesn't acquire
+a generation lease or attach a model meter. It can still lease the shared
+metric pipeline solely for authorized catalog routing counters. The marker
+stays at the Gateway, and inference, operator telemetry and audits are
+unchanged. See the [catalog guide](../../ai-gateway/docs/model-catalog.md#control-whether-clients-can-opt-out-of-gateway-observability).
+
 The contracts separate three decisions:
 
 | Decision | Source and boundary |

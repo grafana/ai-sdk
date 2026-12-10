@@ -23,7 +23,7 @@ type Recording struct {
 	canceled atomic.Bool
 }
 
-// RecordCatalog observes the completed selection under the active generation.
+// RecordCatalog counts candidate decisions and annotates the customer generation, if present.
 func (r *Recording) RecordCatalog(ctx context.Context, outcome execution.CatalogOutcome) {
 	if len(outcome.Decisions) == 0 {
 		return
@@ -31,16 +31,19 @@ func (r *Recording) RecordCatalog(ctx context.Context, outcome execution.Catalog
 	if r.counters != nil {
 		r.counters.record(ctx, outcome)
 	}
-	markCatalogWinner(trace.SpanFromContext(ctx), outcome)
+	if r.Client != nil {
+		markCatalogWinner(trace.SpanFromContext(ctx), outcome)
+	}
 }
 
 // MarkCanceled preserves the terminal cancellation decision for the duration histogram.
 func (r *Recording) MarkCanceled() { r.canceled.Store(true) }
 
 // RecordingClient binds the SDK's canonical generation span and its metrics to
-// independently authorized pools. Complete belongs to the middleware's end
-// callback, including when cancellation finishes a stream after the route exits.
-func (d *OTLPDelivery) RecordingClient(ctx context.Context, stack Stack) *Recording {
+// independently authorized pools. With routingCountersOnly it leases the
+// shared metric pipeline solely for catalog counters and returns no SDK client.
+// The caller owns Complete.
+func (d *OTLPDelivery) RecordingClient(ctx context.Context, stack Stack, routingCountersOnly bool) *Recording {
 	cache := d.controller.cache
 	result := cache.Lookup(ctx, stack)
 	if ctx.Err() != nil {
@@ -74,7 +77,7 @@ func (d *OTLPDelivery) RecordingClient(ctx context.Context, stack Stack) *Record
 	current := cache.result(entry, now)
 	var generationErr, metricsErr error
 	var generation *Binding[TracePipeline]
-	if current.Policy.Capture(stack, SignalGenerations, now) == CaptureMetadataOnly {
+	if !routingCountersOnly && current.Policy.Capture(stack, SignalGenerations, now) == CaptureMetadataOnly {
 		generation, generationErr = d.Generations.bindingFor(stack, current)
 	}
 	var metrics *Binding[MetricPipeline]
@@ -91,6 +94,10 @@ func (d *OTLPDelivery) RecordingClient(ctx context.Context, stack Stack) *Record
 	meters := acquireRecordingLease(ctx, d, SignalMetrics, metrics, metricsErr)
 	if traces == nil && meters == nil {
 		return nil
+	}
+	if routingCountersOnly {
+		pipeline := meters.Value()
+		return &Recording{counters: &pipeline.catalog, Complete: meters.Release}
 	}
 	cfg := agento11y.Config{
 		GenerationExport:           agento11y.GenerationExportConfig{Protocol: agento11y.GenerationExportProtocolOTel, QueueSize: 1, BatchSize: 1},

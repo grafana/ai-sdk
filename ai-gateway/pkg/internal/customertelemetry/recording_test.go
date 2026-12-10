@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -76,7 +77,7 @@ func TestRecordingClient_IndependentSignals(t *testing.T) {
 			require.NoError(t, err)
 			defer func() { assert.NoError(t, d.Close(context.Background())) }()
 			stack := testStack(t, "stacks-101")
-			record := d.RecordingClient(t.Context(), stack)
+			record := d.RecordingClient(t.Context(), stack, false)
 			require.NotNil(t, record)
 			generationCtx, r := record.Client.StartGeneration(t.Context(), agento11y.GenerationStart{Model: agento11y.ModelRef{Provider: "gateway", Name: "public"}})
 			record.RecordCatalog(generationCtx, execution.CatalogOutcome{Catalog: "team", Decisions: []fallback.AttemptOutcome{fallback.AttemptFailed, fallback.AttemptSelected}, ProviderInstance: "secondary"})
@@ -103,6 +104,52 @@ func TestRecordingClient_IndependentSignals(t *testing.T) {
 				require.NoError(t, tl.Value().ForceFlush(ctx))
 			}
 			assert.EqualValues(t, 1, posts.Load())
+		})
+	}
+}
+
+func TestRecordingClient_RoutingCountersOnly(t *testing.T) {
+	for _, metricsAllowed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("metrics allowed=%t", metricsAllowed), func(t *testing.T) {
+			receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, otlpPath(SignalMetrics), r.URL.Path)
+				w.Header().Set("Content-Type", "application/x-protobuf")
+			}))
+			t.Cleanup(receiver.Close)
+			settings := testSettingsOptions(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, testSettingsBody(testSettingsHeaders(t, r), "", receiver.URL))
+			}, nil)
+			settings.AllowedOrigins = map[Signal][]string{SignalGenerations: {receiver.URL}}
+			if metricsAllowed {
+				settings.AllowedOrigins[SignalMetrics] = []string{receiver.URL}
+			}
+			roots := x509.NewCertPool()
+			roots.AddCert(receiver.Certificate())
+			d, err := NewOTLPDelivery(OTLPDeliveryOptions{Settings: settings, Roots: roots, Logger: slog.New(slog.DiscardHandler), WriteCredential: testWriteCredential(t)})
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, d.Close(context.Background())) })
+			var generationBuilds atomic.Int32
+			buildGeneration := d.Generations.pool.factory
+			d.Generations.pool.factory = func(ctx context.Context, target ExportTarget, gate *ExportGate) (Resource[TracePipeline], error) {
+				generationBuilds.Add(1)
+				return buildGeneration(ctx, target, gate)
+			}
+			stack := testStack(t, "stacks-101")
+			countersOnly := d.RecordingClient(t.Context(), stack, true)
+			if metricsAllowed {
+				require.NotNil(t, countersOnly)
+				assert.Nil(t, countersOnly.Client)
+				assert.NotNil(t, countersOnly.counters)
+				countersOnly.Complete()
+			} else {
+				assert.Nil(t, countersOnly)
+			}
+			assert.Zero(t, generationBuilds.Load())
+
+			ordinary := d.RecordingClient(t.Context(), stack, false)
+			require.NotNil(t, ordinary)
+			ordinary.Complete()
+			assert.EqualValues(t, 1, generationBuilds.Load(), "generation destination would have been acquired without opt-out")
 		})
 	}
 }
@@ -145,11 +192,11 @@ func TestRecordingClient_Omissions(t *testing.T) {
 			stack := testStack(t, "stacks-101")
 			short, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			require.Nil(t, d.RecordingClient(short, stack))
+			require.Nil(t, d.RecordingClient(short, stack, false))
 			require.Equal(t, map[[2]string]int{{"all", "budget"}: 1}, omissions)
 			canceled, stop := context.WithCancel(t.Context())
 			stop()
-			require.Nil(t, d.RecordingClient(canceled, stack))
+			require.Nil(t, d.RecordingClient(canceled, stack, false))
 			pool := d.Generations.pool
 			switch reason {
 			case "pool_capacity":
@@ -166,7 +213,7 @@ func TestRecordingClient_Omissions(t *testing.T) {
 				}
 				pool.mu.Unlock()
 			}
-			record := d.RecordingClient(t.Context(), stack)
+			record := d.RecordingClient(t.Context(), stack, false)
 			require.NotNil(t, record)
 			_, rec := record.Client.StartGeneration(t.Context(), agento11y.GenerationStart{Model: agento11y.ModelRef{Provider: "gateway", Name: "public"}})
 			rec.SetResult(agento11y.Generation{}, nil)
@@ -190,7 +237,7 @@ func TestRecordingClient_Omissions(t *testing.T) {
 					cache.mu.Unlock()
 					limited, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 					defer cancel()
-					require.Nil(t, d.RecordingClient(limited, stack))
+					require.Nil(t, d.RecordingClient(limited, stack, false))
 					assert.Equal(t, map[[2]string]int{{"all", "budget"}: 2, {"all", "canceled"}: 1}, omissions)
 				})
 			}
