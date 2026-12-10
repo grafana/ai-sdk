@@ -134,7 +134,11 @@ func TestRecordingClient_RoutingCountersOnly(t *testing.T) {
 			}
 			roots := x509.NewCertPool()
 			roots.AddCert(receiver.Certificate())
-			d, err := NewOTLPDelivery(OTLPDeliveryOptions{Settings: settings, Roots: roots, Logger: slog.New(slog.DiscardHandler), WriteCredential: testWriteCredential(t)})
+			var omissions [][2]string
+			d, err := NewOTLPDelivery(OTLPDeliveryOptions{
+				Settings: settings, Roots: roots, Logger: slog.New(slog.DiscardHandler), WriteCredential: testWriteCredential(t),
+				ObserveOmission: func(signal, reason string) { omissions = append(omissions, [2]string{signal, reason}) },
+			})
 			require.NoError(t, err)
 			t.Cleanup(func() { assert.NoError(t, d.Close(context.Background())) })
 			var generationBuilds atomic.Int32
@@ -159,6 +163,24 @@ func TestRecordingClient_RoutingCountersOnly(t *testing.T) {
 			require.NotNil(t, ordinary)
 			ordinary.Complete()
 			assert.EqualValues(t, 1, generationBuilds.Load(), "generation destination would have been acquired without opt-out")
+
+			pool := d.Generations.pool
+			pool.mu.Lock()
+			binding := pool.current[poolKey{stack, SignalGenerations}]
+			lastUsed := binding.lastUsed
+			pool.mu.Unlock()
+			warm := d.RecordingClient(t.Context(), stack, true)
+			if metricsAllowed {
+				require.NotNil(t, warm)
+				assert.Nil(t, warm.Client)
+				warm.Complete()
+			} else {
+				assert.Nil(t, warm)
+			}
+			pool.mu.Lock()
+			assert.Equal(t, lastUsed, binding.lastUsed, "opt-out must not touch a warm generation binding")
+			pool.mu.Unlock()
+			assert.Empty(t, omissions, "intentional opt-out is not a recording error")
 		})
 	}
 }

@@ -76,6 +76,21 @@ func TestManifest_DeclaresGatewayRoutesAndKinds(t *testing.T) {
 	}
 }
 
+func TestManifest_CatalogObservabilityOptOut(t *testing.T) {
+	kind := manifestKind(t, LocalManifest().ManifestData.Versions[0], "ModelCatalog")
+	require.NotNil(t, kind.Schema)
+	components, err := kind.Schema.AsOpenAPI3()
+	require.NoError(t, err)
+	spec := components.Schemas["spec"]
+	require.NotNil(t, spec)
+	const name = "allowClientObservabilityOptOut"
+	field := spec.Value.Properties[name]
+	require.NotNil(t, field)
+	assert.True(t, field.Value.Type.Is("boolean"))
+	assert.NotContains(t, spec.Value.Required, name)
+	assert.Nil(t, field.Value.Default, "the effective default is applied without storing it")
+}
+
 func TestManifest_MiddlewareSchema(t *testing.T) {
 	kind := manifestKind(t, LocalManifest().ManifestData.Versions[0], "Middleware")
 	require.NotNil(t, kind.Schema)

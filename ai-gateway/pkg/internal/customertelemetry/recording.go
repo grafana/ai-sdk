@@ -75,9 +75,10 @@ func (d *OTLPDelivery) RecordingClient(ctx context.Context, stack Stack, routing
 	}
 	now := cache.now()
 	current := cache.result(entry, now)
+	generationAllowed := current.Policy.Capture(stack, SignalGenerations, now) == CaptureMetadataOnly
 	var generationErr, metricsErr error
 	var generation *Binding[TracePipeline]
-	if !routingCountersOnly && current.Policy.Capture(stack, SignalGenerations, now) == CaptureMetadataOnly {
+	if !routingCountersOnly && generationAllowed {
 		generation, generationErr = d.Generations.bindingFor(stack, current)
 	}
 	var metrics *Binding[MetricPipeline]
@@ -87,7 +88,9 @@ func (d *OTLPDelivery) RecordingClient(ctx context.Context, stack Stack, routing
 	cache.mu.Unlock()
 
 	if generation == nil && metrics == nil && generationErr == nil && metricsErr == nil {
-		d.omit("all", string(LookupNotReady))
+		if !routingCountersOnly || !generationAllowed {
+			d.omit("all", string(LookupNotReady))
+		}
 		return nil
 	}
 	traces := acquireRecordingLease(ctx, d, SignalGenerations, generation, generationErr)

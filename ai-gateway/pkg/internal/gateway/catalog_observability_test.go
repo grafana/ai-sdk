@@ -56,6 +56,9 @@ func TestGateway_CatalogObservabilityOptOut(t *testing.T) {
 	setAllowed := func(allowed bool) {
 		object := readCatalog()
 		object.Spec.AllowClientObservabilityOptOut = &allowed
+		model := object.Spec.Models["team-model"]
+		model.Fallback = []v1alpha1.Target{{Provider: model.Primary.Provider, Model: "claude-backup"}}
+		object.Spec.Models["team-model"] = model
 		object.Secure = nil
 		body, err := json.Marshal(object)
 		require.NoError(t, err)
@@ -79,17 +82,28 @@ func TestGateway_CatalogObservabilityOptOut(t *testing.T) {
 		})
 	}
 	setAllowed(true)
-	invoke(t, request("language-model", unaryBody, false), false, "cli")
+	bodyCopy := strings.TrimSuffix(unaryBody, "}") + `,"headers":{"x-grafana-coding-agent-capture":"cli","X-Provider-Example":"kept"}}`
+	h.anthropic.failModel.Store("claude-sonnet")
+	invoke(t, request("language-model", bodyCopy, true), true, "cli")
+	h.anthropic.failModel.Store("")
 	const optedOut = 7
+	const optedOutAttempts = optedOut + 1
 	flushRecording(t, h, "1")
 	func() {
 		receiver.mu.Lock()
 		defer receiver.mu.Unlock()
 		assert.Empty(t, receiver.spans["1"])
-		assert.ElementsMatch(t, []string{"grafana.gateway.catalog.call.count", "grafana.gateway.catalog.attempt.count"}, receiver.metrics["1"])
+		const calls = "grafana.gateway.catalog.call.count"
+		const attempts = "grafana.gateway.catalog.attempt.count"
+		const fallbacks = "grafana.gateway.catalog.fallback.count"
+		assert.ElementsMatch(t, []string{calls, attempts, fallbacks}, receiver.metrics["1"])
 		assert.Equal(t, map[catalogPoint]int64{
-			{instrument: "grafana.gateway.catalog.call.count", catalog: testCatalogName, position: 1, outcome: "selected"}:    optedOut,
-			{instrument: "grafana.gateway.catalog.attempt.count", catalog: testCatalogName, position: 1, outcome: "selected"}: optedOut,
+			{calls, testCatalogName, 1, "selected"}:     optedOut - 1,
+			{calls, testCatalogName, 2, "selected"}:     1,
+			{attempts, testCatalogName, 1, "selected"}:  optedOut - 1,
+			{attempts, testCatalogName, 1, "failed"}:    1,
+			{attempts, testCatalogName, 2, "selected"}:  1,
+			{fallbacks, testCatalogName, 2, "selected"}: 1,
 		}, collectCatalogPoints(t, receiver.catalogMetrics["1"]))
 	}()
 	require.Eventually(t, func() bool {
@@ -115,24 +129,28 @@ func TestGateway_CatalogObservabilityOptOut(t *testing.T) {
 			invoke(t, request("language-model", unaryBody, false), false, tc.markers...)
 		})
 	}
-	bodyCopy := strings.TrimSuffix(unaryBody, "}") + `,"headers":{"x-grafana-coding-agent-capture":"cli","X-Provider-Example":"kept"}}`
 	invoke(t, request("language-model", bodyCopy, false), false)
+	duplicateBody := strings.TrimSuffix(unaryBody, "}") + `,"headers":{"X-Grafana-Coding-Agent-Capture":"cli","x-grafana-coding-agent-capture":"gateway"}}`
+	status, body := do(t, request("language-model", duplicateBody, false))
+	require.Equal(t, http.StatusBadRequest, status, body)
+
 	invoke(t, recordingBYOKRequest(t, h, testNamespace, false), false, "cli")
 	setAllowed(false)
-	for _, stream := range []bool{false, true} {
-		invoke(t, request("language-model", unaryBody, stream), stream, "cli")
-	}
+	invoke(t, request("language-model", unaryBody, false), false, "cli")
+	invoke(t, request("v1/messages", unaryBody, true), true, "cli")
+	invoke(t, request("v1/chat/completions", unaryBody, false), false, "cli")
+	const recorded = 11
 
 	flushRecording(t, h, "1")
 	receiver.mu.Lock()
-	assert.Len(t, receiver.spans["1"], 10)
-	assert.EqualValues(t, 10, receiver.durations["1"][""])
+	assert.Len(t, receiver.spans["1"], recorded)
+	assert.EqualValues(t, recorded, receiver.durations["1"][""])
 	receiver.mu.Unlock()
 
 	h.anthropic.mu.Lock()
 	defer h.anthropic.mu.Unlock()
-	require.Len(t, h.anthropic.headers, optedOut+10)
-	assert.JSONEq(t, h.anthropic.bodies[optedOut], h.anthropic.bodies[0], "the CLI marker does not change the provider request body")
+	require.Len(t, h.anthropic.headers, optedOutAttempts+recorded)
+	assert.JSONEq(t, h.anthropic.bodies[optedOutAttempts], h.anthropic.bodies[0], "the CLI marker does not change the provider request body")
 	kept := 0
 	for _, headers := range h.anthropic.headers {
 		assert.Empty(t, headers.Values(capture))
@@ -140,5 +158,5 @@ func TestGateway_CatalogObservabilityOptOut(t *testing.T) {
 			kept++
 		}
 	}
-	assert.Equal(t, 1, kept)
+	assert.Equal(t, 3, kept, "the two marked fallback attempts and the unmarked body-copy call keep ordinary headers")
 }

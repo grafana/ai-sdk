@@ -302,9 +302,6 @@ func mapWireHeaders(headers map[string]string) (map[string]string, *requestFailu
 	mapped := make(map[string]string, len(headers))
 	seen := make(map[string]struct{}, len(headers))
 	for name, value := range headers {
-		if strings.EqualFold(name, host.CodingAgentCaptureHeader) {
-			continue
-		}
 		// HTTP header names are case-insensitive, so two spellings of one name
 		// would reach a backend in map order, with a different value each run.
 		lower := strings.ToLower(name)
@@ -315,7 +312,7 @@ func mapWireHeaders(headers map[string]string) (map[string]string, *requestFailu
 		// The HTTP contract round-trips protocol names in the body, so they are
 		// accepted, but they address this runtime rather than a backend and are
 		// not forwarded to one.
-		if strings.HasPrefix(lower, "ai-language-model-") || strings.HasPrefix(lower, "ai-o11y-") {
+		if strings.HasPrefix(lower, "ai-language-model-") || strings.HasPrefix(lower, "ai-o11y-") || strings.EqualFold(name, host.CodingAgentCaptureHeader) {
 			continue
 		}
 		mapped[name] = value

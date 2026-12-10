@@ -583,8 +583,9 @@ attributes, raw request/response data, and provider response identifiers. A stac
 catalog generation can identify its selected configured destination.
 Customer log recording is disabled even if a log destination is available.
 
-A named-catalog call with a valid coding-agent hint and verified user or service
-account records the closed agent name and a SHA-256 conversation ID. The hash
+When Gateway customer recording is active, a named-catalog call with a valid
+coding-agent hint and verified user or service account records the closed
+agent name and a SHA-256 conversation ID. The hash
 combines the typed principal, catalog name, base agent and native session ID;
 the destination isolates stacks. Claude Code's recognized `subagent` class
 changes the generation name to `claude-code/subagent`, not the conversation or
@@ -864,7 +865,9 @@ the export deadline or authorization leaves no such budget. Content, provider cr
 raw errors, arbitrary context attributes, events and links are excluded. The
 one span represents the whole model stream. The final reported response supplies
 usage. EOF, errors and cancellation follow the middleware's completion rules,
-and its completion callback releases the leases.
+and its completion callback releases the model recording leases. For an opted-out
+stream, only the routing counter lease is used. It is released after the routing
+decision is counted at stream setup, without waiting for stream completion.
 
 Model latency and first-content latency use seconds. The first payload observed
 by the stream recorder supplies the first-token measurement. Token histograms
