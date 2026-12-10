@@ -26,6 +26,7 @@ test mode to the product, or a new required lane.
 
 - A timeout or test cleanup could be mistaken for caller abort. Keep the
   explicit abort signal separate from the safety bound and require the native
-  observation before leaving the trial.
+  observation before leaving the SDK iterator. Check monotonic elapsed time
+  so a delayed timer cannot let the proof overlap the host deadline.
 - The test host is not deployed Grafana. Keep this proof scoped to the current
   test host and plugin path; do not infer deployed authorization behavior.

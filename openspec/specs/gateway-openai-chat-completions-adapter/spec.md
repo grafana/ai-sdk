@@ -370,7 +370,7 @@ mapping/protocol-hop proof from live-provider or deployed-Grafana acceptance.
   until the caller cancels
 - **THEN** the client sees incremental output and cancellation reaches the
   provider through the shared runtime and plugin host.
-- **AND** on a held stream, evidence SHALL show that the native connection
+- **AND** the TypeScript held-stream test SHALL show that the native connection
   is open and unterminated before caller abort and disconnects before native
   completion or test teardown. Normal completion SHALL NOT count as cancellation.
 
