@@ -123,6 +123,15 @@ function comparePin(expected: string | undefined, observed: string | undefined) 
   return version.safeParse(expected).success && version.safeParse(observed).success ? expected === observed : null;
 }
 
+function driverModuleVersion(info: string[] | undefined, module: string) {
+  if (!info) return;
+  const entries = info.flatMap((line, index) => line.startsWith(`\tdep\t${module}\t`) ? [index] : []);
+  if (entries.length !== 1) return;
+  const [index] = entries;
+  const [, , , release, checksum] = info[index].split("\t");
+  if (checksum?.startsWith("h1:") && !info[index + 1]?.startsWith("\t=>\t")) return release;
+}
+
 type PreviewRow = Omit<Result, "errors" | "artifact" | "clientVersion"> & {
   clientVersion: string | null;
   pinMatched: boolean | null;
@@ -241,8 +250,7 @@ export function preview(repository: string, path: string, reportBytes: Buffer, e
         if (reportedPin !== true) return reportedPin;
         if (row.client === "openai-go" || row.client === "anthropic-go") {
           const module = row.client === "openai-go" ? "github.com/openai/openai-go/v3" : "github.com/anthropics/anthropic-sdk-go/v2";
-          const dependency = build?.goDriverBuildInfo?.find(line => line.startsWith(`\tdep\t${module}\t`));
-          return comparePin(identity.clientVersion, dependency?.split("\t")[3]);
+          return comparePin(identity.clientVersion, driverModuleVersion(build?.goDriverBuildInfo, module));
         }
         return reportedPin;
       },

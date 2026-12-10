@@ -346,8 +346,8 @@ candidate (local `HEAD` for an unbound preview). The Git checks use the tool's
 own checkout (including linked worktrees), not the caller's Git environment.
 Prepare an appropriate checkout if the inventories differ. Pins are checked
 against that candidate's package and module manifests, the reported SDK pin
-where present, and the inbound Go driver's module evidence. `pinMatched` is
-`null` when the evidence cannot establish a pin and `false` only when versions
+where present, and the inbound Go driver's unreplaced module evidence.
+`pinMatched` is `null` when evidence cannot establish a pin and `false` only when versions
 contradict. The ProviderWire Go version is shown only with a bound candidate
 and is a manifest pin with a local checkout replacement, not proof of a
 published module build. An uninvoked row shows configuration, not a client

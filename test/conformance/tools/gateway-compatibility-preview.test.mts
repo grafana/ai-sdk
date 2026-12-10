@@ -31,10 +31,10 @@ function scenario(t: TestContext) {
     scope: "full-lane", filter: { lane: "inbound" } as Record<string, string>,
     candidate: { revision, checkoutStatus: "" },
     laneEvidence: { inbound: { pluginBuildInfo: [...build], hostBuildInfo: [...build], goDriverBuildInfo: [
-      ...build, ...inventory.filter(row => row.client.endsWith("-go")).map(row => {
+      ...build, ...new Set(inventory.filter(row => row.client.endsWith("-go")).map(row => {
         const module = row.client === "openai-go" ? "github.com/openai/openai-go/v3" : "github.com/anthropics/anthropic-sdk-go/v2";
-        return `\tdep\t${module}\t${row.clientVersion}\tunused-checksum`;
-      }),
+        return `\tdep\t${module}\t${row.clientVersion}\th1:fixture`;
+      })),
     ] } },
     expectedRows: inventory.map(row => row.id), errors: [] as string[],
     rows: inventory.map((row, i) => ({ ...identityOnly(row), selector: selector(row), outcome: "passed", invoked: true,
@@ -152,6 +152,30 @@ test("preview refuses to upgrade filtered, dirty, partial, duplicate or uninvoke
       assert.ok(result.limitations.includes(reason));
       assert.doesNotMatch(markdown(result) + JSON.stringify(result), /private|javascript:|\.\.\//);
     });
+  }
+});
+
+test("inbound Go compares only an unreplaced SDK build version", t => {
+  const { fixture, project } = scenario(t);
+  const row = fixture.rows.find(row => row.client === "openai-go")!;
+  const info = fixture.laneEvidence.inbound.goDriverBuildInfo;
+  const dependency = "\tdep\tgithub.com/openai/openai-go/v3\t";
+  const index = info.findIndex(line => line.startsWith(dependency));
+  assert.equal(project().completePass, true);
+  for (const [pinMatched, ...lines] of [
+    [null, `${dependency}${row.clientVersion}`, "\t=>\t../local\t(devel)"],
+    [null, `${dependency}${row.clientVersion}`, "\t=>\tgithub.com/openai/openai-go/v3\tv3.0.0\th1:fixture"],
+    [null, `${dependency}${row.clientVersion}`],
+    [null, info[index], `${dependency}v3.0.0\th1:fixture`],
+    [false, `${dependency}v3.0.0\th1:fixture`],
+  ] satisfies [boolean | null, ...string[]][]) {
+    fixture.laneEvidence.inbound.goDriverBuildInfo = [...info.slice(0, index), ...lines, ...info.slice(index + 1)];
+    const result = project();
+    assert.equal(result.completePass, false);
+    assert.deepEqual(result.limitations, [pinMatched === null ? "pin-unverified" : "pin-mismatch"]);
+    const actual = result.rows.find(result => result.id === row.id);
+    assert.equal(actual?.pinMatched, pinMatched);
+    assert.equal(actual?.clientVersion, null);
   }
 });
 
@@ -343,18 +367,23 @@ test("preview Git checks ignore the caller's unrelated repository, index, object
     GIT_CONFIG_KEY_0: "core.worktree", GIT_CONFIG_VALUE_0: unrelated };
   const saved = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]));
   const realSpawn = childProcess.spawnSync;
-  const environments: NodeJS.ProcessEnv[] = [];
+  const calls: Parameters<typeof realSpawn>[] = [];
   t.mock.method(childProcess, "spawnSync", (...args: Parameters<typeof realSpawn>) => {
-    environments.push(args[2]?.env ?? process.env);
+    calls.push(args);
     return realSpawn(...args);
   });
   syncBuiltinESMExports();
   Object.assign(process.env, overrides);
   try {
     const output = project();
-    assert.ok(environments.length > 0);
-    for (const env of environments) {
-      for (const key of Object.keys(overrides)) assert.ok(!Object.hasOwn(env, key), `forwarded ${key}`);
+    assert.ok(calls.length > 0);
+    for (const [file, args, options] of calls) {
+      assert.equal(file, "git");
+      assert.equal(options?.cwd, repository);
+      assert.deepEqual(args?.slice(0, 5), ["--git-dir=.git", "--work-tree=.", "--no-replace-objects", "-c", "core.fsmonitor=false"]);
+      const env = options?.env ?? process.env;
+      assert.deepEqual(Object.keys(env).sort(), ["GIT_ALLOW_PROTOCOL", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
+        "GIT_NO_LAZY_FETCH", "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT", "PATH", "SYSTEMROOT"]);
       assert.equal(env.GIT_NO_LAZY_FETCH, "1");
       assert.equal(env.GIT_ALLOW_PROTOCOL, "");
       assert.equal(env.GIT_OPTIONAL_LOCKS, "0");
