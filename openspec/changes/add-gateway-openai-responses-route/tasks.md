@@ -17,10 +17,12 @@
 
 ## 4. Test host evidence
 
-- [ ] 4.1 Add Responses scenarios under `ai-gateway/test/platformhost` with a fake provider: unary, streaming, tool call and continuation, refused caller, missing `store`; verify they pass with the official `openai-go` client
-- [ ] 4.2 Add the credential isolation scenario; verify the fake provider never sees the inbound token and the test fails if the header is forwarded
-- [ ] 4.3 Add the incremental streaming and route deadline scenarios; verify the provider request is canceled at the deadline
-- [ ] 4.4 Add a Node `openai` client scenario through the test host; verify `mise run test-openai-responses-codec` or its route counterpart passes
+- [x] 4.1 Add Responses scenarios in `pkg/internal/gateway` with a fake provider: unary, streaming, refused caller, missing `store`, through the official `openai-go` client on both routes; verify they pass
+- [ ] 4.2 Add a tool call and continuation scenario; needs a fake provider that emits tool use (the Anthropic fake emits text only)
+- [x] 4.3 Add the credential isolation scenario; verify the fake provider never records the inbound token
+- [x] 4.4 Add the incremental streaming scenario and caller cancel reaching the provider; verify the provider request is canceled
+- [ ] 4.5 Exercise the route deadline with the host's real 60 second limit; the in-process host sets no such deadline, so this needs a decision
+- [ ] 4.6 Add a Node `openai` client scenario through the test host; verify `mise run test-openai-responses-codec` or its route counterpart passes
 
 ## 5. Documentation
 
