@@ -33,6 +33,7 @@ manifest: {
 				{kind: "ModelCatalog/messages", verbs: ["get"]},
 				{kind: "ModelCatalog/config", verbs: ["get"]},
 				{kind: "ModelCatalog/chat-completions", verbs: ["get"]},
+				{kind: "ModelCatalog/responses", verbs: ["get"]},
 			]
 		}
 		"aigateway:middlewarereader": {
@@ -65,6 +66,10 @@ v1alpha1: {
 			operationId: "createChatCompletion"
 			"x-grafana-long-running": true
 			responses: default: description: "OpenAI Chat Completions response"
+		}
+		"/namespaces/{namespace}/v1/responses": post: {
+			operationId: "createResponse"
+			responses: default: description: "OpenAI Responses response"
 		}
 		"/namespaces/{namespace}/v1/messages": post: {
 			operationId: "createAnthropicMessage"
@@ -173,6 +178,13 @@ v1alpha1: {
 			"x-grafana-declared-authz-verb":        "get"
 			"x-grafana-long-running":              true
 			responses: default: description: "OpenAI Chat Completions response for the catalog"
+		}
+		"/namespaces/{namespace}/modelcatalogs/{name}/v1/responses": post: {
+			operationId:                            "createModelCatalogResponse"
+			"x-grafana-declared-authz-resource":    "modelcatalogs"
+			"x-grafana-declared-authz-subresource": "responses"
+			"x-grafana-declared-authz-verb":        "get"
+			responses: default: description: "OpenAI Responses response for the catalog"
 		}
 	}
 }

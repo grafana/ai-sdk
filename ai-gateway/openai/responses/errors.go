@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
+	"github.com/grafana/ai-sdk/ai-gateway/internal/host"
 )
 
 type apiError struct {
@@ -94,4 +95,24 @@ func categoryStatus(category execution.Category) int {
 	default:
 		return 500
 	}
+}
+
+// HostErrorWriter writes fixed Responses documents for host failures.
+type HostErrorWriter struct{}
+
+// NewHostErrorWriter constructs a fixed-document host error writer.
+func NewHostErrorWriter() *HostErrorWriter { return &HostErrorWriter{} }
+
+// WriteHostError writes the fixed document for category.
+func (*HostErrorWriter) WriteHostError(w http.ResponseWriter, category host.ErrorCategory) {
+	status := 500
+	switch category {
+	case host.ErrorPermission:
+		status = 403
+	case host.ErrorBYOKDiscovery:
+		status = 400
+	case host.ErrorCatalogConfiguration:
+		status = 424
+	}
+	WriteError(w, status)
 }

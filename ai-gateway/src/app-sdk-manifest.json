@@ -564,6 +564,37 @@
                                     "x-grafana-declared-authz-subresource": "config",
                                     "x-grafana-declared-authz-verb": "get"
                                 }
+                            },
+                            "/v1/responses": {
+                                "post": {
+                                    "operationId": "createModelCatalogResponse",
+                                    "parameters": [
+                                        {
+                                            "name": "namespace",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        {
+                                            "name": "name",
+                                            "in": "path",
+                                            "required": true,
+                                            "schema": {
+                                                "type": "string"
+                                            }
+                                        }
+                                    ],
+                                    "responses": {
+                                        "default": {
+                                            "description": "OpenAI Responses response for the catalog"
+                                        }
+                                    },
+                                    "x-grafana-declared-authz-resource": "modelcatalogs",
+                                    "x-grafana-declared-authz-subresource": "responses",
+                                    "x-grafana-declared-authz-verb": "get"
+                                }
                             }
                         }
                     },
@@ -830,6 +861,26 @@
                                     }
                                 },
                                 "x-grafana-long-running": true
+                            }
+                        },
+                        "/v1/responses": {
+                            "post": {
+                                "operationId": "createResponse",
+                                "parameters": [
+                                    {
+                                        "name": "namespace",
+                                        "in": "path",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "OpenAI Responses response"
+                                    }
+                                }
                             }
                         }
                     }
@@ -1352,6 +1403,55 @@
                                 }
                             ]
                         },
+                        "/namespaces/{namespace}/modelcatalogs/{name}/v1/responses": {
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                },
+                                {
+                                    "in": "path",
+                                    "name": "name",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ],
+                            "post": {
+                                "operationId": "createModelCatalogResponse",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    {
+                                        "in": "path",
+                                        "name": "name",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "OpenAI Responses response for the catalog"
+                                    }
+                                },
+                                "x-grafana-declared-authz-resource": "modelcatalogs",
+                                "x-grafana-declared-authz-subresource": "responses",
+                                "x-grafana-declared-authz-verb": "get"
+                            }
+                        },
                         "/namespaces/{namespace}/v1/chat/completions": {
                             "parameters": [
                                 {
@@ -1412,6 +1512,36 @@
                                     }
                                 },
                                 "x-grafana-long-running": true
+                            }
+                        },
+                        "/namespaces/{namespace}/v1/responses": {
+                            "parameters": [
+                                {
+                                    "in": "path",
+                                    "name": "namespace",
+                                    "required": true,
+                                    "schema": {
+                                        "type": "string"
+                                    }
+                                }
+                            ],
+                            "post": {
+                                "operationId": "createResponse",
+                                "parameters": [
+                                    {
+                                        "in": "path",
+                                        "name": "namespace",
+                                        "required": true,
+                                        "schema": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ],
+                                "responses": {
+                                    "default": {
+                                        "description": "OpenAI Responses response"
+                                    }
+                                }
                             }
                         }
                     }
@@ -1502,6 +1632,12 @@
                     },
                     {
                         "kind": "ModelCatalog/chat-completions",
+                        "verbs": [
+                            "get"
+                        ]
+                    },
+                    {
+                        "kind": "ModelCatalog/responses",
                         "verbs": [
                             "get"
                         ]

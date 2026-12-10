@@ -94,7 +94,7 @@ func TestProductionRoutes_MatchTheManifest(t *testing.T) {
 	}
 	routed := map[string]struct{}{}
 	labels := map[string]string{}
-	routes := productionRoutes(http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler())
+	routes := productionRoutes(http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler())
 	for _, entry := range append(routes, codingAgentKeyRoutes(http.NotFoundHandler())...) {
 		routed[entry.method+" /namespaces/{namespace}"+entry.path] = struct{}{}
 		labels[entry.method+" "+entry.path] = entry.label
@@ -116,6 +116,8 @@ func TestProductionRoutes_MatchTheManifest(t *testing.T) {
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/health":              {},
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/available-models":    {},
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions": {},
+		"POST /namespaces/{namespace}/v1/responses":                             {},
+		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/responses":        {},
 	}, routed)
 	assert.Equal(t, map[string]string{
 		"GET /coding-agent-keys":                         "coding_agent_keys",
@@ -132,5 +134,7 @@ func TestProductionRoutes_MatchTheManifest(t *testing.T) {
 		"POST /modelcatalogs/{name}/health":              "catalog_health",
 		"POST /modelcatalogs/{name}/available-models":    "catalog_available_models",
 		"POST /modelcatalogs/{name}/v1/chat/completions": "catalog_chat_completions",
+		"POST /v1/responses":                             "responses",
+		"POST /modelcatalogs/{name}/v1/responses":        "catalog_responses",
 	}, labels)
 }

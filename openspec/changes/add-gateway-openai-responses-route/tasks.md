@@ -1,19 +1,19 @@
 ## 1. Host error writer and protocol
 
-- [ ] 1.1 Add `NewHostErrorWriter` to `ai-gateway/openai/responses`, with the four category documents; verify a table test covers each category and an unknown one
-- [ ] 1.2 Add `clientagent.Responses` and cover it where the other protocols are listed; verify the client agent ingress test passes
+- [x] 1.1 Add `NewHostErrorWriter` to `ai-gateway/openai/responses`, with the four category documents; verify a table test covers each category and an unknown one
+- [x] 1.2 Add `clientagent.Responses` and cover it where the other protocols are listed; verify the client agent ingress test passes
 
 ## 2. Manifest
 
-- [ ] 2.1 Add the two paths and the `ModelCatalog/responses` permission to `ai-gateway/kinds/manifest.cue`; add `ModelCatalog/responses` to `aigateway:modelinvoker`; verify `mise run generate-ai-gateway-kinds` runs
-- [ ] 2.3 Update `manifestdata/manifest_test.go` (subresource table, `modelinvoker` kinds) and `openspec/specs/gateway-model-catalog-kind/spec.md` (Catalog roles); verify the tests pass
-- [ ] 2.2 Commit the regenerated `aigateway_manifest.go` and `src/app-sdk-manifest.json`; verify the committed manifest declares thirteen routes
+- [x] 2.1 Add the two paths and the `ModelCatalog/responses` permission to `ai-gateway/kinds/manifest.cue`; add `ModelCatalog/responses` to `aigateway:modelinvoker`; verify `mise run generate-ai-gateway-kinds` runs
+- [x] 2.3 Update `manifestdata/manifest_test.go` (subresource table, `modelinvoker` kinds) and `openspec/specs/gateway-model-catalog-kind/spec.md` (Catalog roles); verify the tests pass
+- [x] 2.2 Commit the regenerated `aigateway_manifest.go` and `src/app-sdk-manifest.json`; verify the committed manifest declares thirteen routes
 
 ## 3. Route table
 
-- [ ] 3.1 Add the `responsesPath` wrapper and two route entries, and pass the handler from `gateway.go`; verify the route table matches the manifest
-- [ ] 3.2 Update every caller of `productionRoutes`; verify `go vet ./...` passes in `ai-gateway`
-- [ ] 3.3 Add route table scenarios for the new entries, including another method and a refused caller; verify they pass and that the refused caller test fails without the writer
+- [x] 3.1 Add the `responsesPath` wrapper and two route entries, and pass the handler from `gateway.go`; verify the route table matches the manifest
+- [x] 3.2 Update every caller of `productionRoutes`; verify `go vet ./...` passes in `ai-gateway`
+- [x] 3.3 Add route table scenarios for the new entries, including another method and a refused caller; verify they pass and that the refused caller test fails without the writer
 
 ## 4. Test host evidence
 

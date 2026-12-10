@@ -156,7 +156,7 @@ func TestCatalogHealth_ParentAndConfiguration(t *testing.T) {
 		return nil, http.ErrNotSupported
 	}), outbound.CustomEndpoints{})
 	handler, err := newHandler(gatewayauth.AccessPolicy{}, newTestTelemetry(t), productionRoutes(
-		http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), catalogHealth(checker), catalogAvailableModels(checker), http.NotFoundHandler(),
+		http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), catalogHealth(checker), catalogAvailableModels(checker), http.NotFoundHandler(),
 	))
 	require.NoError(t, err)
 	for _, tc := range []struct {

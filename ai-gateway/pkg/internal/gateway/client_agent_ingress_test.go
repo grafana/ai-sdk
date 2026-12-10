@@ -45,7 +45,7 @@ func TestClientAgentIngress_MountedBoundary(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{configureRoutes: func(gw *Gateway) {
-		routes := productionRoutes(probe, probe, probe, probe, probe, probe, probe)
+		routes := productionRoutes(probe, probe, probe, probe, probe, probe, probe, probe)
 		var err error
 		gw.handler, err = newHandler(gatewayauth.AccessPolicy{Mode: gatewayauth.AccessModeCloud}, gw.sinks.telemetry, routes)
 		require.NoError(t, err)
@@ -70,6 +70,7 @@ func TestClientAgentIngress_MountedBoundary(t *testing.T) {
 		{name: "ordinary", route: "modelcatalogs/team/v1/messages", method: http.MethodPost, auth: user, status: 204, access: gatewayauth.CatalogAccounts},
 		{name: "namespace Messages", route: "v1/messages", method: http.MethodPost, values: []string{sessionHintSentinel}, class: "subagent", auth: user, status: 204, access: gatewayauth.RequestBYOK},
 		{name: "catalog Chat", route: "modelcatalogs/team/v1/chat/completions", method: http.MethodPost, values: []string{sessionHintSentinel}, class: "subagent", auth: user, status: 204, access: gatewayauth.CatalogAccounts},
+		{name: "catalog Responses", route: "modelcatalogs/team/v1/responses", method: http.MethodPost, values: []string{sessionHintSentinel}, class: "subagent", auth: user, status: 204, access: gatewayauth.CatalogAccounts},
 		{name: "catalog ProviderWire", route: "modelcatalogs/team/language-model", method: http.MethodPost, values: []string{sessionHintSentinel}, class: "subagent", auth: user, status: 204, access: gatewayauth.CatalogAccounts},
 		{name: "catalog discovery", route: "modelcatalogs/team/config", method: http.MethodGet, values: []string{sessionHintSentinel}, class: "subagent", auth: user, status: 204, access: gatewayauth.CatalogAccounts},
 		{name: "denied", route: "modelcatalogs/team/v1/messages", method: http.MethodPost, values: []string{sessionHintSentinel}, class: "subagent", auth: anonymous, status: 403},
