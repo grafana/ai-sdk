@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
+	"github.com/grafana/ai-sdk/fallback"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -61,9 +62,8 @@ func servedModels(overviews []*execution.Overview) []string {
 	return served
 }
 
-// blockingStream sends parts, calls after, then holds the stream open until
-// ctx ends.
-func blockingStream(ctx context.Context, after func(), parts ...provider.StreamPart) <-chan provider.StreamPart {
+// blockingStream sends parts, then holds the stream open until ctx ends.
+func blockingStream(ctx context.Context, parts ...provider.StreamPart) <-chan provider.StreamPart {
 	stream := make(chan provider.StreamPart)
 	go func() {
 		defer close(stream)
@@ -73,9 +73,6 @@ func blockingStream(ctx context.Context, after func(), parts ...provider.StreamP
 			case <-ctx.Done():
 				return
 			}
-		}
-		if after != nil {
-			after()
 		}
 		<-ctx.Done()
 	}()
@@ -115,23 +112,45 @@ func TestServedModel_StreamCarriers(t *testing.T) {
 			ctx, cancel := context.WithCancel(request.Context())
 			defer cancel()
 			request = request.WithContext(ctx)
-			var after func()
-			if tc.cancel {
-				after = cancel
-			}
 			model := &recordingModel{stream: func(ctx context.Context, _ provider.CallOptions) (*provider.StreamResult, error) {
 				if tc.block {
-					return &provider.StreamResult{Stream: blockingStream(ctx, after, tc.parts...)}, nil
+					return &provider.StreamResult{Stream: blockingStream(ctx, tc.parts...)}, nil
 				}
 				return &provider.StreamResult{Stream: makeStream(tc.parts...)}, nil
 			}}
-			response := invocationHarness(t, limits, model).serve(request)
-			require.Equal(t, http.StatusOK, response.Code)
-			body := response.Body.String()
+			writer := &responseWriterProbe{}
+			if tc.cancel {
+				writer.onFlush = func(int) {
+					if strings.Contains(writer.body.String(), `"kind":"anthropic.fallback"`) {
+						writer.onFlush = nil
+						cancel()
+					}
+				}
+			}
+			invocationHarness(t, limits, model).handler.ServeHTTP(writer, request)
+			require.Equal(t, http.StatusOK, writer.status)
+			body := writer.body.String()
 			overviews := documentOverviews(t, body)
 			require.NotEmpty(t, overviews, body)
 			assert.Equal(t, slices.Repeat([]string{"claude-b"}, len(overviews)), servedModels(overviews), body)
 			assert.Contains(t, body, `"type":"error"`)
+			if tc.cancel {
+				require.Equal(t, []string{"stream-start", "response-metadata", "custom", "error"}, segmentFrameTypes(t, body))
+				frames := strings.Split(strings.TrimSuffix(body, "\n\n"), "\n\n")
+				lastFrame := frames[len(frames)-1]
+				var terminal errorResponse
+				require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(lastFrame, "data: ")), &terminal))
+				assert.Equal(t, codeCancellation, terminal.Error.Code, body)
+				assert.Equal(t, statusClientClosedRequest, terminal.Error.StatusCode, body)
+				require.NotNil(t, terminal.Error.Data, body)
+				var gateway struct {
+					Execution execution.Overview `json:"execution"`
+				}
+				require.NoError(t, json.Unmarshal(terminal.Error.Data.Metadata["gateway"], &gateway))
+				require.Len(t, gateway.Execution.Attempts, 1, body)
+				assert.Equal(t, fallback.AttemptSelected, gateway.Execution.Attempts[0].Outcome, body)
+				assert.Equal(t, "claude-b", gateway.Execution.Attempts[0].ServedModelID, body)
+			}
 		})
 	}
 }
