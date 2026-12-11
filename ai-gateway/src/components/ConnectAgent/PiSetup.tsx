@@ -3,14 +3,16 @@ import { Stack, Text } from '@grafana/ui';
 import { CodeSnippet } from '../CodeSnippet/CodeSnippet';
 import { CatalogSelection } from './CatalogPicker';
 import { GATEWAY_TOKEN_ENV, gatewayTokenExport } from './shell';
+import { CAPTURE_HEADER, CaptureMode } from './captureMode';
 
 interface Props {
   catalogURL: string;
   models: CatalogSelection['models'];
   token: string;
+  captureMode: CaptureMode | undefined;
 }
 
-export function PiSetup({ catalogURL, models, token }: Props) {
+export function PiSetup({ catalogURL, models, token, captureMode }: Props) {
   const settings = JSON.stringify(
     {
       providers: {
@@ -18,6 +20,12 @@ export function PiSetup({ catalogURL, models, token }: Props) {
           baseUrl: `${catalogURL}/v1`,
           api: 'openai-completions',
           apiKey: `$${GATEWAY_TOKEN_ENV}`,
+          ...(captureMode && {
+            headers: { [CAPTURE_HEADER]: captureMode, ...(captureMode === 'gateway' && { 'X-Grafana-Coding-Agent': 'pi' }) },
+          }),
+          ...(captureMode === 'gateway' && {
+            compat: { sendSessionAffinityHeaders: true, sessionAffinityFormat: 'openai-nosession' },
+          }),
           models,
         },
       },
@@ -48,10 +56,10 @@ export function PiTokenExport({ token }: { token: string }) {
   );
 }
 
-export function StartPi() {
+export function StartPi({ command }: { command: string }) {
   return (
     <Text element="p">
-      Run <code>pi</code>, then choose a model from <code>grafana-ai-gateway</code> with <code>/model</code>.
+      Run <code>{command}</code>, then choose a model from <code>grafana-ai-gateway</code> with <code>/model</code>.
     </Text>
   );
 }
