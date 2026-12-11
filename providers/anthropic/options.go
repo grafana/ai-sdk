@@ -225,10 +225,13 @@ const (
 	ToolRemoval ToolChangeType = "tool_removal"
 )
 
-// ToolChange adds or removes a declared tool from a conversation.
+// ToolChange adds or removes a tool from a conversation.
+// Additions use ToolName for a reference or Tool for an inline definition.
+// Removals use ToolName. A non-empty ToolName takes precedence over Tool.
 type ToolChange struct {
 	Type     ToolChangeType `json:"type"`
-	ToolName string         `json:"toolName"`
+	ToolName string         `json:"toolName,omitempty"`
+	Tool     *provider.Tool `json:"tool,omitempty"`
 }
 
 // MCPServer configures a remote MCP server for tool execution.
