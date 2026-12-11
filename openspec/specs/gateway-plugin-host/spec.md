@@ -6,12 +6,12 @@ Run the Gateway as a Grafana App Platform app plugin backend serving ProviderWir
 ## Requirements
 
 ### Requirement: Gateway app manifest
-The Gateway SHALL be one Grafana app plugin. Its manifest SHALL serve one API version with exactly ten namespaced custom routes and only the `ModelCatalog` and `Middleware` kinds. It SHALL declare validation admission, no mutation or conversion hooks, and no other routes, kinds or hooks.
+The Gateway SHALL be one Grafana app plugin. Its manifest SHALL serve one API version with exactly eleven namespaced custom routes and only the `ModelCatalog` and `Middleware` kinds. It SHALL declare validation admission, no mutation or conversion hooks, and no other routes, kinds or hooks.
 
 #### Scenario: Committed manifest declares only the supported routes
 - **WHEN** the committed generated manifest is inspected
-- **THEN** it SHALL declare one version with only the four namespace routes and the six `ModelCatalog` subresource routes, and the `ModelCatalog` and `Middleware` kinds as its only kinds
-- **AND** each catalog route SHALL declare a `get` access check on its `modelcatalogs` subresource (`config`, `language-model`, `messages`, `health`, `available-models` or `chat-completions`), and the namespace routes SHALL declare none
+- **THEN** it SHALL declare one version with only the four namespace routes and the seven `ModelCatalog` subresource routes, and the `ModelCatalog` and `Middleware` kinds as its only kinds
+- **AND** each catalog route SHALL declare a `get` access check on its `modelcatalogs` subresource (`config`, `language-model`, `messages`, `health`, `available-models` or `chat-completions`; `v1/models` uses `config`), and the namespace routes SHALL declare none
 
 #### Scenario: Plugin identity is fixed
 - **WHEN** the backend is built by any supported method, including plain `go build` in tests
@@ -232,10 +232,10 @@ The production route table SHALL declare exactly the method and path pairs of th
 
 #### Scenario: Production table and manifest agree
 - **WHEN** the production route table is compared with the committed manifest
-- **THEN** both SHALL contain only `GET config`, `POST language-model`, `POST v1/chat/completions` and `POST v1/messages` under `namespaces/{namespace}/`, and `GET config`, `POST language-model`, `POST v1/messages`, `POST v1/chat/completions`, `POST health` and `POST available-models` under `namespaces/{namespace}/modelcatalogs/{name}/`
+- **THEN** both SHALL contain only `GET config`, `POST language-model`, `POST v1/chat/completions` and `POST v1/messages` under `namespaces/{namespace}/`, and `GET config`, `GET v1/models`, `POST language-model`, `POST v1/messages`, `POST v1/chat/completions`, `POST health` and `POST available-models` under `namespaces/{namespace}/modelcatalogs/{name}/`
 
 #### Scenario: Undeclared path or method
-- **WHEN** a request targets another path under the route prefix, or a declared path with another method, including `HEAD` on either `config` route or `GET` or `HEAD` on `health` or `available-models`
+- **WHEN** a request targets another path under the route prefix, or a declared path with another method, including `HEAD` on either `config` route or on `v1/models`, or `GET` or `HEAD` on `health` or `available-models`
 - **THEN** no catalog, selection or provider call SHALL occur, and the response SHALL NOT be a Gateway error document
 
 ### Requirement: Closed host-error categories
@@ -422,3 +422,15 @@ The app provider callback SHALL hand the API access configuration the host suppl
 #### Scenario: Idle Gateway
 - **WHEN** a Gateway that started idle builds its app
 - **THEN** it SHALL construct no reader
+
+### Requirement: Opt-in local Enterprise host
+The local Gateway development environment SHALL offer an explicit Grafana Enterprise option. Default local development and browser tests SHALL continue to use Grafana OSS.
+
+#### Scenario: Developer opts in to Enterprise
+- **WHEN** the developer runs the Enterprise task with a local Enterprise license supplied through the environment
+- **THEN** the task SHALL pass the license and the exact root URL from its subject to Grafana without printing either value
+- **AND** Grafana SHALL load the Gateway plugin with managed service accounts enabled
+
+#### Scenario: Developer runs the Enterprise task without a license
+- **WHEN** the developer runs the Enterprise task without a license in the environment
+- **THEN** the task SHALL report the missing license and exit without starting Grafana

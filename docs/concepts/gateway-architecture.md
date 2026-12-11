@@ -3,14 +3,17 @@
 Suppose your application asks the public model `assistant` to summarize an
 incident. The application knows the Gateway URL and its own access credentials.
 The operator decides whether `assistant` calls direct Anthropic, Claude on
-Vertex AI, Amazon Bedrock Converse or Mantle Responses, OpenAI Responses, or
-an OpenAI-compatible service, and whether it has backup models. On this configured-account path,
-the application does not need the operator's provider credentials. A Vertex
-connection supplies the account and location; each model target supplies its
-publisher and native model ID. Operator Bedrock Converse and Mantle instances
-use the plugin deployment's AWS workload credentials for listed models only. Clients can keep using the same
-alias. The separate Cloud path accepts caller-supplied credentials for direct
-Anthropic, OpenAI, Claude on Vertex AI, or Bedrock on each request (BYOK).
+Vertex AI or Microsoft Foundry, Amazon Bedrock Converse or Mantle Responses,
+OpenAI Responses, or an OpenAI-compatible service, and whether it has backup
+models. On this configured-account path, the application does not need the
+operator's provider credentials. A Vertex connection supplies the account and
+location; each model target supplies its publisher and native model ID.
+Operator Bedrock Converse and Mantle use the plugin deployment's AWS workload
+credentials for listed models only. Foundry uses an explicit HTTPS endpoint
+and operator key, with a deployment name on each listed Claude target.
+Clients can keep using the same alias. The separate Cloud path accepts
+caller-supplied credentials for direct Anthropic, OpenAI, Claude on Vertex AI,
+or Bedrock on each request (BYOK).
 
 The protocol the client speaks and the provider the Gateway calls are separate
 choices. They still need compatible capabilities: translating a request does
@@ -39,11 +42,16 @@ flowchart LR
     go[Go Grafana provider]
     ts[Vercel Gateway client]
     chatclient[Official OpenAI clients]
-    msgclient[Anthropic clients and Claude Code]
+    msgclient[Official Anthropic clients]
   end
+  claude[Local Claude Code]
   admin[Grafana catalog page]
+  signedIn[Signed-in Grafana user]
+  setup[Connect coding agent in Grafana]
+  catalogRead[Grafana API: ModelCatalog listing]
   subgraph gateway[Grafana AI Gateway plugin backend]
     host[HTTP routing and authentication]
+    keys[Coding-agent key management]
     health[Health and model picker admission]
     discovery[Authorized catalog discovery]
     catalogIngress[Catalog inference ingress: optional private client hints]
@@ -54,6 +62,7 @@ flowchart LR
       pw[ProviderWire V4 decoder and response encoder]
       chat[Chat Completions decoder and response encoder]
       messages[Anthropic Messages decoder and response encoder]
+      anthropicmodels[Anthropic model list: paging and response encoder]
     end
     subgraph shared[Model selection and execution]
       runtime[Execution runtime]
@@ -70,6 +79,7 @@ flowchart LR
     subgraph outbound[Outbound provider adapters]
       anthropic[Anthropic Messages]
       vertex[Claude on Vertex AI]
+      foundry[Claude on Microsoft Foundry: shared Anthropic adapter]
       openai[OpenAI Responses]
       compatible[OpenAI-compatible Chat Completions]
       bedrock[Amazon Bedrock Converse with SigV4]
@@ -78,11 +88,19 @@ flowchart LR
   end
   apis[Upstream model APIs]
   grafanaapi[Grafana API: Middleware resources]
+  issuerapi[Grafana legacy API: service accounts, roles and tokens]
   go --> host
   ts --> host
   chatclient --> host
   msgclient --> host
+  claude -->|Catalog discovery and inference with bearer token| host
   admin -->|Request health or open model suggestions| host
+  signedIn --> setup
+  setup --> catalogRead
+  setup -->|Key management with Grafana session and invoke access| host
+  setup -.->|User copies personal configuration| claude
+  host -->|Verified user only| keys
+  keys -->|Use the plugin issuer for the stack| issuerapi
   host --> health
   health -->|shared catalog checks| stack
   host --> discovery
@@ -95,6 +113,9 @@ flowchart LR
   host -->|namespace inference| pw
   host -->|namespace inference| chat --> runtime
   host -->|namespace inference| messages --> runtime
+  host -->|catalog model list| anthropicmodels
+  anthropicmodels -->|same listing as discovery| stack
+  anthropicmodels --> inventory
   host -->|catalog inference after parent and access checks| catalogIngress
   catalogIngress --> pw
   catalogIngress --> chat
@@ -119,6 +140,7 @@ flowchart LR
   byok -->|request service-account key| vertex
   routing --> anthropic --> apis
   routing --> vertex --> apis
+  routing -->|Listed operator targets only| foundry --> apis
   routing --> openai --> apis
   routing --> compatible --> apis
   routing -->|Operator workload or saved credentials| bedrock --> apis
@@ -136,17 +158,35 @@ production table matches the committed manifest: `GET {prefix}/config` and
 `POST {prefix}/v1/messages`. A request that matches no entry does no access,
 selection or provider work, and is labeled `unmatched`.
 
+The manifest declares a separate `coding-agent-keys` route for key management.
+Grafana checks catalog invoke permission before delivering the request. The
+Gateway requires a verified user and derives the account name from that user,
+not the request body. It calls Grafana's legacy API using the managed plugin
+account in the default org, or using a per-stack service credential exchanged
+after resolving the Cloud stack URL. Key management does not enter model
+selection or execution. A returned key is an ordinary Grafana service account
+token: the agent uses it at the Grafana app router, not directly at the plugin.
+The Grafana [Connect coding agent page](../guides/connect-coding-agents.md)
+uses the browser's Grafana session to list catalogs and, where issuance is
+available, manage the user's key. Otherwise it accepts only a manually supplied
+service account token. It holds the new or pasted token only on the page and
+produces copyable local configuration. The browser doesn't call model endpoints
+to verify the setup.
+Only the local agent calls model discovery and inference, using the token as
+its bearer credential. See [coding-agent keys](../guides/gateway-authentication.md#manage-a-coding-agent-key).
+
 The manifest also declares two kinds, `ModelCatalog` and `Middleware`. Grafana
 stores their objects, and catalog provider keys, itself, and asks the plugin's
 admission validators to accept or refuse each create and update. Under
 `.../modelcatalogs/{name}` the same route table serves `GET /config`,
-`POST /language-model`, `POST /v1/messages`, `POST /v1/chat/completions` and
-`POST /health` and `POST /available-models`.
+`GET /v1/models`, `POST /language-model`, `POST /v1/messages`,
+`POST /v1/chat/completions`, `POST /health` and `POST /available-models`.
 Grafana reads the catalog as the caller, runs the route's declared access check
 (`get` on the declared `modelcatalogs` subresource). The
 `aigateway:modelinvoker` role grants discovery and invocation;
 `aigateway:catalogwriter` grants health and provider inventory. Chat checks `modelcatalogs/chat-completions`
-even though its route tail is `v1/chat/completions`. Grafana then decrypts the
+even though its route tail is `v1/chat/completions`, and the Anthropic model
+list (`v1/models`) checks `modelcatalogs/config`, the check discovery declares. Grafana then decrypts the
 keys and passes the object, its resource
 version and the keys with the call. The Gateway checks that this parent is the
 catalog the path names before anything else, then decides catalog access. Its
@@ -175,7 +215,11 @@ Host failures use a closed set of categories (permission, internal, and BYOK
 discovery unsupported), which each adapter writes in its own format. Discovery
 is host-owned: the host lists the catalog for configured callers and returns the
 BYOK-discovery error for BYOK callers, and the adapter only projects the listed
-models into its document. The
+models into its document. The Anthropic model list is the one adapter that also
+takes the host's stack-catalog lister: it pages and encodes the listing that
+`config` uses, so Claude Code's `GET v1/models?limit=1000` gets the IDs `config`
+lists, plus an entry for each alias, from the same inventory cache. It does not
+redirect that request. The
 [host contract](../../ai-gateway/internal/host/doc.go) lists what an adapter
 supplies and what the host provides. The plugin host owns transport and any
 operational endpoints, so there are no separate listeners and no `/live`,
@@ -306,8 +350,10 @@ sequenceDiagram
    `only` and then moved to the front by `order`, with repeated models and
    destinations skipped and at most 8 attempts. Both catalogs try eligible
    direct-provider `instance/model` selectors only after listed lookup misses.
-   Operator Vertex stays listed-only; saved Vertex uses
-   `instance/anthropic/model`. Both the full selector and backend ID must fit
+   Operator Vertex and Foundry stay listed-only; saved Vertex uses
+   `instance/anthropic/model`. Foundry's `azure` routing slug and configured
+   Claude model ID describe the candidate; the native request uses its
+   deployment name, which is not used as normalized response identity. Both the full selector and backend ID must fit
    the shared public-ID rule. Unlisted candidates inherit neither Anthropic
    policies nor fallbacks from listed routes. The operator catalog reuses
    prebuilt listed candidates and builds only unlisted candidates retained by
@@ -325,9 +371,9 @@ sequenceDiagram
    service-account credential. No operator credential or deployment identity
    is used. Saved discovery can add qualified Vertex hints from observed rows with
    documented IDs at the saved location, after opt-in, shadow and blocklist
-   checks. Operator discovery does not probe Vertex, Bedrock Converse or Mantle. Providers that support
-   custom endpoints still require an entry in the operator's `custom_endpoints`
-   list before model construction.
+   checks. Operator discovery does not probe Vertex, Bedrock Converse, Mantle,
+   or Foundry. Stack-catalog providers that support custom endpoints still require an entry
+   in the operator's `custom_endpoints` list before model construction.
    Every selection names its
    source, `operator-catalog`,
    `stack-catalog` or `request-byok`. Invalid or unknown
@@ -369,7 +415,8 @@ sequenceDiagram
    fallback (`serverFallbacks`) policies and, on configured accounts, refuses
    caller container IDs, before its native I/O. Direct Anthropic request
    accounts forward native server-side fallback unchanged. Vertex does not
-   forward that option; the Gateway's ordered candidate fallback is separate.
+   forward that option. Foundry refuses active Anthropic server-side fallback
+   and skills. The Gateway's ordered candidate fallback is separate.
    An adapter converts common call
    options into its provider's HTTP request and converts the response back into
    SDK values. Native options remain provider-specific; not every candidate
@@ -462,6 +509,16 @@ or reuse an abandoned tool input ID. Native adapters still reject a finish
 with open blocks. Extension inspection and observation use the same call policy
 as the shared lifecycle validator. A finish rejected by that validator is not
 inspected; adapter-specific representation checks still run separately.
+
+ProviderWire also forwards a text block that a provider leaves open when it
+starts another one with a new ID, as the pinned Bedrock provider does for its
+imported JSON-tool fixtures. It adds no `text-end` for the earlier block. That
+ID stays reserved for the segment and accepts no further delta or end. The newer
+block must still end before a `finish` or response metadata, unless an
+`interrupted` finish discards it as described above. The rule
+applies to every provider and fallback candidate behind ProviderWire, never to
+the native Chat Completions and Messages adapters, and reasoning, tool and
+segment rules are unchanged.
 
 A provider error event can be followed by more content and a valid finish. It
 is different from a handler-terminal failure such as invalid ordering,

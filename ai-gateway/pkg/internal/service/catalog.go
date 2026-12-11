@@ -122,6 +122,8 @@ func buildOperatorCatalog(file config.File, providers map[string]config.Resolved
 				if providerConfig.Type == "bedrock-mantle" {
 					identity.AttemptProvider = model.Provider()
 				}
+			case config.AzureFoundryType:
+				candidate, identity, err = newFoundryCandidate(providerConfig, descriptor, client)
 			case "vertex":
 				candidate, identity, err = newVertexCandidate(providerConfig.Vertex, descriptor, vertex)
 			default:
@@ -227,6 +229,19 @@ func (c *Catalog) ResolveModel(ctx context.Context, id string) (catalog.Resolved
 }
 
 var errNilCandidate = errors.New("gateway service: constructing a candidate returned nil")
+
+func newFoundryCandidate(account config.ResolvedProvider, descriptor config.Primary, client *http.Client) (provider.LanguageModel, catalog.ConfiguredCandidate, error) {
+	if descriptor.Publisher != nil || descriptor.Skills != nil || descriptor.ServerFallbacks != nil {
+		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: Foundry provider %q is invalid", descriptor.Provider)
+	}
+	model, err := nativemodel.NewFoundry(nativemodel.Config{APIKey: account.APIKey, BaseURL: account.BaseURL}, descriptor.Model, descriptor.Deployment, client)
+	if err != nil {
+		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: constructing Foundry provider %q failed", descriptor.Provider)
+	}
+	guarded := nativeoptions.Model{LanguageModel: model, Validate: nativeoptions.Anthropic(nativeoptions.AnthropicPolicy{})}
+	candidate, identity := configuredCandidate(guarded, execution.Target{Type: execution.TargetAnthropic, ModelID: descriptor.Model}, model.Provider(), descriptor.Provider)
+	return candidate, identity, nil
+}
 
 func newVertexCandidate(account *config.ResolvedVertex, descriptor config.Primary, construct vertexConstructor) (provider.LanguageModel, catalog.ConfiguredCandidate, error) {
 	authConfigured := account != nil &&

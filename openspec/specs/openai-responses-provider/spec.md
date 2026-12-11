@@ -860,6 +860,50 @@ Subsequent assistant provider-executed calls/results SHALL retain Responses taxo
 - **WHEN** there is an active conversation or the web-search result is a synthetic execution denial, including a JSON output with `"type": "execution-denied"`
 - **THEN** the adapter SHALL omit the result without a replay warning
 
+### Requirement: OpenAI additional tools from function result history
+
+A tool-role function result SHALL use its part-level `additionalTools` list to select registered tools. When at least one tool resolves, it SHALL emit one developer `additional_tools` item immediately after its `function_call_output`. Typed and raw options SHALL behave alike. Replay SHALL NOT change request-level tools or local execution eligibility.
+
+#### Scenario: Active part namespace controls replay
+
+- **WHEN** an Azure request has result-part options in both namespaces
+- **THEN** an Azure list SHALL take precedence, including an explicitly empty list
+- **AND** the OpenAI list SHALL be used only when that field is absent in the active namespace, including when the active namespace value itself is null
+
+#### Scenario: Grouped parallel results preserve child positions
+
+- **WHEN** a conversation or previous-response continuation groups a complete parallel result set
+- **THEN** the single wrapper output SHALL be followed by one item for each child list that resolves to at least one definition, in child-index order
+- **AND** later occurrences of those child parts SHALL NOT emit duplicate items
+
+#### Scenario: Definitions have the result-history shape
+
+- **WHEN** a participating result supplies definitions
+- **THEN** the list SHALL accept function definitions with nonempty names and object parameters, custom definitions with nonempty names and optional text or regex/lark grammar formats, and namespace definitions with nonempty names, string descriptions and nonempty function-only child lists
+- **AND** malformed definitions, unknown definition or format fields, and null lists SHALL fail locally before HTTP
+- **AND** unrelated namespace fields SHALL NOT be validated by this option
+
+#### Scenario: History selects but does not redefine tools
+
+- **WHEN** a result selects a function, custom tool, or namespace registered by type and name for the current request
+- **THEN** the adapter SHALL send the registered schema, description, and applicable flags or custom format, not the values supplied in history
+- **AND** a namespace SHALL only contain eligible requested members, ordered as registered
+- **AND** duplicate resolved definitions within the same item SHALL be emitted once
+
+#### Scenario: Replay cannot expand the allowed tool set
+
+- **WHEN** history selects a tool or namespace member that is unregistered, excluded by the requested `allowedTools` names, or restricted to particular callers
+- **THEN** the adapter SHALL omit that selection, including omitting an entire namespace when `allowedTools` restricts the request
+- **AND** it SHALL apply the request's tool-name mapping to the requested `allowedTools` names before checking standalone replay entries, independently of top-level tool-choice preparation
+- **AND** it SHALL warn without emitting the omitted definition; unregistered names SHALL be reported together in a bounded warning
+- **AND** conflicting function `strict` or `defer_loading` settings in history SHALL produce a warning and keep the registered values
+
+#### Scenario: Other history paths do not apply the option
+
+- **WHEN** the history converter emits a native non-function output, replays an assistant result, or skips an approval-linked denial
+- **THEN** it SHALL NOT emit additional tools for that part
+- **AND** it SHALL NOT read this option from an output's provider options
+
 ### Requirement: OpenAI scalar result breakpoint precedence
 
 Scalar output-level cache breakpoints SHALL precede tool-result-part breakpoints in the active OpenAI/Azure namespace. Content-array output SHALL instead preserve ordered input_text/input_image/input_file elements and take cache breakpoints from each element, not result/output-level scalar options.
@@ -968,6 +1012,68 @@ Supported IDs SHALL be openai.web_search, openai.web_search_preview, openai.code
 
 - **WHEN** openai.code_interpreter and openai.file_search are declared with configured names runCode and searchFiles
 - **THEN** tools SHALL contain code_interpreter and file_search declarations with their corresponding bidirectional name mappings retained
+
+### Requirement: Code interpreter auto-container controls
+
+The Responses adapter SHALL accept optional `memoryLimit` and `networkPolicy` in `openai.code_interpreter` auto-container arguments. It SHALL keep omitted containers in auto mode and preserve named containers and supplied file IDs.
+
+#### Scenario: Configure auto-container resources
+
+- **WHEN** an auto container specifies a memory limit of `1g`, `4g`, `16g`, or `64g`
+- **THEN** the tool declaration SHALL emit `memory_limit` with that value
+- **AND** a supplied disabled policy SHALL emit `network_policy: {"type":"disabled"}`
+- **AND** a supplied allowlist policy SHALL emit `allowed_domains` and, only when provided, `domain_secrets`
+- **AND** explicitly supplied empty arrays SHALL be preserved
+
+#### Scenario: Reject malformed container controls
+
+- **WHEN** a provided container or supported control is malformed, a memory tier or policy discriminator is unknown, an allowlist lacks its domain array, or a domain secret lacks a string domain, name, or value
+- **THEN** both unary and streaming calls SHALL reject the request before HTTP without including argument values in the error
+
+### Requirement: Secure MCP tunnel addressing
+
+The Responses adapter SHALL accept `tunnelId` in `openai.mcp` arguments and emit it as `tunnel_id`. It SHALL require a string target and SHALL NOT require mutual exclusion between the legacy `serverUrl` and `connectorId` arguments.
+
+#### Scenario: Project a tunnel and preserve MCP configuration
+
+- **WHEN** an MCP declaration has a tunnel ID and no server URL or connector ID
+- **THEN** the request SHALL emit only `tunnel_id` for addressing
+- **AND** existing approval rules, filters, and credentials SHALL retain their request semantics
+
+#### Scenario: Validate target presence and combinations
+
+- **WHEN** no MCP target is present, a provided target is not a string, or a tunnel is combined with either legacy target
+- **THEN** the adapter SHALL reject the request before HTTP without including argument values
+- **AND** an explicitly supplied string, including an empty string, SHALL count as present
+
+#### Scenario: Validate a tunnel approval policy
+
+- **WHEN** a tunneled MCP declaration omits `requireApproval` or supplies an object with no recognized `never` field
+- **THEN** the declaration SHALL send `require_approval: "never"`
+- **AND** explicit `"always"` and `"never"` SHALL be sent unchanged
+- **AND** a supplied `never` object SHALL be sent as an object, mapping any `toolNames` string array to `tool_names` and preserving empty objects and arrays
+- **AND** additive object fields SHALL be ignored
+
+#### Scenario: Reject a malformed tunnel approval policy
+
+- **WHEN** a tunneled MCP declaration supplies a malformed approval policy, including explicit null, an unsupported string, or an invalid value in a recognized field
+- **THEN** unary and streaming calls SHALL reject it before HTTP without including argument values in the error
+- **AND** this validation SHALL NOT change the legacy URL or connector declaration paths
+
+### Requirement: Credential-safe hosted-tool diagnostics
+
+The adapter SHALL transmit configured code interpreter and Secure MCP credentials unchanged. On requests bearing these credentials, it SHALL omit raw captures, provider finish metadata, and untrusted API error details while retaining normalized outcomes, numeric usage, HTTP status, retryability, and validated retry hints. The SDK logger SHALL omit the credential fields from captured tool arguments before invoking its redactor.
+
+#### Scenario: Provider failure echoes a tool credential
+
+- **WHEN** HTTP, unary response, or stream failure diagnostics echo a credential from these hosted tool declarations
+- **THEN** API errors, response headers, raw stream parts, and finish diagnostics SHALL NOT expose the echoed value
+- **AND** requests lacking these credential fields SHALL keep their existing diagnostics
+
+#### Scenario: Request options add credential-bearing declarations
+
+- **WHEN** SDK request options add a supported credential-bearing declaration to the captured outgoing JSON body
+- **THEN** the same diagnostic protection SHALL apply
 
 ### Requirement: OpenAI ordinary forced-choice classification
 
@@ -1129,6 +1235,31 @@ Tool-call input strings that the OpenAI Responses adapter builds from structured
 #### Scenario: Local shell action field order
 - **WHEN** a local shell call completes
 - **THEN** its action SHALL serialize `type`, `command`, then any of `env`, `timeoutMs`, `user` and `workingDirectory`
+
+### Requirement: Streamed code interpreter and apply-patch arguments
+
+The adapter SHALL JSON-escape string fragments when building input deltas for
+code interpreter and apply-patch, including container IDs, patch call IDs and
+paths. For a consistent provider event sequence, the concatenated deltas SHALL
+decode to the same arguments as the final tool call. Nonempty code or diff
+fragments SHALL stream before the end of input.
+
+#### Scenario: Completion supplies the whole code or diff
+
+- **WHEN** an input starts but no nonempty code or diff delta arrives before the completion event supplies the field
+- **THEN** the adapter emits the escaped completed field before closing the input and publishing the call
+
+#### Scenario: Provider completion disagrees with earlier deltas
+
+- **WHEN** the provider supplies completed arguments that contradict already published fragments
+- **THEN** the completed provider value remains authoritative for the tool call
+- **AND** append-only input deltas are not replayed, repaired or treated as final arguments
+
+#### Scenario: Code interpreter completes before its output item
+
+- **WHEN** the code interpreter's code-completion event arrives before item completion
+- **THEN** the call uses that code and the container ID from item start, and the later item completion publishes the result without revising the call
+- **AND** if code completion is absent, item completion supplies the final code and, when present, the final container ID
 
 ### Requirement: Streaming finish reports the created response ID
 

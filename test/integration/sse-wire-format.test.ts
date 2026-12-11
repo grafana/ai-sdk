@@ -46,6 +46,29 @@ describe("SSE wire format", () => {
     expect(fullText).toBe("Hello, world!");
   });
 
+  it("assembles CR-delimited provider data without dispatching an incomplete final frame", async () => {
+    const res = await fetchScenario("provider-sse-framing");
+    expect(res.status).toBe(200);
+    const stream = parseJsonEventStream({ stream: res.body!, schema: uiMessageChunkSchema });
+    const chunks: UIMessageChunk[] = [];
+    for await (const part of stream) {
+      expect(part.success).toBe(true);
+      if (part.success) chunks.push(part.value);
+    }
+    expect(chunks.filter(chunk => chunk.type === "text-delta").map(chunk => chunk.delta)).toEqual(["日本 🌷"]);
+    expect(chunks).toContainEqual({ type: "finish", finishReason: "stop" });
+    expect(chunks.some(chunk => chunk.type === "error")).toBe(false);
+
+    let last: UIMessage | undefined;
+    for await (const message of readUIMessageStream({
+      stream: ReadableStream.from(chunks),
+      terminateOnError: true,
+    })) {
+      last = message;
+    }
+    expect(last?.parts).toContainEqual({ type: "text", text: "日本 🌷", state: "done" });
+  });
+
   it("applies step metadata before forwarding finish-step", async () => {
     const res = await fetchScenario("finish-step-metadata");
     expect(res.status).toBe(200);

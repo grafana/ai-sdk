@@ -8,14 +8,17 @@
     "upgrade-baseline": "node upgrade-baseline.mjs",
     "coverage-inventory": "tsx coverage-inventory.mts",
     "provider-shape": "tsx provider-shape.mts",
-    "test:baseline": "tsx --test validate-baseline.test.mts upgrade-baseline.test.mjs upgrade-target.test.mjs bedrock-schema-generation.test.mjs common.test.mts fixture-inventory.test.mts provider-shape.test.mts record.test.mts partial-output-equality.test.mts web-tool-arguments.test.mts",
+    "test:baseline": "tsx --test validate-baseline.test.mts upgrade-baseline.test.mjs upgrade-target.test.mjs bedrock-schema-generation.test.mjs common.test.mts fixture-inventory.test.mts provider-shape.test.mts record.test.mts partial-output-equality.test.mts web-tool-arguments.test.mts data-url.test.mts sse-capture.test.mts",
     "test:ci": "tsx --test ci-workflow.test.mts",
+    "test:gateway": "tsx --test gateway-*.test.mts generate.test.mts scenario.test.mts replay.test.mts",
+    "gateway": "tsx gateway.mts",
     "generate": "tsx generate.mts",
     "record": "tsx record.mts"
   },
   "dependencies": {
     "@ai-sdk/amazon-bedrock": "5.0.155",
     "@ai-sdk/anthropic": "4.0.115",
+    "@ai-sdk/gateway": "4.0.163",
     "@ai-sdk/google-vertex": "5.0.155",
     "@ai-sdk/openai": "4.0.130",
     "@ai-sdk/openai-compatible": "3.0.100",
@@ -23,6 +26,7 @@
     "@ai-sdk/provider-utils": "5.0.88",
     "@smithy/eventstream-codec": "4.5.2",
     "ai": "7.1.1",
+    "ajv": "8.20.0",
     "yaml": "^2.7.0",
     "zod": "4.6.7"
   },

@@ -157,3 +157,31 @@ func TestStream_ProgrammaticToolCalling(t *testing.T) {
 	assert.JSONEq(t, `{"itemId":"function_item","caller":{"type":"program","callerId":"call_program"}}`, string(calls[1].ProviderMetadata["openai"]))
 	assert.JSONEq(t, `{"result":"done","status":"completed"}`, string(calls[2].Result))
 }
+
+// A function the caller declares may share a hosted tool's name. Its calls
+// and results replay as function items: as a tool_search_call, the call would
+// have no arguments and the API would refuse the request.
+func TestBuildParams_FunctionNamedToolSearchReplaysAsFunctionCall(t *testing.T) {
+	call := provider.ToolCallPart("call_search", "tool_search", json.RawMessage(`{"query":"datasources"}`))
+	result := provider.ToolResultPart("call_search", "tool_search", &provider.ToolResultOutput{
+		Type: provider.ToolOutputJSON,
+		JSON: json.RawMessage(`{"tools":[{"name":"datasource_query"}]}`),
+	})
+	body, warnings := buildBody(t, "gpt-5.6", provider.CallOptions{
+		Prompt: []provider.Message{
+			provider.UserText("Find the datasource tools"),
+			provider.NewAssistantMessage(call),
+			provider.NewToolMessage(result),
+		},
+		Tools: []provider.Tool{{Type: provider.ToolTypeFunction, Name: "tool_search", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+	})
+	assert.Empty(t, warnings)
+	input := body["input"].([]any)
+	require.Len(t, input, 3)
+	assert.Equal(t, map[string]any{
+		"type": "function_call", "call_id": "call_search", "name": "tool_search", "arguments": `{"query":"datasources"}`,
+	}, input[1])
+	assert.Equal(t, map[string]any{
+		"type": "function_call_output", "call_id": "call_search", "output": `{"tools":[{"name":"datasource_query"}]}`,
+	}, input[2])
+}

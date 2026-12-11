@@ -69,15 +69,24 @@ type Model struct {
 
 // Primary maps one public model to a named provider and backend model ID.
 type Primary struct {
-	Provider  string           `yaml:"provider"`
-	Model     string           `yaml:"model"`
-	Publisher *VertexPublisher `yaml:"publisher,omitempty"`
+	Provider   string           `yaml:"provider"`
+	Model      string           `yaml:"model"`
+	Deployment string           `yaml:"deployment,omitempty"`
+	Publisher  *VertexPublisher `yaml:"publisher,omitempty"`
 	// ServerFallbacks allows Anthropic server-side fallback for this
 	// candidate. Without it, the candidate refuses server-side fallback.
 	ServerFallbacks *ServerFallbacks `yaml:"serverFallbacks,omitempty"`
 	// Skills lists the Anthropic container skills callers of this candidate
 	// may request. Without it, the candidate refuses every skill.
 	Skills *SkillsPolicy `yaml:"skills,omitempty"`
+}
+
+// DestinationModel returns the model name sent to the backend.
+func (p Primary) DestinationModel() string {
+	if p.Deployment != "" {
+		return p.Deployment
+	}
+	return p.Model
 }
 
 // ServerFallbacks is the operator policy for Anthropic server-side fallback
@@ -120,7 +129,10 @@ func ParseModelCatalog(document string) (File, error) {
 	if err := validateBedrockProviderFields(node.Content[0]); err != nil {
 		return File{}, err
 	}
-	if err := validatePublisherYAML(node.Content[0]); err != nil {
+	if err := validateFoundryProviderYAML(yamlField(node.Content[0], "providers")); err != nil {
+		return File{}, err
+	}
+	if err := validateTargetYAML(node.Content[0]); err != nil {
 		return File{}, err
 	}
 	decoder := yaml.NewDecoder(strings.NewReader(document))
@@ -173,6 +185,11 @@ func (file File) validate(operator bool) error {
 				return err
 			}
 			continue
+		case AzureFoundryType:
+			if err := validateFoundryProvider(name, provider, operator); err != nil {
+				return err
+			}
+			continue
 		case "anthropic", "openai":
 			if provider.ProviderName != "" {
 				return fmt.Errorf("config: providers.%s.providerName is only supported for openai-compatible providers", name)
@@ -215,7 +232,7 @@ func (file File) validate(operator bool) error {
 		default:
 			supported := "anthropic, bedrock, openai, openai-compatible or vertex"
 			if operator {
-				supported = "anthropic, bedrock, bedrock-mantle, openai, openai-compatible or vertex"
+				supported = "anthropic, azure-foundry, bedrock, bedrock-mantle, openai, openai-compatible or vertex"
 			}
 			return fmt.Errorf("config: providers.%s.type %q is unsupported (want %s)", name, provider.Type, supported)
 		}
@@ -356,6 +373,12 @@ func (file File) ResolveProviderSecrets(lookupEnv LookupEnv) (map[string]Resolve
 				return nil, err
 			}
 			resolved[name] = ResolvedProvider{Type: provider.Type, Region: provider.Region}
+		case AzureFoundryType:
+			account, err := resolveFoundryProvider(name, provider, lookup)
+			if err != nil {
+				return nil, err
+			}
+			resolved[name] = account
 		case "anthropic", "openai", "openai-compatible":
 			if strings.TrimSpace(provider.APIKeyEnv) == "" {
 				return nil, fmt.Errorf("config: providers.%s.apiKeyEnv is required", name)

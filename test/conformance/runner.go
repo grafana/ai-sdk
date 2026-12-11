@@ -26,6 +26,7 @@ import (
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/grafana/ai-sdk/schema"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
@@ -791,7 +792,7 @@ type ReplayServer struct {
 }
 
 func replayInputFiles(dir string, operation Operation) ([]string, error) {
-	const single = "input.chunks.txt"
+	suffix := ".chunks.txt"
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -799,12 +800,16 @@ func replayInputFiles(dir string, operation Operation) ([]string, error) {
 	var names []string
 	for _, entry := range entries {
 		name := entry.Name()
-		isStreamInput := strings.HasPrefix(name, "input") && strings.HasSuffix(name, ".chunks.txt")
+		isRawSSE := strings.HasPrefix(name, "input") && strings.HasSuffix(name, ".sse")
+		isStreamInput := isRawSSE || (strings.HasPrefix(name, "input") && strings.HasSuffix(name, ".chunks.txt"))
 		if name != replayUnaryInput && !isStreamInput {
 			continue
 		}
 		if !entry.Type().IsRegular() {
 			return nil, fmt.Errorf("replay input %s is not a regular file", filepath.Join(dir, name))
+		}
+		if isRawSSE {
+			suffix = ".sse"
 		}
 		names = append(names, name)
 	}
@@ -821,6 +826,7 @@ func replayInputFiles(dir string, operation Operation) ([]string, error) {
 	if hasUnary {
 		return nil, fmt.Errorf("stream replay cannot include %s", replayUnaryInput)
 	}
+	single := "input" + suffix
 	if slices.Contains(names, single) {
 		if len(names) != 1 {
 			return nil, fmt.Errorf("%s cannot be combined with other replay inputs: %v", single, names)
@@ -832,7 +838,7 @@ func replayInputFiles(dir string, operation Operation) ([]string, error) {
 	}
 	ordered := make([]string, len(names))
 	for i := range ordered {
-		name := fmt.Sprintf("input-%d.chunks.txt", i+1)
+		name := fmt.Sprintf("input-%d%s", i+1, suffix)
 		if !slices.Contains(names, name) {
 			return nil, fmt.Errorf("numbered replay inputs must be contiguous: missing %s (found %v)", name, names)
 		}
@@ -858,6 +864,12 @@ func NewReplayServerWithFraming(fixtureDir string, providerName string, framing 
 	}
 	if framing == nil {
 		framing = SSEFraming{}
+	}
+	if strings.HasSuffix(names[0], ".sse") {
+		if _, ok := framing.(SSEFraming); !ok {
+			return nil, fmt.Errorf("%s replay does not support raw SSE inputs", providerName)
+		}
+		framing = rawSSEFraming{}
 	}
 	rs := &ReplayServer{providerName: providerName, framing: framing}
 	for _, name := range names {
@@ -1074,9 +1086,9 @@ func normalizeBetaHeader(value string) string {
 // --- Test Case Discovery ---
 
 type TestCase struct {
-	Name     string
-	Dir      string
-	Provider string
+	Name     string `json:"name"`
+	Dir      string `json:"dir"`
+	Provider string `json:"provider"`
 }
 
 func conformanceIDGenerator(prefix string) func() string {
@@ -1164,81 +1176,33 @@ func RunTestCaseWithServer(t *testing.T, tc TestCase, factory ProviderFactory, s
 	model, err := factory(ts.BaseURL, cfg)
 	require.NoError(t, err, "creating provider")
 
-	tools, err := cfg.BuildToolSet()
-	require.NoError(t, err, "building tools")
-
-	providerOpts, err := cfg.BuildProviderOptions()
-	require.NoError(t, err, "building provider options")
-
-	responseFormat, err := cfg.BuildResponseFormat()
-	require.NoError(t, err, "building response format")
-
-	prompt := cfg.Prompt
-	if prompt == "" {
-		prompt = "test"
-	}
-
-	var messages []provider.Message
-	if len(cfg.UIMessages) > 0 {
-		uiMessages, err := cfg.BuildUIMessages()
-		require.NoError(t, err, "building UI messages")
-		messages, err = aisdk.ConvertToModelMessages(uiMessages, aisdk.WithTools(tools))
-		require.NoError(t, err, "converting UI messages")
-	} else {
-		messages, err = cfg.BuildMessages(prompt)
-		require.NoError(t, err, "building messages")
-	}
-
+	var expectedGenerate []byte
 	if cfg.Operation == OperationGenerate {
-		runGenerateTestCase(t, tc, cfg, ts, inputFiles, model, messages, providerOpts, responseFormat)
+		expectedGenerate = loadExpectedGenerate(t, tc)
+	}
+	result, err := ExecuteScenario(t.Context(), cfg, tc.Provider, model)
+	require.NoError(t, err, "executing scenario")
+	if cfg.Operation == OperationGenerate {
+		assertReplayRequests(t, tc, ts, inputFiles)
+		compareGenerateResult(t, tc, expectedGenerate, result)
 		return
 	}
-
-	out, err := cfg.BuildOutput()
-	require.NoError(t, err, "building output")
-	stopConditions := []aisdk.StopCondition{aisdk.StepCountIs(cfg.StopWhenStepCount)}
-	streamOpts := cfg.buildStreamOptions(messages, tools, providerOpts, stopConditions, out, responseFormat)
-	if cfg.MaxRetries != nil {
-		streamOpts = append(streamOpts, aisdk.WithMaxRetries(*cfg.MaxRetries))
-	}
-	var recorder *recordingModel
-	if providerPartsProviders[tc.Provider] {
-		recorder = newRecordingModel(model)
-		model = recorder
-	}
-	result := aisdk.StreamText(t.Context(), model, streamOpts...)
-
-	uiStream := result.ToUIMessageStream(cfg.BuildUIMessageStreamOptions()...)
-
-	var actual []map[string]any
-	for chunk := range uiStream {
-		data, err := json.Marshal(chunk)
-		require.NoError(t, err, "marshaling chunk")
-
-		var parsed map[string]any
-		require.NoError(t, json.Unmarshal(data, &parsed), "parsing marshaled chunk")
-		actual = append(actual, parsed)
-	}
+	actual := result.Chunks
 
 	expected, err := LoadExpected(filepath.Join(tc.Dir, "expected.jsonl"))
 	require.NoError(t, err, "loading expected output")
 
 	assertReplayRequests(t, tc, ts, inputFiles)
 	if cfg.ExpectStreamError {
-		require.Error(t, result.Err(), "expected stream error")
+		require.NotEmpty(t, result.Error, "expected stream error")
 	} else {
-		require.NoError(t, result.Err(), "stream error")
+		require.Empty(t, result.Error, "stream error")
 	}
 	CompareChunks(t, expected, actual)
 
 	expectedUsagePath := filepath.Join(tc.Dir, "expected-usage.json")
 	if expectedUsage, readErr := os.ReadFile(expectedUsagePath); readErr == nil {
-		steps := result.Steps()
-		actualUsage := make([]provider.Usage, len(steps))
-		for i, step := range steps {
-			actualUsage[i] = step.Usage
-		}
-		actualJSON, err := json.Marshal(actualUsage)
+		actualJSON, err := json.Marshal(result.Usage)
 		require.NoError(t, err, "marshaling actual usage")
 		require.JSONEq(t, string(expectedUsage), string(actualJSON), "usage mismatch")
 	} else if !os.IsNotExist(readErr) {
@@ -1249,22 +1213,22 @@ func RunTestCaseWithServer(t *testing.T, tc TestCase, factory ProviderFactory, s
 	if cfg.ExpectOutputValidationError {
 		_, err := os.Stat(expectedObjectPath)
 		require.ErrorIs(t, err, os.ErrNotExist, "expected-object.json must be absent when output validation fails")
-		require.Nil(t, result.OutputValue(), "unexpected parsed structured output")
+		require.Nil(t, result.Object, "unexpected parsed structured output")
 		var validationError *jsonschema.ValidationError
-		require.ErrorAs(t, result.OutputError(), &validationError, "expected output schema validation error")
+		require.ErrorAs(t, result.outputErr, &validationError, "expected output schema validation error")
 	} else {
 		expectedObj, present, err := loadExpectedOutputObject(expectedObjectPath, cfg.AssertOutputValue)
 		require.NoError(t, err)
 		if cfg.AssertOutputValue {
-			require.NoError(t, result.OutputError(), "parsed structured output")
+			require.NoError(t, result.outputErr, "parsed structured output")
 		}
 		if present {
-			compareOutputObject(t, expectedObj, result.OutputValue(), actual, cfg.AssertOutputValue)
+			compareOutputObject(t, expectedObj, result.Object, actual, cfg.AssertOutputValue)
 		}
 	}
 
-	if recorder != nil {
-		assertProviderParts(t, tc, recorder)
+	if providerPartsProviders[tc.Provider] {
+		assertProviderParts(t, tc, result.ProviderParts)
 	}
 }
 
@@ -1276,50 +1240,20 @@ type generateResultSnapshot struct {
 	Warnings         []provider.Warning             `json:"warnings,omitempty"`
 }
 
-func runGenerateTestCase(
-	t *testing.T,
-	tc TestCase,
-	cfg *Config,
-	ts *TestServer,
-	inputFiles []string,
-	model provider.LanguageModel,
-	messages []provider.Message,
-	providerOpts []provider.ProviderOption,
-	responseFormat *provider.ResponseFormat,
-) {
+func loadExpectedGenerate(t *testing.T, tc TestCase) []byte {
 	t.Helper()
-
 	expectedPath := filepath.Join(tc.Dir, "expected-generate.json")
 	expectedJSON, err := os.ReadFile(expectedPath)
 	require.NoError(t, err, "loading expected generate result %s; run `mise run generate-conformance`", expectedPath)
+	return expectedJSON
+}
 
-	if cfg.System != "" {
-		messages = append(
-			[]provider.Message{provider.NewSystemMessage(cfg.System)},
-			messages...,
-		)
-	}
-	callOpts := provider.CallOptions{
-		Prompt:          messages,
-		ResponseFormat:  responseFormat,
-		Headers:         cfg.Headers,
-		ProviderOptions: provider.BuildProviderOptions(providerOpts...),
-	}
-
-	result, err := model.DoGenerate(t.Context(), callOpts)
-	assertReplayRequests(t, tc, ts, inputFiles)
-	require.NoError(t, err, "generate error")
-
-	actual := generateResultSnapshot{
-		Content:          result.Content,
-		FinishReason:     result.FinishReason,
-		Usage:            result.Usage,
-		ProviderMetadata: result.ProviderMetadata,
-		Warnings:         result.Warnings,
-	}
-	actualJSON, err := json.Marshal(actual)
+func compareGenerateResult(t *testing.T, tc TestCase, expectedJSON []byte, result ScenarioResult) {
+	t.Helper()
+	require.Empty(t, result.Error, "generate error")
+	actualJSON, err := json.Marshal(result.Generate)
 	require.NoError(t, err, "marshaling generate result")
-	require.JSONEq(t, string(expectedJSON), string(actualJSON), "generate result mismatch: %s", expectedPath)
+	require.JSONEq(t, string(expectedJSON), string(actualJSON), "generate result mismatch: %s", filepath.Join(tc.Dir, "expected-generate.json"))
 }
 
 func assertReplayRequests(t *testing.T, tc TestCase, ts *TestServer, inputFiles []string) {
@@ -1545,7 +1479,10 @@ func normalizeNoSuchToolErrorText(chunks []map[string]any) []map[string]any {
 // in both slices (see normalizeConcurrentToolOutputs) and the available-tool
 // list of unavailable tool errors (see normalizeNoSuchToolErrorText). Chunk
 // indexes in failure messages refer to the sorted order.
-func CompareChunks(t *testing.T, expected, actual []map[string]any) {
+func CompareChunks(t interface {
+	assert.TestingT
+	Helper()
+}, expected, actual []map[string]any) {
 	t.Helper()
 
 	expected = normalizeNoSuchToolErrorText(normalizeConcurrentToolOutputs(expected))
@@ -1559,15 +1496,18 @@ func CompareChunks(t *testing.T, expected, actual []map[string]any) {
 	for i := 0; i < minLen; i++ {
 		expJSON, _ := json.MarshalIndent(expected[i], "", "  ")
 		actJSON, _ := json.MarshalIndent(actual[i], "", "  ")
-		require.Equalf(t, expected[i], actual[i],
+		assert.Equalf(t, expected[i], actual[i],
 			"chunk %d mismatch\nexpected:\n%s\nactual:\n%s", i, expJSON, actJSON)
 	}
 
-	require.Equalf(t, len(expected), len(actual),
+	assert.Equalf(t, len(expected), len(actual),
 		"chunk count mismatch: expected %d, got %d", len(expected), len(actual))
 }
 
-func CompareRequestSnapshots(t *testing.T, expected, actual []RequestSnapshot) {
+func CompareRequestSnapshots(t interface {
+	assert.TestingT
+	Helper()
+}, expected, actual []RequestSnapshot) {
 	t.Helper()
 
 	minLen := len(expected)
@@ -1576,18 +1516,17 @@ func CompareRequestSnapshots(t *testing.T, expected, actual []RequestSnapshot) {
 	}
 
 	for i := 0; i < minLen; i++ {
-		require.Equalf(t, expected[i].Method, actual[i].Method, "request %d method mismatch", i)
-		require.Equalf(t, expected[i].Path, actual[i].Path, "request %d path mismatch", i)
-		require.Equalf(t, expected[i].Headers, actual[i].Headers, "request %d headers mismatch", i)
+		assert.Equalf(t, expected[i].Method, actual[i].Method, "request %d method mismatch", i)
+		assert.Equalf(t, expected[i].Path, actual[i].Path, "request %d path mismatch", i)
+		assert.Equalf(t, expected[i].Headers, actual[i].Headers, "request %d headers mismatch", i)
 
 		if !requestBodiesEqual(expected[i], actual[i]) {
 			expJSON, _ := json.MarshalIndent(expected[i].Body, "", "  ")
 			actJSON, _ := json.MarshalIndent(actual[i].Body, "", "  ")
-			require.FailNowf(t, "request body mismatch",
-				"request %d body mismatch\nexpected:\n%s\nactual:\n%s", i, expJSON, actJSON)
+			t.Errorf("request %d body mismatch\nexpected:\n%s\nactual:\n%s", i, expJSON, actJSON)
 		}
 	}
 
-	require.Equalf(t, len(expected), len(actual),
+	assert.Equalf(t, len(expected), len(actual),
 		"request count mismatch: expected %d, got %d", len(expected), len(actual))
 }

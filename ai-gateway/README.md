@@ -1,8 +1,9 @@
 # Grafana AI Gateway
 
 Grafana AI Gateway is a Grafana app that gives your applications one API for
-models from Anthropic, Amazon Bedrock Converse and Mantle, OpenAI and OpenAI-compatible providers. You publish
-models under stable names, with aliases and fallbacks, and keep provider keys
+models from Anthropic, Amazon Bedrock Converse and Mantle, Microsoft Foundry,
+OpenAI and OpenAI-compatible providers. You publish models under stable names,
+with aliases and fallbacks, and keep provider keys
 in Grafana's configuration. Applications call the Gateway through your Grafana
 instance with a Grafana credential, using the
 [Go client](../docs/providers/grafana-gateway.md) or the Vercel AI SDK Gateway
@@ -15,9 +16,8 @@ client.
   this on Grafana's nightly image.
 - The `appplugins.loadAppManifest`, `appplugins.registerAPIServer` and
   `grafana.useRouterMiddleware` feature toggles. The last one is experimental.
-- The plugin is published only to the dev plugin catalog for Grafana Cloud.
-  For other Grafana instances, build it from this directory and allow it as an
-  unsigned plugin.
+- For self-hosted Grafana, build the plugin from this repository and allow it
+  as an unsigned plugin.
 
 ## Install
 
@@ -152,6 +152,15 @@ workload credentials. Mantle is operator-only: no BYOK, saved catalogs, bearer
 keys, custom endpoints or unlisted selection. It works through ProviderWire V4
 and both existing native protocol subsets; the Gateway does not expose a
 Responses endpoint. See [Mantle configuration and IAM prerequisites](../docs/providers/grafana-gateway.md#configure-an-operator-bedrock-mantle-model).
+
+### Configure Claude on Microsoft Foundry
+
+Add a named `azure-foundry` instance with an HTTPS `baseURL` and an
+`apiKeyEnv` reference. Listed primary or fallback targets specify both the
+canonical Claude `model` and its Foundry `deployment` name. See
+[Foundry configuration and limits](../docs/providers/grafana-gateway.md#configure-claude-on-microsoft-foundry).
+Foundry is operator-only and API-key-only; it does not support unlisted
+models, Entra identity, request BYOK, or saved stack catalogs.
 
 ### Allow Anthropic server-side fallbacks
 
@@ -415,6 +424,10 @@ for example
 - For an [OpenAI client](../docs/guides/openai-chat-completions.md), append
   `/v1` to the catalog base URL so the SDK calls
   `POST .../modelcatalogs/{name}/v1/chat/completions`.
+- For an [Anthropic client or Claude Code](../docs/guides/anthropic-messages.md),
+  use the catalog URL as the base URL. The client calls
+  `POST .../modelcatalogs/{name}/v1/messages`, and lists the catalog's models
+  with `GET .../modelcatalogs/{name}/v1/models`.
 
 - Editors and Admins can list and call catalog models (`aigateway:modelinvoker`).
   Viewers can read catalogs but not call them, and anonymous access can't
@@ -530,18 +543,25 @@ limit, so that the Go runtime frees memory before the container runs out.
 
 ## Develop locally
 
-From the repository root, build the plugin and start Grafana on
-<http://localhost:3000> with a development catalog:
+From the repository root, build the plugin:
 
 ```bash
 mise run build-ai-gateway-plugin
-export ANTHROPIC_API_KEY=...        # optional; needed only to call models
-pnpm --filter ./ai-gateway server
 ```
 
-Grafana runs the nightly image that the end-to-end tests use, pinned by digest
-in `docker-compose.yaml`, because the plugin needs features that only recent
-nightlies have. Set `GRAFANA_VERSION` to another tag to try it.
+Then choose which Grafana to run with the development catalog:
+
+- **OSS (default):** Run `mise run serve-ai-gateway` and open
+  <http://localhost:3000>. This uses the same pinned nightly as the end-to-end
+  tests. Set `GRAFANA_VERSION` to try another tag.
+- **Enterprise:** Set `GRAFANA_LICENSE_TOKEN` to your Grafana Enterprise license
+  in the environment, then run `mise run serve-ai-gateway-enterprise`. The task
+  reads the root URL from the license; open that URL in your browser. Use a
+  license for your local Grafana instance. Do not commit the license or put it
+  in command arguments.
+
+Both tasks use the same ports. Stop the running stack before switching.
+Set `ANTHROPIC_API_KEY` if you want to call models.
 
 Any Anthropic API key works. Create one with your own Anthropic account or
 organization; this repository does not provide one. The automated tests use a
@@ -556,7 +576,8 @@ Then work from `ai-gateway/`:
 | `provisioning/grafana.ini` or `provisioning/aigateway/models.yaml` | `docker compose restart grafana` |
 
 The Gateway refuses Grafana's anonymous sign-in. Create a service account token
-to call it:
+to call it. For Enterprise, replace `http://localhost:3000` with the licensed
+root URL without the final slash:
 
 ```bash
 grafana=http://localhost:3000

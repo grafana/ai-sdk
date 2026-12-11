@@ -29,6 +29,7 @@ sources = [
   "ai-gateway/package.json",
   "ai-gateway/test/providerwire-v4/package.json",
   "ai-gateway/test/openai-chat-completions-adapter/package.json",
+  "ai-gateway/test/openai-responses-codec/package.json",
 ]
 outputs = ["node_modules/.modules.yaml"]
 run = "pnpm install --frozen-lockfile"
@@ -75,6 +76,16 @@ rm -rf ai-gateway/dist
 pnpm --filter ./ai-gateway build
 (cd ai-gateway && mage -v buildPlugin)
 """
+
+[tasks.serve-ai-gateway]
+description = "Run the local AI Gateway plugin in Grafana OSS"
+dir = "ai-gateway"
+run = "docker compose up --build"
+
+[tasks.serve-ai-gateway-enterprise]
+description = "Run the local AI Gateway plugin in Grafana Enterprise"
+dir = "ai-gateway"
+run = "python scripts/serve-enterprise.py"
 
 [tasks.generate-ai-gateway-kinds]
 description = "Generate the AI Gateway app manifest and kind types from the CUE kinds"
@@ -431,6 +442,37 @@ mise run typecheck-conformance
 cd test/conformance && GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" go test -tags conformance -v ./...
 """
 
+[tasks.test-conformance-gateway-harness]
+description = "Test gateway conformance infrastructure without Docker"
+run = """
+mise run typecheck-conformance
+(cd test/conformance && GOWORK=off GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" go test -tags conformance ./...)
+cd test && pnpm --filter @ai-sdk/conformance-tools test:gateway
+"""
+
+[tasks.test-conformance-gateway-vertex]
+description = "Replay shared Claude fixtures through the native Vertex Gateway route"
+run = """
+mise deps install --only test
+cd ai-gateway/test/providerwire-v4 && GATEWAY_REQUIRE_VERTEX_WITNESS=1 pnpm exec tsx --test --test-name-pattern='Vertex shared fixture replay' gateway-command.test.ts
+"""
+
+[tasks.test-conformance-gateway]
+description = "Run the full conformance matrix through the AI Gateway plugin in one Grafana stack"
+run = """
+: "${GRAFANA_VERSION:?set GRAFANA_VERSION to the Grafana image tag pinned for the plugin end-to-end tests}"
+mise deps install --only test
+plugin_dir="${AI_GATEWAY_PLUGIN_DIR:-}"
+if [ -z "$plugin_dir" ]; then
+  mise run build-ai-gateway-plugin
+  plugin_dir=ai-gateway/dist
+fi
+set -- --plugin-dir "$(cd "$plugin_dir" && pwd)" --grafana-image "grafana/${GRAFANA_IMAGE:-grafana}:$GRAFANA_VERSION"
+if [ -n "${SCENARIO:-}" ]; then set -- "$@" --scenario "$SCENARIO"; fi
+if [ -n "${CLIENT:-}" ]; then set -- "$@" --client "$CLIENT"; fi
+cd test && pnpm --filter @ai-sdk/conformance-tools gateway "$@"
+"""
+
 [tasks.parity-check]
 description = "Run upstream parity baseline validation and conformance"
 run = """
@@ -509,4 +551,13 @@ bash ai-gateway/scripts/build-command-contract.sh "$AI_SDK_CHAT_CONTRACT_BIN_DIR
 (cd ai-gateway && GOWORK=off GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" go test -v -race -count=1 ./test/openai-chat-completions-adapter)
 pnpm --filter @ai-sdk/openai-chat-completions-adapter-contract typecheck
 pnpm --filter @ai-sdk/openai-chat-completions-adapter-contract test
+"""
+
+[tasks.test-openai-responses-codec]
+description = "Compare recorded OpenAI Responses inputs directly and through the codec with official OpenAI Go and TypeScript clients"
+run = """
+mise deps install --only test
+(cd ai-gateway && GOWORK=off GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" go test -race ./test/openai-responses-codec/...)
+pnpm --filter @ai-sdk/openai-responses-codec-contract typecheck
+pnpm --filter @ai-sdk/openai-responses-codec-contract test
 """
