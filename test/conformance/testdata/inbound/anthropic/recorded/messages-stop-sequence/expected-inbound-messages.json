@@ -1,0 +1,72 @@
+{
+  "reference": {
+    "client": "anthropic-node",
+    "version": "1.14.0"
+  },
+  "inputs": {
+    "config.yaml": "0a15904ab6a05ff30f57318f1963fa34b155ed645f57dceda9b24d3e531ae504",
+    "input.response.json": "3878d7f2eae366c3db6120557c7e3447767f8f48afc9cb4da776cbb5f9662a31",
+    "recorded-requests.jsonl": "aa6c05b804a387c4cad19575f7fee845be0fe336ff2b39126c4ebf30491921e8",
+    "recorded-sdk.json": "2df94a80c19917f3ed874549b44f2739f528d566512f35783c4731e8fab1aa40",
+    "recording.json": "566d3d6020fb9c4365275bd284fc8b1025cfe44c25ddda176a132e225a187baa"
+  },
+  "capture": {
+    "completed": true,
+    "message": {
+      "model": "claude-haiku-4-5-20251001",
+      "id": "msg_011ChrhTHzaWUyufPiLSqYZp",
+      "role": "assistant",
+      "stopReason": "stop_sequence",
+      "stopSequence": "END_BOOKMARK",
+      "usage": [
+        24,
+        23,
+        0,
+        0
+      ],
+      "content": [
+        {
+          "type": "text",
+          "text": "A bookmark is a useful tool that helps readers quickly return to their place in a book.\n"
+        }
+      ]
+    },
+    "events": [],
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/messages",
+        "credential": "bearer",
+        "status": 200,
+        "model": "claude-haiku-4-5-20251001"
+      }
+    ]
+  },
+  "nativeRequest": {
+    "method": "POST",
+    "path": "/v1/messages",
+    "headers": {
+      "anthropic-version": "2023-06-01",
+      "authorization": "<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "claude-haiku-4-5-20251001",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Write a short sentence about a bookmark. Then append the marker END_BOOKMARK."
+            }
+          ]
+        }
+      ],
+      "max_tokens": 64,
+      "stop_sequences": [
+        "END_BOOKMARK"
+      ]
+    }
+  }
+}

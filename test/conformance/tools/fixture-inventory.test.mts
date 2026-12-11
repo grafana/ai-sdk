@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { checkFixtureEvidence, checkProviderInventories } from "./coverage-inventory.mts";
 import { listProviderInputFiles } from "./fixture-inventory.mts";
+import { messagesExpectedFile, readMessagesExpectation } from "./gateway-messages-fixtures.mts";
 
 test("lists provider inputs recursively, including orphan directories", () => {
   const root = mkdtempSync(join(tmpdir(), "fixture-inventory-"));
@@ -73,6 +74,65 @@ test("audits recorded inbound evidence without direct-provider golden names", as
   const rejected = checkFixtureEvidence(root, version);
   assert.equal(rejected.inboundCount, 0);
   assert.match(rejected.errors.join("\n"), /recorded is a symlink in the inbound acquisition path/);
+});
+
+test("audit treats config-only Messages as a missing acquisition, not an unknown profile or a passing row", t => {
+  const root = mkdtempSync(join(tmpdir(), "inbound-messages-audit-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const chat = "testdata/inbound/openai-compatible/recorded/chat-text";
+  cpSync(join(import.meta.dirname, "..", chat), join(root, chat), { recursive: true });
+  const path = join(root, "testdata/inbound/anthropic/recorded/messages-pending");
+  mkdirSync(path, { recursive: true });
+  writeFileSync(join(path, "config.yaml"), 'model: claude-haiku-4-5-20251001\nprompt: "Say hello in a short sentence."\n');
+  const result = checkFixtureEvidence(root, "7.65.0", "1.14.0");
+  assert.equal(result.inboundCount, 1);
+  assert.equal(result.messagesInboundCount, 1);
+  assert.match(result.errors.join("\n"), /messages-pending:.*no replay inputs found/);
+  assert.doesNotMatch(result.errors.join("\n"), /no recognized inbound acquisition profile/);
+});
+
+test("audits the genuine Messages acquisition independently of Chat", async t => {
+  const chat = "testdata/inbound/openai-compatible/recorded/chat-text";
+  const messages = "testdata/inbound/anthropic/recorded/messages-text";
+  for (const [name, mutate, error] of [
+    ["unchanged acquisition", (_dir: string) => {}, null],
+    ["missing Messages expectation", (dir: string) => rmSync(join(dir, messagesExpectedFile)), /expected-inbound-messages\.json/],
+    ["stale Messages expectation", (dir: string) => {
+      const file = join(dir, messagesExpectedFile);
+      const expectation = JSON.parse(readFileSync(file, "utf8"));
+      expectation.inputs["config.yaml"] = "stale";
+      writeFileSync(file, JSON.stringify(expectation));
+    }, /stale Messages acquisition digests/],
+    ["changed native input", (dir: string) => appendFileSync(join(dir, "input.chunks.txt"), "\n"), /live acquisition inputs did not match/],
+  ] as const) await t.test(name, t => {
+    const root = mkdtempSync(join(tmpdir(), "messages-evidence-audit-"));
+    t.after(() => rmSync(root, { force: true, recursive: true }));
+    for (const file of [chat, messages]) cpSync(join(import.meta.dirname, "..", file), join(root, file), { recursive: true });
+    mutate(join(root, messages));
+    const result = checkFixtureEvidence(root, "7.65.0", "1.14.0");
+    assert.equal(result.inboundCount, 1);
+    assert.equal(result.messagesInboundCount, 1);
+    if (error) {
+      assert.equal(result.errors.length, 1);
+      assert.match(result.errors[0], error);
+    } else assert.deepEqual(result.errors, []);
+  });
+});
+
+test("Messages expectation readers fail closed on missing, stale or linked evidence", t => {
+  const dir = mkdtempSync(join(tmpdir(), "messages-expectation-audit-"));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const version = "1.14.0";
+  const read = () => readMessagesExpectation(dir, version, { "config.yaml": "current" });
+  const file = join(dir, messagesExpectedFile);
+  assert.throws(read, /ENOENT/);
+  writeFileSync(file, JSON.stringify({ reference: { client: "anthropic-node", version }, inputs: { "config.yaml": "stale" } }));
+  assert.throws(read, /stale Messages acquisition digests/);
+  writeFileSync(file, JSON.stringify({ reference: { client: "anthropic-node", version: "0.0.0" }, inputs: { "config.yaml": "current" } }));
+  assert.throws(read, /stale Messages SDK pin/);
+  renameSync(file, join(dir, "displaced.json"));
+  symlinkSync("displaced.json", file);
+  assert.throws(read, /not a regular Messages expectation file/);
 });
 
 test("checks the inventory and bytes at each registered provider release", async t => {
