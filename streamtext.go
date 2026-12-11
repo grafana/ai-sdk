@@ -321,7 +321,7 @@ func translateToChunksWithMetadata(part TextStreamPart, cfg uiMessageStreamConfi
 		return []UIMessageChunk{{Type: ChunkReasoningEnd, ID: p.ID, ProviderMetadata: p.ProviderMetadata}}
 	case StreamToolInputStart:
 		dynamic := uiToolDynamic(p.ToolName, p.Dynamic, cfg.toolTypes)
-		return []UIMessageChunk{{Type: ChunkToolInputStart, ToolCallID: p.ID, ToolName: p.ToolName, InputEncoding: p.InputEncoding, ProviderExecuted: p.ProviderExecuted, Dynamic: dynamic, Title: p.Title, ProviderMetadata: p.ProviderMetadata, ToolMetadata: toolMetadataFromProviderMetadata(p.ProviderMetadata)}}
+		return []UIMessageChunk{{Type: ChunkToolInputStart, ToolCallID: p.ID, ToolName: p.ToolName, InputEncoding: p.InputEncoding, ProviderExecuted: p.ProviderExecuted, Dynamic: dynamic, Title: p.Title, ProviderMetadata: p.ProviderMetadata, ToolMetadata: inputToolMetadata(p.ToolMetadata, p.ProviderMetadata)}}
 	case StreamToolInputDelta:
 		return []UIMessageChunk{{Type: ChunkToolInputDelta, ToolCallID: p.ID, InputTextDelta: p.Delta}}
 	case StreamToolInputEnd:
@@ -333,9 +333,9 @@ func translateToChunksWithMetadata(part TextStreamPart, cfg uiMessageStreamConfi
 			if p.ProviderExecuted {
 				errText = errorText(p.Error, cfg)
 			}
-			return []UIMessageChunk{{Type: ChunkToolInputError, ToolCallID: p.ToolCallID, ToolName: p.ToolName, Input: p.Input, ErrorText: errText, ProviderExecuted: p.ProviderExecuted, Dynamic: dynamic, Title: p.Title, ProviderMetadata: p.ProviderMetadata, ToolMetadata: toolMetadataFromProviderMetadata(p.ProviderMetadata)}}
+			return []UIMessageChunk{{Type: ChunkToolInputError, ToolCallID: p.ToolCallID, ToolName: p.ToolName, Input: p.Input, ErrorText: errText, ProviderExecuted: p.ProviderExecuted, Dynamic: dynamic, Title: p.Title, ProviderMetadata: p.ProviderMetadata, ToolMetadata: inputToolMetadata(p.ToolMetadata, p.ProviderMetadata)}}
 		}
-		return []UIMessageChunk{{Type: ChunkToolInputAvailable, ToolCallID: p.ToolCallID, ToolName: p.ToolName, Input: p.Input, ProviderExecuted: p.ProviderExecuted, Dynamic: dynamic, Title: p.Title, ProviderMetadata: p.ProviderMetadata, ToolMetadata: toolMetadataFromProviderMetadata(p.ProviderMetadata)}}
+		return []UIMessageChunk{{Type: ChunkToolInputAvailable, ToolCallID: p.ToolCallID, ToolName: p.ToolName, Input: p.Input, ProviderExecuted: p.ProviderExecuted, Dynamic: dynamic, Title: p.Title, ProviderMetadata: p.ProviderMetadata, ToolMetadata: inputToolMetadata(p.ToolMetadata, p.ProviderMetadata)}}
 	case StreamToolApprovalRequest:
 		return []UIMessageChunk{{Type: ChunkToolApprovalRequest, ApprovalID: p.ApprovalID, ToolCallID: p.ToolCallID, IsAutomatic: p.IsAutomatic, Signature: p.Signature, Reason: p.Reason}}
 	case StreamToolApprovalResponse:
@@ -344,14 +344,14 @@ func translateToChunksWithMetadata(part TextStreamPart, cfg uiMessageStreamConfi
 	case StreamToolOutputDenied:
 		return []UIMessageChunk{{Type: ChunkToolOutputDenied, ToolCallID: p.ToolCallID}}
 	case StreamToolResult:
-		return []UIMessageChunk{{Type: ChunkToolOutputAvailable, ToolCallID: p.ToolCallID, Output: p.Output, ProviderExecuted: p.ProviderExecuted, Dynamic: uiToolDynamic(p.ToolName, p.Dynamic, cfg.toolTypes), Preliminary: p.Preliminary, ProviderMetadata: p.ProviderMetadata}}
+		return []UIMessageChunk{{Type: ChunkToolOutputAvailable, ToolCallID: p.ToolCallID, Output: p.Output, ProviderExecuted: p.ProviderExecuted, Dynamic: uiToolDynamic(p.ToolName, p.Dynamic, cfg.toolTypes), Preliminary: p.Preliminary, ProviderMetadata: p.ProviderMetadata, ToolMetadata: p.ToolMetadata}}
 	case StreamToolError:
 		errText := toolErrorText(p.Error, cfg)
 		if p.ProviderExecuted {
 			errText = p.Error.Error()
 		}
 		dynamic := uiToolDynamic(p.ToolName, p.Dynamic, cfg.toolTypes)
-		return []UIMessageChunk{{Type: ChunkToolOutputError, ToolCallID: p.ToolCallID, ErrorText: errText, ProviderExecuted: p.ProviderExecuted, Dynamic: dynamic, ProviderMetadata: p.ProviderMetadata}}
+		return []UIMessageChunk{{Type: ChunkToolOutputError, ToolCallID: p.ToolCallID, ErrorText: errText, ProviderExecuted: p.ProviderExecuted, Dynamic: dynamic, ProviderMetadata: p.ProviderMetadata, ToolMetadata: p.ToolMetadata}}
 	case StreamSource:
 		src := p.Source
 		if src.SourceType == provider.SourceTypeURL {
@@ -406,6 +406,13 @@ func isInvalidToolCallError(part TextStreamPart, invalidToolCallIDs map[string]s
 		}
 	}
 	return false
+}
+
+func inputToolMetadata(metadata json.RawMessage, providerMetadata provider.ProviderMetadata) json.RawMessage {
+	if len(metadata) != 0 {
+		return metadata
+	}
+	return toolMetadataFromProviderMetadata(providerMetadata)
 }
 
 func toolMetadataFromProviderMetadata(meta provider.ProviderMetadata) json.RawMessage {
@@ -1163,7 +1170,7 @@ loop:
 			tsp := StreamToolInputStart{
 				ID: part.ID, ToolName: part.ToolName, InputEncoding: part.InputEncoding,
 				ProviderExecuted: part.ProviderExecuted, Dynamic: isInputStartDynamic(part.ToolName, part.Dynamic, cfg.tools),
-				Title: part.Title, ProviderMetadata: part.ProviderMetadata,
+				Title: part.Title, ProviderMetadata: part.ProviderMetadata, ToolMetadata: cfg.tools[part.ToolName].Metadata,
 			}
 			r.emit(tsp)
 			r.callOnChunk(cfg, tsp)
@@ -1577,13 +1584,14 @@ func (r *StreamTextResult) handleToolCall(
 		Dynamic:          dynamic,
 		Title:            title,
 		ProviderMetadata: part.ProviderMetadata,
+		ToolMetadata:     cfg.tools[part.ToolName].Metadata,
 	}
 	step.ToolCalls = append(step.ToolCalls, tc)
 
 	tsp := StreamToolCall{
 		ToolCallID: part.ToolCallID, ToolName: part.ToolName,
 		Input: parsedInput, ProviderExecuted: part.ProviderExecuted,
-		Dynamic: dynamic, Title: title, ProviderMetadata: part.ProviderMetadata,
+		Dynamic: dynamic, Title: title, ProviderMetadata: part.ProviderMetadata, ToolMetadata: cfg.tools[part.ToolName].Metadata,
 	}
 	r.emit(tsp)
 	r.callOnChunk(cfg, tsp)
@@ -1601,10 +1609,11 @@ func (r *StreamTextResult) handleToolResult(
 ) error {
 	preliminary := part.Preliminary != nil && *part.Preliminary
 	dynamic := part.Dynamic
-	var input json.RawMessage
+	var input, metadata json.RawMessage
 	for _, toolCall := range step.ToolCalls {
 		if toolCall.ToolCallID == part.ToolCallID {
 			input = toolCall.Input
+			metadata = toolCall.ToolMetadata
 			break
 		}
 	}
@@ -1619,6 +1628,7 @@ func (r *StreamTextResult) handleToolResult(
 		Dynamic:          dynamic,
 		Preliminary:      preliminary,
 		ProviderMetadata: part.ProviderMetadata,
+		ToolMetadata:     metadata,
 	}
 	if part.IsError {
 		tr.Error = toolResultError(part.Result)
@@ -1628,7 +1638,7 @@ func (r *StreamTextResult) handleToolResult(
 		tsp := StreamToolError{
 			ToolCallID: part.ToolCallID, ToolName: part.ToolName,
 			Input: input, Error: tr.Error, ProviderExecuted: true,
-			Dynamic: dynamic, ProviderMetadata: part.ProviderMetadata,
+			Dynamic: dynamic, ProviderMetadata: part.ProviderMetadata, ToolMetadata: metadata,
 		}
 		r.emit(tsp)
 		r.callOnChunk(cfg, tsp)
@@ -1638,7 +1648,7 @@ func (r *StreamTextResult) handleToolResult(
 	tsp := StreamToolResult{
 		ToolCallID: part.ToolCallID, ToolName: part.ToolName,
 		Input: input, Output: part.Result, ProviderExecuted: true,
-		Dynamic: dynamic, Preliminary: preliminary, ProviderMetadata: part.ProviderMetadata,
+		Dynamic: dynamic, Preliminary: preliminary, ProviderMetadata: part.ProviderMetadata, ToolMetadata: metadata,
 	}
 	r.emit(tsp)
 	r.callOnChunk(cfg, tsp)
@@ -1720,6 +1730,7 @@ func (r *StreamTextResult) rejectToolCall(
 		Dynamic:          &dynamicTrue,
 		Title:            title,
 		ProviderMetadata: part.ProviderMetadata,
+		ToolMetadata:     cfg.tools[part.ToolName].Metadata,
 	}
 	step.ToolCalls = append(step.ToolCalls, tc)
 	toolCallPart := StreamToolCall{
@@ -1732,6 +1743,7 @@ func (r *StreamTextResult) rejectToolCall(
 		Dynamic:          &dynamicTrue,
 		Title:            title,
 		ProviderMetadata: part.ProviderMetadata,
+		ToolMetadata:     cfg.tools[part.ToolName].Metadata,
 	}
 	r.emit(toolCallPart)
 	r.callOnChunk(cfg, toolCallPart)
@@ -1740,13 +1752,14 @@ func (r *StreamTextResult) rejectToolCall(
 	}
 
 	step.toolOutcomes = append(step.toolOutcomes, ToolResult{
-		ToolCallID: part.ToolCallID,
-		ToolName:   part.ToolName,
-		Input:      input,
-		IsError:    true,
-		Error:      err,
-		Dynamic:    &dynamicTrue,
-		Title:      title,
+		ToolCallID:   part.ToolCallID,
+		ToolName:     part.ToolName,
+		Input:        input,
+		IsError:      true,
+		Error:        err,
+		Dynamic:      &dynamicTrue,
+		Title:        title,
+		ToolMetadata: cfg.tools[part.ToolName].Metadata,
 		ModelOutput: &provider.ToolResultOutput{
 			Type: provider.ToolOutputErrorText,
 			Text: err.Error(),
@@ -1754,12 +1767,13 @@ func (r *StreamTextResult) rejectToolCall(
 	})
 
 	toolErrorPart := StreamToolError{
-		ToolCallID: part.ToolCallID,
-		ToolName:   part.ToolName,
-		Input:      input,
-		Error:      err,
-		Dynamic:    &dynamicTrue,
-		Title:      title,
+		ToolCallID:   part.ToolCallID,
+		ToolName:     part.ToolName,
+		Input:        input,
+		Error:        err,
+		Dynamic:      &dynamicTrue,
+		Title:        title,
+		ToolMetadata: cfg.tools[part.ToolName].Metadata,
 	}
 	r.emit(toolErrorPart)
 	r.callOnChunk(cfg, toolErrorPart)
@@ -1992,7 +2006,7 @@ func (r *StreamTextResult) executeSingleTool(
 			if emitErr := emit(StreamToolResult{
 				ToolCallID: tc.ToolCallID, ToolName: tc.ToolName, Input: tc.Input,
 				Output: preliminary, Preliminary: true, Dynamic: tc.Dynamic,
-				Title: tc.Title, ProviderMetadata: tc.ProviderMetadata,
+				Title: tc.Title, ProviderMetadata: tc.ProviderMetadata, ToolMetadata: tc.ToolMetadata,
 			}); emitErr != nil {
 				return emitErr
 			}
@@ -2016,6 +2030,7 @@ func (r *StreamTextResult) executeSingleTool(
 				IsError:          true,
 				Error:            err,
 				ProviderMetadata: tc.ProviderMetadata,
+				ToolMetadata:     tc.ToolMetadata,
 				Dynamic:          tc.Dynamic,
 				Title:            tc.Title,
 				ModelOutput: &provider.ToolResultOutput{
@@ -2026,7 +2041,7 @@ func (r *StreamTextResult) executeSingleTool(
 			event: StreamToolError{
 				ToolCallID: tc.ToolCallID, ToolName: tc.ToolName,
 				Input: tc.Input, Error: err, Dynamic: tc.Dynamic,
-				Title: tc.Title, ProviderMetadata: tc.ProviderMetadata,
+				Title: tc.Title, ProviderMetadata: tc.ProviderMetadata, ToolMetadata: tc.ToolMetadata,
 			},
 		}
 
@@ -2059,6 +2074,7 @@ func (r *StreamTextResult) executeSingleTool(
 					IsError:          true,
 					Error:            moErr,
 					ProviderMetadata: tc.ProviderMetadata,
+					ToolMetadata:     tc.ToolMetadata,
 					Dynamic:          tc.Dynamic,
 					Title:            tc.Title,
 					ModelOutput: &provider.ToolResultOutput{
@@ -2069,7 +2085,7 @@ func (r *StreamTextResult) executeSingleTool(
 				event: StreamToolError{
 					ToolCallID: tc.ToolCallID, ToolName: tc.ToolName,
 					Input: tc.Input, Error: moErr, Dynamic: tc.Dynamic,
-					Title: tc.Title, ProviderMetadata: tc.ProviderMetadata,
+					Title: tc.Title, ProviderMetadata: tc.ProviderMetadata, ToolMetadata: tc.ToolMetadata,
 				},
 			}
 
@@ -2096,13 +2112,14 @@ func (r *StreamTextResult) executeSingleTool(
 			Output:           output,
 			ModelOutput:      modelOutput,
 			ProviderMetadata: tc.ProviderMetadata,
+			ToolMetadata:     tc.ToolMetadata,
 			Dynamic:          tc.Dynamic,
 			Title:            tc.Title,
 		},
 		event: StreamToolResult{
 			ToolCallID: tc.ToolCallID, ToolName: tc.ToolName,
 			Input: tc.Input, Output: output, Dynamic: tc.Dynamic,
-			Title: tc.Title, ProviderMetadata: tc.ProviderMetadata,
+			Title: tc.Title, ProviderMetadata: tc.ProviderMetadata, ToolMetadata: tc.ToolMetadata,
 		},
 	}
 
@@ -2296,6 +2313,7 @@ func (r *StreamTextResult) resolveToolApprovals(ctx context.Context, cfg *stream
 			ToolName:         approval.toolCall.ToolName,
 			Input:            approval.toolCall.Input,
 			ProviderExecuted: approval.toolCall.ProviderExecuted,
+			ToolMetadata:     tool.Metadata,
 		}
 		executable = append(executable, executableApproval{
 			index: len(executable),
@@ -3485,6 +3503,7 @@ func toolCallContent(call ToolCall) ToolCallContent {
 		Dynamic:          call.Dynamic,
 		Title:            call.Title,
 		ProviderMetadata: call.ProviderMetadata,
+		ToolMetadata:     call.ToolMetadata,
 	}
 }
 
@@ -3505,6 +3524,7 @@ func toolResultContent(result ToolResult) ContentPart {
 			Dynamic:          result.Dynamic,
 			Title:            result.Title,
 			ProviderMetadata: result.ProviderMetadata,
+			ToolMetadata:     result.ToolMetadata,
 		}
 	}
 	return ToolResultContent{
@@ -3517,5 +3537,6 @@ func toolResultContent(result ToolResult) ContentPart {
 		Preliminary:      result.Preliminary,
 		Title:            result.Title,
 		ProviderMetadata: result.ProviderMetadata,
+		ToolMetadata:     result.ToolMetadata,
 	}
 }

@@ -173,6 +173,9 @@ type Tool struct {
 	ID   string                     // provider tool identifier (e.g. "anthropic.web_search_20250305"), only for provider tools
 	Args map[string]json.RawMessage // provider-specific tool configuration, only for provider tools
 
+	// Metadata must contain a valid JSON object. It is carried in tool events
+	// and UI parts, never sent to the model.
+	Metadata    json.RawMessage
 	Description string
 	// DescriptionFunc overrides Description for the effective step runtime context,
 	// including an empty result. It must be safe for concurrent calls.
@@ -228,6 +231,7 @@ type ToolCall struct {
 	ProviderMetadata provider.ProviderMetadata `json:"providerMetadata,omitempty"`
 	Dynamic          *bool                     `json:"dynamic,omitempty"`
 	Title            string                    `json:"title,omitempty"`
+	ToolMetadata     json.RawMessage           `json:"toolMetadata,omitempty"`
 }
 
 // ToolResult represents a tool execution result.
@@ -244,6 +248,7 @@ type ToolResult struct {
 	Dynamic          *bool                      `json:"dynamic,omitempty"`
 	Preliminary      bool                       `json:"preliminary,omitempty"`
 	Title            string                     `json:"title,omitempty"`
+	ToolMetadata     json.RawMessage            `json:"toolMetadata,omitempty"`
 }
 
 // ToolApprovalRequest represents a request for user approval before executing a tool.
