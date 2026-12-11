@@ -14,6 +14,7 @@ import (
 // buildResult threads conversion metadata from buildParams out to the response
 // and stream converters.
 type buildResult struct {
+	jsonResponseFormat bool
 	// store is the resolved store flag (defaults true).
 	store                  bool
 	storeExplicitlyEnabled bool
@@ -78,6 +79,7 @@ func buildParamsWithConfig(modelID string, opts provider.CallOptions, providerOp
 	}
 
 	br := buildResult{
+		jsonResponseFormat:         opts.ResponseFormat != nil && opts.ResponseFormat.Type == provider.ResponseFormatJSON,
 		store:                      store,
 		storeExplicitlyEnabled:     popts.Store != nil && *popts.Store,
 		providerOptionsName:        poptsName,

@@ -78,7 +78,8 @@ func ExecuteScenario(ctx context.Context, cfg *Config, providerName string, mode
 			return capture, nil
 		}
 		capture.Generate = generateResultSnapshot{
-			Content: result.Content, FinishReason: result.FinishReason, Usage: result.Usage,
+			StructuredOutputText: result.StructuredOutputText,
+			Content:              result.Content, FinishReason: result.FinishReason, Usage: result.Usage,
 			ProviderMetadata: result.ProviderMetadata, Warnings: result.Warnings,
 		}
 		return capture, nil

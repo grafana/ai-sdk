@@ -292,7 +292,9 @@ knownGaps:
     status: documented-deviation
     description: GenerateText and Agent.Generate collect StreamText, while
       upstream generateText calls doGenerate. Provider DoGenerate tests therefore
-      do not prove the high-level generation paths.
+      do not prove the high-level generation paths. The unary structuredOutputText
+      selection is carried by providers, middleware and ProviderWire, but does
+      not filter streamed text or change high-level Go structured-output parsing.
   - id: generated-file-dns-pinning
     surface: core-streamtext
     status: intentional-deviation

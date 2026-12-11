@@ -81,16 +81,17 @@ type unaryUsage struct {
 }
 
 type unarySuccess struct {
-	Content      []any                     `json:"content"`
-	FinishReason unaryFinishReason         `json:"finishReason"`
-	Usage        unaryUsage                `json:"usage"`
-	Warnings     []responseWarning         `json:"warnings"`
-	Response     *responseIdentity         `json:"response,omitempty"`
-	Metadata     provider.ProviderMetadata `json:"providerMetadata,omitzero"`
+	StructuredOutputText *string                   `json:"structuredOutputText,omitempty"`
+	Content              []any                     `json:"content"`
+	FinishReason         unaryFinishReason         `json:"finishReason"`
+	Usage                unaryUsage                `json:"usage"`
+	Warnings             []responseWarning         `json:"warnings"`
+	Response             *responseIdentity         `json:"response,omitempty"`
+	Metadata             provider.ProviderMetadata `json:"providerMetadata,omitzero"`
 }
 
 func mapUnarySuccess(result *provider.GenerateResult) (unarySuccess, error) {
-	if !validMetadata(result.ProviderMetadata) {
+	if !validMetadata(result.ProviderMetadata) || (result.StructuredOutputText != nil && !utf8.ValidString(*result.StructuredOutputText)) {
 		return unarySuccess{}, errInvalidUnarySuccess
 	}
 	for _, part := range result.Content {
@@ -100,8 +101,9 @@ func mapUnarySuccess(result *provider.GenerateResult) (unarySuccess, error) {
 	}
 
 	mapped := unarySuccess{
-		Content:  make([]any, 0, len(result.Content)),
-		Metadata: result.ProviderMetadata,
+		StructuredOutputText: result.StructuredOutputText,
+		Content:              make([]any, 0, len(result.Content)),
+		Metadata:             result.ProviderMetadata,
 		FinishReason: unaryFinishReason{
 			Unified: result.FinishReason.Unified,
 			Raw:     result.FinishReason.Raw,

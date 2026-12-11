@@ -42,6 +42,38 @@ func ExtractReasoning(opts ExtractReasoningOptions) Middleware {
 func extractReasoningGenerate(openingTag, closingTag string, opts ExtractReasoningOptions) func(ctx context.Context, params WrapGenerateParams) (*provider.GenerateResult, error) {
 	re := regexp.MustCompile(fmt.Sprintf(`(?s)%s(.*?)%s`, regexp.QuoteMeta(openingTag), regexp.QuoteMeta(closingTag)))
 
+	extract := func(input string) (string, *string) {
+		text := input
+		if opts.StartWithReasoning {
+			text = openingTag + text
+		}
+
+		matches := re.FindAllStringSubmatchIndex(text, -1)
+		if len(matches) == 0 {
+			return input, nil
+		}
+
+		var reasoningParts []string
+		for _, m := range matches {
+			reasoningParts = append(reasoningParts, text[m[2]:m[3]])
+		}
+		reasoningText := strings.Join(reasoningParts, opts.Separator)
+
+		textWithoutReasoning := text
+		for i := len(matches) - 1; i >= 0; i-- {
+			m := matches[i]
+			before := textWithoutReasoning[:m[0]]
+			after := textWithoutReasoning[m[1]:]
+			sep := ""
+			if len(before) > 0 && len(after) > 0 {
+				sep = opts.Separator
+			}
+			textWithoutReasoning = before + sep + after
+		}
+
+		return textWithoutReasoning, &reasoningText
+	}
+
 	return func(ctx context.Context, params WrapGenerateParams) (*provider.GenerateResult, error) {
 		result, err := params.DoGenerate(ctx)
 		if err != nil {
@@ -55,38 +87,15 @@ func extractReasoningGenerate(openingTag, closingTag string, opts ExtractReasoni
 				continue
 			}
 
-			text := part.Text
-			if opts.StartWithReasoning {
-				text = openingTag + text
-			}
-
-			matches := re.FindAllStringSubmatchIndex(text, -1)
-			if len(matches) == 0 {
+			textWithoutReasoning, reasoningText := extract(part.Text)
+			if reasoningText == nil {
 				transformed = append(transformed, part)
 				continue
 			}
 
-			var reasoningParts []string
-			for _, m := range matches {
-				reasoningParts = append(reasoningParts, text[m[2]:m[3]])
-			}
-			reasoningText := strings.Join(reasoningParts, opts.Separator)
-
-			textWithoutReasoning := text
-			for i := len(matches) - 1; i >= 0; i-- {
-				m := matches[i]
-				before := textWithoutReasoning[:m[0]]
-				after := textWithoutReasoning[m[1]:]
-				sep := ""
-				if len(before) > 0 && len(after) > 0 {
-					sep = opts.Separator
-				}
-				textWithoutReasoning = before + sep + after
-			}
-
 			transformed = append(transformed, provider.GenerateContentPart{
 				Type: provider.ContentReasoning,
-				Text: reasoningText,
+				Text: *reasoningText,
 			})
 			transformed = append(transformed, provider.GenerateContentPart{
 				Type: provider.ContentText,
@@ -94,6 +103,10 @@ func extractReasoningGenerate(openingTag, closingTag string, opts ExtractReasoni
 			})
 		}
 
+		if result.StructuredOutputText != nil {
+			text, _ := extract(*result.StructuredOutputText)
+			result.StructuredOutputText = &text
+		}
 		result.Content = transformed
 		return result, nil
 	}

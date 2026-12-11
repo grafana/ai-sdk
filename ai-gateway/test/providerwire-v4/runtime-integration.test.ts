@@ -1528,3 +1528,28 @@ it("both clients retain event-local structured errors without replay or lost con
   const after = await stats();
   assert.equal(after.streamCalls - before.streamCalls, 3, "one selected physical invocation per client call, no fallback replay");
 });
+
+
+describe("unary structured output selection through the real handler", () => {
+  it("preserves absent, empty and selected values in both clients without filtering content", async () => {
+    for (const [modelID, expected] of [["selection-present", '{"ok":true}'], ["selection-empty", ""], ["selection-absent", undefined]] as const) {
+      const client = createGateway({ apiKey: "test", baseURL: `${baseURL}/function-tools`, headers: { "x-access-token": "function-test-token" } })(modelID);
+      const ts = await client.doGenerate({ prompt: [] });
+      const go = await captureGoClient(goClientBinary, { baseURL: `${baseURL}/function-tools`, accessToken: "function-test-token", modelID, mode: "generate", options: { prompt: [] } });
+      assert.equal(go.error, undefined);
+      assert.equal(ts.structuredOutputText, expected);
+      assert.equal(go.result.structuredOutputText, expected);
+      assert.deepEqual(go.result.content, ts.content);
+      assert.deepEqual(ts.content, [{ type: "text", text: "draft" }, { type: "text", text: '{"ok":true}' }]);
+      assert.equal(validateUnarySuccess(ts.response!.body), true, JSON.stringify(validateUnarySuccess.errors));
+      for (const invalid of [null, 0, false, {}, []]) {
+        assert.equal(validateUnarySuccess({ ...(ts.response!.body as object), structuredOutputText: invalid }), false);
+      }
+      if (expected) {
+        const generated = await generateText({ model: client, prompt: "test", output: Output.json() });
+        assert.deepEqual(generated.output, { ok: true });
+        assert.equal(generated.text, 'draft{"ok":true}');
+      }
+    }
+  });
+});

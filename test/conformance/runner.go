@@ -1233,11 +1233,12 @@ func RunTestCaseWithServer(t *testing.T, tc TestCase, factory ProviderFactory, s
 }
 
 type generateResultSnapshot struct {
-	Content          []provider.GenerateContentPart `json:"content"`
-	FinishReason     provider.FinishReason          `json:"finishReason"`
-	Usage            provider.Usage                 `json:"usage"`
-	ProviderMetadata provider.ProviderMetadata      `json:"providerMetadata,omitempty"`
-	Warnings         []provider.Warning             `json:"warnings,omitempty"`
+	StructuredOutputText *string                        `json:"structuredOutputText,omitempty"`
+	Content              []provider.GenerateContentPart `json:"content"`
+	FinishReason         provider.FinishReason          `json:"finishReason"`
+	Usage                provider.Usage                 `json:"usage"`
+	ProviderMetadata     provider.ProviderMetadata      `json:"providerMetadata,omitempty"`
+	Warnings             []provider.Warning             `json:"warnings,omitempty"`
 }
 
 func loadExpectedGenerate(t *testing.T, tc TestCase) []byte {

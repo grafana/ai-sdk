@@ -18,9 +18,10 @@ export interface ScenarioResult {
 }
 
 export function generateResultSnapshot(result: LanguageModelV4GenerateResult) {
-  const { content, finishReason, usage, providerMetadata, warnings } = result;
+  const { content, finishReason, usage, providerMetadata, warnings, structuredOutputText } = result;
   return {
     content,
+    ...(structuredOutputText !== undefined ? { structuredOutputText } : {}),
     finishReason,
     usage,
     ...(providerMetadata && Object.keys(providerMetadata).length ? { providerMetadata } : {}),
@@ -94,9 +95,6 @@ export async function executeScenario(tc: TestCase, model: LanguageModelV4, sign
     } catch (error) {
       capture.error = String(error);
       return capture;
-    }
-    if (result.structuredOutputText !== undefined) {
-      throw new Error("unary result field structuredOutputText is not supported by the golden projection");
     }
     capture.generate = generateResultSnapshot(result);
     return capture;
