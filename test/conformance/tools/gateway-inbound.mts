@@ -6,13 +6,13 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { stringify } from "yaml";
 import { rowResult, type Identity, type Result } from "./gateway-conformance-report.mts";
-import { chatAlias, chatAPI, chatDrivers, checkBackendBearer, checkChatCapture, discoverChatCases,
+import { chatAlias, chatAPI, chatDrivers, checkBackendBearer, checkChatExchanges, discoverChatCases,
   loadChatCase, loadChatExpectation, type ChatExpectation } from "./gateway-inbound-scenarios.mts";
-import type { TestCase } from "./common.mts";
+import type { Config, TestCase } from "./common.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
 import { command } from "./gateway-runtime.mts";
 import { addRowErrors, invokeClient, runMatrix, type Execution } from "./gateway-matrix.mts";
-import { verifyChatReferenceVersion, type DriverInput } from "./gateway-chat-client.mts";
+import { runChatExchanges, verifyChatReferenceVersion, type ChatCapture, type DriverInput } from "./gateway-chat-client.mts";
 import { replayAdapter, replayRequestErrors, startReplayServer, type ReplaySession } from "./replay.mts";
 
 type Driver = typeof chatDrivers[number];
@@ -36,9 +36,28 @@ export async function captureInboundDriver(
 export function checkInboundRequests(expected: ChatExpectation["nativeRequest"], session: ReplaySession) {
   const errors = replayRequestErrors(session);
   if (errors.length) throw new Error(errors.join("; "));
-  assert.equal(session.requests.length, 1, "expected one native Chat request");
-  const { method, path, headers, body } = session.requests[0];
-  assert.deepEqual({ method, path, headers, body }, expected, "translated native request differs from direct SDK reference");
+  const requests = session.requests.map(({ method, path, headers, body }) => ({ method, path, headers, body }));
+  if (!Array.isArray(expected)) assert.equal(requests.length, 1, "expected one native Chat request");
+  assert.deepEqual(Array.isArray(expected) ? requests : requests[0], expected, "translated native request differs from direct SDK reference");
+}
+
+export function compareInboundEvidence(
+  execution: Pick<Execution<Stage>, "errors" | "stage">,
+  expected: ChatExpectation,
+  config: Config,
+  session: ReplaySession | undefined,
+  capture: unknown,
+) {
+  if (session) {
+    try { checkInboundRequests(expected.nativeRequest, session); }
+    catch (error) { addRowErrors(execution, "native-request", [String(error)]); }
+  }
+  if (capture !== undefined) {
+    try {
+      checkChatExchanges(config, capture);
+      assert.deepEqual(capture, expected.capture, "mounted SDK capture differs from direct reference");
+    } catch (error) { addRowErrors(execution, "sdk-outcome", [String(error)]); }
+  }
 }
 
 export function buildModuleEvidence(output: string) {
@@ -116,9 +135,11 @@ export async function runInbound(
     let session: ReplaySession | undefined;
     let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
     let capture: unknown;
+    const capturedTurns: unknown[] = [];
     let expected: ChatExpectation | undefined;
+    let recording: ReturnType<typeof loadChatCase> | undefined;
     const timings: Record<string, number> = {};
-    let credentialMatched = false;
+    const credentialCheckResults: boolean[] = [];
     const started = performance.now();
     const key = `backend-${randomUUID()}`;
     const token = `glsa_${randomUUID()}`;
@@ -126,11 +147,16 @@ export async function runInbound(
     protect(token);
     try {
       signal.throwIfAborted();
-      const recording = loadChatCase(tc, referenceVersion);
+      recording = loadChatCase(tc, referenceVersion);
       expected = loadChatExpectation(recording, referenceVersion);
       replay = await startReplayServer(tc.provider, undefined, request => {
-        checkBackendBearer(request.headers, key);
-        credentialMatched = true;
+        try {
+          checkBackendBearer(request.headers, key);
+          credentialCheckResults.push(true);
+        } catch (error) {
+          credentialCheckResults.push(false);
+          throw error;
+        }
       });
       session = replay.activate(id, recording.fixture);
       timings.fixtureStartupMs = performance.now() - started;
@@ -138,6 +164,7 @@ export async function runInbound(
         providers: {
           replay: {
             type: tc.provider, apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY", baseURL: replay.url + replayAdapter(tc.provider).basePath,
+            supportsStructuredOutputs: recording.supportsStructuredOutputs,
           },
         },
         models: {
@@ -148,13 +175,18 @@ export async function runInbound(
       host = await startPlatformHost({ binaries, gateway, catalog, token, key, signal });
       timings.hostStartupMs = performance.now() - hostStarted;
       execution.stage = "client-invocation";
-      const input: DriverInput = { baseURL: host.url, token, request: { ...recording.request, model: chatAlias } };
+      const baseURL = host.url;
       const clientStarted = performance.now();
-      const options = { input, signal, timeout: 20_000, cwd: tools };
       try {
-        capture = driver === "openai-go" ? await captureInboundDriver(execution, driverFile, [], options)
-          : await captureInboundDriver(execution, process.execPath, ["--import", "tsx", join(tools, "gateway-chat-node.mts")], options);
-        if (!capture || typeof capture !== "object" || !("completed" in capture)) throw new Error("invalid SDK driver capture");
+        capture = await runChatExchanges(recording.config, { ...recording.request, model: chatAlias }, async request => {
+          const input: DriverInput = { baseURL, token, request };
+          const options = { input, signal, timeout: 20_000, cwd: tools };
+          const partial = driver === "openai-go" ? await captureInboundDriver(execution, driverFile, [], options)
+            : await captureInboundDriver(execution, process.execPath, ["--import", "tsx", join(tools, "gateway-chat-node.mts")], options);
+          capturedTurns.push(partial);
+          if (!partial || typeof partial !== "object" || !("completed" in partial)) throw new Error("invalid SDK driver capture");
+          return partial as ChatCapture;
+        });
       } finally {
         timings.clientMs = performance.now() - clientStarted;
       }
@@ -172,23 +204,20 @@ export async function runInbound(
       await cleanup(replay.close);
       addRowErrors(execution, "native-request", replay.stray);
     }
-    if (!execution.errors.length && session && expected) {
-      try {
-        execution.stage = "native-request";
-        checkInboundRequests(expected.nativeRequest, session);
-        execution.stage = "sdk-outcome";
-        checkChatCapture(capture);
-        assert.deepEqual(capture, expected.capture, "mounted SDK capture differs from direct reference");
-      } catch (error) {
-        addRowErrors(execution, execution.stage, [String(error)]);
-      }
+    if (expected && recording) {
+      const observed = capture ?? (capturedTurns.length ? Array.isArray(expected.capture) ? capturedTurns : capturedTurns[0] : undefined);
+      compareInboundEvidence(execution, expected, recording.config,
+        execution.invoked || session?.requestCount ? session : undefined, observed);
     }
     addRowErrors(execution, "cleanup", cleanupErrors);
     timings.totalMs = performance.now() - started;
     return (finished: InboundRow & Execution<Stage>) => save(artifact, {
       result: rowResult(finished, finished), timings, capture,
       reference: expected?.reference, inputs: expected?.inputs, referenceNativeRequest: expected?.nativeRequest,
-      requestCount: session?.requestCount ?? 0, requests: session?.requests ?? [], credentialMatched,
+      requestCount: session?.requestCount ?? 0, requests: session?.requests ?? [],
+      credentialMatched: credentialCheckResults.length > 0 &&
+        credentialCheckResults.length === session?.requestCount && credentialCheckResults.every(Boolean),
+      credentialCheckResults, ...(capture === undefined && capturedTurns.length ? { partialCaptures: capturedTurns } : {}),
       ...(finished.errors.length && host ? { hostLogs: host.logs() } : {}),
     });
   }

@@ -1,0 +1,92 @@
+[
+  {
+    "id": "chatcmpl-EtBEr4hwhcVU0IX6I4CGbjjUQkoSv",
+    "model": "gpt-4.1-mini-2025-04-14",
+    "created": 1796819949,
+    "choices": [
+      {
+        "index": 0,
+        "text": "",
+        "tools": [
+          {
+            "id": "call_5iT9iOV7e61Kv7nmSNpy6pnJ",
+            "name": "receipt_step",
+            "arguments": "{\"item\":\"toy train\"}"
+          }
+        ]
+      }
+    ],
+    "finishes": [
+      {
+        "index": 0,
+        "reason": "tool_calls"
+      }
+    ],
+    "usage": [
+      {
+        "prompt": 103,
+        "completion": 16,
+        "total": 119
+      }
+    ],
+    "completed": true
+  },
+  {
+    "id": "chatcmpl-EtBEs3pJCgjSNAwMBjZJmFB1iCXUb",
+    "model": "gpt-4.1-mini-2025-04-14",
+    "created": 1796819950,
+    "choices": [
+      {
+        "index": 0,
+        "text": "",
+        "tools": [
+          {
+            "id": "call_FJyQ4rms9a1cxNyfe0I9b8S2",
+            "name": "receipt_step",
+            "arguments": "{\"item\":\"toy track\",\"prior_receipt\":\"7efe5422\"}"
+          }
+        ]
+      }
+    ],
+    "finishes": [
+      {
+        "index": 0,
+        "reason": "tool_calls"
+      }
+    ],
+    "usage": [
+      {
+        "prompt": 143,
+        "completion": 25,
+        "total": 168
+      }
+    ],
+    "completed": true
+  },
+  {
+    "id": "chatcmpl-EtBEtUrbiHdj7zQ6XTauwj4c83eZE",
+    "model": "gpt-4.1-mini-2025-04-14",
+    "created": 1796819951,
+    "choices": [
+      {
+        "index": 0,
+        "text": "The second receipt for the item \"toy track,\" with the prior receipt included, is f20c25e1.",
+        "tools": []
+      }
+    ],
+    "finishes": [
+      {
+        "index": 0,
+        "reason": "stop"
+      }
+    ],
+    "usage": [
+      {
+        "prompt": 204,
+        "completion": 24,
+        "total": 228
+      }
+    ],
+    "completed": true
+  }
+]

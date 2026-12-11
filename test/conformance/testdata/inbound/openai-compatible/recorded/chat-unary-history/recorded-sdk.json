@@ -1,0 +1,26 @@
+{
+  "id": "chatcmpl-EtB65RuuGcWdXtpyRhL71RfxFhoDP",
+  "model": "gpt-4.1-mini-2025-04-14",
+  "created": 1796819405,
+  "choices": [
+    {
+      "index": 0,
+      "text": "Blue Pear",
+      "tools": []
+    }
+  ],
+  "finishes": [
+    {
+      "index": 0,
+      "reason": "stop"
+    }
+  ],
+  "usage": [
+    {
+      "prompt": 55,
+      "completion": 2,
+      "total": 57
+    }
+  ],
+  "completed": true
+}

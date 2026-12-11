@@ -1329,15 +1329,30 @@ independently, without modifying fixture inputs or expectations.
 
 #### Scenario: Record official Chat text
 
-- **WHEN** a contributor explicitly records a fresh streaming Chat text case
-- **THEN** the official Node SDK sends one request from the declared config to the authorized backend through the shared recorder
-- **AND** the recorder stages the original response events, redacted observed native request, SDK outcome and provenance together
+- **WHEN** a contributor explicitly records a fresh unary or streaming Chat text or structured result
+- **THEN** the official Node SDK sends the declared bounded request to the authorized backend through the shared recorder
+- **AND** the recorder stages the original unary JSON or ordered stream data, redacted observed native request, SDK outcome and provenance together
 - **AND** invalid or incomplete acquisition does not publish evidence
+
+#### Scenario: Prepare live recording without credentials
+
+- **WHEN** the live recording command starts
+- **THEN** it uses the installed pinned runtime and dependencies without an install step
+- **AND** missing prerequisites fail before provider I/O and identify the credential-free setup command
+
+#### Scenario: Record tool continuations
+
+- **WHEN** the declared Chat acquisition includes streamed tool exchanges
+- **THEN** each tool turn must pass validation before the next native request may be sent
+- **AND** the next request uses observed tool names, arguments and call IDs and actual deterministic local results
+- **AND** reordered results and receipt-dependent calls preserve their observed associations
+- **AND** each actual native request is checked before forwarding and every response and SDK outcome is captured in order
 
 #### Scenario: Generate independently
 
 - **WHEN** the generator reads the original input without live credentials
 - **THEN** the pinned official SDK calls replay directly and the generated projection agrees with the acquired SDK outcome
+- **AND** continuations are driven from actual SDK tool calls, not prebuilt request history or expected results
 - **AND** the expectation binds the capture and request to the SDK pin and input digests
 - **AND** acquisition files are not modified
 

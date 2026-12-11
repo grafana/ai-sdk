@@ -7,7 +7,7 @@ import { request as postRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { checkResults, scope, selectRows, selector, type Result } from "./gateway-conformance-report.mts";
-import { buildModuleEvidence, captureInboundDriver, checkInboundRequests, inboundInventory } from "./gateway-inbound.mts";
+import { buildModuleEvidence, captureInboundDriver, checkInboundRequests, compareInboundEvidence, inboundInventory } from "./gateway-inbound.mts";
 import { runMatrix } from "./gateway-matrix.mts";
 import { command } from "./gateway-runtime.mts";
 import { chatAPI, chatExpectedFile, checkBackendBearer, checkChatCapture, discoverChatCases, loadChatCase, loadChatExpectation } from "./gateway-inbound-scenarios.mts";
@@ -16,9 +16,10 @@ import { acquisitionMetadataFile, digest } from "./official-profile.mts";
 import { startReplayServer } from "./replay.mts";
 const root = resolve(import.meta.dirname, "../testdata/inbound");
 const pins = { "openai-go": "go-test-pin", "openai-node": JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).dependencies.openai };
-const [go, node] = inboundInventory(root, pins);
+const [go, node] = inboundInventory(root, pins).filter(row => row.scenario === "openai-compatible/recorded/chat-text");
 const recording = loadChatCase(go.tc, pins["openai-node"]);
 const { nativeRequest: request, capture } = loadChatExpectation(recording, pins["openai-node"]);
+assert.ok(!Array.isArray(request) && !Array.isArray(capture));
 function passed(row: Result | typeof go): Result {
   return { ...row, selector: selector(row), failedStage: null, outcome: "passed", invoked: true, errors: [] };
 }
@@ -161,6 +162,11 @@ test("recorded case discovery and direct generation do not require case code or 
     writeFileSync(join(fixture, chatExpectedFile), JSON.stringify(generated));
     assert.deepEqual(loadChatExpectation(copied, pins["openai-node"]), generated);
     assert.throws(() => loadChatExpectation(copied, "wrong-pin"), /stale Chat reference SDK/);
+    const altered = structuredClone(generated);
+    assert.ok(!Array.isArray(altered.capture));
+    altered.capture.choices[0].text += " changed";
+    writeFileSync(join(fixture, chatExpectedFile), JSON.stringify(altered));
+    assert.throws(() => loadChatExpectation(copied, pins["openai-node"]), /differs from the acquired SDK result/);
     appendFileSync(join(fixture, "config.yaml"), "\n");
     assert.throws(() => loadChatExpectation(loadChatCase(tc, pins["openai-node"]), pins["openai-node"]), /did not match their provenance/);
     assert.throws(() => inboundInventory(directory, { ...pins, "openai-go": "" }), /missing pin/);
@@ -205,6 +211,34 @@ test("a successful SDK capture cannot mask a wrong native request", () => {
   for (const wrong of [{ ...captured, path: "/v1/responses" }, { ...captured, body: { ...recording.request, store: true } }]) {
     assert.throws(() => checkInboundRequests(request, { requests: [wrong], requestCount: 1, errors: [] }), /differs from direct SDK/);
   }
+});
+
+test("inbound native and SDK diagnostics are independent and retain the first failure", () => {
+  const expected = loadChatExpectation(recording, pins["openai-node"]);
+  const prior = { stage: "client-invocation" as const, errors: ["driver interrupted"] };
+  const nativeFailure = { requestCount: 1, requests: [], errors: ["wrong backend credential"] };
+  compareInboundEvidence(prior, expected, recording.config, nativeFailure, { ...capture, completed: false });
+  assert.equal(prior.stage, "client-invocation");
+  assert.equal(prior.errors[0], "driver interrupted");
+  assert.match(prior.errors[1], /wrong backend credential/);
+  assert.match(prior.errors[2], /SDK did not complete/);
+});
+
+test("authentic parallel Chat replay rejects a mismatched result ID even when the SDK capture matches", () => {
+  const row = inboundInventory(root, pins).find(row => row.scenario === "openai-compatible/recorded/chat-parallel-results");
+  assert.ok(row);
+  const recording = loadChatCase(row.tc, pins["openai-node"]);
+  const expected = loadChatExpectation(recording, pins["openai-node"]);
+  assert.ok(Array.isArray(expected.nativeRequest) && expected.nativeRequest.length === 2);
+  assert.deepEqual(expected.capture, recording.observedSDK);
+  const requests = expected.nativeRequest.map(request => ({ ...structuredClone(request), bodyJSON: JSON.stringify(request.body) }));
+  const session = { requestCount: requests.length, requests, errors: [] };
+  checkInboundRequests(expected.nativeRequest, session);
+  const history = (requests[1].body as { messages: { role: string; tool_call_id?: string }[] }).messages;
+  const results = history.filter(message => message.role === "tool");
+  assert.equal(results.length, 2);
+  results[0].tool_call_id = results[1].tool_call_id;
+  assert.throws(() => checkInboundRequests(expected.nativeRequest, session), /differs from direct SDK/);
 });
 
 test("correct text cannot mask missing or duplicate terminal reasons", () => {
