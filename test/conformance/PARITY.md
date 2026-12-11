@@ -50,3 +50,12 @@ Other records have their own homes:
 | Gateway native Chat adapter | Go extension | mixed | `ai-gateway/openai/chatcompletions`, `ai-gateway/test/openai-chat-completions-adapter` (official clients; synthetic native backends, not UI conformance) |
 | Baseline and fixture inventory | Conformance harness | automated | `mise run validate-parity-baseline`, `mise run parity-coverage` |
 | Published module dependencies | Conformance harness | automated | `mise run verify-module-requirements`, post-publication verification in `scripts/release_consumer.py` |
+
+Anthropic system-message coverage includes generated pinned-package request
+snapshots for reference-only tool-change cache markers and the
+`midConversationSystemMessages` placement option, plus direct/Vertex-capability
+and Foundry generate/stream request tests. These are synthetic/offline checks;
+live model acceptance is not claimed. Inline tool definitions and their own-cache
+precedence remain a gap tracked by [#813](https://github.com/grafana/ai-sdk/issues/813).
+Separate envelopes for consecutive system messages and message-level clearAt/effort
+remain gaps tracked by [#216](https://github.com/grafana/ai-sdk/issues/216).

@@ -775,5 +775,308 @@
         ]
       }
     ]
+  },
+  {
+    "name": "system-tool-changes-cache-last-removal",
+    "description": "SYNTHETIC: system tool changes cache last removal.",
+    "prompt": [
+      {
+        "role": "system",
+        "content": "initial"
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "content": "",
+        "providerOptions": {
+          "anthropic": {
+            "cacheControl": {
+              "type": "ephemeral"
+            },
+            "toolChanges": [
+              {
+                "type": "tool_addition",
+                "toolName": "forecast"
+              },
+              {
+                "type": "tool_removal",
+                "toolName": "weather"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "system-tool-changes-cache-last-addition",
+    "description": "SYNTHETIC: system tool changes cache last addition.",
+    "prompt": [
+      {
+        "role": "system",
+        "content": "initial"
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "content": "",
+        "providerOptions": {
+          "anthropic": {
+            "cacheControl": {
+              "type": "ephemeral",
+              "ttl": "1h"
+            },
+            "toolChanges": [
+              {
+                "type": "tool_removal",
+                "toolName": "weather"
+              },
+              {
+                "type": "tool_addition",
+                "toolName": "forecast"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "system-tool-changes-cache-text-only",
+    "description": "SYNTHETIC: system tool changes cache text only.",
+    "prompt": [
+      {
+        "role": "system",
+        "content": "initial"
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "content": "tools changed",
+        "providerOptions": {
+          "anthropic": {
+            "cacheControl": {
+              "type": "ephemeral"
+            },
+            "toolChanges": [
+              {
+                "type": "tool_addition",
+                "toolName": "forecast"
+              },
+              {
+                "type": "tool_removal",
+                "toolName": "weather"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "system-tool-changes-separate-cache-markers",
+    "description": "SYNTHETIC: separate source system messages retain their own cache markers.",
+    "prompt": [
+      {
+        "role": "system",
+        "content": "initial"
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "content": "",
+        "providerOptions": {
+          "anthropic": {
+            "cacheControl": {
+              "type": "ephemeral"
+            },
+            "toolChanges": [
+              {
+                "type": "tool_addition",
+                "toolName": "forecast"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "continue"
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "content": "",
+        "providerOptions": {
+          "anthropic": {
+            "cacheControl": {
+              "type": "ephemeral",
+              "ttl": "5m"
+            },
+            "toolChanges": [
+              {
+                "type": "tool_removal",
+                "toolName": "weather"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "late-system-default-hoist",
+    "description": "SYNTHETIC: late system default hoist.",
+    "prompt": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "content": "be concise",
+        "providerOptions": {
+          "anthropic": {
+            "cacheControl": {
+              "type": "ephemeral"
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "late-system-explicit-false-hoist",
+    "description": "SYNTHETIC: late system explicit false hoist.",
+    "prompt": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "content": "be concise",
+        "providerOptions": {
+          "anthropic": {
+            "cacheControl": {
+              "type": "ephemeral"
+            }
+          }
+        }
+      }
+    ],
+    "providerOptions": {
+      "anthropic": {
+        "midConversationSystemMessages": false
+      }
+    }
+  },
+  {
+    "name": "late-system-opt-in-preserve",
+    "description": "SYNTHETIC: late system opt in preserve.",
+    "prompt": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "content": "be concise",
+        "providerOptions": {
+          "anthropic": {
+            "cacheControl": {
+              "type": "ephemeral"
+            }
+          }
+        }
+      }
+    ],
+    "providerOptions": {
+      "anthropic": {
+        "midConversationSystemMessages": true
+      }
+    }
+  },
+  {
+    "name": "initial-system-opt-in-stays-top-level",
+    "description": "SYNTHETIC: initial system opt in stays top level.",
+    "prompt": [
+      {
+        "role": "system",
+        "content": "initial",
+        "providerOptions": {
+          "anthropic": {
+            "cacheControl": {
+              "type": "ephemeral"
+            }
+          }
+        }
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "hi"
+          }
+        ]
+      }
+    ],
+    "providerOptions": {
+      "anthropic": {
+        "midConversationSystemMessages": true
+      }
+    }
   }
 ]
