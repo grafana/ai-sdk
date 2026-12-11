@@ -142,8 +142,9 @@ func (i *instrumentation) finalizeStream(ctx context.Context, requested identity
 	}
 }
 
-// observe records part. An error part received after cancellation does not
-// change the outcome, so the stream stays canceled.
+// observe records part. An error part received after the context is canceled
+// does not set the stream error, so it cannot turn a canceled stream into an
+// error; an error or denial observed before cancellation still decides it.
 func (o *streamObservation) observe(part provider.StreamPart, start, receivedAt time.Time, canceled bool) {
 	chunkType := streamChunkTypeLabel(part.Type)
 	o.chunkCounts[chunkType]++

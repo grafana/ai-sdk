@@ -66,10 +66,10 @@
 //
 // A stream's status is `denied` if an observed error part was a denial, then
 // `error` if an error part was observed, then `canceled` if the request
-// context was canceled, and `success` otherwise. An error part counts only
-// when the tee receives it before the context is canceled, so a consumer that
-// cancels after reading an error part records the error, and parts that
-// arrive after cancellation leave the stream canceled.
+// context was canceled, and `success` otherwise. An error part is observed
+// only if the middleware receives it before the context is canceled: a
+// consumer that cancels after reading an error part records the error, and an
+// error part that arrives after cancellation does not change the status.
 //
 // Histogram buckets use seconds. Options can override request duration,
 // time-to-first-output, and inter-chunk-delay buckets. Setting

@@ -537,7 +537,9 @@ When it expires, the Gateway reports a timeout in the response or as a terminal
 event on an established stream, if the connection still allows a write.
 Grafana's timeout can reach the plugin as cancellation instead. The plugin
 counts cancellations separately from budget expiry, but filters out their
-Debug log records. See [text observability](docs/text-observability.md).
+Debug log records. A request that ends this way is recorded as canceled unless
+the provider had already streamed an error or a denial, which is recorded
+instead. See [text observability](docs/text-observability.md).
 
 Clients and proxies can impose shorter limits, and a Grafana or proxy restart
 can still end an in-progress request. Allow a termination grace period longer
