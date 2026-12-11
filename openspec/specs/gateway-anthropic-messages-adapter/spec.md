@@ -393,7 +393,7 @@ as another.
 
 ### Requirement: Private client-reported inference hints
 
-After the catalog parent and access checks, the Gateway SHALL run one private ingress step on named-catalog inference routes, selected by inbound protocol, before decoding. Recognized client hints SHALL be available as an immutable request-context snapshot to logical model middleware, without changing inference, verified identity, request correlation, public extension data, provider options or requests, responses, logs, metrics, or exports.
+On named-catalog inference routes, after parent and access checks and before decoding, the Gateway SHALL attach recognized protocol-specific hints as an immutable private context snapshot. Raw hints SHALL NOT enter provider requests, public extension data or telemetry. Only approved derived customer fields may change; inference, verified identity, request correlation, responses and operator telemetry SHALL remain unchanged.
 
 #### Scenario: Messages recognizes the Claude Code profile
 - **WHEN** an authorized named-catalog Messages request has a single `x-claude-code-session-id` with 1–128 bytes from `A-Z`, `a-z`, `0-9`, `-` or `_`, or a single `x-claude-code-request-class` equal to `main`, `subagent`, `workflow`, `compaction` or `auxiliary`

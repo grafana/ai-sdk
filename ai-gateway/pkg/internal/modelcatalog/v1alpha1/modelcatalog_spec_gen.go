@@ -126,8 +126,9 @@ func (ServerFallbacks) OpenAPIModelName() string {
 
 // +k8s:openapi-gen=true
 type Spec struct {
-	Providers map[string]Provider `json:"providers"`
-	Models    map[string]Model    `json:"models"`
+	Providers                      map[string]Provider `json:"providers"`
+	Models                         map[string]Model    `json:"models"`
+	AllowClientObservabilityOptOut *bool               `json:"allowClientObservabilityOptOut,omitempty"`
 }
 
 // NewSpec creates a new Spec object.

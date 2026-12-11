@@ -13,11 +13,12 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry"
 )
 
-func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *slog.Logger, observeOmission func(string, string)) *customertelemetry.OTLPDelivery {
+func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *slog.Logger, observeOmission func(string, string), keyIssuer codingagentkeys.Issuer) *customertelemetry.OTLPDelivery {
 	if mode != auth.AccessModeCloud {
 		return nil
 	}
@@ -67,6 +68,7 @@ func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *sl
 			Timeout: time.Second, Validity: time.Minute,
 		},
 		WriteCredential: credential, Logger: logger, ObserveOmission: observeOmission,
+		OwnerLookup: codingagentkeys.NewOwnerLookup(keyIssuer),
 	})
 	if err != nil {
 		logger.Warn("customer telemetry delivery unavailable", "reason", "invalid settings or OTLP configuration")

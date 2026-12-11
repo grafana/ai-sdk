@@ -4,6 +4,8 @@ package clientagent
 import (
 	"context"
 	"net/http"
+
+	"github.com/grafana/ai-sdk/ai-gateway/internal/host"
 )
 
 // Protocol describes an inference route's inbound protocol, not its client.
@@ -21,8 +23,14 @@ const (
 // Agent is a recognized client-reported agent kind.
 type Agent string
 
-// ClaudeCode is the agent kind reported by the Claude Code profile.
-const ClaudeCode Agent = "claude-code"
+const (
+	// ClaudeCode, OpenCode and Pi are the supported base agents.
+	ClaudeCode Agent = "claude-code"
+	OpenCode   Agent = "opencode"
+	Pi         Agent = "pi"
+
+	claudeSubagent = "claude-code/subagent"
+)
 
 // RequestClass is an optional client-reported request classification.
 type RequestClass string
@@ -43,9 +51,10 @@ const (
 // Hints is a value snapshot, not verified identity or evidence of a user turn.
 // An empty SessionID cannot support session grouping; an empty Class is unknown.
 type Hints struct {
-	Agent     Agent
-	SessionID string
-	Class     RequestClass
+	Agent      Agent
+	SessionID  string
+	Class      RequestClass
+	CLICapture bool
 }
 
 type contextKey struct{}
@@ -60,7 +69,9 @@ func FromContext(ctx context.Context) (Hints, bool) {
 // mount it inside catalog parent validation and access checks.
 func Middleware(protocol Protocol, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hints := extract(protocol, r.Header); hints.Agent != "" {
+		hints := extract(protocol, r.Header)
+		hints.CLICapture = singleHeader(r.Header, host.CodingAgentCaptureHeader) == "cli"
+		if hints.Agent != "" || hints.CLICapture {
 			r = r.WithContext(context.WithValue(r.Context(), contextKey{}, hints))
 		}
 		next.ServeHTTP(w, r)
@@ -71,6 +82,19 @@ func extract(protocol Protocol, headers http.Header) Hints {
 	switch protocol {
 	case Messages:
 		return claudeCodeHints(headers)
+	case ChatCompletions:
+		openCodeID := singleHeader(headers, "X-Opencode-Session-Id")
+		piID := singleHeader(headers, "X-Session-Affinity")
+		openCode := validSessionID(openCodeID)
+		pi := singleHeader(headers, "X-Grafana-Coding-Agent") == string(Pi) && validSessionID(piID)
+		switch {
+		case openCode && !pi:
+			return Hints{Agent: OpenCode, SessionID: openCodeID}
+		case pi && !openCode:
+			return Hints{Agent: Pi, SessionID: piID}
+		default:
+			return Hints{}
+		}
 	default:
 		return Hints{}
 	}
