@@ -112,6 +112,7 @@ type bedrockRequestKey struct{}
 
 type bedrockRequest struct {
 	authority string
+	mantleURL string
 	stream    bool
 	onSigned  func(http.Header)
 }
@@ -119,6 +120,11 @@ type bedrockRequest struct {
 // WithBedrockRequest marks one expected regional Converse operation.
 func WithBedrockRequest(ctx context.Context, authority string, stream bool, onSigned func(http.Header)) context.Context {
 	return context.WithValue(ctx, bedrockRequestKey{}, bedrockRequest{authority: authority, stream: stream, onSigned: onSigned})
+}
+
+// WithMantleRequest marks one expected regional Mantle Responses operation.
+func WithMantleRequest(ctx context.Context, endpoint string, stream bool, onSigned func(http.Header)) context.Context {
+	return context.WithValue(ctx, bedrockRequestKey{}, bedrockRequest{mantleURL: endpoint, stream: stream, onSigned: onSigned})
 }
 
 func (transport *boundedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -146,7 +152,11 @@ func (transport *boundedTransport) RoundTrip(request *http.Request) (*http.Respo
 	stream := mediaErr == nil && mediaType == eventStreamMediaType
 	if bedrock {
 		stream = marker.stream && response.StatusCode >= 200 && response.StatusCode < 300
-		if stream && (mediaErr != nil || mediaType != awsEventStreamMediaType) {
+		expectedType := awsEventStreamMediaType
+		if marker.mantleURL != "" {
+			expectedType = eventStreamMediaType
+		}
+		if stream && (mediaErr != nil || mediaType != expectedType) {
 			if response.Body != nil {
 				_ = response.Body.Close()
 			}
@@ -161,8 +171,14 @@ func (transport *boundedTransport) RoundTrip(request *http.Request) (*http.Respo
 
 func (marker bedrockRequest) matches(request *http.Request) bool {
 	u := request.URL
-	if u.Scheme != "https" || u.Host != marker.authority || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+	if u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
 		request.Method != http.MethodPost || request.ContentLength <= 0 || request.Body == nil || request.Body == http.NoBody {
+		return false
+	}
+	if marker.mantleURL != "" {
+		return u.String() == marker.mantleURL
+	}
+	if u.Host != marker.authority {
 		return false
 	}
 	escaped, ok := strings.CutPrefix(u.EscapedPath(), "/model/")

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
+	"github.com/grafana/ai-sdk/internal/streamrecover"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/grafana/ai-sdk/providers/bedrock"
 )
@@ -59,12 +60,14 @@ func (e *bedrockEvidence) prepare() {
 func (e *bedrockEvidence) onSigned(headers http.Header) {
 	auth := headers.Get("Authorization")
 	_, signature, _ := strings.Cut(auth, "Signature=")
+	_, scope, _ := strings.Cut(auth, "Credential=")
+	accessKey, _, _ := strings.Cut(scope, "/")
 	for key, values := range headers {
 		if sensitiveBedrockHeader(strings.ToLower(key)) {
 			e.add(values...)
 		}
 	}
-	e.add(signature)
+	e.add(accessKey, signature)
 	e.prepare()
 }
 
@@ -184,7 +187,7 @@ func (e *bedrockEvidence) apiError(api *provider.APICallError) *provider.APICall
 
 func (e *bedrockEvidence) projectError(api *provider.APICallError, discriminator string) *provider.APICallError {
 	opts := provider.APICallErrorOptions{StatusCode: api.StatusCode, IsRetryable: &api.IsRetryable}
-	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded, provider.ErrUnsupportedFunctionality} {
+	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded, provider.ErrUnsupportedFunctionality, streamrecover.ErrPanic} {
 		if errors.Is(api, sentinel) {
 			opts.Cause = sentinel
 			break

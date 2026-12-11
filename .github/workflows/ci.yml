@@ -704,6 +704,70 @@ jobs:
             printf '\n[Download full report and per-row evidence](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
           fi
 
+  gateway-inbound-validation:
+    name: Gateway inbound validation (platform test host)
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          cache: false
+          version: "2026.5.4"
+          experimental: true
+
+      - uses: ./.github/actions/restore-pnpm-store
+
+      - name: Install pinned conformance tools and initialize an empty Go build cache
+        id: inbound-setup
+        run: |
+          pnpm install --frozen-lockfile --filter @ai-sdk/conformance-tools
+          printf 'GOCACHE=%s\n' "$(mktemp -d "$RUNNER_TEMP/gateway-inbound-cache-XXXXXX")" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/inbound-evidence"/{cold,warm,exact}
+
+      - name: Inbound inventory and oracle regression tests
+        run: |
+          pnpm --filter @ai-sdk/conformance-tools exec tsx --test gateway-conformance.test.mts
+          CONFORMANCE_PROFILE=openai-chat CONFORMANCE_CHECK=1 mise run generate-conformance
+
+      - name: Full inbound inventory (cold Go build cache)
+        if: ${{ !cancelled() && steps.inbound-setup.outcome == 'success' }}
+        run: |
+          evidence="$RUNNER_TEMP/inbound-evidence/cold"
+          /usr/bin/time -f 'Go build cache: initially empty; wall_seconds=%e; max_rss_kib=%M' -o "$evidence/timing.txt" \
+            mise run gateway-conformance -- --lane inbound --output "$evidence"
+
+      - name: Full inbound inventory (warm Go build cache)
+        if: ${{ !cancelled() && steps.inbound-setup.outcome == 'success' }}
+        run: |
+          evidence="$RUNNER_TEMP/inbound-evidence/warm"
+          /usr/bin/time -f 'Go build cache: reused from cold attempt; wall_seconds=%e; max_rss_kib=%M' -o "$evidence/timing.txt" \
+            mise run gateway-conformance -- --lane inbound --output "$evidence"
+
+      - name: Exact Node row (filtered, warm Go build cache)
+        if: ${{ !cancelled() && steps.inbound-setup.outcome == 'success' }}
+        run: |
+          mise run gateway-conformance -- \
+            --row inbound/openai-compatible/recorded/chat-text/openai-chat-completions/openai-node \
+            --output "$RUNNER_TEMP/inbound-evidence/exact"
+
+      - name: Sanitized inbound reports and setup timings
+        if: ${{ !cancelled() && steps.inbound-setup.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-inbound-platform-host
+          path: ${{ runner.temp }}/inbound-evidence/
+          if-no-files-found: error
+          retention-days: 14
+
   conformance-test:
     name: conformance-test
     if: ${{ always() }}
