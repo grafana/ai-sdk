@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Alert, Button, ConfirmModal, Field, Stack, Switch } from '@grafana/ui';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Button, ConfirmModal, Stack } from '@grafana/ui';
 import { CatalogHealth, errorMessage, ProviderModelListing } from '../../api/modelCatalogs';
 import { ConnectProviderModal } from './ConnectProviderModal';
 import { ModelDrawer } from './ModelDrawer';
@@ -49,8 +49,6 @@ interface Props {
 export function CatalogEditor({ spec, keys, health, readOnly, listingRevision, listModels, onChange }: Props) {
   const [dialog, setDialog] = useState<Dialog>();
   const [error, setError] = useState<string>();
-  const [savingOptOut, setSavingOptOut] = useState(false);
-  const optOutID = useId();
   const canList = listModels !== undefined && !readOnly;
   const pendingListings = useRef(new Map<string, Promise<ProviderModelListing>>());
   useEffect(() => {
@@ -102,21 +100,6 @@ export function CatalogEditor({ spec, keys, health, readOnly, listingRevision, l
     }
   };
 
-  const saveOptOut = async (allowed: boolean) => {
-    if (readOnly || savingOptOut) {
-      return;
-    }
-    setSavingOptOut(true);
-    try {
-      await applyChange({ spec: { ...spec, allowClientObservabilityOptOut: allowed }, secure: {} });
-      setError(undefined);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setSavingOptOut(false);
-    }
-  };
-
   const removeBlocked = (provider: string): string | undefined => {
     if (providers.length === 1) {
       return 'Delete the catalog to remove its last provider.';
@@ -165,19 +148,6 @@ export function CatalogEditor({ spec, keys, health, readOnly, listingRevision, l
           {error}
         </Alert>
       )}
-      <Field
-        label="Allow clients to opt out of Gateway observability"
-        htmlFor={optOutID}
-        description="Let clients record model usage themselves instead of having the Gateway record it."
-      >
-        <Switch
-          id={optOutID}
-          aria-label="Allow clients to opt out of Gateway observability"
-          value={spec.allowClientObservabilityOptOut ?? true}
-          disabled={readOnly || savingOptOut}
-          onChange={(event) => void saveOptOut(event.currentTarget.checked)}
-        />
-      </Field>
       {providers.map(([name, provider]) => (
         <ProviderCard
           key={name}

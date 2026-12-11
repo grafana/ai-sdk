@@ -182,7 +182,11 @@ describe('pages/CatalogPage', () => {
     test('defaults on and keeps explicit false when the writer removes a provider', async () => {
       signInAs(OrgRole.Admin, ALL);
       await openPage();
-      const toggle = screen.getByRole('switch', { name });
+      const observability = screen.getByRole('region', { name: 'Observability' });
+      const providers = screen.getByRole('region', { name: 'Providers' });
+      const toggle = within(observability).getByRole('switch', { name });
+      expect(observability.compareDocumentPosition(providers)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(within(providers).queryByRole('switch', { name })).not.toBeInTheDocument();
       expect(toggle).toBeChecked();
 
       fireEvent.click(toggle);
@@ -212,7 +216,8 @@ describe('pages/CatalogPage', () => {
         spec: { ...stored.spec, allowClientObservabilityOptOut: false },
       });
       await openPage();
-      const toggle = screen.getByRole('switch', { name });
+      const observability = screen.getByRole('region', { name: 'Observability' });
+      const toggle = within(observability).getByRole('switch', { name });
       expect(toggle).not.toBeChecked();
       expect(toggle).toBeDisabled();
       fireEvent.click(toggle);
