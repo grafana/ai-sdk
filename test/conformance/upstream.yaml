@@ -22,6 +22,29 @@ verification:
     conformance: mise run test-conformance
     regenerate: mise run generate-conformance
 knownGaps:
+  - id: prompt-legacy-content-support
+    surface: core-streamtext
+    status: intentional-deviation
+    description: Go preserves V4 tool-result JSON decoding after removing legacy
+      reads. Legacy tool-result JSON discriminators (file-data,
+      file-url, file-reference, file-id and image-* forms) are rejected, whereas
+      upstream accepts them with deprecation warnings. The legacy user image
+      shape is not modeled; images use canonical file content. The three retained Go
+      typed aliases file-data, file-url and file-reference use canonical tagged
+      DataContent and caller-supplied media types; core calls normalize them to
+      file and return upstream deprecation warnings per step. Missing file-url
+      media types use the registered upstream URL-extension inference. No hidden
+      provenance survives an explicit canonical JSON round trip. Mock-model
+      tests cover warnings, requests, retries and steps; no live provider
+      conformance is claimed for the deprecated aliases.
+  - id: agent-default-step-limit-warning
+    surface: core-agent
+    status: gap
+    description: Go returns call and prompt warnings on results and has no
+      global warning logger or onWarning callback. ToolLoopAgent retains its
+      default StepCountIs(20) stop condition but does not emit the upstream
+      diagnostic when this default stops an otherwise continuable tool loop.
+      A dedicated warning API or result-warning policy remains separate work.
   - id: openai-compatible-chat-completion-metadata
     surface: provider-openai-compatible
     status: intentional-deviation
