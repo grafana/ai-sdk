@@ -201,3 +201,49 @@ func TestRejectedBudgetThinkingToAdaptive(t *testing.T) {
 		}
 	}
 }
+
+func TestOpus55BudgetThinkingKeepsAutomaticToolChoice(t *testing.T) {
+	tools := []provider.Tool{
+		{Type: provider.ToolTypeFunction, Name: "weather", InputSchema: json.RawMessage(`{"type":"object"}`)},
+	}
+	budget := &ThinkingConfig{Type: ThinkingEnabled, BudgetTokens: 1024}
+	choice := &provider.ToolChoice{Type: provider.ToolChoiceRequired}
+	for _, baseModelID := range []string{"claude-opus-5-5", "claude-opus-5-5-20251001"} {
+		for _, vertex := range []bool{false, true} {
+			for _, isStream := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/vertex=%t/stream=%t", baseModelID, vertex, isStream), func(t *testing.T) {
+					modelID, caps := baseModelID, directProviderCapabilities
+					if vertex {
+						modelID, caps = ResolveVertexModelID(baseModelID), vertexProviderCapabilities
+					}
+					p, _, warnings, _, err := buildParamsWithCapabilities(modelID, provider.CallOptions{
+						Tools:           tools,
+						ToolChoice:      choice,
+						ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{Thinking: budget}),
+					}, isStream, caps)
+					require.NoError(t, err)
+					require.NotNil(t, p.Thinking.OfEnabled)
+					assert.Equal(t, int64(1024), p.Thinking.OfEnabled.BudgetTokens)
+					require.NotNil(t, p.ToolChoice.OfAuto)
+					assert.Nil(t, p.ToolChoice.OfAny)
+					assert.NotContains(t, warningFeatures(warnings), "providerOptions.anthropic.thinking")
+					assert.Contains(t, warningFeatures(warnings), "toolChoice")
+				})
+			}
+		}
+	}
+
+	t.Run("opus 5 still sends adaptive and any", func(t *testing.T) {
+		p, _, warnings, _, err := buildParams("claude-opus-5", provider.CallOptions{
+			Tools:           tools,
+			ToolChoice:      choice,
+			ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{Thinking: budget}),
+		}, false)
+		require.NoError(t, err)
+		require.NotNil(t, p.Thinking.OfAdaptive)
+		require.NotNil(t, p.ToolChoice.OfAny)
+		assert.Nil(t, p.ToolChoice.OfAuto)
+		assert.Contains(t, warningFeatures(warnings), "providerOptions.anthropic.thinking")
+		assert.NotContains(t, warningFeatures(warnings), "toolChoice")
+	})
+}

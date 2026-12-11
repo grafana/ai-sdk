@@ -65,9 +65,15 @@ The system SHALL provide unexported `getModelCapabilities(modelID string)` retur
 - **WHEN** an ID contains `claude-sonnet-5-5`
 - **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling rejected, xhigh effort supported, disabled thinking rejected above high effort, disabled and budget thinking rejected, forced tool use rejected, `between_tools` thinking supported, known; boolean capabilities not enabled here SHALL be false
 
+#### Scenario: Opus 5.5 does not inherit the Opus 5 budget-thinking rejection
+
+- **WHEN** an ID contains `claude-opus-5-5`
+- **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling rejected, xhigh effort supported, disabled thinking rejected above high effort, known
+- **AND** budget-based thinking and forced tool use SHALL NOT be rejected
+
 #### Scenario: Opus 5 capability classification
 
-- **WHEN** an ID contains `claude-opus-5`
+- **WHEN** an ID contains `claude-opus-5` and does not contain `claude-opus-5-5`
 - **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling and budget-based thinking rejected, xhigh effort supported, disabled thinking rejected above high effort, known; boolean capabilities not enabled here SHALL be false
 
 #### Scenario: Haiku 5.5 capability classification
@@ -292,6 +298,11 @@ For direct Anthropic and Vertex without a JSON response tool, the provider SHALL
 - **WHEN** a model accepts forced choices but explicit thinking or portable reasoning resolves to `thinking.type: enabled`
 - **THEN** a required choice SHALL become `auto` with all tools, and a named choice SHALL become `auto` with only the selected tool
 - **AND** one unsupported `toolChoice` warning SHALL be emitted
+
+#### Scenario: Opus 5.5 budget thinking keeps automatic tool choice
+- **WHEN** `claude-opus-5-5` is called with a function tool, tool choice `required`, and `thinking: {type: "enabled", budgetTokens: 1024}`
+- **THEN** the request SHALL keep `thinking` type `enabled` with that budget and `tool_choice` type `auto`
+- **AND** the request SHALL NOT send `tool_choice` type `any`
 
 #### Scenario: Adaptive thinking does not downgrade a forced choice
 - **WHEN** a model accepts forced choices and the effective thinking type is `adaptive`, whether requested explicitly or normalized from budget-based thinking
