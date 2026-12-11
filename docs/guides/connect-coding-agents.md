@@ -33,12 +33,16 @@ option appears only for supported agents and catalogs that allow client
 recording. The setup page keeps the same model route, models, and Gateway key.
 
 1. Copy the updated configuration for your agent.
-2. Follow the page's **Set up the agento11y CLI** link for this stack. Create
-   the separate `sigil:write` token there. Never paste it into AI Gateway.
-3. Run `agento11y login` unless you already configured it for this stack. Start
-   the agent with `agento11y claude`, `agento11y opencode`, or `agento11y pi`
-   instead of the stock command below. Use the launcher for OpenCode 2 so an
-   existing background server doesn't keep old settings.
+2. If the CLI isn't already connected to this stack, [install the agento11y CLI](https://github.com/grafana/agento11y/tree/main/plugins/agento11y#install)
+   if needed. Run `agento11y login` and choose **Grafana Cloud**.
+3. When login asks for your connection details, open **Agent Observability
+   setup** from the Gateway page. Create the separate `sigil:write` token there
+   and paste the connection block into your terminal, not into AI Gateway.
+4. Start the agent with `agento11y claude`, `agento11y opencode`, or
+   `agento11y pi` instead of the stock command below. Use the launcher for
+   OpenCode 2 so an existing background server doesn't keep old settings.
+
+For managed setup, see the [noninteractive agent installers](https://github.com/grafana/agento11y/tree/main/plugins/agento11y#noninteractive-agent-setup).
 
 Change modes between runs: stop the agent, replace the previous config, then
 start it again. For Claude Code, keep any unrelated custom headers and replace

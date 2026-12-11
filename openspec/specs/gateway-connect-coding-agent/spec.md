@@ -56,7 +56,7 @@ The page SHALL offer copyable shell exports and a `~/.claude/settings.json` envi
 #### Scenario: Start with the copied configuration
 
 - **WHEN** a token and catalog are available
-- **THEN** the page SHALL offer both configurations and instruct the user to run `claude`, check `/status`, and send a prompt locally
+- **THEN** the page SHALL offer both configurations and instruct the user to run `claude` in Gateway or inference-only setup, or `agento11y claude` in CLI mode, then check `/status` and send a prompt locally
 - **AND** it SHALL offer troubleshooting for invalid credentials, missing permissions, and unknown models
 
 ### Requirement: Copy OpenCode configuration
@@ -101,7 +101,7 @@ The page SHALL default to Gateway recording for Grafana Cloud where Agent Observ
 
 #### Scenario: Client recording is permitted
 
-- **WHEN** Cloud usage tracking is available, the agent pair is supported, and `spec.allowClientObservabilityOptOut` is absent or true
+- **WHEN** Cloud usage tracking is available, the supported agent pair has a generated recipe for the selected catalog, and `spec.allowClientObservabilityOptOut` is absent or true
 - **THEN** the page SHALL offer agento11y CLI mode
 - **AND** when selected, the recipe SHALL instead include `X-Grafana-Coding-Agent-Capture: cli`, keep the same Gateway URL, models, and key, and explain the same-stack CLI setup, login, and agent-specific launcher
 - **AND** the page SHALL NOT accept or handle a Sigil token
@@ -118,6 +118,6 @@ The page SHALL default to Gateway recording for Grafana Cloud where Agent Observ
 
 #### Scenario: Usage tracking is unavailable
 
-- **WHEN** the stack is self-hosted or the Agent Observability app is not confirmed enabled
-- **THEN** the page SHALL show no usage tracking modes and SHALL omit the tracking headers and Pi compatibility additions
+- **WHEN** the stack is self-hosted or the Agent Observability app is not confirmed enabled within the initial check
+- **THEN** the page SHALL show no usage tracking modes and SHALL omit the tracking headers and Pi compatibility additions for that visit
 - **AND** the existing manual model paths SHALL remain unchanged when OpenCode or Pi cannot generate a recipe

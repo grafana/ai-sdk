@@ -47,6 +47,8 @@ flowchart LR
   signedIn[Signed-in Grafana user]
   setup[Connect coding agent in Grafana]
   catalogRead[Grafana API: ModelCatalog listing]
+  appEnabled[Cloud: Agent Observability app enabled check]
+  cliSetup[Same-stack Agent Observability setup]
   subgraph gateway[Grafana AI Gateway plugin backend]
     host[HTTP routing and authentication]
     keys[Coding-agent key management]
@@ -94,6 +96,8 @@ flowchart LR
   admin -->|Request health or open model suggestions| host
   signedIn --> setup
   setup --> catalogRead
+  setup --> appEnabled
+  setup -.->|User follows CLI setup link| cliSetup
   setup -->|Key management with Grafana session and invoke access| host
   setup -.->|User copies personal configuration| claude
   setup -.->|User copies config with explicit model IDs| opencode

@@ -121,12 +121,17 @@ async function createKey() {
 }
 
 function expectCLIInstructions(command: string) {
-  expect(screen.getByRole('link', { name: 'Set up the agento11y CLI' })).toHaveAttribute(
+  const setup = screen.getByRole('link', { name: 'Agent Observability setup' });
+  expect(setup).toHaveAttribute('href', '/grafana/a/grafana-agento11y-app/setup-coding-agent');
+  expect(setup).toHaveAttribute('target', '_blank');
+  expect(screen.getByRole('link', { name: 'install the agento11y CLI' })).toHaveAttribute(
     'href',
-    '/grafana/a/grafana-agento11y-app/setup-coding-agent'
+    expect.stringMatching(/agento11y.*#install$/)
   );
-  expect(screen.getByRole('link', { name: 'Set up the agento11y CLI' })).toHaveAttribute('target', '_blank');
   expect(screen.getByText('agento11y login')).toBeInTheDocument();
+  expect(setup.closest('p')).toHaveTextContent(
+    /run agento11y login and choose Grafana Cloud.+paste its connection block/
+  );
   expect(screen.getByText(command)).toBeInTheDocument();
   expect(screen.queryByText('Avoid recording usage twice')).not.toBeInTheDocument();
 }
@@ -226,10 +231,16 @@ describe('usage tracking', () => {
     await selectCatalog();
     await createKey();
 
-    for (const mode of ['gateway', 'cli']) {
+    expect(screen.getByRole('radio', { name: 'Gateway records' })).toBeChecked();
+    for (const mode of ['gateway', 'cli', 'gateway']) {
       if (mode === 'cli') {
         fireEvent.click(screen.getByRole('radio', { name: 'agento11y CLI' }));
         expectCLIInstructions('agento11y pi');
+      } else {
+        fireEvent.click(screen.getByRole('radio', { name: 'Gateway records' }));
+        expect(screen.getByText('pi', { exact: true })).toBeInTheDocument();
+        expect(screen.getByText('Avoid recording usage twice')).toBeInTheDocument();
+        expect(screen.queryByRole('link', { name: 'Agent Observability setup' })).not.toBeInTheDocument();
       }
       await copy('Pi token export', `export GRAFANA_AI_GATEWAY_TOKEN='${ISSUED_TOKEN}'`);
       await copy(
@@ -260,6 +271,8 @@ describe('usage tracking', () => {
         )
       );
     }
+    expect(backend.post).toHaveBeenCalledTimes(1);
+    expect(backend.delete).not.toHaveBeenCalled();
   });
 
   test('resets on agent or catalog change and does not offer CLI for explicit false', async () => {
@@ -329,6 +342,27 @@ describe('usage tracking', () => {
     await act(async () => resolveSettings({ enabled: true } as Awaited<ReturnType<typeof getPluginSettings>>));
     expect(screen.getByRole('radio', { name: 'Gateway records' })).toBeChecked();
     expect(screen.getByRole('button', { name: 'Copy environment variables' })).toBeEnabled();
+  });
+
+  test('uses inference-only setup after a timeout and ignores a late response', async () => {
+    jest.useFakeTimers();
+    try {
+      let resolveSettings!: (settings: Awaited<ReturnType<typeof getPluginSettings>>) => void;
+      appSettings.mockReturnValue(new Promise((resolve) => (resolveSettings = resolve)));
+      render(<ConnectCodingAgent />);
+      await selectCatalog();
+      await createKey();
+
+      act(() => jest.advanceTimersByTime(5000));
+      expect(screen.queryByText('Checking usage tracking…')).not.toBeInTheDocument();
+      const expected = `export ANTHROPIC_BASE_URL='${TEAM_URL}'\nexport ANTHROPIC_AUTH_TOKEN='${ISSUED_TOKEN}'\nexport ANTHROPIC_API_KEY=""\nexport CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1'`;
+      await copy('environment variables', expected);
+      await act(async () => resolveSettings({ enabled: true } as Awaited<ReturnType<typeof getPluginSettings>>));
+      expect(screen.queryByRole('heading', { name: 'Usage tracking' })).not.toBeInTheDocument();
+      await copy('environment variables', expected);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 

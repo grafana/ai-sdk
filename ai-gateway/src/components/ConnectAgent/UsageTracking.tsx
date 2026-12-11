@@ -4,6 +4,8 @@ import { Alert, RadioButtonGroup, Stack, Text, TextLink } from '@grafana/ui';
 import { CaptureMode } from './captureMode';
 
 const AGENTO11Y_APP = 'grafana-agento11y-app';
+const AGENTO11Y_INSTALL = 'https://github.com/grafana/agento11y/tree/main/plugins/agento11y#install';
+const AVAILABILITY_TIMEOUT_MS = 5000;
 const OPTIONS: Array<{ label: string; value: CaptureMode }> = [
   { label: 'Gateway records', value: 'gateway' },
   { label: 'agento11y CLI', value: 'cli' },
@@ -17,21 +19,22 @@ export function useUsageTrackingAvailability() {
     if (!isCloud) {
       return;
     }
-    let active = true;
-    getPluginSettings(AGENTO11Y_APP).then(
-      (settings) => {
-        if (active) {
-          setEnabled(settings.enabled === true);
-        }
-      },
-      () => {
-        if (active) {
-          setEnabled(false);
-        }
+    let pending = true;
+    const timeout = window.setTimeout(() => finish(false), AVAILABILITY_TIMEOUT_MS);
+    function finish(available: boolean) {
+      if (pending) {
+        pending = false;
+        window.clearTimeout(timeout);
+        setEnabled(available);
       }
+    }
+    getPluginSettings(AGENTO11Y_APP).then(
+      (settings) => finish(settings.enabled === true),
+      () => finish(false)
     );
     return () => {
-      active = false;
+      pending = false;
+      window.clearTimeout(timeout);
     };
   }, [isCloud]);
 
@@ -85,8 +88,16 @@ export function UsageTracking({ mode, onChange, canUseCLI, catalogAllowsCLI }: P
 export function CLIRecordingSetup() {
   return (
     <Text element="p">
-      <TextLink href={`${config.appSubUrl}/a/${AGENTO11Y_APP}/setup-coding-agent`} external>Set up the agento11y CLI</TextLink>{' '}
-      in this Grafana stack. Run <code>agento11y login</code> unless you already configured it for this stack.
+      If you haven&apos;t connected the CLI to this stack,{' '}
+      <TextLink href={AGENTO11Y_INSTALL} external>
+        install the agento11y CLI
+      </TextLink>{' '}
+      if needed, then run <code>agento11y login</code> and choose Grafana Cloud. When login asks for your connection
+      details, open{' '}
+      <TextLink href={`${config.appSubUrl}/a/${AGENTO11Y_APP}/setup-coding-agent`} external>
+        Agent Observability setup
+      </TextLink>{' '}
+      in this stack and paste its connection block into your terminal.
     </Text>
   );
 }

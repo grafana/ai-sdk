@@ -12,7 +12,7 @@ The registered Vercel Gateway reference is `@ai-sdk/gateway` 4.0.163, commit `76
 
 ## Decisions
 
-- Use Grafana's Cloud stack namespace and the existing Agent Observability plugin-enabled signal. No hostname, region, or extra endpoint. Await the initial lookup before generating a Cloud recipe and fall back to inference-only if the app is unavailable or cannot be confirmed. Do not poll or derive the mode from export health.
+- Use Grafana's Cloud stack namespace and the existing Agent Observability plugin-enabled signal. No hostname, region, or extra endpoint. Bound the initial lookup before generating a Cloud recipe. Fall back to inference-only if the app is unavailable or cannot be confirmed in time, without a late change on that visit. Do not poll or derive the mode from export health.
 - Keep the selection in page state. Every agent or catalog change resets it to Gateway. Read the opt-out flag with a local optional accessor until the catalog client type exposes it. The supported CLI pairs are defined in the page; during Preview they are available for live verification before wider rollout.
 - Configure Claude Code with `ANTHROPIC_CUSTOM_HEADERS`, OpenCode through the OpenAI-compatible provider's `settings.headers`, and Pi through provider `headers`. Add Pi's supported session-affinity compatibility options and fixed agent marker only for Gateway recording. Claude Code and OpenCode already send native session hints.
 - Link to the same Grafana stack for CLI setup and use its launcher instructions. Recommendation to disable installed capture in Gateway mode remains until the CLI can recognize the Gateway marker reliably.
@@ -20,5 +20,6 @@ The registered Vercel Gateway reference is `@ai-sdk/gateway` 4.0.163, commit `76
 ## Risks / Trade-offs
 
 - Enabled app is not proof that the Gateway is exporting on that stack → validate live delivery before wider rollout; the page does not claim to have verified it.
+- Older backends can ignore the capture marker and allow duplicate recording → deploy the backend contract for catalog opt-out, capture markers and session hints before exposing this page on Cloud, even under Preview.
 - Old CLI config can still record if a catalog owner disables opt-out → explain recopying the Gateway config and disabling installed capture. The Gateway enforces the current catalog policy.
 - The user may retain old local settings or launch a process with stale environment → advise replacing the previous recipe and switching between runs.
