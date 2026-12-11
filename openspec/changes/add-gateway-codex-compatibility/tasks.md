@@ -26,12 +26,12 @@
 
 ## 5. Docs and evidence
 
-- [ ] 5.1 Write the Codex setup in the Responses guide or a Codex guide: provider block, pinned release, model name guidance, `model_catalog_json`, what `web_search` and sub-agents do, and the limits
-- [ ] 5.2 Update the architecture walkthrough, glossary and README where they describe tools, reasoning or refusals
-- [ ] 5.3 Add a pinned Codex check against the plugin test host that runs a conversation turn, a shell call with continuation, a namespaced tool call and a shell edit, and keep it out of default CI if it needs a live provider or the Codex binary
-- [ ] 5.4 Record a run with a live provider and a thinking model, and list every scenario not covered as a limit
+- [x] 5.1 Write the Codex setup in the Responses guide or a Codex guide: provider block, pinned release, model name guidance, `model_catalog_json`, what `web_search` and sub-agents do, and the limits
+- [x] 5.2 Update the architecture walkthrough, glossary and README where they describe tools, reasoning or refusals
+- [x] 5.3 Add a pinned Codex check against the plugin test host that runs a conversation turn, a shell call with continuation, a namespaced tool call and a shell edit, and keep it out of default CI if it needs a live provider or the Codex binary
+- [x] 5.4 Record a run with a live provider and a thinking model, and list every scenario not covered as a limit
 
 ## 6. Validation
 
-- [ ] 6.1 Run Gateway tests with `-race`, `go vet`, `golangci-lint`, `git diff --check` and `openspec validate --strict`; verify they pass
+- [x] 6.1 Run Gateway tests with `-race`, `go vet`, `golangci-lint`, `git diff --check` and `openspec validate --strict`; verify they pass
 - [ ] 6.2 Run `mise run parity-check` and the module boundary check; verify they pass

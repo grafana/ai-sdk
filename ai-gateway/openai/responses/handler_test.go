@@ -559,7 +559,7 @@ func TestNamespaceRoundTrip(t *testing.T) {
 func TestReasoningEnvelope(t *testing.T) {
 	anthropic := execution.Target{Type: execution.TargetAnthropic, ModelID: "model-a"}
 	signed := provider.ProviderMetadata{"anthropic": json.RawMessage(`{"signature":"sig-1"}`)}
-	reason := func() (*provider.GenerateResult, error) {
+	reason := func() *provider.GenerateResult {
 		return &provider.GenerateResult{
 			Content: []provider.GenerateContentPart{
 				{Type: provider.ContentReasoning, Text: "thinking"},
@@ -567,10 +567,10 @@ func TestReasoningEnvelope(t *testing.T) {
 				{Type: provider.ContentToolCall, ToolCallID: "call_1", ToolName: "weather", Input: json.RawMessage(`{"city":"x"}`)},
 			},
 			FinishReason: provider.FinishReason{Unified: provider.FinishReasonToolCalls},
-		}, nil
+		}
 	}
 	issue := func(t *testing.T) string {
-		w := serveTarget(t, &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) { return reason() }}, anthropic, body(`,"tools":[`+weatherTool+`]`))
+		w := serveTarget(t, &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) { return reason(), nil }}, anthropic, body(`,"tools":[`+weatherTool+`]`))
 		require.Equal(t, 200, w.Code, w.Body.String())
 		var got struct {
 			Output []map[string]any `json:"output"`

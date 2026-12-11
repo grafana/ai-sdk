@@ -53,3 +53,12 @@ An `additional_tools` input item means the client is in the Lite shape. A distin
 ## Open Questions
 
 None that change what gets built. Provider metadata for signatures is checked in the first task, before any envelope code.
+
+## Recorded Codex run
+
+Pinned release `rust-v0.164.0` (official binary), default tool set (`web_search` and the `multi_agent_v1` namespace sent), unknown model name `codex-live`, plugin test host in self-hosted topology, real Anthropic provider. Run date 2026-12-11, repeatable with `mise run test-codex-responses`.
+
+- Shell turn on `claude-haiku-4-5` and `claude-opus-4-5`: two requests, `exec_command` call, continuation, file contents correct.
+- Thinking on `claude-opus-4-5` (effort `high`): the second request replayed a `reasoning` item whose `encrypted_content` started with the envelope prefix, and the provider accepted it.
+- Sub-agent on `claude-opus-4-5`: `spawn_agent` and `wait` through `multi_agent_v1` completed, five requests across parent and child sessions, namespaced `function_call` items replayed.
+- Not run: `apply_patch` (refused by design on a catalog-matching slug), Responses Lite models, OpenAI, Bedrock and OpenAI-compatible targets, compaction, `web_search` with a provider that could search. `claude-sonnet-4-5` was retired on 2026-11-30 and returned 404, so it was not used.
