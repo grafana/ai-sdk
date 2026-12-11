@@ -33,12 +33,13 @@ option appears only for supported agents and catalogs that allow client
 recording. The setup page keeps the same model route, models, and Gateway key.
 
 1. Copy the updated configuration for your agent.
-2. If the CLI isn't already connected to this stack, [install the agento11y CLI](https://github.com/grafana/agento11y/tree/main/plugins/agento11y#install)
-   if needed. Run `agento11y login` and choose **Grafana Cloud**.
-3. When login asks for your connection details, open **Agent Observability
-   setup** from the Gateway page. Create the separate `sigil:write` token there
-   and paste the connection block into your terminal, not into AI Gateway.
-4. Start the agent with `agento11y claude`, `agento11y opencode`, or
+2. If the CLI isn't already connected to this stack:
+   1. [Install the agento11y CLI](https://github.com/grafana/agento11y/tree/main/plugins/agento11y#install)
+      if needed, then run `agento11y login` and choose **Grafana Cloud**.
+   2. When login asks for your connection details, open **Agent Observability
+      setup** from the Gateway page. Create the separate `sigil:write` token
+      there and paste the connection block into your terminal, not into AI Gateway.
+3. Start the agent with `agento11y claude`, `agento11y opencode`, or
    `agento11y pi` instead of the stock command below. Use the launcher for
    OpenCode 2 so an existing background server doesn't keep old settings.
 
@@ -54,8 +55,8 @@ configuration no longer opts the calls out of Gateway recording. Copy the
 Gateway configuration again and disable installed capture to avoid duplicate
 usage.
 
-Self-hosted Grafana and Cloud without Agent Observability show inference-only
-setup, without a tracking choice.
+Self-hosted Grafana shows inference-only setup, without a tracking choice.
+Cloud does the same if the page can't confirm that Agent Observability is enabled.
 
 ## Get a service account token
 
