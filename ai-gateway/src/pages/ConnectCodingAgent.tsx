@@ -17,10 +17,16 @@ import {
   useStyles2,
 } from '@grafana/ui';
 import { CodeSnippet } from '../components/CodeSnippet/CodeSnippet';
+import { CaptureMode, CLI_SUPPORTED_AGENTS } from '../components/ConnectAgent/captureMode';
 import { CatalogPicker, CatalogSelection } from '../components/ConnectAgent/CatalogPicker';
 import { ClaudeCodeSetup, StartClaudeCode } from '../components/ConnectAgent/ClaudeCodeSetup';
 import { OpenCodeSetup } from '../components/ConnectAgent/OpenCodeSetup';
 import { PiSetup, PiTokenExport, StartPi } from '../components/ConnectAgent/PiSetup';
+import {
+  CLIRecordingSetup,
+  UsageTracking,
+  useUsageTrackingAvailability,
+} from '../components/ConnectAgent/UsageTracking';
 import { useCodingAgentKey } from '../components/ConnectAgent/useCodingAgentKey';
 import { AccountUnusableAlert, YourKey } from '../components/ConnectAgent/YourKey';
 import { SetupStep } from '../components/SetupStep/SetupStep';
@@ -70,6 +76,8 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
   const styles = useStyles2(getStyles);
   const [agent, setAgent] = useState('claude');
   const [catalog, setCatalog] = useState<CatalogSelection>();
+  const [selectedMode, setSelectedMode] = useState<CaptureMode>('gateway');
+  const trackingAvailable = useUsageTrackingAvailability();
   const { state, initialLoading, credential, setCredential, pending, failure, retry, change } = useCodingAgentKey();
 
   if (state.kind === 'denied') {
@@ -87,6 +95,12 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
   const isPi = agent === 'pi';
   const agentName = isOpenCode ? 'OpenCode' : isPi ? 'Pi' : 'Claude Code';
   const missingModels = (isOpenCode || isPi) && catalog?.models.length === 0;
+  const canConfigure = Boolean(catalog && !missingModels);
+  const checkingTracking = canConfigure && trackingAvailable === undefined;
+  const catalogAllowsCLI = catalog?.allowsClientObservabilityOptOut === true;
+  const canUseCLI = catalogAllowsCLI && CLI_SUPPORTED_AGENTS.has(agent);
+  const captureMode = trackingAvailable && canConfigure ? (canUseCLI ? selectedMode : 'gateway') : undefined;
+  const launchCommand = captureMode === 'cli' ? `agento11y ${agent}` : agent;
 
   return (
     <div className={styles.page}>
@@ -97,7 +111,10 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
               aria-label="Coding agent"
               options={AGENTS}
               value={agent}
-              onChange={setAgent}
+              onChange={(value) => {
+                setAgent(value);
+                setSelectedMode('gateway');
+              }}
               disabledOptions={['codex']}
             />
             <Text variant="bodySmall" color="secondary">
@@ -110,7 +127,10 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
             canRead={permissions.read}
             canCreate={permissions.create}
             selected={catalog?.name}
-            onChange={setCatalog}
+            onChange={(value) => {
+              setCatalog(value);
+              setSelectedMode('gateway');
+            }}
           />
         </SetupStep>
         <SetupStep index={3} title={unsupported ? 'Add a service account token' : 'Add a key'} headingElement="h2">
@@ -188,7 +208,17 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
           )}
         </SetupStep>
         <SetupStep index={4} title={`Configure ${agentName}`} headingElement="h2">
-          {missingModels ? (
+          {captureMode && (
+            <UsageTracking
+              mode={captureMode}
+              onChange={setSelectedMode}
+              canUseCLI={canUseCLI}
+              catalogAllowsCLI={catalogAllowsCLI}
+            />
+          )}
+          {checkingTracking ? (
+            <LoadingPlaceholder text="Checking usage tracking…" />
+          ) : missingModels ? (
             <>
               <Text color="secondary">
                 This catalog has no configured model to copy;{' '}
@@ -201,15 +231,16 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
             </>
           ) : catalog && catalogURL && token ? (
             isOpenCode ? (
-              <OpenCodeSetup catalogURL={catalogURL} models={catalog.models} token={token} />
+              <OpenCodeSetup catalogURL={catalogURL} models={catalog.models} token={token} captureMode={captureMode} />
             ) : isPi ? (
-              <PiSetup catalogURL={catalogURL} models={catalog.models} token={token} />
+              <PiSetup catalogURL={catalogURL} models={catalog.models} token={token} captureMode={captureMode} />
             ) : (
               <ClaudeCodeSetup
                 catalog={catalog.name}
                 catalogURL={catalogURL}
                 token={token}
                 credentialLabel={credentialLabel}
+                captureMode={captureMode}
               />
             )
           ) : unsupported && token ? (
@@ -219,16 +250,19 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
           )}
         </SetupStep>
         <SetupStep index={5} title={`Start ${agentName}`} headingElement="h2">
-          {catalogURL && token && !missingModels ? (
-            isOpenCode ? (
-              <Text element="p">
-                Run <code>opencode</code>, then choose the model with <code>/models</code>.
-              </Text>
-            ) : isPi ? (
-              <StartPi />
-            ) : (
-              <StartClaudeCode />
-            )
+          {catalogURL && token && !missingModels && !checkingTracking ? (
+            <>
+              {captureMode === 'cli' && <CLIRecordingSetup />}
+              {isOpenCode ? (
+                <Text element="p">
+                  Run <code>{launchCommand}</code>, then choose the model with <code>/models</code>.
+                </Text>
+              ) : isPi ? (
+                <StartPi command={launchCommand} />
+              ) : (
+                <StartClaudeCode command={launchCommand} />
+              )}
+            </>
           ) : (
             <Text color="secondary">Configure {agentName} first.</Text>
           )}

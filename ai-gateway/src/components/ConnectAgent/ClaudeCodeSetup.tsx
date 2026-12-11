@@ -5,21 +5,23 @@ import { Button, Stack, TabContent, Text, TextLink, useStyles2 } from '@grafana/
 import { LINKS } from '../../pages/overview/content';
 import { CodeSnippet } from '../CodeSnippet/CodeSnippet';
 import { claudeCodeSnippets } from './claudeCode';
+import { CaptureMode } from './captureMode';
 
 interface Props {
   catalog: string;
   catalogURL: string;
   token: string;
   credentialLabel: 'key' | 'token';
+  captureMode: CaptureMode | undefined;
 }
 
 const TABS = ['Environment variables', 'Settings file'];
 
-export function ClaudeCodeSetup({ catalog, catalogURL, token, credentialLabel }: Props) {
+export function ClaudeCodeSetup({ catalog, catalogURL, token, credentialLabel, captureMode }: Props) {
   const styles = useStyles2(getStyles);
   const [activeTab, setActiveTab] = useState(0);
   const id = useId();
-  const { shell, settings } = claudeCodeSnippets(catalogURL, token);
+  const { shell, settings } = claudeCodeSnippets(catalogURL, token, captureMode);
 
   function onTabKey(event: React.KeyboardEvent) {
     let next = activeTab;
@@ -77,7 +79,7 @@ export function ClaudeCodeSetup({ catalog, catalogURL, token, credentialLabel }:
               </Text>
               <CodeSnippet code={settings} label="settings" wrap />
               <Text element="p" color="secondary">
-                To undo, remove these four entries from <code>env</code>.
+                To undo, remove these entries from <code>env</code>.
               </Text>
             </>
           ) : (
@@ -91,6 +93,12 @@ export function ClaudeCodeSetup({ catalog, catalogURL, token, credentialLabel }:
               </Text>
             </>
           )}
+          {captureMode && (
+            <Text element="p" color="secondary">
+              If you already set <code>ANTHROPIC_CUSTOM_HEADERS</code>, keep your other headers and replace the capture
+              header rather than adding a second one.
+            </Text>
+          )}
           <Text element="p" color="secondary">
             Never put your {credentialLabel} in a project&apos;s <code>.claude/settings.json</code>.
           </Text>
@@ -100,12 +108,12 @@ export function ClaudeCodeSetup({ catalog, catalogURL, token, credentialLabel }:
   );
 }
 
-export function StartClaudeCode() {
+export function StartClaudeCode({ command }: { command: string }) {
   return (
     <>
       <Text element="p">
-        In a new terminal, run <code>claude</code>. Check that <code>/status</code> shows your catalog as the Anthropic
-        base URL. Run <code>/model</code> to choose a model from your catalog, then send a prompt.
+        In a new terminal, run <code>{command}</code>. Check that <code>/status</code> shows your catalog as the
+        Anthropic base URL. Run <code>/model</code> to choose a model from your catalog, then send a prompt.
       </Text>
       <details>
         <summary>Troubleshooting</summary>

@@ -1,15 +1,16 @@
 import React from 'react';
 import { OrgRole } from '@grafana/data';
-import { getBackendSrv, PluginPageProps } from '@grafana/runtime';
+import { config, getBackendSrv, getPluginSettings, PluginPageProps } from '@grafana/runtime';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import ConnectCodingAgent from './ConnectCodingAgent';
 import { CatalogActions } from '../permissions';
-import { chooseOption, signInAs } from '../testUtils';
+import { signInAs } from '../testUtils';
 
 jest.mock('@grafana/runtime', () => ({
   ...jest.requireActual('@grafana/runtime'),
   config: { appUrl: 'https://grafana.example/grafana/', appSubUrl: '/grafana', namespace: 'stacks-123' },
   getBackendSrv: jest.fn(),
+  getPluginSettings: jest.fn(),
   PluginPage: ({ renderTitle, subTitle, actions, children }: PluginPageProps) => (
     <>
       {renderTitle?.('Connect coding agent')}
@@ -35,9 +36,16 @@ const view = jest.fn();
 const list = jest.fn();
 const backend = { get: jest.fn(), post: jest.fn(), delete: jest.fn() };
 const clipboard = jest.fn();
+const appSettings = jest.mocked(getPluginSettings);
+
+function setAgentObservabilityEnabled(enabled: boolean) {
+  appSettings.mockResolvedValue({ enabled } as Awaited<ReturnType<typeof getPluginSettings>>);
+}
 
 beforeEach(() => {
-  [view, list, clipboard, ...Object.values(backend)].forEach((mock) => mock.mockReset());
+  [view, list, clipboard, appSettings, ...Object.values(backend)].forEach((mock) => mock.mockReset());
+  config.namespace = 'stacks-123';
+  setAgentObservabilityEnabled(false);
   signInAs(OrgRole.Editor, [CatalogActions.Read, CatalogActions.Invoke]);
   view.mockResolvedValue({ key: null });
   list.mockResolvedValue({
@@ -53,7 +61,14 @@ beforeEach(() => {
       },
       {
         metadata: { name: 'sandbox' },
-        spec: { models: { 'sandbox/review': { name: 'Sandbox "Review" {env:LABEL} {file:label}' } } },
+        spec: {
+          models: { 'sandbox/review': { name: 'Sandbox "Review" {env:LABEL} {file:label}' } },
+          allowClientObservabilityOptOut: false,
+        },
+      },
+      {
+        metadata: { name: 'opt-out' },
+        spec: { models: { 'team-sonnet': { name: 'Team Sonnet' } }, allowClientObservabilityOptOut: true },
       },
     ],
   });
@@ -83,7 +98,11 @@ afterEach(() => {
 });
 
 async function selectCatalog(name = 'team') {
-  chooseOption(await screen.findByRole('combobox', { name: 'Catalog' }), name);
+  const combobox = await screen.findByRole('combobox', { name: 'Catalog' });
+  fireEvent.click(combobox);
+  fireEvent.change(combobox, { target: { value: name } });
+  fireEvent.keyDown(combobox, { key: 'ArrowDown' });
+  fireEvent.keyDown(combobox, { key: 'Enter' });
 }
 
 async function copy(name: string, expected: string) {
@@ -95,6 +114,257 @@ async function copy(name: string, expected: string) {
 function yourKey() {
   return screen.getByRole('region', { name: 'Your key' });
 }
+
+async function createKey() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Create key' }));
+  await screen.findByRole('button', { name: 'Copy key' });
+}
+
+function expectCLIInstructions(command: string) {
+  const setup = screen.getByRole('link', { name: 'Agent Observability setup' });
+  expect(setup).toHaveAttribute('href', '/grafana/a/grafana-agento11y-app/setup-coding-agent');
+  expect(setup).toHaveAttribute('target', '_blank');
+  expect(screen.getByRole('link', { name: 'install the agento11y CLI' })).toHaveAttribute(
+    'href',
+    expect.stringMatching(/agento11y.*#install$/)
+  );
+  expect(screen.getByText('agento11y login')).toBeInTheDocument();
+  expect(setup.closest('p')).toHaveTextContent(
+    /run agento11y login and choose Grafana Cloud.+paste its connection block/
+  );
+  expect(screen.getByText(command)).toBeInTheDocument();
+  expect(screen.queryByText('Avoid recording usage twice')).not.toBeInTheDocument();
+}
+
+describe('usage tracking', () => {
+  beforeEach(() => {
+    setAgentObservabilityEnabled(true);
+    view.mockResolvedValueOnce({ key: null }).mockResolvedValue({ key: KEY });
+    backend.post.mockResolvedValue({ token: ISSUED_TOKEN });
+  });
+
+  test('copies the exact Claude Code shell and settings for both modes with the same key', async () => {
+    render(<ConnectCodingAgent />);
+    expect(screen.queryByRole('heading', { name: 'Usage tracking' })).not.toBeInTheDocument();
+    await selectCatalog();
+    await createKey();
+
+    expect(appSettings).toHaveBeenCalledWith('grafana-agento11y-app');
+    expect(screen.getByRole('radio', { name: 'Gateway records' })).toBeChecked();
+    expect(screen.getByText(/No installation is needed/)).toBeInTheDocument();
+    expect(screen.getByText(/disable it before starting the agent/)).toBeInTheDocument();
+    expect(screen.queryByText('agento11y login')).not.toBeInTheDocument();
+
+    for (const mode of ['gateway', 'cli']) {
+      if (mode === 'cli') {
+        fireEvent.click(screen.getByRole('radio', { name: 'agento11y CLI' }));
+        expectCLIInstructions('agento11y claude');
+      }
+      fireEvent.click(screen.getByRole('tab', { name: 'Environment variables' }));
+      await copy(
+        'environment variables',
+        `export ANTHROPIC_BASE_URL='${TEAM_URL}'\nexport ANTHROPIC_AUTH_TOKEN='${ISSUED_TOKEN}'\nexport ANTHROPIC_API_KEY=""\nexport CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1'\nexport ANTHROPIC_CUSTOM_HEADERS='X-Grafana-Coding-Agent-Capture: ${mode}'`
+      );
+      fireEvent.click(screen.getByRole('tab', { name: 'Settings file' }));
+      await copy(
+        'settings',
+        JSON.stringify(
+          {
+            env: {
+              ANTHROPIC_BASE_URL: TEAM_URL,
+              ANTHROPIC_AUTH_TOKEN: ISSUED_TOKEN,
+              ANTHROPIC_API_KEY: '',
+              CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: '1',
+              ANTHROPIC_CUSTOM_HEADERS: `X-Grafana-Coding-Agent-Capture: ${mode}`,
+            },
+          },
+          null,
+          2
+        )
+      );
+    }
+    await copy('key', ISSUED_TOKEN);
+    expect(backend.post).toHaveBeenCalledTimes(1);
+    expect(backend.delete).not.toHaveBeenCalled();
+  });
+
+  test('copies the exact OpenCode provider and keeps its token export in both modes', async () => {
+    render(<ConnectCodingAgent />);
+    fireEvent.click(screen.getByRole('radio', { name: 'OpenCode' }));
+    await selectCatalog();
+    await createKey();
+
+    for (const mode of ['gateway', 'cli']) {
+      if (mode === 'cli') {
+        fireEvent.click(screen.getByRole('radio', { name: 'agento11y CLI' }));
+        expectCLIInstructions('agento11y opencode');
+      }
+      await copy('OpenCode token export', `export GRAFANA_AI_GATEWAY_TOKEN='${ISSUED_TOKEN}'`);
+      await copy(
+        'OpenCode configuration',
+        JSON.stringify(
+          {
+            $schema: 'https://opencode.ai/config.json',
+            providers: {
+              'grafana-ai-gateway': {
+                name: 'Grafana AI Gateway',
+                package: '@opencode/ai/providers/openai-compatible',
+                settings: {
+                  baseURL: `${TEAM_URL}/v1`,
+                  apiKey: '{env:GRAFANA_AI_GATEWAY_TOKEN}',
+                  headers: { 'X-Grafana-Coding-Agent-Capture': mode },
+                },
+                models: { 'team-sonnet': { name: 'Team Sonnet' }, 'team-haiku': { name: 'Team Haiku' } },
+              },
+            },
+          },
+          null,
+          2
+        )
+      );
+    }
+  });
+
+  test('copies the exact Pi provider, with session affinity only for Gateway recording', async () => {
+    render(<ConnectCodingAgent />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Pi' }));
+    await selectCatalog();
+    await createKey();
+
+    expect(screen.getByRole('radio', { name: 'Gateway records' })).toBeChecked();
+    for (const mode of ['gateway', 'cli', 'gateway']) {
+      if (mode === 'cli') {
+        fireEvent.click(screen.getByRole('radio', { name: 'agento11y CLI' }));
+        expectCLIInstructions('agento11y pi');
+      } else {
+        fireEvent.click(screen.getByRole('radio', { name: 'Gateway records' }));
+        expect(screen.getByText('pi', { exact: true })).toBeInTheDocument();
+        expect(screen.getByText('Avoid recording usage twice')).toBeInTheDocument();
+        expect(screen.queryByRole('link', { name: 'Agent Observability setup' })).not.toBeInTheDocument();
+      }
+      await copy('Pi token export', `export GRAFANA_AI_GATEWAY_TOKEN='${ISSUED_TOKEN}'`);
+      await copy(
+        'Pi configuration',
+        JSON.stringify(
+          {
+            providers: {
+              'grafana-ai-gateway': {
+                baseUrl: `${TEAM_URL}/v1`,
+                api: 'openai-completions',
+                apiKey: '$GRAFANA_AI_GATEWAY_TOKEN',
+                headers:
+                  mode === 'gateway'
+                    ? { 'X-Grafana-Coding-Agent-Capture': 'gateway', 'X-Grafana-Coding-Agent': 'pi' }
+                    : { 'X-Grafana-Coding-Agent-Capture': 'cli' },
+                ...(mode === 'gateway' && {
+                  compat: { sendSessionAffinityHeaders: true, sessionAffinityFormat: 'openai-nosession' },
+                }),
+                models: [
+                  { id: 'team-sonnet', name: 'Team Sonnet' },
+                  { id: 'team-haiku', name: 'Team Haiku' },
+                ],
+              },
+            },
+          },
+          null,
+          2
+        )
+      );
+    }
+    expect(backend.post).toHaveBeenCalledTimes(1);
+    expect(backend.delete).not.toHaveBeenCalled();
+  });
+
+  test('resets on agent or catalog change and does not offer CLI for explicit false', async () => {
+    render(<ConnectCodingAgent />);
+    await selectCatalog();
+    await createKey();
+    fireEvent.click(screen.getByRole('radio', { name: 'agento11y CLI' }));
+
+    fireEvent.click(screen.getByRole('radio', { name: 'OpenCode' }));
+    expect(screen.getByRole('radio', { name: 'Gateway records' })).toBeChecked();
+    fireEvent.click(screen.getByRole('radio', { name: 'agento11y CLI' }));
+    await selectCatalog('opt-out');
+    expect(screen.getByRole('radio', { name: 'Gateway records' })).toBeChecked();
+    fireEvent.click(screen.getByRole('radio', { name: 'agento11y CLI' }));
+    await selectCatalog('sandbox');
+    expect(screen.getByText('This catalog requires Gateway recording.')).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'agento11y CLI' })).not.toBeInTheDocument();
+    expect(screen.queryByText('agento11y login')).not.toBeInTheDocument();
+    expect(screen.getByText('Avoid recording usage twice')).toBeInTheDocument();
+    expect(screen.getByText('opencode')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy OpenCode configuration' }));
+    await waitFor(() => expect(clipboard.mock.lastCall?.[0]).toContain('"X-Grafana-Coding-Agent-Capture": "gateway"'));
+    await selectCatalog();
+    expect(screen.getByRole('radio', { name: 'Gateway records' })).toBeChecked();
+    await copy('key', ISSUED_TOKEN);
+    expect(backend.post).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['default', 'org-1', 'stacks-0'])('does not check app settings for namespace %s', async (namespace) => {
+    config.namespace = namespace;
+    backend.get.mockImplementation((url) => (url.endsWith('/modelcatalogs') ? list() : view()));
+    render(<ConnectCodingAgent />);
+    await selectCatalog();
+    await createKey();
+    expect(appSettings).not.toHaveBeenCalled();
+    expect(screen.queryByRole('heading', { name: 'Usage tracking' })).not.toBeInTheDocument();
+    await copy(
+      'environment variables',
+      `export ANTHROPIC_BASE_URL='${TEAM_URL.replace('stacks-123', namespace)}'\nexport ANTHROPIC_AUTH_TOKEN='${ISSUED_TOKEN}'\nexport ANTHROPIC_API_KEY=""\nexport CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1'`
+    );
+  });
+
+  test.each(['disabled', 'unavailable'])('uses unmarked configuration when the app is %s', async (state) => {
+    if (state === 'disabled') {
+      setAgentObservabilityEnabled(false);
+    } else {
+      appSettings.mockRejectedValue(new Error('App settings unavailable'));
+    }
+    render(<ConnectCodingAgent />);
+    await selectCatalog();
+    await createKey();
+    expect(screen.queryByRole('heading', { name: 'Usage tracking' })).not.toBeInTheDocument();
+    await copy(
+      'environment variables',
+      `export ANTHROPIC_BASE_URL='${TEAM_URL}'\nexport ANTHROPIC_AUTH_TOKEN='${ISSUED_TOKEN}'\nexport ANTHROPIC_API_KEY=""\nexport CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1'`
+    );
+  });
+
+  test('waits for initial availability before showing a copyable Cloud recipe', async () => {
+    let resolveSettings!: (settings: Awaited<ReturnType<typeof getPluginSettings>>) => void;
+    appSettings.mockReturnValue(new Promise((resolve) => (resolveSettings = resolve)));
+    render(<ConnectCodingAgent />);
+    await selectCatalog();
+    await createKey();
+    expect(screen.getByText('Checking usage tracking…')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Copy environment variables' })).not.toBeInTheDocument();
+    await act(async () => resolveSettings({ enabled: true } as Awaited<ReturnType<typeof getPluginSettings>>));
+    expect(screen.getByRole('radio', { name: 'Gateway records' })).toBeChecked();
+    expect(screen.getByRole('button', { name: 'Copy environment variables' })).toBeEnabled();
+  });
+
+  test('uses inference-only setup after a timeout and ignores a late response', async () => {
+    jest.useFakeTimers();
+    try {
+      let resolveSettings!: (settings: Awaited<ReturnType<typeof getPluginSettings>>) => void;
+      appSettings.mockReturnValue(new Promise((resolve) => (resolveSettings = resolve)));
+      render(<ConnectCodingAgent />);
+      await selectCatalog();
+      await createKey();
+
+      act(() => jest.advanceTimersByTime(5000));
+      expect(screen.queryByText('Checking usage tracking…')).not.toBeInTheDocument();
+      const expected = `export ANTHROPIC_BASE_URL='${TEAM_URL}'\nexport ANTHROPIC_AUTH_TOKEN='${ISSUED_TOKEN}'\nexport ANTHROPIC_API_KEY=""\nexport CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1'`;
+      await copy('environment variables', expected);
+      await act(async () => resolveSettings({ enabled: true } as Awaited<ReturnType<typeof getPluginSettings>>));
+      expect(screen.queryByRole('heading', { name: 'Usage tracking' })).not.toBeInTheDocument();
+      await copy('environment variables', expected);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
 
 test('creates a key and copies the exact Claude Code configuration for the selected catalog', async () => {
   view.mockResolvedValueOnce({ key: null }).mockResolvedValue({ key: { ...KEY, lastUsedAt: null } });
@@ -309,6 +579,7 @@ test.each([
   ['OpenCode', 'add-a-served-model-id-manually'],
   ['Pi', 'add-a-served-model-id-manually-in-pi'],
 ])('links to manual %s setup when the catalog has no configured models', async (agent, anchor) => {
+  setAgentObservabilityEnabled(true);
   view.mockRejectedValue(UNSUPPORTED);
   list.mockResolvedValue({ items: [{ metadata: { name: 'team' }, spec: { models: {} } }] });
   render(<ConnectCodingAgent />);
@@ -318,6 +589,7 @@ test.each([
   fireEvent.change(await screen.findByLabelText('Service account token'), { target: { value: 'example-token' } });
 
   expect(screen.getByText(/This catalog has no configured model to copy/)).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'Usage tracking' })).not.toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'add a served model ID manually' })).toHaveAttribute(
     'href',
     expect.stringMatching(new RegExp(`connect-coding-agents\\.md#${anchor}$`))

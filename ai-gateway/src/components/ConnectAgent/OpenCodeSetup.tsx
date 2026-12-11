@@ -3,14 +3,16 @@ import { Stack, Text } from '@grafana/ui';
 import { CodeSnippet } from '../CodeSnippet/CodeSnippet';
 import { CatalogSelection } from './CatalogPicker';
 import { GATEWAY_TOKEN_ENV, gatewayTokenExport } from './shell';
+import { CAPTURE_HEADER, CaptureMode } from './captureMode';
 
 interface Props {
   catalogURL: string;
   models: CatalogSelection['models'];
   token: string;
+  captureMode: CaptureMode | undefined;
 }
 
-export function OpenCodeSetup({ catalogURL, models, token }: Props) {
+export function OpenCodeSetup({ catalogURL, models, token, captureMode }: Props) {
   const settings = JSON.stringify(
     {
       $schema: 'https://opencode.ai/config.json',
@@ -18,7 +20,11 @@ export function OpenCodeSetup({ catalogURL, models, token }: Props) {
         'grafana-ai-gateway': {
           name: 'Grafana AI Gateway',
           package: '@opencode/ai/providers/openai-compatible',
-          settings: { baseURL: `${catalogURL}/v1`, apiKey: null },
+          settings: {
+            baseURL: `${catalogURL}/v1`,
+            apiKey: null,
+            ...(captureMode && { headers: { [CAPTURE_HEADER]: captureMode } }),
+          },
           models: Object.fromEntries(models.map(({ id, name }) => [id, { name }])),
         },
       },
