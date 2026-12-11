@@ -112,8 +112,8 @@ export function StartClaudeCode({ command }: { command: string }) {
   return (
     <>
       <Text element="p">
-        In a new terminal, run <code>{command}</code>. Check that <code>/status</code> shows your catalog as the Anthropic
-        base URL. Run <code>/model</code> to choose a model from your catalog, then send a prompt.
+        In a new terminal, run <code>{command}</code>. Check that <code>/status</code> shows your catalog as the
+        Anthropic base URL. Run <code>/model</code> to choose a model from your catalog, then send a prompt.
       </Text>
       <details>
         <summary>Troubleshooting</summary>

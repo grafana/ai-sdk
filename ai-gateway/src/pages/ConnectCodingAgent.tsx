@@ -22,7 +22,11 @@ import { CatalogPicker, CatalogSelection } from '../components/ConnectAgent/Cata
 import { ClaudeCodeSetup, StartClaudeCode } from '../components/ConnectAgent/ClaudeCodeSetup';
 import { OpenCodeSetup } from '../components/ConnectAgent/OpenCodeSetup';
 import { PiSetup, PiTokenExport, StartPi } from '../components/ConnectAgent/PiSetup';
-import { CLIRecordingSetup, UsageTracking, useUsageTrackingAvailability } from '../components/ConnectAgent/UsageTracking';
+import {
+  CLIRecordingSetup,
+  UsageTracking,
+  useUsageTrackingAvailability,
+} from '../components/ConnectAgent/UsageTracking';
 import { useCodingAgentKey } from '../components/ConnectAgent/useCodingAgentKey';
 import { AccountUnusableAlert, YourKey } from '../components/ConnectAgent/YourKey';
 import { SetupStep } from '../components/SetupStep/SetupStep';

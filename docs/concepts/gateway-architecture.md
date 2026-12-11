@@ -167,7 +167,13 @@ uses the browser's Grafana session to list catalogs and, where issuance is
 available, manage the user's key. Otherwise it accepts only a manually supplied
 service account token. It holds the new or pasted token only on the page and
 produces copyable local configuration. The browser doesn't call model endpoints
-to verify the setup.
+to verify the setup. In Cloud, the page checks whether the Agent Observability
+app is enabled before offering usage tracking. The recording choice changes
+only local configuration: it marks which producer should record usage and
+adds Pi session hints for Gateway recording. The catalog controls whether
+client recording can replace Gateway recording; neither mode changes the
+credential or inference route.
+
 Claude Code discovers models through the Anthropic model list. OpenCode and Pi
 use the IDs from the browser's existing catalog listing, copied into their
 configuration. All three send inference requests with the token as a bearer

@@ -21,7 +21,10 @@ export function PiSetup({ catalogURL, models, token, captureMode }: Props) {
           api: 'openai-completions',
           apiKey: `$${GATEWAY_TOKEN_ENV}`,
           ...(captureMode && {
-            headers: { [CAPTURE_HEADER]: captureMode, ...(captureMode === 'gateway' && { 'X-Grafana-Coding-Agent': 'pi' }) },
+            headers: {
+              [CAPTURE_HEADER]: captureMode,
+              ...(captureMode === 'gateway' && { 'X-Grafana-Coding-Agent': 'pi' }),
+            },
           }),
           ...(captureMode === 'gateway' && {
             compat: { sendSessionAffinityHeaders: true, sessionAffinityFormat: 'openai-nosession' },

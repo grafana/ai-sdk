@@ -85,9 +85,7 @@ export function UsageTracking({ mode, onChange, canUseCLI, catalogAllowsCLI }: P
 export function CLIRecordingSetup() {
   return (
     <Text element="p">
-      <TextLink href={`${config.appSubUrl}/a/${AGENTO11Y_APP}/setup-coding-agent`}>
-        Set up the agento11y CLI
-      </TextLink>{' '}
+      <TextLink href={`${config.appSubUrl}/a/${AGENTO11Y_APP}/setup-coding-agent`} external>Set up the agento11y CLI</TextLink>{' '}
       in this Grafana stack. Run <code>agento11y login</code> unless you already configured it for this stack.
     </Text>
   );

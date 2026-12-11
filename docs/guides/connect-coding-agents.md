@@ -21,6 +21,38 @@ If you already have a Grafana service account token from this stack, select
 key management isn't available, the page shows **Add a service account token**
 instead. Paste your token there. The page doesn't store a pasted token.
 
+## Choose who records usage
+
+On a Grafana Cloud stack with Agent Observability enabled, **Configure**
+defaults to **Gateway records**. The Gateway records usage without a local
+install. If you already installed agento11y capture for this agent, disable it
+before starting the agent. Running the stock agent does not disable capture.
+
+Choose **agento11y CLI** if you want the local CLI to record instead. This
+option appears only for supported agents and catalogs that allow client
+recording. The setup page keeps the same model route, models, and Gateway key.
+
+1. Copy the updated configuration for your agent.
+2. Follow the page's **Set up the agento11y CLI** link for this stack. Create
+   the separate `sigil:write` token there. Never paste it into AI Gateway.
+3. Run `agento11y login` unless you already configured it for this stack. Start
+   the agent with `agento11y claude`, `agento11y opencode`, or `agento11y pi`
+   instead of the stock command below. Use the launcher for OpenCode 2 so an
+   existing background server doesn't keep old settings.
+
+Change modes between runs: stop the agent, replace the previous config, then
+start it again. For Claude Code, keep any unrelated custom headers and replace
+the old capture header rather than adding a second one. Remove the old capture
+header if you switch to a configuration without a mode.
+
+If a catalog administrator makes Gateway recording mandatory, an older CLI
+configuration no longer opts the calls out of Gateway recording. Copy the
+Gateway configuration again and disable installed capture to avoid duplicate
+usage.
+
+Self-hosted Grafana and Cloud without Agent Observability show inference-only
+setup, without a tracking choice.
+
 ## Get a service account token
 
 Create a service account in the same Grafana stack, or ask a Grafana
@@ -44,7 +76,7 @@ Choose one of the page's configuration tabs:
   `~/.zshrc` or `~/.bashrc`, and open a new terminal. To undo, remove the exports
   from the profile and open a new terminal.
 - **Settings file:** Merge the variables into `env` in `~/.claude/settings.json`,
-  keeping any other settings. To undo, remove those four entries from `env`.
+  keeping any other settings. To undo, remove the copied entries from `env`.
 
 Never put your token in a project's `.claude/settings.json` or commit it. Keep
 `ANTHROPIC_API_KEY` empty so Claude Code uses `ANTHROPIC_AUTH_TOKEN` as the bearer
