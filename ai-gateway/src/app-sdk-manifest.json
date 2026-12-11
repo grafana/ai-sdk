@@ -593,7 +593,8 @@
                                     },
                                     "x-grafana-declared-authz-resource": "modelcatalogs",
                                     "x-grafana-declared-authz-subresource": "responses",
-                                    "x-grafana-declared-authz-verb": "get"
+                                    "x-grafana-declared-authz-verb": "get",
+                                    "x-grafana-long-running": true
                                 }
                             }
                         }
@@ -880,7 +881,8 @@
                                     "default": {
                                         "description": "OpenAI Responses response"
                                     }
-                                }
+                                },
+                                "x-grafana-long-running": true
                             }
                         }
                     }
@@ -1449,7 +1451,8 @@
                                 },
                                 "x-grafana-declared-authz-resource": "modelcatalogs",
                                 "x-grafana-declared-authz-subresource": "responses",
-                                "x-grafana-declared-authz-verb": "get"
+                                "x-grafana-declared-authz-verb": "get",
+                                "x-grafana-long-running": true
                             }
                         },
                         "/namespaces/{namespace}/v1/chat/completions": {
@@ -1541,7 +1544,8 @@
                                     "default": {
                                         "description": "OpenAI Responses response"
                                     }
-                                }
+                                },
+                                "x-grafana-long-running": true
                             }
                         }
                     }

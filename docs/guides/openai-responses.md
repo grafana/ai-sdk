@@ -81,12 +81,14 @@ Provider error text never appears in a response body or event.
 
 ## Limits and resending
 
-Grafana's plugin route ends a request after 60 seconds, including a streamed
-response, and the Gateway's own inference budget can only shorten that. When the
-deadline passes or the caller cancels mid-stream, the stream can end without a
-terminal event. A client may then resend the request, and the Gateway does not
-prevent that. Because the Gateway holds no state, a resend repeats the whole
-turn, including any tool calls the model chose.
+On Grafana 13.4 and later the Responses routes are marked long running, so
+Grafana does not end them at its 60-second route timeout. The Gateway's own
+`inference_request_budget` and any shorter incoming deadline still apply, and
+older Grafana versions keep the 60-second timeout. When a deadline passes or the
+caller cancels mid-stream, the stream can end without a terminal event. A client
+may then resend the request, and the Gateway does not prevent that. Because the
+Gateway holds no state, a resend repeats the whole turn, including any tool
+calls the model chose.
 
 ---
 

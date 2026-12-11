@@ -69,6 +69,7 @@ v1alpha1: {
 		}
 		"/namespaces/{namespace}/v1/responses": post: {
 			operationId: "createResponse"
+			"x-grafana-long-running": true
 			responses: default: description: "OpenAI Responses response"
 		}
 		"/namespaces/{namespace}/v1/messages": post: {
@@ -184,6 +185,7 @@ v1alpha1: {
 			"x-grafana-declared-authz-resource":    "modelcatalogs"
 			"x-grafana-declared-authz-subresource": "responses"
 			"x-grafana-declared-authz-verb":        "get"
+			"x-grafana-long-running":              true
 			responses: default: description: "OpenAI Responses response for the catalog"
 		}
 	}

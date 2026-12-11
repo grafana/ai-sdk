@@ -452,7 +452,7 @@ The local Gateway development environment SHALL offer an explicit Grafana Enterp
 - **THEN** the task SHALL report the missing license and exit without starting Grafana
 
 ### Requirement: Long-running inference operations
-The Gateway app manifest SHALL declare the Boolean extension `x-grafana-long-running: true` on exactly the POST operations for `/language-model`, `/v1/chat/completions`, and `/v1/messages` at both namespace scope and under `/modelcatalogs/{name}`. Other operations SHALL omit the extension. Paths and permissions SHALL remain unchanged.
+The Gateway app manifest SHALL declare the Boolean extension `x-grafana-long-running: true` on exactly the POST operations for `/language-model`, `/v1/chat/completions`, `/v1/messages`, and `/v1/responses` at both namespace scope and under `/modelcatalogs/{name}`. Other operations SHALL omit the extension. Paths and permissions SHALL remain unchanged.
 
 #### Scenario: Supported Grafana serves long-running inference
 - **WHEN** Grafana 13.4 or later serves a marked operation

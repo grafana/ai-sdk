@@ -527,9 +527,10 @@ user and gets the Gateway's `403 forbidden` error instead of Grafana's `401`.
 
 ### Request duration
 
-Grafana 13.4+ lets unary and streaming requests run past 60 seconds on six
-inference operations: `POST /language-model`, `POST /v1/chat/completions`, and
-`POST /v1/messages`, at namespace level and under `/modelcatalogs/{name}`.
+Grafana 13.4+ lets unary and streaming requests run past 60 seconds on eight
+inference operations: `POST /language-model`, `POST /v1/chat/completions`,
+`POST /v1/messages`, and `POST /v1/responses`, at namespace level and under
+`/modelcatalogs/{name}`.
 Older Grafana versions keep the 60-second route timeout for these operations.
 Other routes keep their existing host limits.
 

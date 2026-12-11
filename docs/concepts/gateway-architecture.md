@@ -550,7 +550,7 @@ performed by a remote provider or tool.
 
 Grafana's plugin host owns the route timeout policy, request size, admission
 and, through the container, process memory. Grafana 13.4+ skips the 60-second
-route timeout for the [six marked inference operations](../../ai-gateway/README.md#request-duration),
+route timeout for the [eight marked inference operations](../../ai-gateway/README.md#request-duration),
 whether unary or streaming. These operations also bypass Grafana's ordinary
 in-flight request limits where those filters are enabled. Authentication and
 authorization are unchanged. Older supported hosts keep the timeout, and other

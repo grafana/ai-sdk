@@ -98,9 +98,11 @@ func TestManifest_LongRunningInferenceOperations(t *testing.T) {
 		"POST /namespaces/{namespace}/language-model",
 		"POST /namespaces/{namespace}/v1/chat/completions",
 		"POST /namespaces/{namespace}/v1/messages",
+		"POST /namespaces/{namespace}/v1/responses",
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/language-model",
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions",
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/messages",
+		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/responses",
 	}
 	assertOperations := func(t *testing.T, version app.ManifestVersion) {
 		t.Helper()
