@@ -4,6 +4,8 @@ package clientagent
 import (
 	"context"
 	"net/http"
+
+	"github.com/grafana/ai-sdk/ai-gateway/internal/host"
 )
 
 // Protocol describes an inference route's inbound protocol, not its client.
@@ -49,9 +51,10 @@ const (
 // Hints is a value snapshot, not verified identity or evidence of a user turn.
 // An empty SessionID cannot support session grouping; an empty Class is unknown.
 type Hints struct {
-	Agent     Agent
-	SessionID string
-	Class     RequestClass
+	Agent      Agent
+	SessionID  string
+	Class      RequestClass
+	CLICapture bool
 }
 
 type contextKey struct{}
@@ -66,7 +69,9 @@ func FromContext(ctx context.Context) (Hints, bool) {
 // mount it inside catalog parent validation and access checks.
 func Middleware(protocol Protocol, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hints := extract(protocol, r.Header); hints.Agent != "" {
+		hints := extract(protocol, r.Header)
+		hints.CLICapture = singleHeader(r.Header, host.CodingAgentCaptureHeader) == "cli"
+		if hints.Agent != "" || hints.CLICapture {
 			r = r.WithContext(context.WithValue(r.Context(), contextKey{}, hints))
 		}
 		next.ServeHTTP(w, r)

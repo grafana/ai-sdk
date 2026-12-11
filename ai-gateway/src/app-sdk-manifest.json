@@ -280,6 +280,9 @@
                             "spec": {
                                 "additionalProperties": false,
                                 "properties": {
+                                    "allowClientObservabilityOptOut": {
+                                        "type": "boolean"
+                                    },
                                     "models": {
                                         "additionalProperties": {
                                             "$ref": "#/components/schemas/Model"

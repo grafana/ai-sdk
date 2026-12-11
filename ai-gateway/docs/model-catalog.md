@@ -66,6 +66,27 @@ carry them. Unlisted selectors do not inherit grants. See
 [stack catalog policies](../README.md#allow-anthropic-skills-and-server-side-fallback-in-a-stack-catalog)
 for account scoping and blocklist rules.
 
+### Control whether clients can opt out of Gateway observability
+
+On Grafana Cloud stacks with customer telemetry enabled, clients can record
+model usage themselves instead of having the Gateway record it. Catalog writers
+control this with **Allow clients to opt out of Gateway observability**. In the
+catalog API, set `spec.allowClientObservabilityOptOut` to `false` to require
+Gateway recording. Omit the field or set it to `true` to allow opt-out.
+
+Send exactly one `X-Grafana-Coding-Agent-Capture: cli` header on authenticated
+inference to a named catalog. If allowed, it skips both the Gateway's customer
+model generations and model metrics for the call. Inference, catalog routing
+counters, audits, and operator telemetry are unchanged. Send no header to keep
+normal Gateway behavior; `gateway` also leaves Gateway recording unchanged.
+The Gateway doesn't forward the header to model providers.
+
+The header is a request to opt out, not proof that the client recorded usage.
+If client recording fails, the Gateway doesn't record the call as a fallback.
+If you turn the setting off, clients already configured to record usage keep
+doing so until their configuration changes. Coordinate the switch to avoid
+duplicate recording.
+
 ### Save a Bedrock provider through the resource API
 
 To connect in the app, choose **Amazon Bedrock**, enter the AWS source region,

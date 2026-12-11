@@ -581,6 +581,15 @@ Stack attribution retains only the verified route namespace. Customer recording
 uses it after selecting request BYOK or the stack catalog. Delivery also
 requires the signal policy and a write credential.
 
+On authenticated named-catalog inference, exactly one
+`X-Grafana-Coding-Agent-Capture: cli` header opts out of customer model
+generations and model metrics unless the catalog sets
+`spec.allowClientObservabilityOptOut` to `false`. The observer doesn't acquire
+a generation lease or attach a model meter. It can still lease the shared
+metric pipeline solely for authorized catalog routing counters. The marker
+stays at the Gateway, and inference, operator telemetry and audits are
+unchanged. See the [catalog guide](../../ai-gateway/docs/model-catalog.md#control-whether-clients-can-opt-out-of-gateway-observability).
+
 The contracts separate three decisions:
 
 | Decision | Source and boundary |
@@ -602,8 +611,9 @@ attributes, raw request/response data, and provider response identifiers. A stac
 catalog generation can identify its selected configured destination.
 Customer log recording is disabled even if a log destination is available.
 
-A named-catalog call with a valid coding-agent hint and verified user or service
-account records the closed agent name and a SHA-256 conversation ID. The hash
+When the Gateway records a customer generation for a named-catalog call with
+valid coding-agent hints and a verified user or service account, that generation
+carries the closed agent name and a SHA-256 conversation ID. The hash
 combines the typed principal, catalog name, base agent and native session ID;
 the destination isolates stacks. Claude Code's recognized `subagent` class
 changes the generation name to `claude-code/subagent`, not the conversation or
@@ -883,7 +893,10 @@ the export deadline or authorization leaves no such budget. Content, provider cr
 raw errors, arbitrary context attributes, events and links are excluded. The
 one span represents the whole model stream. The final reported response supplies
 usage. EOF, errors and cancellation follow the middleware's completion rules,
-and its completion callback releases the leases.
+and its completion callback releases the model recording leases. An opted-out
+stream uses only the routing counter lease, if authorized and available. The
+observer releases it after counting the routing decision at stream setup,
+without waiting for stream completion.
 
 Model latency and first-content latency use seconds. The first payload observed
 by the stream recorder supplies the first-token measurement. Token histograms
