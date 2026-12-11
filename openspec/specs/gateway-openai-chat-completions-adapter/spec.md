@@ -231,7 +231,7 @@ lifecycle rules; Chat SHALL retain its protocol representation checks.
 - **WHEN** native metadata or reasoning parts arrive within each runtime idle
   interval but produce no Chat text
 - **THEN** the runtime activity policy applies without a second Chat-visible
-  progress timer; the host total deadline remains effective.
+  progress timer; the effective execution deadline remains in force.
 
 #### Scenario: Cleanup through the runtime
 - **WHEN** streaming setup fails or the handler ends after acquiring a stream
@@ -242,6 +242,11 @@ lifecycle rules; Chat SHALL retain its protocol representation checks.
 - **WHEN** valid output contains a large frame or many parts
 - **THEN** Chat restores no frame, total-byte or part-count limits and uses
   shared runtime waits and host context.
+
+#### Scenario: Headers precede SSE events
+- **WHEN** the provider stream is established successfully but no Chat event is ready
+- **THEN** the adapter SHALL commit and flush SSE response headers without synthesizing a body event
+- **AND** setup failures SHALL retain the mapped HTTP error path before commitment
 
 ### Requirement: Response writers without socket deadlines
 
@@ -437,3 +442,15 @@ fields SHALL produce the same behavior.
 - **THEN** the primary request sends only `max_completion_tokens` and the
   fallback sends only `max_tokens`, with the same limit
 - **AND** this applies to unary and streaming requests
+
+### Requirement: Recorded official Chat streaming evidence
+
+The conformance harness SHALL compare mounted official OpenAI Go and Node
+Chat clients against an independently generated direct official SDK
+expectation from authentic matching-dialect provider input.
+
+#### Scenario: Native Chat text and usage
+
+- **WHEN** either SDK requests the recorded namespaced Chat text stream through the platform test host
+- **THEN** the SDK observes the expected identity, assembled text, terminal reason and usage
+- **AND** exactly one translated native request reaches replay with the expected method, route, backend credential and request body

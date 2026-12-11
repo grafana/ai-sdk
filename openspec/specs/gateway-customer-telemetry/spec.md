@@ -409,7 +409,7 @@ The Gateway SHALL acquire authorized customer signal bindings only for request B
 
 #### Scenario: Unary or completed stream
 - **WHEN** an eligible customer makes a supported model request
-- **THEN** one canonical generation span carries request-scoped correlation, normalized usage and completion state
+- **THEN** one canonical generation span carries normalized usage and completion state, with a request-scoped conversation ID for generic calls or the derived session ID for attributed calls
 - **AND** streaming uses the final reported response usage and releases each lease exactly once after observation, including EOF, cancellation and failure
 
 #### Scenario: Configured accounts on a customer stack
@@ -458,3 +458,53 @@ Customer recording SHALL count one logical invocation per observed stack catalog
 
 - **WHEN** eligible and disabled stacks send catalog and ordinary requests
 - **THEN** each eligible stack receives only its own catalog counters and approved generation fields, ordinary calls omit catalog signals, and operator dimensions retain their existing policy
+
+### Requirement: Customer coding-agent attribution profile
+
+The `metadata-only-v3` customer profile SHALL attribute authorized named-catalog calls only with valid session evidence and a verified typed user or service-account principal. It SHALL preserve request correlation and one generation per logical call, without exporting raw session hints or forwarding attribution headers.
+
+#### Scenario: Stock agent evidence
+
+- **WHEN** catalog Messages receives a valid Claude Code session header or catalog Chat Completions receives a valid OpenCode session header or Pi session-affinity header with the exact Pi marker
+- **THEN** customer generations carry a hashed session and closed agent name, with `claude-code/subagent` only for the recognized Claude subagent class
+- **AND** missing or invalid session evidence, or competing valid OpenCode and Pi profiles on the same call, leaves a generic call-only generation
+
+#### Scenario: Session isolation
+
+- **WHEN** the same native session hint appears under different typed principals, catalogs or base agents
+- **THEN** the conversation IDs differ within a tenant; each is a domain-separated SHA-256 of an unambiguously encoded tuple of typed principal, catalog, base agent and native session ID
+- **AND** tenants remain isolated by their customer delivery bindings
+
+#### Scenario: Best-effort owner
+
+- **WHEN** an attributed Cloud service-account generation has a verified numeric subject and matching authenticated stack and UID
+- **THEN** a bounded cached read through the existing issuer MAY add `agento11y.user.id` from the exact `coding-agent-<uid>` account name only after validating the returned account ID, UID and org
+- **AND** any unavailable or mismatched evidence leaves the owner absent without affecting inference or generation delivery
+
+#### Scenario: Metadata-only generation and measured token totals
+
+- **WHEN** an attributed call finishes, falls back or is canceled
+- **THEN** the existing logical generation, candidate metadata and measurement behavior is preserved
+- **AND** token histograms may carry only the closed base-agent dimension and constant inclusive token semantics in addition to their existing dimensions
+- **AND** no new payload, owner, session, repository or branch labels or operator fields are emitted
+
+### Requirement: Per-call client opt-out of customer model recording
+
+The Gateway SHALL skip both customer model signals before acquiring their export bindings only on authenticated named-catalog inference with a permitting catalog and an exact singleton `X-Grafana-Coding-Agent-Capture: cli` header. It SHALL NOT forward the marker to providers.
+
+#### Scenario: Client chooses CLI capture
+
+- **WHEN** a unary or streaming named-catalog call has the exact singleton `cli` marker and the catalog field is omitted or true
+- **THEN** neither customer model signal is recorded
+- **AND** inference, operator telemetry, audits and catalog routing counters with existing metric authorization continue without depending on client capture or delivery
+
+#### Scenario: Gateway recording continues
+
+- **WHEN** the catalog field is false, the marker is absent, malformed, duplicated or unsupported, or the request is outside authenticated named-catalog inference
+- **THEN** the marker does not suppress Gateway recording
+- **AND** `gateway` is accepted with no Gateway action
+
+#### Scenario: Marker supplied as a provider header
+
+- **WHEN** a ProviderWire body includes a call header named `X-Grafana-Coding-Agent-Capture`
+- **THEN** the body-carried header neither opts out nor reaches the provider

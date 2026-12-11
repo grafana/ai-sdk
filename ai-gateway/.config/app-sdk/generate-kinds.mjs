@@ -5,7 +5,9 @@
 
 // Runs grafana-app-sdk kind code generation from the CUE kinds in ./kinds.
 //
-// Always runs the CLI at the version pinned in VERSION below, resolved as:
+// Always runs the CLI at the grafana-app-sdk version go.mod requires, so a dependency bump moves the
+// generator with the library. Without a go.mod entry (a frontend-only plugin) it uses FALLBACK_VERSION.
+// The binary is resolved as:
 //   1. a previously obtained copy in node_modules/.cache/grafana-app-sdk/<version>/
 //   2. a fresh copy, downloaded from the official release and verified against its checksum
 //
@@ -22,12 +24,25 @@
 
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { arch, platform, tmpdir } from 'node:os';
 
-const VERSION = 'v0.63.4';
+const FALLBACK_VERSION = 'v0.63.5';
 const REPO = 'grafana/grafana-app-sdk';
+
+/** Returns the grafana-app-sdk version go.mod requires, single-line or inside a require block. */
+function goModVersion() {
+  if (!existsSync('go.mod')) {
+    return undefined;
+  }
+  const match = readFileSync('go.mod', 'utf8').match(
+    /^\s*(?:require\s+)?github\.com\/grafana\/grafana-app-sdk\s+(v\S+)/m
+  );
+  return match?.[1];
+}
+
+const VERSION = goModVersion() ?? FALLBACK_VERSION;
 const BIN = 'grafana-app-sdk';
 
 // Escape hatch for developing against a local CLI build, e.g. one you are changing yourself. Unlike a

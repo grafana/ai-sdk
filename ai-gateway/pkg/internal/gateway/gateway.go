@@ -18,8 +18,8 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/grafana/grafana-app-sdk/app"
-	"github.com/grafana/grafana-app-sdk/plugin"
 	"github.com/grafana/grafana-app-sdk/simple"
+	pluginauth "github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 
 	anthropicmessages "github.com/grafana/ai-sdk/ai-gateway/anthropic/messages"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
@@ -27,6 +27,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension/tenanttype"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/discovery"
@@ -49,7 +50,7 @@ const PluginID = "grafana-aigateway-app"
 const finalFlushBudget = time.Second
 
 // insecureSkipAuthenticationEnabled is the value with which the plugin host
-// enables plugin.EnvVarInsecureSkipAuthentication.
+// enables pluginauth.EnvVarInsecureSkipAuthentication.
 const insecureSkipAuthenticationEnabled = "true"
 
 // Options supplies the plugin host environment, process-wide sinks and the
@@ -136,12 +137,13 @@ func New(options Options) (*Gateway, error) {
 	if err := plan.ResolveSecrets(lookupEnv); err != nil {
 		return nil, err
 	}
-	sinks, err := newSinks(settings, options, agentSecret, plan)
+	keyIssuer := newCodingAgentIssuer(settings.Access.Mode, lookupEnv)
+	sinks, err := newSinks(settings, options, agentSecret, plan, keyIssuer)
 	if err != nil {
 		return nil, err
 	}
 	providerLifetime, stopProviders := context.WithCancel(context.Background())
-	keysHandler := newCodingAgentKeys(settings.Access.Mode, lookupEnv, options.Logger)
+	keysHandler := newCodingAgentKeys(keyIssuer, options.Logger)
 	handler, err := newRouteHandler(providerLifetime, settings, file, providers, append(configuredSecrets(providers, agentSecret), plan.Secrets()...), sinks, options.Logger, keysHandler)
 	if err != nil {
 		stopProviders()
@@ -216,7 +218,7 @@ type sinks struct {
 	customer   *customertelemetry.OTLPDelivery
 }
 
-func newSinks(settings config.Settings, options Options, agentSecret string, plan *extensionhost.Plan) (sinks, error) {
+func newSinks(settings config.Settings, options Options, agentSecret string, plan *extensionhost.Plan, keyIssuer codingagentkeys.Issuer) (sinks, error) {
 	telemetry, err := service.NewTelemetry(options.Logger, service.TelemetryOptions{Registerer: options.Registerer})
 	if err != nil {
 		return sinks{}, err
@@ -238,7 +240,7 @@ func newSinks(settings config.Settings, options Options, agentSecret string, pla
 	}
 	return sinks{
 		telemetry: telemetry, agent: agent, attempts: service.NewPhysicalAttemptSink(options.Logger, telemetry),
-		extensions: extensions, customer: newCustomerTelemetry(settings.Access.Mode, options.LookupEnv, options.Logger, telemetry.ObserveCustomerOmission),
+		extensions: extensions, customer: newCustomerTelemetry(settings.Access.Mode, options.LookupEnv, options.Logger, telemetry.ObserveCustomerOmission, keyIssuer),
 	}, nil
 }
 
@@ -274,7 +276,14 @@ func newRouteHandler(providerLifetime context.Context, settings config.Settings,
 	if settings.Access.Mode == gatewayauth.AccessModeCloud {
 		byokOptions = &service.BYOKOptions{Client: nativeClient, Endpoints: settings.Endpoints, Factory: service.BYOKIdentity}
 	}
-	runtime, err := execution.New(execution.Config{Selector: service.NewSelector(catalog, byokOptions, &service.StackCatalogOptions{Client: nativeClient, Endpoints: settings.Endpoints}), Compose: composeModel(sinks.extensions, observers), Limits: execution.DefaultLimits, ConfiguredAPIKeys: secrets})
+	runtime, err := execution.New(execution.Config{
+		Selector:           service.NewSelector(catalog, byokOptions, &service.StackCatalogOptions{Client: nativeClient, Endpoints: settings.Endpoints}),
+		Compose:            composeModel(sinks.extensions, observers),
+		Limits:             execution.DefaultLimits,
+		ConfiguredAPIKeys:  secrets,
+		RequestBudget:      settings.InferenceRequestBudget,
+		ObserveTermination: sinks.telemetry.ObserveInferenceTermination,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -318,8 +327,8 @@ func composeModel(extensions *extensionhost.Host, observers *service.ModelObserv
 // newIdle returns the idle Gateway. It refuses to start when unverified
 // requests are requested instead, since the plugin host would then serve them.
 func newIdle(lookupEnv config.LookupEnv, definitions []extension.Definition) (*Gateway, error) {
-	if skip, _ := lookupEnv(plugin.EnvVarInsecureSkipAuthentication); skip == insecureSkipAuthenticationEnabled {
-		return nil, fmt.Errorf("config: set %s or %s to verify platform tokens; %s is not supported", plugin.EnvVarGrafanaJWKSURL, plugin.EnvVarGrafanaJWKS, plugin.EnvVarInsecureSkipAuthentication)
+	if skip, _ := lookupEnv(pluginauth.EnvVarInsecureSkipAuthentication); skip == insecureSkipAuthenticationEnabled {
+		return nil, fmt.Errorf("config: set %s or %s to verify platform tokens; %s is not supported", pluginauth.EnvVarGrafanaJWKSURL, pluginauth.EnvVarGrafanaJWKS, pluginauth.EnvVarInsecureSkipAuthentication)
 	}
 	return &Gateway{definitions: definitions}, nil
 }

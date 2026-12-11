@@ -3,14 +3,17 @@
 Suppose your application asks the public model `assistant` to summarize an
 incident. The application knows the Gateway URL and its own access credentials.
 The operator decides whether `assistant` calls direct Anthropic, Claude on
-Vertex AI, Amazon Bedrock Converse, OpenAI Responses, or an OpenAI-compatible
-service, and whether it has backup models. On this configured-account path,
-the application does not need the operator's provider credentials. A Vertex
-connection supplies the account and location; each model target supplies its
-publisher and native model ID. Bedrock uses the plugin deployment's AWS
-workload credentials for listed models only. Clients can keep using the same
-alias. The separate Cloud path accepts caller-supplied credentials for direct
-Anthropic, OpenAI, Claude on Vertex AI, or Bedrock on each request (BYOK).
+Vertex AI or Microsoft Foundry, Amazon Bedrock Converse or Mantle Responses,
+OpenAI Responses, or an OpenAI-compatible service, and whether it has backup
+models. On this configured-account path, the application does not need the
+operator's provider credentials. A Vertex connection supplies the account and
+location; each model target supplies its publisher and native model ID.
+Operator Bedrock Converse and Mantle use the plugin deployment's AWS workload
+credentials for listed models only. Foundry uses an explicit HTTPS endpoint
+and operator key, with a deployment name on each listed Claude target.
+Clients can keep using the same alias. The separate Cloud path accepts
+caller-supplied credentials for direct Anthropic, OpenAI, Claude on Vertex AI,
+or Bedrock on each request (BYOK).
 
 The protocol the client speaks and the provider the Gateway calls are separate
 choices. They still need compatible capabilities: translating a request does
@@ -77,9 +80,11 @@ flowchart LR
     subgraph outbound[Outbound provider adapters]
       anthropic[Anthropic Messages]
       vertex[Claude on Vertex AI]
+      foundry[Claude on Microsoft Foundry: shared Anthropic adapter]
       openai[OpenAI Responses]
       compatible[OpenAI-compatible Chat Completions]
       bedrock[Amazon Bedrock Converse with SigV4]
+      mantle[Amazon Bedrock Mantle Responses with SigV4]
     end
   end
   apis[Upstream model APIs]
@@ -138,9 +143,11 @@ flowchart LR
   byok -->|request service-account key| vertex
   routing --> anthropic --> apis
   routing --> vertex --> apis
+  routing -->|Listed operator targets only| foundry --> apis
   routing --> openai --> apis
   routing --> compatible --> apis
   routing -->|Operator workload or saved credentials| bedrock --> apis
+  routing -->|Listed operator candidates only| mantle --> apis
 ```
 
 The plugin backend composes its routes from one route table. Each entry names a
@@ -280,12 +287,12 @@ sequenceDiagram
   participant M as Catalog and wrapped model
   participant P as Native provider API
   C->>H: POST model call with Gateway credentials
-  H->>H: Match route and method, authenticate
+  H->>H: Match route and method, authenticate, apply route timeout policy
   H->>W: Authenticated request and caller context
   W->>W: Validate request shape, decode and map
   W->>R: Call with mapped options
   R->>R: Check tool history and apply host request policy
-  R->>M: Resolve public model under request deadline
+  R->>M: Resolve public model under effective execution deadline
   M-->>R: Canonical model and configured candidates
   R->>R: Wrap the selection in its extension pipeline and logical observers
   R->>R: Run admit, request transforms and request inspection
@@ -314,16 +321,16 @@ sequenceDiagram
 
    Catalog inference routes declare their inbound protocol. After the parent
    and access checks, a shared ingress step looks for a recognized client
-   profile before decoding the body. The only profile today is Claude Code
-   over Messages: `x-claude-code-session-id` and the optional
-   `x-claude-code-request-class` are validated independently. A recognized class
-   without a usable session does not enable grouping. An absent class is not
-   `main`, and no class identifies a user turn. The immutable hint snapshot is
-   available in private Go context to logical model middleware for unary and
-   streaming calls. It does not identify the caller, replace server correlation,
-   change inference, or enter provider requests, public extension data, or
-   telemetry. The local app-SDK mount does not enforce Grafana's catalog RBAC or
-   prove deployed header forwarding or stock-client emission.
+   profile before decoding the body. Messages accepts Claude Code's
+   `x-claude-code-session-id` and optional `x-claude-code-request-class`.
+   Chat Completions accepts `x-opencode-session-id` for OpenCode or
+   `x-session-affinity` with the exact `X-Grafana-Coding-Agent: pi` marker.
+   A request class alone does not enable grouping or identify a user turn.
+   A call with both valid Chat Completions profiles stays generic.
+   The validated snapshot stays in private Go context; raw hints do not enter
+   provider requests, public extension data or telemetry. The local app-SDK
+   mount does not enforce Grafana's catalog RBAC or prove deployed header
+   forwarding or stock-client emission.
 2. **ProviderWire translates the request.** The handler validates protocol
    headers and reads the whole UTF-8 JSON body within the host's route bound.
    The request schema checks required members, nullability and tagged shapes;
@@ -338,8 +345,9 @@ sequenceDiagram
 3. **Selection resolves a public name.** The shared
    [execution runtime](../../ai-gateway/internal/execution/runtime.go) selects
    and invokes the model for every API adapter, on the request goroutine. The
-   request deadline, which Grafana's route deadline sets, covers selection plus
-   model execution. One access-aware selector, `NewSelector`, serves every
+   Gateway's inference budget covers selection, all provider attempts, and
+   stream consumption. An earlier incoming deadline wins. The budget does not
+   reset on fallback. One access-aware selector, `NewSelector`, serves every
    caller, so each adapter needs one runtime. For configured access it
    delegates to `CatalogSelector` to resolve `assistant` or an alias to its
    canonical model. When the call carries `gateway.models`, `order` or `only`,
@@ -348,8 +356,10 @@ sequenceDiagram
    `only` and then moved to the front by `order`, with repeated models and
    destinations skipped and at most 8 attempts. Both catalogs try eligible
    direct-provider `instance/model` selectors only after listed lookup misses.
-   Operator Vertex stays listed-only; saved Vertex uses
-   `instance/anthropic/model`. Both the full selector and backend ID must fit
+   Operator Vertex and Foundry stay listed-only; saved Vertex uses
+   `instance/anthropic/model`. Foundry's `azure` routing slug and configured
+   Claude model ID describe the candidate; the native request uses its
+   deployment name, which is not used as normalized response identity. Both the full selector and backend ID must fit
    the shared public-ID rule. Unlisted candidates inherit neither Anthropic
    policies nor fallbacks from listed routes. The operator catalog reuses
    prebuilt listed candidates and builds only unlisted candidates retained by
@@ -357,7 +367,7 @@ sequenceDiagram
    but use the fixed Prometheus model label `unlisted`.
    A stack-catalog selection validates its verified parent each time, refuses
    `gateway.byok`, and builds retained candidates with that catalog's keys.
-   Operator Bedrock stays listed-only. Saved Bedrock can opt in to literal
+   Operator Bedrock Converse and Mantle stay listed-only. Saved Bedrock can opt in to literal
    model IDs and ARNs, with equivalent block entries compared by their exact
    final ID on the same instance. It signs Converse and bounded control-plane
    listings with its own SigV4 bundle and source region. The check reports
@@ -367,9 +377,9 @@ sequenceDiagram
    service-account credential. No operator credential or deployment identity
    is used. Saved discovery can add qualified Vertex hints from observed rows with
    documented IDs at the saved location, after opt-in, shadow and blocklist
-   checks. Operator discovery does not probe Vertex or Bedrock. Providers that support
-   custom endpoints still require an entry in the operator's `custom_endpoints`
-   list before model construction.
+   checks. Operator discovery does not probe Vertex, Bedrock Converse, Mantle,
+   or Foundry. Stack-catalog providers that support custom endpoints still require an entry
+   in the operator's `custom_endpoints` list before model construction.
    Every selection names its
    source, `operator-catalog`,
    `stack-catalog` or `request-byok`. Invalid or unknown
@@ -411,7 +421,8 @@ sequenceDiagram
    fallback (`serverFallbacks`) policies and, on configured accounts, refuses
    caller container IDs, before its native I/O. Direct Anthropic request
    accounts forward native server-side fallback unchanged. Vertex does not
-   forward that option; the Gateway's ordered candidate fallback is separate.
+   forward that option. Foundry refuses active Anthropic server-side fallback
+   and skills. The Gateway's ordered candidate fallback is separate.
    An adapter converts common call
    options into its provider's HTTP request and converts the response back into
    SDK values. Native options remain provider-specific; not every candidate
@@ -524,16 +535,25 @@ Cancellation propagates through contexts, and cleanup drains remaining parts
 only within a configured duration. It cannot undo work already
 performed by a remote provider or tool.
 
-Each resource limit has one owner. Grafana's plugin host owns the request
-deadline, the request size, admission and, through the container, process
-memory. The Gateway keeps only what it owns: 8 provider attempts per request,
-checked when the catalog loads, when request keys are decoded and when routing
-controls compose a chain; 16 MiB per decoded non-streamed provider response;
-and stream idle time and cleanup in the execution runtime. Bedrock unary and
-error responses keep the body limit even if they claim a streaming media type.
-Successful ConverseStream responses are decoded incrementally and bounded by
-frame size and the call lifecycle. No API adapter
-rejects or truncates output because of its size. See the
+Grafana's plugin host owns the route timeout policy, request size, admission
+and, through the container, process memory. Grafana 13.4+ skips the 60-second
+route timeout for the [six marked inference operations](../../ai-gateway/README.md#request-duration),
+whether unary or streaming. These operations also bypass Grafana's ordinary
+in-flight request limits where those filters are enabled. Authentication and
+authorization are unchanged. Older supported hosts keep the timeout, and other
+operations keep their existing host policy. A Grafana or proxy restart can still
+interrupt an in-progress request.
+
+The Gateway owns the inference budget (`inference_request_budget`), 8 provider
+attempts per request (checked when the catalog loads, when request keys are
+decoded and when routing controls compose a chain), 16 MiB per decoded
+non-streamed provider response, and stream idle time and cleanup. An incoming
+deadline can only shorten the execution budget. Bedrock Converse and Mantle
+unary and error responses keep the body limit even if they claim a streaming
+media type. Successful ConverseStream responses are decoded incrementally and
+bounded by frame size and the call lifecycle. Successful Mantle streams use
+Responses SSE and share the request's execution budget. No API adapter rejects
+or truncates output because of its size. See the
 [limits](../../ai-gateway/README.md#limits) for the full list.
 
 ## What the observations tell you
@@ -544,6 +564,8 @@ execution overviews describe observed selection decisions: configured
 identities for configured models, and the requested destination with each
 account attempt for BYOK calls. The routing summary next to each overview
 groups the same attempts by the models the call's chain was composed from.
+For Mantle, routing reports `bedrock-mantle` and execution attempts report
+`bedrock-mantle.responses`.
 Logs and Agent Observability exports name the calling user or service account
 by its typed UID (`caller_identity`); metrics never do. They do not prove that a selected stream completed. Token usage is
 provider-reported accounting, not a complete count of all remote work after
@@ -572,6 +594,15 @@ Stack attribution retains only the verified route namespace. Customer recording
 uses it after selecting request BYOK or the stack catalog. Delivery also
 requires the signal policy and a write credential.
 
+On authenticated named-catalog inference, exactly one
+`X-Grafana-Coding-Agent-Capture: cli` header opts out of customer model
+generations and model metrics unless the catalog sets
+`spec.allowClientObservabilityOptOut` to `false`. The observer doesn't acquire
+a generation lease or attach a model meter. It can still lease the shared
+metric pipeline solely for authorized catalog routing counters. The marker
+stays at the Gateway, and inference, operator telemetry and audits are
+unchanged. See the [catalog guide](../../ai-gateway/docs/model-catalog.md#control-whether-clients-can-opt-out-of-gateway-observability).
+
 The contracts separate three decisions:
 
 | Decision | Source and boundary |
@@ -581,7 +612,7 @@ The contracts separate three decisions:
 | Which ingestion authority will it use? | A deployment-owned credential reference and rotation version are independent of recording policy. The contract carries no secret and does not reuse caller authentication or provider keys. |
 
 An eligible signal with no customer preference receives the fixed
-`metadata-only-v2` profile. Unknown eligibility, an explicit disablement, and
+`metadata-only-v3` profile. Unknown eligibility, an explicit disablement, and
 failed policy reads cannot enable recording. Expired policies and destinations
 cannot be used for new recording; snapshots from another namespace cannot be
 combined into a delivery target. Future policy resources can supply preferences
@@ -593,16 +624,38 @@ attributes, raw request/response data, and provider response identifiers. A stac
 catalog generation can identify its selected configured destination.
 Customer log recording is disabled even if a log destination is available.
 
+When the Gateway records a customer generation for a named-catalog call with
+valid coding-agent hints and a verified user or service account, that generation
+carries the closed agent name and a SHA-256 conversation ID. The hash
+combines the typed principal, catalog name, base agent and native session ID;
+the destination isolates stacks. Claude Code's recognized `subagent` class
+changes the generation name to `claude-code/subagent`, not the conversation or
+metric label. Ordinary calls keep request-scoped correlation and no agent name.
+The generation ID stays unique to the logical call, including across real
+resends, and independent of its conversation and request correlation.
+
+For an attributed Cloud service-account call, the generation exporter looks up
+the account by the signed numeric subject using the stack-scoped issuer. It
+checks the returned ID, org and signed UID and takes the owner UID only from an
+exact `coding-agent-<uid>` name. A miss or mismatch omits the owner. The bounded,
+cached lookup runs off the inference path. This is account-name attribution,
+not proof of who issued the key or used it: a service-account admin can create
+or rename an account to match. The owner appears only as `agento11y.user.id` in
+generation metadata.
+
 The default metric profile is fixed:
 
 | Instrument | Allowed dimensions |
 | --- | --- |
 | `gen_ai.client.operation.duration` | Operation name, closed error classification |
-| `gen_ai.client.token.usage` | Operation name, token type |
+| `gen_ai.client.token.usage` | Operation name, input/output token type, constant `inclusive` semantics, and optional base agent (`claude-code`, `opencode`, `pi`) |
 | `gen_ai.client.time_to_first_token` | Operation name |
 | `grafana.gateway.catalog.call.count` | Catalog name, terminal candidate position and outcome |
 | `grafana.gateway.catalog.attempt.count` | Catalog name, attempted candidate position and outcome |
 | `grafana.gateway.catalog.fallback.count` | Catalog name, terminal fallback position and outcome |
+
+Token usage has no owner, session, repo or branch labels. In Prometheus, the
+coding-agent dimensions are `gen_ai_agent_name` and `gen_ai_token_semantics`.
 
 For a stack catalog, the denominator is the number of invocations with an
 observed routing decision. To measure fallback rate, divide the increase in
@@ -838,7 +891,8 @@ when a marked generation uses the same OTLP URL as ordinary traces.
 
 The generation middleware emits a single always-sampled root span. This marked span also supplies the customer trace for the call. Its trace ID,
 span ID and SDK generation ID identify the same observation. The conversation ID
-is the Gateway-generated request correlation ID. The provider is labelled
+is the Gateway-generated request correlation ID for generic calls and the
+derived session ID for attributed coding-agent calls. The provider is labelled
 `gateway`. The customer model label is `byok` or `catalog` according to the
 selection. The provider call and operator observers receive their original context, including its sampling state.
 
@@ -846,11 +900,16 @@ The SDK receives the explicit conversation seed and logical identity at start.
 At completion it receives normalized usage, finish reason and completion time.
 The OTLP projection admits the generation marker and IDs, logical model, stream
 flag, usage, finish reason, classified error and selected stack catalog candidate.
-Content, provider credentials,
+It also admits the closed agent name and verified account-name owner where
+available. Owner enrichment has a separate bounded budget and is skipped when
+the export deadline or authorization leaves no such budget. Content, provider credentials,
 raw errors, arbitrary context attributes, events and links are excluded. The
 one span represents the whole model stream. The final reported response supplies
 usage. EOF, errors and cancellation follow the middleware's completion rules,
-and its completion callback releases the leases.
+and its completion callback releases the model recording leases. An opted-out
+stream uses only the routing counter lease, if authorized and available. The
+observer releases it after counting the routing decision at stream setup,
+without waiting for stream completion.
 
 Model latency and first-content latency use seconds. The first payload observed
 by the stream recorder supplies the first-token measurement. Token histograms

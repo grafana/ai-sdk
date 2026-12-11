@@ -490,3 +490,90 @@ Each operator `modelBlocklist` SHALL use the shared ID grammar and entry count. 
 #### Scenario: Vendor chooses the fallback
 - **WHEN** an Anthropic candidate enables `allowDefault` on a provider with a nonempty blocklist
 - **THEN** startup SHALL fail because the Gateway cannot check which model Anthropic will choose
+
+### Requirement: Listed operator Claude targets on Microsoft Foundry
+
+The operator catalog SHALL accept named `type: azure-foundry` instances with an explicit HTTPS `baseURL` and `apiKeyEnv`. The endpoint SHALL be a Foundry resource host or its `/anthropic` root. Every primary or fallback target on the instance SHALL specify a bare canonical Claude `model` ID and a separate bare `deployment` name. Foundry instances SHALL NOT support Entra deployment identity, provider inventory, unlisted selectors, or the `skills` and `serverFallbacks` policies.
+
+#### Scenario: Validate before readiness
+
+- **WHEN** the Gateway loads a catalog with a missing or invalid endpoint, a missing or invalid credential reference or value, an invalid target, or an unsupported provider or target setting
+- **THEN** startup SHALL fail with a safe error and without inference or an endpoint probe
+- **AND** configuration shape errors SHALL fail before secret lookup
+
+#### Scenario: Discover listed routes without using the key
+
+- **WHEN** an authorized operator-catalog caller requests discovery
+- **THEN** discovery SHALL report public IDs, aliases, configured candidate order, instance names, routing slug `azure`, and canonical Claude IDs without calling Foundry or publishing endpoints, credentials, or deployment names
+
+#### Scenario: Credentials remain operator-only
+
+- **WHEN** a caller uses request BYOK or selects a saved stack catalog
+- **THEN** they SHALL NOT use the operator's Foundry instance, deployments, or credentials
+
+### Requirement: Foundry follows configured execution and native Anthropic mapping
+
+Foundry candidates SHALL use the shared Anthropic adapter and bounded model transport and SHALL participate in the existing configured execution path with ordered fallback and commitment. The routing slug SHALL be `azure`. Routing SHALL deduplicate Foundry destinations by instance and deployment name; distinct deployments of the same model SHALL remain independently selectable.
+
+#### Scenario: Invoke the same catalog from each inference route
+
+- **WHEN** an authorized operator-catalog caller selects a Foundry route by public ID or alias using ProviderWire V4, Anthropic Messages, or OpenAI Chat Completions in unary or streaming mode
+- **THEN** the selected native request SHALL send the configured API key and the deployment name as its model
+- **AND** normalized native identity in ProviderWire V4 and Chat Completions SHALL use the canonical Claude model ID, with provider `azure` where carried
+- **AND** Anthropic Messages SHALL continue to report the canonical public catalog ID; no normalized identity SHALL use the deployment name
+
+#### Scenario: Preserve native fallback metadata without attributing a Foundry hop
+
+- **WHEN** Foundry returns an Anthropic fallback marker on a ProviderWire V4 call
+- **THEN** the native custom content and optional raw stream events SHALL be preserved, but Gateway attribution SHALL NOT derive a served model ID from the marker
+- **AND** the existing Messages and Chat Completions response subsets SHALL NOT be expanded
+
+#### Scenario: Use Foundry as an alternative to another provider
+
+- **WHEN** a configured non-Foundry primary fails before commitment and the Foundry candidate is next in the ordering
+- **THEN** the Foundry candidate SHALL be attempted under the existing fallback rules
+- **AND** output or provider effects that commit the primary SHALL prevent the later attempt
+
+### Requirement: Regional operator Bedrock Mantle instances
+
+The operator model catalog SHALL accept named `type: bedrock-mantle` instances with only an explicit AWS `region`. Listed targets SHALL be bare vendor-qualified Mantle model IDs. The Gateway SHALL use the AWS workload credential chain and sign requests for the configured region with the `bedrock-mantle` service at the SDK-resolved regional Mantle HTTPS Responses endpoint.
+
+#### Scenario: Startup is local and strict
+
+- **WHEN** a Mantle catalog is loaded
+- **THEN** startup SHALL NOT retrieve AWS credentials or invoke AWS
+- **AND** a missing or invalid region, an unsupported field even if empty, or an invalid target SHALL fail startup without exposing secrets
+
+#### Scenario: Conflicting ambient settings
+
+- **WHEN** an authorized request selects an instance with a different region from ambient AWS settings, or an ambient Bedrock bearer token or base URL is present
+- **THEN** the request SHALL use the configured region and SDK-resolved regional destination, sign with scope `<region>/bedrock-mantle/aws4_request`, and never use bearer authentication
+
+### Requirement: Bedrock Mantle is limited to listed operator routes
+
+Mantle SHALL be available only to authorized invocations of listed operator-catalog candidates. Discovery SHALL report configured candidate identities and aliases with routing slug `bedrock-mantle`, without contacting AWS or exposing credentials or endpoint configuration.
+
+#### Scenario: A selector or credential source crosses boundaries
+
+- **WHEN** a caller selects an unlisted Mantle target, sends request BYOK for Mantle or configures Mantle in a saved catalog
+- **THEN** it SHALL NOT retrieve or use operator workload credentials
+
+### Requirement: Mantle executes through the existing Responses translations
+
+Mantle SHALL participate as a primary or fallback under existing Gateway ordering and commitment rules. Its actual attempt attribution SHALL be `bedrock-mantle.responses`. The Gateway SHALL use the bounded model transport and support unary and streaming calls through ProviderWire V4 and the existing OpenAI Chat Completions subset. The Anthropic Messages subset SHALL treat Mantle as an OpenAI Responses candidate under its existing approximation rules.
+
+#### Scenario: A mixed route falls back to Mantle
+
+- **WHEN** a non-Mantle primary returns a retryable failure before commitment and a listed Mantle fallback succeeds
+- **THEN** the Gateway SHALL report the selected Mantle attempt without changing the public route ID
+
+#### Scenario: Mantle reflects request signing material in diagnostics
+
+- **WHEN** an upstream error or response identifier contains signing values from the current attempt
+- **THEN** normalized and raw error evidence and the returned response identifiers SHALL NOT expose the signing values
+- **AND** recognized AWS authentication failures SHALL use a fixed safe diagnostic
+
+#### Scenario: Routing controls target Mantle
+
+- **WHEN** a caller uses `bedrock-mantle` in `gateway.order` or `gateway.only`
+- **THEN** the controls SHALL match the Mantle provider slug rather than its instance name or attempt attribution

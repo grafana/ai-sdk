@@ -201,7 +201,8 @@ func (u *openAIUsage) UnmarshalJSON(data []byte) error {
 }
 
 type promptTokensDetails struct {
-	CachedTokens *int `json:"cached_tokens,omitempty"`
+	CachedTokens     *int `json:"cached_tokens,omitempty"`
+	CacheWriteTokens *int `json:"cache_write_tokens,omitempty"`
 }
 
 type completionTokensDetails struct {

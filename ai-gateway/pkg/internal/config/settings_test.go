@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
@@ -19,8 +20,9 @@ func TestParseSettings_Defaults(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	assert.Equal(t, Settings{
-		ModelCatalog: minimalConfigYAML,
-		Access:       auth.AccessPolicy{Mode: auth.AccessModeCloud},
+		ModelCatalog:           minimalConfigYAML,
+		InferenceRequestBudget: 270 * time.Second,
+		Access:                 auth.AccessPolicy{Mode: auth.AccessModeCloud},
 		AgentObservability: AgentObservabilitySettings{
 			Enabled:  true,
 			Protocol: AgentObservabilityGRPC,
@@ -37,6 +39,7 @@ func TestParseSettings_EnvironmentBindings(t *testing.T) {
 		check func(*testing.T, Settings)
 	}{
 		{env: "GF_PLUGIN_MODEL_CATALOG", value: "models: {}\n", check: func(t *testing.T, s Settings) { assert.Equal(t, "models: {}\n", s.ModelCatalog) }},
+		{env: "GF_PLUGIN_INFERENCE_REQUEST_BUDGET", value: "3m15s", check: func(t *testing.T, s Settings) { assert.Equal(t, 195*time.Second, s.InferenceRequestBudget) }},
 		{env: "GF_PLUGIN_ACCESS_MODE", value: "self-hosted", check: func(t *testing.T, s Settings) { assert.Equal(t, auth.AccessModeSelfHosted, s.Access.Mode) }},
 		{env: "GF_PLUGIN_AGENTO11Y_PROTOCOL", value: "http", check: func(t *testing.T, s Settings) {
 			assert.Equal(t, AgentObservabilityHTTP, s.AgentObservability.Protocol)
@@ -66,6 +69,10 @@ func TestParseSettings_InvalidValuesNameTheSetting(t *testing.T) {
 	for _, tc := range []struct{ env, value string }{
 		{env: "GF_PLUGIN_AGENTO11Y_ENABLED", value: "private-value"},
 		{env: "GF_PLUGIN_AGENTO11Y_TLS", value: "private-value"},
+		{env: "GF_PLUGIN_INFERENCE_REQUEST_BUDGET", value: "private-value"},
+		{env: "GF_PLUGIN_INFERENCE_REQUEST_BUDGET", value: "0s"},
+		{env: "GF_PLUGIN_INFERENCE_REQUEST_BUDGET", value: "-1s"},
+		{env: "GF_PLUGIN_INFERENCE_REQUEST_BUDGET", value: "9223372036854775808ns"},
 	} {
 		t.Run(tc.env, func(t *testing.T) {
 			environment := baseSettingsEnvironment()
@@ -79,9 +86,11 @@ func TestParseSettings_InvalidValuesNameTheSetting(t *testing.T) {
 func TestParseSettings_EmptyValuesSelectDefaults(t *testing.T) {
 	environment := baseSettingsEnvironment()
 	environment["GF_PLUGIN_AGENTO11Y_TLS"] = ""
+	environment["GF_PLUGIN_INFERENCE_REQUEST_BUDGET"] = ""
 	settings, err := ParseSettings(mapLookup(environment))
 	require.NoError(t, err)
 	assert.True(t, settings.AgentObservability.TLS)
+	assert.Equal(t, 270*time.Second, settings.InferenceRequestBudget)
 }
 
 func TestParseSettings_CustomEndpoints(t *testing.T) {

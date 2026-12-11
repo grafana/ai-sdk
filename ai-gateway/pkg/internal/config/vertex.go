@@ -109,7 +109,7 @@ func validateTarget(path, providerType string, target Primary) error {
 	} else if target.Publisher != nil {
 		return fmt.Errorf("config: %s.publisher is only supported for Vertex", path)
 	}
-	return nil
+	return validateFoundryTarget(path, providerType, target)
 }
 
 // VertexPublisher returns the target's publisher, or an empty discriminator if omitted.
@@ -120,20 +120,29 @@ func (p Primary) VertexPublisher() VertexPublisher {
 	return ""
 }
 
-func validatePublisherYAML(root *yaml.Node) error {
+func validateTargetYAML(root *yaml.Node) error {
+	check := func(node *yaml.Node, path string) error {
+		if publisher := yamlField(node, "publisher"); publisher != nil && publisher.Tag != "!!str" {
+			return fmt.Errorf("config: %s.publisher must be a string", path)
+		}
+		if deployment := yamlField(node, "deployment"); deployment != nil && (deployment.Tag != "!!str" || deployment.Value == "") {
+			return fmt.Errorf("config: %s.deployment must be a non-empty string", path)
+		}
+		return nil
+	}
 	models := yamlField(root, "models")
 	if models == nil || models.Kind != yaml.MappingNode {
 		return nil
 	}
 	for i := 0; i < len(models.Content); i += 2 {
 		name, model := models.Content[i].Value, models.Content[i+1]
-		if publisher := yamlField(yamlField(model, "primary"), "publisher"); publisher != nil && publisher.Tag != "!!str" {
-			return fmt.Errorf("config: models.%s.primary.publisher must be a string", name)
+		if err := check(yamlField(model, "primary"), "models."+name+".primary"); err != nil {
+			return err
 		}
 		if fallback := yamlField(model, "fallback"); fallback != nil && fallback.Kind == yaml.SequenceNode {
 			for j, candidate := range fallback.Content {
-				if publisher := yamlField(candidate, "publisher"); publisher != nil && publisher.Tag != "!!str" {
-					return fmt.Errorf("config: models.%s.fallback[%d].publisher must be a string", name, j)
+				if err := check(candidate, fmt.Sprintf("models.%s.fallback[%d]", name, j)); err != nil {
+					return err
 				}
 			}
 		}

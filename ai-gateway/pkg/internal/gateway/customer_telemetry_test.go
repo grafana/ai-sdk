@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/grafana/grafana-app-sdk/plugin"
+	pluginauth "github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -37,7 +37,7 @@ func TestGateway_CustomerTelemetryStartupPreservesInference(t *testing.T) {
 		{name: "legacy file setting only", legacyFile: true, envOverride: tokenEnv},
 		{name: "empty", log: true},
 		{name: "invalid", token: tokenCanary + "\nextra", log: true},
-		{name: "no settings read authority", token: tokenCanary, envOverride: plugin.EnvVarAPIAccessCAPToken, log: true},
+		{name: "no settings read authority", token: tokenCanary, envOverride: pluginauth.EnvVarAPIAccessCAPToken, log: true},
 		{name: "no explicitly approved egress", token: tokenCanary, envOverride: originsEnv, log: true},
 		{name: "disabled outside Cloud", token: tokenCanary, mode: "self-hosted"},
 		{name: "SDK self-observability", token: tokenCanary, selfObservability: "TRUE", log: true, wantReason: "OpenTelemetry SDK self-observability is enabled"},
@@ -47,11 +47,11 @@ func TestGateway_CustomerTelemetryStartupPreservesInference(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := map[string]string{
-				tokenEnv:                               tc.token,
-				originsEnv:                             "https://otlp.example",
-				plugin.EnvVarAPIAccessRouterURL:        "https://router.example",
-				plugin.EnvVarAPIAccessTokenExchangeURL: "https://signer.example/exchange",
-				plugin.EnvVarAPIAccessCAPToken:         readCanary,
+				tokenEnv:                            tc.token,
+				originsEnv:                          "https://otlp.example",
+				pluginauth.EnvVarAPIAccessRouterURL: "https://router.example",
+				pluginauth.EnvVarAPIAccessTokenExchangeURL: "https://signer.example/exchange",
+				pluginauth.EnvVarAPIAccessCAPToken:         readCanary,
 			}
 			if tc.observability != "" {
 				env["OTEL_GO_X_OBSERVABILITY"] = tc.observability

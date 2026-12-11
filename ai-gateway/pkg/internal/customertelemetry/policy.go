@@ -42,7 +42,7 @@ const (
 
 // DefaultProfileVersion identifies the reviewed content and metric profile.
 // Changing content or metric dimensions requires an explicit compatibility review.
-const DefaultProfileVersion = "metadata-only-v2"
+const DefaultProfileVersion = "metadata-only-v3"
 
 var (
 	// ErrPolicy indicates an invalid policy input rather than configuration absence.

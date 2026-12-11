@@ -82,7 +82,8 @@ func planRoute(groups []routedGroup, controls routing.Controls) ([]routing.Place
 	for i, group := range groups {
 		routingGroups[i] = routing.Group{Key: group.canonical, Candidates: make([]routing.Candidate, len(group.candidates))}
 		for j, identity := range group.candidates {
-			routingGroups[i].Candidates[j] = routing.Candidate{Provider: identity.Provider, Destination: identity.ProviderInstance + "\x00" + identity.ModelID, Publisher: identity.Publisher}
+			destination := group.descriptors[j].DestinationModel()
+			routingGroups[i].Candidates[j] = routing.Candidate{Provider: identity.Provider, Destination: identity.ProviderInstance + "\x00" + destination, Publisher: identity.Publisher}
 		}
 	}
 	placements, err := routing.Compose(routingGroups, controls.Only, controls.Order, config.MaxProviderAttempts)

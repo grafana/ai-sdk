@@ -1,8 +1,9 @@
 # Grafana AI Gateway
 
 Grafana AI Gateway is a Grafana app that gives your applications one API for
-models from Anthropic, Amazon Bedrock Converse, OpenAI and OpenAI-compatible providers. You publish
-models under stable names, with aliases and fallbacks, and keep provider keys
+models from Anthropic, Amazon Bedrock Converse and Mantle, Microsoft Foundry,
+OpenAI and OpenAI-compatible providers. You publish models under stable names,
+with aliases and fallbacks, and keep provider keys
 in Grafana's configuration. Applications call the Gateway through your Grafana
 instance with a Grafana credential, using the
 [Go client](../docs/providers/grafana-gateway.md) or the Vercel AI SDK Gateway
@@ -96,8 +97,8 @@ primary model fails before it starts answering, the Gateway tries the
 Set `serveAllModels: true` on an `anthropic`, `openai`, or
 `openai-compatible` provider to serve its unlisted models. Vertex providers
 remain listed-only: startup rejects the opt-in, but still checks their
-blocklists against listed targets. Bedrock is also listed-only and rejects both
-serving settings. For example:
+blocklists against listed targets. Bedrock Converse and Mantle are listed-only
+and reject both serving settings. For example:
 
 ```yaml
 providers:
@@ -142,6 +143,24 @@ a model does not have to appear in discovery to be callable.
 Operator Bedrock Converse routes use the deployment's AWS workload credentials.
 See [Bedrock configuration and IAM prerequisites](../docs/providers/grafana-gateway.md#configure-an-operator-bedrock-model).
 Saved stack catalogs instead use their own [saved Bedrock credentials](docs/model-catalog.md#save-a-bedrock-provider-through-the-resource-api).
+
+### Configure an operator Bedrock Mantle model
+
+Use `type: bedrock-mantle` with a `region` on each named instance and list the
+Mantle model IDs it serves. The plugin signs Responses requests with its AWS
+workload credentials. Mantle is operator-only: no BYOK, saved catalogs, bearer
+keys, custom endpoints or unlisted selection. It works through ProviderWire V4
+and both existing native protocol subsets; the Gateway does not expose a
+Responses endpoint. See [Mantle configuration and IAM prerequisites](../docs/providers/grafana-gateway.md#configure-an-operator-bedrock-mantle-model).
+
+### Configure Claude on Microsoft Foundry
+
+Add a named `azure-foundry` instance with an HTTPS `baseURL` and an
+`apiKeyEnv` reference. Listed primary or fallback targets specify both the
+canonical Claude `model` and its Foundry `deployment` name. See
+[Foundry configuration and limits](../docs/providers/grafana-gateway.md#configure-claude-on-microsoft-foundry).
+Foundry is operator-only and API-key-only; it does not support unlisted
+models, Entra identity, request BYOK, or saved stack catalogs.
 
 ### Allow Anthropic server-side fallbacks
 
@@ -214,6 +233,15 @@ environment set `GF_PLUGIN_MODEL_CATALOG` to the catalog YAML instead; if their
 settings cannot contain newlines, pass the catalog as single-line JSON, which is
 also valid YAML. If the file that `$__file{}` names is missing or unreadable,
 Grafana itself fails to start.
+
+Set `inference_request_budget` in the plugin section (or
+`GF_PLUGIN_INFERENCE_REQUEST_BUDGET` in the plugin environment) to a positive
+duration such as `4m30s`, the default. It applies to unary and streaming
+inference in both operator and stack catalogs. An unset or empty value uses
+the default; the budget cannot be disabled. The Gateway imposes no separate
+maximum on the configured duration, but an earlier incoming deadline still
+takes precedence. See [Request duration](#request-duration) for how Grafana
+versions differ.
 
 The Gateway checks its settings and the catalog when Grafana starts it. If
 something is wrong, it does not start, and Grafana's log says why.
@@ -481,12 +509,13 @@ user and gets the Gateway's `403 forbidden` error instead of Grafana's `401`.
 
 | Limit | Set by |
 |---|---|
-| Request duration, including a streamed response: 60 seconds | Grafana's plugin route timeout |
+| Plugin route deadline: 60 seconds, except for the inference operations on Grafana 13.4+ | Grafana |
+| Inference execution budget, unary and streaming: 4 minutes 30 seconds by default | Gateway (`inference_request_budget`) |
 | Request size: 16 MiB | Grafana's plugin message size |
-| Requests running at once | Grafana |
+| Concurrency for ordinary routes, where configured | Grafana; marked inference on Grafana 13.4+ bypasses these ordinary in-flight limits |
 | Process memory | The container memory limit |
 | 8 provider attempts per request: a model's primary and fallbacks, or the provider keys a request brings for the selected provider | Gateway |
-| 16 MiB per decoded non-streamed provider response; for Bedrock, also applies to every error response | Gateway |
+| 16 MiB per decoded non-streamed provider response; for Bedrock Converse and Mantle, also applies to every error response | Gateway |
 | 16 MiB per native Bedrock ConverseStream event frame | Bedrock adapter |
 | 10 seconds for a provider to send response headers; provider redirects are not followed | Gateway |
 | 30 seconds without activity in a stream | Gateway |
@@ -495,18 +524,34 @@ user and gets the Gateway's `403 forbidden` error instead of Grafana's `401`.
 
 ### Request duration
 
-A request ends at Grafana's route timeout, including every fallback attempt and
-a streamed response. The Gateway records a request that reaches the timeout as
-canceled in its logs and metrics. Set the plugin's termination grace period
-longer than the route timeout, so that requests in progress can finish.
+Grafana 13.4+ lets unary and streaming requests run past 60 seconds on six
+inference operations: `POST /language-model`, `POST /v1/chat/completions`, and
+`POST /v1/messages`, at namespace level and under `/modelcatalogs/{name}`.
+Older Grafana versions keep the 60-second route timeout for these operations.
+Other routes keep their existing host limits.
+
+The Gateway's `inference_request_budget` still bounds execution, and any
+earlier incoming deadline takes precedence. The budget starts before model
+selection and covers every fallback attempt and the stream without resetting.
+When it expires, the Gateway reports a timeout in the response or as a terminal
+event on an established stream, if the connection still allows a write.
+Grafana's timeout can reach the plugin as cancellation instead. The plugin
+counts cancellations separately from budget expiry, but filters out their
+Debug log records. See [text observability](docs/text-observability.md).
+
+Clients and proxies can impose shorter limits, and a Grafana or proxy restart
+can still end an in-progress request. Allow a termination grace period longer
+than the effective request bound plus cleanup time so in-progress requests
+can finish. Host tracer shutdown shares the final-flush window.
 
 ### Memory
 
 Each request holds its body and the provider response in memory, one event at a
 time for a streamed response. Encoding a response as JSON can need several times
-its size. Total memory grows with the number of requests running at once, which
-Grafana controls. Set `GOMEMLIMIT` to about 85–90% of the container memory
-limit, so that the Go runtime frees memory before the container runs out.
+its size. Total memory grows with the number of requests running at once.
+On Grafana 13.4+, marked inference bypasses Grafana's ordinary in-flight limits.
+Set `GOMEMLIMIT` to about 85–90% of the container memory limit, so that the Go
+runtime frees memory before the container runs out.
 
 ## Learn more
 

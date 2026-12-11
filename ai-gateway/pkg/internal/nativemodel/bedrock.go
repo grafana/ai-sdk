@@ -116,6 +116,7 @@ func NewBedrock(region, modelID string, client *http.Client, credentials aws.Cre
 type bedrockModel struct {
 	provider.LanguageModel
 	authority string
+	mantleURL string
 }
 
 func (m bedrockModel) DoGenerate(ctx context.Context, options provider.CallOptions) (*provider.GenerateResult, error) {
@@ -125,7 +126,10 @@ func (m bedrockModel) DoGenerate(ctx context.Context, options provider.CallOptio
 	ctx, evidence := m.attempt(ctx, false)
 	result, err := m.LanguageModel.DoGenerate(ctx, options)
 	if err != nil {
-		return nil, evidence.failure(err)
+		return nil, m.failure(evidence, err)
+	}
+	if m.mantleURL != "" {
+		evidence.mantleMetadata(result.ProviderMetadata)
 	}
 	if result.Response != nil {
 		result.Response.Headers = evidence.headers(result.Response.Headers)
@@ -141,7 +145,7 @@ func (m bedrockModel) DoStream(ctx context.Context, options provider.CallOptions
 	ctx, evidence := m.attempt(ctx, true)
 	result, err := m.LanguageModel.DoStream(ctx, options)
 	if err != nil {
-		return nil, evidence.failure(err)
+		return nil, m.failure(evidence, err)
 	}
 	if result.Response != nil {
 		result.Response.Headers = evidence.headers(result.Response.Headers)
@@ -151,7 +155,11 @@ func (m bedrockModel) DoStream(ctx context.Context, options provider.CallOptions
 	go func() {
 		defer close(output)
 		for part := range parts {
-			part = evidence.streamPart(part)
+			if m.mantleURL != "" {
+				part = evidence.mantlePart(part)
+			} else {
+				part = evidence.streamPart(part)
+			}
 			select {
 			case output <- part:
 			case <-ctx.Done():
@@ -163,9 +171,23 @@ func (m bedrockModel) DoStream(ctx context.Context, options provider.CallOptions
 	return result, nil
 }
 
+func (m bedrockModel) failure(evidence *bedrockEvidence, err error) error {
+	if m.mantleURL != "" {
+		var api *provider.APICallError
+		if errors.As(err, &api) {
+			return evidence.mantleError(api)
+		}
+		return err
+	}
+	return evidence.failure(err)
+}
+
 func (m bedrockModel) attempt(ctx context.Context, stream bool) (context.Context, *bedrockEvidence) {
 	evidence := &bedrockEvidence{}
 	ctx = context.WithValue(ctx, bedrockEvidenceKey{}, evidence)
+	if m.mantleURL != "" {
+		return outbound.WithMantleRequest(ctx, m.mantleURL, stream, evidence.onSigned), evidence
+	}
 	return outbound.WithBedrockRequest(ctx, m.authority, stream, evidence.onSigned), evidence
 }
 

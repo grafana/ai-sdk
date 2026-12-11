@@ -177,6 +177,10 @@ func (h *handler) serveStream(ctx context.Context, w http.ResponseWriter, call *
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("Connection", "keep-alive")
 	controller := http.NewResponseController(w)
+	w.WriteHeader(http.StatusOK)
+	if err := controller.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return
+	}
 	state := &streamState{
 		events: eventWriter{w: w, flush: func() { _ = controller.Flush() }},
 		model:  call.ModelID(),

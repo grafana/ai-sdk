@@ -66,8 +66,10 @@ func buildOperatorCatalog(file config.File, providers map[string]config.Resolved
 		return nil, fmt.Errorf("gateway service: model factory is required")
 	}
 	for name, configured := range file.Providers {
-		if (configured.Type == "bedrock" || providers[name].Type == "bedrock") && (configured.ServeAllModels || configured.ModelBlocklist != nil) {
-			return nil, fmt.Errorf("gateway service: provider %q cannot set operator serving policy for Bedrock", name)
+		if configured.ServeAllModels || configured.ModelBlocklist != nil {
+			if isBedrockType(configured.Type) || isBedrockType(providers[name].Type) {
+				return nil, fmt.Errorf("gateway service: provider %q cannot set operator serving policy for Bedrock", name)
+			}
 		}
 	}
 	var sink *PhysicalAttemptSink
@@ -99,7 +101,7 @@ func buildOperatorCatalog(file config.File, providers map[string]config.Resolved
 			var identity catalog.ConfiguredCandidate
 			var err error
 			switch providerConfig.Type {
-			case "bedrock":
+			case "bedrock", "bedrock-mantle":
 				if !config.ValidBedrockRegion(providerConfig.Region) || descriptor.Publisher != nil {
 					return nil, fmt.Errorf("gateway service: provider %q is invalid", descriptor.Provider)
 				}
@@ -108,8 +110,20 @@ func buildOperatorCatalog(file config.File, providers map[string]config.Resolved
 					chain = nativemodel.NewBedrockWorkload(providerConfig.Region)
 					bedrockCredentials[descriptor.Provider] = chain
 				}
-				model := nativemodel.NewBedrock(providerConfig.Region, descriptor.Model, client, chain)
-				candidate, identity = configuredCandidate(model, execution.Target{Type: execution.TargetBedrock, ModelID: descriptor.Model}, "bedrock", descriptor.Provider)
+				target := execution.Target{Type: execution.TargetBedrock, ModelID: descriptor.Model}
+				var model provider.LanguageModel
+				if providerConfig.Type == "bedrock-mantle" {
+					target.Type = execution.TargetOpenAI
+					model = nativemodel.NewBedrockMantle(providerConfig.Region, descriptor.Model, client, chain)
+				} else {
+					model = nativemodel.NewBedrock(providerConfig.Region, descriptor.Model, client, chain)
+				}
+				candidate, identity = configuredCandidate(model, target, providerConfig.Type, descriptor.Provider)
+				if providerConfig.Type == "bedrock-mantle" {
+					identity.AttemptProvider = model.Provider()
+				}
+			case config.AzureFoundryType:
+				candidate, identity, err = newFoundryCandidate(providerConfig, descriptor, client)
 			case "vertex":
 				candidate, identity, err = newVertexCandidate(providerConfig.Vertex, descriptor, vertex)
 			default:
@@ -180,6 +194,10 @@ func buildOperatorCatalog(file config.File, providers map[string]config.Resolved
 	return c, nil
 }
 
+func isBedrockType(providerType string) bool {
+	return providerType == "bedrock" || providerType == "bedrock-mantle"
+}
+
 // IsListed reports whether id is a listed canonical ID.
 func (c *Catalog) IsListed(id string) bool {
 	_, listed := c.routes[id]
@@ -211,6 +229,19 @@ func (c *Catalog) ResolveModel(ctx context.Context, id string) (catalog.Resolved
 }
 
 var errNilCandidate = errors.New("gateway service: constructing a candidate returned nil")
+
+func newFoundryCandidate(account config.ResolvedProvider, descriptor config.Primary, client *http.Client) (provider.LanguageModel, catalog.ConfiguredCandidate, error) {
+	if descriptor.Publisher != nil || descriptor.Skills != nil || descriptor.ServerFallbacks != nil {
+		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: Foundry provider %q is invalid", descriptor.Provider)
+	}
+	model, err := nativemodel.NewFoundry(nativemodel.Config{APIKey: account.APIKey, BaseURL: account.BaseURL}, descriptor.Model, descriptor.Deployment, client)
+	if err != nil {
+		return nil, catalog.ConfiguredCandidate{}, fmt.Errorf("gateway service: constructing Foundry provider %q failed", descriptor.Provider)
+	}
+	guarded := nativeoptions.Model{LanguageModel: model, Validate: nativeoptions.Anthropic(nativeoptions.AnthropicPolicy{})}
+	candidate, identity := configuredCandidate(guarded, execution.Target{Type: execution.TargetAnthropic, ModelID: descriptor.Model}, model.Provider(), descriptor.Provider)
+	return candidate, identity, nil
+}
 
 func newVertexCandidate(account *config.ResolvedVertex, descriptor config.Primary, construct vertexConstructor) (provider.LanguageModel, catalog.ConfiguredCandidate, error) {
 	authConfigured := account != nil &&
