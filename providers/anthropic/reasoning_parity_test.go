@@ -160,3 +160,90 @@ func TestBuildParams_Haiku55AndBaseFable5Thinking(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectedBudgetThinkingToAdaptive(t *testing.T) {
+	models := []string{
+		"claude-opus-5",
+		"claude-sonnet-5",
+		"claude-opus-4-8",
+		"claude-opus-4-7",
+	}
+	budget := &ThinkingConfig{Type: ThinkingEnabled, BudgetTokens: 4000}
+	for _, baseModelID := range models {
+		for _, vertex := range []bool{false, true} {
+			for _, isStream := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/vertex=%t/stream=%t", baseModelID, vertex, isStream), func(t *testing.T) {
+					modelID, caps := baseModelID, directProviderCapabilities
+					if vertex {
+						modelID, caps = ResolveVertexModelID(baseModelID), vertexProviderCapabilities
+					}
+					opts := provider.CallOptions{
+						ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{
+							Thinking: budget,
+							Effort:   "high",
+						}),
+					}
+					p, _, warnings, _, err := buildParamsWithCapabilities(modelID, opts, isStream, caps)
+					require.NoError(t, err)
+					data, err := json.Marshal(p)
+					require.NoError(t, err)
+					var body map[string]json.RawMessage
+					require.NoError(t, json.Unmarshal(data, &body))
+					assert.JSONEq(t, `{"type":"adaptive"}`, string(body["thinking"]))
+					assert.JSONEq(t, `{"effort":"high"}`, string(body["output_config"]))
+					assert.Equal(t, []provider.Warning{{
+						Type:    provider.WarnUnsupported,
+						Feature: "providerOptions.anthropic.thinking",
+						Details: fmt.Sprintf("budget-based thinking is not supported by %s. Using adaptive thinking instead. Use 'effort' to control how much the model thinks.", modelID),
+					}}, warnings)
+				})
+			}
+		}
+	}
+}
+
+func TestOpus55BudgetThinkingKeepsAutomaticToolChoice(t *testing.T) {
+	tools := []provider.Tool{
+		{Type: provider.ToolTypeFunction, Name: "weather", InputSchema: json.RawMessage(`{"type":"object"}`)},
+	}
+	budget := &ThinkingConfig{Type: ThinkingEnabled, BudgetTokens: 1024}
+	choice := &provider.ToolChoice{Type: provider.ToolChoiceRequired}
+	for _, baseModelID := range []string{"claude-opus-5-5", "claude-opus-5-5-20251001"} {
+		for _, vertex := range []bool{false, true} {
+			for _, isStream := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/vertex=%t/stream=%t", baseModelID, vertex, isStream), func(t *testing.T) {
+					modelID, caps := baseModelID, directProviderCapabilities
+					if vertex {
+						modelID, caps = ResolveVertexModelID(baseModelID), vertexProviderCapabilities
+					}
+					p, _, warnings, _, err := buildParamsWithCapabilities(modelID, provider.CallOptions{
+						Tools:           tools,
+						ToolChoice:      choice,
+						ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{Thinking: budget}),
+					}, isStream, caps)
+					require.NoError(t, err)
+					require.NotNil(t, p.Thinking.OfEnabled)
+					assert.Equal(t, int64(1024), p.Thinking.OfEnabled.BudgetTokens)
+					require.NotNil(t, p.ToolChoice.OfAuto)
+					assert.Nil(t, p.ToolChoice.OfAny)
+					assert.NotContains(t, warningFeatures(warnings), "providerOptions.anthropic.thinking")
+					assert.Contains(t, warningFeatures(warnings), "toolChoice")
+				})
+			}
+		}
+	}
+
+	t.Run("opus 5 still sends adaptive and any", func(t *testing.T) {
+		p, _, warnings, _, err := buildParams("claude-opus-5", provider.CallOptions{
+			Tools:           tools,
+			ToolChoice:      choice,
+			ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{Thinking: budget}),
+		}, false)
+		require.NoError(t, err)
+		require.NotNil(t, p.Thinking.OfAdaptive)
+		require.NotNil(t, p.ToolChoice.OfAny)
+		assert.Nil(t, p.ToolChoice.OfAuto)
+		assert.Contains(t, warningFeatures(warnings), "providerOptions.anthropic.thinking")
+		assert.NotContains(t, warningFeatures(warnings), "toolChoice")
+	})
+}
