@@ -237,10 +237,11 @@ Grafana itself fails to start.
 Set `inference_request_budget` in the plugin section (or
 `GF_PLUGIN_INFERENCE_REQUEST_BUDGET` in the plugin environment) to a positive
 duration such as `4m30s`, the default. It applies to unary and streaming
-inference in both operator and stack catalogs. It cannot extend Grafana's
-route deadline. An unset or empty value uses the default. The budget cannot
-be disabled, and the Gateway imposes no separate maximum on the duration
-you configure.
+inference in both operator and stack catalogs. An unset or empty value uses
+the default; the budget cannot be disabled. The Gateway imposes no separate
+maximum on the configured duration, but an earlier incoming deadline still
+takes precedence. See [Request duration](#request-duration) for how Grafana
+versions differ.
 
 The Gateway checks its settings and the catalog when Grafana starts it. If
 something is wrong, it does not start, and Grafana's log says why.
@@ -508,10 +509,10 @@ user and gets the Gateway's `403 forbidden` error instead of Grafana's `401`.
 
 | Limit | Set by |
 |---|---|
-| Plugin route deadline, including a streamed response: 60 seconds | Grafana |
+| Plugin route deadline: 60 seconds, except for the inference operations on Grafana 13.4+ | Grafana |
 | Inference execution budget, unary and streaming: 4 minutes 30 seconds by default | Gateway (`inference_request_budget`) |
 | Request size: 16 MiB | Grafana's plugin message size |
-| Requests running at once | Grafana |
+| Concurrency for ordinary routes, where configured | Grafana; marked inference on Grafana 13.4+ bypasses these ordinary in-flight limits |
 | Process memory | The container memory limit |
 | 8 provider attempts per request: a model's primary and fallbacks, or the provider keys a request brings for the selected provider | Gateway |
 | 16 MiB per decoded non-streamed provider response; for Bedrock Converse and Mantle, also applies to every error response | Gateway |
@@ -523,24 +524,34 @@ user and gets the Gateway's `403 forbidden` error instead of Grafana's `401`.
 
 ### Request duration
 
-Inference uses the earlier of Grafana's route deadline and the Gateway's
-execution budget. The budget starts before model selection and covers every
-fallback attempt and the stream without resetting. The default budget does not
-lift Grafana's 60-second deadline. When the Gateway budget expires, the Gateway
-reports a timeout, in the response or as a terminal event on an established
-stream. Grafana's timeout can reach the plugin as cancellation instead.
+Grafana 13.4+ lets unary and streaming requests run past 60 seconds on six
+inference operations: `POST /language-model`, `POST /v1/chat/completions`, and
+`POST /v1/messages`, at namespace level and under `/modelcatalogs/{name}`.
+Older Grafana versions keep the 60-second route timeout for these operations.
+Other routes keep their existing host limits.
 
-Allow a termination grace period longer than the effective request bound plus
-cleanup time so in-progress requests can finish. Host tracer shutdown shares
-the final-flush window.
+The Gateway's `inference_request_budget` still bounds execution, and any
+earlier incoming deadline takes precedence. The budget starts before model
+selection and covers every fallback attempt and the stream without resetting.
+When it expires, the Gateway reports a timeout in the response or as a terminal
+event on an established stream, if the connection still allows a write.
+Grafana's timeout can reach the plugin as cancellation instead. The plugin
+counts cancellations separately from budget expiry, but filters out their
+Debug log records. See [text observability](docs/text-observability.md).
+
+Clients and proxies can impose shorter limits, and a Grafana or proxy restart
+can still end an in-progress request. Allow a termination grace period longer
+than the effective request bound plus cleanup time so in-progress requests
+can finish. Host tracer shutdown shares the final-flush window.
 
 ### Memory
 
 Each request holds its body and the provider response in memory, one event at a
 time for a streamed response. Encoding a response as JSON can need several times
-its size. Total memory grows with the number of requests running at once, which
-Grafana controls. Set `GOMEMLIMIT` to about 85–90% of the container memory
-limit, so that the Go runtime frees memory before the container runs out.
+its size. Total memory grows with the number of requests running at once.
+On Grafana 13.4+, marked inference bypasses Grafana's ordinary in-flight limits.
+Set `GOMEMLIMIT` to about 85–90% of the container memory limit, so that the Go
+runtime frees memory before the container runs out.
 
 ## Learn more
 

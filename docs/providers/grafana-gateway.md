@@ -38,9 +38,15 @@ before it sends an event: headers, the authorization value, and credential
 query parameters in the server URL.
 
 Raw events are never truncated, and their size does not end a stream. The
-Gateway does not limit the size of a provider stream; the earlier of the
-incoming route deadline and the Gateway inference budget bounds execution,
-and the stream idle limit bounds gaps between provider parts.
+Gateway does not limit the size of a provider stream, but the stream idle
+limit bounds gaps between provider parts.
+
+Grafana 13.4+ lets unary and streaming calls on the
+[six inference operations](../../ai-gateway/README.md#request-duration) run
+past 60 seconds. The Gateway's `inference_request_budget` (4 minutes 30 seconds
+by default) still bounds execution. Older supported Grafana versions retain
+the 60-second route timeout. An earlier deadline still takes precedence,
+and a Grafana or proxy restart can interrupt an in-progress call.
 
 ## Authenticate the client
 

@@ -113,7 +113,7 @@ registerBedrockCommandTests({
       };
       host = await GatewayProcess.start(nativeProxyBinaryPath, "", extraArgs, {
         ...nativeProxyEnvironment(proxy.url, cert), ...bedrockTestCredentials, ...extraEnv,
-      }, mode, JSON.stringify({ providers, models }), undefined, undefined, undefined, true);
+      }, mode, JSON.stringify({ providers, models }), undefined, undefined, undefined, { isolateAWS: true });
       host.nativeProxy = proxy;
       return { host, fake, fallback, close };
     } catch (error) {
@@ -1185,6 +1185,47 @@ models:
       assert.equal((gateway.stderr + metrics).includes(CATALOG_KEY), false);
       assert.equal(metrics.includes("team-model"), false);
     } finally { await settleCleanup(() => gateway.stop(), () => native.stop()); }
+  });
+
+  it("finishes a marked catalog stream after an unmarked operation hits the host deadline", async () => {
+    const [native, gateway] = await startCloudGateway([], undefined, {}, ["--route-deadline", "1s", "--honor-long-running"]);
+    native.backendModel = "catalog-native";
+    native.apiKey = CATALOG_KEY;
+    native.holdModelListing = true;
+    let releaseStream!: () => void;
+    native.normalStreamGate = new Promise<void>(resolve => { releaseStream = resolve; });
+    try {
+      await createCatalog(gateway, "catalog-native", CATALOG_KEY);
+      const baseURL = `${gateway.baseURL}/modelcatalogs/${CATALOG_NAME}`;
+      const model = createGateway({ baseURL, apiKey: TEST_TOKEN })("team");
+      const signal = AbortSignal.timeout(8_000);
+      const { stream } = await model.doStream({
+        prompt: [{ role: "user", content: [{ type: "text", text: "normal-stream" }] }],
+        maxOutputTokens: 32,
+        abortSignal: signal,
+      });
+      const reader = stream.getReader();
+      assert.equal((await reader.read()).value?.type, "stream-start");
+      reader.releaseLock();
+
+      const bounded = await fetch(`${baseURL}/available-models?provider=claude`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+        signal,
+      });
+      assert.equal(bounded.status, 504, await bounded.text());
+      await native.waitForCancellation("model-listing");
+
+      releaseStream();
+      const parts = await collectGatewayStream(stream);
+      assert.equal(parts.at(-1)?.type, "finish");
+      assert.equal(parts.some(part => part.type === "error"), false);
+      assert.equal(parts.filter(part => part.type === "text-delta").map(part => part.delta).join(""), "hello from fake Anthropic stream");
+      assert.deepEqual(native.violations, []);
+    } finally {
+      releaseStream();
+      await settleCleanup(() => gateway.stop(), () => native.stop());
+    }
   });
 
   it("applies a catalog edit on the next call", async () => {
@@ -4849,14 +4890,14 @@ function rawHTTPRequest(url: string, method: string, headers: HeaderPairs, body 
   });
 }
 
-async function startCloudGateway(extraArgs: string[] = [], configuredURL?: string, extraEnv: Record<string, string> = {}): Promise<[FakeAnthropic, GatewayProcess]> {
+async function startCloudGateway(extraArgs: string[] = [], configuredURL?: string, extraEnv: Record<string, string> = {}, hostArgs: readonly string[] = []): Promise<[FakeAnthropic, GatewayProcess]> {
   const fake = await FakeAnthropic.start();
   fake.backendModel = "request-only-native";
   fake.apiKey = "request-only-key";
   const proxy = await startNativeProviderProxy({ "api.anthropic.com:443": fake.url });
   let gateway: GatewayProcess | undefined;
   try {
-    gateway = await GatewayProcess.start(nativeProxyBinaryPath, configuredURL ?? fake.url, extraArgs, { ...nativeProxyEnvironment(proxy.url), ...extraEnv }, "cloud-gateway");
+    gateway = await GatewayProcess.start(nativeProxyBinaryPath, configuredURL ?? fake.url, extraArgs, { ...nativeProxyEnvironment(proxy.url), ...extraEnv }, "cloud-gateway", undefined, undefined, undefined, undefined, { hostArgs });
     gateway.nativeProxy = proxy;
     return [fake, gateway];
   } catch (error) {
@@ -5140,7 +5181,7 @@ class GatewayProcess {
     return this.output.stderr;
   }
 
-  static async start(binary: string, anthropicURL: string, extraArgs: string[] = [], extraEnv: Record<string, string> = {}, mode: "access-token" | "cloud-gateway" = "access-token", configYAML?: string, fallbackURL?: string, backendModel = "backend-private", namespace = TEST_NAMESPACE, isolateAWS = false): Promise<GatewayProcess> {
+  static async start(binary: string, anthropicURL: string, extraArgs: string[] = [], extraEnv: Record<string, string> = {}, mode: "access-token" | "cloud-gateway" = "access-token", configYAML?: string, fallbackURL?: string, backendModel = "backend-private", namespace = TEST_NAMESPACE, { isolateAWS = false, hostArgs = [] }: { isolateAWS?: boolean; hostArgs?: readonly string[] } = {}): Promise<GatewayProcess> {
     const directory = mkdtempSync(join(tmpdir(), "grafana-ai-gateway-process-"));
     this.lastFailedDirectory = undefined;
     const topology: Topology = mode === "cloud-gateway" ? "cloud" : "self-hosted";
@@ -5151,7 +5192,7 @@ class GatewayProcess {
       const modelCatalog = fallbackURL
         ? anthropicFallbackConfig(anthropicURL, fallbackURL, backendModel)
         : configYAML ?? anthropicConfig(anthropicURL, backendModel);
-      proc = spawn(hostBinaryPath, ["--plugin", binary, "--topology", topology, "--namespace", namespace, "--service-account-token", TEST_TOKEN, "--log-level", "debug", "--route-deadline", ROUTE_DEADLINE, "--manifest", MANIFEST_PATH], {
+      proc = spawn(hostBinaryPath, ["--plugin", binary, "--topology", topology, "--namespace", namespace, "--service-account-token", TEST_TOKEN, "--log-level", "debug", "--route-deadline", ROUTE_DEADLINE, "--manifest", MANIFEST_PATH, ...hostArgs], {
         cwd: directory,
         stdio: ["ignore", "pipe", "pipe"],
         env: {
@@ -5308,6 +5349,8 @@ class FakeAnthropic {
   readonly requests: FakeRequest[] = [];
   readonly violations: string[] = [];
   readonly canceled = new Set<string>();
+  holdModelListing = false;
+  normalStreamGate?: Promise<void>;
   redirectTo?: string;
   failureStatus?: number;
   streamErrorMessage?: string;
@@ -5346,6 +5389,10 @@ class FakeAnthropic {
   }
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (this.holdModelListing && request.method === "GET" && request.url?.split("?", 1)[0] === "/v1/models") {
+      response.once("close", () => this.canceled.add("model-listing"));
+      return;
+    }
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
@@ -5511,6 +5558,7 @@ class FakeAnthropic {
       return;
     }
     if (marker === "normal-stream") {
+      if (this.normalStreamGate) await this.normalStreamGate;
       response.write(`event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })}\n\n`);
       response.write(`event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hello from fake Anthropic stream" } })}\n\n`);
       response.write(`event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n\n`);
