@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -32,7 +33,7 @@ func TestUserFileReferences_Request(t *testing.T) {
 					part.Filename = &filename
 					wantID, err := json.Marshal(tc.wantID)
 					require.NoError(t, err)
-					checkUserFileReferenceRequest(t, tc.providerName, []provider.Message{provider.NewUserMessage(part)},
+					checkFileRequest(t, tc.providerName, []provider.Message{provider.NewUserMessage(part)},
 						`[{"role":"user","content":[{"type":"file","file":{"file_id":`+string(wantID)+`}}]}]`, "")
 				})
 			}
@@ -65,7 +66,7 @@ func TestUserFileReferences_Invalid(t *testing.T) {
 			if tc.conflict {
 				data.URL = "https://example.com/image.png"
 			}
-			checkUserFileReferenceRequest(t, "custom-provider.chat", []provider.Message{provider.NewUserMessage(provider.FilePart("image/png", data))}, "", tc.wantError)
+			checkFileRequest(t, "custom-provider.chat", []provider.Message{provider.NewUserMessage(provider.FilePart("image/png", data))}, "", tc.wantError)
 		})
 	}
 }
@@ -85,7 +86,7 @@ func TestUserFileReferences_MixedContentMetadata(t *testing.T) {
 		provider.FilePart("text/plain", provider.URLDataContent("https://example.com/text.txt")),
 		provider.TextPart("after"))
 	message.ProviderOptions = provider.ProviderOptions{"openaiCompatible": provider.RawProviderOption{Key: "openaiCompatible", Raw: json.RawMessage(`{"tag":"message"}`)}}
-	checkUserFileReferenceRequest(t, "custom-provider.chat", []provider.Message{message}, `[{"role":"user","tag":"message","content":[
+	checkFileRequest(t, "custom-provider.chat", []provider.Message{message}, `[{"role":"user","tag":"message","content":[
   {"type":"text","text":"before","tag":"text"},
   {"type":"file","file":{"file_id":"file-123"},"customOption":{"keep":true}},
   {"type":"file","file":{"filename":"document.pdf","file_data":"data:application/pdf;base64,"}},
@@ -97,11 +98,115 @@ func TestUserFileReferences_MixedContentMetadata(t *testing.T) {
 	t.Run("part metadata overrides generated file", func(t *testing.T) {
 		part := reference
 		part.ProviderOptions = provider.ProviderOptions{"openaiCompatible": provider.RawProviderOption{Key: "openaiCompatible", Raw: json.RawMessage(`{"file":{"file_id":"override"}}`)}}
-		checkUserFileReferenceRequest(t, "custom-provider.chat", []provider.Message{provider.NewUserMessage(part)}, `[{"role":"user","content":[{"type":"file","file":{"file_id":"override"}}]}]`, "")
+		checkFileRequest(t, "custom-provider.chat", []provider.Message{provider.NewUserMessage(part)}, `[{"role":"user","content":[{"type":"file","file":{"file_id":"override"}}]}]`, "")
 	})
 }
 
-func checkUserFileReferenceRequest(t *testing.T, providerName string, prompt []provider.Message, wantMessages, wantError string) {
+func TestFileDataURLRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, url, mediaType, wantPart, wantError string
+	}{
+		{
+			name: "percent encoded text", url: "data:text/plain;charset=utf-8,A+B,%C3%A9;tail ",
+			wantPart: `{"type":"text","text":"A+B,é;tail "}`,
+		},
+		{
+			name: "percent encoded text that looks like base64", url: "data:text/plain;base64=no,SGVsbG8=",
+			wantPart: `{"type":"text","text":"SGVsbG8="}`,
+		},
+		{
+			name: "escaped base64 audio", url: "DATA:Audio/WAV;name=clip;BASE64,%2Bw%3D%3D",
+			mediaType: "audio/*", wantPart: `{"type":"input_audio","input_audio":{"data":"+w==","format":"wav"}}`,
+		},
+		{
+			name: "percent encoded PDF", url: "data:application/pdf,%25PDF-1.4",
+			mediaType: "application", wantPart: `{"type":"file","file":{"filename":"document.pdf","file_data":"data:application/pdf;base64,JVBERi0xLjQ="}}`,
+		},
+		{
+			name: "base64 PDF", url: "data:application/pdf;base64,JVBERi0xLjQ=",
+			wantPart: `{"type":"file","file":{"filename":"document.pdf","file_data":"data:application/pdf;base64,JVBERi0xLjQ="}}`,
+		},
+		{
+			name: "ordinary image URL", url: "https://cdn.example.com/a.png?param=%2b",
+			mediaType: "image/png", wantPart: `{"type":"image_url","image_url":{"url":"https://cdn.example.com/a.png?param=%2b"}}`,
+		},
+		{name: "remote audio unsupported", url: "https://cdn.example.com/a.wav", mediaType: "audio/wav", wantError: "audio file URL parts are not supported"},
+		{
+			name: "loose header parameters remain accepted", url: "data:application/pdf;broken,%25PDF",
+			wantPart: `{"type":"file","file":{"filename":"document.pdf","file_data":"data:application/pdf;base64,JVBERg=="}}`,
+		},
+		{
+			name: "image data URL passes through", url: "data:image/svg+xml;charset=utf-8,%3Csvg%3E,A+B",
+			mediaType: "image/*", wantPart: `{"type":"image_url","image_url":{"url":"data:image/svg+xml;charset=utf-8,%3Csvg%3E,A+B"}}`,
+		},
+		{
+			name: "image URL escapes are not validated", url: "DATA:image/png;BASE64,%GG",
+			mediaType: "image/png", wantPart: `{"type":"image_url","image_url":{"url":"DATA:image/png;BASE64,%GG"}}`,
+		},
+		{
+			name: "legacy wildcard image is sniffed before passthrough", url: "data:image/*;base64,iVBORw0KGgo=",
+			wantPart: `{"type":"image_url","image_url":{"url":"data:image/*;base64,iVBORw0KGgo="}}`,
+		},
+		{
+			name: "legacy wildcard image without signature", url: "data:image/*;base64,AAAA",
+			wantError: "could not be auto-detected",
+		},
+		{
+			name: "legacy marked binary payload with malformed escape", url: "data:audio/wav;base64,AQ%GG",
+			wantPart: `{"type":"input_audio","input_audio":{"data":"AQ%GG","format":"wav"}}`,
+		},
+		{name: "unsupported audio before payload decode", url: "data:audio/ogg,%GG", wantError: "unsupported audio media type"},
+		{name: "unsupported document before payload decode", url: "data:application/json,%GG", wantError: "unsupported file media type"},
+		{name: "missing media type", url: "data:;base64,YQ==", mediaType: "image/png", wantError: "invalid data URL"},
+		{name: "empty image", url: "data:image/png,", mediaType: "image/png", wantError: "invalid data URL"},
+		{name: "missing comma", url: "data:application/pdf;base64", wantError: "invalid data URL"},
+		{name: "malformed escape", url: "data:text/plain,%GG", wantError: "invalid data URL"},
+		{name: "empty base64", url: "data:application/pdf;base64,", wantError: "invalid data URL"},
+		{name: "empty percent data", url: "data:application/pdf,", wantError: "invalid data URL"},
+		{name: "whitespace-only payload", url: "data:text/plain, ", wantError: "invalid data URL"},
+		{name: "ordinary PDF URL unsupported", url: "https://cdn.example.com/a.pdf", mediaType: "application/pdf", wantError: "PDF file URL parts are not supported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompt := []provider.Message{provider.NewUserMessage(provider.FilePart(tc.mediaType, provider.URLDataContent(tc.url)))}
+			checkFileRequest(t, "", prompt, `[{"role":"user","content":[`+tc.wantPart+`]}]`, tc.wantError)
+		})
+	}
+}
+
+func TestIncompleteImageDataURLRequest(t *testing.T) {
+	for _, header := range []string{"image", "image/*"} {
+		t.Run(header, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, suffix, wantError string
+			}{
+				{"unmarked base64-looking text", ",iVBORw0KGgo=", "could not be auto-detected"},
+				{"base64 parameter is not a marker", ";base64=yes,iVBORw0KGgo=", "could not be auto-detected"},
+				{"nonterminal base64 is not a marker", ";base64;name=preview,iVBORw0KGgo=", "could not be auto-detected"},
+				{"percent-encoded PNG", ",%89PNG%0D%0A%1A%0A+", ""},
+				{"marked base64 PNG", ";base64,iVBORw0KGgo=", ""},
+				{"marked escaped base64 with literal plus", ";BASE64,/9g+%2BAE%3D", ""},
+				{"marked image after ID3 tag", ";base64,SUQzBAAAAAAADAAAAAAAAAAAAAAAAIlQTkcNChoK", ""},
+				{"escaped base64 line breaks at cutoff", ";base64,R0lG%0AODlh%0AAQAB%0AAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", ""},
+				{"base64 line breaks preserve raw decoding at cutoff", ";base64," + strings.Repeat("\n", 18) + "iVBORw0KGgo=", ""},
+				{"invalid symbol at base64 cutoff", ";base64," + strings.Repeat("%0A", 15) + "iVBORw0K!rest", "could not be auto-detected"},
+				{"base64 symbol after terminal padding at cutoff", ";base64," + strings.Repeat("%0A", 11) + "iVBORw0KGgo=AAAA", "could not be auto-detected"},
+				{"malformed escape in prefix", ",%89PNG%XX", "could not be auto-detected"},
+				{"malformed escape during ID3 rescan", ",ID3%04%00%00%00%00%00%00AAAAAAAA%XX", "could not be auto-detected"},
+				{"suffix outside sniff window is not validated", ",%89PNG" + strings.Repeat("%41", 32) + "%XX", ""},
+				{"marked suffix outside sniff window is not validated", ";base64,iVBORw0KGgoAAAAA" + strings.Repeat("A", 32) + "%XX", ""},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					rawURL := "data:" + header + tc.suffix
+					part := provider.FilePart("image/png", provider.URLDataContent(rawURL))
+					want := `[{"role":"user","content":[{"type":"image_url","image_url":{"url":` + strconv.Quote(rawURL) + `}}]}]`
+					checkFileRequest(t, "", []provider.Message{provider.NewUserMessage(part)}, want, tc.wantError)
+				})
+			}
+		})
+	}
+}
+
+func checkFileRequest(t *testing.T, providerName string, prompt []provider.Message, wantMessages, wantError string) {
 	t.Helper()
 	for _, streaming := range []bool{false, true} {
 		name := "generate"

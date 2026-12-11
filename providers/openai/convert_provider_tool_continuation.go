@@ -22,9 +22,11 @@ type inputConversionContext struct {
 	hasShellTool                         bool
 	hasApplyPatchTool                    bool
 	hasComputerTool                      bool
+	toolSearchToolName                   string
 	customProviderToolNames              map[string]struct{}
 	outputSchemaToolNames                map[string]struct{}
 	processedApprovalIDs                 map[string]struct{}
+	additionalTools                      *additionalToolResolver
 	parallelResults                      map[string]*parallelToolResultGroup
 	emittedParallelCalls                 map[string]bool
 	emittedParallelResults               map[string]bool
@@ -64,6 +66,8 @@ func newInputConversionContext(tools []provider.Tool, mapping toolNameMapping, s
 			ctx.hasApplyPatchTool = true
 		case toolIDComputer:
 			ctx.hasComputerTool = true
+		case toolIDToolSearch:
+			ctx.toolSearchToolName = tool.Name
 		case toolIDCustom:
 			ctx.customProviderToolNames[tool.Name] = struct{}{}
 		}
@@ -74,6 +78,14 @@ func newInputConversionContext(tools []provider.Tool, mapping toolNameMapping, s
 func (c inputConversionContext) isCustomProviderTool(name string) bool {
 	_, ok := c.customProviderToolNames[name]
 	return ok
+}
+
+// isToolSearch reports a part of the declared openai.tool_search tool. As
+// upstream, it matches the declared tool's name rather than "tool_search", so
+// a function of that name stays a function: as a tool_search_call, its call
+// would have no arguments, which the API refuses.
+func (c inputConversionContext) isToolSearch(part provider.ContentPart) bool {
+	return c.toolSearchToolName != "" && part.ToolName == c.toolSearchToolName
 }
 
 func (c inputConversionContext) hasOutputSchema(name string) bool {
@@ -112,7 +124,7 @@ func convertAssistantToolCall(part provider.ContentPart, ctx inputConversionCont
 	}
 
 	toolName := ctx.toolNameMapping.toProviderToolName(part.ToolName)
-	if toolName == "tool_search" {
+	if ctx.isToolSearch(part) {
 		if ctx.store && po.ItemID != "" {
 			item := itemReference(po.ItemID)
 			return &item, nil
@@ -210,7 +222,7 @@ func convertAssistantToolResult(part provider.ContentPart, ctx inputConversionCo
 		return nil, nil, nil
 	}
 
-	if toolName == "tool_search" {
+	if ctx.isToolSearch(part) {
 		itemID := ctx.partOptions(part).ItemID
 		if itemID == "" {
 			itemID = part.ToolCallID
@@ -266,15 +278,39 @@ func unsentAssistantToolResultWarning(toolName string) []provider.Warning {
 	}}
 }
 
-func convertProviderToolResult(part provider.ContentPart, ctx inputConversionContext) (*responses.ResponseInputItemUnionParam, []provider.Warning, error) {
+func appendProviderToolResult(items []responses.ResponseInputItemUnionParam, part provider.ContentPart, ctx inputConversionContext) ([]responses.ResponseInputItemUnionParam, []provider.Warning, error) {
 	if group := ctx.parallelGroup(part); group != nil {
 		id := group.metadata.ToolCallID
 		if ctx.emittedParallelResults[id] {
-			return nil, nil, nil
+			return items, nil, nil
 		}
 		ctx.emittedParallelResults[id] = true
-		return group.output(ctx)
+		item, warnings, err := group.output(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		items = append(items, *item)
+		for i := range group.metadata.Count {
+			items, warnings, err = ctx.additionalTools.appendItems(items, warnings, group.results[i])
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		return items, warnings, nil
 	}
+
+	item, warnings, err := convertProviderToolResult(part, ctx)
+	if err != nil || item == nil {
+		return items, warnings, err
+	}
+	items = append(items, *item)
+	if item.OfFunctionCallOutput != nil {
+		items, warnings, err = ctx.additionalTools.appendItems(items, warnings, part)
+	}
+	return items, warnings, err
+}
+
+func convertProviderToolResult(part provider.ContentPart, ctx inputConversionContext) (*responses.ResponseInputItemUnionParam, []provider.Warning, error) {
 	if part.Output != nil && part.Output.Type == provider.ToolOutputExecutionDenied {
 		if openAIPartOptionsFor(part.Output.ProviderOptions, providerName).ApprovalID != "" || ctx.outputOptions(part.Output).ApprovalID != "" {
 			return nil, nil, nil
@@ -290,7 +326,7 @@ func convertProviderToolResult(part provider.ContentPart, ctx inputConversionCon
 	}
 
 	switch {
-	case toolName == "tool_search" && part.Output != nil && part.Output.Type == provider.ToolOutputJSON:
+	case ctx.isToolSearch(part) && part.Output != nil && part.Output.Type == provider.ToolOutputJSON:
 		item, err := toolSearchOutputItem(part.Output.JSON, "", "client", part.ToolCallID)
 		return item, nil, err
 	case ctx.hasComputerTool && toolName == "computer":

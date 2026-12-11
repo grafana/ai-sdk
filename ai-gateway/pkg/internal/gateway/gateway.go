@@ -141,7 +141,8 @@ func New(options Options) (*Gateway, error) {
 		return nil, err
 	}
 	providerLifetime, stopProviders := context.WithCancel(context.Background())
-	handler, err := newRouteHandler(providerLifetime, settings, file, providers, append(configuredSecrets(providers, agentSecret), plan.Secrets()...), sinks, options.Logger)
+	keysHandler := newCodingAgentKeys(settings.Access.Mode, lookupEnv, options.Logger)
+	handler, err := newRouteHandler(providerLifetime, settings, file, providers, append(configuredSecrets(providers, agentSecret), plan.Secrets()...), sinks, options.Logger, keysHandler)
 	if err != nil {
 		stopProviders()
 		sinks.close(options.Logger)
@@ -256,7 +257,7 @@ func (s sinks) close(logger *slog.Logger) {
 	closing.Wait()
 }
 
-func newRouteHandler(providerLifetime context.Context, settings config.Settings, file config.File, providers map[string]config.ResolvedProvider, secrets []string, sinks sinks, logger *slog.Logger) (http.Handler, error) {
+func newRouteHandler(providerLifetime context.Context, settings config.Settings, file config.File, providers map[string]config.ResolvedProvider, secrets []string, sinks sinks, logger *slog.Logger, keysHandler http.Handler) (http.Handler, error) {
 	nativeClient, err := outbound.NewModelClient(config.ProviderResponseHeaderTimeout, config.ProviderResponseBytes)
 	if err != nil {
 		return nil, err
@@ -273,7 +274,14 @@ func newRouteHandler(providerLifetime context.Context, settings config.Settings,
 	if settings.Access.Mode == gatewayauth.AccessModeCloud {
 		byokOptions = &service.BYOKOptions{Client: nativeClient, Endpoints: settings.Endpoints, Factory: service.BYOKIdentity}
 	}
-	runtime, err := execution.New(execution.Config{Selector: service.NewSelector(catalog, byokOptions, &service.StackCatalogOptions{Client: nativeClient, Endpoints: settings.Endpoints}), Compose: composeModel(sinks.extensions, observers), Limits: execution.DefaultLimits, ConfiguredAPIKeys: secrets})
+	runtime, err := execution.New(execution.Config{
+		Selector:           service.NewSelector(catalog, byokOptions, &service.StackCatalogOptions{Client: nativeClient, Endpoints: settings.Endpoints}),
+		Compose:            composeModel(sinks.extensions, observers),
+		Limits:             execution.DefaultLimits,
+		ConfiguredAPIKeys:  secrets,
+		RequestBudget:      settings.InferenceRequestBudget,
+		ObserveTermination: sinks.telemetry.ObserveInferenceTermination,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -291,8 +299,14 @@ func newRouteHandler(providerLifetime context.Context, settings config.Settings,
 	}
 	probeTransport := outbound.NewProbeTransport(config.ProviderResponseHeaderTimeout)
 	listings := service.NewCatalogHealthChecker(probeTransport, settings.Endpoints)
-	discoveryHandler := discovery.New(catalog.DiscoveryLister(probeTransport), service.NewStackCatalogLister(probeTransport, settings.Endpoints), providerv4.DiscoveryProjection{}, providerv4.NewHostErrorWriter())
-	return newHandler(settings.Access, sinks.telemetry, productionRoutes(discoveryHandler, language, chat, messages, catalogHealth(listings), catalogAvailableModels(listings)))
+	stackLister := service.NewStackCatalogLister(probeTransport, settings.Endpoints)
+	discoveryHandler := discovery.New(catalog.DiscoveryLister(probeTransport), stackLister, providerv4.DiscoveryProjection{}, providerv4.NewHostErrorWriter())
+	anthropicModels, err := anthropicmessages.NewModels(stackLister)
+	if err != nil {
+		return nil, err
+	}
+	routes := productionRoutes(discoveryHandler, language, chat, messages, catalogHealth(listings), catalogAvailableModels(listings), anthropicModels)
+	return newHandler(settings.Access, sinks.telemetry, append(routes, codingAgentKeyRoutes(keysHandler)...))
 }
 
 // composeModel composes each call's model: the logical observers outside the

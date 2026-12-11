@@ -204,8 +204,9 @@ Do not retag or treat a green source PR as proof of external consumption.
 
 The plugin has a separate delivery flow. It builds from same-revision source with
 local replacements. The module release does not update `ai-gateway/package.json`,
-build or sign a plugin, upload release assets, or publish to a catalog. Existing
-main-push dev catalog publication and manual ops promotion are unchanged.
+build or sign a plugin, upload release assets, or publish to a catalog. This
+repository retains validated Gateway packages from canonical main pushes as CI
+artifacts; Grafana Cloud catalog publication and deployment pins are separate.
 
 Never move or delete published tags. Correct a bad release with a new version.
 

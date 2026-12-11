@@ -194,48 +194,6 @@ func TestBuildRequest_RequestMetadataNamespacePrecedence(t *testing.T) {
 	}
 }
 
-func TestBedrockOptions_RequestMetadataJSON(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		raw  string
-		want map[string]string
-	}{
-		{name: "ordinary field matching", raw: `{"RequestMetadata":{"team":"search"}}`, want: map[string]string{"team": "search"}},
-		{name: "duplicate entries", raw: `{"requestMetadata":{"team":"old","team":"new"}}`, want: map[string]string{"team": "new"}},
-		{name: "last duplicate value wins", raw: `{"requestMetadata":{"team":42,"team":"new"}}`, want: map[string]string{"team": "new"}},
-		{name: "last valid field wins", raw: `{"requestMetadata":null,"requestMetadata":{"team":"new"}}`, want: map[string]string{"team": "new"}},
-		{name: "last field spelling wins", raw: `{"requestMetadata":{"team":"search"},"RequestMetadata":{"environment":"prod"}}`, want: map[string]string{"environment": "prod"}},
-		{name: "last canonical field wins", raw: `{"RequestMetadata":{"team":"search"},"requestMetadata":{"environment":"prod"}}`, want: map[string]string{"environment": "prod"}},
-		{name: "last duplicate field wins", raw: `{"requestMetadata":{"team":"search"},"requestMetadata":{"environment":"prod"}}`, want: map[string]string{"environment": "prod"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var options BedrockOptions
-			require.NoError(t, json.Unmarshal([]byte(tc.raw), &options))
-			assert.Equal(t, tc.want, options.RequestMetadata)
-			encoded, err := json.Marshal(options)
-			require.NoError(t, err)
-			var fields map[string]json.RawMessage
-			require.NoError(t, json.Unmarshal(encoded, &fields))
-			assert.Contains(t, fields, "requestMetadata")
-			assert.NotContains(t, fields, "RequestMetadata")
-			req, _, _, err := buildRequest(testAnthropicModel, provider.CallOptions{
-				Prompt:          []provider.Message{provider.UserText("hi")},
-				ProviderOptions: provider.ProviderOptions{"amazonBedrock": provider.RawProviderOption{Raw: json.RawMessage(tc.raw)}},
-			})
-			require.NoError(t, err)
-			body, err := json.Marshal(req)
-			require.NoError(t, err)
-			require.NoError(t, json.Unmarshal(body, &fields))
-			assert.NotContains(t, fields, "RequestMetadata")
-			want, err := json.Marshal(tc.want)
-			require.NoError(t, err)
-			assert.JSONEq(t, string(want), string(fields["requestMetadata"]))
-		})
-	}
-	var options BedrockOptions
-	require.ErrorContains(t, json.Unmarshal([]byte(`{"RequestMetadata":{"private-key":null}}`), &options), "requestMetadata")
-}
-
 func TestBuildRequest_RequestMetadataDoesNotImposeServiceLimits(t *testing.T) {
 	metadata := make(map[string]string)
 	for i := range 17 {

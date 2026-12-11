@@ -34,10 +34,12 @@ func TestManifest_DeclaresGatewayRoutesAndKinds(t *testing.T) {
 	assert.Equal(t, "v1alpha1", version.Name)
 	assert.True(t, version.Served)
 	assert.Equal(t, map[string][]string{
+		"/namespaces/{namespace}/coding-agent-keys":                        {http.MethodDelete, http.MethodGet, http.MethodPost},
 		"/namespaces/{namespace}/config":                                   {http.MethodGet},
 		"/namespaces/{namespace}/language-model":                           {http.MethodPost},
 		"/namespaces/{namespace}/v1/chat/completions":                      {http.MethodPost},
 		"/namespaces/{namespace}/modelcatalogs/{name}/v1/messages":         {http.MethodPost},
+		"/namespaces/{namespace}/modelcatalogs/{name}/v1/models":           {http.MethodGet},
 		"/namespaces/{namespace}/v1/messages":                              {http.MethodPost},
 		"/namespaces/{namespace}/modelcatalogs/{name}/config":              {http.MethodGet},
 		"/namespaces/{namespace}/modelcatalogs/{name}/language-model":      {http.MethodPost},
@@ -291,6 +293,7 @@ func TestManifest_DeclaredAccessChecks(t *testing.T) {
 	}{
 		{path: "/namespaces/{namespace}/modelcatalogs/{name}/v1/messages", operation: func(p spec3.PathProps) *spec3.Operation { return p.Post }, subresource: "messages"},
 		{path: "/namespaces/{namespace}/modelcatalogs/{name}/config", operation: func(p spec3.PathProps) *spec3.Operation { return p.Get }, subresource: "config"},
+		{path: "/namespaces/{namespace}/modelcatalogs/{name}/v1/models", operation: func(p spec3.PathProps) *spec3.Operation { return p.Get }, subresource: "config"},
 		{path: "/namespaces/{namespace}/modelcatalogs/{name}/language-model", operation: func(p spec3.PathProps) *spec3.Operation { return p.Post }, subresource: "language-model"},
 		{path: "/namespaces/{namespace}/modelcatalogs/{name}/health", operation: func(p spec3.PathProps) *spec3.Operation { return p.Post }, subresource: "health"},
 		{path: "/namespaces/{namespace}/modelcatalogs/{name}/available-models", operation: func(p spec3.PathProps) *spec3.Operation { return p.Post }, subresource: "available-models"},
@@ -329,6 +332,22 @@ func TestManifest_CatalogChatKindRoute(t *testing.T) {
 		}
 	}
 	require.Fail(t, "catalog Chat route was not parsed")
+}
+
+func TestManifest_CatalogModelsKindRoute(t *testing.T) {
+	parsed, problems := routes.Parse(LocalManifest().ManifestData.Versions[0], routes.Options{})
+	require.Empty(t, problems)
+	for _, route := range parsed {
+		if route.Declared == "/namespaces/{namespace}/modelcatalogs/{name}/v1/models" {
+			require.NotNil(t, route.Kind)
+			assert.Equal(t, "ModelCatalog", route.Kind.Kind)
+			assert.Equal(t, "v1/models", route.Subresource)
+			assert.Equal(t, "config", route.Authz[http.MethodGet].Subresource)
+			assert.Equal(t, "get", route.Authz[http.MethodGet].Verb)
+			return
+		}
+	}
+	require.Fail(t, "catalog models route was not parsed")
 }
 
 func TestManifest_Roles(t *testing.T) {
@@ -416,6 +435,7 @@ func operations(paths map[string]spec3.PathProps) map[string][]string {
 				methods = append(methods, method)
 			}
 		}
+		slices.Sort(methods)
 		result[path] = methods
 	}
 	return result

@@ -280,6 +280,38 @@ func TestConvertToModelMessages_User(t *testing.T) {
 	}
 }
 
+func TestConvertToModelMessages_UserDataURL(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, declaredType, wantType, wantBase64 string
+	}{
+		{name: "ordinary URL", raw: "https://cdn.example.com/a.png?value=%2b", declaredType: "image/png", wantType: "image/png"},
+		{name: "marker in payload", raw: "data:text/plain,not;base64,SGVsbG8=", declaredType: "text/plain", wantType: "text/plain"},
+		{name: "percent payload with base64 parameter", raw: "data:text/plain;base64=no,A+B,%C3%A9", declaredType: "text/plain", wantType: "text/plain"},
+		{name: "empty percent payload", raw: "data:text/plain,", declaredType: "text/plain", wantType: "text/plain"},
+		{name: "uppercase scheme remains a URL", raw: "DATA:image/png;base64,YQ==", declaredType: "image/png", wantType: "image/png"},
+		{name: "uppercase marker remains a URL", raw: "data:image/png;BASE64,YQ==", declaredType: "image/png", wantType: "image/png"},
+		{name: "malformed URL remains a URL", raw: "data:image/png;base64", declaredType: "image/png", wantType: "image/png"},
+		{name: "missing media header remains a URL", raw: "data:;base64,YQ==", declaredType: "image/png", wantType: "image/png"},
+		{name: "escaped base64 and media parameters", raw: "data:text/plain;charset=utf-8;base64,%2Bw%3D%3D", wantType: "text/plain;charset=utf-8", wantBase64: "+w=="},
+		{name: "explicit media type wins", raw: "data:image/png;base64,YQ==", declaredType: "image/jpeg", wantType: "image/jpeg", wantBase64: "YQ=="},
+		{name: "malformed inline base64 remains unvalidated", raw: "data:image/png;base64,%GG", wantType: "image/png", wantBase64: "%GG"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := convert(t, []UIMessage{{Role: RoleUser, Parts: []Part{FilePart{MediaType: tc.declaredType, URL: tc.raw}}}})
+			require.Len(t, res, 1)
+			require.Len(t, res[0].Content, 1)
+			part := res[0].Content[0]
+			require.NotNil(t, part.Data)
+			assert.Equal(t, tc.wantType, part.MediaType)
+			if tc.wantBase64 != "" {
+				assert.Equal(t, provider.Base64DataContent(tc.wantBase64), *part.Data)
+			} else {
+				assert.Equal(t, provider.URLDataContent(tc.raw), *part.Data)
+			}
+		})
+	}
+}
+
 func TestConvertToModelMessages_AssistantContent(t *testing.T) {
 	tests := []struct {
 		name  string

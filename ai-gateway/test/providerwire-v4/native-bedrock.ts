@@ -32,15 +32,16 @@ type FakeBedrockRequest = {
   headers: IncomingMessage["headers"];
 };
 
-export function verifiesConverseSignature(call: FakeBedrockRequest, secret: string): boolean {
+export function verifiesConverseSignature(call: Pick<FakeBedrockRequest, "path" | "headers" | "bodyBytes">, secret: string): boolean {
   const auth = /^AWS4-HMAC-SHA256 Credential=[^/]+\/(\d{8})\/(us-east-2)\/bedrock\/aws4_request, SignedHeaders=([a-z0-9;-]+), Signature=([0-9a-f]{64})$/.exec(call.headers.authorization ?? "");
   const date = call.headers["x-amz-date"];
   if (!auth || typeof date !== "string" || !date.startsWith(auth[1])) return false;
   const [, day, region, signedHeaders, signature] = auth;
   const scope = `${day}/${region}/bedrock/aws4_request`;
-  const canonicalHeaders = signedHeaders.split(";").map(name => {
-    const value = call.headers[name];
-    if (value === undefined) throw new Error(`missing signed fixture header: ${name}`);
+  const headerNames = signedHeaders.split(";");
+  if (headerNames.some(name => call.headers[name] === undefined)) return false;
+  const canonicalHeaders = headerNames.map(name => {
+    const value = call.headers[name]!;
     return `${name}:${(Array.isArray(value) ? value : [value]).map(v => v.trim().replace(/\s+/g, " ")).join(",")}\n`;
   }).join("");
   const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");

@@ -19,6 +19,7 @@ type ongoingToolCall struct {
 	toolCallID        string
 	containerID       string
 	codeInputDone     bool
+	codeHasDelta      bool
 	toolCallEmitted   bool
 	applyPatchHasDiff bool
 	applyPatchDone    bool
@@ -239,7 +240,11 @@ func (a *streamAdapter) handleEvent(event responses.ResponseStreamEventUnion, ch
 	case responses.ResponseCodeInterpreterCallCodeDeltaEvent:
 		id := e.ItemID
 		if tc := a.ongoingToolCalls[e.OutputIndex]; tc != nil {
+			if tc.codeInputDone {
+				return
+			}
 			id = tc.toolCallID
+			tc.codeHasDelta = tc.codeHasDelta || e.Delta != ""
 		}
 		ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: id, Delta: jsonEscape(e.Delta)}
 
@@ -350,9 +355,7 @@ func (a *streamAdapter) handleOutputItemAdded(e responses.ResponseOutputItemAdde
 		name := a.br.toolNameMapping.toCustomToolName("code_interpreter")
 		a.ongoingToolCalls[e.OutputIndex] = &ongoingToolCall{toolName: name, toolCallID: v.ID, containerID: v.ContainerID}
 		ch <- provider.StreamPart{Type: provider.PartToolInputStart, ID: v.ID, ToolName: name, ProviderExecuted: true}
-		// Seed the input with the container id and an open "code" string, matching
-		// upstream so the accumulated tool input is valid JSON once code deltas land.
-		ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: v.ID, Delta: `{"containerId":"` + v.ContainerID + `","code":"`}
+		ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: v.ID, Delta: `{"containerId":"` + jsonEscape(v.ContainerID) + `","code":"`}
 
 	case responses.ResponseOutputItemImageGenerationCall:
 		name := a.br.toolNameMapping.toCustomToolName("image_generation")
@@ -548,7 +551,10 @@ func (a *streamAdapter) handleOutputItemDone(e responses.ResponseOutputItemDoneE
 		name := a.br.toolNameMapping.toCustomToolName("code_interpreter")
 		tc := a.ongoingToolCalls[e.OutputIndex]
 		if tc == nil {
-			tc = &ongoingToolCall{toolName: name, toolCallID: v.ID, containerID: v.ContainerID}
+			tc = &ongoingToolCall{toolName: name, toolCallID: v.ID, codeInputDone: true}
+		}
+		if v.JSON.ContainerID.Valid() {
+			tc.containerID = v.ContainerID
 		}
 		a.emitCodeInterpreterToolCall(tc, v.Code, ch)
 		delete(a.ongoingToolCalls, e.OutputIndex)
@@ -681,6 +687,9 @@ func (a *streamAdapter) handleOutputItemDone(e responses.ResponseOutputItemDoneE
 
 func (a *streamAdapter) emitCodeInterpreterToolCall(tc *ongoingToolCall, code string, ch chan<- provider.StreamPart) {
 	if !tc.codeInputDone {
+		if !tc.codeHasDelta && code != "" {
+			ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: tc.toolCallID, Delta: jsonEscape(code)}
+		}
 		ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: tc.toolCallID, Delta: `"}`}
 		ch <- provider.StreamPart{Type: provider.PartToolInputEnd, ID: tc.toolCallID}
 		tc.codeInputDone = true
@@ -762,7 +771,7 @@ func (a *streamAdapter) handleRawEvent(raw string, ch chan<- provider.StreamPart
 	switch event.Type {
 	case "response.apply_patch_call_operation_diff.delta":
 		ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: tc.toolCallID, Delta: jsonEscape(event.Delta)}
-		tc.applyPatchHasDiff = true
+		tc.applyPatchHasDiff = tc.applyPatchHasDiff || event.Delta != ""
 	case "response.apply_patch_call_operation_diff.done":
 		if !tc.applyPatchHasDiff {
 			ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: tc.toolCallID, Delta: jsonEscape(event.Diff)}

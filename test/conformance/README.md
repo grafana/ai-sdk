@@ -150,6 +150,114 @@ pnpm exec tsx ../ui/generated-files/data-and-url/generate.mts
 cd .. && go test -run TestUIConformance_ReasoningFiles ./...
 ```
 
+## Gateway compatibility matrix (required for merging)
+
+The same provider fixtures also run through two clients against the AI Gateway
+plugin, loaded by one Grafana instance:
+
+```text
+TypeScript ai + @ai-sdk/gateway -> Grafana App Platform route -> plugin -> provider replay
+Go aisdk + providers/grafana    -> Grafana App Platform route -> plugin -> provider replay
+```
+
+Both paths compare against the existing direct upstream goldens: UI chunks,
+backend requests, provider stream parts at the client model boundary, and
+applicable usage, object, and unary expectations. Tools and multi-step
+orchestration run in the calling SDK. Gateway runs never record inputs or update
+expectations. Provider-independent `ui/` mock-model cases remain in the direct
+suite, not the gateway matrix.
+
+Run on Linux with a local Docker daemon, Go, and the workspace Node dependencies.
+`GRAFANA_VERSION` selects the Grafana image; CI uses the digest pinned for the
+plugin end-to-end tests in `ai-gateway/docker-compose.yaml`:
+
+```bash
+mise run test-conformance-gateway-harness # deterministic harness tests, no Docker
+GRAFANA_VERSION=nightly@sha256:... mise run test-conformance-gateway # build the plugin; all cases, both clients
+
+# Reuse a built plugin package and reproduce a subset:
+AI_GATEWAY_PLUGIN_DIR=ai-gateway/dist SCENARIO=anthropic/recorded/simple-text \
+  CLIENT=typescript GRAFANA_VERSION=nightly@sha256:... mise run test-conformance-gateway
+```
+
+`CLIENT` accepts `typescript` or `go`; omit selectors for the full matrix.
+
+How a run works:
+
+1. Each provider type gets one replay server on the Docker bridge and one
+   provider instance in the generated catalog, with one public model per
+   backend model, so the catalog stays small as fixtures are added. Instances
+   mirror the direct baseline's provider setup (structured outputs for
+   OpenAI-compatible), and each model admits only the Anthropic server-side
+   fallbacks and container skills its fixtures request.
+2. Rows run one at a time. Before a row runs, its provider's replay server is
+   bound to that row's fixture, and it is unbound when the row's client
+   finishes. Rows share no replay or tool state; a request outside its row is
+   refused and fails the run.
+3. One Grafana container loads the plugin package with that catalog, the
+   feature toggles from `ai-gateway/provisioning/grafana.ini`, a dummy backend
+   key and `access_mode = self-hosted`. Plugin preinstallation and update checks
+   are disabled; replay is reached through `host.docker.internal`. No live model
+   API is contacted.
+4. If the plugin rejects a provider type at startup (Grafana then exits), every
+   row of that provider fails at `provider-setup` with the logged reason, and the
+   stack boots again without it. Any other startup exit fails the run as a
+   `harness` failure with container state and logs.
+5. The harness creates a Grafana service account token, waits until the
+   catalog lists every admitted model, then runs the rows.
+
+Results are written to the ignored `test/conformance/gateway-results/` directory:
+
+- `summary.md`: per-provider/client totals, invocation counts, and evidence filenames.
+- `report.json`: every fixture/client row, scope, source revision, Grafana
+  image digest, plugin revision and backend modules, stack boots, rejected
+  providers, stages, outcomes, and infrastructure errors.
+- `row-*.json`: route, client capture, backend requests, comparison diffs, and
+  bounded, credential-redacted plugin logs for the row's time window.
+- `stack-startup.json`: only when the stack failed to start.
+
+A complete default run has two rows per discovered provider fixture. It does not
+skip unsupported capabilities, treat known failures as passes, or stop after the
+first incompatibility. An early rejection also reports missing expected backend
+requests. Rows blocked at startup are explicitly not client executions. If the
+stack stops during the run, the remaining rows are reported as not executed.
+
+Bedrock replay uses the operator catalog's regional Converse route, with
+throwaway AWS session credentials and a local TLS proxy for the native runtime
+authority. The harness checks the SigV4 scope and session token before serving
+the unary JSON or validated AWS EventStream replay. Grafana forwards the
+isolated test container's environment to the Gateway plugin for this route;
+otherwise it filters out the AWS SDK credentials. The signer is checked against
+the received method, path, headers, and body. The test does not contact AWS.
+
+Vertex is not an entry in the provider fixture directory matrix. The separate
+`mise run test-conformance-gateway-vertex` check reuses the unary and streaming
+Anthropic Messages inputs from the direct Claude-on-Vertex differential. Both
+Gateway clients call a mounted operator Vertex route in the plugin test host;
+offline TLS endpoints verify the OAuth assertion and complete native inference
+request. Outcomes are checked against the pinned direct Vertex SDK, using the
+direct differential's parsed unary tool arguments and the existing stream part
+projection. The check is not a Vertex recording or live Vertex acceptance
+evidence and does not increment the Docker matrix counts.
+
+The plugin adds a compact
+execution overview under `providerMetadata.gateway.execution` to unary results
+and streamed finish parts, with its routing summary under `gateway.routing`.
+When the overview is present, the gateway lane removes only those two keys
+before comparing against the direct goldens, as registered in `upstream.yaml`
+(`gateway-execution-overview-metadata`). All other content and metadata remain
+subject to the existing comparisons. The matrix is an executable compatibility backlog: a red row
+blocks merging until the underlying compatibility work lands or a reviewed
+contract decision defines an equivalence. Intentional metadata or privacy
+differences are not normalized away by the harness.
+
+CI runs direct and gateway conformance independently. The existing required
+`conformance-test` status aggregates both: it fails unless both jobs succeed,
+even if one was skipped or failed. The gateway job builds the plugin package
+from the checkout and uses the same pinned Grafana image as the plugin
+end-to-end tests; it is not a prerequisite of plugin package validation.
+Existing direct parity commands remain unchanged.
+
 ## Structure
 
 ```text
@@ -159,7 +267,8 @@ test/conformance/
   PARITY.md                      # coverage map for parity-sensitive surfaces
   runner.go                      # shared: replay server, config loader, comparison
   tools/                         # TypeScript tooling
-    generate.mts                 # regenerate expected.jsonl from fixtures (no API keys)
+    generate.mts                 # CLI entry point for offline fixture generation
+    generate-fixtures.mts        # fixture generation implementation
     record.mts                   # capture new fixtures from real APIs (needs API keys)
     request-snapshots.mts         # check/regenerate synthetic request-target goldens
     validate-baseline.mts        # validate manifest/package version consistency
@@ -187,7 +296,8 @@ test/conformance/
     recorded/                    # events captured from real provider responses
       <test-name>/
         config.yaml              # includes prompt for provenance and re-recording
-        input.chunks.txt         # or input-1.chunks.txt, input-2.chunks.txt for multi-step
+        input.sse                # new SSE recordings; input-N.sse for multi-step
+                                 # legacy and Bedrock use .chunks.txt
         expected.jsonl
         expected-requests.jsonl
 ```
@@ -481,7 +591,8 @@ committing their snapshots; review generated targets for secrets.
 
 When a fixture needs another upstream-visible option, add the YAML field, wire
 it through to `StreamText` or `ToUIMessageStream` in `runner.go`, and mirror the
-same field in `generate.mts` / `record.mts`.
+field in `tools/common.mts` and the relevant scenario or recording path in
+`tools/scenario.mts` or `tools/record.mts`.
 
 ## Guide: Importing a Test from Upstream
 
@@ -649,13 +760,19 @@ export ANTHROPIC_API_KEY=sk-ant-...
 SCENARIO=<test-name> mise run record-conformance
 ```
 
-This makes a real API call, captures the response as `input.chunks.txt`,
-and generates `expected.jsonl` plus redacted `expected-requests.jsonl` from
-the same run.
+This makes a real API call and writes the response, `expected.jsonl`, and redacted
+`expected-requests.jsonl` from the same run. New SSE captures use `input.sse`
+(or `input-N.sse`) and replay byte for byte. They require a successful SDK run,
+a complete identity HTTP response, and a final LF-terminated blank line.
+A legal bare-CR ending or a comment tail without that blank line can be refused
+by the recorder. Bedrock and existing `.chunks.txt` fixtures are unchanged.
 
-### 4. Run the conformance test
+### 4. Regenerate offline and run the conformance test
+
+Generate the provider-part expectations before testing the fixture:
 
 ```bash
+pnpm --filter @ai-sdk/conformance-tools generate --scenario <test-name>
 mise run test-conformance
 ```
 
@@ -674,8 +791,8 @@ mise run test-conformance
      custom base URL pointing at the replay server
    - Call `conformance.DiscoverTestCases` and `conformance.RunTestCase`
 
-3. Add the provider to `createModel()` in `tools/generate.mts` and
-   `tools/record.mts`.
+3. Add the provider to `createModel()` in `tools/direct-model.mts`, configure
+   its replay adapter in `tools/replay.mts`, and wire it into `tools/record.mts`.
 
 4. Add provider base URL to `PROVIDER_BASE_URLS` in `tools/record.mts`.
 

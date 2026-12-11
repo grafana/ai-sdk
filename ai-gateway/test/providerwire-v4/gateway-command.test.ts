@@ -11,7 +11,7 @@ import { after, before, describe, it } from "node:test";
 import { parseJsonEventStream } from "@ai-sdk/provider-utils";
 import { messagesReply } from "./native-messages";
 import { createGateway, GatewayInvalidRequestError } from "@ai-sdk/gateway";
-import type { JSONValue, LanguageModelV4, LanguageModelV4CallOptions, LanguageModelV4StreamPart } from "@ai-sdk/provider";
+import type { JSONValue, LanguageModelV4, LanguageModelV4CallOptions, LanguageModelV4GenerateResult, LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { generateText, isStepCount, jsonSchema, Output, streamText, tool } from "ai";
 import { buildGoClientCapture, buildGoStreamTextCapture, captureGoClient } from "./go-client-capture";
 import packageManifest from "./package.json" with { type: "json" };
@@ -22,6 +22,8 @@ import { nativeProxyEnvironment, nativeVertexProxyCertificate, startNativeProvid
 import { registerBedrockCommandTests } from "./bedrock-command";
 import { bedrockAuthority, bedrockControlAuthority, bedrockProfile, bedrockTestCredentials, startBedrock, verifiesConverseSignature } from "./native-bedrock";
 import { loadConfig, mockId, normalizeRequestSnapshot, writeRequestSnapshots } from "../../../test/conformance/tools/common.mts";
+import { normalizeCall } from "../../../test/conformance/tools/provider-parts.mts";
+import { sseFixtureResponse } from "../../../test/conformance/tools/sse-fixture.mts";
 
 const BYOK_MODEL = "anthropic/request-only-native";
 const BYOK_OPTIONS = { gateway: { byok: { anthropic: [{ apiKey: "request-only-key" }] } } };
@@ -44,6 +46,7 @@ let hostBinaryPath: string;
 let nativeProxyBinaryPath: string;
 let goClientBinaryPath: string;
 let goStreamTextBinaryPath: string;
+let vertexWitnessCompleted = false;
 
 before(() => {
   buildDirectory = mkdtempSync(join(tmpdir(), "grafana-ai-gateway-build-"));
@@ -65,7 +68,10 @@ before(() => {
 });
 
 after(() => {
-  rmSync(buildDirectory, { recursive: true, force: true });
+  if (buildDirectory) rmSync(buildDirectory, { recursive: true, force: true });
+  if (process.env.GATEWAY_REQUIRE_VERTEX_WITNESS === "1") {
+    assert.ok(vertexWitnessCompleted, "required Vertex Gateway witness did not complete");
+  }
 });
 
 registerBedrockCommandTests({
@@ -203,6 +209,202 @@ models:
         fake.closeAllConnections();
         return new Promise<void>(resolve => fake.close(() => resolve()));
       });
+    }
+  });
+});
+
+describe("Vertex shared fixture replay", () => {
+  it("matches the pinned direct Vertex oracle through both Gateway clients", async () => {
+    const modelID = "claude-haiku-4-5@20251001";
+    const project = "fixture-project";
+    const location = "global";
+    const nativeHost = "aiplatform.googleapis.com";
+    const tokenHost = "oauth2.googleapis.com";
+    const modelPath = `/v1/projects/${project}/locations/${location}/publishers/anthropic/models/${modelID}`;
+    const endpoint = (stream: boolean) => `${modelPath}:${stream ? "streamRawPredict" : "rawPredict"}`;
+    const email = "vertex-replay@example.test";
+    const bearer = "offline-vertex-gateway-token";
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const credentials = JSON.stringify({ type: "service_account", client_email: email, private_key: privateKey.export({ type: "pkcs1", format: "pem" }) });
+    const toolsDir = resolve(AI_GATEWAY_ROOT, "../test/conformance/tools");
+    const options = {
+      prompt: [
+        { role: "system" as const, content: "Give a concise forecast." },
+        { role: "user" as const, content: [{ type: "text" as const, text: "What is the weather?" }] },
+      ],
+      maxOutputTokens: 512,
+      tools: [{ type: "function" as const, name: "json", description: "Return the forecast.", inputSchema: {
+        type: "object" as const, properties: { elements: { type: "array" as const } }, required: ["elements"], additionalProperties: false,
+      } }],
+    };
+    const cases = [
+      { stream: false, file: "unary-json-tool/input.response.json" },
+      { stream: true, file: "json-tool-1/input.chunks.txt" },
+    ].map(({ stream, file }) => {
+      const path = resolve(toolsDir, "../anthropic/upstream", file);
+      const fixture = readFileSync(path);
+      const response = stream ? sseFixtureResponse(fixture) : fixture;
+      const direct = JSON.parse(execFileSync(nodeProcess.execPath, ["--import", "tsx", "vertex-anthropic.mts"], {
+        cwd: toolsDir, input: JSON.stringify({ project, location, model: modelID, options, stream, response: response.toString("base64") }), timeout: 15_000,
+      }).toString());
+      assert.equal(direct.request.origin, `https://${nativeHost}`);
+      assert.equal(direct.request.path, endpoint(stream));
+      assert.equal(direct.request.query, "");
+      assert.equal(direct.request.auth, "bearer");
+      assert.equal(direct.request.apiKey, false);
+      assert.equal(direct.request.versionHeader, false);
+      return { stream, response, direct };
+    });
+    let tokenCalls = 0;
+    const nativeCalls: boolean[] = [];
+    const violations: Error[] = [];
+    const fake = createServer(async (request, response) => {
+      try {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk as Buffer);
+        const body = Buffer.concat(chunks).toString();
+        assert.equal(request.method, "POST");
+        if (request.headers.host === tokenHost) {
+          assert.equal(request.url, "/token");
+          const form = new URLSearchParams(body);
+          assert.equal(form.get("grant_type"), "urn:ietf:params:oauth:grant-type:jwt-bearer");
+          const [header, payload, signature] = (form.get("assertion") ?? "").split(".");
+          assert.ok(header && payload && signature);
+          const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
+          assert.equal(claims.iss, email);
+          assert.equal(claims.aud, `https://${tokenHost}/token`);
+          assert.ok(verifySignature("RSA-SHA256", Buffer.from(`${header}.${payload}`), publicKey, Buffer.from(signature, "base64url")));
+          tokenCalls++;
+          response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ access_token: bearer, token_type: "Bearer", expires_in: 3600 }));
+          return;
+        }
+        assert.equal(request.headers.host, nativeHost);
+        assert.equal(request.headers.authorization, `Bearer ${bearer}`);
+        for (const header of ["x-api-key", "x-goog-api-key", "anthropic-version"]) assert.equal(request.headers[header], undefined);
+        const row = cases.find(item => request.url === endpoint(item.stream));
+        assert.ok(row, `unexpected Vertex request path ${request.url}`);
+        assert.equal(request.headers["content-type"], row.direct.request.contentType);
+        assert.deepEqual(JSON.parse(body), row.direct.request.body);
+        nativeCalls.push(row.stream);
+        response.writeHead(200, { "content-type": row.stream ? "text/event-stream" : "application/json" }).end(row.response);
+      } catch (error) {
+        violations.push(error as Error);
+        response.writeHead(400).end();
+      }
+    });
+    await new Promise<void>(resolve => fake.listen(0, "127.0.0.1", resolve));
+    const address = fake.address();
+    assert.ok(address && typeof address !== "string");
+    const fakeURL = `http://127.0.0.1:${address.port}`;
+    let proxy: Awaited<ReturnType<typeof startNativeProviderProxy>> | undefined;
+    let gateway: GatewayProcess | undefined;
+    try {
+      proxy = await startNativeProviderProxy({ "oauth2.googleapis.com:443": fakeURL, "aiplatform.googleapis.com:443": fakeURL }, { cert: readFileSync(nativeVertexProxyCertificate) });
+      const catalog = JSON.stringify({
+        providers: { vertex: { type: "vertex", auth: "service-account", serviceAccountKeyEnv: "VERTEX_FIXTURE_KEY", project, location } },
+        models: { "vertex-fixture": { name: "Vertex fixture", primary: { provider: "vertex", publisher: "anthropic", model: modelID } } },
+      });
+      gateway = await GatewayProcess.start(nativeProxyBinaryPath, "", [], { ...nativeProxyEnvironment(proxy.url, nativeVertexProxyCertificate), VERTEX_FIXTURE_KEY: credentials }, "access-token", catalog);
+      const baseURL = gateway.baseURL;
+      const ts = createGateway({ baseURL, apiKey: TEST_TOKEN })("vertex-fixture");
+      for (const { stream, direct } of cases) {
+        const go = await captureGoClient(goClientBinaryPath, { baseURL, mode: stream ? "stream" : "generate", modelID: "vertex-fixture", serviceAccountToken: TEST_TOKEN, options });
+        assert.deepEqual(violations, []);
+        assert.equal(go.error, undefined, JSON.stringify(go.error));
+        if (stream) {
+          const { stream: output } = await ts.doStream({ ...options, abortSignal: AbortSignal.timeout(10_000) });
+          const tsParts = [];
+          for await (const part of output) tsParts.push(part);
+          for (const parts of [go.parts, tsParts]) {
+            const normalized = normalizeCall(parts, "anthropic");
+            const last = normalized.at(-1)!;
+            const metadata = last.providerMetadata as Record<string, Record<string, unknown>>;
+            const { gateway: { execution, routing, ...remaining }, ...native } = metadata;
+            assert.ok(execution && routing);
+            assert.deepEqual(remaining, {});
+            last.providerMetadata = native;
+            assert.deepEqual(normalized, normalizeCall(direct.output, "anthropic"));
+          }
+        } else {
+          const result = await ts.doGenerate({ ...options, abortSignal: AbortSignal.timeout(10_000) });
+          const parseToolInput = (content: LanguageModelV4GenerateResult["content"]) => content.map(part => {
+            assert.equal(part.type, "tool-call");
+            return { ...part, input: JSON.parse(part.input) };
+          });
+          const expected = { ...direct.output, content: parseToolInput(direct.output.content) };
+          for (const { content, finishReason, usage, warnings, providerMetadata } of [go.result, result]) {
+            assert.deepEqual({ content: parseToolInput(content), finishReason, usage, warnings: warnings ?? [] }, expected);
+            const { gateway: { execution, routing, ...remaining }, ...native } = providerMetadata;
+            assert.ok(execution && routing);
+            assert.deepEqual(remaining, {});
+            assert.deepEqual(native, direct.providerMetadata ?? {});
+          }
+        }
+      }
+      assert.deepEqual(violations, []);
+      assert.equal(tokenCalls, 1);
+      assert.deepEqual(nativeCalls, [false, false, true, true]);
+    } finally {
+      await settleCleanup(() => gateway?.stop() ?? Promise.resolve(), () => proxy?.stop() ?? Promise.resolve(), () => {
+        fake.closeAllConnections();
+        return new Promise<void>(resolve => fake.close(() => resolve()));
+      });
+    }
+    vertexWitnessCompleted = true;
+  });
+});
+
+describe("Gateway inference stream headers", () => {
+  it("flushes response headers before Chat and Messages SSE events over the plugin RPC", async () => {
+    const [upstream, gateway] = await startCompatibleGateway();
+    try {
+      for (const route of ["v1/chat/completions", "v1/messages"]) {
+        let release!: () => void;
+        upstream.releaseStream = new Promise<void>(resolve => { release = resolve; });
+        try {
+          const response = await fetch(`${gateway.baseURL}/${route}`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              model: "compatible", stream: true,
+              ...(route === "v1/messages" ? { max_tokens: 64 } : {}),
+              messages: [{ role: "user", content: "normal-stream" }],
+            }),
+            signal: AbortSignal.timeout(10_000),
+          });
+          assert.equal(response.status, 200);
+          assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream/);
+          const [probe, stream] = response.body!.tee();
+          const reader = probe.getReader();
+          const firstRead = reader.read();
+          const hasBody = await Promise.race([
+            firstRead.then(() => true),
+            new Promise<false>(resolve => setTimeout(() => resolve(false), 50)),
+          ]);
+          assert.equal(hasBody, false, "the Gateway must flush headers without writing a body event");
+          release();
+          await firstRead;
+          const canceledProbe = reader.cancel();
+          const events: unknown[] = [];
+          for await (const parsed of parseJsonEventStream({ stream, schema: jsonSchema({ type: "object" }) })) {
+            if (!parsed.success) throw parsed.error;
+            events.push(parsed.value);
+          }
+          if (route === "v1/messages") {
+            assert.equal((events[0] as { type: string }).type, "message_start");
+            assert.equal((events.at(-1) as { type: string }).type, "message_stop");
+          } else {
+            assert.ok(events.some(event => (event as { choices?: Array<{ finish_reason?: string }> }).choices?.[0]?.finish_reason === "stop"));
+          }
+          await canceledProbe;
+          assert.match(JSON.stringify(events), /hello from fake compatible stream/);
+        } finally {
+          release();
+        }
+      }
+      assert.deepEqual(upstream.violations, []);
+    } finally {
+      await settleCleanup(() => gateway.stop(), () => upstream.stop());
     }
   });
 });
@@ -5256,6 +5458,7 @@ class FakeAnthropic {
 }
 
 class FakeCompatible {
+  releaseStream?: Promise<void>;
   messages = false;
   metadata = false;
   structuredOutput = false;
@@ -5339,6 +5542,8 @@ class FakeCompatible {
     response.writeHead(200, { "Content-Type": "text/event-stream" });
     response.flushHeaders();
     if (marker === "normal-stream") {
+      await this.releaseStream;
+      if (response.destroyed) return;
       const chunk = (fields: Record<string, unknown>) => `data: ${JSON.stringify({ id: "chatcmpl-test", object: "chat.completion.chunk", created: 1, model: "backend-private", ...fields })}\n\n`;
       response.write(chunk({ choices: [{ index: 0, delta: { role: "assistant", content: this.structuredOutput ? '{"value":"ok"}' : "hello from fake compatible stream" }, finish_reason: null }] }));
       response.write(chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }));
