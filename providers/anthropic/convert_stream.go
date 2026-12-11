@@ -161,6 +161,12 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 		ch <- provider.StreamPart{Type: provider.PartCustom, Kind: "anthropic.message_start", ProviderMetadata: provider.ProviderMetadata{"anthropic": metadata}}
 
 		for _, block := range msg.Content {
+			if block.Type == "mcp_tool_use" {
+				if err := a.emitMCPToolUse(block.AsMCPToolUse(), ch); err != nil {
+					return err
+				}
+				continue
+			}
 			if block.Type != "tool_use" {
 				if err := a.emitToolResultBlock(block.Type, block, ch); err != nil {
 					return err
@@ -338,31 +344,8 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 				return err
 			}
 		case "mcp_tool_use":
-			mtu := cb.AsMCPToolUse()
-			inputJSON, err := json.Marshal(mtu.Input)
-			if err != nil {
-				return fmt.Errorf("marshaling mcp tool use input: %w", err)
-			}
-			mcpMeta, err := json.Marshal(map[string]string{
-				"type":       "mcp-tool-use",
-				"serverName": mtu.ServerName,
-			})
-			if err != nil {
-				return fmt.Errorf("marshaling mcp tool use metadata: %w", err)
-			}
-			meta := provider.ProviderMetadata{"anthropic": mcpMeta}
-			a.mcpToolCalls[mtu.ID] = mcpToolCallInfo{
-				ToolName:         mtu.Name,
-				ProviderMetadata: meta,
-			}
-			ch <- provider.StreamPart{
-				Type:             provider.PartToolCall,
-				ToolCallID:       mtu.ID,
-				ToolName:         mtu.Name,
-				Input:            string(inputJSON),
-				ProviderExecuted: true,
-				Dynamic:          ptrBool(true),
-				ProviderMetadata: meta,
+			if err := a.emitMCPToolUse(cb.AsMCPToolUse(), ch); err != nil {
+				return err
 			}
 		}
 
@@ -647,6 +630,35 @@ type toolResultContentBlock interface {
 	AsBashCodeExecutionToolResult() anthropic.BetaBashCodeExecutionToolResultBlock
 	AsTextEditorCodeExecutionToolResult() anthropic.BetaTextEditorCodeExecutionToolResultBlock
 	AsMCPToolResult() anthropic.BetaMCPToolResultBlock
+}
+
+func (a *streamAdapter) emitMCPToolUse(mtu anthropic.BetaMCPToolUseBlock, ch chan<- provider.StreamPart) error {
+	inputJSON, err := json.Marshal(mtu.Input)
+	if err != nil {
+		return fmt.Errorf("marshaling mcp tool use input: %w", err)
+	}
+	mcpMeta, err := json.Marshal(map[string]string{
+		"type":       "mcp-tool-use",
+		"serverName": mtu.ServerName,
+	})
+	if err != nil {
+		return fmt.Errorf("marshaling mcp tool use metadata: %w", err)
+	}
+	meta := provider.ProviderMetadata{"anthropic": mcpMeta}
+	a.mcpToolCalls[mtu.ID] = mcpToolCallInfo{
+		ToolName:         mtu.Name,
+		ProviderMetadata: meta,
+	}
+	ch <- provider.StreamPart{
+		Type:             provider.PartToolCall,
+		ToolCallID:       mtu.ID,
+		ToolName:         mtu.Name,
+		Input:            string(inputJSON),
+		ProviderExecuted: true,
+		Dynamic:          ptrBool(true),
+		ProviderMetadata: meta,
+	}
+	return nil
 }
 
 func (a *streamAdapter) emitToolResultBlock(blockType string, block toolResultContentBlock, ch chan<- provider.StreamPart) error {
