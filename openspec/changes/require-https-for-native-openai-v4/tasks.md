@@ -21,7 +21,7 @@
 
 - [x] 4.1 Run `mise run parity-check`, `mise run test-integration`, `mise run test-conformance-gateway`, `mise run test-race`, and the candidate-source Gateway and plugin validation applicable to this work. Compare against the pinned reference and current-main results, and record any unavailable local lane rather than substituting unrelated CI.
 - [x] 4.2 Capture the release compatibility impact and coordinated OpenAI/Bedrock/Gateway release plan. Verify source first-party requirements and release-intent handling, confirm the mixed v3-tag/v4-source graph is not a supported consumer combination, and prepare the offline Mantle constructor/continuation consumer scenario for the published dependency cohort. Do not edit generated release metadata or publish from this change.
-- [ ] 4.3 Review the exact candidate against the approved design, carried-forward security floors, accepted parity evidence and maintained Gateway architecture/glossary. Run the required review loop and record the base, head, focused tests, resolved findings and any unresolved proof gaps.
+- [x] 4.3 Review the exact candidate against the approved design, carried-forward security floors, accepted parity evidence and maintained Gateway architecture/glossary. Run the required review loop and record the base, head, focused tests, resolved findings and any unresolved proof gaps.
 
 ## Workflow follow-up
 
