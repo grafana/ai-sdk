@@ -405,14 +405,14 @@ Each frame SHALL be completely encoded before any of its bytes are written.
 - **THEN** provider work SHALL be canceled with no subsequent write, while complete-frame encoding before write and the prohibition of event fields/DONE SHALL remain effective
 
 ### Requirement: Cancellation and timeouts
-The request context's deadline SHALL cover selection, setup, attempts and streaming without resets, and the handler SHALL add no total deadline of its own. Idle timeout SHALL follow represented provider parts; cancellation and timeout SHALL retain terminal authority, bounded cleanup and writer-failure behavior, including after a written finish.
+The earlier of the incoming deadline and the shared Gateway budget SHALL bound selection, setup, attempts and streaming without resets. Idle timeout SHALL follow represented provider parts; cancellation and timeout SHALL retain terminal authority, bounded cleanup and writer-failure behavior, including after a written finish.
 
 #### Scenario: Streaming deadline and terminal policy
 - **WHEN** selection or streaming encounters cancellation, timeout or competing terminal conditions
-- **THEN** The request context's deadline SHALL cover selection/construction, logical `DoStream` setup, all credential attempts and stream consumption.
+- **THEN** The execution context's deadline SHALL cover selection/construction, logical `DoStream` setup, all credential attempts and stream consumption.
 - **AND** Logical invocation, credential attempts and stream establishment SHALL NOT reset or extend the request deadline.
-- **AND** Expiry of the request context's deadline SHALL be a timeout, and cancellation of the request context SHALL be a cancellation.
-- **AND** Selection and setup SHALL run synchronously under the request context; a selection or stream returned after it ended SHALL be discarded under gateway-execution-runtime.
+- **AND** Expiry of the execution context's deadline SHALL be a timeout, and cancellation of the request context SHALL be a cancellation.
+- **AND** Selection and setup SHALL run synchronously under the execution context; a selection or stream returned after it ended SHALL be discarded under gateway-execution-runtime.
 - **AND** After stream commitment, the configured idle timeout SHALL restart after each accepted provider part is successfully represented, including a consumed start and a written provider error.
 - **AND** Request cancellation, request deadline expiry, or idle timeout SHALL cancel selection/provider work before the corresponding safe terminal response or event is written.
 - **AND** A valid finish written before another terminal outcome SHALL remain written and SHALL NOT be retracted; a later request cancellation, request deadline expiry or idle timeout SHALL still produce its corresponding safe terminal event after it.
@@ -422,6 +422,7 @@ The request context's deadline SHALL cover selection, setup, attempts and stream
 #### Scenario: Terminal conditions race
 - **WHEN** provider output, request cancellation, the request deadline or the idle timeout become ready concurrently before terminal output
 - **THEN** the handler SHALL produce at most one applicable bounded terminal outcome and SHALL not leak or clean up the stream twice
+- **AND** if the runtime observes deadline expiry before returning a ready provider part, it SHALL report the timeout without returning that part, even if it is a finish
 
 #### Scenario: Selection exhausts streaming time
 - **WHEN** selection returns only after the request deadline expired
@@ -450,7 +451,7 @@ The request context's deadline SHALL cover selection, setup, attempts and stream
 
 #### Scenario: Stream without a request deadline
 - **WHEN** the request context carries no deadline and the provider keeps emitting parts within the idle duration
-- **THEN** the stream SHALL continue until provider close, caller cancellation or an idle timeout
+- **THEN** the stream SHALL continue until provider close, caller cancellation, an idle timeout, or Gateway budget expiry
 
 ### Requirement: Streaming terminal authority and scheduler race boundary
 

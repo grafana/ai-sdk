@@ -35,6 +35,16 @@ Under heavy load the Gateway drops attempt lines rather than slow down model
 calls. `grafana_ai_gateway_physical_attempt_dropped_total` counts the dropped
 lines. It appears in the metrics only after the first drop.
 
+`inference request ended` records an execution context ending observed before
+or during teardown:
+`budget_exhausted` for the Gateway's inference budget, `deadline_exceeded` for
+an earlier incoming deadline, or `canceled` for incoming cancellation. If the
+plugin RPC reports cancellation, the Gateway does not infer that Grafana's
+deadline expired. The plugin logs both deadline reasons at Info. It filters
+out the Debug cancellation record, but counts all three reasons regardless of
+log level. The event does not use the HTTP status, which can remain 200 after
+a stream has started.
+
 ## Metrics
 
 Grafana serves the Gateway's metrics at
@@ -53,6 +63,7 @@ Use another ID for any listed model you want to distinguish from that bucket.
 | `aisdk_model_stream_chunks_total` | Streamed parts, by type |
 | `aisdk_model_inter_chunk_delay_seconds` | Time between streamed parts |
 | `grafana_ai_gateway_access_decisions_total` | Requests, by access decision |
+| `grafana_ai_gateway_inference_terminations_total` | Inference execution context endings observed before or during teardown, by the reason above |
 | `grafana_ai_gateway_agento11y_export_failures_total` | Failed Agent Observability exports, by cause |
 
 Calls to models from a `ModelCatalog` resource count under the fixed model

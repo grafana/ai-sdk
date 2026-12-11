@@ -354,6 +354,61 @@ describe("Vertex shared fixture replay", () => {
   });
 });
 
+describe("Gateway inference stream headers", () => {
+  it("flushes response headers before Chat and Messages SSE events over the plugin RPC", async () => {
+    const [upstream, gateway] = await startCompatibleGateway();
+    try {
+      for (const route of ["v1/chat/completions", "v1/messages"]) {
+        let release!: () => void;
+        upstream.releaseStream = new Promise<void>(resolve => { release = resolve; });
+        try {
+          const response = await fetch(`${gateway.baseURL}/${route}`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              model: "compatible", stream: true,
+              ...(route === "v1/messages" ? { max_tokens: 64 } : {}),
+              messages: [{ role: "user", content: "normal-stream" }],
+            }),
+            signal: AbortSignal.timeout(10_000),
+          });
+          assert.equal(response.status, 200);
+          assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream/);
+          const [probe, stream] = response.body!.tee();
+          const reader = probe.getReader();
+          const firstRead = reader.read();
+          const hasBody = await Promise.race([
+            firstRead.then(() => true),
+            new Promise<false>(resolve => setTimeout(() => resolve(false), 50)),
+          ]);
+          assert.equal(hasBody, false, "the Gateway must flush headers without writing a body event");
+          release();
+          await firstRead;
+          const canceledProbe = reader.cancel();
+          const events: unknown[] = [];
+          for await (const parsed of parseJsonEventStream({ stream, schema: jsonSchema({ type: "object" }) })) {
+            if (!parsed.success) throw parsed.error;
+            events.push(parsed.value);
+          }
+          if (route === "v1/messages") {
+            assert.equal((events[0] as { type: string }).type, "message_start");
+            assert.equal((events.at(-1) as { type: string }).type, "message_stop");
+          } else {
+            assert.ok(events.some(event => (event as { choices?: Array<{ finish_reason?: string }> }).choices?.[0]?.finish_reason === "stop"));
+          }
+          await canceledProbe;
+          assert.match(JSON.stringify(events), /hello from fake compatible stream/);
+        } finally {
+          release();
+        }
+      }
+      assert.deepEqual(upstream.violations, []);
+    } finally {
+      await settleCleanup(() => gateway.stop(), () => upstream.stop());
+    }
+  });
+});
+
 describe("Anthropic Messages adapter", () => {
   it("preserves interleaved tools and refusals through a compatible backend", async () => {
     const fake = await FakeCompatible.start();
@@ -5403,6 +5458,7 @@ class FakeAnthropic {
 }
 
 class FakeCompatible {
+  releaseStream?: Promise<void>;
   messages = false;
   metadata = false;
   structuredOutput = false;
@@ -5486,6 +5542,8 @@ class FakeCompatible {
     response.writeHead(200, { "Content-Type": "text/event-stream" });
     response.flushHeaders();
     if (marker === "normal-stream") {
+      await this.releaseStream;
+      if (response.destroyed) return;
       const chunk = (fields: Record<string, unknown>) => `data: ${JSON.stringify({ id: "chatcmpl-test", object: "chat.completion.chunk", created: 1, model: "backend-private", ...fields })}\n\n`;
       response.write(chunk({ choices: [{ index: 0, delta: { role: "assistant", content: this.structuredOutput ? '{"value":"ok"}' : "hello from fake compatible stream" }, finish_reason: null }] }));
       response.write(chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }));

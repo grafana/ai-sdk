@@ -117,8 +117,9 @@ context or abort the TypeScript stream when the caller stops consuming it.
 
 Fallback can select another configured provider before the first public effect.
 There is no replay after public content has started. The platform owns request
-body admission and route deadlines; the Gateway owns native transport,
-stream idle detection and bounded draining. Structured output and tool arguments
+body admission and route deadlines; the Gateway owns the shared inference
+budget, native transport, stream idle detection and bounded draining. The
+Gateway flushes SSE headers once setup succeeds, before the first event. Structured output and tool arguments
 need retained content for final validation, so streaming is not a claim of
 constant memory consumption.
 
