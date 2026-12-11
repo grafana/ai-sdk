@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { parseAllDocuments, parseDocument } from "yaml";
 
 const root = resolve(import.meta.dirname, "../../..");
 const document = parseDocument(readFileSync(resolve(root, ".github/workflows/ci.yml"), "utf8"));
 assert.deepEqual(document.errors, []);
-const workflow = document.toJS() as { concurrency: { group: string; "cancel-in-progress": string }; on: { push: { branches: string[]; tags?: string[] }; pull_request: unknown; merge_group: unknown }; jobs: Record<string, { name?: string; if?: string; needs?: string | string[]; permissions?: Record<string, string>; concurrency?: unknown; uses?: string; with?: Record<string, unknown>; "continue-on-error"?: boolean; steps?: Array<{ name?: string; if?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, unknown>; "continue-on-error"?: boolean; "timeout-minutes"?: number }> }> };
+const workflow = document.toJS() as { concurrency: { group: string; "cancel-in-progress": string }; on: { push: { branches: string[]; tags?: string[] }; pull_request: unknown; merge_group: unknown }; jobs: Record<string, { name?: string; if?: string; needs?: string | string[]; permissions?: Record<string, string>; concurrency?: unknown; uses?: string; with?: Record<string, unknown>; "continue-on-error"?: boolean; steps?: Array<{ name?: string; id?: string; shell?: string; if?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, unknown>; "continue-on-error"?: boolean; "timeout-minutes"?: number }> }> };
 const jobs = workflow.jobs;
 const source = ["ci", "race", "docs-lint", "module-resolution", "parity-baseline", "integration-test", "conformance-test"];
 const pushGuard = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' }}";
@@ -220,7 +221,7 @@ describe("candidate-source workflow gates", () => {
   });
 
   it("keeps the required source checks and workers without image automation", () => {
-    assert.deepEqual(Object.keys(jobs).sort(), [...source, "build-test", "lint", "plugin-validation", "plugin-build", "gateway-test", "changes", "direct-conformance-test", "gateway-conformance-test", "gateway-inbound-validation"].sort());
+    assert.deepEqual(Object.keys(jobs).sort(), [...source, "build-test", "lint", "plugin-validation", "plugin-build", "gateway-test", "changes", "direct-conformance-test", "gateway-conformance-test"].sort());
     assert.deepEqual(workflow.on.push, { branches: ["main"] });
     assert.ok(Object.hasOwn(workflow.on, "pull_request"));
     assert.deepEqual(Object.keys(workflow.on).sort(), ["merge_group", "pull_request", "push"]);
@@ -359,8 +360,7 @@ describe("candidate-source workflow gates", () => {
       race: "mise run test-openai-chat-completions-adapter",
       "module-resolution": "mise run test-ci-workflow",
       "parity-baseline": "mise run validate-parity-baseline",
-      "gateway-conformance-test": "mise run test-conformance-gateway-harness",
-      "gateway-inbound-validation": "pnpm install --frozen-lockfile --filter @ai-sdk/conformance-tools",
+      "gateway-conformance-test": "mise deps install --only test",
     };
     const consumers = Object.keys(jobs).filter((job) => steps(job).some((step) => step.uses === actionPath));
     assert.deepEqual(consumers, Object.keys(installs));
@@ -379,48 +379,82 @@ describe("candidate-source workflow gates", () => {
     assert.match(mise.split("[deps.test]")[1]!.split(/\n\[/)[0]!, /run = "pnpm install --frozen-lockfile"/);
   });
 
-  it("runs optional inbound validation for active PRs unless docs-only is confirmed", () => {
-    const job = "gateway-inbound-validation";
-    assert.deepEqual(needs(job), ["changes"]);
-    assert.deepEqual(Object.keys(jobs).filter(name => needs(name).includes(job)), []);
-    const condition = normalize(jobs[job]!.if);
-    assert.equal(condition, "${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}");
-    const expression = condition.slice(3, -2)
-      .replaceAll("github.event_name", "event").replaceAll("needs.changes.result", "result")
-      .replaceAll("needs.changes.outputs.docs_only", "output");
-    const run = new Function("event", "result", "output", "cancelled", `return ${expression}`);
-    for (const [event, result, output, cancelled, expected] of [
-      ["pull_request", "success", "false", false, true],
-      ["pull_request", "success", "true", false, false],
-      ["pull_request", "success", undefined, false, true],
-      ["pull_request", "success", "unknown", false, true],
-      ["pull_request", "failure", "true", false, true],
-      ["pull_request", "skipped", undefined, false, true],
-      ["pull_request", "", undefined, false, true],
-      ["pull_request", "cancelled", undefined, false, true],
-      ["pull_request", "cancelled", undefined, true, false],
-      ["pull_request", "success", "false", true, false],
-      ["push", "success", "false", false, false],
-      ["pull_request_target", "success", "false", false, false],
-    ] as const) {
-      assert.equal(run(event, result, output, () => cancelled), expected, `${event}/${result}/${output}/${cancelled}`);
-    }
-  });
-
-  it("validates the full inbound lane and an exact row in independent candidate-source PR CI", () => {
-    const job = "gateway-inbound-validation";
+  it("requires one unfiltered offline Chat freshness check and replay", () => {
+    const job = "gateway-conformance-test";
+    const recorded = steps(job).find(step => step.id === "recorded-inbound");
+    assert.ok(recorded);
+    const setup = steps(job).find(step => step.id === "gateway-test-deps");
+    assert.ok(setup);
+    assert.equal(setup.run, "mise deps install --only test");
+    assert.notEqual(setup["continue-on-error"], true);
+    assert.ok(steps(job).indexOf(setup) < steps(job).indexOf(recorded));
+    assert.equal(recorded.if, "${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.gateway-test-deps.outcome == 'success' }}");
+    assert.equal(recorded.shell, "bash");
+    assert.equal(recorded["continue-on-error"], undefined);
+    assert.equal(steps(job).find(step => step.uses?.startsWith("actions/checkout@"))?.with?.ref, undefined);
     assert.deepEqual(jobs[job]!.permissions, { contents: "read" });
     assert.notEqual(jobs[job]!["continue-on-error"], true);
-    assert.ok(steps(job).every(step => step["continue-on-error"] !== true));
-    assert.equal(steps(job)[0]?.with?.ref, "${{ github.event.pull_request.head.sha }}");
-    assert.doesNotMatch(commands(job), /secrets\.|docker|test-conformance-gateway\b/);
-    assert.equal(Array.from(commands(job).matchAll(/--lane inbound/g)).length, 2);
-    assert.match(commands(job), /CONFORMANCE_PROFILE=openai-chat CONFORMANCE_CHECK=1 mise run generate-conformance/);
-    assert.match(commands(job), /--row inbound\/openai-compatible\/recorded\/chat-text\/openai-chat-completions\/openai-node/);
-    const upload = steps(job).find(step => step.uses?.startsWith("actions/upload-artifact@"));
-    assert.equal(upload?.with?.path, "${{ runner.temp }}/inbound-evidence/");
-    assert.match(upload?.if ?? "", /!cancelled/);
-    assert.deepEqual(needs("conformance-test"), ["direct-conformance-test", "gateway-conformance-test"]);
+    assert.deepEqual(needs("conformance-test"), ["direct-conformance-test", job]);
+    assert.match(commands("conformance-test"), /test "\$GATEWAY_RESULT" = success/);
+
+    const allCommands = Object.keys(jobs).map(commands).join("\n");
+    assert.equal(Array.from(allCommands.matchAll(/--lane inbound/g)).length, 1);
+    assert.equal(Array.from(allCommands.matchAll(/CONFORMANCE_CHECK=1 pnpm --filter @ai-sdk\/conformance-tools generate/g)).length, 1);
+    assert.match(recorded.run!, /^unset SCENARIO\nCONFORMANCE_PROFILE=openai-chat CONFORMANCE_CHECK=1 pnpm --filter @ai-sdk\/conformance-tools generate\n/);
+    assert.doesNotMatch(recorded.run!, /install|mise run generate-conformance/);
+    assert.match(recorded.run!, /mise run gateway-conformance -- --lane inbound --output "\$evidence"\n/);
+    assert.doesNotMatch(recorded.run!, /--(?:row|scenario|backend|client|inbound-api)\b|secrets\.|record-conformance/);
+
+    const upload = steps(job).find(step => step.with?.name === "gateway-inbound-platform-host");
+    assert.equal(upload?.with?.path, "${{ steps.recorded-inbound.outputs.evidence }}/");
+    assert.match(upload?.if ?? "", /!cancelled\(\) && steps\.recorded-inbound\.outputs\.evidence != ''/);
+  });
+
+  it("propagates check and replay failures and rejects missing or multiple reports", () => {
+    const script = steps("gateway-conformance-test").find(step => step.id === "recorded-inbound")!.run!;
+    const stubs = `pnpm() {
+  [[ "$*" == '--filter @ai-sdk/conformance-tools generate' ]] || return 99
+  [[ "$CONFORMANCE_PROFILE:$CONFORMANCE_CHECK:${"$"}{SCENARIO+x}" == openai-chat:1: ]] || return 99
+  return "$CHECK_EXIT"
+}
+mise() {
+  [[ "$*" == "run gateway-conformance -- --lane inbound --output $7" ]] || return 99
+  if [[ "$REPLAY_EXIT" != 0 ]]; then return "$REPLAY_EXIT"; fi
+  mkdir "$7/conformance-test"
+  case "$REPORT" in
+    empty) : > "$7/conformance-test/report.json";;
+    full|multiple) echo '{}' > "$7/conformance-test/report.json";;
+  esac
+  if [[ "$REPORT" == multiple ]]; then
+    mkdir "$7/conformance-extra"
+    echo '{}' > "$7/conformance-extra/report.json"
+  fi
+}
+`;
+    for (const [check, replay, report, exit] of [
+      [7, 0, "full", 7], [0, 8, "full", 8],
+      [0, 0, "missing", 1], [0, 0, "empty", 1], [0, 0, "multiple", 1], [0, 0, "full", 0],
+    ] as const) {
+      const dir = mkdtempSync(join(tmpdir(), "recorded-inbound-ci-"));
+      try {
+        const output = join(dir, "step-output");
+        const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", stubs + script], {
+          env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, SCENARIO: "should-not-filter", CHECK_EXIT: String(check), REPLAY_EXIT: String(replay), REPORT: report },
+          encoding: "utf8",
+        });
+        assert.ifError(result.error);
+        assert.equal(result.status, exit, result.stderr);
+        if (check !== 0) assert.equal(existsSync(output), false);
+        else {
+          const evidence = readFileSync(output, "utf8").trim().slice("evidence=".length);
+          assert.equal(relative(dir, evidence).startsWith("recorded-inbound-"), true);
+          assert.equal(existsSync(evidence), true);
+        }
+        assert.equal(result.stderr.includes("did not produce exactly one nonempty report"), exit === 1);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
   });
 
   it("runs both official Chat Completions client suites exactly once in the required race job", () => {

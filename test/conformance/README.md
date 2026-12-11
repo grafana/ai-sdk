@@ -272,9 +272,14 @@ mise run gateway-conformance -- --row inbound/openai-compatible/recorded/chat-te
 ```
 
 The full inbound lane runs pinned Go and Node clients. An exact rerun reports
-filtered coverage. Reports include the candidate checkout/build and separate
-SDK and native HTTP evidence. ProviderWire uses its existing suite, fixtures
-and oracle; the legacy Chat task remains required.
+filtered coverage and cannot satisfy CI. For source pull requests, merge groups,
+and pushes to main, the Gateway conformance worker checks expectation freshness
+and runs the full recorded lane once on the candidate checkout. Required
+`conformance-test` includes that worker's result. Only a confirmed narrative-only
+PR skips the work. Reports include the candidate
+checkout/build and separate SDK and native HTTP evidence. Direct and ProviderWire
+comparisons are unchanged, and the standalone Chat suite remains required under
+`race`.
 
 Add an ordinary case by declaring `config.yaml` in a new directory under
 `testdata/inbound/openai-compatible/recorded/`. Declare a public prompt or text
@@ -311,9 +316,10 @@ The corpus covers text history in both modes, strict streamed JSON, an
 observed `length` finish, fragmented nested arguments, parallel tool calls with
 reordered results, and dependent tool turns. Existing `.chunks.txt` captures
 are unchanged and replay events, not original SSE framing. New `.sse` captures
-retain the native SSE entity. Neither proves timing, disconnects, transport
-faults, denial before native I/O, or cross-dialect translation. The legacy
-Chat gate remains required.
+retain the native SSE entity. Neither proves timing, causal disconnect,
+deadline ownership, transport faults, authorization before native I/O,
+catalog credential isolation, or cross-dialect translation. The legacy Chat
+gate remains required.
 
 ## Structure
 
