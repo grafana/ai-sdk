@@ -20,6 +20,7 @@ import { CodeSnippet } from '../components/CodeSnippet/CodeSnippet';
 import { CatalogPicker, CatalogSelection } from '../components/ConnectAgent/CatalogPicker';
 import { ClaudeCodeSetup, StartClaudeCode } from '../components/ConnectAgent/ClaudeCodeSetup';
 import { OpenCodeSetup } from '../components/ConnectAgent/OpenCodeSetup';
+import { PiSetup, PiTokenExport, StartPi } from '../components/ConnectAgent/PiSetup';
 import { useCodingAgentKey } from '../components/ConnectAgent/useCodingAgentKey';
 import { AccountUnusableAlert, YourKey } from '../components/ConnectAgent/YourKey';
 import { SetupStep } from '../components/SetupStep/SetupStep';
@@ -83,8 +84,9 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
   const credentialLabel = unsupported ? 'token' : 'key';
   const catalogURL = catalog && catalogBaseURL(gatewayEndpoint(config.appUrl, config.namespace), catalog.name);
   const isOpenCode = agent === 'opencode';
-  const agentName = isOpenCode ? 'OpenCode' : 'Claude Code';
-  const missingOpenCodeModels = isOpenCode && catalog?.models.length === 0;
+  const isPi = agent === 'pi';
+  const agentName = isOpenCode ? 'OpenCode' : isPi ? 'Pi' : 'Claude Code';
+  const missingModels = (isOpenCode || isPi) && catalog?.models.length === 0;
 
   return (
     <div className={styles.page}>
@@ -96,10 +98,10 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
               options={AGENTS}
               value={agent}
               onChange={setAgent}
-              disabledOptions={['pi', 'codex']}
+              disabledOptions={['codex']}
             />
             <Text variant="bodySmall" color="secondary">
-              Pi and Codex are coming soon.
+              Codex is coming soon.
             </Text>
           </Stack>
         </SetupStep>
@@ -186,17 +188,22 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
           )}
         </SetupStep>
         <SetupStep index={4} title={`Configure ${agentName}`} headingElement="h2">
-          {missingOpenCodeModels ? (
-            <Text color="secondary">
-              This catalog has no configured model to copy;{' '}
-              <TextLink href={LINKS.openCodeManualModel} external>
-                add a served model ID manually
-              </TextLink>
-              .
-            </Text>
+          {missingModels ? (
+            <>
+              <Text color="secondary">
+                This catalog has no configured model to copy;{' '}
+                <TextLink href={isPi ? LINKS.piManualModel : LINKS.openCodeManualModel} external>
+                  add a served model ID manually
+                </TextLink>
+                .
+              </Text>
+              {isPi && token && <PiTokenExport token={token} />}
+            </>
           ) : catalog && catalogURL && token ? (
             isOpenCode ? (
               <OpenCodeSetup catalogURL={catalogURL} models={catalog.models} token={token} />
+            ) : isPi ? (
+              <PiSetup catalogURL={catalogURL} models={catalog.models} token={token} />
             ) : (
               <ClaudeCodeSetup
                 catalog={catalog.name}
@@ -212,11 +219,13 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
           )}
         </SetupStep>
         <SetupStep index={5} title={`Start ${agentName}`} headingElement="h2">
-          {catalogURL && token && !missingOpenCodeModels ? (
+          {catalogURL && token && !missingModels ? (
             isOpenCode ? (
               <Text element="p">
                 Run <code>opencode</code>, then choose the model with <code>/models</code>.
               </Text>
+            ) : isPi ? (
+              <StartPi />
             ) : (
               <StartClaudeCode />
             )

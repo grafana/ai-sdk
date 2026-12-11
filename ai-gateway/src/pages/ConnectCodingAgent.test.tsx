@@ -87,6 +87,7 @@ async function selectCatalog(name = 'team') {
 }
 
 async function copy(name: string, expected: string) {
+  clipboard.mockClear();
   fireEvent.click(screen.getByRole('button', { name: `Copy ${name}` }));
   await waitFor(() => expect(clipboard).toHaveBeenLastCalledWith(expected));
 }
@@ -104,9 +105,8 @@ test('creates a key and copies the exact Claude Code configuration for the selec
   expect(screen.getByText('Preview')).toBeInTheDocument();
   expect(screen.getByRole('radio', { name: 'Claude Code' })).toBeChecked();
   expect(screen.getByRole('radio', { name: 'OpenCode' })).toBeEnabled();
-  for (const name of ['Pi', 'Codex']) {
-    expect(screen.getByRole('radio', { name })).toBeDisabled();
-  }
+  expect(screen.getByRole('radio', { name: 'Pi' })).toBeEnabled();
+  expect(screen.getByRole('radio', { name: 'Codex' })).toBeDisabled();
   expect(await within(yourKey()).findByText('You have no key.')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Create key' })).not.toBeInTheDocument();
 
@@ -241,21 +241,91 @@ test('copies OpenCode configuration from the selected catalog while keeping one 
   expect(new Set(backend.get.mock.calls.map(([url]) => url))).toEqual(new Set([KEY_URL, CATALOGS_URL]));
 });
 
-test('links to manual OpenCode setup when the catalog has no configured models', async () => {
+test('copies Pi configuration from the selected catalog with the same key as OpenCode', async () => {
+  view.mockResolvedValueOnce({ key: null }).mockResolvedValue({ key: { ...KEY, lastUsedAt: null } });
+  backend.post.mockResolvedValue({ token: ISSUED_TOKEN });
+  render(<ConnectCodingAgent />);
+
+  fireEvent.click(screen.getByRole('radio', { name: 'OpenCode' }));
+  await selectCatalog();
+  fireEvent.click(await screen.findByRole('button', { name: 'Create key' }));
+  await screen.findByRole('button', { name: 'Copy OpenCode token export' });
+  const tokenExport = `export GRAFANA_AI_GATEWAY_TOKEN='${ISSUED_TOKEN}'`;
+  await copy('OpenCode token export', tokenExport);
+  fireEvent.click(screen.getByRole('radio', { name: 'Pi' }));
+
+  expect(screen.getByRole('heading', { name: 'Configure Pi' })).toBeInTheDocument();
+  expect(screen.getByText('~/.pi/agent/models.json')).toBeInTheDocument();
+  expect(screen.getByText('/model')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Copy OpenCode configuration' })).not.toBeInTheDocument();
+  await copy('Pi token export', tokenExport);
+
+  const expected = (baseUrl: string, models: Array<{ id: string; name: string }>) =>
+    JSON.stringify(
+      {
+        providers: {
+          'grafana-ai-gateway': { baseUrl, api: 'openai-completions', apiKey: '$GRAFANA_AI_GATEWAY_TOKEN', models },
+        },
+      },
+      null,
+      2
+    );
+  await copy(
+    'Pi configuration',
+    expected(`${TEAM_URL}/v1`, [
+      { id: 'team-sonnet', name: 'Team Sonnet' },
+      { id: 'team-haiku', name: 'Team Haiku' },
+    ])
+  );
+  await selectCatalog('sandbox');
+  await copy(
+    'Pi configuration',
+    expected(`https://grafana.example${CATALOGS_URL}/sandbox/v1`, [
+      { id: 'sandbox/review', name: 'Sandbox "Review" {env:LABEL} {file:label}' },
+    ])
+  );
+  await copy('Pi token export', tokenExport);
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(backend.post).toHaveBeenCalledTimes(1);
+  expect(backend.delete).not.toHaveBeenCalled();
+  expect(new Set(backend.get.mock.calls.map(([url]) => url))).toEqual(new Set([KEY_URL, CATALOGS_URL]));
+});
+
+test('offers the Pi configuration with a pasted token when key issuance is unavailable', async () => {
+  view.mockRejectedValue(UNSUPPORTED);
+  render(<ConnectCodingAgent />);
+
+  fireEvent.click(screen.getByRole('radio', { name: 'Pi' }));
+  await selectCatalog();
+  expect(screen.queryByRole('button', { name: 'Copy Pi configuration' })).not.toBeInTheDocument();
+  fireEvent.change(await screen.findByLabelText('Service account token'), { target: { value: ' example-token ' } });
+
+  expect(screen.getByRole('button', { name: 'Copy Pi configuration' })).toBeEnabled();
+  await copy('Pi token export', "export GRAFANA_AI_GATEWAY_TOKEN='example-token'");
+  expect(backend.post).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['OpenCode', 'add-a-served-model-id-manually'],
+  ['Pi', 'add-a-served-model-id-manually-in-pi'],
+])('links to manual %s setup when the catalog has no configured models', async (agent, anchor) => {
   view.mockRejectedValue(UNSUPPORTED);
   list.mockResolvedValue({ items: [{ metadata: { name: 'team' }, spec: { models: {} } }] });
   render(<ConnectCodingAgent />);
 
-  fireEvent.click(screen.getByRole('radio', { name: 'OpenCode' }));
+  fireEvent.click(screen.getByRole('radio', { name: agent }));
   await selectCatalog();
   fireEvent.change(await screen.findByLabelText('Service account token'), { target: { value: 'example-token' } });
 
   expect(screen.getByText(/This catalog has no configured model to copy/)).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'add a served model ID manually' })).toHaveAttribute(
     'href',
-    expect.stringMatching(/connect-coding-agents\.md#add-a-served-model-id-manually$/)
+    expect.stringMatching(new RegExp(`connect-coding-agents\\.md#${anchor}$`))
   );
-  expect(screen.queryByRole('button', { name: 'Copy OpenCode configuration' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: `Copy ${agent} configuration` })).not.toBeInTheDocument();
+  if (agent === 'Pi') {
+    await copy('Pi token export', "export GRAFANA_AI_GATEWAY_TOKEN='example-token'");
+  }
 
   fireEvent.click(screen.getByRole('radio', { name: 'Claude Code' }));
   expect(screen.queryByRole('link', { name: 'add a served model ID manually' })).not.toBeInTheDocument();

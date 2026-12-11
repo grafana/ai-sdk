@@ -1,6 +1,6 @@
 # Connect a coding agent to Grafana AI Gateway
 
-**Preview:** The setup page supports Claude Code and OpenCode. Pi and Codex are
+**Preview:** The setup page supports Claude Code, OpenCode, and Pi. Codex is
 coming soon. Verify the connection from your agent; the page doesn't test it.
 
 ## Choose a catalog and get a key
@@ -111,6 +111,44 @@ and add this provider to your OpenCode config:
 
 Use the same method to add a known alias to a copied configuration. If you
 don't know a served ID, ask the catalog owner to add a configured model.
+
+## Configure and start Pi
+
+These instructions use Pi 1.8.0.
+
+1. Set `GRAFANA_AI_GATEWAY_TOKEN` in the shell that starts Pi, or add the
+   page's export to your personal shell profile and open a new terminal.
+   OpenCode uses the same export. Never commit the token or its export.
+2. Merge the copied `grafana-ai-gateway` provider into `~/.pi/agent/models.json`.
+   Keep the literal `$GRAFANA_AI_GATEWAY_TOKEN` in the JSON. When changing
+   catalogs, replace just that provider block.
+3. Run `pi` and use `/model` to choose a Grafana AI Gateway model.
+
+Pi uses Chat Completions and doesn't discover models for this custom provider.
+If the list changes, copy the configuration again. To undo the setup, remove
+the provider and, if no other agent uses it, remove the export.
+
+### Add a served model ID manually in Pi
+
+For a catalog with no configured models, ask its owner for a served model ID.
+Copy the catalog URL from **AI Gateway → Overview** and append `/v1`. Use the
+page's token export and add this provider to your `models.json`:
+
+```json
+{
+  "providers": {
+    "grafana-ai-gateway": {
+      "baseUrl": "https://grafana.example/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/default/modelcatalogs/team/v1",
+      "api": "openai-completions",
+      "apiKey": "$GRAFANA_AI_GATEWAY_TOKEN",
+      "models": [{ "id": "anthropic/claude-sonnet-5" }]
+    }
+  }
+}
+```
+
+If you already have the generated Pi configuration, add the served ID or a
+known alias to its `models` array instead.
 
 ## Check or revoke your key
 
