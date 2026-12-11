@@ -1,6 +1,6 @@
 module github.com/grafana/ai-sdk/middleware/prometheus
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/grafana/ai-sdk v0.1.0-alpha.5
