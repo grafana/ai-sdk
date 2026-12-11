@@ -28,6 +28,7 @@ import (
 
 type upstream struct {
 	mu          sync.Mutex
+	calls       int
 	requests    []map[string]any
 	fail        bool
 	hold        bool
@@ -37,6 +38,9 @@ type upstream struct {
 }
 
 func (u *upstream) handle(w http.ResponseWriter, r *http.Request) {
+	u.mu.Lock()
+	u.calls++
+	u.mu.Unlock()
 	var body map[string]any
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		w.WriteHeader(400)
@@ -128,7 +132,7 @@ func (u *upstream) last() map[string]any {
 	defer u.mu.Unlock()
 	return u.requests[len(u.requests)-1]
 }
-func (u *upstream) count() int { u.mu.Lock(); defer u.mu.Unlock(); return len(u.requests) }
+func (u *upstream) count() int { u.mu.Lock(); defer u.mu.Unlock(); return u.calls }
 
 // The host stops the plugin (go-plugin allows 2s), then drains HTTP (5s).
 // Both executables use -race; the host additionally sleeps 1s at exit by default.
@@ -458,13 +462,52 @@ func TestOfficialSDKRealCommand(t *testing.T) {
 		_, err = client.Chat.Completions.New(context.Background(), params)
 		require.ErrorAs(t, err, &api)
 		assert.Equal(t, 404, api.StatusCode)
-		for _, path := range []string{"/v1/models", "/v1/chat/completions"} {
-			res, err := http.Get(url + path)
-			require.NoError(t, err)
-			data, _ := io.ReadAll(res.Body)
-			_ = res.Body.Close()
-			assert.GreaterOrEqual(t, res.StatusCode, 400)
-			assert.NotContains(t, string(data), "private")
+		assert.Equal(t, before, fake.count())
+		probeClient := &http.Client{
+			Timeout: 5 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+		for _, tc := range []struct {
+			name, method, path, bearer, payload string
+			status                              int
+			body, allow                         string
+		}{
+			{name: "anonymous models", method: http.MethodGet, path: "/v1/models", status: http.StatusUnauthorized, body: "unauthorized\n"},
+			{name: "anonymous Chat GET", method: http.MethodGet, path: "/v1/chat/completions", status: http.StatusUnauthorized, body: "unauthorized\n"},
+			{name: "authenticated models route absent", method: http.MethodGet, path: "/v1/models", bearer: token, status: http.StatusNotFound, body: "404 page not found\n"},
+			{name: "authenticated Chat GET rejected", method: http.MethodGet, path: "/v1/chat/completions", bearer: token, status: http.StatusMethodNotAllowed, body: "Method Not Allowed\n", allow: http.MethodPost},
+			{
+				name: "authenticated Chat POST reaches validation", method: http.MethodPost, path: "/v1/chat/completions", bearer: token,
+				payload: `{"model":"chat","messages":[{"role":"user","content":"hello"}],"store":true}`,
+				status:  http.StatusBadRequest,
+				body:    `{"error":{"message":"invalid or unsupported request","type":"invalid_request_error","param":null,"code":"invalid_request"}}`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				defer func() { assert.Equal(t, before, fake.count(), "probe must not invoke the native backend") }()
+				req, err := http.NewRequest(tc.method, url+tc.path, strings.NewReader(tc.payload))
+				require.NoError(t, err)
+				if tc.bearer != "" {
+					req.Header.Set("Authorization", "Bearer "+tc.bearer)
+				}
+				if tc.payload != "" {
+					req.Header.Set("Content-Type", "application/json")
+				}
+				res, err := probeClient.Do(req)
+				require.NoError(t, err)
+				defer func() { _ = res.Body.Close() }()
+				data, err := io.ReadAll(res.Body)
+				require.NoError(t, err)
+				assert.Equal(t, tc.status, res.StatusCode)
+				assert.Equal(t, tc.allow, res.Header.Get("Allow"))
+				if tc.method == http.MethodPost {
+					assert.JSONEq(t, tc.body, string(data))
+				} else {
+					assert.Equal(t, tc.body, string(data))
+				}
+			})
 		}
 		fake.mu.Lock()
 		fake.fail = true

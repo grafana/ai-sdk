@@ -2,15 +2,65 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { accessSync, constants, mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import OpenAI from 'openai';
 import { zodResponseFormat } from 'openai/helpers/zod';
 import { z } from 'zod';
 
+const hostRouteDeadlineMs = 10_000;
+const firstTextTimeoutMs = 5_000;
+const nativeCloseTimeoutMs = 2_000;
+
+function observeNativeStream(callerAbort?: AbortSignal) {
+  let closed: Promise<'completed' | 'cancelled' | 'unexpected close'> | undefined;
+  let response: ServerResponse | undefined;
+  let terminalSent = false;
+  return {
+    attach(res: ServerResponse) {
+      response = res;
+      closed = new Promise((resolve) => {
+        res.once('close', () => {
+          if (terminalSent && res.writableFinished) resolve('completed');
+          else if (callerAbort?.aborted && !terminalSent && !res.writableEnded && !res.writableFinished)
+            resolve('cancelled');
+          else resolve('unexpected close');
+        });
+      });
+    },
+    terminal() {
+      terminalSent = true;
+    },
+    assertOpen() {
+      assert.ok(response, 'expected an observed native response');
+      assert.ok(
+        !terminalSent && !response.writableEnded && !response.writableFinished && !response.closed &&
+          !response.destroyed && response.socket && !response.socket.destroyed,
+        'native response must still be open and unterminated before caller abort'
+      );
+    },
+    async closeOutcome() {
+      assert.ok(closed, 'expected an observed native response');
+      const timeout = new AbortController();
+      try {
+        return await Promise.race([
+          closed,
+          delay(nativeCloseTimeoutMs, undefined, { signal: timeout.signal }).then(() =>
+            assert.fail('native response close timed out')
+          ),
+        ]);
+      } finally {
+        timeout.abort();
+      }
+    },
+  };
+}
+
 test('official JavaScript SDK against platform plugin: Responses, compatible and Anthropic', async (t) => {
+  assert.ok(firstTextTimeoutMs + nativeCloseTimeoutMs < hostRouteDeadlineMs, 'abort proof must precede the host deadline');
   const directory = mkdtempSync(join(tmpdir(), 'chat-completions-adapter-js-'));
   const supplied = process.env.AI_SDK_CHAT_CONTRACT_BIN_DIR;
   const binaries = supplied ?? directory;
@@ -34,7 +84,7 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
         let truncateNext = false;
         let partialNext = false;
         let emptyNext = false;
-        let cancelled: (() => void) | undefined;
+        let observeNext: ReturnType<typeof observeNativeStream> | undefined;
         const upstream = createServer(async (req, res) => {
           const chunks: Buffer[] = [];
           for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -60,7 +110,9 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
           truncateNext = false;
           const hold = holdNext;
           holdNext = false;
-          if (hold) res.once('close', () => cancelled?.());
+          const observation = observeNext;
+          observeNext = undefined;
+          observation?.attach(res);
           const emptyArguments = emptyArgumentsNext;
           emptyArgumentsNext = false;
           if (!isAnthropic) assert.equal(body.store, false);
@@ -152,11 +204,13 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
                 delta: text,
                 logprobs: [],
               });
-            if (!hold)
+            if (!hold) {
+              observation?.terminal();
               events.push(
                 { type: 'response.output_item.done', output_index: 0, item },
                 { type: 'response.completed', response }
               );
+            }
             for (const [sequence_number, event] of events.entries())
               res.write(`event: ${event.type}\ndata: ${JSON.stringify({ ...event, sequence_number })}\n\n`);
             if (!hold) res.end();
@@ -255,11 +309,12 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
           }
           res.setHeader('Content-Type', 'text/event-stream');
           const delta = tool ? { tool_calls: [{ ...call, index: 0 }] } : { content: text };
-          for (const choice of [
-            { index: 0, delta, finish_reason: null },
-            { index: 0, delta: {}, finish_reason: finish },
-          ])
+          const writeChoice = (choice: { index: number; delta: object; finish_reason: string | null }) =>
             res.write(`data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [choice] })}\n\n`);
+          writeChoice({ index: 0, delta, finish_reason: null });
+          if (hold) return;
+          observation?.terminal();
+          writeChoice({ index: 0, delta: {}, finish_reason: finish });
           res.write(
             `data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [], usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } })}\n\ndata: [DONE]\n\n`
           );
@@ -315,7 +370,7 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
             '--service-account-token',
             'glsa_chat_adapter_test',
             '--route-deadline',
-            '10s',
+            `${hostRouteDeadlineMs}ms`,
           ],
           {
             env: {
@@ -576,27 +631,43 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
               response_format: zodResponseFormat(z.object({ answer: z.union([z.string(), z.null()]) }), 'answer'),
             });
             assert.deepEqual(parsed.choices[0].message.parsed, { answer: 'yes' });
+            const streamRequest = { model: 'chat', messages, stream: true } as const;
+            const normal = observeNativeStream();
+            observeNext = normal;
+            const beforeNormal = requests.length;
+            const completed = await client.chat.completions.create(streamRequest, {
+              signal: AbortSignal.timeout(firstTextTimeoutMs),
+            });
+            let completeText = '';
+            for await (const chunk of completed) completeText += chunk.choices[0]?.delta.content ?? '';
+            assert.equal(completeText, 'hello');
+            assert.equal(await normal.closeOutcome(), 'completed');
+            assert.equal(requests.length, beforeNormal + 1);
+
             holdNext = true;
-            const upstreamCancelled = new Promise<void>((resolve) => (cancelled = resolve));
             const before = requests.length;
             const controller = new AbortController();
-            const incremental = await client.chat.completions.create(
-              { model: 'chat', messages, stream: true },
-              { signal: controller.signal }
-            );
+            const held = observeNativeStream(controller.signal);
+            observeNext = held;
+            const startedAt = performance.now();
+            const incremental = await client.chat.completions.create(streamRequest, {
+              signal: AbortSignal.any([controller.signal, AbortSignal.timeout(firstTextTimeoutMs)]),
+            });
             let first = '';
             for await (const chunk of incremental) {
               first += chunk.choices[0]?.delta.content ?? '';
               if (first) {
+                assert.equal(first, 'hello');
+                held.assertOpen();
+                const abortAt = performance.now();
+                assert.ok(abortAt - startedAt < firstTextTimeoutMs, 'first text exceeded the request budget');
                 controller.abort();
+                assert.equal(await held.closeOutcome(), 'cancelled');
+                assert.ok(performance.now() - abortAt < nativeCloseTimeoutMs, 'native close exceeded the abort budget');
                 break;
               }
             }
-            assert.equal(first, 'hello');
-            await Promise.race([
-              upstreamCancelled,
-              new Promise((_, reject) => setTimeout(() => reject(new Error('backend cancellation timed out')), 2000)),
-            ]);
+            assert.ok(first, 'expected text before caller abort');
             assert.equal(requests.length, before + 1);
             const recovered = await client.chat.completions.create({ model: 'chat', messages });
             assert.equal(recovered.choices[0].message.content, 'hello');
