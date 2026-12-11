@@ -141,8 +141,10 @@ func convertUsage(usage *openAIUsage) provider.Usage {
 	inputTotal := intValue(usage.PromptTokens)
 	outputTotal := intValue(usage.CompletionTokens)
 	cacheRead := 0
+	var cacheWrite *int
 	if usage.PromptTokensDetails != nil {
 		cacheRead = intValue(usage.PromptTokensDetails.CachedTokens)
+		cacheWrite = usage.PromptTokensDetails.CacheWriteTokens
 	}
 	reasoning := 0
 	if usage.CompletionTokensDetails != nil {
@@ -155,9 +157,10 @@ func convertUsage(usage *openAIUsage) provider.Usage {
 	}
 	return provider.Usage{
 		InputTokens: provider.InputTokenUsage{
-			Total:     ptr(inputTotal),
-			NoCache:   ptr(inputTotal - cacheRead),
-			CacheRead: ptr(cacheRead),
+			Total:      ptr(inputTotal),
+			NoCache:    ptr(inputTotal - cacheRead - intValue(cacheWrite)),
+			CacheRead:  ptr(cacheRead),
+			CacheWrite: cacheWrite,
 		},
 		OutputTokens: provider.OutputTokenUsage{
 			Total:     ptr(outputTotal),
