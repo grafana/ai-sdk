@@ -6,9 +6,9 @@ import (
 	"slices"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/packages/param"
-	"github.com/openai/openai-go/v3/responses"
-	"github.com/openai/openai-go/v3/shared"
+	"github.com/openai/openai-go/v4/packages/param"
+	"github.com/openai/openai-go/v4/responses"
+	"github.com/openai/openai-go/v4/shared"
 )
 
 // buildResult threads conversion metadata from buildParams out to the response

@@ -23,8 +23,8 @@ import (
 	anthropicprovider "github.com/grafana/ai-sdk/providers/anthropic"
 	bedrockprovider "github.com/grafana/ai-sdk/providers/bedrock"
 	openaiprovider "github.com/grafana/ai-sdk/providers/openai"
-	openaisdk "github.com/openai/openai-go/v3"
-	openaioption "github.com/openai/openai-go/v3/option"
+	openaisdk "github.com/openai/openai-go/v4"
+	openaioption "github.com/openai/openai-go/v4/option"
 	"go.yaml.in/yaml/v4"
 )
 

@@ -15,7 +15,7 @@ import (
 	"github.com/grafana/ai-sdk/fallback"
 	"github.com/grafana/ai-sdk/provider"
 	openaiprovider "github.com/grafana/ai-sdk/providers/openai"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 )
 
 func registerNativeStructured(mux *http.ServeMux) (func(), error) {

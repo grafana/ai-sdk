@@ -14,7 +14,7 @@ import (
 	"github.com/grafana/ai-sdk/providers/anthropic"
 	"github.com/grafana/ai-sdk/providers/openai"
 	openaicompatible "github.com/grafana/ai-sdk/providers/openai-compatible"
-	openaioption "github.com/openai/openai-go/v3/option"
+	openaioption "github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

@@ -10,8 +10,8 @@ import (
 	"github.com/grafana/ai-sdk/internal/mediatype"
 	"github.com/grafana/ai-sdk/internal/toolhistory"
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/packages/param"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/packages/param"
+	"github.com/openai/openai-go/v4/responses"
 )
 
 // convertUserMessage converts a user message to a single input message item.

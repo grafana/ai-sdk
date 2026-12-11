@@ -12,7 +12,7 @@ require (
 	github.com/grafana/ai-sdk/providers/grafana v0.1.0-alpha.2
 	github.com/grafana/ai-sdk/providers/openai v0.1.0-alpha.2
 	github.com/grafana/ai-sdk/providers/openai-compatible v0.1.0-alpha.2
-	github.com/openai/openai-go/v3 v3.108.0
+	github.com/openai/openai-go/v4 v4.3.0
 	github.com/stretchr/testify v1.12.1
 )
 

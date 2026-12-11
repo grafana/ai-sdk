@@ -9,9 +9,9 @@ import (
 	"github.com/grafana/ai-sdk/providers/azure"
 	"github.com/grafana/ai-sdk/providers/azure/foundry"
 	openaiprovider "github.com/grafana/ai-sdk/providers/openai"
-	openaisdk "github.com/openai/openai-go/v3"
-	openaioption "github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/responses"
+	openaisdk "github.com/openai/openai-go/v4"
+	openaioption "github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/responses"
 )
 
 const (

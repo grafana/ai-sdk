@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 	"go.yaml.in/yaml/v4"
 
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"

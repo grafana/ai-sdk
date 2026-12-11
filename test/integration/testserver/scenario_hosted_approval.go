@@ -16,7 +16,7 @@ import (
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/grafana/ai-sdk/providers/openai"
 	"github.com/grafana/ai-sdk/schema"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 )
 
 const (
