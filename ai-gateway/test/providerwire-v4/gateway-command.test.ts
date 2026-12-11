@@ -4247,9 +4247,18 @@ it("records two native ProviderWire exchanges per selected SDK and rejects corru
     const execute = (selection: typeof selected) => runMatrix<typeof selected[number], Stage>(selection, {
       signal, stage: "harness",
       attempt: async (row, execution) => {
-        const capture = await executeWireRow(row, execution, binary, signal, () => ({
-          replay, fixture, baseURL: host.baseURL, token: TEST_TOKEN, modelID: "assistant",
-        }));
+        const capture = await executeWireRow(row, execution, binary, signal, () => {
+          let session: ReturnType<typeof replay.activate> | undefined;
+          return {
+            baseURL: host.baseURL, token: TEST_TOKEN, modelID: "assistant",
+            activate: async () => { session = replay.activate(row.id, fixture); },
+            deactivate: async () => {
+              assert.ok(session, "missing active replay session");
+              replay.deactivate();
+              return structuredClone(session);
+            },
+          };
+        });
         return result => { evidence.set(result.id, capture); };
       },
     });
@@ -4259,8 +4268,9 @@ it("records two native ProviderWire exchanges per selected SDK and rejects corru
     for (const row of run.rows) {
       assert.equal(row.invoked, true, row.id);
       assert.equal(row.outcome, "passed", `${row.id}: ${row.errors.join("\n")}`);
-      const actual = evidence.get(row.id)!;
-      assert.ok(actual.capture, row.id);
+      const actual = evidence.get(row.id);
+      assert.ok(actual?.capture, row.id);
+      assert.ok("requests" in actual, `${row.id}: native replay evidence is unavailable`);
       assert.equal(actual.requestCount, 2);
       assert.equal(actual.requests.length, 2);
       const corrupt = structuredClone(actual.requests);
@@ -4280,6 +4290,10 @@ it("records two native ProviderWire exchanges per selected SDK and rejects corru
     assert.equal(failed.outcome, "failed");
     assert.match(failed.errors.join("\n"), /replay request rejected for control/);
     assert.match(failed.errors.join("\n"), /request count mismatch: expected 2, got 0/);
+    const rejected = evidence.get(failed.id);
+    assert.ok(rejected && "requests" in rejected, "rejected request evidence is unavailable");
+    assert.ok(rejected.requestCount > 0, "the replay must observe a rejected arrival");
+    assert.deepEqual(rejected.requests, []);
     assert.deepEqual(replay.stray, []);
   } finally {
     await settleCleanup(() => gateway?.stop() ?? Promise.resolve(), () => replay.close());

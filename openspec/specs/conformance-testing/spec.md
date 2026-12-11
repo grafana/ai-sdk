@@ -1086,7 +1086,7 @@ Gateway streaming scenarios SHALL execute the calling SDK's high-level text stre
 
 ### Requirement: Gateway replay runs the plugin package in one Grafana stack
 
-Gateway conformance SHALL target the AI Gateway plugin package built from the checked-out revision, loaded by one Grafana instance at the Grafana image pinned for the plugin end-to-end tests, and reached through Grafana's App Platform route with a Grafana service account token. Provider responses SHALL come from deterministic replay servers reachable only from the local Docker host. Plugin settings SHALL use the plugin's Grafana settings section and the repository's development feature toggles. The harness SHALL disable plugin preinstallation and update checks, SHALL NOT require live provider credentials or send model requests to live providers, and SHALL NOT import the gateway implementation into reusable SDK or conformance modules. Reports SHALL identify the Grafana image digest, plugin source revision and backend module inventory, client versions, registered upstream baseline, and every stack boot.
+Gateway conformance SHALL target the candidate plugin package loaded by one Grafana instance at the pinned plugin end-to-end image and reached at the Grafana App Platform route with a service account token. Plugin settings SHALL use the plugin's Grafana settings section and the repository's development feature toggles. The harness SHALL disable plugin preinstallation and update checks and SHALL NOT import the gateway implementation into reusable SDK or conformance modules.
 
 #### Scenario: Offline plugin execution
 - **WHEN** gateway conformance runs without provider credentials
@@ -1423,3 +1423,26 @@ API version. Missing, stale or partial evidence SHALL fail verification.
 
 - **WHEN** a profile has no complete live acquisition or a case fails replay
 - **THEN** the harness SHALL report the missing or mismatched evidence and SHALL NOT call an offline control a live or mounted pass
+
+### Requirement: Portable isolated Gateway replay
+
+Gateway conformance SHALL use the same fixture and comparison workflow on native Linux Docker and macOS Docker Desktop. Grafana and replay SHALL share a run-owned internal Docker network. No test container SHALL publish a port or receive a Docker control socket. Host access to Grafana SHALL be loopback-only. The test SHALL NOT require live provider credentials or send model requests to live providers.
+
+#### Scenario: Same offline command across Docker hosts
+- **WHEN** either host runs ordinary and signed Bedrock streaming fixtures
+- **THEN** both public clients use the same fixture inputs and direct expectations
+- **AND** Bedrock replay still validates the regional scoped signature and dummy session credentials over verified TLS
+
+#### Scenario: Standalone and combined selection
+- **WHEN** either Gateway command selects ProviderWire rows
+- **THEN** it passes the selected rows to the same packaged Grafana runtime and honors the same platform selection
+- **AND** the combined command keeps inbound replay and its race-enabled test host independent
+
+### Requirement: Gateway matrix attributes the mounted backend
+
+Reports SHALL identify the actual Grafana image digest and Linux platform, corresponding mounted plugin executable and digest, plugin source revision and backend module inventory, client versions, registered upstream baseline, and every stack boot.
+
+#### Scenario: Image platform differs from the host
+- **WHEN** the selected Grafana image architecture differs from the orchestrating host architecture
+- **THEN** the harness identifies and validates the packaged Linux backend for the selected image architecture
+- **AND** it fails before client invocation if the corresponding backend is missing or mismatched

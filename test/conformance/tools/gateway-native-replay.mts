@@ -2,7 +2,9 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { nativeProxyCertificate, startNativeProviderProxy } from "../../../ai-gateway/test/providerwire-v4/native-provider-proxy.ts";
 import { verifiesConverseSignature } from "../../../ai-gateway/test/providerwire-v4/native-bedrock.ts";
-import { bedrockAuthority, bedrockRegion, containerHost } from "./gateway-runtime.mts";
+import { bedrockAuthority, bedrockRegion } from "./gateway-runtime.mts";
+
+export { nativeProxyCertificate };
 
 export function redactReplaySecrets(value: string, secrets: string[]) {
   return secrets.reduce((text, secret) => secret ? text.replaceAll(secret, "<redacted>") : text, value);
@@ -17,7 +19,9 @@ export function bedrockReplayCredentials() {
   };
 }
 
-export function checkBedrockRequest(request: Pick<IncomingMessage, "headers" | "method" | "url">, bodyBytes: Buffer, credentials: ReturnType<typeof bedrockReplayCredentials>) {
+export type BedrockReplayCredentials = ReturnType<typeof bedrockReplayCredentials>;
+
+export function checkBedrockRequest(request: Pick<IncomingMessage, "headers" | "method" | "url">, bodyBytes: Buffer, credentials: BedrockReplayCredentials) {
   if (request.headers.host !== bedrockAuthority.replace(":443", "") || request.method !== "POST" || !request.url) {
     throw new Error("Bedrock replay expected a POST to its regional host");
   }
@@ -35,12 +39,6 @@ export function checkBedrockRequest(request: Pick<IncomingMessage, "headers" | "
   }
 }
 
-export async function startBedrockProxy(host: string, replayURL: string, env: ReturnType<typeof bedrockReplayCredentials>) {
-  const proxy = await startNativeProviderProxy({ [bedrockAuthority]: replayURL }, { host });
-  return {
-    proxy: `http://${containerHost}:${new URL(proxy.url).port}`,
-    ca: nativeProxyCertificate,
-    env,
-    close: proxy.stop,
-  };
+export function startBedrockProxy(host: string, replayURL: string) {
+  return startNativeProviderProxy({ [bedrockAuthority]: replayURL }, { host });
 }
