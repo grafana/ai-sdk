@@ -40,7 +40,23 @@ beforeEach(() => {
   [view, list, clipboard, ...Object.values(backend)].forEach((mock) => mock.mockReset());
   signInAs(OrgRole.Editor, [CatalogActions.Read, CatalogActions.Invoke]);
   view.mockResolvedValue({ key: null });
-  list.mockResolvedValue({ items: [{ metadata: { name: 'team' } }, { metadata: { name: 'sandbox' } }] });
+  list.mockResolvedValue({
+    items: [
+      {
+        metadata: { name: 'team' },
+        spec: {
+          models: {
+            'team-sonnet': { name: 'Team Sonnet', primary: { provider: 'anthropic', model: 'claude-sonnet-5' } },
+            'team-haiku': { name: 'Team Haiku', primary: { provider: 'anthropic', model: 'claude-haiku-4-5' } },
+          },
+        },
+      },
+      {
+        metadata: { name: 'sandbox' },
+        spec: { models: { 'sandbox/review': { name: 'Sandbox "Review" {env:LABEL} {file:label}' } } },
+      },
+    ],
+  });
   backend.get.mockImplementation((url) => {
     switch (url) {
       case KEY_URL:
@@ -87,7 +103,8 @@ test('creates a key and copies the exact Claude Code configuration for the selec
   expect(screen.getByRole('heading', { name: 'Connect coding agent' })).toBeInTheDocument();
   expect(screen.getByText('Preview')).toBeInTheDocument();
   expect(screen.getByRole('radio', { name: 'Claude Code' })).toBeChecked();
-  for (const name of ['OpenCode', 'Pi', 'Codex']) {
+  expect(screen.getByRole('radio', { name: 'OpenCode' })).toBeEnabled();
+  for (const name of ['Pi', 'Codex']) {
     expect(screen.getByRole('radio', { name })).toBeDisabled();
   }
   expect(await within(yourKey()).findByText('You have no key.')).toBeInTheDocument();
@@ -163,6 +180,86 @@ test('creates a key and copies the exact Claude Code configuration for the selec
   expect(await screen.findByRole('button', { name: 'Replace key' })).toBeEnabled();
   expect(screen.getByText(REPLACE_WARNING)).toBeInTheDocument();
   expect(document.body).not.toHaveTextContent(ISSUED_TOKEN);
+});
+
+test('copies OpenCode configuration from the selected catalog while keeping one key', async () => {
+  view.mockResolvedValueOnce({ key: null }).mockResolvedValue({ key: { ...KEY, lastUsedAt: null } });
+  backend.post.mockResolvedValue({ token: ISSUED_TOKEN });
+  render(<ConnectCodingAgent />);
+
+  fireEvent.click(screen.getByRole('radio', { name: 'OpenCode' }));
+  await selectCatalog();
+  expect(screen.queryByRole('button', { name: 'Copy OpenCode configuration' })).not.toBeInTheDocument();
+  fireEvent.click(await screen.findByRole('button', { name: 'Create key' }));
+
+  expect(await screen.findByRole('heading', { name: 'Configure OpenCode' })).toBeInTheDocument();
+  expect(await screen.findByText('~/.config/opencode/opencode.json')).toBeInTheDocument();
+  expect(screen.getByText('/models')).toBeInTheDocument();
+  await copy('OpenCode token export', `export GRAFANA_AI_GATEWAY_TOKEN='${ISSUED_TOKEN}'`);
+
+  const expectedSettings = (baseURL: string, models: Record<string, { name: string }>) =>
+    JSON.stringify(
+      {
+        $schema: 'https://opencode.ai/config.json',
+        providers: {
+          'grafana-ai-gateway': {
+            name: 'Grafana AI Gateway',
+            package: '@opencode/ai/providers/openai-compatible',
+            settings: { baseURL, apiKey: '{env:GRAFANA_AI_GATEWAY_TOKEN}' },
+            models,
+          },
+        },
+      },
+      null,
+      2
+    );
+  await copy(
+    'OpenCode configuration',
+    expectedSettings(`${TEAM_URL}/v1`, {
+      'team-sonnet': { name: 'Team Sonnet' },
+      'team-haiku': { name: 'Team Haiku' },
+    })
+  );
+
+  fireEvent.click(screen.getByRole('radio', { name: 'Claude Code' }));
+  expect(screen.queryByRole('button', { name: 'Copy OpenCode token export' })).not.toBeInTheDocument();
+  expect(screen.getByRole('tab', { name: 'Environment variables' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('radio', { name: 'OpenCode' }));
+  await selectCatalog('sandbox');
+  await copy(
+    'OpenCode configuration',
+    expectedSettings(`https://grafana.example${CATALOGS_URL}/sandbox/v1`, {
+      'sandbox/review': { name: 'Sandbox "Review" {env:LABEL} {file:label}' },
+    })
+      .replace('{env:LABEL}', '\\u007benv:LABEL}')
+      .replace('{file:label}', '\\u007bfile:label}')
+  );
+  await copy('OpenCode token export', `export GRAFANA_AI_GATEWAY_TOKEN='${ISSUED_TOKEN}'`);
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(backend.post).toHaveBeenCalledTimes(1);
+  expect(backend.delete).not.toHaveBeenCalled();
+  expect(new Set(backend.get.mock.calls.map(([url]) => url))).toEqual(new Set([KEY_URL, CATALOGS_URL]));
+});
+
+test('links to manual OpenCode setup when the catalog has no configured models', async () => {
+  view.mockRejectedValue(UNSUPPORTED);
+  list.mockResolvedValue({ items: [{ metadata: { name: 'team' }, spec: { models: {} } }] });
+  render(<ConnectCodingAgent />);
+
+  fireEvent.click(screen.getByRole('radio', { name: 'OpenCode' }));
+  await selectCatalog();
+  fireEvent.change(await screen.findByLabelText('Service account token'), { target: { value: 'example-token' } });
+
+  expect(screen.getByText(/This catalog has no configured model to copy/)).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'add a served model ID manually' })).toHaveAttribute(
+    'href',
+    expect.stringMatching(/connect-coding-agents\.md#add-a-served-model-id-manually$/)
+  );
+  expect(screen.queryByRole('button', { name: 'Copy OpenCode configuration' })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('radio', { name: 'Claude Code' }));
+  expect(screen.queryByRole('link', { name: 'add a served model ID manually' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Copy environment variables' })).toBeEnabled();
 });
 
 test('warns before replacement, then revokes with confirmation and clears the issued token', async () => {

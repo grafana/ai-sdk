@@ -26,7 +26,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
 	"github.com/grafana/authlib/authn"
 	"github.com/grafana/authlib/types"
-	"github.com/grafana/grafana-app-sdk/plugin"
+	pluginauth "github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	collectormetric "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
@@ -221,10 +221,10 @@ func newRecordingHarnessWithEnv(t *testing.T, operatorEnabled bool, settingsStat
 	env := map[string]string{
 		"GF_PLUGIN_CUSTOMER_TELEMETRY_TOKEN":        recordingWriteToken,
 		"GF_PLUGIN_CUSTOMER_TELEMETRY_OTLP_ORIGINS": strings.Join(allowed, ","),
-		plugin.EnvVarAPIAccessRouterURL:             router.URL,
-		plugin.EnvVarAPIAccessCAFile:                cert,
-		plugin.EnvVarAPIAccessTokenExchangeURL:      signer.URL + "/v1/sign-access-token",
-		plugin.EnvVarAPIAccessCAPToken:              "read-canary",
+		pluginauth.EnvVarAPIAccessRouterURL:         router.URL,
+		pluginauth.EnvVarAPIAccessCAFile:            cert,
+		pluginauth.EnvVarAPIAccessTokenExchangeURL:  signer.URL + "/v1/sign-access-token",
+		pluginauth.EnvVarAPIAccessCAPToken:          "read-canary",
 		"GF_PLUGIN_AGENTO11Y_ENABLED":               strconv.FormatBool(operatorEnabled),
 		"GF_PLUGIN_AGENTO11Y_PROTOCOL":              "http",
 		"GF_PLUGIN_AGENTO11Y_TLS":                   "false",

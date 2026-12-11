@@ -454,7 +454,7 @@ jobs:
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         run: |
           mise deps install --only test
-          pnpm --filter ./ai-gateway generate:kinds
+          bash ai-gateway/scripts/verify-generated-manifest.sh
           test -z "$(git status --porcelain --untracked-files=all -- ai-gateway)"
 
       - name: Frontend checks
