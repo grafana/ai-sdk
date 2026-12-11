@@ -99,12 +99,24 @@ The Gateway SHALL read settings, including the optional bounded strict model cat
 The plugin health check SHALL be served only after configuration, the catalog, telemetry and request handlers are constructed, or after the Gateway started idle without a platform signing-key source; construction failure SHALL end startup instead. Health results SHALL use fixed messages without configuration values, endpoints or credentials.
 
 #### Scenario: Health after successful startup
-- **WHEN** the host checks plugin health after startup completes
+- **WHEN** the host checks plugin health after startup completes without an access token or with a verified token covering the requested namespace
 - **THEN** the result SHALL be healthy with a fixed message
 
 #### Scenario: Health of an idle Gateway
-- **WHEN** the host checks the health of a Gateway that started idle
+- **WHEN** the host checks the health of a Gateway that started idle without sending an access token
 - **THEN** the result SHALL be healthy with a fixed message
+
+#### Scenario: Unverifiable or out-of-scope health token
+- **WHEN** a plugin protocol v2 health request carries an access token that cannot be verified or does not cover the requested namespace
+- **THEN** the Gateway SHALL refuse the request without reporting healthy or disclosing the token
+- **AND** an idle Gateway SHALL refuse the token-bearing request because no verifier is configured, even if the token was issued by the host
+
+### Requirement: Idle legacy protocol token refusal
+An idle Gateway SHALL refuse token-bearing plugin protocol v2 requests before invoking their handlers. It SHALL NOT use a presented token as an unverified identity or continue under the plugin's identity.
+
+#### Scenario: Legacy call with no verifier
+- **WHEN** an idle Gateway receives a plugin protocol v2 request with an access token
+- **THEN** the request SHALL fail authentication without logging or returning the token
 
 ### Requirement: Host-owned lifecycle and bounded final flush
 Draining in-flight requests SHALL belong to the host; the Gateway SHALL NOT depend on receiving a termination signal and SHALL NOT cancel requests on its own when shutdown begins. After the plugin protocol server stops, the Gateway SHALL flush Agent Observability records, attempt records and extension observations, and close extension instances, concurrently under one shared deadline of 1 second, then exit. Records emitted after the flush starts SHALL be dropped and counted, not block or fail.
@@ -309,6 +321,10 @@ A public Go package in the Gateway module SHALL expose one entrypoint that runs 
 #### Scenario: No implicit registration
 - **WHEN** a distribution imports the package
 - **THEN** importing SHALL register nothing; behavior SHALL depend only on the options passed to the entrypoint and the host environment
+
+#### Scenario: Ambient App runner selection
+- **WHEN** the environment includes an App SDK runner-selection value outside the Gateway's configuration contract
+- **THEN** it SHALL NOT change the Gateway's runner selection or prevent an otherwise valid startup
 
 ### Requirement: Experimental composition API
 The public composition package SHALL be documented as v0 and experimental: its API MAY change in any minor release. Documentation SHALL NOT present it as a stable extension contract.

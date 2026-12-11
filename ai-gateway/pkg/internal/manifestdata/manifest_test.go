@@ -419,19 +419,6 @@ func manifestKind(t *testing.T, version app.ManifestVersion, name string) app.Ma
 	return app.ManifestVersionKind{}
 }
 
-func TestManifest_GeneratorMatchesRuntimeVersion(t *testing.T) {
-	script, err := os.ReadFile("../../../.config/app-sdk/generate-kinds.mjs")
-	require.NoError(t, err)
-	generator := regexp.MustCompile(`(?m)^const VERSION = '(v\S+)';$`).FindSubmatch(script)
-	require.Len(t, generator, 2)
-
-	goMod, err := os.ReadFile("../../../go.mod")
-	require.NoError(t, err)
-	runtime := regexp.MustCompile(`(?m)^\s*github\.com/grafana/grafana-app-sdk (v\S+)`).FindSubmatch(goMod)
-	require.Len(t, runtime, 2)
-	assert.Equal(t, string(runtime[1]), string(generator[1]))
-}
-
 func operations(paths map[string]spec3.PathProps) map[string][]string {
 	result := make(map[string][]string, len(paths))
 	for path, props := range paths {

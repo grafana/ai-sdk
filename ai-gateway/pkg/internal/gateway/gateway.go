@@ -18,8 +18,8 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/grafana/grafana-app-sdk/app"
-	"github.com/grafana/grafana-app-sdk/plugin"
 	"github.com/grafana/grafana-app-sdk/simple"
+	pluginauth "github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 
 	anthropicmessages "github.com/grafana/ai-sdk/ai-gateway/anthropic/messages"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
@@ -50,7 +50,7 @@ const PluginID = "grafana-aigateway-app"
 const finalFlushBudget = time.Second
 
 // insecureSkipAuthenticationEnabled is the value with which the plugin host
-// enables plugin.EnvVarInsecureSkipAuthentication.
+// enables pluginauth.EnvVarInsecureSkipAuthentication.
 const insecureSkipAuthenticationEnabled = "true"
 
 // Options supplies the plugin host environment, process-wide sinks and the
@@ -327,8 +327,8 @@ func composeModel(extensions *extensionhost.Host, observers *service.ModelObserv
 // newIdle returns the idle Gateway. It refuses to start when unverified
 // requests are requested instead, since the plugin host would then serve them.
 func newIdle(lookupEnv config.LookupEnv, definitions []extension.Definition) (*Gateway, error) {
-	if skip, _ := lookupEnv(plugin.EnvVarInsecureSkipAuthentication); skip == insecureSkipAuthenticationEnabled {
-		return nil, fmt.Errorf("config: set %s or %s to verify platform tokens; %s is not supported", plugin.EnvVarGrafanaJWKSURL, plugin.EnvVarGrafanaJWKS, plugin.EnvVarInsecureSkipAuthentication)
+	if skip, _ := lookupEnv(pluginauth.EnvVarInsecureSkipAuthentication); skip == insecureSkipAuthenticationEnabled {
+		return nil, fmt.Errorf("config: set %s or %s to verify platform tokens; %s is not supported", pluginauth.EnvVarGrafanaJWKSURL, pluginauth.EnvVarGrafanaJWKS, pluginauth.EnvVarInsecureSkipAuthentication)
 	}
 	return &Gateway{definitions: definitions}, nil
 }
