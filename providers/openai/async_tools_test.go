@@ -20,6 +20,9 @@ func TestBuildParams_AsyncToolCapabilities(t *testing.T) {
 		wantWarning bool
 	}{
 		{name: "supported", model: "gpt-6-astra", async: boolPointer(true)},
+		{name: "unlisted GPT", model: "gpt-5.99", async: boolPointer(true)},
+		{name: "unlisted o-series", model: "o99", async: boolPointer(true)},
+		{name: "unlisted GPT chat", model: "gpt-99-chat-latest", async: boolPointer(true), wantWarning: true},
 		{name: "unsupported", model: "gpt-5.6", async: boolPointer(true), wantWarning: true},
 		{name: "mantle requires verification", model: "openai.gpt-6-astra", async: boolPointer(true), wantWarning: true},
 		{name: "explicit false", model: "gpt-5.6", async: boolPointer(false)},

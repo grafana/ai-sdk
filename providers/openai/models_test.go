@@ -20,7 +20,7 @@ func TestGetModelCapabilities(t *testing.T) {
 		{"gpt-4.1", false, "system", false, true, false},
 		{"gpt-5", true, "developer", true, true, false},
 		{"gpt-5-mini", true, "developer", true, true, false},
-		{"gpt-5-nano", true, "developer", true, false, false},
+		{"gpt-5-nano", true, "developer", true, true, false},
 		{"gpt-5-chat-latest", false, "system", false, false, false},
 		{"gpt-5.1", true, "developer", true, true, true},
 		{"gpt-6-astra", true, "developer", true, true, false},
@@ -34,16 +34,16 @@ func TestGetModelCapabilities(t *testing.T) {
 		{"gpt-6.1-terra-fast", true, "developer", true, true, false},
 		{"openai.gpt-6.1-terra", true, "developer", false, false, false},
 		{"gpt-6-sol-fast", true, "developer", true, true, false},
-		{"gpt-6-luna-2026-09-01", true, "developer", true, true, false},
+		{"gpt-6-luna-2026-09-01", true, "developer", true, true, true},
 		{"openai.gpt-6-sol", true, "developer", false, false, false},
 		{"openai.gpt-6-luna", true, "developer", false, false, false},
 		{"gpt-5.6", true, "developer", true, true, true},
 		{"gpt-5.6-luna", true, "developer", true, true, true},
 		{"openai.gpt-5.6-luna", true, "developer", false, false, false},
-		{"gpt-5.99-chat-latest", true, "developer", true, true, true},
+		{"gpt-5.99-chat-latest", true, "developer", true, true, false},
 		{"gpt-99", true, "developer", true, true, false},
 		{"gpt-99-mini", true, "developer", true, true, false},
-		{"gpt-99-nano", true, "developer", true, false, false},
+		{"gpt-99-nano", true, "developer", true, true, false},
 		{"ft:gpt-99:org:custom:abc", false, "system", false, false, false},
 		{"acme-gpt-99-proxy", false, "system", false, false, false},
 		{"o1", true, "developer", false, false, false},
@@ -69,9 +69,10 @@ func TestGetModelCapabilities_GPT6Controls(t *testing.T) {
 	positiveEfforts := []string{"low", "medium", "high", "xhigh", "max"}
 	nonReasoningEfforts := []string{"none", "low", "medium", "high", "xhigh", "max"}
 	for _, tc := range []struct {
-		modelID     string
-		supported   bool
-		wantEfforts []string
+		modelID           string
+		supported         bool
+		configurationOnly bool
+		wantEfforts       []string
 	}{
 		{modelID: "gpt-6-astra", supported: true, wantEfforts: positiveEfforts},
 		{modelID: "gpt-6-sol", supported: true, wantEfforts: nonReasoningEfforts},
@@ -85,7 +86,7 @@ func TestGetModelCapabilities_GPT6Controls(t *testing.T) {
 		{modelID: "gpt-6-sol-fast", supported: true, wantEfforts: positiveEfforts},
 		{modelID: "gpt-7", supported: true, wantEfforts: positiveEfforts},
 		{modelID: "gpt-99-nano", supported: true, wantEfforts: positiveEfforts},
-		{modelID: "gpt-5.6", wantEfforts: nonReasoningEfforts},
+		{modelID: "gpt-5.6", configurationOnly: true, wantEfforts: nonReasoningEfforts},
 		{modelID: "gpt-6chat"},
 		{modelID: "openai.gpt-6-astra"},
 		{modelID: "openai.gpt-6-sol"},
@@ -93,7 +94,7 @@ func TestGetModelCapabilities_GPT6Controls(t *testing.T) {
 	} {
 		t.Run(tc.modelID, func(t *testing.T) {
 			caps := getModelCapabilities(tc.modelID)
-			assert.Equal(t, tc.supported, caps.supportsConfigurationUpdate)
+			assert.Equal(t, tc.supported || tc.configurationOnly, caps.supportsConfigurationUpdate)
 			assert.Equal(t, tc.supported, caps.supportsAsyncToolCalling)
 			assert.Equal(t, tc.wantEfforts, caps.supportedReasoningEfforts)
 		})
@@ -111,11 +112,11 @@ func TestGetModelCapabilities_GPT5Efforts(t *testing.T) {
 		{modelID: "gpt-5.4-mini-2026-03-17", efforts: []string{"none", "low", "medium", "high", "xhigh"}},
 		{modelID: "gpt-5.5", efforts: []string{"none", "low", "medium", "high", "xhigh"}},
 		{modelID: "gpt-5.6-luna", efforts: []string{"none", "low", "medium", "high", "xhigh", "max"}},
-		{modelID: "gpt-5.7-terra-2027-01-01", efforts: []string{"none", "low", "medium", "high", "xhigh", "max"}},
-		{modelID: "gpt-5-pro"},
-		{modelID: "gpt-5-codex"},
+		{modelID: "gpt-5.7-terra-2027-01-01", efforts: []string{"low", "medium", "high", "xhigh", "max"}},
+		{modelID: "gpt-5-pro", efforts: []string{"high"}},
+		{modelID: "gpt-5-codex", efforts: []string{"low", "medium", "high"}},
 		{modelID: "gpt-5-chat-latest"},
-		{modelID: "gpt-5.4-mini-fast"},
+		{modelID: "gpt-5.4-mini-fast", efforts: []string{"low", "medium", "high", "xhigh", "max"}},
 		{modelID: "openai.gpt-5.6-luna"},
 	} {
 		t.Run(tc.modelID, func(t *testing.T) {
@@ -126,11 +127,11 @@ func TestGetModelCapabilities_GPT5Efforts(t *testing.T) {
 
 func TestModelIDs(t *testing.T) {
 	ids := ModelIDs()
-	assert.Len(t, ids, 74)
+	assert.Len(t, ids, 68)
 	assert.Contains(t, ids, "gpt-4o")
 	assert.Contains(t, ids, "gpt-4o-2024-11-20")
-	assert.Contains(t, ids, "gpt-4o-audio-preview")
-	assert.Contains(t, ids, "gpt-4o-mini-search-preview-2025-03-11")
+	assert.NotContains(t, ids, "gpt-4o-audio-preview")
+	assert.NotContains(t, ids, "gpt-4o-mini-search-preview-2025-03-11")
 	assert.Contains(t, ids, "gpt-5.5-2026-04-23")
 	assert.Contains(t, ids, "gpt-5.6-terra")
 	assert.Contains(t, ids, "gpt-6-astra")

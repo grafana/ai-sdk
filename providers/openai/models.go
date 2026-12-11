@@ -18,24 +18,14 @@ type modelCapabilities struct {
 	logprobsRequireNonReasoning    bool
 	supportsConfigurationUpdate    bool
 	supportsAsyncToolCalling       bool
+	supportsPromptCacheRetention   bool
 	supportedReasoningEfforts      []string
 }
 
-const (
-	gpt6SolModelID    = "gpt-6-sol"
-	gpt6LunaModelID   = "gpt-6-luna"
-	gpt61TerraModelID = "gpt-6.1-terra"
-)
-
 var (
-	gpt6ReasoningEfforts  = []string{"low", "medium", "high", "xhigh", "max"}
-	noneThroughMaxEfforts = []string{"none", "low", "medium", "high", "xhigh", "max"}
-)
-
-var (
-	oSeriesModelPattern        = regexp.MustCompile(`^o(\d+)(?:-|$)`)
-	gptModelPattern            = regexp.MustCompile(`^gpt-(\d+)(?:\.(\d+))?(?:-(.+))?$`)
-	standardGPT5VariantPattern = regexp.MustCompile(`^(?:(?:mini|nano|sol|luna|terra)(?:-\d{4}-\d{2}-\d{2})?|\d{4}-\d{2}-\d{2})$`)
+	oSeriesModelPattern = regexp.MustCompile(`^o(\d+)(?:-|$)`)
+	gptModelPattern     = regexp.MustCompile(`^gpt-(\d+)(?:\.(\d+))?(?:-(.+))?$`)
+	datedModelPattern   = regexp.MustCompile(`-\d{4}-\d{2}-\d{2}$`)
 )
 
 type gptVersion struct {
@@ -54,75 +44,55 @@ func getModelCapabilities(modelID string) modelCapabilities {
 }
 
 func getBedrockMantleModelCapabilities(modelID string) modelCapabilities {
-	caps := getOpenAIModelCapabilities(modelID)
-	caps.supportsFlexProcessing = false
-	caps.supportsPriorityProcessing = false
-	caps.supportsNonReasoningParameters = false
-	caps.logprobsRequireNonReasoning = false
-	caps.supportsConfigurationUpdate = false
-	caps.supportsAsyncToolCalling = false
-	caps.supportedReasoningEfforts = nil
-	return caps
-}
-
-func getOpenAIModelCapabilities(modelID string) modelCapabilities {
-	oVersion, hasOSeriesVersion := parseOSeriesVersion(modelID)
+	_, hasOSeriesVersion := parseOSeriesVersion(modelID)
 	gpt, hasGPTVersion := parseGPTVersion(modelID)
 	isGPTChat := hasGPTVersion && gpt.minor == nil && strings.HasPrefix(gpt.variant, "chat")
-	isGPTNano := hasGPTVersion && strings.HasPrefix(gpt.variant, "nano")
-
 	isReasoning := hasOSeriesVersion || (hasGPTVersion && gpt.major >= 5 && !isGPTChat)
-	supportsFlex := (hasOSeriesVersion && oVersion >= 3) || (hasGPTVersion && gpt.major >= 5 && !isGPTChat)
-	if modelID == "gpt-6.2-astra" || modelID == "gpt-6.2-sol" {
-		supportsFlex = false
-	}
-	supportsPriority := strings.HasPrefix(modelID, "gpt-4") ||
-		(hasGPTVersion && gpt.major >= 5 && !isGPTNano && !isGPTChat) ||
-		(hasOSeriesVersion && oVersion >= 3)
-	isGPT6OrLater := hasGPTVersion && gpt.major >= 6
-	isGPT6WithNone := modelID == gpt6SolModelID || modelID == gpt6LunaModelID || modelID == gpt61TerraModelID
-	supportsNonReasoningParams := isGPT6WithNone ||
-		(hasGPTVersion && gpt.major == 5 && gpt.minor != nil && *gpt.minor >= 1)
-	isStandardGPT5 := hasGPTVersion && gpt.major == 5 &&
-		(gpt.variant == "" || standardGPT5VariantPattern.MatchString(gpt.variant))
-	var supportedReasoningEfforts []string
-	switch {
-	case isGPT6WithNone:
-		supportedReasoningEfforts = noneThroughMaxEfforts
-	case isGPT6OrLater:
-		supportedReasoningEfforts = gpt6ReasoningEfforts
-	case isStandardGPT5:
-		supportedReasoningEfforts = getGPT5ReasoningEfforts(gpt.minor)
-	}
-
 	mode := "system"
 	if isReasoning {
 		mode = "developer"
 	}
 	return modelCapabilities{
-		isReasoningModel:               isReasoning,
-		systemMessageMode:              mode,
-		supportsFlexProcessing:         supportsFlex,
-		supportsPriorityProcessing:     supportsPriority,
-		supportsNonReasoningParameters: supportsNonReasoningParams,
-		logprobsRequireNonReasoning:    isGPT6OrLater,
-		supportsConfigurationUpdate:    isGPT6OrLater,
-		supportsAsyncToolCalling:       isGPT6OrLater,
-		supportedReasoningEfforts:      supportedReasoningEfforts,
+		isReasoningModel:             isReasoning,
+		systemMessageMode:            mode,
+		supportsPromptCacheRetention: true,
 	}
 }
 
-func getGPT5ReasoningEfforts(minor *int) []string {
-	switch {
-	case minor == nil || *minor == 0:
-		return []string{"minimal", "low", "medium", "high"}
-	case *minor == 1:
-		return []string{"none", "low", "medium", "high"}
-	case *minor < 6:
-		return []string{"none", "low", "medium", "high", "xhigh"}
-	default:
-		return noneThroughMaxEfforts
+func getOpenAIModelCapabilities(modelID string) modelCapabilities {
+	for _, id := range []string{modelID, datedModelPattern.ReplaceAllString(modelID, "")} {
+		if base, ok := openaiDatedModelAliases[id]; ok {
+			id = base
+		}
+		if caps, ok := openaiModelCatalog[id]; ok {
+			return caps
+		}
 	}
+	if isUnlistedReasoningModelID(modelID) {
+		return modelCapabilities{
+			isReasoningModel:            true,
+			systemMessageMode:           "developer",
+			supportsFlexProcessing:      true,
+			supportsPriorityProcessing:  true,
+			logprobsRequireNonReasoning: true,
+			supportsConfigurationUpdate: true,
+			supportsAsyncToolCalling:    true,
+			supportedReasoningEfforts:   []string{"low", "medium", "high", "xhigh", "max"},
+		}
+	}
+	return modelCapabilities{systemMessageMode: "system", supportsPromptCacheRetention: true}
+}
+
+func isUnlistedReasoningModelID(modelID string) bool {
+	if oSeriesModelPattern.MatchString(modelID) {
+		return true
+	}
+	gpt := gptModelPattern.FindStringSubmatch(modelID)
+	if gpt == nil || (gpt[2] == "" && strings.HasPrefix(gpt[3], "chat")) {
+		return false
+	}
+	major := strings.TrimLeft(gpt[1], "0")
+	return len(major) > 1 || (len(major) == 1 && major[0] >= '5')
 }
 
 func parseOSeriesVersion(modelID string) (int, bool) {
@@ -171,14 +141,8 @@ var knownResponsesModelIDs = []string{
 	"gpt-4o-2024-05-13",
 	"gpt-4o-2024-08-06",
 	"gpt-4o-2024-11-20",
-	"gpt-4o-audio-preview",
-	"gpt-4o-audio-preview-2024-12-17",
 	"gpt-4o-mini",
 	"gpt-4o-mini-2024-07-18",
-	"gpt-4o-mini-search-preview",
-	"gpt-4o-mini-search-preview-2025-03-11",
-	"gpt-4o-search-preview",
-	"gpt-4o-search-preview-2025-03-11",
 	"gpt-5",
 	"gpt-5-2025-08-07",
 	"gpt-5-chat-latest",
@@ -221,7 +185,7 @@ var knownResponsesModelIDs = []string{
 	"gpt-6-luna",
 	"gpt-6-sol",
 	"gpt-6.1-sol",
-	gpt61TerraModelID,
+	"gpt-6.1-terra",
 	"gpt-6.2-astra",
 	"gpt-6.2-sol",
 	"o1",

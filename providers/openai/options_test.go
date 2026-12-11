@@ -34,7 +34,7 @@ func TestApplyProviderOptions_ServiceTierFast(t *testing.T) {
 	})
 
 	t.Run("unsupported model", func(t *testing.T) {
-		body, warnings := buildBody(t, "gpt-5-nano", provider.CallOptions{
+		body, warnings := buildBody(t, "gpt-5-chat-latest", provider.CallOptions{
 			Prompt:          []provider.Message{provider.UserText("hi")},
 			ProviderOptions: withOpenAIOptions(OpenAIResponsesOptions{ServiceTier: "fast"}),
 		})
