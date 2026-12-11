@@ -42,10 +42,11 @@ GitHub API reads request connection closure: synchronous library validation can
 otherwise leave a server-closed pooled socket pending in the client event loop,
 causing the final metadata reread to fail. This adds no retries or write access.
 
-Discovery uses release-please **17.6.0** `Manifest.buildReleases()` with a frozen,
-fully paginated merged-PR iterator. It does not inherit the upstream 200-PR scan
-limit or call `createReleases()`. Main/config changes during discovery abort the
-run without an approved subset. Candidates arriving afterward require another run.
+Discovery uses the locked release-please `Manifest.buildReleases()` with a
+frozen, fully paginated merged-PR iterator. It does not inherit the upstream
+200-PR scan limit or call `createReleases()`. Main/config changes during discovery
+abort the run without an approved subset. Candidates arriving afterward require
+another run.
 Labels aid discovery but do not authorize a release. Duplicate component/tag claims
 are blocked. The report includes `publicationEnabled: false`, the trusted tooling
 revision and one approved/blocked result per frozen candidate. Blocked selections
