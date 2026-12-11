@@ -44,7 +44,7 @@ A supported stack-catalog or BYOK custom endpoint SHALL be allowed when it match
 - **THEN** it SHALL NOT match
 
 #### Scenario: Dot segments and encoded separators
-- **WHEN** an endpoint's path holds a backslash or a segment that decodes to `.`, `..` or a value containing `/`, `\\`, `%` or `;`, such as `https://llm.corp.example/v1/../admin`, `.../v1/..%2fadmin`, `.../v1/..%5cadmin`, `.../v1/%252e%252e/admin` or `.../v1/..;/admin`
+- **WHEN** an endpoint's path holds a backslash or a segment that decodes to `.`, `..` or a value containing `/`, `\`, `%` or `;`, such as `https://llm.corp.example/v1/../admin`, `.../v1/..%2fadmin`, `.../v1/..%5cadmin`, `.../v1/%252e%252e/admin` or `.../v1/..;/admin`
 - **THEN** it SHALL be refused as malformed, whatever the list holds, because the provider SDKs decode the path and resolve dot segments when they join their own path, and some servers strip `;` path parameters before resolving them
 
 #### Scenario: Non-ASCII host
