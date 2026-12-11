@@ -151,7 +151,7 @@ The `convertTools()` function SHALL NOT extract `AnthropicToolOptions` or `Input
 
 ### Requirement: Beta header auto-detection
 
-convertTools SHALL return required betas with tools/warnings. Any function tool with explicitly empty InputExamples or a successfully converted example, or with non-nil AllowedCallers, SHALL select advanced-tool-use-2025-11-20. The caller SHALL merge/deduplicate these with AnthropicOptions.Betas in the anthropic-beta header.
+convertTools SHALL return required betas with tools/warnings. Any function tool with explicitly empty InputExamples or a successfully converted example, or with non-nil AllowedCallers, SHALL select advanced-tool-use-2025-11-20. The caller SHALL merge/deduplicate these with AnthropicOptions.AnthropicBeta in the anthropic-beta header.
 
 #### Scenario: Beta auto-detection for inputExamples
 

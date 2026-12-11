@@ -66,7 +66,7 @@ The Anthropic provider SHALL automatically inject the `mcp-client-2025-04-04` be
 
 #### Scenario: Beta header not duplicated
 
-- **WHEN** `AnthropicOptions` contains MCP servers AND `Betas` already includes `"mcp-client-2025-04-04"`
+- **WHEN** `AnthropicOptions` contains MCP servers AND `AnthropicBeta` already includes `"mcp-client-2025-04-04"`
 - **THEN** `applyProviderOptions()` does NOT add a duplicate entry
 
 ### Requirement: mcp_tool_use streaming

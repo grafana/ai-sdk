@@ -168,7 +168,7 @@ func TestNew_MessagesRequestTarget(t *testing.T) {
 				opts := provider.CallOptions{
 					Prompt:          []provider.Message{provider.UserText("hello")},
 					MaxOutputTokens: &maxTokens,
-					ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{Betas: tc.betas}),
+					ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{AnthropicBeta: tc.betas}),
 				}
 				var err error
 				if stream {
@@ -302,7 +302,7 @@ func TestNew_ToolResultFileReferencesReachNativeTransport(t *testing.T) {
 				{reference("image/png", `{"anthropic":"file_img"}`)},
 				{reference("application/pdf", `{"anthropic":"file_pdf"}`)},
 			},
-			providerOptions: makeProviderOpts(`{"betas":["files-api-2025-04-14"]}`),
+			providerOptions: makeProviderOpts(`{"anthropicBeta":["files-api-2025-04-14"]}`),
 			wantContent: []string{
 				`[{"type":"image","source":{"type":"file","file_id":"file_img"}}]`,
 				`[{"type":"document","source":{"type":"file","file_id":"file_pdf"}}]`,

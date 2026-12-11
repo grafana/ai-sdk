@@ -193,8 +193,8 @@ func TestSafeguardsRequest(t *testing.T) {
 		{name: "round trip", options: roundTrip(provider.BuildProviderOptions(AnthropicOptions{Safeguards: []AnthropicSafeguard{{Type: AnthropicSafeguardDangerousToolUse, ClassifierContext: &classifierContext}}})), wantSafeguards: `[{"type":"dangerous_tool_use","classifier_context":{"v":1,"nested":{"values":[true,null]}}}]`, wantBeta: 1},
 		{name: "empty context round trip", options: roundTrip(provider.BuildProviderOptions(AnthropicOptions{Safeguards: []AnthropicSafeguard{{Type: AnthropicSafeguardDangerousToolUse, ClassifierContext: &empty}}})), wantSafeguards: `[{"type":"dangerous_tool_use","classifier_context":{}}]`, wantBeta: 1},
 		{name: "absent context", options: provider.BuildProviderOptions(AnthropicOptions{Safeguards: []AnthropicSafeguard{{Type: AnthropicSafeguardDangerousToolUse}}}), wantSafeguards: `[{"type":"dangerous_tool_use"}]`, wantBeta: 1},
-		{name: "deduplicated beta", options: provider.BuildProviderOptions(AnthropicOptions{Betas: []string{"other-beta", "dangerous-tool-use-2026-09-03"}, Safeguards: []AnthropicSafeguard{{Type: AnthropicSafeguardDangerousToolUse}}}), wantSafeguards: `[{"type":"dangerous_tool_use"}]`, wantBeta: 1, wantOtherBeta: true},
-		{name: "explicit beta without safeguards", options: provider.BuildProviderOptions(AnthropicOptions{Betas: []string{"dangerous-tool-use-2026-09-03"}}), wantBeta: 1},
+		{name: "deduplicated beta", options: provider.BuildProviderOptions(AnthropicOptions{AnthropicBeta: []string{"other-beta", "dangerous-tool-use-2026-09-03"}, Safeguards: []AnthropicSafeguard{{Type: AnthropicSafeguardDangerousToolUse}}}), wantSafeguards: `[{"type":"dangerous_tool_use"}]`, wantBeta: 1, wantOtherBeta: true},
+		{name: "explicit beta without safeguards", options: provider.BuildProviderOptions(AnthropicOptions{AnthropicBeta: []string{"dangerous-tool-use-2026-09-03"}}), wantBeta: 1},
 		{name: "raw null safeguards", options: raw(`{"safeguards":null}`), invalid: true},
 		{name: "raw null context", options: raw(`{"safeguards":[{"type":"dangerous_tool_use","classifierContext":null}]}`), invalid: true},
 		{name: "typed nil context map", options: provider.BuildProviderOptions(AnthropicOptions{Safeguards: []AnthropicSafeguard{{Type: AnthropicSafeguardDangerousToolUse, ClassifierContext: &nilContext}}}), invalid: true},
@@ -580,7 +580,7 @@ func TestWebTool_HTTPBetaHeaders(t *testing.T) {
 						betas = append(betas, tc.beta)
 					}
 					maxTokens := 1024
-					opts := provider.CallOptions{MaxOutputTokens: &maxTokens, Prompt: []provider.Message{provider.UserText("hello")}, Tools: []provider.Tool{{Type: provider.ToolTypeProvider, ID: tc.id, Name: "web"}}, ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{Betas: betas})}
+					opts := provider.CallOptions{MaxOutputTokens: &maxTokens, Prompt: []provider.Message{provider.UserText("hello")}, Tools: []provider.Tool{{Type: provider.ToolTypeProvider, ID: tc.id, Name: "web"}}, ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{AnthropicBeta: betas})}
 					if stream {
 						_, err := m.DoStream(context.Background(), opts)
 						require.Error(t, err)
@@ -1846,7 +1846,7 @@ func TestBuildParams_VertexExplicitStructuredOutputBeta(t *testing.T) {
 				}},
 				ResponseFormat: tc.responseFormat,
 				ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{
-					Betas:                []string{"structured-outputs-2025-11-13"},
+					AnthropicBeta:        []string{"structured-outputs-2025-11-13"},
 					StructuredOutputMode: tc.mode,
 				}),
 			}, false, vertexProviderCapabilities)
@@ -2109,7 +2109,7 @@ func TestBuildParams_ProviderOptions_DisabledThinking(t *testing.T) {
 func TestBuildParams_ProviderOptions_Betas(t *testing.T) {
 	opts := provider.CallOptions{
 		ProviderOptions: provider.ProviderOptions{
-			"anthropic": provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(`{"betas":["extended-context-1m"]}`)},
+			"anthropic": provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(`{"anthropicBeta":["extended-context-1m"]}`)},
 		},
 	}
 
@@ -2411,7 +2411,7 @@ func TestBuildParams_ResponseFormatWarning_SchemalessJSON(t *testing.T) {
 func TestBuildParams_BetaDeduplication(t *testing.T) {
 	opts := provider.CallOptions{
 		ProviderOptions: provider.ProviderOptions{
-			"anthropic": provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(`{"thinking":{"type":"enabled","budgetTokens":5000},"betas":["interleaved-thinking-2025-05-14","other-beta"]}`)},
+			"anthropic": provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(`{"thinking":{"type":"enabled","budgetTokens":5000},"anthropicBeta":["interleaved-thinking-2025-05-14","other-beta"]}`)},
 		},
 	}
 
@@ -3471,7 +3471,7 @@ func TestBuildParams_ProviderOptions_MCPServers(t *testing.T) {
 			ProviderOptions: provider.ProviderOptions{
 				"anthropic": provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(`{
 					"mcpServers": [{"name": "s", "url": "https://example.com"}],
-					"betas": ["mcp-client-2025-04-04"]
+					"anthropicBeta": ["mcp-client-2025-04-04"]
 				}`)},
 			},
 		}

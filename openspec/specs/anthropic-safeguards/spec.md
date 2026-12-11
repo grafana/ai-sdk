@@ -56,7 +56,7 @@ Valid non-null unary `safeguard_results` SHALL appear only at `GenerateResult.Pr
 
 ### Requirement: Anthropic safeguard opt-in beta and null handling
 
-Nonempty safeguards SHALL add `dangerous-tool-use-2026-09-03` to anthropic-beta exactly once, even when explicitly supplied. Absent/empty safeguards SHALL add neither field nor beta automatically. Explicit JSON safeguards:null SHALL fail before HTTP, matching registered upstream optional-array schema. Explicit caller Betas SHALL be honored independently.
+Nonempty safeguards SHALL add `dangerous-tool-use-2026-09-03` to anthropic-beta exactly once, even when explicitly supplied. Absent/empty safeguards SHALL add neither field nor beta automatically. Explicit JSON safeguards:null SHALL fail before HTTP, matching registered upstream optional-array schema. Explicit caller AnthropicBeta SHALL be honored independently.
 
 #### Scenario: Anthropic safeguard opt-in beta and null handling
 

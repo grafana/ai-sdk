@@ -79,7 +79,7 @@ func TestModel_VertexRequestTarget(t *testing.T) {
 						MaxOutputTokens: &maxTokens,
 						Prompt:          []provider.Message{provider.UserText("hi")},
 						Headers:         map[string]string{"anthropic-beta": "call-beta"},
-						ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{Betas: []string{"feature-beta"}}),
+						ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{AnthropicBeta: []string{"feature-beta"}}),
 					}
 					if op.streaming {
 						result, err := m.DoStream(t.Context(), call)

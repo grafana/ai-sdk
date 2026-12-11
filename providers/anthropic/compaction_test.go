@@ -38,7 +38,7 @@ func TestModel_CompactionRequest(t *testing.T) {
 		{name: "typed without instructions", opts: provider.BuildProviderOptions(AnthropicOptions{Compaction: &CompactionConfig{Type: CompactionSummarize}}), want: `{"type":"summarize"}`, beta: compactionTestBeta},
 		{name: "invalid typed config", opts: provider.BuildProviderOptions(AnthropicOptions{Compaction: &CompactionConfig{}}), err: "compaction.type"},
 		{name: "with instructions", opts: makeProviderOpts(`{"compaction":{"type":"summarize","instructions":"Keep decisions."}}`), want: `{"type":"summarize","instructions":"Keep decisions."}`, beta: compactionTestBeta},
-		{name: "empty instructions", opts: makeProviderOpts(`{"compaction":{"type":"summarize","instructions":""},"betas":["compact-2026-09-04","other-beta"]}`), want: `{"type":"summarize","instructions":""}`, beta: compactionTestBeta + ",other-beta"},
+		{name: "empty instructions", opts: makeProviderOpts(`{"compaction":{"type":"summarize","instructions":""},"anthropicBeta":["compact-2026-09-04","other-beta"]}`), want: `{"type":"summarize","instructions":""}`, beta: compactionTestBeta + ",other-beta"},
 		{name: "invalid type", opts: makeProviderOpts(`{"compaction":{"type":"threshold"}}`), err: "compaction.type"},
 		{name: "missing type", opts: makeProviderOpts(`{"compaction":{}}`), err: "compaction.type"},
 		{name: "null compaction", opts: makeProviderOpts(`{"compaction":null}`), err: "compaction"},
