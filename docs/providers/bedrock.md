@@ -157,6 +157,13 @@ explicit effort is available.
 On gpt-oss, portable `none` maps to `low` with a warning. Other OpenAI models
 receive `none` unchanged. Nova 2 Lite adds no effort for portable `none`.
 
+Amazon Ergo 1.0 sends portable effort under `reasoning.effort`, preserving
+other reasoning fields such as `summary`. It maps `none` and `minimal` to
+`low` with a compatibility warning and keeps `low` through `max` unchanged.
+Ergo requests omit temperature, topP and stop sequences with unsupported
+warnings. The same behavior applies to inference-profile ARNs containing
+`amazon.ergo-1.0`; no effort is added when reasoning is unset.
+
 Cache points can be set on a message or on a single content part, and remain
 attached only when that message or part contributes content to the Converse
 request. When no prepared tools are active, tool calls and results
