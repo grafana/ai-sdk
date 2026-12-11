@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/metric"
@@ -179,7 +181,10 @@ func (e safeTraceExporter) ExportSpans(ctx context.Context, spans []sdktrace.Rea
 	return exportError(e.SpanExporter.ExportSpans(ctx, spans))
 }
 
-type safeMetricExporter struct{ sdkmetric.Exporter }
+type safeMetricExporter struct {
+	sdkmetric.Exporter
+	writerResource *resource.Resource
+}
 
 func (e safeMetricExporter) Export(ctx context.Context, data *metricdata.ResourceMetrics) error {
 	if len(data.ScopeMetrics) == 0 {
@@ -187,7 +192,7 @@ func (e safeMetricExporter) Export(ctx context.Context, data *metricdata.Resourc
 	}
 	// The metric SDK merges process environment attributes into its resource.
 	projected := *data
-	projected.Resource = resource.Empty()
+	projected.Resource = e.writerResource
 	return exportError(e.Exporter.Export(ctx, &projected))
 }
 
@@ -237,6 +242,15 @@ func (f otlpFactories) metrics(ctx context.Context, target ExportTarget, gate *E
 	if err != nil {
 		return Resource[MetricPipeline]{}, err
 	}
+	writerID, err := uuid.NewRandom()
+	if err != nil {
+		transport.CloseIdleConnections()
+		return Resource[MetricPipeline]{}, ErrBuild
+	}
+	writerResource := resource.NewSchemaless(
+		attribute.String("service.name", "grafana-ai-gateway"),
+		attribute.String("service.instance.id", writerID.String()),
+	)
 	exporter, err := otlpmetrichttp.New(ctx,
 		otlpmetrichttp.WithEndpointURL(target.Destination.Endpoint),
 		otlpmetrichttp.WithHTTPClient(client), otlpmetrichttp.WithCompression(otlpmetrichttp.NoCompression),
@@ -249,10 +263,10 @@ func (f otlpFactories) metrics(ctx context.Context, target ExportTarget, gate *E
 		transport.CloseIdleConnections()
 		return Resource[MetricPipeline]{}, ErrBuild
 	}
-	reader := sdkmetric.NewPeriodicReader(safeMetricExporter{exporter},
+	reader := sdkmetric.NewPeriodicReader(safeMetricExporter{Exporter: exporter, writerResource: writerResource},
 		sdkmetric.WithInterval(metricInterval), sdkmetric.WithTimeout(otlpExportTimeout))
 	provider := sdkmetric.NewMeterProvider(
-		sdkmetric.WithResource(resource.Empty()), sdkmetric.WithReader(reader),
+		sdkmetric.WithResource(writerResource), sdkmetric.WithReader(reader),
 		sdkmetric.WithView(customerMetricView), sdkmetric.WithCardinalityLimit(customerMetricCardinality),
 		sdkmetric.WithExemplarFilter(exemplar.AlwaysOffFilter))
 	counters, err := newCatalogCounters(provider.Meter(CustomerTraceScope))
