@@ -258,6 +258,54 @@ from the checkout and uses the same pinned Grafana image as the plugin
 end-to-end tests; it is not a prerequisite of plugin package validation.
 Existing direct parity commands remain unchanged.
 
+## Recorded mounted Chat conformance
+
+The first inbound profile checks one streaming text exchange through a built
+Gateway plugin under the platform test host. Its checked-in case is a fresh
+OpenAI acquisition made by the pinned official Node SDK, not an adaptation of
+a ProviderWire fixture. Review and replay need no provider credentials:
+
+```bash
+CONFORMANCE_PROFILE=openai-chat CONFORMANCE_CHECK=1 mise run generate-conformance
+mise run gateway-conformance -- --lane inbound
+mise run gateway-conformance -- --row inbound/openai-compatible/recorded/chat-text/openai-chat-completions/openai-node
+```
+
+The full inbound lane runs pinned Go and Node clients. An exact rerun reports
+filtered coverage. Reports include the candidate checkout/build and separate
+SDK and native HTTP evidence. ProviderWire uses its existing suite, fixtures
+and oracle; the legacy Chat task remains required.
+
+Add an ordinary case by declaring `config.yaml` in a new directory under
+`testdata/inbound/openai-compatible/recorded/`. The supported profile takes
+one public text prompt and streams usage; it does not require case-specific
+code or a separate registry. With approved credentials and a fresh directory,
+use the existing recorder with an explicit profile and exact selector:
+
+```bash
+mise run record-conformance -- --profile openai-chat --scenario openai-compatible/recorded/<new-case>
+CONFORMANCE_PROFILE=openai-chat SCENARIO=openai-compatible/recorded/<new-case> mise run generate-conformance
+```
+
+Replace `<new-case>` with the new case name. Do not rerecord the supplied
+`chat-text` case to review it. The recorder permits one bounded authenticated
+HTTPS request, validates the complete provider stream and publishes its
+native `input.sse`, sanitized `recorded-requests.jsonl`, observed
+`recorded-sdk.json`, and digest-bound `recording.json` as one fixture family.
+Use only approved public prompts. Local sensitive-content screening runs
+before forwarding and before publication; pattern checks are not a guarantee
+against arbitrary personal data. Offline generation sends the declared
+request through the pinned SDK to
+loopback replay, validates it against those immutable files, and writes only
+`expected-inbound-chat.json`. Mounted replay reads and compares; it does not
+regenerate evidence. `CONFORMANCE_CHECK=1` verifies without writing.
+
+The supplied `chat-text` case keeps its original `input.chunks.txt` capture.
+It replays recorded events, not the original SSE framing. New `input.sse`
+recordings preserve the native SSE entity, not timing, disconnects or transport
+faults. The profile does not cover unary, tool continuation, cross-dialect
+translation, or live Gateway use.
+
 ## Structure
 
 ```text
