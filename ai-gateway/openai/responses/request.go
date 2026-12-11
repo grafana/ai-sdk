@@ -178,6 +178,8 @@ type mappedRequest struct {
 	toolRefs         map[string]toolRef
 	pairNames        map[toolRef]string
 	unsupported      []string
+	replays          map[string]envelope
+	served           *servedTarget
 	jsonOutput       bool
 	strictOutput     bool
 	reasoningSummary string
@@ -264,7 +266,8 @@ func mapRequest(data []byte) (mappedRequest, error) {
 	if err := r.mapTools(); err != nil {
 		return r, err
 	}
-	prompt, err := mapInput(r.Input, r.pairNames)
+	r.served = &servedTarget{}
+	prompt, err := r.mapInput()
 	if err != nil {
 		return r, err
 	}
@@ -275,7 +278,8 @@ func mapRequest(data []byte) (mappedRequest, error) {
 	return r, nil
 }
 
-func mapInput(raw json.RawMessage, pairNames map[toolRef]string) ([]provider.Message, error) {
+func (r *mappedRequest) mapInput() ([]provider.Message, error) {
+	raw, pairNames := r.Input, r.pairNames
 	var text string
 	if !present(raw) {
 		return nil, errRequest
@@ -297,12 +301,16 @@ func mapInput(raw json.RawMessage, pairNames map[toolRef]string) ([]provider.Mes
 		}
 		prompt = append(prompt, provider.Message{Role: provider.RoleAssistant, Content: []provider.ContentPart{part}})
 	}
+	var pending *envelope
 	for _, rawItem := range items {
 		var head struct {
 			Type itemType `json:"type"`
 		}
 		if json.Unmarshal(rawItem, &head) != nil {
 			return nil, errRequest
+		}
+		if head.Type != itemReasoning && head.Type != itemFunctionCall {
+			pending = nil
 		}
 		switch head.Type {
 		case "", itemMessage:
@@ -342,6 +350,13 @@ func mapInput(raw json.RawMessage, pairNames map[toolRef]string) ([]provider.Mes
 				name = flat
 			}
 			calls[c.CallID] = name
+			if pending != nil {
+				if r.replays == nil {
+					r.replays = map[string]envelope{}
+				}
+				r.replays[c.CallID] = *pending
+				pending = nil
+			}
 			appendAssistant(provider.ToolCallPart(c.CallID, name, json.RawMessage(c.Arguments)))
 		case itemFunctionCallOutput:
 			var o functionCallOutputItem
@@ -367,6 +382,14 @@ func mapInput(raw json.RawMessage, pairNames map[toolRef]string) ([]provider.Mes
 			for _, s := range reasoning.Summary {
 				if s.Type != partSummaryText {
 					return nil, errRequest
+				}
+			}
+			pending = nil
+			if v := reasoning.EncryptedContent; v != nil && *v != "" {
+				if env, ok := openEnvelope(*v); ok {
+					pending = &env
+				} else {
+					r.noteUnsupported(featureReasoningDropped)
 				}
 			}
 		default:

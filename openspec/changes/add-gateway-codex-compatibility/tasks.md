@@ -16,13 +16,13 @@
 - [x] 3.2 Build the deterministic flat name map (length, characters, collisions, top-level names) and use it for tool declarations and replayed calls
 - [x] 3.3 Return calls from flat tools as `function_call` with `namespace` and original `name` in the added, done and terminal items, in streaming and unary output
 - [x] 3.4 Fail the stream as invalid provider output when a provider call names no declared tool
-- [x] 3.5 Add tests for long names, collisions, an unknown pair and a multi_agent_v1 round trip, and check that the flat names are identical across two requests
+- [x] 3.5 Add tests for long names, collisions, an unknown pair and a multi_agent_v1 round trip, and check that the same declared tools flatten to the same names
 
 ## 4. Reasoning envelope
 
-- [ ] 4.1 Encode reasoning parts and metadata into the versioned envelope on output items, with the `rs_` item id
-- [ ] 4.2 Decode and restore a replayed reasoning item only for the same provider type and model; drop and count every other case, including oversized and malformed values
-- [ ] 4.3 Add tests for same model, fallback model change, forged value and size limit; confirm the dropped case does not fail the request
+- [x] 4.1 Encode reasoning parts and metadata into the versioned envelope on output items, with the `rs_` item id
+- [x] 4.2 Decode and restore a replayed reasoning item only for the same provider type and model; drop and count every other case, including oversized and malformed values
+- [x] 4.3 Add tests for same model, fallback model change, forged value and size limit; confirm the dropped case does not fail the request
 
 ## 5. Docs and evidence
 

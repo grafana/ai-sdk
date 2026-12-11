@@ -89,6 +89,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			h.unsupported(req.Context(), feature)
 		}
 	}
+	if h.unsupported != nil {
+		defer func() {
+			if r.served.wasDropped() {
+				h.unsupported(req.Context(), featureReasoningDropped)
+			}
+		}()
+	}
 	call, err := h.runtime.Call(req.Context(), r.Model, r.options, execution.WithTranslator(translator(r)))
 	if err != nil {
 		if req.Context().Err() == context.Canceled {

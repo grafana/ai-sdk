@@ -110,7 +110,7 @@ func (telemetry *Telemetry) ObserveInferenceTermination(ctx context.Context, rea
 // ObserveUnsupportedFeature counts an accepted and ignored client feature;
 // any value outside the fixed set is recorded as "other".
 func (telemetry *Telemetry) ObserveUnsupportedFeature(_ context.Context, feature string) {
-	if feature != "web_search" {
+	if feature != "web_search" && feature != "reasoning_replay_dropped" {
 		feature = "other"
 	}
 	telemetry.unsupportedFeatures.WithLabelValues(feature).Inc()

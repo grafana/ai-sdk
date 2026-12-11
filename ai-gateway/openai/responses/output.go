@@ -63,6 +63,10 @@ type reasoningOutput struct {
 	ID      string        `json:"id"`
 	Type    itemType      `json:"type"`
 	Summary []summaryPart `json:"summary"`
+	// EncryptedContent is the reasoning envelope, set when a part carries
+	// provider metadata.
+	EncryptedContent *string `json:"encrypted_content,omitempty"`
+	parts            []envelopePart
 }
 
 type usage struct {
@@ -261,6 +265,9 @@ func mapGenerate(result *provider.GenerateResult, r mappedRequest, out *response
 			if p.Text != "" {
 				item.Summary = append(item.Summary, summaryPart{Type: partSummaryText, Text: p.Text})
 			}
+			part := envelopePart{Text: p.Text}
+			part.mergeMeta(p.ProviderMetadata)
+			item.parts = append(item.parts, part)
 		case provider.ContentToolCall:
 			arguments := string(p.Input)
 			if p.ProviderExecuted || boolValue(p.Dynamic) || boolValue(p.Preliminary) || used[p.ToolCallID] || validateCall(p.ToolCallID, p.ToolName, arguments, r) != nil {
@@ -277,6 +284,11 @@ func mapGenerate(result *provider.GenerateResult, r mappedRequest, out *response
 	}
 	if err := validateFinish(r, result.FinishReason, calls, text.String()); err != nil {
 		return err
+	}
+	for _, item := range out.Output {
+		if item, ok := item.(*reasoningOutput); ok {
+			item.EncryptedContent = r.served.seal(item.parts)
+		}
 	}
 	out.Usage, err = mapUsage(result.Usage)
 	if err != nil {

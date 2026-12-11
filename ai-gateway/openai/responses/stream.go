@@ -69,6 +69,8 @@ type reasoningState struct {
 	// reasoningBlockNoSummary until its first non-empty delta.
 	blocks    map[string]int
 	summaries []*strings.Builder
+	parts     map[string]*envelopePart
+	order     []string
 }
 
 // encoder turns provider stream parts into Responses events. Every event it
@@ -151,6 +153,11 @@ func (e *encoder) closeReasoning() error {
 			return errOutput
 		}
 	}
+	parts := make([]envelopePart, 0, len(s.order))
+	for _, id := range s.order {
+		parts = append(parts, *s.parts[id])
+	}
+	s.item.EncryptedContent = e.r.served.seal(parts)
 	e.add(event{Type: eventItemDone, OutputIndex: ptr(s.index), Item: clone(s.item)})
 	e.reasoning = nil
 	return nil
@@ -184,6 +191,13 @@ func (e *encoder) consume(p provider.StreamPart) error {
 			return errOutput
 		}
 		e.reasoning.blocks[p.ID] = reasoningBlockNoSummary
+		part := &envelopePart{}
+		part.mergeMeta(p.ProviderMetadata)
+		if e.reasoning.parts == nil {
+			e.reasoning.parts = map[string]*envelopePart{}
+		}
+		e.reasoning.parts[p.ID] = part
+		e.reasoning.order = append(e.reasoning.order, p.ID)
 		return nil
 	case provider.PartReasoningDelta:
 		s := e.reasoning
@@ -194,6 +208,9 @@ func (e *encoder) consume(p provider.StreamPart) error {
 		if !ok || summary == reasoningBlockClosed {
 			return errOutput
 		}
+		part := s.parts[p.ID]
+		part.Text += p.Delta
+		part.mergeMeta(p.ProviderMetadata)
 		if p.Delta == "" {
 			return nil
 		}
@@ -217,6 +234,7 @@ func (e *encoder) consume(p provider.StreamPart) error {
 			return errOutput
 		}
 		s.blocks[p.ID] = reasoningBlockClosed
+		s.parts[p.ID].mergeMeta(p.ProviderMetadata)
 		if summary >= 0 {
 			s.item.Summary[summary].Text = s.summaries[summary].String()
 			part := s.item.Summary[summary]

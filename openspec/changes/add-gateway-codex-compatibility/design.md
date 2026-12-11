@@ -23,7 +23,7 @@ Alternative: refuse and require `web_search = "disabled"`. Rejected because the 
 
 ### Namespace tools are flattened with a deterministic name map
 
-Each nested function becomes a provider tool named `<namespace>__<name>` when that fits the provider limit (64 characters, letters, digits, `_` and `-`). A longer or colliding name is shortened and gets a short hash of the pair, which keeps the name the same across requests. The map is built per request from the declared tools, which Codex resends in full on every turn, so the Gateway keeps no state. On output, the call is returned with the original `namespace` and `name`. On replay, `(namespace, name)` is looked up in the same map. A top-level function whose name equals a flat name is renamed by the same hash rule on the namespaced side, never the top-level side.
+Each nested function becomes a provider tool named `<namespace>__<name>` when that fits the provider limit (64 characters, letters, digits, `_` and `-`). A longer or colliding name is shortened and gets a short hash of the pair, which keeps the name the same whenever the same tools are declared. The map is built per request from the declared tools, which Codex resends in full on every turn, so the Gateway keeps no state. On output, the call is returned with the original `namespace` and `name`. On replay, `(namespace, name)` is looked up in the same map. A top-level function whose name equals a flat name is renamed by the same hash rule on the namespaced side, never the top-level side.
 
 Alternative: drop namespace tools. Rejected because MCP tools and sub-agents would disappear silently.
 
