@@ -1,8 +1,9 @@
 # Grafana AI Gateway
 
 Grafana AI Gateway is a Grafana app that gives your applications one API for
-models from Anthropic, Amazon Bedrock Converse, OpenAI and OpenAI-compatible providers. You publish
-models under stable names, with aliases and fallbacks, and keep provider keys
+models from Anthropic, Amazon Bedrock Converse, Microsoft Foundry, OpenAI and
+OpenAI-compatible providers. You publish models under stable names, with aliases
+and fallbacks, and keep provider keys
 in Grafana's configuration. Applications call the Gateway through your Grafana
 instance with a Grafana credential, using the
 [Go client](../docs/providers/grafana-gateway.md) or the Vercel AI SDK Gateway
@@ -142,6 +143,15 @@ a model does not have to appear in discovery to be callable.
 Operator Bedrock Converse routes use the deployment's AWS workload credentials.
 See [Bedrock configuration and IAM prerequisites](../docs/providers/grafana-gateway.md#configure-an-operator-bedrock-model).
 Saved stack catalogs instead use their own [saved Bedrock credentials](docs/model-catalog.md#save-a-bedrock-provider-through-the-resource-api).
+
+### Configure Claude on Microsoft Foundry
+
+Add a named `azure-foundry` instance with an HTTPS `baseURL` and an
+`apiKeyEnv` reference. Listed primary or fallback targets specify both the
+canonical Claude `model` and its Foundry `deployment` name. See
+[Foundry configuration and limits](../docs/providers/grafana-gateway.md#configure-claude-on-microsoft-foundry).
+Foundry is operator-only and API-key-only; it does not support unlisted
+models, Entra identity, request BYOK, or saved stack catalogs.
 
 ### Allow Anthropic server-side fallbacks
 

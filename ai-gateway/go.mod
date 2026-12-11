@@ -20,6 +20,7 @@ require (
 	github.com/grafana/ai-sdk/middleware/logger v0.1.0-alpha.2
 	github.com/grafana/ai-sdk/middleware/prometheus v0.1.0-alpha.2
 	github.com/grafana/ai-sdk/providers/anthropic v0.1.0-alpha.3
+	github.com/grafana/ai-sdk/providers/azure v0.1.0-alpha.1
 	github.com/grafana/ai-sdk/providers/bedrock v0.1.0-alpha.2
 	github.com/grafana/ai-sdk/providers/grafana v0.1.0-alpha.2
 	github.com/grafana/ai-sdk/providers/openai v0.1.0-alpha.2
@@ -47,6 +48,7 @@ require (
 	go.opentelemetry.io/otel/trace v1.47.0
 	go.opentelemetry.io/proto/otlp v1.11.1
 	go.yaml.in/yaml/v4 v4.0.0
+	golang.org/x/net v0.63.0
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
@@ -186,7 +188,6 @@ require (
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4 // indirect
-	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
@@ -219,6 +220,8 @@ replace github.com/grafana/ai-sdk/middleware/logger => ../middleware/logger
 replace github.com/grafana/ai-sdk/middleware/prometheus => ../middleware/prometheus
 
 replace github.com/grafana/ai-sdk/providers/anthropic => ../providers/anthropic
+
+replace github.com/grafana/ai-sdk/providers/azure => ../providers/azure
 
 replace github.com/grafana/ai-sdk/providers/grafana => ../providers/grafana
 
