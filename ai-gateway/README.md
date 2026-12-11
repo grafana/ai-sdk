@@ -524,18 +524,25 @@ limit, so that the Go runtime frees memory before the container runs out.
 
 ## Develop locally
 
-From the repository root, build the plugin and start Grafana on
-<http://localhost:3000> with a development catalog:
+From the repository root, build the plugin:
 
 ```bash
 mise run build-ai-gateway-plugin
-export ANTHROPIC_API_KEY=...        # optional; needed only to call models
-pnpm --filter ./ai-gateway server
 ```
 
-Grafana runs the nightly image that the end-to-end tests use, pinned by digest
-in `docker-compose.yaml`, because the plugin needs features that only recent
-nightlies have. Set `GRAFANA_VERSION` to another tag to try it.
+Then choose which Grafana to run with the development catalog:
+
+- **OSS (default):** Run `mise run serve-ai-gateway` and open
+  <http://localhost:3000>. This uses the same pinned nightly as the end-to-end
+  tests. Set `GRAFANA_VERSION` to try another tag.
+- **Enterprise:** Set `GRAFANA_LICENSE_TOKEN` to your Grafana Enterprise license
+  in the environment, then run `mise run serve-ai-gateway-enterprise`. The task
+  reads the root URL from the license; open that URL in your browser. Use a
+  license for your local Grafana instance. Do not commit the license or put it
+  in command arguments.
+
+Both tasks use the same ports. Stop the running stack before switching.
+Set `ANTHROPIC_API_KEY` if you want to call models.
 
 Any Anthropic API key works. Create one with your own Anthropic account or
 organization; this repository does not provide one. The automated tests use a
@@ -550,7 +557,8 @@ Then work from `ai-gateway/`:
 | `provisioning/grafana.ini` or `provisioning/aigateway/models.yaml` | `docker compose restart grafana` |
 
 The Gateway refuses Grafana's anonymous sign-in. Create a service account token
-to call it:
+to call it. For Enterprise, replace `http://localhost:3000` with the licensed
+root URL without the final slash:
 
 ```bash
 grafana=http://localhost:3000
