@@ -72,6 +72,16 @@ func writeError(w http.ResponseWriter, status int, param string) {
 	_, _ = w.Write(b)
 }
 
+// writeClientModeError writes the fixed refusal for a request shape the codec
+// does not support, which tells an operator why the request failed without
+// echoing any of it.
+func writeClientModeError(w http.ResponseWriter) {
+	b, _ := json.Marshal(errorEnvelope{apiError{"client request mode is not supported", "invalid_request_error", nil, "unsupported_client_mode"}})
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, _ = w.Write(b)
+}
+
 func categoryStatus(category execution.Category) int {
 	switch category {
 	case execution.CategoryInvalidRequest, execution.CategoryBYOKCredentials, execution.CategoryBYOKSelector, execution.CategoryGatewayControl:

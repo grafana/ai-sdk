@@ -42,7 +42,21 @@ type functionCallOutput struct {
 	Status    status   `json:"status"`
 	CallID    string   `json:"call_id"`
 	Name      string   `json:"name"`
+	Namespace *string  `json:"namespace,omitempty"`
 	Arguments string   `json:"arguments"`
+
+	// flat is the provider-facing tool name; Name and Namespace are the
+	// client's.
+	flat string
+}
+
+// clientTool returns the name and namespace the client declared for a
+// provider-facing tool name.
+func (r mappedRequest) clientTool(flat string) (string, *string) {
+	if ref, ok := r.toolRefs[flat]; ok {
+		return ref.name, ptr(ref.namespace)
+	}
+	return flat, nil
 }
 
 type reasoningOutput struct {
@@ -185,7 +199,7 @@ func validateFinish(r mappedRequest, f provider.FinishReason, calls []functionCa
 	partial := f.Unified == provider.FinishReasonLength || f.Unified == provider.FinishReasonContentFilter
 	if !partial {
 		for _, call := range calls {
-			if validateArguments(call.Name, call.Arguments, r) != nil {
+			if validateArguments(call.flat, call.Arguments, r) != nil {
 				return errOutput
 			}
 		}
@@ -253,7 +267,8 @@ func mapGenerate(result *provider.GenerateResult, r mappedRequest, out *response
 				return errOutput
 			}
 			used[p.ToolCallID] = true
-			call := functionCallOutput{ID: itemID("fc", out.ID, last+1), Type: itemFunctionCall, Status: statusCompleted, CallID: p.ToolCallID, Name: p.ToolName, Arguments: arguments}
+			name, namespace := r.clientTool(p.ToolName)
+			call := functionCallOutput{ID: itemID("fc", out.ID, last+1), Type: itemFunctionCall, Status: statusCompleted, CallID: p.ToolCallID, Name: name, Namespace: namespace, Arguments: arguments, flat: p.ToolName}
 			calls = append(calls, call)
 			out.Output = append(out.Output, &call)
 		default:

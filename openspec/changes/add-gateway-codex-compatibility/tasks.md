@@ -1,22 +1,22 @@
 ## 1. Provider reasoning metadata
 
-- [ ] 1.1 Check what the Anthropic and OpenAI providers expose for reasoning (text, signature, redacted data) in stream parts and in the prompt content they accept back; record the result in design.md and revisit the envelope decision if a signature cannot round trip
-- [ ] 1.2 Run a thinking-enabled model through the route and record whether reasoning output and replay with tool use work today
+- [x] 1.1 Check what the Anthropic and OpenAI providers expose for reasoning (text, signature, redacted data) in stream parts and in the prompt content they accept back; record the result in design.md and revisit the envelope decision if a signature cannot round trip
+- [x] 1.2 Run a thinking-enabled model through the route and record whether reasoning output and replay with tool use work today
 
 ## 2. web_search and unsupported client mode
 
-- [ ] 2.1 Accept the `web_search` tool and its optional fields, omit it from the provider call, record the unsupported feature warning and counter; refuse a named `tool_choice` that selects it
-- [ ] 2.2 Accept and drop `web_search_call` input items
-- [ ] 2.3 Add the `unsupported_client_mode` fixed error document and answer an `additional_tools` input item with it
-- [ ] 2.4 Add codec tests for each scenario and a handler test that the refusal document is fixed and echoes nothing
+- [x] 2.1 Accept the `web_search` tool and its optional fields, omit it from the provider call, record the unsupported feature warning and counter; refuse a named `tool_choice` that selects it
+- [x] 2.2 Accept and drop `web_search_call` input items
+- [x] 2.3 Add the `unsupported_client_mode` fixed error document and answer an `additional_tools` input item with it
+- [x] 2.4 Add codec tests for each scenario and a handler test that the refusal document is fixed and echoes nothing
 
 ## 3. Namespace tools
 
-- [ ] 3.1 Decode `namespace` tools with nested `function` tools; refuse nested `custom` and other types
-- [ ] 3.2 Build the deterministic flat name map (length, characters, collisions, top-level names) and use it for tool declarations and replayed calls
-- [ ] 3.3 Return calls from flat tools as `function_call` with `namespace` and original `name` in the added, done and terminal items, in streaming and unary output
-- [ ] 3.4 Fail the stream as invalid provider output when a provider call names no declared tool
-- [ ] 3.5 Add tests for long names, collisions, an unknown pair and a multi_agent_v1 round trip, and check that the flat names are identical across two requests
+- [x] 3.1 Decode `namespace` tools with nested `function` tools; refuse nested `custom` and other types
+- [x] 3.2 Build the deterministic flat name map (length, characters, collisions, top-level names) and use it for tool declarations and replayed calls
+- [x] 3.3 Return calls from flat tools as `function_call` with `namespace` and original `name` in the added, done and terminal items, in streaming and unary output
+- [x] 3.4 Fail the stream as invalid provider output when a provider call names no declared tool
+- [x] 3.5 Add tests for long names, collisions, an unknown pair and a multi_agent_v1 round trip, and check that the flat names are identical across two requests
 
 ## 4. Reasoning envelope
 

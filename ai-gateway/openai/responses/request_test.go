@@ -2,6 +2,7 @@ package responses
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
@@ -58,7 +59,7 @@ func TestMapRequest_Accepted(t *testing.T) {
 			assert.Nil(t, r.options.Tools[0].Strict)
 			assert.Equal(t, provider.ToolChoiceAuto, r.options.ToolChoice.Type)
 		}},
-		{"codex item fields", `{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA","detail":"high"}]},{"type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"x"}]},{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"ok","annotations":[]}]},{"type":"function_call","namespace":"ns","call_id":"c1","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":[{"type":"input_text","text":"a"},{"type":"input_text","text":"b"}]}],"tools":[` + weatherTool + `]}`, func(t *testing.T, r mappedRequest) {
+		{"codex item fields", `{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA","detail":"high"}]},{"type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"x"}]},{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"ok","annotations":[]}]},{"type":"function_call","namespace":"","call_id":"c1","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":[{"type":"input_text","text":"a"},{"type":"input_text","text":"b"}]}],"tools":[` + weatherTool + `]}`, func(t *testing.T, r mappedRequest) {
 			assert.Equal(t, []provider.Message{
 				{Role: provider.RoleUser, Content: []provider.ContentPart{provider.FilePart("image/png", provider.Base64DataContent("AAAA"))}},
 				{Role: provider.RoleAssistant, Content: []provider.ContentPart{provider.TextPart("ok"), provider.ToolCallPart("c1", "weather", json.RawMessage(`{}`))}},
@@ -135,7 +136,14 @@ func TestMapRequest_Refused(t *testing.T) {
 		body(`,"instructions":"x"`),
 		body(`,"include":["file_search_call.results"]`),
 		body(`,"client_metadata":"x"`),
-		body(`,"tools":[{"type":"web_search"}]`),
+		body(`,"tools":[{"type":"web_search","name":"x"}]`),
+		body(`,"tools":[{"type":"web_search"}],"tool_choice":{"type":"web_search"}`),
+		body(`,"tools":[{"type":"function","name":"weather","external_web_access":false}]`),
+		body(`,"tools":[{"type":"namespace","name":"ns","tools":[{"type":"custom","name":"apply_patch"}]}]`),
+		body(`,"tools":[{"type":"namespace","name":"ns","tools":[]}]`),
+		body(`,"tools":[{"type":"namespace","name":"ns","tools":[` + weatherTool + `,` + weatherTool + `]}]`),
+		body(`,"tools":[{"type":"namespace","name":"ns","tools":[` + weatherTool + `]}],"tool_choice":{"type":"function","name":"ns__weather"}`),
+		`{"model":"alias","store":false,"input":[{"type":"function_call","namespace":"missing","call_id":"c","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":"x"}]}`,
 		body(`,"tools":[{"type":"custom","name":"apply_patch","format":{"type":"text"}}]`),
 		body(`,"tools":[` + weatherTool + `,` + weatherTool + `]`),
 		body(`,"tool_choice":"required"`),
@@ -193,4 +201,87 @@ func TestTranslator_Targets(t *testing.T) {
 	}
 	_, err = translator(r)(execution.Target{Type: "unknown"}, r.options)
 	require.ErrorIs(t, err, execution.ErrTranslation)
+}
+
+func TestMapRequest_WebSearchAndNamespaces(t *testing.T) {
+	search := `{"type":"web_search","external_web_access":false,"search_content_types":["text","image"]}`
+	spawn := `{"type":"function","name":"spawn_agent","description":"d","strict":false,"parameters":{"type":"object","properties":{"task":{"type":"string"}}}}`
+	agents := `{"type":"namespace","name":"multi_agent_v1","description":"Tools for sub-agents.","tools":[` + spawn + `]}`
+
+	t.Run("web search is not forwarded and is noted", func(t *testing.T) {
+		r, err := mapRequest([]byte(body(`,"tools":[` + search + `,` + weatherTool + `]`)))
+		require.NoError(t, err)
+		require.Len(t, r.options.Tools, 1)
+		assert.Equal(t, "weather", r.options.Tools[0].Name)
+		assert.Equal(t, []string{"web_search"}, r.unsupported)
+	})
+
+	t.Run("only web search declares no provider tools", func(t *testing.T) {
+		r, err := mapRequest([]byte(body(`,"tools":[` + search + `]`)))
+		require.NoError(t, err)
+		assert.Empty(t, r.options.Tools)
+		assert.Nil(t, r.options.ToolChoice)
+		_, err = mapRequest([]byte(body(`,"tools":[` + search + `],"tool_choice":"required"`)))
+		require.ErrorIs(t, err, errRequest)
+	})
+
+	t.Run("web search history is dropped", func(t *testing.T) {
+		r, err := mapRequest([]byte(`{"model":"alias","store":false,"input":[{"role":"user","content":"hi"},{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"x"}},{"role":"user","content":"again"}]}`))
+		require.NoError(t, err)
+		require.Len(t, r.options.Prompt, 2)
+	})
+
+	t.Run("namespaced function is flattened and mapped back", func(t *testing.T) {
+		r, err := mapRequest([]byte(`{"model":"alias","store":false,"tools":[` + agents + `,` + weatherTool + `],"input":[{"role":"user","content":"go"},{"type":"function_call","namespace":"multi_agent_v1","call_id":"c1","name":"spawn_agent","arguments":"{\"task\":\"x\"}"},{"type":"function_call_output","call_id":"c1","output":"done"}]}`))
+		require.NoError(t, err)
+		require.Len(t, r.options.Tools, 2)
+		assert.Equal(t, "multi_agent_v1__spawn_agent", r.options.Tools[0].Name)
+		assert.Equal(t, "weather", r.options.Tools[1].Name)
+		assert.Equal(t, "multi_agent_v1__spawn_agent", r.options.Prompt[1].Content[0].ToolName)
+		name, namespace := r.clientTool("multi_agent_v1__spawn_agent")
+		assert.Equal(t, "spawn_agent", name)
+		assert.Equal(t, "multi_agent_v1", *namespace)
+		name, namespace = r.clientTool("weather")
+		assert.Equal(t, "weather", name)
+		assert.Nil(t, namespace)
+	})
+
+	t.Run("long and colliding names stay valid and unique", func(t *testing.T) {
+		long := strings.Repeat("n", 40)
+		fn := func(name string) string {
+			return `{"type":"function","name":"` + name + `"}`
+		}
+		tools := []string{
+			`{"type":"namespace","name":"` + long + `","tools":[` + fn(strings.Repeat("a", 40)) + `]}`,
+			`{"type":"namespace","name":"a","tools":[` + fn("b__c") + `]}`,
+			`{"type":"namespace","name":"a__b","tools":[` + fn("c") + `]}`,
+			fn("a__b__c"),
+		}
+		r, err := mapRequest([]byte(body(`,"tools":[` + strings.Join(tools, ",") + `]`)))
+		require.NoError(t, err)
+		seen := map[string]bool{}
+		for _, tl := range r.options.Tools {
+			assert.True(t, namePattern.MatchString(tl.Name), tl.Name)
+			assert.False(t, seen[tl.Name], tl.Name)
+			seen[tl.Name] = true
+		}
+		require.Len(t, seen, 4)
+		assert.True(t, seen["a__b__c"], "the top-level function keeps its name")
+		again, err := mapRequest([]byte(body(`,"tools":[` + strings.Join(tools, ",") + `]`)))
+		require.NoError(t, err)
+		assert.Equal(t, r.options.Tools, again.options.Tools, "the same request flattens the same way")
+	})
+
+	t.Run("same pair keeps its name when other tools change", func(t *testing.T) {
+		a, err := mapRequest([]byte(body(`,"tools":[` + agents + `]`)))
+		require.NoError(t, err)
+		b, err := mapRequest([]byte(body(`,"tools":[` + weatherTool + `,` + agents + `]`)))
+		require.NoError(t, err)
+		assert.Equal(t, a.options.Tools[0].Name, b.options.Tools[1].Name)
+	})
+
+	t.Run("responses lite shape has its own refusal", func(t *testing.T) {
+		_, err := mapRequest([]byte(`{"model":"alias","store":false,"input":[{"type":"additional_tools","tools":[]},{"role":"user","content":"hi"}]}`))
+		require.ErrorIs(t, err, errClientMode)
+	})
 }

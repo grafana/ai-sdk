@@ -37,6 +37,7 @@ type Telemetry struct {
 	physicalDrops         *prometheus.CounterVec
 	customerOmissions     *prometheus.CounterVec
 	inferenceTerminations *prometheus.CounterVec
+	unsupportedFeatures   *prometheus.CounterVec
 	generateCorrelationID func() string
 }
 
@@ -72,6 +73,10 @@ func NewTelemetry(logger *slog.Logger, options ...TelemetryOptions) (*Telemetry,
 			Namespace: "grafana_ai_gateway", Name: "inference_terminations_total",
 			Help: "Inference execution context endings observed before or during teardown, by reason.",
 		}, []string{"reason"}),
+		unsupportedFeatures: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "grafana_ai_gateway", Name: "unsupported_client_features_total",
+			Help: "Client request features accepted and ignored, by fixed feature.",
+		}, []string{"feature"}),
 		physicalDrops: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "grafana_ai_gateway", Name: "physical_attempt_dropped_total",
 			Help: "Dropped private physical attempt records by fixed class.",
@@ -83,6 +88,7 @@ func NewTelemetry(logger *slog.Logger, options ...TelemetryOptions) (*Telemetry,
 		telemetry.physicalDrops,
 		telemetry.customerOmissions,
 		telemetry.inferenceTerminations,
+		telemetry.unsupportedFeatures,
 	} {
 		if err := registerer.Register(collector); err != nil {
 			return nil, fmt.Errorf("gateway service: registering metrics: %w", err)
@@ -99,6 +105,15 @@ func (telemetry *Telemetry) ObserveInferenceTermination(ctx context.Context, rea
 		level = slog.LevelDebug
 	}
 	telemetry.logger.Log(ctx, level, "inference request ended", "reason", string(reason))
+}
+
+// ObserveUnsupportedFeature counts an accepted and ignored client feature;
+// any value outside the fixed set is recorded as "other".
+func (telemetry *Telemetry) ObserveUnsupportedFeature(_ context.Context, feature string) {
+	if feature != "web_search" {
+		feature = "other"
+	}
+	telemetry.unsupportedFeatures.WithLabelValues(feature).Inc()
 }
 
 // ObserveCustomerOmission counts the recording controller's bounded signal and reason.

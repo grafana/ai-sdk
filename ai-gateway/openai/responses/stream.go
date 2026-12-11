@@ -305,7 +305,7 @@ func (e *encoder) consume(p provider.StreamPart) error {
 			t.arguments.WriteString(p.Input)
 			e.add(event{Type: eventArgumentsDelta, OutputIndex: ptr(t.index), ItemID: t.item.ID, Delta: ptr(p.Input)})
 		}
-		if t.final || !t.ended || t.item.Name != p.ToolName {
+		if t.final || !t.ended || t.item.flat != p.ToolName {
 			return errOutput
 		}
 		if t.arguments.Len() == 0 && p.Input == "{}" {
@@ -330,7 +330,8 @@ func (e *encoder) consume(p provider.StreamPart) error {
 func (e *encoder) openTool(id, name string) *toolState {
 	t := &toolState{}
 	t.index = e.openItem("fc", func(itemID string) any {
-		t.item = &functionCallOutput{ID: itemID, Type: itemFunctionCall, Status: statusInProgress, CallID: id, Name: name}
+		clientName, namespace := e.r.clientTool(name)
+		t.item = &functionCallOutput{ID: itemID, Type: itemFunctionCall, Status: statusInProgress, CallID: id, Name: clientName, Namespace: namespace, flat: name}
 		return t.item
 	})
 	e.tools[id] = t

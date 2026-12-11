@@ -20,14 +20,31 @@ import (
 // Path is the OpenAI Responses endpoint; authentication is supplied by the host.
 const Path = "/v1/responses"
 
-type handler struct{ runtime *execution.Runtime }
+type handler struct {
+	runtime     *execution.Runtime
+	unsupported func(ctx context.Context, feature string)
+}
+
+// Option configures a Responses handler.
+type Option func(*handler)
+
+// WithUnsupportedFeature sets a function called once per request for each
+// client feature the codec accepts and does not forward. The feature is a
+// fixed name, never request content.
+func WithUnsupportedFeature(observe func(ctx context.Context, feature string)) Option {
+	return func(h *handler) { h.unsupported = observe }
+}
 
 // New constructs a Responses handler over the host runtime.
-func New(runtime *execution.Runtime) (http.Handler, error) {
+func New(runtime *execution.Runtime, options ...Option) (http.Handler, error) {
 	if runtime == nil {
 		return nil, errors.New("responses: runtime is nil")
 	}
-	return &handler{runtime: runtime}, nil
+	h := &handler{runtime: runtime}
+	for _, option := range options {
+		option(h)
+	}
+	return h, nil
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -60,8 +77,17 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			writeError(w, 400, "store")
 			return
 		}
+		if errors.Is(err, errClientMode) {
+			writeClientModeError(w)
+			return
+		}
 		writeError(w, 400, "")
 		return
+	}
+	if h.unsupported != nil {
+		for _, feature := range r.unsupported {
+			h.unsupported(req.Context(), feature)
+		}
 	}
 	call, err := h.runtime.Call(req.Context(), r.Model, r.options, execution.WithTranslator(translator(r)))
 	if err != nil {

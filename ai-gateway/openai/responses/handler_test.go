@@ -455,3 +455,97 @@ func TestHandler_StoreRefusalNamesField(t *testing.T) {
 		assert.Contains(t, w.Body.String(), tc.param, tc.name)
 	}
 }
+
+func TestHandler_ClientModeRefusal(t *testing.T) {
+	w := serve(t, &fakeModel{}, `{"model":"alias","store":false,"input":[{"type":"additional_tools","tools":[{"type":"function","name":"`+secret+`"}]},{"role":"user","content":"hi"}]}`)
+	assert.Equal(t, 400, w.Code)
+	assert.JSONEq(t, `{"error":{"message":"client request mode is not supported","type":"invalid_request_error","param":null,"code":"unsupported_client_mode"}}`, w.Body.String())
+	assert.NotContains(t, w.Body.String(), secret)
+}
+
+func TestHandler_UnsupportedFeatureObserver(t *testing.T) {
+	model := &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
+		return &provider.GenerateResult{Content: []provider.GenerateContentPart{{Type: provider.ContentText, Text: "ok"}}, FinishReason: provider.FinishReason{Unified: provider.FinishReasonStop}}, nil
+	}}
+	c, err := catalog.NewStatic([]catalog.StaticEntry{{Info: catalog.ModelInfo{ID: "canonical", Aliases: []string{"alias"}}, Model: execution.Translate(model, execution.Target{Type: execution.TargetOpenAI})}})
+	require.NoError(t, err)
+	runtime, err := execution.New(execution.Config{Selector: execution.CatalogSelector(c), Limits: execution.DefaultLimits})
+	require.NoError(t, err)
+	var seen []string
+	h, err := New(runtime, WithUnsupportedFeature(func(_ context.Context, feature string) { seen = append(seen, feature) }))
+	require.NoError(t, err)
+	send := func(raw string) int {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", Path, strings.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		h.ServeHTTP(w, req)
+		return w.Code
+	}
+	assert.Equal(t, 200, send(body(`,"tools":[{"type":"web_search","external_web_access":false}]`)))
+	assert.Equal(t, []string{"web_search"}, seen)
+	assert.Equal(t, 200, send(body("")))
+	assert.Equal(t, 400, send(body(`,"tools":[{"type":"web_search"}],"tool_choice":{"type":"web_search"}`)))
+	assert.Equal(t, []string{"web_search"}, seen, "a refused request and a request without the tool record nothing")
+}
+
+func TestNamespaceRoundTrip(t *testing.T) {
+	spawn := `{"type":"function","name":"spawn_agent","parameters":{"type":"object","properties":{"task":{"type":"string"}}}}`
+	extra := `,"tools":[{"type":"namespace","name":"multi_agent_v1","tools":[` + spawn + `]}]`
+
+	t.Run("unary", func(t *testing.T) {
+		var sent []provider.Tool
+		w := serve(t, &fakeModel{generate: func(_ context.Context, o provider.CallOptions) (*provider.GenerateResult, error) {
+			sent = o.Tools
+			return &provider.GenerateResult{
+				Content:      []provider.GenerateContentPart{{Type: provider.ContentToolCall, ToolCallID: "call_1", ToolName: "multi_agent_v1__spawn_agent", Input: json.RawMessage(`{"task":"x"}`)}},
+				FinishReason: provider.FinishReason{Unified: provider.FinishReasonToolCalls},
+			}, nil
+		}}, body(extra))
+		require.Equal(t, 200, w.Code, w.Body.String())
+		require.Len(t, sent, 1)
+		assert.Equal(t, "multi_agent_v1__spawn_agent", sent[0].Name)
+		var got struct {
+			Output []map[string]any `json:"output"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+		require.Len(t, got.Output, 1)
+		assert.Equal(t, "spawn_agent", got.Output[0]["name"])
+		assert.Equal(t, "multi_agent_v1", got.Output[0]["namespace"])
+	})
+
+	t.Run("streaming", func(t *testing.T) {
+		w := serve(t, &fakeModel{parts: []provider.StreamPart{
+			{Type: provider.PartStreamStart},
+			{Type: provider.PartToolInputStart, ID: "call_1", ToolName: "multi_agent_v1__spawn_agent"},
+			{Type: provider.PartToolInputDelta, ID: "call_1", Delta: `{"task":"x"}`},
+			{Type: provider.PartToolInputEnd, ID: "call_1"},
+			{Type: provider.PartToolCall, ToolCallID: "call_1", ToolName: "multi_agent_v1__spawn_agent", Input: `{"task":"x"}`},
+			finishPart(provider.FinishReasonToolCalls),
+		}}, body(`,"stream":true`+extra))
+		require.Equal(t, 200, w.Code, w.Body.String())
+		var done map[string]any
+		for _, ev := range events(t, w) {
+			switch ev.name {
+			case "response.output_item.added", "response.output_item.done":
+				item := ev.data["item"].(map[string]any)
+				assert.Equal(t, "spawn_agent", item["name"], ev.name)
+				assert.Equal(t, "multi_agent_v1", item["namespace"], ev.name)
+			case "response.completed":
+				done = ev.data
+			}
+		}
+		require.NotNil(t, done)
+		item := done["response"].(map[string]any)["output"].([]any)[0].(map[string]any)
+		assert.Equal(t, "multi_agent_v1", item["namespace"])
+	})
+
+	t.Run("a call to an undeclared tool fails the response", func(t *testing.T) {
+		w := serve(t, &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
+			return &provider.GenerateResult{
+				Content:      []provider.GenerateContentPart{{Type: provider.ContentToolCall, ToolCallID: "call_1", ToolName: "spawn_agent", Input: json.RawMessage(`{}`)}},
+				FinishReason: provider.FinishReason{Unified: provider.FinishReasonToolCalls},
+			}, nil
+		}}, body(extra))
+		assert.Equal(t, 502, w.Code)
+	})
+}

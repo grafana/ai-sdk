@@ -33,7 +33,11 @@ The envelope is a prefixed, versioned JSON document, base64url encoded: version,
 
 The envelope is validated, not authenticated. The provider checks its own signatures, and a caller can already put assistant text in a prompt, so a forged envelope grants nothing new. Authenticating it would need a gateway key and its rotation, which is not worth the cost here. The item id is minted as `rs_` plus a suffix so that Codex keeps it.
 
-Alternative: drop reasoning on replay. Rejected because Anthropic requires preserved thinking blocks when thinking is combined with tool use.
+Provider check (task 1.1): the Anthropic stream carries thinking text in `reasoning-delta` parts and the signature in a separate `reasoning-delta` part whose provider metadata is `{"anthropic":{"signature":...}}`. A redacted block carries `{"anthropic":{"redactedData":...}}` on `reasoning-start`. A prompt reasoning part is converted back to a thinking or redacted block from its provider options in the same two shapes, so per-block text plus that metadata is enough for the envelope.
+
+Live check (task 1.2): `claude-haiku-4-5` with `reasoning.effort: medium` returns a reasoning item with a summary, then a message and a function call. A tool continuation sent without the reasoning item also succeeded on this model. Replay is therefore not needed for correctness on every model, and the envelope is chosen for continuity of reasoning across turns and for models or settings that do require preserved thinking blocks. It was not proven here that any model fails without it.
+
+Alternative: drop reasoning on replay. Not chosen, to keep prior reasoning available to the model, with the caveat above.
 
 ### Lite and apply_patch are documented and refused
 
