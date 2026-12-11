@@ -10,8 +10,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/grafana/ai-sdk/providers/bedrock/mantle"
-	openaibedrock "github.com/openai/openai-go/v3/bedrock"
-	"github.com/openai/openai-go/v3/option"
+	openaibedrock "github.com/openai/openai-go/v4/bedrock"
+	"github.com/openai/openai-go/v4/option"
 )
 
 // NewBedrockMantle constructs a Responses candidate and defers the SDK's credential check until invocation.

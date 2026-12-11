@@ -9,7 +9,7 @@ import (
 
 	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -113,7 +113,7 @@ func TestResponses_InputTransformationsTextFacade(t *testing.T) {
 
 func inputTransformationsTestModel(t *testing.T, identity, mode, response string) provider.LanguageModel {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if mode == "generate" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, response)

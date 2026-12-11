@@ -3,12 +3,13 @@
 package openai_test
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/grafana/ai-sdk/provider"
 	openaiProvider "github.com/grafana/ai-sdk/providers/openai"
 	"github.com/grafana/ai-sdk/test/conformance"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 )
 
 func TestConformance(t *testing.T) {
@@ -21,23 +22,30 @@ func TestConformance(t *testing.T) {
 
 	idGen := conformanceIDGenerator("src")
 
-	factory := func(baseURL string, cfg *conformance.Config) (provider.LanguageModel, error) { //nolint:unparam
-		// Upstream createOpenAI uses a base URL that includes the /v1 prefix; the
-		// replay server accepts any path, so append /v1 to match the upstream
-		// request path (/v1/responses).
-		model := openaiProvider.NewResponses(
-			"test-api-key",
-			cfg.Model,
-			openaiProvider.WithRequestOptions(option.WithBaseURL(baseURL+"/v1")),
-			openaiProvider.WithGenerateID(idGen()),
-		)
-		return model, nil
-	}
-
 	for _, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
 			t.Parallel()
-			conformance.RunTestCase(t, tc, factory)
+			var client *http.Client
+			conformance.RunTestCaseWithServer(t, tc,
+				func(baseURL string, cfg *conformance.Config) (provider.LanguageModel, error) {
+					return openaiProvider.NewResponses("test-api-key", cfg.Model,
+						openaiProvider.WithRequestOptions(option.WithBaseURL(baseURL+"/v1"), option.WithHTTPClient(client)),
+						openaiProvider.WithGenerateID(idGen()),
+					), nil
+				},
+				func(_ *testing.T, tc conformance.TestCase) (*conformance.TestServer, error) {
+					replay, err := conformance.NewTLSReplayServer(tc.Dir, tc.Provider)
+					if err != nil {
+						return nil, err
+					}
+					client = replay.Server.Client()
+					return &conformance.TestServer{
+						BaseURL:      replay.Server.URL,
+						RequestCount: replay.RequestCount,
+						Requests:     replay.Requests,
+						Close:        replay.Close,
+					}, nil
+				})
 		})
 	}
 }

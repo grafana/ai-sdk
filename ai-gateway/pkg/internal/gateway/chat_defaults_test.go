@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -81,13 +82,15 @@ func assertAnthropicChatDefaults(t *testing.T, native *fakeAnthropic, instructio
 
 func TestChat_DefaultsSurviveHeterogeneousFallback(t *testing.T) {
 	attempts := make(chan []byte, 8)
-	responses := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	responses := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		attempts <- body
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(w, `{"error":{"message":"fixture unavailable","type":"server_error"}}`)
 	}))
+	responses.TLS = &tls.Config{Certificates: []tls.Certificate{endpointCertificate}}
+	responses.StartTLS()
 	t.Cleanup(responses.Close)
 	options := shippedOptions()
 	options.env = map[string]string{"OPENAI_SECRET": "fixture-openai-key", "GF_PLUGIN_MODEL_CATALOG": fmt.Sprintf(`providers:

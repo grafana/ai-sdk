@@ -239,7 +239,7 @@ func TestNew_CustomAccountEndpoints(t *testing.T) {
 }
 
 func TestDecodeRequest_AccountPolicy(t *testing.T) {
-	endpoints, err := outbound.ParseCustomEndpoints("https://llm.example.com/v1,http://10.20.0.5:8080")
+	endpoints, err := outbound.ParseCustomEndpoints("https://llm.example.com/v1,http://10.20.0.5:8080,http://127.0.0.1:8080")
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		name, selector, raw string
@@ -249,7 +249,10 @@ func TestDecodeRequest_AccountPolicy(t *testing.T) {
 	}{
 		{name: "listed endpoint", raw: `{"byok":{"openai":[{"apiKey":"key","baseURL":"https://llm.example.com/v1"}]}}`, allowed: true, endpoint: "https://llm.example.com/v1"},
 		{name: "listed endpoint is normalized", raw: `{"byok":{"openai":[{"apiKey":"key","baseURL":"HTTPS://llm.example.com/v1/team"}]}}`, allowed: true, endpoint: "https://llm.example.com/v1/team"},
-		{name: "listed plain HTTP endpoint", raw: `{"byok":{"openai":[{"apiKey":"key","baseURL":"http://10.20.0.5:8080/v1"}]}}`, allowed: true, endpoint: "http://10.20.0.5:8080/v1"},
+		{name: "listed Anthropic HTTP endpoint", selector: "anthropic/model", raw: `{"byok":{"anthropic":[{"apiKey":"key","baseURL":"http://10.20.0.5:8080/v1"}]}}`, allowed: true, endpoint: "http://10.20.0.5:8080/v1"},
+		{name: "listed OpenAI HTTP endpoint", raw: `{"byok":{"openai":[{"apiKey":"key","baseURL":"http://10.20.0.5:8080/v1"}]}}`},
+		{name: "listed OpenAI loopback HTTP endpoint", raw: `{"byok":{"openai":[{"apiKey":"key","baseURL":"http://127.0.0.1:8080/v1"}]}}`},
+		{name: "unused provider with a listed HTTP endpoint", selector: "anthropic/model", raw: `{"byok":{"anthropic":[{"apiKey":"key"}],"openai":[{"apiKey":"dummy-secret","baseURL":"http://127.0.0.1:8080/v1"}]}}`},
 		{name: "path outside the listed prefix", raw: `{"byok":{"openai":[{"apiKey":"key","baseURL":"https://llm.example.com/v10"}]}}`},
 		{name: "listed host on another port", raw: `{"byok":{"openai":[{"apiKey":"key","baseURL":"https://llm.example.com:8443/v1"}]}}`},
 		{name: "listed endpoint with a dot segment", raw: `{"byok":{"openai":[{"apiKey":"key","baseURL":"https://llm.example.com/v1/../admin"}]}}`},

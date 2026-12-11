@@ -9,11 +9,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
 
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 	"go.yaml.in/yaml/v4"
 
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"
@@ -71,8 +72,14 @@ type Fixture struct {
 //	GET  /request/{fixture}                          the client request body for a fixture
 //	POST /direct/{fixture}/{input}/v1/responses      the recorded input as SSE
 //	POST /codec/{fixture}/{input}/v1/responses       the recorded input through the provider and codec
-func Handler(root string) http.Handler {
+func Handler(root string) (http.Handler, func()) {
+	direct := http.NewServeMux()
+	direct.HandleFunc("POST /direct/{fixture}/{input}/v1/responses", func(w http.ResponseWriter, req *http.Request) {
+		replay(w, filepath.Join(root, req.PathValue("fixture"), req.PathValue("input")+".chunks.txt"))
+	})
+	native := httptest.NewTLSServer(direct)
 	mux := http.NewServeMux()
+	mux.Handle("/direct/", direct)
 	mux.HandleFunc("GET /fixtures", func(w http.ResponseWriter, _ *http.Request) {
 		var fixtures []Fixture
 		for _, name := range Fixtures {
@@ -93,17 +100,14 @@ func Handler(root string) http.Handler {
 		}
 		_, _ = w.Write(body)
 	})
-	mux.HandleFunc("POST /direct/{fixture}/{input}/v1/responses", func(w http.ResponseWriter, req *http.Request) {
-		replay(w, filepath.Join(root, req.PathValue("fixture"), req.PathValue("input")+".chunks.txt"))
-	})
 	mux.HandleFunc("POST /codec/{fixture}/{input}/v1/responses", func(w http.ResponseWriter, req *http.Request) {
 		config, err := loadConfig(root, req.PathValue("fixture"))
 		if err != nil {
 			http.Error(w, err.Error(), 404)
 			return
 		}
-		base := fmt.Sprintf("http://%s/direct/%s/%s/v1", req.Host, req.PathValue("fixture"), req.PathValue("input"))
-		model := openai.NewResponses("replay-key", config.Model, openai.WithRequestOptions(option.WithBaseURL(base)))
+		base := fmt.Sprintf("%s/direct/%s/%s/v1", native.URL, req.PathValue("fixture"), req.PathValue("input"))
+		model := openai.NewResponses("replay-key", config.Model, openai.WithRequestOptions(option.WithBaseURL(base), option.WithHTTPClient(native.Client())))
 		c, err := catalog.NewStatic([]catalog.StaticEntry{{Info: catalog.ModelInfo{ID: Model}, Model: execution.Translate(model, execution.Target{Type: execution.TargetOpenAI})}})
 		if err != nil {
 			http.Error(w, err.Error(), 500)
@@ -122,7 +126,7 @@ func Handler(root string) http.Handler {
 		req.URL.Path = responses.Path
 		h.ServeHTTP(w, req)
 	})
-	return mux
+	return mux, native.Close
 }
 
 // Inputs lists a fixture's recorded inputs, without the .chunks.txt suffix.

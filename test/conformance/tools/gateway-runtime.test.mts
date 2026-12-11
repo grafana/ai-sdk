@@ -68,7 +68,8 @@ test("catalog shares one instance per provider and one model per backend model",
     if (provider === "bedrock") assert.deepEqual(backend, { type: "bedrock", region: "us-east-2" });
     else {
       assert.equal(backend.apiKeyEnv, "GF_PLUGIN_CONFORMANCE_PROVIDER_KEY");
-      assert.equal(backend.baseURL, `http://host.docker.internal:${4000 + index}${["openai", "openai-compatible"].includes(provider) ? "/v1" : ""}`);
+      assert.equal(backend.baseURL, provider === "openai" ? undefined : `http://host.docker.internal:${4000 + index}${provider === "openai-compatible" ? "/v1" : ""}`);
+      if (provider === "openai") assert.equal(routes[index * 2].replayURL, "https://api.openai.com:443/v1");
       assert.equal(backend.providerName, provider === "openai-compatible" ? "openai-compatible" : undefined);
       assert.equal(backend.supportsStructuredOutputs, provider === "openai-compatible" ? true : undefined);
     }
@@ -209,6 +210,7 @@ test("native replay overrides Docker proxy bypass rules", () => withPlugin(async
     for (const item of [
       "GF_PLUGINS_FORWARD_HOST_ENV_VARS=grafana-aigateway-app",
       `HTTPS_PROXY=${native.proxy}`, "NO_PROXY=127.0.0.1,localhost,host.docker.internal", "AWS_EC2_METADATA_DISABLED=true",
+      "SSL_CERT_FILE=/etc/grafana/aigateway/replay-ca.pem",
     ]) assert.ok(run.includes(item), item);
   } finally { await stack.close(); }
 }));

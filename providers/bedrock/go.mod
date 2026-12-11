@@ -8,7 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.7
 	github.com/grafana/ai-sdk v0.1.0-alpha.5
 	github.com/grafana/ai-sdk/providers/openai v0.1.0-alpha.2
-	github.com/openai/openai-go/v3 v3.111.0
+	github.com/openai/openai-go/v4 v4.3.0
 	github.com/stretchr/testify v1.12.1
 )
 

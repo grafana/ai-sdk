@@ -11,13 +11,13 @@ import (
 
 	"github.com/grafana/ai-sdk/fallback"
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestDoGenerate_APIError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":{"message":"bad request","type":"invalid_request_error","code":"invalid"}}`))
@@ -42,7 +42,7 @@ func TestDoGenerate_APIError(t *testing.T) {
 }
 
 func TestDoStream_APIError_ReturnsErrorBeforeStream(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = w.Write([]byte(`{"error":{"message":"rate limited","type":"rate_limit_error"}}`))
@@ -65,7 +65,7 @@ func TestDoStream_APIError_ReturnsErrorBeforeStream(t *testing.T) {
 }
 
 func TestDoStream_NestedSSEErrorReturnsStructuredError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("X-Test-Response", "present")
 		_, _ = w.Write([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"quota exhausted\",\"type\":\"insufficient_quota\"}}\n\n"))
@@ -104,7 +104,7 @@ func TestDoStream_LateSSEErrorEmitsErrorAndFinish(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			release := make(chan struct{})
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				flusher := w.(http.Flusher)
 				_, _ = w.Write([]byte("data: " + `{"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_1","created_at":1,"model":"gpt-4o","status":"in_progress"}}` + "\n\n"))
@@ -152,7 +152,7 @@ func TestDoStream_LateSSEErrorEmitsErrorAndFinish(t *testing.T) {
 
 func TestDoStream_CancelWithoutConsumingReleasesResponse(t *testing.T) {
 	requestDone := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(requestDone)
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher := w.(http.Flusher)
@@ -230,7 +230,7 @@ func (*fallbackSuccessModel) DoStream(context.Context, provider.CallOptions) (*p
 }
 
 func TestDoStream_NestedSSEErrorAllowsFallback(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"rate limit reached\",\"type\":\"rate_limit_error\",\"code\":\"rate_limit_exceeded\"}}\n\n"))
 	}))

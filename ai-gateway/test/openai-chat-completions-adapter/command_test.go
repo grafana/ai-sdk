@@ -8,10 +8,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,8 +23,8 @@ import (
 	"testing"
 	"time"
 
-	openai "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openai "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -165,7 +168,7 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func startCommand(t *testing.T, backend, topology string, customConfig ...string) string {
+func startCommand(t *testing.T, backend *httptest.Server, topology string, customConfig ...string) string {
 	t.Helper()
 	return startCommandWithOptions(t, backend, topology, commandOptions{}, customConfig...)
 }
@@ -175,7 +178,7 @@ type commandOptions struct {
 	environment  []string
 }
 
-func startCommandWithOptions(t *testing.T, backend, topology string, options commandOptions, customConfig ...string) string {
+func startCommandWithOptions(t *testing.T, backend *httptest.Server, topology string, options commandOptions, customConfig ...string) string {
 	t.Helper()
 	dir, err := commandBinaries()
 	require.NoError(t, err)
@@ -187,11 +190,13 @@ func startCommandWithOptions(t *testing.T, backend, topology string, options com
 	hostBinary := filepath.Join(dir, "plugin-host")
 	require.FileExists(t, binary)
 	require.FileExists(t, hostBinary)
-	config := fmt.Sprintf("providers:\n  test:\n    type: openai\n    apiKeyEnv: CHAT_COMPLETIONS_ADAPTER_TEST_KEY\n    baseURL: %s/v1\nmodels:\n  public/chat:\n    name: Chat\n    primary:\n      provider: test\n      model: gpt-4.1\n    aliases: [chat]\n  public/reasoning:\n    name: Reasoning\n    primary:\n      provider: test\n      model: o3-mini\n", backend)
+	config := fmt.Sprintf("providers:\n  test:\n    type: openai\n    apiKeyEnv: CHAT_COMPLETIONS_ADAPTER_TEST_KEY\n    baseURL: %s/v1\nmodels:\n  public/chat:\n    name: Chat\n    primary:\n      provider: test\n      model: gpt-4.1\n    aliases: [chat]\n  public/reasoning:\n    name: Reasoning\n    primary:\n      provider: test\n      model: o3-mini\n", backend.URL)
 	if len(customConfig) > 0 {
 		config = customConfig[0]
 	}
 	raceDir := t.TempDir()
+	ca := filepath.Join(raceDir, "loopback-ca.pem")
+	require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: backend.Certificate().Raw}), 0600))
 	const raceReport = "race-report"
 	cmd := exec.Command(hostBinary, "--plugin", binary, "--topology", topology, "--namespace", "stacks-1", "--service-account-token", testToken, "--route-deadline", "10s", "--manifest", "../../src/app-sdk-manifest.json")
 	for _, entry := range os.Environ() {
@@ -203,6 +208,10 @@ func startCommandWithOptions(t *testing.T, backend, topology string, options com
 	cmd.Env = append(cmd.Env, "CHAT_COMPLETIONS_ADAPTER_TEST_KEY=fake-backend-key", "GF_PLUGIN_MODEL_CATALOG="+config, "GF_PLUGIN_ACCESS_MODE="+topology, "GORACE=log_path='"+filepath.Join(raceDir, raceReport)+"'")
 	if topology == "cloud" {
 		cmd.Env = append(cmd.Env, "GF_PLUGIN_ACCESS_INTERNAL_SERVICES=integration")
+	}
+	cmd.Env = append(cmd.Env, "SSL_CERT_FILE="+ca)
+	if options.pluginBinary != "" {
+		cmd.Env = append(cmd.Env, "GATEWAY_TEST_CA_FILE="+ca, "GODEBUG=x509usefallbackroots=1")
 	}
 	cmd.Env = append(cmd.Env, options.environment...)
 	stdout, err := cmd.StdoutPipe()
@@ -254,6 +263,19 @@ func startCommandWithOptions(t *testing.T, backend, topology string, options com
 	return ready.URL + ready.RoutePrefix
 }
 
+func newOfficialClient(t *testing.T, base string, options ...option.RequestOption) openai.Client {
+	t.Helper()
+	target, err := url.Parse(base)
+	require.NoError(t, err)
+	frontend := httptest.NewTLSServer(&httputil.ReverseProxy{Rewrite: func(request *httputil.ProxyRequest) {
+		request.SetURL(target)
+	}, FlushInterval: -1})
+	t.Cleanup(frontend.Close)
+	return openai.NewClient(append([]option.RequestOption{
+		option.WithBaseURL(frontend.URL), option.WithHTTPClient(frontend.Client()), option.WithMaxRetries(0),
+	}, options...)...)
+}
+
 const testToken = "glsa_chat_adapter_test"
 
 func sdkParams(t *testing.T, extra string) openai.ChatCompletionNewParams {
@@ -266,10 +288,10 @@ func sdkParams(t *testing.T, extra string) openai.ChatCompletionNewParams {
 func TestOfficialSDKRealCommand(t *testing.T) {
 	token := testToken
 	fake := &upstream{cancelled: make(chan struct{}, 3)}
-	up := httptest.NewServer(http.HandlerFunc(fake.handle))
+	up := httptest.NewTLSServer(http.HandlerFunc(fake.handle))
 	t.Cleanup(up.Close)
-	url := startCommand(t, up.URL, "self-hosted")
-	client := openai.NewClient(option.WithBaseURL(url+"/v1/"), option.WithAPIKey(token), option.WithMaxRetries(0))
+	url := startCommand(t, up, "self-hosted")
+	client := newOfficialClient(t, url+"/v1", option.WithAPIKey(token))
 	t.Run("unary and native identity", func(t *testing.T) {
 		result, err := client.Chat.Completions.New(context.Background(), sdkParams(t, ""))
 		require.NoError(t, err)
@@ -447,7 +469,7 @@ func TestOfficialSDKRealCommand(t *testing.T) {
 	})
 	t.Run("auth resolution route and safe failure", func(t *testing.T) {
 		before := fake.count()
-		bad := openai.NewClient(option.WithBaseURL(url+"/v1/"), option.WithAPIKey("invalid"), option.WithMaxRetries(0))
+		bad := newOfficialClient(t, url+"/v1", option.WithAPIKey("invalid"))
 		_, err := bad.Chat.Completions.New(context.Background(), sdkParams(t, ""))
 		var api *openai.Error
 		require.ErrorAs(t, err, &api)
@@ -483,7 +505,7 @@ func TestOfficialSDK_HeterogeneousFallback(t *testing.T) {
 	var mu sync.Mutex
 	var requests []map[string]any
 	var paths []string
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		mu.Lock()
@@ -518,8 +540,8 @@ func TestOfficialSDK_HeterogeneousFallback(t *testing.T) {
 	defer backend.Close()
 	token := testToken
 	config := fmt.Sprintf("providers:\n  first:\n    type: openai\n    apiKeyEnv: CHAT_COMPLETIONS_ADAPTER_TEST_KEY\n    baseURL: %s/v1\n  second:\n    type: openai-compatible\n    providerName: openai\n    apiKeyEnv: CHAT_COMPLETIONS_ADAPTER_TEST_KEY\n    baseURL: %s/v1\nmodels:\n  public/chat:\n    name: Chat\n    primary:\n      provider: first\n      model: gpt-4.1\n    fallback:\n      - provider: second\n        model: new-custom-model\n    aliases: [chat]\n", backend.URL, backend.URL)
-	address := startCommand(t, backend.URL, "self-hosted", config)
-	client := openai.NewClient(option.WithBaseURL(address+"/v1/"), option.WithAPIKey(token), option.WithMaxRetries(0))
+	address := startCommand(t, backend, "self-hosted", config)
+	client := newOfficialClient(t, address+"/v1", option.WithAPIKey(token))
 	for _, streaming := range []bool{false, true} {
 		params := sdkParams(t, `,"parallel_tool_calls":false,"tools":[{"type":"function","function":{"name":"weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}]`)
 		if !streaming {
@@ -555,10 +577,10 @@ func TestOfficialSDK_HeterogeneousFallback(t *testing.T) {
 
 func TestOfficialSDK_CloudAccess(t *testing.T) {
 	fake := &upstream{}
-	up := httptest.NewServer(http.HandlerFunc(fake.handle))
+	up := httptest.NewTLSServer(http.HandlerFunc(fake.handle))
 	defer up.Close()
-	base := startCommand(t, up.URL, "cloud")
-	client := openai.NewClient(option.WithBaseURL(base+"/v1/"), option.WithAPIKey(testToken), option.WithMaxRetries(0))
+	base := startCommand(t, up, "cloud")
+	client := newOfficialClient(t, base+"/v1", option.WithAPIKey(testToken))
 	_, err := client.Chat.Completions.New(context.Background(), sdkParams(t, ""))
 	var api *openai.Error
 	require.ErrorAs(t, err, &api)
@@ -573,7 +595,7 @@ func TestOfficialSDK_CloudAccess(t *testing.T) {
 		Token string `json:"token"`
 	}
 	require.NoError(t, json.NewDecoder(res.Body).Decode(&credential))
-	internal := openai.NewClient(option.WithBaseURL(base+"/v1/"), option.WithAPIKey("unused"), option.WithHeaderDel("Authorization"), option.WithHeader("X-Access-Token", credential.Token), option.WithMaxRetries(0))
+	internal := newOfficialClient(t, base+"/v1", option.WithAPIKey("unused"), option.WithHeaderDel("Authorization"), option.WithHeader("X-Access-Token", credential.Token))
 	result, err := internal.Chat.Completions.New(context.Background(), sdkParams(t, ""))
 	require.NoError(t, err)
 	assert.Equal(t, "hello", result.Choices[0].Message.Content)
@@ -583,7 +605,7 @@ func TestOfficialSDK_CloudAccess(t *testing.T) {
 func TestOfficialSDK_AnthropicFallback(t *testing.T) {
 	var mu sync.Mutex
 	var requests []map[string]any
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		if json.NewDecoder(r.Body).Decode(&body) != nil {
 			w.WriteHeader(400)
@@ -639,8 +661,8 @@ func TestOfficialSDK_AnthropicFallback(t *testing.T) {
 	}))
 	defer backend.Close()
 	config := fmt.Sprintf("providers:\n  first:\n    type: openai\n    apiKeyEnv: CHAT_COMPLETIONS_ADAPTER_TEST_KEY\n    baseURL: %s/v1\n  second:\n    type: anthropic\n    apiKeyEnv: CHAT_COMPLETIONS_ADAPTER_TEST_KEY\n    baseURL: %s\nmodels:\n  public/chat:\n    name: Chat\n    primary:\n      provider: first\n      model: gpt-4.1\n    fallback:\n      - provider: second\n        model: claude-sonnet-4-20250514\n    aliases: [chat]\n", backend.URL, backend.URL)
-	base := startCommand(t, backend.URL, "self-hosted", config)
-	client := openai.NewClient(option.WithBaseURL(base+"/v1/"), option.WithAPIKey(testToken), option.WithMaxRetries(0))
+	base := startCommand(t, backend, "self-hosted", config)
+	client := newOfficialClient(t, base+"/v1", option.WithAPIKey(testToken))
 	for _, tools := range []string{"", `,"parallel_tool_calls":false,"tools":[{"type":"function","function":{"name":"weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]`} {
 		params := sdkParams(t, tools)
 		result, err := client.Chat.Completions.New(context.Background(), params)
@@ -695,10 +717,10 @@ func TestOfficialSDK_AnthropicFallback(t *testing.T) {
 
 func TestOfficialSDK_HostDeadline(t *testing.T) {
 	fake := &upstream{hold: true, cancelled: make(chan struct{}, 1)}
-	backend := httptest.NewServer(http.HandlerFunc(fake.handle))
+	backend := httptest.NewTLSServer(http.HandlerFunc(fake.handle))
 	defer backend.Close()
-	base := startCommand(t, backend.URL, "self-hosted")
-	client := openai.NewClient(option.WithBaseURL(base+"/v1/"), option.WithAPIKey(testToken), option.WithMaxRetries(0))
+	base := startCommand(t, backend, "self-hosted")
+	client := newOfficialClient(t, base+"/v1", option.WithAPIKey(testToken))
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	started := time.Now()

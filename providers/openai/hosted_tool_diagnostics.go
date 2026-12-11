@@ -14,7 +14,7 @@ import (
 
 	"github.com/grafana/ai-sdk/internal/streamrecover"
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 )
 
 const hostedToolRequestFailed = "openai: request with hosted tool credentials failed"

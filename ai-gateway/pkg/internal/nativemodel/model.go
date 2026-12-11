@@ -1,7 +1,9 @@
 package nativemodel
 
 import (
+	"errors"
 	"net/http"
+	"strings"
 
 	anthropicoption "github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/grafana/ai-sdk/provider"
@@ -9,9 +11,9 @@ import (
 	"github.com/grafana/ai-sdk/providers/azure"
 	"github.com/grafana/ai-sdk/providers/azure/foundry"
 	openaiprovider "github.com/grafana/ai-sdk/providers/openai"
-	openaisdk "github.com/openai/openai-go/v3"
-	openaioption "github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/responses"
+	openaisdk "github.com/openai/openai-go/v4"
+	openaioption "github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/responses"
 )
 
 const (
@@ -29,6 +31,19 @@ func DefaultBaseURL(providerType string) string {
 		return OpenAIBaseURL
 	}
 	return ""
+}
+
+var errOpenAIRequiresHTTPS = errors.New("must use HTTPS for native OpenAI")
+
+// ValidateEndpointScheme checks the provider policy for a validated base URL.
+func ValidateEndpointScheme(providerType, baseURL string) error {
+	if providerType == "openai" && baseURL != "" {
+		scheme, _, _ := strings.Cut(baseURL, ":")
+		if !strings.EqualFold(scheme, "https") {
+			return errOpenAIRequiresHTTPS
+		}
+	}
+	return nil
 }
 
 type Config struct {

@@ -11,7 +11,7 @@ import { addRowErrors, discoverMatrix, inventoryErrors, invokeClient, parseCompa
 import { backendKey, buildModuleEvidence, command, route, routePrefix, StackError, startStack, type Route, type Stack } from "./gateway-runtime.mts";
 import { loadReplayFixture, replayRequestErrors, startReplayServer, type ReplayFixture, type ReplayServer, type ReplaySession } from "./replay.mts";
 import { normalizeOpenAIApprovalToolCallIds, type ScenarioResult } from "./scenario.mts";
-import { bedrockReplayCredentials, checkBedrockRequest, redactReplaySecrets, startBedrockProxy } from "./gateway-native-replay.mts";
+import { bedrockReplayCredentials, checkBedrockRequest, redactReplaySecrets, startNativeReplayProxy } from "./gateway-native-replay.mts";
 
 const tools = import.meta.dirname;
 const root = resolve(tools, "..");
@@ -105,7 +105,7 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
   const routes = new Map<string, { route: Route; replay: ReplayServer; fixture: ReplayFixture }>();
   const unrouted = new Map<string, string>();
   let stack: Stack | undefined;
-  let native: Awaited<ReturnType<typeof startBedrockProxy>> | undefined;
+  let native: Awaited<ReturnType<typeof startNativeReplayProxy>> | undefined;
   let buildDirectory: string | undefined;
   let binary = "";
   let unavailable: string | undefined;
@@ -135,8 +135,9 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
           unrouted.set(row.id, String(error));
         }
       }
+      const openai = replays.get("openai");
       const bedrock = replays.get("bedrock");
-      if (bedrock) native = await startBedrockProxy(bridge, bedrock.url, bedrockCredentials);
+      if (openai || bedrock) native = await startNativeReplayProxy(bridge, { openai: openai?.url, bedrock: bedrock?.url }, bedrockCredentials);
       stack = await startStack({
         image, pluginDirectory, routes: [...routes.values()].map(target => target.route), native, signal, trackSecrets,
         settingsSource: readFileSync(join(repository, "ai-gateway/provisioning/grafana.ini"), "utf8"),

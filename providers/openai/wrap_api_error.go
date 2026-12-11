@@ -5,8 +5,8 @@ import (
 	"errors"
 
 	"github.com/grafana/ai-sdk/provider"
-	openai "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/responses"
+	openai "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/responses"
 )
 
 // wrapAPIError converts an OpenAI SDK error into a *provider.APICallError.

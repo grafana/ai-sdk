@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -20,7 +20,7 @@ import (
 func collectHTTPStream(t *testing.T, events []string, opts provider.CallOptions) []provider.StreamPart {
 	t.Helper()
 	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, data := range events {
@@ -29,7 +29,7 @@ func collectHTTPStream(t *testing.T, events []string, opts provider.CallOptions)
 		}
 	}))
 	defer server.Close()
-	model := NewResponses("test", "gpt-4o", WithRequestOptions(option.WithBaseURL(server.URL), option.WithMaxRetries(0)))
+	model := NewResponses("test", "gpt-4o", WithRequestOptions(option.WithBaseURL(server.URL), option.WithHTTPClient(server.Client()), option.WithMaxRetries(0)))
 	result, err := model.DoStream(context.Background(), opts)
 	require.NoError(t, err)
 	var parts []provider.StreamPart

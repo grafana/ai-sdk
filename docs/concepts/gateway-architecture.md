@@ -378,8 +378,10 @@ sequenceDiagram
    is used. Saved discovery can add qualified Vertex hints from observed rows with
    documented IDs at the saved location, after opt-in, shadow and blocklist
    checks. Operator discovery does not probe Vertex, Bedrock Converse, Mantle,
-   or Foundry. Stack-catalog providers that support custom endpoints still require an entry
-   in the operator's `custom_endpoints` list before model construction.
+   or Foundry. Stack-catalog providers that support custom endpoints still require
+   an entry in the operator's `custom_endpoints` list before model construction.
+   Native OpenAI requires HTTPS in operator catalogs, saved catalogs, and BYOK;
+   an allowlist match does not override that requirement.
    Every selection names its
    source, `operator-catalog`,
    `stack-catalog` or `request-byok`. Invalid or unknown
