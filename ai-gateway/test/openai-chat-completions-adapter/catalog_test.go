@@ -4,7 +4,7 @@ package chatcompletionsadapter_test
 
 import (
 	"context"
-	"encoding/pem"
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -35,20 +35,17 @@ func TestOfficialSDK_StackCatalog(t *testing.T) {
 	for _, mode := range []platformhost.Topology{platformhost.TopologySelfHosted, platformhost.TopologyCloud} {
 		t.Run(string(mode), func(t *testing.T) {
 			stack := &upstream{key: catalogKey}
-			proxy, err := nativeproxy.Start("api.openai.com:443", http.HandlerFunc(stack.handle))
+			proxy, err := nativeproxy.Start("api.openai.com:443", http.HandlerFunc(stack.handle), "127.0.0.1")
 			require.NoError(t, err)
 			t.Cleanup(proxy.Close)
-			ca := filepath.Join(t.TempDir(), "native-ca.pem")
-			require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: proxy.Certificate.Leaf.Raw}), 0600))
-
 			operator := &upstream{}
-			operatorServer := httptest.NewServer(http.HandlerFunc(operator.handle))
+			operatorServer := httptest.NewUnstartedServer(http.HandlerFunc(operator.handle))
+			operatorServer.TLS = &tls.Config{Certificates: []tls.Certificate{proxy.Certificate}}
+			operatorServer.StartTLS()
 			t.Cleanup(operatorServer.Close)
-			base := startCommandWithOptions(t, operatorServer.URL, string(mode), commandOptions{
+			base := startCommandWithOptions(t, operatorServer, string(mode), commandOptions{
 				pluginBinary: binary,
 				environment: []string{
-					"GATEWAY_TEST_CA_FILE=" + ca,
-					"GODEBUG=x509usefallbackroots=1",
 					"HTTPS_PROXY=" + proxy.URL,
 					"NO_PROXY=localhost,127.0.0.1",
 				},
@@ -57,7 +54,7 @@ func TestOfficialSDK_StackCatalog(t *testing.T) {
 			defer cancel()
 			saveSDKCatalog(t, ctx, base)
 
-			client := openai.NewClient(option.WithBaseURL(base+"/modelcatalogs/team/v1/"), option.WithAPIKey(testToken), option.WithMaxRetries(0))
+			client := newOfficialClient(t, base+"/modelcatalogs/team/v1", option.WithAPIKey(testToken))
 			params := sdkParams(t, `,"max_completion_tokens":32`)
 			result, err := client.Chat.Completions.New(ctx, params)
 			require.NoError(t, err)
@@ -99,7 +96,7 @@ func TestOfficialSDK_StackCatalog(t *testing.T) {
 			assert.Equal(t, true, stack.last()["stream"])
 			assert.Zero(t, operator.count())
 
-			namespace := openai.NewClient(option.WithBaseURL(base+"/v1/"), option.WithAPIKey(testToken), option.WithMaxRetries(0))
+			namespace := newOfficialClient(t, base+"/v1", option.WithAPIKey(testToken))
 			result, err = namespace.Chat.Completions.New(ctx, sdkParams(t, `,"max_completion_tokens":32`))
 			if mode == platformhost.TopologyCloud {
 				var apiError *openai.Error

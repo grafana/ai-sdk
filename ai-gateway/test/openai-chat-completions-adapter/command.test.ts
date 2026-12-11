@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { accessSync, constants, mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -14,7 +14,7 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
   const directory = mkdtempSync(join(tmpdir(), 'chat-completions-adapter-js-'));
   const supplied = process.env.AI_SDK_CHAT_CONTRACT_BIN_DIR;
   const binaries = supplied ?? directory;
-  const binary = join(binaries, 'gateway');
+  const binary = join(binaries, 'gateway-tls');
   const hostBinary = join(binaries, 'plugin-host');
   try {
     assert.ok(isAbsolute(binaries), 'command-contract binary directory must be absolute');
@@ -25,6 +25,9 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
     }
     accessSync(binary, constants.X_OK);
     accessSync(hostBinary, constants.X_OK);
+    const cert = join(directory, 'loopback-cert.pem');
+    const key = join(directory, 'loopback-key.pem');
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=Chat adapter fixture', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', key, '-out', cert], { stdio: 'pipe' });
     for (const backend of ['openai', 'openai-compatible', 'anthropic'] as const) {
       await t.test(backend, async () => {
         const requests: Record<string, any>[] = [];
@@ -35,7 +38,7 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
         let partialNext = false;
         let emptyNext = false;
         let cancelled: (() => void) | undefined;
-        const upstream = createServer(async (req, res) => {
+        const upstream = createServer({ cert: readFileSync(cert), key: readFileSync(key) }, async (req, res) => {
           const chunks: Buffer[] = [];
           for await (const chunk of req) chunks.push(Buffer.from(chunk));
           const body = JSON.parse(Buffer.concat(chunks).toString());
@@ -268,7 +271,7 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
         await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
         const addr = upstream.address();
         assert.ok(addr && typeof addr !== 'string');
-        const baseURL = `http://127.0.0.1:${addr.port}${backend === 'anthropic' ? '' : '/v1'}`;
+        const baseURL = `https://127.0.0.1:${addr.port}${backend === 'anthropic' ? '' : '/v1'}`;
         const config = join(directory, `${backend}.yaml`);
         const fallbackConfig =
           backend === 'anthropic'
@@ -295,7 +298,7 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
             : '';
         writeFileSync(
           config,
-          `providers:\n  failing:\n    type: openai\n    apiKeyEnv: CHAT_COMPLETIONS_ADAPTER_JS_KEY\n    baseURL: http://127.0.0.1:${addr.port}/fail/v1\n  local:\n    type: ${backend}\n${backend === 'openai-compatible' ? '    providerName: custom-vendor\n' : ''}    apiKeyEnv: CHAT_COMPLETIONS_ADAPTER_JS_KEY\n    baseURL: ${baseURL}\n${completionProvider}models:\n  public/chat:\n    name: Chat\n    primary:\n      provider: local\n      model: ${backend === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini'}\n    aliases: [chat]\n  public/mixed:\n    name: Mixed\n    primary:\n      provider: failing\n      model: gpt-4.1\n    fallback:\n      - provider: local\n        model: ${backend === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini'}\n${fallbackConfig}${tokenFallback}`
+          `providers:\n  failing:\n    type: openai\n    apiKeyEnv: CHAT_COMPLETIONS_ADAPTER_JS_KEY\n    baseURL: https://127.0.0.1:${addr.port}/fail/v1\n  local:\n    type: ${backend}\n${backend === 'openai-compatible' ? '    providerName: custom-vendor\n' : ''}    apiKeyEnv: CHAT_COMPLETIONS_ADAPTER_JS_KEY\n    baseURL: ${baseURL}\n${completionProvider}models:\n  public/chat:\n    name: Chat\n    primary:\n      provider: local\n      model: ${backend === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini'}\n    aliases: [chat]\n  public/mixed:\n    name: Mixed\n    primary:\n      provider: failing\n      model: gpt-4.1\n    fallback:\n      - provider: local\n        model: ${backend === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini'}\n${fallbackConfig}${tokenFallback}`
         );
         const env = Object.fromEntries(
           Object.entries(process.env).filter(
@@ -323,6 +326,8 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
               GF_PLUGIN_MODEL_CATALOG: readFileSync(config, 'utf8'),
               GF_PLUGIN_ACCESS_MODE: 'self-hosted',
               CHAT_COMPLETIONS_ADAPTER_JS_KEY: 'fake-key',
+              GATEWAY_TEST_CA_FILE: cert,
+              GODEBUG: [process.env.GODEBUG, 'x509usefallbackroots=1'].filter(Boolean).join(','),
               GORACE: `log_path='${join(directory, raceReport)}'`,
             },
             stdio: ['ignore', 'pipe', 'pipe'],

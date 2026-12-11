@@ -22,8 +22,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	handler, closeReplay := responsescodec.Handler(os.Args[1])
 	fmt.Printf("http://%s\n", listener.Addr())
-	if err := http.Serve(listener, responsescodec.Handler(os.Args[1])); err != nil {
+	err = http.Serve(listener, handler)
+	closeReplay()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

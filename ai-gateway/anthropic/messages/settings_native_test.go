@@ -23,30 +23,30 @@ func TestHandler_SettingsNativeRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		target   execution.Target
-		model    func(string) provider.LanguageModel
+		model    func(*httptest.Server) provider.LanguageModel
 		response string
 		want     string
 	}{
 		{
 			name: "anthropic", target: execution.Target{Type: execution.TargetAnthropic},
-			model: func(url string) provider.LanguageModel {
-				return anthropic.New("test", "claude-sonnet-4-6", anthropic.WithRequestOptions(anthropicoption.WithBaseURL(url), anthropicoption.WithMaxRetries(0)))
+			model: func(server *httptest.Server) provider.LanguageModel {
+				return anthropic.New("test", "claude-sonnet-4-6", anthropic.WithRequestOptions(anthropicoption.WithBaseURL(server.URL), anthropicoption.WithMaxRetries(0)))
 			},
 			response: `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`,
 			want:     `{"output_config":{"effort":"high"},"tool_choice":{"type":"auto","disable_parallel_tool_use":true},"max_tokens":8192}`,
 		},
 		{
 			name: "openai", target: execution.Target{Type: execution.TargetOpenAI},
-			model: func(url string) provider.LanguageModel {
-				return openai.NewResponses("test", "gpt-5", openai.WithRequestOptions(openaioption.WithBaseURL(url), openaioption.WithMaxRetries(0)))
+			model: func(server *httptest.Server) provider.LanguageModel {
+				return openai.NewResponses("test", "gpt-5", openai.WithRequestOptions(openaioption.WithBaseURL(server.URL), openaioption.WithHTTPClient(server.Client()), openaioption.WithMaxRetries(0)))
 			},
 			response: `{"id":"resp_1","model":"gpt-5","status":"completed","output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`,
 			want:     `{"parallel_tool_calls":false,"max_output_tokens":8192}`,
 		},
 		{
 			name: "compatible", target: execution.Target{Type: execution.TargetOpenAICompatible, ProviderName: "vendor.chat"},
-			model: func(url string) provider.LanguageModel {
-				return openaicompatible.New("model", openaicompatible.WithAPIKey("test"), openaicompatible.WithBaseURL(url), openaicompatible.WithProviderName("vendor.chat"))
+			model: func(server *httptest.Server) provider.LanguageModel {
+				return openaicompatible.New("model", openaicompatible.WithAPIKey("test"), openaicompatible.WithBaseURL(server.URL), openaicompatible.WithProviderName("vendor.chat"))
 			},
 			response: `{"id":"chat_1","model":"model","choices":[{"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`,
 			want:     `{"parallel_tool_calls":false,"max_tokens":8192}`,
@@ -54,7 +54,11 @@ func TestHandler_SettingsNativeRequests(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := make(chan map[string]json.RawMessage, 1)
-			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			start := httptest.NewServer
+			if tc.target.Type == execution.TargetOpenAI {
+				start = httptest.NewTLSServer
+			}
+			backend := start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body map[string]json.RawMessage
 				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
 					w.WriteHeader(http.StatusBadRequest)
@@ -71,7 +75,7 @@ func TestHandler_SettingsNativeRequests(t *testing.T) {
 				_, _ = w.Write([]byte(tc.response))
 			}))
 			defer backend.Close()
-			h := settingsHandler(t, execution.Translate(tc.model(backend.URL), tc.target))
+			h := settingsHandler(t, execution.Translate(tc.model(backend), tc.target))
 			settingsRequest(t, h, `,"tools":[{"name":"lookup","input_schema":{"type":"object","properties":{}}}],"output_config":{"effort":"high"},"tool_choice":{"type":"auto","disable_parallel_tool_use":true}`, false)
 			require.Len(t, requests, 1)
 			got := <-requests

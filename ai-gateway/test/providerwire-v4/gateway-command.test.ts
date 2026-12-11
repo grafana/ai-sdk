@@ -3,6 +3,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { generateKeyPairSync, verify as verifySignature } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer as createTLSServer } from "node:https";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -47,6 +48,9 @@ let nativeProxyBinaryPath: string;
 let goClientBinaryPath: string;
 let goStreamTextBinaryPath: string;
 let vertexWitnessCompleted = false;
+let loopbackCertificate: string;
+let loopbackKey: string;
+const tlsFixtureOrigins = new Set<string>();
 
 before(() => {
   buildDirectory = mkdtempSync(join(tmpdir(), "grafana-ai-gateway-build-"));
@@ -63,6 +67,9 @@ before(() => {
       },
     });
   }
+  loopbackCertificate = join(buildDirectory, "loopback-cert.pem");
+  loopbackKey = join(buildDirectory, "loopback-key.pem");
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=Gateway loopback fixture", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", loopbackKey, "-out", loopbackCertificate], { stdio: "pipe" });
   goClientBinaryPath = buildGoClientCapture(buildDirectory);
   goStreamTextBinaryPath = buildGoStreamTextCapture(buildDirectory);
 });
@@ -1183,6 +1190,64 @@ models:
     } finally { await settleCleanup(() => gateway.stop(), () => native.stop()); }
   });
 
+  it("serves listed native OpenAI HTTPS in saved catalogs and BYOK but refuses listed plaintext", async () => {
+    const configured = await FakeAnthropic.start();
+    const native = await FakeOpenAI.start();
+    const plaintext = await FakeOpenAI.start(false);
+    native.backendModel = "catalog-openai";
+    native.accountKeys = ["catalog-openai-key", "byok-openai-key"];
+    let gateway: GatewayProcess | undefined;
+    try {
+      const httpsBase = `${native.url}/v1`;
+      const httpBase = `${plaintext.url}/v1`;
+      gateway = await GatewayProcess.start(binaryPath, configured.url, [], { GF_PLUGIN_CUSTOM_ENDPOINTS: `${httpsBase},${httpBase}` }, "cloud-gateway");
+      const host = gateway;
+      const catalog = (baseURL: string) => ({
+        apiVersion: "aigateway.ext.grafana.app/v1alpha1", kind: "ModelCatalog", metadata: { name: CATALOG_NAME },
+        spec: {
+          providers: { responses: { type: "openai", baseURL } },
+          models: { "team-model": { name: "Team model", primary: { provider: "responses", model: native.backendModel } } },
+        },
+        secure: { responses: { create: "catalog-openai-key" } },
+      });
+      const save = (baseURL: string) => fetch(`${host.baseURL}/modelcatalogs`, {
+        method: "POST", headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify(catalog(baseURL)), signal: AbortSignal.timeout(5_000),
+      });
+      const rejected = await save(httpBase);
+      assert.equal(rejected.status, 400);
+      const refusal = await rejected.text();
+      assert.match(refusal, /providers\.responses\.baseURL must use HTTPS/);
+      assert.ok(!refusal.includes(httpBase));
+      const created = await save(httpsBase);
+      assert.equal(created.status, 201, await created.text());
+      const catalogBase = `${host.baseURL}/modelcatalogs/${CATALOG_NAME}`;
+      const request: LanguageModelV4CallOptions = { prompt: [{ role: "user", content: [{ type: "text", text: "openai fixture" }] }], maxOutputTokens: 32 };
+      const account = (baseURL: string) => ({ ...request, providerOptions: { gateway: { byok: { openai: [{ apiKey: "byok-openai-key", baseURL }] } } } });
+      for (const [baseURL, modelID, options] of [
+        [catalogBase, "team-model", request],
+        [host.baseURL, `openai/${native.backendModel}`, account(httpsBase)],
+      ] as const) {
+        const ts = await createGateway({ baseURL, apiKey: TEST_TOKEN })(modelID).doGenerate(options);
+        const go = await captureGoClient(goClientBinaryPath, { baseURL, modelID, options, mode: "generate", serviceAccountToken: TEST_TOKEN });
+        assert.equal(go.error, undefined);
+        assert.deepEqual(go.result.content, ts.content);
+      }
+      const modelID = `openai/${native.backendModel}`;
+      await assert.rejects(async () => host.client()(modelID).doGenerate(account(httpBase)), (error: unknown) => {
+        assert.equal((error as { statusCode?: number }).statusCode, 400);
+        return true;
+      });
+      const bad = await captureGoClient(goClientBinaryPath, { baseURL: host.baseURL, modelID, options: account(httpBase), mode: "generate", serviceAccountToken: TEST_TOKEN });
+      assert.equal(bad.error?.statusCode, 400);
+      assert.ok(!JSON.stringify(bad.error).includes(httpBase));
+      assert.deepEqual(native.requests.map(request => request.apiKey), ["Bearer catalog-openai-key", "Bearer catalog-openai-key", "Bearer byok-openai-key", "Bearer byok-openai-key"]);
+      assert.deepEqual(native.violations, []);
+      assert.equal(plaintext.requests.length, 0);
+      assert.equal(configured.requests.length, 0);
+    } finally { await settleCleanup(...(gateway ? [() => gateway!.stop()] : []), () => plaintext.stop(), () => native.stop(), () => configured.stop()); }
+  });
+
   it("applies a catalog edit on the next call", async () => {
     const [native, gateway] = await startCloudGateway();
     native.backendModel = "catalog-native";
@@ -1778,7 +1843,7 @@ models:
 describe("authenticated Anthropic Gateway command", () => {
   for (const mode of ["access-token", "cloud-gateway"] as const) {
     it(`enforces ${mode} discovery policy without inference`, async () => {
-      const fake = await FakeAnthropic.start();
+      const fake = await FakeAnthropic.start(true);
       let gateway: GatewayProcess | undefined;
       try {
         const config = `providers:\n  anthropic-primary:\n    type: anthropic\n    apiKeyEnv: GATEWAY_TEST_ANTHROPIC_KEY\n    baseURL: ${fake.url}\n  openai-backup:\n    type: openai\n    apiKeyEnv: GATEWAY_TEST_OPENAI_KEY\n    baseURL: ${fake.url}\nmodels:\n  grafana/assistant:\n    name: sk-ordinary-display\n    primary:\n      provider: anthropic-primary\n      model: configured-primary\n    fallback:\n      - provider: openai-backup\n        model: configured-backup\n    aliases:\n      - assistant\n`;
@@ -3413,7 +3478,7 @@ describe("Cloud BYOK through the platform host (test-signed identities, dummy na
 
   it("executes request-only OpenAI Responses with both clients and no configured account", async () => {
     const configured = await FakeAnthropic.start();
-    const native = await FakeOpenAI.start();
+    const native = await FakeOpenAI.start(false);
     native.apiKey = "request-only-openai";
     native.backendModel = "request-only-native@revision+" + "x".repeat(140);
     const proxy = await startNativeProviderProxy({ "api.openai.com:443": native.url });
@@ -4668,7 +4733,7 @@ models:
   it("routes Cloud BYOK requests across supplied accounts only, and refuses invalid destinations before provider calls", async () => {
     const configured = await FakeAnthropic.start();
     const anthropic = await FakeAnthropic.start();
-    const openai = await FakeOpenAI.start();
+    const openai = await FakeOpenAI.start(false);
     anthropic.backendModel = "request-only-native";
     openai.backendModel = "request-fallback-native";
     anthropic.accountKeys = ["byok-anthropic-first", "byok-anthropic-second"];
@@ -4817,7 +4882,7 @@ async function startBYOKAttemptGateway(name: "anthropic" | "openai"): Promise<BY
     return { native, gateway, modelID: BYOK_MODEL, keys: () => native.requests.map((request) => request.apiKey ?? ""), stop: () => settleCleanup(() => gateway.stop(), () => native.stop()) };
   }
   const configured = await FakeAnthropic.start();
-  const native = await FakeOpenAI.start();
+  const native = await FakeOpenAI.start(false);
   native.backendModel = "request-only-native";
   const proxy = await startNativeProviderProxy({ "api.openai.com:443": native.url });
   let gateway: GatewayProcess | undefined;
@@ -5085,7 +5150,12 @@ class GatewayProcess {
       const modelCatalog = fallbackURL
         ? anthropicFallbackConfig(anthropicURL, fallbackURL, backendModel)
         : configYAML ?? anthropicConfig(anthropicURL, backendModel);
-      proc = spawn(hostBinaryPath, ["--plugin", binary, "--topology", topology, "--namespace", namespace, "--service-account-token", TEST_TOKEN, "--log-level", "debug", "--route-deadline", ROUTE_DEADLINE, "--manifest", MANIFEST_PATH], {
+      const endpoints = `${modelCatalog}\n${extraEnv.GF_PLUGIN_CUSTOM_ENDPOINTS ?? ""}`;
+      const usesTLSFixture = (endpoints.match(/https:\/\/127\.0\.0\.1:\d+/g) ?? []).some(url => tlsFixtureOrigins.has(url));
+      const testTrust = usesTLSFixture
+        ? { GATEWAY_TEST_CA_FILE: loopbackCertificate, GODEBUG: [nodeProcess.env.GODEBUG, "x509usefallbackroots=1"].filter(Boolean).join(",") }
+        : {};
+      proc = spawn(hostBinaryPath, ["--plugin", usesTLSFixture ? nativeProxyBinaryPath : binary, "--topology", topology, "--namespace", namespace, "--service-account-token", TEST_TOKEN, "--log-level", "debug", "--route-deadline", ROUTE_DEADLINE, "--manifest", MANIFEST_PATH], {
         cwd: directory,
         stdio: ["ignore", "pipe", "pipe"],
         env: {
@@ -5098,6 +5168,7 @@ class GatewayProcess {
           GATEWAY_TEST_COMPATIBLE_KEY: "integration-compatible-key",
           GATEWAY_TEST_OPENAI_KEY: "integration-openai-key",
           ...flagEnvironment(extraArgs),
+          ...testTrust,
           ...extraEnv,
         },
       });
@@ -5260,13 +5331,13 @@ class FakeAnthropic {
     this.url = url;
   }
 
-  static async start(): Promise<FakeAnthropic> {
+  static async start(tls = false): Promise<FakeAnthropic> {
     let fake: FakeAnthropic;
-    const server = createServer((request, response) => void fake.handle(request, response));
+    const server = fixtureServer(tls, (request, response) => void fake.handle(request, response));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (address == null || typeof address === "string") throw new Error("fake server did not bind TCP");
-    fake = new FakeAnthropic(server, `http://127.0.0.1:${address.port}`);
+    fake = new FakeAnthropic(server, fixtureURL(tls, address.port));
     return fake;
   }
 
@@ -5556,6 +5627,16 @@ class FakeCompatible {
   }
 }
 
+function fixtureServer(tls: boolean, handler: (req: IncomingMessage, res: ServerResponse) => void): ReturnType<typeof createServer> {
+  return tls ? createTLSServer({ cert: readFileSync(loopbackCertificate), key: readFileSync(loopbackKey) }, handler) : createServer(handler);
+}
+
+function fixtureURL(tls: boolean, port: number): string {
+  const url = `${tls ? "https" : "http"}://127.0.0.1:${port}`;
+  if (tls) tlsFixtureOrigins.add(url);
+  return url;
+}
+
 class FakeOpenAI {
  approvals = false;
  approvalFailure = false;
@@ -5580,13 +5661,13 @@ class FakeOpenAI {
     this.url = url;
   }
 
-  static async start(): Promise<FakeOpenAI> {
+  static async start(tls = true): Promise<FakeOpenAI> {
     let fake: FakeOpenAI;
-    const server = createServer((request, response) => void fake.handle(request, response));
+    const server = fixtureServer(tls, (request, response) => void fake.handle(request, response));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (address == null || typeof address === "string") throw new Error("fake server did not bind TCP");
-    fake = new FakeOpenAI(server, `http://127.0.0.1:${address.port}`);
+    fake = new FakeOpenAI(server, fixtureURL(tls, address.port));
     return fake;
   }
 

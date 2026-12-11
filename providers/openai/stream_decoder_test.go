@@ -111,7 +111,7 @@ func TestDoStream_SDKDecoderOwnership(t *testing.T) {
 				mu.Unlock()
 				return d
 			})
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "/responses", r.URL.Path)
 				assert.Equal(t, "Bearer sdk-key", r.Header.Get("Authorization"))
 				assert.Equal(t, "client", r.Header.Get("X-SDK-Client"))
@@ -131,7 +131,7 @@ func TestDoStream_SDKDecoderOwnership(t *testing.T) {
 				assert.NoError(t, err)
 			}))
 			defer server.Close()
-			client := openaisdk.NewClient(option.WithAPIKey("sdk-key"), option.WithBaseURL(server.URL), option.WithHeader("X-SDK-Client", "client"), option.WithMaxRetries(0))
+			client := openaisdk.NewClient(option.WithAPIKey("sdk-key"), option.WithBaseURL(server.URL), option.WithHTTPClient(server.Client()), option.WithHeader("X-SDK-Client", "client"), option.WithMaxRetries(0))
 			model := NewResponsesWithClient(client, "gpt-4o")
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()

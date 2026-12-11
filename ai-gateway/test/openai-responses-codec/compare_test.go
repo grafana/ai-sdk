@@ -98,9 +98,9 @@ func normalize(t *testing.T, terminal string, raw json.RawMessage) outcome {
 // stream sends body with the official Go client and returns the normalized
 // terminal response. It checks that every item event falls between the item's
 // added and done events, and that the done items match the terminal response.
-func stream(t *testing.T, baseURL string, body []byte) outcome {
+func stream(t *testing.T, server *httptest.Server, path string, body []byte) outcome {
 	t.Helper()
-	client := openaisdk.NewClient(option.WithAPIKey("client-key"), option.WithBaseURL(baseURL), option.WithMaxRetries(0))
+	client := openaisdk.NewClient(option.WithAPIKey("client-key"), option.WithBaseURL(server.URL+path), option.WithHTTPClient(server.Client()), option.WithMaxRetries(0))
 	s := client.Responses.NewStreaming(context.Background(), responses.ResponseNewParams{}, option.WithRequestBody("application/json", body))
 	defer func() { _ = s.Close() }()
 	var terminal string
@@ -155,8 +155,10 @@ func stream(t *testing.T, baseURL string, body []byte) outcome {
 }
 
 func TestRecordedInputs_GoClient(t *testing.T) {
-	server := httptest.NewServer(Handler(recordings))
-	defer server.Close()
+	handler, closeReplay := Handler(recordings)
+	t.Cleanup(closeReplay)
+	server := httptest.NewTLSServer(handler)
+	t.Cleanup(server.Close)
 	for _, fixture := range Fixtures {
 		inputs, err := Inputs(recordings, fixture)
 		require.NoError(t, err)
@@ -164,8 +166,8 @@ func TestRecordedInputs_GoClient(t *testing.T) {
 		require.NoError(t, err)
 		for _, input := range inputs {
 			t.Run(fixture+"/"+input, func(t *testing.T) {
-				direct := stream(t, server.URL+"/direct/"+fixture+"/"+input+"/v1", body)
-				codec := stream(t, server.URL+"/codec/"+fixture+"/"+input+"/v1", body)
+				direct := stream(t, server, "/direct/"+fixture+"/"+input+"/v1", body)
+				codec := stream(t, server, "/codec/"+fixture+"/"+input+"/v1", body)
 				require.NotEmpty(t, direct.Items)
 				assert.Equal(t, direct, codec)
 				assert.NotContains(t, strings.ToLower(string(codec.Usage)), "null")

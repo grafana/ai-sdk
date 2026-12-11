@@ -24,11 +24,11 @@ import (
 )
 
 func TestHandler_OfficialSDKUnary(t *testing.T) {
-	server := httptest.NewServer(testHandler(t, &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
+	server := httptest.NewTLSServer(testHandler(t, &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
 		return textResult(), nil
 	}}))
 	defer server.Close()
-	client := openaisdk.NewClient(option.WithBaseURL(server.URL+"/v1"), option.WithAPIKey("test"), option.WithMaxRetries(0))
+	client := openaisdk.NewClient(option.WithBaseURL(server.URL+"/v1"), option.WithHTTPClient(server.Client()), option.WithAPIKey("test"), option.WithMaxRetries(0))
 	params := openaisdk.ChatCompletionNewParams{Model: "alias", Messages: []openaisdk.ChatCompletionMessageParamUnion{openaisdk.UserMessage("hello")}}
 	result, err := client.Chat.Completions.New(context.Background(), params)
 	require.NoError(t, err)

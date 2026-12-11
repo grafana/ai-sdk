@@ -15,7 +15,7 @@ import (
 
 func TestModel_InvalidToolDoesNotInvokeProvider(t *testing.T) {
 	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
 	defer server.Close()
 	model := NewResponses("key", "gpt-4o", WithRequestOptions(option.WithBaseURL(server.URL), option.WithHTTPClient(server.Client())))
 	options := provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}, Tools: []provider.Tool{{Type: provider.ToolTypeProvider, ID: "openai.web_search", Name: "search", Args: map[string]json.RawMessage{"limit": json.RawMessage(`{`)}}}}

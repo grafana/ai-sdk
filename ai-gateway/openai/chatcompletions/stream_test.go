@@ -38,9 +38,9 @@ func TestOfficialSDKStreaming(t *testing.T) {
 	}, stream: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
 		return partsStream(textParts()...), nil
 	}}
-	server := httptest.NewServer(testHandler(t, f))
+	server := httptest.NewTLSServer(testHandler(t, f))
 	defer server.Close()
-	client := openaisdk.NewClient(option.WithBaseURL(server.URL+"/v1"), option.WithAPIKey("test"), option.WithMaxRetries(0))
+	client := openaisdk.NewClient(option.WithBaseURL(server.URL+"/v1"), option.WithHTTPClient(server.Client()), option.WithAPIKey("test"), option.WithMaxRetries(0))
 	params := openaisdk.ChatCompletionNewParams{Model: "alias", Messages: []openaisdk.ChatCompletionMessageParamUnion{openaisdk.UserMessage("hello")}}
 	result, err := client.Chat.Completions.New(context.Background(), params)
 	require.NoError(t, err)
@@ -321,11 +321,11 @@ func TestNativeContract_StreamingSDK(t *testing.T) {
 				index = 4
 			}
 			parts = append(parts[:index], append([]provider.StreamPart{meta}, parts[index:]...)...)
-			server := httptest.NewServer(testHandler(t, &fakeModel{stream: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+			server := httptest.NewTLSServer(testHandler(t, &fakeModel{stream: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
 				return partsStream(parts...), nil
 			}}))
 			defer server.Close()
-			client := openaisdk.NewClient(option.WithBaseURL(server.URL+"/v1"), option.WithAPIKey("dummy"), option.WithMaxRetries(0))
+			client := openaisdk.NewClient(option.WithBaseURL(server.URL+"/v1"), option.WithHTTPClient(server.Client()), option.WithAPIKey("dummy"), option.WithMaxRetries(0))
 			stream := client.Chat.Completions.NewStreaming(context.Background(), openaisdk.ChatCompletionNewParams{Model: "alias", Messages: []openaisdk.ChatCompletionMessageParamUnion{openaisdk.UserMessage("hello")}})
 			defer func() { require.NoError(t, stream.Close()) }()
 			id, model := "", ""
