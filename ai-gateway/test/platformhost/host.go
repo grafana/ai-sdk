@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +56,8 @@ type Config struct {
 	// RouteDeadline, when positive, bounds each forwarded route call, as a
 	// platform route deadline does.
 	RouteDeadline time.Duration
+	// IsLongRunning identifies operations exempt from the simulated route deadline.
+	IsLongRunning func(*http.Request) bool
 	// Kinds are the manifest kinds the host stores in memory, with admission
 	// reviews for the operations each declares. The host does not validate,
 	// prune or authorize kind objects beyond the caller's namespace.
@@ -65,6 +68,7 @@ type session struct {
 	identityType types.IdentityType
 	uid          string
 	namespace    string
+	subject      string
 }
 
 // Host is an in-memory plugin host: it issues caller credentials, exchanges
@@ -123,7 +127,7 @@ func (h *Host) ServiceToken(service, namespace string) (string, error) {
 
 // IDToken returns a Grafana ID token for a user or service account.
 func (h *Host) IDToken(identityType types.IdentityType, uid, namespace string) (string, error) {
-	return h.signer.idToken(identityType, uid, namespace)
+	return h.signer.idToken(identityType, uid, namespace, typedUID(identityType, uid))
 }
 
 // Exchange signs a token for service that carries subjectToken, an ID or
@@ -138,6 +142,18 @@ func (h *Host) Exchange(ctx context.Context, service string, request authn.Token
 func (h *Host) AddServiceAccount(uid, namespace string) string {
 	token := serviceTokenPrefix + rand.Text()
 	h.RegisterServiceAccount(token, uid, namespace)
+	return token
+}
+
+// AddServiceAccountWithID models Grafana's separate numeric subject and UID.
+func (h *Host) AddServiceAccountWithID(id int64, uid, namespace string) string {
+	token := serviceTokenPrefix + rand.Text()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.serviceAccounts[token] = session{
+		identityType: types.TypeServiceAccount, uid: uid, namespace: namespace,
+		subject: typedUID(types.TypeServiceAccount, strconv.FormatInt(id, 10)),
+	}
 	return token
 }
 
@@ -268,7 +284,7 @@ func (h *Host) Handler(client clientv3.Client) http.Handler {
 			info.Path, info.Parent = subresource, parent
 		}
 		ctx = httpadapter.WithRouteInfo(types.WithAuthInfo(ctx, caller), info)
-		if h.config.RouteDeadline > 0 {
+		if h.config.RouteDeadline > 0 && (h.config.IsLongRunning == nil || !h.config.IsLongRunning(r)) {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, h.config.RouteDeadline)
 			defer cancel()
@@ -342,7 +358,11 @@ func (h *Host) authenticate(r *http.Request) (caller, error) {
 }
 
 func (h *Host) signedIn(ctx context.Context, s session) (caller, error) {
-	idToken, err := h.signer.idToken(s.identityType, s.uid, s.namespace)
+	subject := s.subject
+	if subject == "" {
+		subject = typedUID(s.identityType, s.uid)
+	}
+	idToken, err := h.signer.idToken(s.identityType, s.uid, s.namespace, subject)
 	if err != nil {
 		return caller{}, err
 	}

@@ -9,10 +9,40 @@ import (
 	"testing"
 
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
+	"github.com/grafana/ai-sdk/internal/streamrecover"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestBedrockEvidence_MantleRawEvidence(t *testing.T) {
+	evidence := &bedrockEvidence{}
+	evidence.add("dummy-signing-value")
+	for _, tc := range []struct{ name, raw, want string }{
+		{"AWS error", `{"__type":"aws#SignatureDoesNotMatch","message":"private canonical request"}`, mantleAuthDiagnostic},
+		{"failed response", `{"type":"response.failed","response":{"error":{"code":"SignatureDoesNotMatch","message":"private canonical request"}}}`, mantleAuthDiagnostic},
+		{"legacy nested error", `{"error":{"message":"dummy-signing-value"}}`, `{"error":{"message":"[REDACTED]"}}`},
+		{"legacy AWS error", `{"__type":"ThrottlingException","message":"dummy-signing-value"}`, `{"__type":"ThrottlingException","message":"[REDACTED]"}`},
+		{"lifecycle ID", `{"type":"response.created","response":{"id":"dummy-signing-value"}}`, `{"type":"response.created","response":{"id":"[REDACTED]"}}`},
+		{"ordinary event", `{"type":"response.output_text.delta","delta":"unchanged content"}`, `{"type":"response.output_text.delta","delta":"unchanged content"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.JSONEq(t, tc.want, string(evidence.mantleRaw(json.RawMessage(tc.raw))))
+		})
+	}
+	for _, raw := range []json.RawMessage{
+		json.RawMessage(`{ "type": "response.created", "response": {"id":"resp_safe"} }`),
+		json.RawMessage(`{"type":"response.created","response":{"id":"dummy-signing-value","id":"resp_safe"}}`),
+	} {
+		assert.Equal(t, raw, evidence.mantleRaw(raw))
+	}
+}
+
+func TestBedrockEvidence_PreservesPanicSentinel(t *testing.T) {
+	evidence := &bedrockEvidence{}
+	part := evidence.mantlePart(streamrecover.Part())
+	assert.ErrorIs(t, part.APICallError, streamrecover.ErrPanic)
+}
 
 func TestBedrockEvidence_ProtectsCurrentAttemptAndRetainsSummary(t *testing.T) {
 	for _, tc := range []struct{ current, previous string }{

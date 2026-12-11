@@ -101,6 +101,7 @@ func buildParamsWithConfig(modelID string, opts provider.CallOptions, providerOp
 
 	// Input conversion.
 	inputCtx := newInputConversionContext(opts.Tools, br.toolNameMapping, store, poptsName, popts.Conversation != "", popts.PreviousResponseID != "")
+	inputCtx.additionalTools = newAdditionalToolResolver(opts.Tools, poptsName, popts.AllowedTools, br.toolNameMapping)
 	inputCtx.isReasoningModel = isReasoning
 	inputCtx.configurationUpdateUnsupportedReason = configurationUpdateUnsupportedReason(caps, popts)
 	input, inputWarnings, err := convertInput(opts.Prompt, systemMode, popts, inputCtx)

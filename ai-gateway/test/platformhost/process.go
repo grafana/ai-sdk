@@ -14,6 +14,8 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"google.golang.org/grpc"
 
+	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	pluginauth "github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	sdkgrpcplugin "github.com/grafana/grafana-plugin-sdk-go/backend/grpcplugin"
 	"github.com/grafana/grafana-plugin-sdk-go/genproto/pluginv2"
 
@@ -44,6 +46,7 @@ type PluginProcess struct {
 	host        *Host
 	client      *plugin.Client
 	routes      clientv3.Client
+	bare        clientv3.Client
 	diagnostics pluginv2.DiagnosticsClient
 }
 
@@ -92,16 +95,23 @@ func (h *Host) LaunchPlugin(config PluginConfig) (*PluginProcess, error) {
 		client.Kill()
 		return nil, errors.New("platformhost: unexpected diagnostics client")
 	}
-	routes, err := grpcplugin.NewClientV3(rpcClient, grpcplugin.ClientV3Options{TokenExchanger: h.Exchanger(), PluginID: h.config.PluginID})
+	bare, err := grpcplugin.NewClientV3(rpcClient, grpcplugin.ClientV3Options{})
 	if err != nil {
 		client.Kill()
 		return nil, err
 	}
-	return &PluginProcess{host: h, client: client, routes: routes, diagnostics: diagnostics}, nil
+	routes, err := grpcplugin.WithAuthentication(bare, grpcplugin.ClientV3Options{TokenExchanger: h.Exchanger(), PluginID: h.config.PluginID})
+	if err != nil {
+		client.Kill()
+		return nil, err
+	}
+	return &PluginProcess{host: h, client: client, routes: routes, bare: bare, diagnostics: diagnostics}, nil
 }
 
 // RouteClient returns the route client that delegates callers as the host does.
 func (p *PluginProcess) RouteClient() clientv3.Client { return p.routes }
+
+func (p *PluginProcess) BareRouteClient() clientv3.Client { return p.bare }
 
 // CollectMetrics returns the plugin's metrics in the Prometheus text format,
 // as the host collects them.
@@ -115,7 +125,19 @@ func (p *PluginProcess) CollectMetrics(ctx context.Context) ([]byte, error) {
 
 // CheckHealth returns the plugin health status and message.
 func (p *PluginProcess) CheckHealth(ctx context.Context) (string, string, error) {
-	response, err := p.diagnostics.CheckHealth(ctx, &pluginv2.CheckHealthRequest{PluginContext: p.pluginContext()})
+	return p.checkHealth(ctx, &pluginv2.CheckHealthRequest{PluginContext: p.pluginContext()})
+}
+
+func (p *PluginProcess) CheckHealthWithToken(ctx context.Context, namespace, token string) (string, string, error) {
+	pluginCtx := p.pluginContext()
+	pluginCtx.Namespace = namespace
+	var health backend.CheckHealthRequest
+	health.SetHTTPHeader(pluginauth.AccessTokenHeader, token)
+	return p.checkHealth(ctx, &pluginv2.CheckHealthRequest{PluginContext: pluginCtx, Headers: health.Headers})
+}
+
+func (p *PluginProcess) checkHealth(ctx context.Context, request *pluginv2.CheckHealthRequest) (string, string, error) {
+	response, err := p.diagnostics.CheckHealth(ctx, request)
 	if err != nil {
 		return "", "", err
 	}

@@ -10,11 +10,11 @@ GOWORK = "off"
 go = "1.27.4"
 jq = "1.8.2"
 node = "26"
-pnpm = "12.23.0"
-python = "3.15.2"
+pnpm = "12.28.0"
+python = "3.15.3"
 golangci-lint = "2.15.0"
 mage = "1.17.2"
-"npm:@fission-ai/openspec" = "2.2.0"
+"npm:@fission-ai/openspec" = "2.3.0"
 "npm:markdownlint-cli2" = "0.24.2"
 
 [deps.test]
@@ -457,6 +457,10 @@ mise deps install --only test
 cd ai-gateway/test/providerwire-v4 && GATEWAY_REQUIRE_VERTEX_WITNESS=1 pnpm exec tsx --test --test-name-pattern='Vertex shared fixture replay' gateway-command.test.ts
 """
 
+[tasks.gateway-conformance]
+description = "Run and report selected Gateway conformance lanes (or all lanes with no selectors)"
+run = "pnpm --filter @ai-sdk/conformance-tools gateway:conformance"
+
 [tasks.test-conformance-gateway]
 description = "Run the full conformance matrix through the AI Gateway plugin in one Grafana stack"
 run = """
@@ -522,11 +526,10 @@ mise run validate-parity-baseline
 description = "Record conformance fixtures from live provider APIs"
 run = """
 mise deps install --only test
-if [ -n "${SCENARIO:-}" ]; then
-  cd test && pnpm --filter @ai-sdk/conformance-tools record -- --scenario "$SCENARIO"
-else
-  cd test && pnpm --filter @ai-sdk/conformance-tools record
+if [ "$#" -eq 0 ] && [ -n "${SCENARIO:-}" ]; then
+  set -- --scenario "$SCENARIO"
 fi
+cd test && pnpm --filter @ai-sdk/conformance-tools record "$@"
 """
 
 [tasks.check]

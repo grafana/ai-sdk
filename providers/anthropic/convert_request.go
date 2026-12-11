@@ -2982,7 +2982,7 @@ func applyProviderOptions(p *anthropic.BetaMessageNewParams, ao AnthropicOptions
 			}
 			container.Skills = append(container.Skills, sp)
 		}
-		p.Container = anthropic.BetaMessageNewParamsContainerUnion{OfContainers: &container}
+		p.Container = anthropic.BetaMessageNewParamsContainerUnion{OfContainer: &container}
 		if len(container.Skills) > 0 {
 			p.Betas = appendBetaUnique(p.Betas, "code-execution-2025-08-25")
 			p.Betas = appendBetaUnique(p.Betas, "skills-2025-10-02")

@@ -257,9 +257,11 @@ only on catalog routes.
 ## Errors
 
 Failures return `{"type":"error","error":{"type":...,"message":...}}` with a
-fixed message and no provider text. A deadline during stream setup returns
-HTTP 504 with `timeout_error`. A failure after a stream has started ends the
-stream with an `error` event and no `message_stop`. Failures the platform
+fixed message and no provider text. If the Gateway's inference budget expires
+before stream setup completes, the adapter returns HTTP 504 with
+`timeout_error`. After setup succeeds it flushes SSE headers before the first
+event. A failure after that ends the stream with an `error` event and no
+`message_stop`. Failures the platform
 produces before the plugin runs, such as a rejected `x-api-key`, use the
 platform's own format.
 

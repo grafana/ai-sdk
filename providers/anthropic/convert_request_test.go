@@ -6829,8 +6829,7 @@ func TestBuildParams_ContainerSkills(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.NotNil(t, p.Container.OfContainers)
-			container, err := json.Marshal(p.Container.OfContainers)
+			container, err := json.Marshal(p.Container)
 			require.NoError(t, err)
 			assert.JSONEq(t, tc.wantContainer, string(container))
 			assert.ElementsMatch(t, tc.wantBetas, p.Betas)

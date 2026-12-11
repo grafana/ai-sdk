@@ -9,15 +9,16 @@ import (
 	"time"
 
 	"github.com/grafana/authlib/authn"
-	"github.com/grafana/grafana-app-sdk/plugin"
+	pluginauth "github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	"k8s.io/client-go/rest"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry"
 )
 
-func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *slog.Logger, observeOmission func(string, string)) *customertelemetry.OTLPDelivery {
+func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *slog.Logger, observeOmission func(string, string), keyIssuer codingagentkeys.Issuer) *customertelemetry.OTLPDelivery {
 	if mode != auth.AccessModeCloud {
 		return nil
 	}
@@ -44,11 +45,11 @@ func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *sl
 	}
 
 	origins, _ := env(config.SettingName("customer_telemetry_otlp_origins"))
-	router := apiAccessEnv(env, plugin.EnvVarAPIAccessRouterURL)
-	routerCA := apiAccessEnv(env, plugin.EnvVarAPIAccessCAFile)
-	insecure := apiAccessEnv(env, plugin.EnvVarAPIAccessInsecureTLS)
-	exchange := apiAccessEnv(env, plugin.EnvVarAPIAccessTokenExchangeURL)
-	serviceCAP := apiAccessEnv(env, plugin.EnvVarAPIAccessCAPToken)
+	router := apiAccessEnv(env, pluginauth.EnvVarAPIAccessRouterURL)
+	routerCA := apiAccessEnv(env, pluginauth.EnvVarAPIAccessCAFile)
+	insecure := apiAccessEnv(env, pluginauth.EnvVarAPIAccessInsecureTLS)
+	exchange := apiAccessEnv(env, pluginauth.EnvVarAPIAccessTokenExchangeURL)
+	serviceCAP := apiAccessEnv(env, pluginauth.EnvVarAPIAccessCAPToken)
 	sources := strings.Split(origins, ",")
 	for i := range sources {
 		sources[i] = strings.TrimSpace(sources[i])
@@ -67,6 +68,7 @@ func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *sl
 			Timeout: time.Second, Validity: time.Minute,
 		},
 		WriteCredential: credential, Logger: logger, ObserveOmission: observeOmission,
+		OwnerLookup: codingagentkeys.NewOwnerLookup(keyIssuer),
 	})
 	if err != nil {
 		logger.Warn("customer telemetry delivery unavailable", "reason", "invalid settings or OTLP configuration")

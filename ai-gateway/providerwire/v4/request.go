@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/grafana/ai-sdk/ai-gateway/internal/host"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -311,7 +312,7 @@ func mapWireHeaders(headers map[string]string) (map[string]string, *requestFailu
 		// The HTTP contract round-trips protocol names in the body, so they are
 		// accepted, but they address this runtime rather than a backend and are
 		// not forwarded to one.
-		if strings.HasPrefix(lower, "ai-language-model-") || strings.HasPrefix(lower, "ai-o11y-") {
+		if strings.HasPrefix(lower, "ai-language-model-") || strings.HasPrefix(lower, "ai-o11y-") || strings.EqualFold(name, host.CodingAgentCaptureHeader) {
 			continue
 		}
 		mapped[name] = value

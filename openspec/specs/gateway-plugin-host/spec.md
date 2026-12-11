@@ -99,12 +99,24 @@ The Gateway SHALL read settings, including the optional bounded strict model cat
 The plugin health check SHALL be served only after configuration, the catalog, telemetry and request handlers are constructed, or after the Gateway started idle without a platform signing-key source; construction failure SHALL end startup instead. Health results SHALL use fixed messages without configuration values, endpoints or credentials.
 
 #### Scenario: Health after successful startup
-- **WHEN** the host checks plugin health after startup completes
+- **WHEN** the host checks plugin health after startup completes without an access token or with a verified token covering the requested namespace
 - **THEN** the result SHALL be healthy with a fixed message
 
 #### Scenario: Health of an idle Gateway
-- **WHEN** the host checks the health of a Gateway that started idle
+- **WHEN** the host checks the health of a Gateway that started idle without sending an access token
 - **THEN** the result SHALL be healthy with a fixed message
+
+#### Scenario: Unverifiable or out-of-scope health token
+- **WHEN** a plugin protocol v2 health request carries an access token that cannot be verified or does not cover the requested namespace
+- **THEN** the Gateway SHALL refuse the request without reporting healthy or disclosing the token
+- **AND** an idle Gateway SHALL refuse the token-bearing request because no verifier is configured, even if the token was issued by the host
+
+### Requirement: Idle legacy protocol token refusal
+An idle Gateway SHALL refuse token-bearing plugin protocol v2 requests before invoking their handlers. It SHALL NOT use a presented token as an unverified identity or continue under the plugin's identity.
+
+#### Scenario: Legacy call with no verifier
+- **WHEN** an idle Gateway receives a plugin protocol v2 request with an access token
+- **THEN** the request SHALL fail authentication without logging or returning the token
 
 ### Requirement: Host-owned lifecycle and bounded final flush
 Draining in-flight requests SHALL belong to the host; the Gateway SHALL NOT depend on receiving a termination signal and SHALL NOT cancel requests on its own when shutdown begins. After the plugin protocol server stops, the Gateway SHALL flush Agent Observability records, attempt records and extension observations, and close extension instances, concurrently under one shared deadline of 1 second, then exit. Records emitted after the flush starts SHALL be dropped and counted, not block or fail.
@@ -119,7 +131,7 @@ Draining in-flight requests SHALL belong to the host; the Gateway SHALL NOT depe
 
 #### Scenario: Deployment guidance matches request bounds
 - **WHEN** operator documentation describes deployment
-- **THEN** it SHALL state that the host's termination grace period must exceed the platform request deadline plus drain time, and that host tracer shutdown shares the final-flush window
+- **THEN** it SHALL state that the host's termination grace period must exceed the effective inference request bound plus drain time, and that host tracer shutdown shares the final-flush window
 
 #### Scenario: Extension close shares the budget
 - **WHEN** an extension instance's close blocks, fails or panics during the final flush
@@ -193,7 +205,7 @@ Go and the exact registered Vercel clients SHALL prove service-account behavior 
 - **THEN** platform credentials SHALL be absent from ProviderWire bodies, native provider requests and automatic server logs, metrics and exports, while BYOK keys reach only the selected native provider
 
 ### Requirement: Host deadline reaches the plugin
-A deadline the host sets on a route RPC SHALL reach the Gateway as the deadline of the route request's context, and its expiry SHALL cancel selection and the model call. The Gateway SHALL classify the outcome from the request context's error, which the route RPC reports as a cancellation. Without a host deadline, the request context SHALL carry none, and the Gateway SHALL NOT add one.
+A deadline the host sets on a route RPC SHALL reach the Gateway as the deadline of the route request's context, and its expiry SHALL cancel selection and the model call. The Gateway SHALL classify the outcome from the request context's error, which the route RPC reports as a cancellation. The Gateway SHALL keep the incoming route context intact and derive a separate inference execution context bounded by the earlier of the incoming deadline and its own execution budget.
 
 #### Scenario: Route deadline carried into the plugin
 - **WHEN** the test host forwards a language-model request with a route deadline
@@ -206,7 +218,7 @@ A deadline the host sets on a route RPC SHALL reach the Gateway as the deadline 
 
 #### Scenario: Route without a deadline
 - **WHEN** the test host forwards a request without a route deadline
-- **THEN** the Gateway's request context SHALL carry no deadline, and caller cancellation SHALL still cancel the native request
+- **THEN** the incoming request context SHALL carry no deadline, the inference execution context SHALL carry the Gateway budget's deadline, and caller cancellation SHALL still cancel the native request
 
 ### Requirement: Adapter route table
 The Gateway SHALL compose its routes from one table. Each entry SHALL declare a method, a path under the namespaced route prefix, a fixed telemetry label, an adapter handler and that adapter's host-error writer. Every entry SHALL get the shared access decision and request telemetry. Adding an entry SHALL NOT require changes to dispatch, access, settings, catalog, discovery-listing or telemetry code.
@@ -309,6 +321,10 @@ A public Go package in the Gateway module SHALL expose one entrypoint that runs 
 #### Scenario: No implicit registration
 - **WHEN** a distribution imports the package
 - **THEN** importing SHALL register nothing; behavior SHALL depend only on the options passed to the entrypoint and the host environment
+
+#### Scenario: Ambient App runner selection
+- **WHEN** the environment includes an App SDK runner-selection value outside the Gateway's configuration contract
+- **THEN** it SHALL NOT change the Gateway's runner selection or prevent an otherwise valid startup
 
 ### Requirement: Experimental composition API
 The public composition package SHALL be documented as v0 and experimental: its API MAY change in any minor release. Documentation SHALL NOT present it as a stable extension contract.
@@ -434,3 +450,30 @@ The local Gateway development environment SHALL offer an explicit Grafana Enterp
 #### Scenario: Developer runs the Enterprise task without a license
 - **WHEN** the developer runs the Enterprise task without a license in the environment
 - **THEN** the task SHALL report the missing license and exit without starting Grafana
+
+### Requirement: Long-running inference operations
+The Gateway app manifest SHALL declare the Boolean extension `x-grafana-long-running: true` on exactly the POST operations for `/language-model`, `/v1/chat/completions`, and `/v1/messages` at both namespace scope and under `/modelcatalogs/{name}`. Other operations SHALL omit the extension. Paths and permissions SHALL remain unchanged.
+
+#### Scenario: Supported Grafana serves long-running inference
+- **WHEN** Grafana 13.4 or later serves a marked operation
+- **THEN** Grafana SHALL omit its 60-second route timeout for unary and streaming requests, while the Gateway's inference budget and any shorter incoming deadline still apply
+- **AND** unmarked operations SHALL retain their existing host policy
+
+#### Scenario: Older Grafana ignores the extension
+- **WHEN** an older Grafana version that can serve the Gateway routes receives a marked request
+- **THEN** it SHALL still apply its 60-second route timeout
+
+#### Scenario: Test host models the operation opt-out
+- **WHEN** tests enable manifest-driven deadline selection together with the test host's route deadline
+- **THEN** the host SHALL skip adding that deadline only for operations marked with Boolean true in the generated manifest
+- **AND** command tests SHALL observe a marked stream's terminal event beyond the simulated deadline and an unmarked operation canceled by it
+- **AND** the test host SHALL still support applying the configured deadline to all forwarded routes without the opt-in
+
+#### Scenario: Verify Grafana behavior separately
+- **WHEN** the compatibility claim is validated on a real host
+- **THEN** the smoke test SHALL use tagged Grafana 13.4.0 or later and verify that a marked stream beyond 60 seconds reaches its terminal event while a bounded operation retains the host deadline
+- **AND** the test host SHALL NOT be cited as proof of Grafana deadline handling or restart behavior
+
+#### Scenario: Deployment guidance describes interruption
+- **WHEN** operator documentation describes long-running requests
+- **THEN** it SHALL explain that a Grafana or proxy restart can still interrupt an in-progress request
