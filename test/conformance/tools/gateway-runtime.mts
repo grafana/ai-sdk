@@ -32,6 +32,13 @@ const provisioningMount = "/etc/grafana/provisioning";
 
 export type Run = typeof command;
 
+export function buildModuleEvidence(output: string) {
+  return output.split("\n").slice(1).flatMap(line => {
+    if (line.startsWith("\t=>\t") && !/^v\d/.test(line.split("\t")[3] ?? "")) return ["\t=>\t<local replacement>\t(devel)"];
+    return /^\t(?:(?:path|mod|dep|=>)\t|build\t(?:vcs\.|GOOS=|GOARCH=))/.test(line) ? [line] : [];
+  }).join("\n");
+}
+
 export function command(file: string, args: string[], options: { cwd?: string; input?: unknown; timeout?: number; signal?: AbortSignal; includeStderr?: boolean; onSpawn?: () => void } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const env = Object.fromEntries(["PATH", "HOME", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "GOTOOLCHAIN", "GOCACHE", "GOMODCACHE"].flatMap(key => process.env[key] ? [[key, process.env[key]!]] : []));
@@ -224,11 +231,11 @@ export interface Stack {
 export async function startStack(options: StackOptions): Promise<Stack> {
   const run = options.run ?? command;
   const http = options.fetch ?? fetch;
-  const directory = mkdtempSync(join(tmpdir(), "gateway-conformance-stack-"));
   const name = `conformance-grafana-${randomUUID()}`;
   const adminPassword = randomUUID();
   const adminBasic = Buffer.from(`admin:${adminPassword}`).toString("base64");
   options.trackSecrets?.(adminPassword, adminBasic);
+  const directory = mkdtempSync(join(tmpdir(), "gateway-conformance-stack-"));
   const rejected = new Map<string, ProviderRejection>();
   const boots: Stack["boots"] = [];
   let admitted = options.routes;

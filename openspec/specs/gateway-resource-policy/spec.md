@@ -7,7 +7,7 @@ Assign every Gateway resource limit to one owner (the plugin host for request si
 
 ### Requirement: Outbound model transport bounds
 
-All configured and BYOK model candidates SHALL use one shared HTTP client. It SHALL reject redirects, wait at most 10 seconds for response headers, and limit each decoded body to 16 MiB. The limit SHALL exempt only `text/event-stream` for non-Bedrock providers, or 2xx Bedrock ConverseStream responses with parsed AWS event-stream media type. No bound SHALL be an operator setting.
+All configured and BYOK model candidates SHALL use one shared HTTP client. It SHALL reject redirects, wait at most 10 seconds for response headers, and limit each decoded body to 16 MiB. The limit SHALL exempt only `text/event-stream` for non-Bedrock providers, 2xx Bedrock ConverseStream responses with parsed AWS event-stream media type, or 2xx Bedrock Mantle streaming Responses with parsed `text/event-stream` media type. No bound SHALL be an operator setting.
 
 #### Scenario: Decompressed bytes are counted
 - **WHEN** a provider returns a gzip-encoded body under 16 MiB compressed whose decompressed size exceeds 16 MiB
@@ -25,8 +25,8 @@ All configured and BYOK model candidates SHALL use one shared HTTP client. It SH
 - **WHEN** a non-Bedrock `text/event-stream` response, plain or compressed and with any media-type parameters or case, totals more than 16 MiB, or carries one event above 16 MiB
 - **THEN** the transport SHALL read it to its end without a response-too-large error, subject to the execution time bounds
 
-#### Scenario: Unparsable media type
-- **WHEN** a response's media type cannot be parsed
+#### Scenario: Unparsable media type on a response accepted for reading
+- **WHEN** a response is accepted for reading but its media type cannot be parsed
 - **THEN** the 16 MiB total bound SHALL apply
 
 #### Scenario: Bedrock stream is incremental with bounded frames
@@ -34,10 +34,17 @@ All configured and BYOK model candidates SHALL use one shared HTTP client. It SH
 - **THEN** the body SHALL be decoded incrementally, with a 16 MiB native frame limit and existing integrity, request deadline, stream idle and cancellation handling
 - **AND** a sequence of valid frames SHALL NOT fail merely because the total decoded body exceeds 16 MiB
 
+#### Scenario: Mantle Responses streaming uses SSE
+- **WHEN** a Bedrock Mantle streaming Responses call receives a 2xx response with media type `text/event-stream`
+- **THEN** the total body limit SHALL NOT apply, and the stream SHALL remain subject to the execution time bounds
+
 #### Scenario: Bedrock media type cannot bypass a non-streaming bound
-- **WHEN** a Bedrock unary response or a non-2xx ConverseStream response claims `application/vnd.amazon.eventstream` or `text/event-stream`
+- **WHEN** a Bedrock unary response or a non-2xx Bedrock streaming response claims `application/vnd.amazon.eventstream` or `text/event-stream`
 - **THEN** the decoded body limit SHALL still apply
-- **AND** a successful non-event-stream response from the streaming operation SHALL NOT be treated as an accepted binary stream
+
+#### Scenario: Invalid Bedrock streaming media type
+- **WHEN** a 2xx Bedrock streaming response has a missing, malformed, or unexpected media type
+- **THEN** the outbound transport SHALL reject the response and close its body without reading it
 
 #### Scenario: Bedrock request replay stays with Gateway fallback policy
 - **WHEN** a Bedrock connection fails, the upstream closes before responding, or upstream returns a redirect

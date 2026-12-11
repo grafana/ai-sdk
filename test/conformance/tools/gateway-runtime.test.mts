@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { catalog, command, grafanaSettings, providerRejection, route, routePrefix, StackError, startStack, type Route, type Run } from "./gateway-runtime.mts";
+import { buildModuleEvidence, catalog, command, grafanaSettings, providerRejection, route, routePrefix, StackError, startStack, type Route, type Run } from "./gateway-runtime.mts";
 import { redactReplaySecrets } from "./gateway-native-replay.mts";
 
 test("commands fail on exit, timeout, cancellation and excessive output", async () => {
@@ -25,6 +25,27 @@ test("only a successfully spawned subprocess counts as a client invocation", asy
   assert.equal(invoked, 0);
   await assert.rejects(command(process.execPath, ["-e", "process.exit(7)"], { onSpawn }), /exited 7/);
   assert.equal(invoked, 1);
+});
+
+test("module evidence excludes executable and local replacement paths", () => {
+  const output = [
+    '"/private/tmp/tool \\"quoted\\"/driver"\tgo1.27.4',
+    "\tpath\tgithub.com/grafana/ai-sdk/test/conformance/cmd/gateway-client",
+    "\tmod\tgithub.com/grafana/ai-sdk/test/conformance\t(devel)",
+    "\tdep\tgithub.com/grafana/ai-sdk\tv0.1.0",
+    "\t=>\t/private/tmp/work tree\t(devel)\t",
+    "\tdep\texample.com/module\tv1.0.0",
+    "\t=>\texample.com/replacement\tv1.0.1\th1:checksum",
+    "\tbuild\t-ldflags=/private/tmp/compiler-args",
+    "\tbuild\tvcs.revision=abc",
+    "\tbuild\tGOOS=linux",
+  ].join("\n");
+  const evidence = buildModuleEvidence(output);
+  assert.doesNotMatch(evidence, /private\/tmp|quoted|work tree|ldflags/);
+  assert.match(evidence, /\t=>\t<local replacement>\t\(devel\)/);
+  assert.match(evidence, /example.com\/replacement\tv1.0.1/);
+  assert.match(evidence, /vcs.revision=abc/);
+  assert.match(evidence, /GOOS=linux/);
 });
 
 test("command captures UTF-8 across subprocess writes", async () => {
@@ -130,6 +151,17 @@ function withPlugin<T>(body: (directory: string) => Promise<T>) {
 const settingsSource = "[feature_toggles]\n[plugin.grafana-aigateway-app]\n";
 const routes = [route("anthropic/recorded/a/go", "anthropic", { model: "m" }, 1), route("bedrock/recorded/b/go", "bedrock", { model: "m" }, 2), route("bedrock/recorded/c/go", "bedrock", { model: "n" }, 2)];
 const rejectionLog = 'msg="gateway plugin failed to start" reason="config: providers.bedrock.type \\"bedrock\\" is unsupported"';
+
+test("a rejected secret registration leaves no stack staging", async () => {
+  const staged = () => readdirSync(tmpdir()).filter(name => name.startsWith("gateway-conformance-stack-")).sort();
+  const before = staged();
+  await assert.rejects(startStack({
+    image: "unused", pluginDirectory: ".", settingsSource, provisioningSource: "apps", routes,
+    signal: new AbortController().signal, trackSecrets: () => { throw new Error("secret registration failed"); },
+    run: async () => assert.fail("unexpected Docker operation"),
+  }), /secret registration failed/);
+  assert.deepEqual(staged(), before);
+});
 
 test("stack drops an explicitly rejected provider and boots once more", () => withPlugin(async pluginDirectory => {
   const fake = fakeStack([{ running: false, logs: rejectionLog }, { running: true }]);

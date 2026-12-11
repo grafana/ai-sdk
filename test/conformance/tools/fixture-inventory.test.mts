@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { checkProviderInventories } from "./coverage-inventory.mts";
+import { checkFixtureEvidence, checkProviderInventories } from "./coverage-inventory.mts";
 import { listProviderInputFiles } from "./fixture-inventory.mts";
 
 test("lists provider inputs recursively, including orphan directories", () => {
@@ -29,6 +29,50 @@ test("lists provider inputs recursively, including orphan directories", () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("audits recorded inbound evidence without direct-provider golden names", async t => {
+  const version = "7.65.0";
+  const path = "testdata/inbound/openai-compatible/recorded/chat-text";
+  for (const [name, mutate, expectation] of [
+    ["valid fresh case", (_dir: string) => {}, null],
+    ["missing config", (dir: string) => rmSync(join(dir, "config.yaml")), /config\.yaml/],
+    ["missing expectation", (dir: string) => rmSync(join(dir, "expected-inbound-chat.json")), /expected-inbound-chat\.json/],
+    ["mismatched expectation", (dir: string) => {
+      const file = join(dir, "expected-inbound-chat.json");
+      const expected = JSON.parse(readFileSync(file, "utf8"));
+      expected.capture.completed = false;
+      writeFileSync(file, JSON.stringify(expected));
+    }, /differs from the acquired SDK result/],
+  ] as const) await t.test(name, t => {
+    const root = mkdtempSync(join(tmpdir(), "inbound-inventory-"));
+    t.after(() => rmSync(root, { force: true, recursive: true }));
+    const dir = join(root, path);
+    cpSync(join(import.meta.dirname, "..", path), dir, { recursive: true });
+    mutate(dir);
+    const result = checkFixtureEvidence(root, version);
+    assert.equal(result.inboundCount, 1);
+    assert.equal(result.providerCounts.size, 0);
+    if (expectation) assert.match(result.errors.join("\n"), expectation);
+    else assert.deepEqual(result.errors, []);
+  });
+
+  const root = mkdtempSync(join(tmpdir(), "unknown-inbound-inventory-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const legitimate = join(root, path);
+  cpSync(join(import.meta.dirname, "..", path), legitimate, { recursive: true });
+  const dir = join(root, "testdata/inbound/unknown/recorded/partial");
+  mkdirSync(dir, { recursive: true });
+  cpSync(join(legitimate, "recording.json"), join(dir, "recording.json"));
+  assert.match(checkFixtureEvidence(root, version).errors.join("\n"), /no recognized inbound acquisition profile/);
+  rmSync(join(root, "testdata/inbound/unknown"), { recursive: true });
+  const recorded = dirname(legitimate);
+  const displaced = join(root, "displaced");
+  renameSync(recorded, displaced);
+  symlinkSync(displaced, recorded, "dir");
+  const rejected = checkFixtureEvidence(root, version);
+  assert.equal(rejected.inboundCount, 0);
+  assert.match(rejected.errors.join("\n"), /recorded is a symlink in the inbound acquisition path/);
 });
 
 test("checks the inventory and bytes at each registered provider release", async t => {

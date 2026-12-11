@@ -25,6 +25,10 @@ import { bedrockAuthority, bedrockControlAuthority, bedrockProfile, bedrockTestC
 import { loadConfig, mockId, normalizeRequestSnapshot, writeRequestSnapshots } from "../../../test/conformance/tools/common.mts";
 import { normalizeCall } from "../../../test/conformance/tools/provider-parts.mts";
 import { sseFixtureResponse } from "../../../test/conformance/tools/sse-fixture.mts";
+import { compareWireCapture, executeWireRow } from "../../../test/conformance/tools/gateway.mts";
+import { discoverMatrix, runMatrix, type Stage } from "../../../test/conformance/tools/gateway-matrix.mts";
+import { command } from "../../../test/conformance/tools/gateway-runtime.mts";
+import { loadReplayFixture, startReplayServer } from "../../../test/conformance/tools/replay.mts";
 
 const BYOK_MODEL = "anthropic/request-only-native";
 const BYOK_OPTIONS = { gateway: { byok: { anthropic: [{ apiKey: "request-only-key" }] } } };
@@ -4242,6 +4246,68 @@ describe("custom content through the authenticated command", () => {
       assert.deepEqual(fake.violations, []);
     } finally { await settleCleanup(() => gateway.stop(), () => fake.stop()); }
   });
+});
+
+it("records two native ProviderWire exchanges per selected SDK and rejects corrupt evidence", async () => {
+  const root = resolve(AI_GATEWAY_ROOT, "../test/conformance");
+  const { rows } = discoverMatrix(root, { scenario: "anthropic/recorded/parallel-tool-calls" });
+  assert.equal(rows.length, 2);
+  const selected = rows.map((row, index) => ({ ...row, callerID: BigInt(index) }));
+  const signal = AbortSignal.timeout(180_000);
+  const binary = join(buildDirectory, "conformance-gateway-client");
+  await command("go", ["build", "-mod=readonly", "-tags", "conformance", "-o", binary, "./cmd/gateway-client"], { cwd: root, signal, timeout: 120_000 });
+  const fixture = loadReplayFixture(rows[0]);
+  let reject = false;
+  const replay = await startReplayServer("anthropic", "127.0.0.1", request => {
+    if (reject) throw new Error("replay request rejected for control");
+    assert.equal(request.method, "POST");
+    assert.equal(request.url, "/v1/messages");
+    assert.equal(request.headers["x-api-key"], "integration-anthropic-key");
+  });
+  let gateway: GatewayProcess | undefined;
+  try {
+    const host = gateway = await GatewayProcess.start(binaryPath, replay.url, [], {}, "access-token", undefined, undefined, loadConfig(rows[0].dir).model);
+    const evidence = new Map<string, Awaited<ReturnType<typeof executeWireRow>>>();
+    const execute = (selection: typeof selected) => runMatrix<typeof selected[number], Stage>(selection, {
+      signal, stage: "harness",
+      attempt: async (row, execution) => {
+        const capture = await executeWireRow(row, execution, binary, signal, () => ({
+          replay, fixture, baseURL: host.baseURL, token: TEST_TOKEN, modelID: "assistant",
+        }));
+        return result => { evidence.set(result.id, capture); };
+      },
+    });
+    const run = await execute(selected);
+    assert.deepEqual(run.errors, []);
+    assert.deepEqual(run.rows.map(row => row.callerID), [0n, 1n]);
+    for (const row of run.rows) {
+      assert.equal(row.invoked, true, row.id);
+      assert.equal(row.outcome, "passed", `${row.id}: ${row.errors.join("\n")}`);
+      const actual = evidence.get(row.id)!;
+      assert.ok(actual.capture, row.id);
+      assert.equal(actual.requestCount, 2);
+      assert.equal(actual.requests.length, 2);
+      const corrupt = structuredClone(actual.requests);
+      const original = corrupt[1].bodyJSON;
+      corrupt[1].bodyJSON = original.replace(/("tool_use_id"\s*:\s*")[^"]+/, "$1wrong-tool-id");
+      assert.notEqual(corrupt[1].bodyJSON, original);
+      const compare = (requests: typeof actual.requests, capture = actual.capture) => compareWireCapture(binary, row, capture, requests, signal);
+      assert.match((await compare(corrupt)).join("\n"), /wrong-tool-id/);
+      assert.match((await compare(actual.requests.slice(0, 1))).join("\n"), /request count mismatch: expected 2, got 1/);
+      assert.match((await compare([...actual.requests, actual.requests[1]])).join("\n"), /request count mismatch: expected 2, got 3/);
+      assert.notDeepEqual(await compare(actual.requests, { ...actual.capture, chunks: [] }), []);
+    }
+    reject = true;
+    const { rows: [failed] } = await execute(selected.slice(0, 1));
+    assert.equal(failed.invoked, true);
+    assert.equal(failed.stage, "harness");
+    assert.equal(failed.outcome, "failed");
+    assert.match(failed.errors.join("\n"), /replay request rejected for control/);
+    assert.match(failed.errors.join("\n"), /request count mismatch: expected 2, got 0/);
+    assert.deepEqual(replay.stray, []);
+  } finally {
+    await settleCleanup(() => gateway?.stop() ?? Promise.resolve(), () => replay.close());
+  }
 });
 
 describe("Anthropic server-side fallback through the authenticated command", () => {

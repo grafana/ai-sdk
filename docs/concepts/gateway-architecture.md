@@ -3,15 +3,17 @@
 Suppose your application asks the public model `assistant` to summarize an
 incident. The application knows the Gateway URL and its own access credentials.
 The operator decides whether `assistant` calls direct Anthropic, Claude on
-Vertex AI or Microsoft Foundry, Amazon Bedrock Converse, OpenAI Responses,
-or an OpenAI-compatible service, and whether it has backup models. On this configured-account path,
-the application does not need the operator's provider credentials. A Vertex
-connection supplies the account and location; each model target supplies its
-publisher and native model ID. Bedrock uses the plugin deployment's AWS
-workload credentials for listed models only. Foundry uses an explicit HTTPS
-endpoint and operator key, with a deployment name on each listed Claude target.
-Clients can keep using the same alias. The separate Cloud path accepts caller-supplied credentials for direct
-Anthropic, OpenAI, Claude on Vertex AI, or Bedrock on each request (BYOK).
+Vertex AI or Microsoft Foundry, Amazon Bedrock Converse or Mantle Responses,
+OpenAI Responses, or an OpenAI-compatible service, and whether it has backup
+models. On this configured-account path, the application does not need the
+operator's provider credentials. A Vertex connection supplies the account and
+location; each model target supplies its publisher and native model ID.
+Operator Bedrock Converse and Mantle use the plugin deployment's AWS workload
+credentials for listed models only. Foundry uses an explicit HTTPS endpoint
+and operator key, with a deployment name on each listed Claude target.
+Clients can keep using the same alias. The separate Cloud path accepts
+caller-supplied credentials for direct Anthropic, OpenAI, Claude on Vertex AI,
+or Bedrock on each request (BYOK).
 
 The protocol the client speaks and the provider the Gateway calls are separate
 choices. They still need compatible capabilities: translating a request does
@@ -81,6 +83,7 @@ flowchart LR
       openai[OpenAI Responses]
       compatible[OpenAI-compatible Chat Completions]
       bedrock[Amazon Bedrock Converse with SigV4]
+      mantle[Amazon Bedrock Mantle Responses with SigV4]
     end
   end
   apis[Upstream model APIs]
@@ -141,6 +144,7 @@ flowchart LR
   routing --> openai --> apis
   routing --> compatible --> apis
   routing -->|Operator workload or saved credentials| bedrock --> apis
+  routing -->|Listed operator candidates only| mantle --> apis
 ```
 
 The plugin backend composes its routes from one route table. Each entry names a
@@ -358,7 +362,7 @@ sequenceDiagram
    but use the fixed Prometheus model label `unlisted`.
    A stack-catalog selection validates its verified parent each time, refuses
    `gateway.byok`, and builds retained candidates with that catalog's keys.
-   Operator Bedrock stays listed-only. Saved Bedrock can opt in to literal
+   Operator Bedrock Converse and Mantle stay listed-only. Saved Bedrock can opt in to literal
    model IDs and ARNs, with equivalent block entries compared by their exact
    final ID on the same instance. It signs Converse and bounded control-plane
    listings with its own SigV4 bundle and source region. The check reports
@@ -368,11 +372,11 @@ sequenceDiagram
    service-account credential. No operator credential or deployment identity
    is used. Saved discovery can add qualified Vertex hints from observed rows with
    documented IDs at the saved location, after opt-in, shadow and blocklist
-   checks. Operator discovery does not probe Vertex, Bedrock, or Foundry.
-   Stack-catalog providers that support custom endpoints still require an entry
-   in the operator's `custom_endpoints` list before model construction. Native
-   OpenAI requires HTTPS in operator catalogs, saved catalogs, and BYOK; an
-   allowlist match does not override that requirement.
+   checks. Operator discovery does not probe Vertex, Bedrock Converse, Mantle,
+   or Foundry. Stack-catalog providers that support custom endpoints still require
+   an entry in the operator's `custom_endpoints` list before model construction.
+   Native OpenAI requires HTTPS in operator catalogs, saved catalogs, and BYOK;
+   an allowlist match does not override that requirement.
    Every selection names its
    source, `operator-catalog`,
    `stack-catalog` or `request-byok`. Invalid or unknown
@@ -533,11 +537,12 @@ and, through the container, process memory. The Gateway owns the inference
 execution budget, 8 provider attempts per request (checked when the catalog
 loads, when request keys are decoded and when routing controls compose a chain),
 16 MiB per decoded non-streamed provider response, and stream idle time and
-cleanup. The incoming deadline can only shorten the execution budget. Bedrock unary and
-error responses keep the body limit even if they claim a streaming media type.
-Successful ConverseStream responses are decoded incrementally and bounded by
-frame size and the call lifecycle. No API adapter
-rejects or truncates output because of its size. See the
+cleanup. The incoming deadline can only shorten the execution budget. Bedrock
+Converse and Mantle unary and error responses keep the body limit even if they
+claim a streaming media type. Successful ConverseStream responses are decoded
+incrementally and bounded by frame size and the call lifecycle. Successful
+Mantle streams use Responses SSE and share the request's execution budget.
+No API adapter rejects or truncates output because of its size. See the
 [limits](../../ai-gateway/README.md#limits) for the full list.
 
 ## What the observations tell you
@@ -548,6 +553,8 @@ execution overviews describe observed selection decisions: configured
 identities for configured models, and the requested destination with each
 account attempt for BYOK calls. The routing summary next to each overview
 groups the same attempts by the models the call's chain was composed from.
+For Mantle, routing reports `bedrock-mantle` and execution attempts report
+`bedrock-mantle.responses`.
 Logs and Agent Observability exports name the calling user or service account
 by its typed UID (`caller_identity`); metrics never do. They do not prove that a selected stream completed. Token usage is
 provider-reported accounting, not a complete count of all remote work after
