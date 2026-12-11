@@ -20,24 +20,27 @@ import (
 
 const codingAgentKeysPath = "/coding-agent-keys"
 
-func newCodingAgentKeys(mode gatewayauth.AccessMode, env config.LookupEnv, logger *slog.Logger) http.Handler {
+func newCodingAgentIssuer(mode gatewayauth.AccessMode, env config.LookupEnv) codingagentkeys.Issuer {
 	client := codingagentkeys.NewHTTPClient()
-	var issuer codingagentkeys.Issuer
 	switch mode {
 	case gatewayauth.AccessModeSelfHosted:
 		if edition, _ := env("GF_EDITION"); edition != "Open Source" {
 			root, _ := env(sdkconfig.AppURL)
 			token, _ := env(sdkconfig.AppClientSecret)
-			issuer = codingagentkeys.ManagedIssuer(root, token, client)
+			return codingagentkeys.ManagedIssuer(root, token, client)
 		}
 	case gatewayauth.AccessModeCloud:
 		root, _ := env(config.SettingName("grafana_com_api_url"))
 		token, _ := env(config.SettingName("grafana_com_api_token"))
-		issuer = codingagentkeys.CloudIssuer(root, token, authn.TokenExchangeConfig{
+		return codingagentkeys.CloudIssuer(root, token, authn.TokenExchangeConfig{
 			TokenExchangeURL: apiAccessEnv(env, pluginauth.EnvVarAPIAccessTokenExchangeURL),
 			Token:            apiAccessEnv(env, pluginauth.EnvVarAPIAccessCAPToken),
 		}, client)
 	}
+	return nil
+}
+
+func newCodingAgentKeys(issuer codingagentkeys.Issuer, logger *slog.Logger) http.Handler {
 	return codingAgentKeysHandler{keys: codingagentkeys.New(issuer, manifestdata.LocalManifest().ManifestData.Group, PluginID, logger)}
 }
 

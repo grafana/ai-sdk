@@ -5,6 +5,8 @@ import (
 	"crypto/x509"
 	"log/slog"
 	"time"
+
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
 )
 
 // OTLPDeliveryOptions supplies host-owned destinations, settings read authority,
@@ -14,6 +16,8 @@ type OTLPDeliveryOptions struct {
 	WriteCredential *WriteCredential
 	Roots           *x509.CertPool
 	Logger          *slog.Logger
+	// OwnerLookup is optional Cloud account-name enrichment for generations.
+	OwnerLookup *codingagentkeys.OwnerLookup
 	// ObserveOmission receives a fixed signal (or "all" for lookup) and reason.
 	ObserveOmission func(signal, reason string)
 }
@@ -45,7 +49,7 @@ func NewOTLPDelivery(options OTLPDeliveryOptions) (*OTLPDelivery, error) {
 	if err != nil {
 		return nil, err
 	}
-	factories := otlpFactories{credential: options.WriteCredential, allowed: resolver.allowed, logger: options.Logger, now: time.Now}
+	factories := otlpFactories{credential: options.WriteCredential, allowed: resolver.allowed, logger: options.Logger, now: time.Now, owners: options.OwnerLookup}
 	if options.Roots != nil {
 		factories.roots = options.Roots.Clone()
 	}

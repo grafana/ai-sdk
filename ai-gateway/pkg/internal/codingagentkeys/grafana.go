@@ -78,6 +78,19 @@ func newGrafanaClient(root *url.URL, client *http.Client, auth runtime.ClientAut
 	return &grafanaClient{api: gclient.New(transport, nil, nil)}
 }
 
+func (g *grafanaClient) GetAccount(ctx context.Context, id int64) (Account, error) {
+	resp, err := g.api.ServiceAccounts.RetrieveServiceAccountWithParams(
+		service_accounts.NewRetrieveServiceAccountParamsWithContext(ctx).WithServiceAccountID(id))
+	if err != nil {
+		return Account{}, err
+	}
+	a := resp.GetPayload()
+	if a == nil {
+		return Account{}, errGrafanaResponse
+	}
+	return Account{ID: a.ID, OrgID: a.OrgID, UID: a.UID, Name: a.Name}, nil
+}
+
 func (g *grafanaClient) FindAccount(ctx context.Context, name string) (Account, error) {
 	var found Account
 	const perPage int64 = 1000

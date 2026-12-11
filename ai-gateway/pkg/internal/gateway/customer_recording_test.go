@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,6 +44,7 @@ type recordingReceiver struct {
 	spans          map[string][]*tracepb.Span
 	metrics        map[string][]string
 	durations      map[string]map[string]uint64
+	tokenMetrics   map[string][]*metricspb.HistogramDataPoint
 	catalogMetrics map[string][]*metricspb.Metric
 	reads          map[string]int
 	operatorIDs    []string
@@ -96,10 +98,17 @@ func (r *recordingReceiver) receiver(t *testing.T, user string) *httptest.Server
 						if strings.HasPrefix(m.Name, "grafana.gateway.catalog.") {
 							r.catalogMetrics[user] = append(r.catalogMetrics[user], m)
 						}
+						if m.Name == "gen_ai.client.token.usage" {
+							r.tokenMetrics[user] = m.GetHistogram().GetDataPoints()
+						}
 						for _, point := range m.GetHistogram().GetDataPoints() {
 							class := ""
 							for _, attr := range point.Attributes {
-								assert.Contains(t, []string{"gen_ai.token.type", "gen_ai.operation.name", "error.type"}, attr.Key)
+								keys := []string{"gen_ai.operation.name", "error.type"}
+								if m.Name == "gen_ai.client.token.usage" {
+									keys = append(keys, "gen_ai.token.type", "gen_ai.token.semantics", "gen_ai.agent.name")
+								}
+								assert.Contains(t, keys, attr.Key)
 								if attr.Key == "error.type" {
 									class = attr.Value.GetStringValue()
 								}
@@ -127,12 +136,20 @@ func (r *recordingReceiver) receiver(t *testing.T, user string) *httptest.Server
 
 func newRecordingHarness(t *testing.T, operatorEnabled bool) (*harness, *recordingReceiver) {
 	t.Helper()
-	return newRecordingHarnessWithOtherStacks(t, operatorEnabled, http.StatusNotFound)
+	return newRecordingHarnessWithEnv(t, operatorEnabled, http.StatusNotFound, nil)
 }
 
 func newRecordingHarnessWithOtherStacks(t *testing.T, operatorEnabled bool, settingsStatus int) (*harness, *recordingReceiver) {
 	t.Helper()
-	r := &recordingReceiver{spans: map[string][]*tracepb.Span{}, metrics: map[string][]string{}, durations: map[string]map[string]uint64{}, catalogMetrics: map[string][]*metricspb.Metric{}, reads: map[string]int{}}
+	return newRecordingHarnessWithEnv(t, operatorEnabled, settingsStatus, nil)
+}
+
+func newRecordingHarnessWithEnv(t *testing.T, operatorEnabled bool, settingsStatus int, extraEnv map[string]string) (*harness, *recordingReceiver) {
+	t.Helper()
+	r := &recordingReceiver{
+		spans: map[string][]*tracepb.Span{}, metrics: map[string][]string{}, durations: map[string]map[string]uint64{},
+		catalogMetrics: map[string][]*metricspb.Metric{}, tokenMetrics: map[string][]*metricspb.HistogramDataPoint{}, reads: map[string]int{},
+	}
 	origins := map[string]string{}
 	var allowed []string
 	for _, user := range []string{"1", "2", "5"} {
@@ -170,7 +187,11 @@ func newRecordingHarnessWithOtherStacks(t *testing.T, operatorEnabled bool, sett
 		}
 		assert.Equal(t, "Bearer read-canary", req.Header.Get("Authorization"))
 		assert.Empty(t, exchange.SubjectToken)
-		_, _ = fmt.Fprintf(w, `{"data":{"token":%q}}`, "settings-"+exchange.Namespace)
+		prefix := "settings-"
+		if len(exchange.Audiences) == 1 && exchange.Audiences[0] == "grafana" {
+			prefix = "grafana-"
+		}
+		_, _ = fmt.Fprintf(w, `{"data":{"token":%q}}`, prefix+exchange.Namespace)
 	}))
 	t.Cleanup(signer.Close)
 	operator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -197,7 +218,7 @@ func newRecordingHarnessWithOtherStacks(t *testing.T, operatorEnabled bool, sett
 	dir := t.TempDir()
 	cert := filepath.Join(dir, "router.pem")
 	require.NoError(t, os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: endpointCertificate.Leaf.Raw}), 0600))
-	h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{env: map[string]string{
+	env := map[string]string{
 		"GF_PLUGIN_CUSTOMER_TELEMETRY_TOKEN":        recordingWriteToken,
 		"GF_PLUGIN_CUSTOMER_TELEMETRY_OTLP_ORIGINS": strings.Join(allowed, ","),
 		pluginauth.EnvVarAPIAccessRouterURL:         router.URL,
@@ -209,7 +230,9 @@ func newRecordingHarnessWithOtherStacks(t *testing.T, operatorEnabled bool, sett
 		"GF_PLUGIN_AGENTO11Y_TLS":                   "false",
 		"GF_PLUGIN_AGENTO11Y_ENDPOINT":              operator.URL,
 		"GF_PLUGIN_AGENTO11Y_TOKEN":                 "operator-canary",
-	}})
+	}
+	maps.Copy(env, extraEnv)
+	h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{env: env})
 	useNativeAnthropic(t, h.anthropic)
 	require.NotNil(t, h.gateway.sinks.customer)
 	return h, r

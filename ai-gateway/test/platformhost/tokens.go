@@ -83,8 +83,8 @@ func (s *signer) accessToken(subject string, audience []string, claims authn.Acc
 	return s.sign(authn.TokenTypeAccess, subject, audience, claims)
 }
 
-func (s *signer) idToken(identityType types.IdentityType, uid, namespace string) (string, error) {
-	return s.sign(authn.TokenTypeID, typedUID(identityType, uid), nil, authn.IDTokenClaims{
+func (s *signer) idToken(identityType types.IdentityType, uid, namespace, subject string) (string, error) {
+	return s.sign(authn.TokenTypeID, subject, nil, authn.IDTokenClaims{
 		Identifier: uid,
 		Type:       identityType,
 		Namespace:  namespace,

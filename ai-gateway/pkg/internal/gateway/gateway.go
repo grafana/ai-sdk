@@ -27,6 +27,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension/tenanttype"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/discovery"
@@ -136,12 +137,13 @@ func New(options Options) (*Gateway, error) {
 	if err := plan.ResolveSecrets(lookupEnv); err != nil {
 		return nil, err
 	}
-	sinks, err := newSinks(settings, options, agentSecret, plan)
+	keyIssuer := newCodingAgentIssuer(settings.Access.Mode, lookupEnv)
+	sinks, err := newSinks(settings, options, agentSecret, plan, keyIssuer)
 	if err != nil {
 		return nil, err
 	}
 	providerLifetime, stopProviders := context.WithCancel(context.Background())
-	keysHandler := newCodingAgentKeys(settings.Access.Mode, lookupEnv, options.Logger)
+	keysHandler := newCodingAgentKeys(keyIssuer, options.Logger)
 	handler, err := newRouteHandler(providerLifetime, settings, file, providers, append(configuredSecrets(providers, agentSecret), plan.Secrets()...), sinks, options.Logger, keysHandler)
 	if err != nil {
 		stopProviders()
@@ -216,7 +218,7 @@ type sinks struct {
 	customer   *customertelemetry.OTLPDelivery
 }
 
-func newSinks(settings config.Settings, options Options, agentSecret string, plan *extensionhost.Plan) (sinks, error) {
+func newSinks(settings config.Settings, options Options, agentSecret string, plan *extensionhost.Plan, keyIssuer codingagentkeys.Issuer) (sinks, error) {
 	telemetry, err := service.NewTelemetry(options.Logger, service.TelemetryOptions{Registerer: options.Registerer})
 	if err != nil {
 		return sinks{}, err
@@ -238,7 +240,7 @@ func newSinks(settings config.Settings, options Options, agentSecret string, pla
 	}
 	return sinks{
 		telemetry: telemetry, agent: agent, attempts: service.NewPhysicalAttemptSink(options.Logger, telemetry),
-		extensions: extensions, customer: newCustomerTelemetry(settings.Access.Mode, options.LookupEnv, options.Logger, telemetry.ObserveCustomerOmission),
+		extensions: extensions, customer: newCustomerTelemetry(settings.Access.Mode, options.LookupEnv, options.Logger, telemetry.ObserveCustomerOmission, keyIssuer),
 	}, nil
 }
 
