@@ -969,6 +969,68 @@ Supported IDs SHALL be openai.web_search, openai.web_search_preview, openai.code
 - **WHEN** openai.code_interpreter and openai.file_search are declared with configured names runCode and searchFiles
 - **THEN** tools SHALL contain code_interpreter and file_search declarations with their corresponding bidirectional name mappings retained
 
+### Requirement: Code interpreter auto-container controls
+
+The Responses adapter SHALL accept optional `memoryLimit` and `networkPolicy` in `openai.code_interpreter` auto-container arguments. It SHALL keep omitted containers in auto mode and preserve named containers and supplied file IDs.
+
+#### Scenario: Configure auto-container resources
+
+- **WHEN** an auto container specifies a memory limit of `1g`, `4g`, `16g`, or `64g`
+- **THEN** the tool declaration SHALL emit `memory_limit` with that value
+- **AND** a supplied disabled policy SHALL emit `network_policy: {"type":"disabled"}`
+- **AND** a supplied allowlist policy SHALL emit `allowed_domains` and, only when provided, `domain_secrets`
+- **AND** explicitly supplied empty arrays SHALL be preserved
+
+#### Scenario: Reject malformed container controls
+
+- **WHEN** a provided container or supported control is malformed, a memory tier or policy discriminator is unknown, an allowlist lacks its domain array, or a domain secret lacks a string domain, name, or value
+- **THEN** both unary and streaming calls SHALL reject the request before HTTP without including argument values in the error
+
+### Requirement: Secure MCP tunnel addressing
+
+The Responses adapter SHALL accept `tunnelId` in `openai.mcp` arguments and emit it as `tunnel_id`. It SHALL require a string target and SHALL NOT require mutual exclusion between the legacy `serverUrl` and `connectorId` arguments.
+
+#### Scenario: Project a tunnel and preserve MCP configuration
+
+- **WHEN** an MCP declaration has a tunnel ID and no server URL or connector ID
+- **THEN** the request SHALL emit only `tunnel_id` for addressing
+- **AND** existing approval rules, filters, and credentials SHALL retain their request semantics
+
+#### Scenario: Validate target presence and combinations
+
+- **WHEN** no MCP target is present, a provided target is not a string, or a tunnel is combined with either legacy target
+- **THEN** the adapter SHALL reject the request before HTTP without including argument values
+- **AND** an explicitly supplied string, including an empty string, SHALL count as present
+
+#### Scenario: Validate a tunnel approval policy
+
+- **WHEN** a tunneled MCP declaration omits `requireApproval` or supplies an object with no recognized `never` field
+- **THEN** the declaration SHALL send `require_approval: "never"`
+- **AND** explicit `"always"` and `"never"` SHALL be sent unchanged
+- **AND** a supplied `never` object SHALL be sent as an object, mapping any `toolNames` string array to `tool_names` and preserving empty objects and arrays
+- **AND** additive object fields SHALL be ignored
+
+#### Scenario: Reject a malformed tunnel approval policy
+
+- **WHEN** a tunneled MCP declaration supplies a malformed approval policy, including explicit null, an unsupported string, or an invalid value in a recognized field
+- **THEN** unary and streaming calls SHALL reject it before HTTP without including argument values in the error
+- **AND** this validation SHALL NOT change the legacy URL or connector declaration paths
+
+### Requirement: Credential-safe hosted-tool diagnostics
+
+The adapter SHALL transmit configured code interpreter and Secure MCP credentials unchanged. On requests bearing these credentials, it SHALL omit raw captures, provider finish metadata, and untrusted API error details while retaining normalized outcomes, numeric usage, HTTP status, retryability, and validated retry hints. The SDK logger SHALL omit the credential fields from captured tool arguments before invoking its redactor.
+
+#### Scenario: Provider failure echoes a tool credential
+
+- **WHEN** HTTP, unary response, or stream failure diagnostics echo a credential from these hosted tool declarations
+- **THEN** API errors, response headers, raw stream parts, and finish diagnostics SHALL NOT expose the echoed value
+- **AND** requests lacking these credential fields SHALL keep their existing diagnostics
+
+#### Scenario: Request options add credential-bearing declarations
+
+- **WHEN** SDK request options add a supported credential-bearing declaration to the captured outgoing JSON body
+- **THEN** the same diagnostic protection SHALL apply
+
 ### Requirement: OpenAI ordinary forced-choice classification
 
 Without allowedTools, ordinary forced choices SHALL resolve configured aliases to canonical names. Hosted type-only choices SHALL be exactly code_interpreter, file_search, image_generation, web_search_preview, web_search, mcp, apply_patch, computer, programmatic_tool_calling. Named custom tools SHALL use {type:"custom",name:<custom name>}; others SHALL use {type:"function",name:<resolved name>}, including shell/local_shell/tool_search; unmapped spelling SHALL remain.
@@ -1129,6 +1191,31 @@ Tool-call input strings that the OpenAI Responses adapter builds from structured
 #### Scenario: Local shell action field order
 - **WHEN** a local shell call completes
 - **THEN** its action SHALL serialize `type`, `command`, then any of `env`, `timeoutMs`, `user` and `workingDirectory`
+
+### Requirement: Streamed code interpreter and apply-patch arguments
+
+The adapter SHALL JSON-escape string fragments when building input deltas for
+code interpreter and apply-patch, including container IDs, patch call IDs and
+paths. For a consistent provider event sequence, the concatenated deltas SHALL
+decode to the same arguments as the final tool call. Nonempty code or diff
+fragments SHALL stream before the end of input.
+
+#### Scenario: Completion supplies the whole code or diff
+
+- **WHEN** an input starts but no nonempty code or diff delta arrives before the completion event supplies the field
+- **THEN** the adapter emits the escaped completed field before closing the input and publishing the call
+
+#### Scenario: Provider completion disagrees with earlier deltas
+
+- **WHEN** the provider supplies completed arguments that contradict already published fragments
+- **THEN** the completed provider value remains authoritative for the tool call
+- **AND** append-only input deltas are not replayed, repaired or treated as final arguments
+
+#### Scenario: Code interpreter completes before its output item
+
+- **WHEN** the code interpreter's code-completion event arrives before item completion
+- **THEN** the call uses that code and the container ID from item start, and the later item completion publishes the result without revising the call
+- **AND** if code completion is absent, item completion supplies the final code and, when present, the final container ID
 
 ### Requirement: Streaming finish reports the created response ID
 
