@@ -39,10 +39,13 @@ flowchart LR
     go[Go Grafana provider]
     ts[Vercel Gateway client]
     chatclient[Official OpenAI clients]
-    msgclient[Anthropic clients and Claude Code]
+    msgclient[Official Anthropic clients]
   end
+  claude[Local Claude Code]
   admin[Grafana catalog page]
   signedIn[Signed-in Grafana user]
+  setup[Connect coding agent in Grafana]
+  catalogRead[Grafana API: ModelCatalog listing]
   subgraph gateway[Grafana AI Gateway plugin backend]
     host[HTTP routing and authentication]
     keys[Coding-agent key management]
@@ -85,8 +88,12 @@ flowchart LR
   ts --> host
   chatclient --> host
   msgclient --> host
+  claude -->|Catalog discovery and inference with bearer token| host
   admin -->|Request health or open model suggestions| host
-  signedIn -->|Grafana checks catalog invoke access| host
+  signedIn --> setup
+  setup --> catalogRead
+  setup -->|Key management with Grafana session and invoke access| host
+  setup -.->|User copies personal configuration| claude
   host -->|Verified user only| keys
   keys -->|Use the plugin issuer for the stack| issuerapi
   host --> health
@@ -152,7 +159,14 @@ account in the default org, or using a per-stack service credential exchanged
 after resolving the Cloud stack URL. Key management does not enter model
 selection or execution. A returned key is an ordinary Grafana service account
 token: the agent uses it at the Grafana app router, not directly at the plugin.
-See [coding-agent keys](../guides/gateway-authentication.md#manage-a-coding-agent-key).
+The Grafana [Connect coding agent page](../guides/connect-coding-agents.md)
+uses the browser's Grafana session to list catalogs and, where issuance is
+available, manage the user's key. Otherwise it accepts only a manually supplied
+service account token. It holds the new or pasted token only on the page and
+produces copyable local configuration. The browser doesn't call model endpoints
+to verify the setup.
+Only the local agent calls model discovery and inference, using the token as
+its bearer credential. See [coding-agent keys](../guides/gateway-authentication.md#manage-a-coding-agent-key).
 
 The manifest also declares two kinds, `ModelCatalog` and `Middleware`. Grafana
 stores their objects, and catalog provider keys, itself, and asks the plugin's

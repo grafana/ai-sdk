@@ -55,6 +55,12 @@
       "path": "/a/%PLUGIN_ID%/catalogs",
       "action": "aigateway.ext.grafana.app/modelcatalogs:get",
       "addToNav": true
+    },
+    {
+      "type": "page",
+      "name": "Connect coding agent",
+      "path": "/a/%PLUGIN_ID%/connect-coding-agent",
+      "addToNav": true
     }
   ],
   "iam": {
