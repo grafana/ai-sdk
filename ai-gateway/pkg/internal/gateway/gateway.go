@@ -24,6 +24,7 @@ import (
 	anthropicmessages "github.com/grafana/ai-sdk/ai-gateway/anthropic/messages"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/ai-gateway/openai/chatcompletions"
+	"github.com/grafana/ai-sdk/ai-gateway/openai/responses"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension/tenanttype"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
@@ -295,6 +296,10 @@ func newRouteHandler(providerLifetime context.Context, settings config.Settings,
 	if err != nil {
 		return nil, err
 	}
+	openAIResponses, err := responses.New(runtime)
+	if err != nil {
+		return nil, err
+	}
 	messages, err := anthropicmessages.New(runtime)
 	if err != nil {
 		return nil, err
@@ -307,7 +312,7 @@ func newRouteHandler(providerLifetime context.Context, settings config.Settings,
 	if err != nil {
 		return nil, err
 	}
-	routes := productionRoutes(discoveryHandler, language, chat, messages, catalogHealth(listings), catalogAvailableModels(listings), anthropicModels)
+	routes := productionRoutes(discoveryHandler, language, chat, messages, openAIResponses, catalogHealth(listings), catalogAvailableModels(listings), anthropicModels)
 	return newHandler(settings.Access, sinks.telemetry, append(routes, codingAgentKeyRoutes(keysHandler)...))
 }
 

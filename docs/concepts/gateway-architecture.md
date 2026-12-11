@@ -161,8 +161,8 @@ Every entry uses the shared access middleware and request telemetry, with
 separate namespace and catalog access decisions. A refused caller gets that
 adapter's permission document without its body being read. The
 production table matches the committed manifest: `GET {prefix}/config` and
-`POST {prefix}/language-model`, `POST {prefix}/v1/chat/completions` and
-`POST {prefix}/v1/messages`. A request that matches no entry does no access,
+`POST {prefix}/language-model`, `POST {prefix}/v1/chat/completions`, `POST {prefix}/v1/messages` and
+`POST {prefix}/v1/responses`. A request that matches no entry does no access,
 selection or provider work, and is labeled `unmatched`.
 
 The manifest declares a separate `coding-agent-keys` route for key management.
@@ -195,12 +195,14 @@ stores their objects, and catalog provider keys, itself, and asks the plugin's
 admission validators to accept or refuse each create and update. Under
 `.../modelcatalogs/{name}` the same route table serves `GET /config`,
 `GET /v1/models`, `POST /language-model`, `POST /v1/messages`,
-`POST /v1/chat/completions`, `POST /health` and `POST /available-models`.
+`POST /v1/chat/completions`, `POST /v1/responses`, `POST /health` and
+`POST /available-models`.
 Grafana reads the catalog as the caller, runs the route's declared access check
 (`get` on the declared `modelcatalogs` subresource). The
 `aigateway:modelinvoker` role grants discovery and invocation;
 `aigateway:catalogwriter` grants health and provider inventory. Chat checks `modelcatalogs/chat-completions`
-even though its route tail is `v1/chat/completions`, and the Anthropic model
+even though its route tail is `v1/chat/completions`, Responses checks
+`modelcatalogs/responses`, and the Anthropic model
 list (`v1/models`) checks `modelcatalogs/config`, the check discovery declares. Grafana then decrypts the
 keys and passes the object, its resource
 version and the keys with the call. The Gateway checks that this parent is the
@@ -274,9 +276,10 @@ such as thinking and cache control; the guide lists them. A session of Claude
 Code has completed against it, but the adapter is not yet claimed as Claude Code
 compatible.
 
-`/v1/responses` is not a registered inbound route. An outbound Responses
-provider does not establish Codex support; that client needs its own compatible
-ingress and end-to-end evidence.
+The Responses adapter serves `POST /v1/responses` for clients of the OpenAI
+Responses API, as a subset that requires `store: false` and keeps no response
+state. An outbound Responses provider does not establish Codex support; that
+client needs its own end-to-end evidence.
 
 ## Follow one request
 
@@ -547,7 +550,7 @@ performed by a remote provider or tool.
 
 Grafana's plugin host owns the route timeout policy, request size, admission
 and, through the container, process memory. Grafana 13.4+ skips the 60-second
-route timeout for the [six marked inference operations](../../ai-gateway/README.md#request-duration),
+route timeout for the [eight marked inference operations](../../ai-gateway/README.md#request-duration),
 whether unary or streaming. These operations also bypass Grafana's ordinary
 in-flight request limits where those filters are enabled. Authentication and
 authorization are unchanged. Older supported hosts keep the timeout, and other

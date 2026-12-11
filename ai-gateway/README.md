@@ -433,6 +433,9 @@ for example
 - For an [OpenAI client](../docs/guides/openai-chat-completions.md), append
   `/v1` to the catalog base URL so the SDK calls
   `POST .../modelcatalogs/{name}/v1/chat/completions`.
+- For a [Responses API client](../docs/guides/openai-responses.md), append `/v1`
+  to the catalog base URL so the SDK calls
+  `POST .../modelcatalogs/{name}/v1/responses`, and send `store: false`.
 - For an [Anthropic client or Claude Code](../docs/guides/anthropic-messages.md),
   use the catalog URL as the base URL. The client calls
   `POST .../modelcatalogs/{name}/v1/messages`, and lists the catalog's models
@@ -524,9 +527,10 @@ user and gets the Gateway's `403 forbidden` error instead of Grafana's `401`.
 
 ### Request duration
 
-Grafana 13.4+ lets unary and streaming requests run past 60 seconds on six
-inference operations: `POST /language-model`, `POST /v1/chat/completions`, and
-`POST /v1/messages`, at namespace level and under `/modelcatalogs/{name}`.
+Grafana 13.4+ lets unary and streaming requests run past 60 seconds on eight
+inference operations: `POST /language-model`, `POST /v1/chat/completions`,
+`POST /v1/messages`, and `POST /v1/responses`, at namespace level and under
+`/modelcatalogs/{name}`.
 Older Grafana versions keep the 60-second route timeout for these operations.
 Other routes keep their existing host limits.
 
