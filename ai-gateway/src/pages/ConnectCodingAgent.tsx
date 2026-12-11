@@ -17,8 +17,9 @@ import {
   useStyles2,
 } from '@grafana/ui';
 import { CodeSnippet } from '../components/CodeSnippet/CodeSnippet';
-import { CatalogPicker } from '../components/ConnectAgent/CatalogPicker';
+import { CatalogPicker, CatalogSelection } from '../components/ConnectAgent/CatalogPicker';
 import { ClaudeCodeSetup, StartClaudeCode } from '../components/ConnectAgent/ClaudeCodeSetup';
+import { OpenCodeSetup } from '../components/ConnectAgent/OpenCodeSetup';
 import { useCodingAgentKey } from '../components/ConnectAgent/useCodingAgentKey';
 import { AccountUnusableAlert, YourKey } from '../components/ConnectAgent/YourKey';
 import { SetupStep } from '../components/SetupStep/SetupStep';
@@ -66,7 +67,8 @@ function NoInvokeAccess() {
 
 function Setup({ permissions }: { permissions: CatalogPermissions }) {
   const styles = useStyles2(getStyles);
-  const [catalog, setCatalog] = useState<string>();
+  const [agent, setAgent] = useState('claude');
+  const [catalog, setCatalog] = useState<CatalogSelection>();
   const { state, initialLoading, credential, setCredential, pending, failure, retry, change } = useCodingAgentKey();
 
   if (state.kind === 'denied') {
@@ -79,7 +81,10 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
   const usingExisting = unsupported || credential?.kind === 'existing';
   const token = credential?.kind === 'existing' ? credential.token.trim() : credential?.token;
   const credentialLabel = unsupported ? 'token' : 'key';
-  const catalogURL = catalog && catalogBaseURL(gatewayEndpoint(config.appUrl, config.namespace), catalog);
+  const catalogURL = catalog && catalogBaseURL(gatewayEndpoint(config.appUrl, config.namespace), catalog.name);
+  const isOpenCode = agent === 'opencode';
+  const agentName = isOpenCode ? 'OpenCode' : 'Claude Code';
+  const missingOpenCodeModels = isOpenCode && catalog?.models.length === 0;
 
   return (
     <div className={styles.page}>
@@ -89,11 +94,12 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
             <RadioButtonGroup
               aria-label="Coding agent"
               options={AGENTS}
-              value="claude"
-              disabledOptions={['opencode', 'pi', 'codex']}
+              value={agent}
+              onChange={setAgent}
+              disabledOptions={['pi', 'codex']}
             />
             <Text variant="bodySmall" color="secondary">
-              OpenCode, Pi and Codex are coming soon.
+              Pi and Codex are coming soon.
             </Text>
           </Stack>
         </SetupStep>
@@ -101,7 +107,7 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
           <CatalogPicker
             canRead={permissions.read}
             canCreate={permissions.create}
-            selected={catalog}
+            selected={catalog?.name}
             onChange={setCatalog}
           />
         </SetupStep>
@@ -179,22 +185,44 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
             </>
           )}
         </SetupStep>
-        <SetupStep index={4} title="Configure Claude Code" headingElement="h2">
-          {catalog && catalogURL && token ? (
-            <ClaudeCodeSetup
-              catalog={catalog}
-              catalogURL={catalogURL}
-              token={token}
-              credentialLabel={credentialLabel}
-            />
+        <SetupStep index={4} title={`Configure ${agentName}`} headingElement="h2">
+          {missingOpenCodeModels ? (
+            <Text color="secondary">
+              This catalog has no configured model to copy;{' '}
+              <TextLink href={LINKS.openCodeManualModel} external>
+                add a served model ID manually
+              </TextLink>
+              .
+            </Text>
+          ) : catalog && catalogURL && token ? (
+            isOpenCode ? (
+              <OpenCodeSetup catalogURL={catalogURL} models={catalog.models} token={token} />
+            ) : (
+              <ClaudeCodeSetup
+                catalog={catalog.name}
+                catalogURL={catalogURL}
+                token={token}
+                credentialLabel={credentialLabel}
+              />
+            )
           ) : unsupported && token ? (
             <Text color="secondary">Choose a catalog to see your configuration.</Text>
           ) : (
             <Text color="secondary">Your configuration appears here once you add a {credentialLabel}.</Text>
           )}
         </SetupStep>
-        <SetupStep index={5} title="Start Claude Code" headingElement="h2">
-          {catalogURL && token ? <StartClaudeCode /> : <Text color="secondary">Configure Claude Code first.</Text>}
+        <SetupStep index={5} title={`Start ${agentName}`} headingElement="h2">
+          {catalogURL && token && !missingOpenCodeModels ? (
+            isOpenCode ? (
+              <Text element="p">
+                Run <code>opencode</code>, then choose the model with <code>/models</code>.
+              </Text>
+            ) : (
+              <StartClaudeCode />
+            )
+          ) : (
+            <Text color="secondary">Configure {agentName} first.</Text>
+          )}
         </SetupStep>
       </ol>
       {!unsupported && (

@@ -27,8 +27,8 @@ follows the Gateway plugin backend in `ai-gateway/pkg`. For setup, see
 
 The shipped plugin backend accepts **ProviderWire V4**, used by the Go Grafana provider
 and server-side Vercel Gateway client, a **Chat Completions subset** for
-official OpenAI clients, and an **Anthropic Messages subset** for official
-Anthropic clients and Claude Code. These are separate adapters over one execution runtime.
+official OpenAI clients and OpenCode, and an **Anthropic Messages subset** for
+official Anthropic clients and Claude Code. These are separate adapters over one execution runtime.
 Neither is the
 browser UI message stream protocol. A Go application can consume Gateway output
 and then produce a separate [UI message stream](wire-protocol.md) for React.
@@ -45,6 +45,7 @@ flowchart LR
     msgclient[Official Anthropic clients]
   end
   claude[Local Claude Code]
+  opencode[Local OpenCode]
   admin[Grafana catalog page]
   signedIn[Signed-in Grafana user]
   setup[Connect coding agent in Grafana]
@@ -93,12 +94,14 @@ flowchart LR
   ts --> host
   chatclient --> host
   msgclient --> host
-  claude -->|Catalog discovery and inference with bearer token| host
+  claude -->|Catalog model discovery and Messages with bearer token| host
+  opencode -->|Catalog Chat Completions with bearer token| host
   admin -->|Request health or open model suggestions| host
   signedIn --> setup
   setup --> catalogRead
   setup -->|Key management with Grafana session and invoke access| host
   setup -.->|User copies personal configuration| claude
+  setup -.->|User copies config with explicit model IDs| opencode
   host -->|Verified user only| keys
   keys -->|Use the plugin issuer for the stack| issuerapi
   host --> health
@@ -172,8 +175,10 @@ available, manage the user's key. Otherwise it accepts only a manually supplied
 service account token. It holds the new or pasted token only on the page and
 produces copyable local configuration. The browser doesn't call model endpoints
 to verify the setup.
-Only the local agent calls model discovery and inference, using the token as
-its bearer credential. See [coding-agent keys](../guides/gateway-authentication.md#manage-a-coding-agent-key).
+Claude Code discovers models through the Anthropic model list. OpenCode uses
+the IDs from the browser's existing catalog listing, copied into its
+configuration. Both agents send inference requests with the token as a bearer
+credential. See [coding-agent keys](../guides/gateway-authentication.md#manage-a-coding-agent-key).
 
 The manifest also declares two kinds, `ModelCatalog` and `Middleware`. Grafana
 stores their objects, and catalog provider keys, itself, and asks the plugin's

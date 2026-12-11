@@ -1,13 +1,12 @@
 # Connect a coding agent to Grafana AI Gateway
 
-**Preview:** Claude Code is the only agent available in the setup page. OpenCode,
-Pi, and Codex are coming soon. The setup does not test your connection; verify it
-from Claude Code.
+**Preview:** The setup page supports Claude Code and OpenCode. Pi and Codex are
+coming soon. Verify the connection from your agent; the page doesn't test it.
 
 ## Choose a catalog and get a key
 
-1. In Grafana, open **AI Gateway → Connect coding agent** and choose **Claude Code**.
-2. Choose a model catalog. Claude Code uses that catalog's models and provider
+1. In Grafana, open **AI Gateway → Connect coding agent** and choose your agent.
+2. Choose a model catalog. Your agent uses that catalog's models and provider
    keys. If you cannot invoke catalogs, ask a Grafana administrator for the
    **Editor** basic role or, where available, the **Model invoker** role.
 3. Select **Create key** and copy the token or the configuration that includes
@@ -64,6 +63,54 @@ catalog, then send a prompt.
 - **Unknown model:** Pick a model with `/model`. The picker shows only catalog
   IDs containing `claude` or `anthropic`. If the model isn't listed or a
   background model fails, see [manual model selection](anthropic-messages.md#claude-code).
+
+## Configure and start OpenCode
+
+Use OpenCode 2 (verified with 2.5.1).
+
+1. Add the page's token export to your personal shell profile, for example
+   `~/.zshrc` or `~/.bashrc`, and open a new terminal. Never commit the export.
+2. Merge the copied provider into `~/.config/opencode/opencode.json`. Replace
+   the `grafana-ai-gateway` provider block when changing catalogs, and keep
+   your other settings. A project-root `opencode.json` or `opencode.jsonc` works
+   too and takes precedence over global settings. Keep the literal
+   `{env:GRAFANA_AI_GATEWAY_TOKEN}` reference in the JSON, not the token.
+3. Run `opencode`, then choose a Grafana AI Gateway model with `/models`.
+
+The configuration lists the models explicitly configured in the catalog.
+OpenCode does not discover models for this custom provider. If the catalog
+changes, copy its configuration again. To undo the setup, remove the provider
+block and, if no other agent uses it, remove the export from your shell profile.
+
+### Add a served model ID manually
+
+If the catalog serves all models from a provider without configured entries,
+ask an administrator for a served model ID (for example,
+`anthropic/claude-sonnet-5`, where `anthropic` is the catalog's provider name).
+Copy the catalog URL from **AI Gateway → Overview** and append `/v1`. Export
+your Gateway token as `GRAFANA_AI_GATEWAY_TOKEN` in your personal shell profile
+and add this provider to your OpenCode config:
+
+```json
+{
+  "providers": {
+    "grafana-ai-gateway": {
+      "name": "Grafana AI Gateway",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://grafana.example/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/default/modelcatalogs/team/v1",
+        "apiKey": "{env:GRAFANA_AI_GATEWAY_TOKEN}"
+      },
+      "models": {
+        "anthropic/claude-sonnet-5": { "name": "Claude Sonnet" }
+      }
+    }
+  }
+}
+```
+
+Use the same method to add a known alias to a copied configuration. If you
+don't know a served ID, ask the catalog owner to add a configured model.
 
 ## Check or revoke your key
 
