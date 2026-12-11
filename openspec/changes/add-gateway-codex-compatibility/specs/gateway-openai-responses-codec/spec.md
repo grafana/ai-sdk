@@ -36,11 +36,11 @@ The codec SHALL accept `input` as a string or as a list of `message`, `function_
 - **THEN** the codec SHALL validate the item and restore it to the provider prompt only as the Reasoning envelope requirement allows, and otherwise drop it without refusing the request
 
 ### Requirement: Responses tools and settings
-The codec SHALL accept `function` tools with a valid unique name, `namespace` tools whose nested tools are all `function` tools, the hosted `web_search` tool, `tool_choice` of `auto`, `none`, `required` or a named declared top-level function, `reasoning.effort` and `reasoning.summary`, and `text.format` of `text`, `json_object` or `json_schema` with `text.verbosity`. A tool without `strict` SHALL reach the provider with `strict` unset. A `web_search` tool SHALL NOT reach the provider, and a request that declares it SHALL record a warning that the feature is unsupported. A named `tool_choice` that selects `web_search` or a namespaced function SHALL be refused. It SHALL refuse `custom` tools, a `namespace` tool that nests any other type, and every other tool type.
+The codec SHALL accept `function` tools with a valid unique name, `namespace` tools whose nested tools are all `function` tools, the hosted `web_search` tool, `tool_choice` of `auto`, `none`, `required` or a named declared top-level function, `reasoning.effort` and `reasoning.summary`, and `text.format` of `text`, `json_object` or `json_schema` with `text.verbosity`. A tool without `strict` SHALL reach the provider with `strict` unset. It SHALL refuse `custom` tools, a `namespace` tool that nests any other type, and every other tool type.
 
 #### Scenario: Hosted and custom tools
 - **WHEN** a request declares a `web_search` tool with `external_web_access` and `search_content_types`
-- **THEN** the provider call SHALL hold no web search tool, and the codec SHALL accept the request and record an unsupported feature warning for `web_search`
+- **THEN** the codec SHALL accept the request and the provider call SHALL hold no web search tool
 - **AND** a request that declares a `custom` tool such as `apply_patch`, or a `namespace` tool that nests one, SHALL get `400` with the fixed `invalid_request` document
 
 #### Scenario: Backend-specific settings
@@ -49,6 +49,18 @@ The codec SHALL accept `function` tools with a valid unique name, `namespace` to
 - **AND** an Anthropic target SHALL instead receive `disableParallelToolUse: true`
 
 ## ADDED Requirements
+
+### Requirement: Hosted web search
+The codec SHALL NOT pass a `web_search` tool to the provider. A request that declares one SHALL be served, SHALL record a warning that the feature is unsupported, and SHALL count it. A named `tool_choice` that selects `web_search` or a namespaced function SHALL be refused with the fixed `invalid_request` document.
+
+#### Scenario: Warning for the dropped tool
+- **WHEN** a request declares a `web_search` tool
+- **THEN** the codec SHALL record an unsupported feature warning for `web_search`
+- **AND** the response SHALL be the same as for the request without the tool
+
+#### Scenario: Named choice of an unsupported tool
+- **WHEN** `tool_choice` names `web_search`
+- **THEN** the codec SHALL respond `400` with the fixed `invalid_request` document
 
 ### Requirement: Namespace tools
 The codec SHALL give each function nested in a `namespace` tool a provider tool name that is unique within the request, matches the character set and length every supported provider accepts, and is the same for the same `(namespace, name)` pair across requests, so replayed history still matches. It SHALL NOT change the name of a top-level function tool. When a provider tool call names a flattened tool, the codec SHALL return it as a `function_call` item whose `name` is the original name and whose `namespace` is the original namespace, in `output_item.added`, `output_item.done` and the terminal response. A provider tool call that names no declared tool SHALL fail the stream as an invalid provider output.
