@@ -8,7 +8,7 @@ import (
 
 	"github.com/grafana/authlib/authn"
 	"github.com/grafana/authlib/types"
-	"github.com/grafana/grafana-app-sdk/plugin"
+	pluginauth "github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	sdkconfig "github.com/grafana/grafana-plugin-sdk-go/config"
 
 	"github.com/grafana/ai-sdk/ai-gateway/internal/host"
@@ -34,8 +34,8 @@ func newCodingAgentKeys(mode gatewayauth.AccessMode, env config.LookupEnv, logge
 		root, _ := env(config.SettingName("grafana_com_api_url"))
 		token, _ := env(config.SettingName("grafana_com_api_token"))
 		issuer = codingagentkeys.CloudIssuer(root, token, authn.TokenExchangeConfig{
-			TokenExchangeURL: apiAccessEnv(env, plugin.EnvVarAPIAccessTokenExchangeURL),
-			Token:            apiAccessEnv(env, plugin.EnvVarAPIAccessCAPToken),
+			TokenExchangeURL: apiAccessEnv(env, pluginauth.EnvVarAPIAccessTokenExchangeURL),
+			Token:            apiAccessEnv(env, pluginauth.EnvVarAPIAccessCAPToken),
 		}, client)
 	}
 	return codingAgentKeysHandler{keys: codingagentkeys.New(issuer, manifestdata.LocalManifest().ManifestData.Group, PluginID, logger)}

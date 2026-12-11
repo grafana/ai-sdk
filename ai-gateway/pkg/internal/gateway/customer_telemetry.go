@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/grafana/authlib/authn"
-	"github.com/grafana/grafana-app-sdk/plugin"
+	pluginauth "github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	"k8s.io/client-go/rest"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
@@ -44,11 +44,11 @@ func newCustomerTelemetry(mode auth.AccessMode, env config.LookupEnv, logger *sl
 	}
 
 	origins, _ := env(config.SettingName("customer_telemetry_otlp_origins"))
-	router := apiAccessEnv(env, plugin.EnvVarAPIAccessRouterURL)
-	routerCA := apiAccessEnv(env, plugin.EnvVarAPIAccessCAFile)
-	insecure := apiAccessEnv(env, plugin.EnvVarAPIAccessInsecureTLS)
-	exchange := apiAccessEnv(env, plugin.EnvVarAPIAccessTokenExchangeURL)
-	serviceCAP := apiAccessEnv(env, plugin.EnvVarAPIAccessCAPToken)
+	router := apiAccessEnv(env, pluginauth.EnvVarAPIAccessRouterURL)
+	routerCA := apiAccessEnv(env, pluginauth.EnvVarAPIAccessCAFile)
+	insecure := apiAccessEnv(env, pluginauth.EnvVarAPIAccessInsecureTLS)
+	exchange := apiAccessEnv(env, pluginauth.EnvVarAPIAccessTokenExchangeURL)
+	serviceCAP := apiAccessEnv(env, pluginauth.EnvVarAPIAccessCAPToken)
 	sources := strings.Split(origins, ",")
 	for i := range sources {
 		sources[i] = strings.TrimSpace(sources[i])

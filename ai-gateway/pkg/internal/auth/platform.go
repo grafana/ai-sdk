@@ -10,7 +10,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/grafana/authlib/authn"
 	"github.com/grafana/authlib/types"
-	"github.com/grafana/grafana-app-sdk/plugin"
+	pluginauth "github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 )
 
 const (
@@ -29,25 +29,25 @@ var ErrNoSigningKeys = errors.New("gateway auth: no platform signing keys config
 // legacySigningKeyEnvVars maps each signing key variable to the name Grafana
 // used before it, which is read when the variable is unset.
 var legacySigningKeyEnvVars = map[string]string{
-	plugin.EnvVarGrafanaJWKSURL: "GRAFANA_JWKS_URL",
-	plugin.EnvVarGrafanaJWKS:    "GRAFANA_JWKS",
+	pluginauth.EnvVarGrafanaJWKSURL: "GRAFANA_JWKS_URL",
+	pluginauth.EnvVarGrafanaJWKS:    "GRAFANA_JWKS",
 }
 
 // SigningKeys returns the platform signing keys from exactly one of
 // GF_JWKS_URL or GF_JWKS, following the plugin host's rules. Each falls back
 // to its legacy name, GRAFANA_JWKS_URL or GRAFANA_JWKS, when unset.
 func SigningKeys(lookupEnv func(string) (string, bool)) (authn.KeyRetriever, error) {
-	keysURL := signingKeyEnv(lookupEnv, plugin.EnvVarGrafanaJWKSURL)
-	keysJSON := signingKeyEnv(lookupEnv, plugin.EnvVarGrafanaJWKS)
+	keysURL := signingKeyEnv(lookupEnv, pluginauth.EnvVarGrafanaJWKSURL)
+	keysJSON := signingKeyEnv(lookupEnv, pluginauth.EnvVarGrafanaJWKS)
 	switch {
 	case keysURL == "" && keysJSON == "":
 		return nil, ErrNoSigningKeys
 	case keysURL != "" && keysJSON != "":
-		return nil, fmt.Errorf("gateway auth: set only one of %s and %s", plugin.EnvVarGrafanaJWKSURL, plugin.EnvVarGrafanaJWKS)
+		return nil, fmt.Errorf("gateway auth: set only one of %s and %s", pluginauth.EnvVarGrafanaJWKSURL, pluginauth.EnvVarGrafanaJWKS)
 	case keysURL != "":
 		parsed, err := url.Parse(keysURL)
 		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-			return nil, fmt.Errorf("gateway auth: %s must be an absolute http or https URL", plugin.EnvVarGrafanaJWKSURL)
+			return nil, fmt.Errorf("gateway auth: %s must be an absolute http or https URL", pluginauth.EnvVarGrafanaJWKSURL)
 		}
 		return authn.NewKeyRetriever(authn.KeyRetrieverConfig{SigningKeysURL: keysURL}), nil
 	default:
@@ -75,26 +75,26 @@ func (keys staticKeys) Get(_ context.Context, keyID string) (*jose.JSONWebKey, e
 func parseSigningKeys(raw string) (staticKeys, error) {
 	var set jose.JSONWebKeySet
 	if err := json.Unmarshal([]byte(raw), &set); err != nil {
-		return nil, fmt.Errorf("gateway auth: %s is not a JSON Web Key Set", plugin.EnvVarGrafanaJWKS)
+		return nil, fmt.Errorf("gateway auth: %s is not a JSON Web Key Set", pluginauth.EnvVarGrafanaJWKS)
 	}
 	if len(set.Keys) == 0 {
-		return nil, fmt.Errorf("gateway auth: %s has no keys", plugin.EnvVarGrafanaJWKS)
+		return nil, fmt.Errorf("gateway auth: %s has no keys", pluginauth.EnvVarGrafanaJWKS)
 	}
 	keys := make(staticKeys, len(set.Keys))
 	for i := range set.Keys {
 		key := &set.Keys[i]
 		switch {
 		case key.KeyID == "":
-			return nil, fmt.Errorf("gateway auth: %s key %d has no key ID", plugin.EnvVarGrafanaJWKS, i)
+			return nil, fmt.Errorf("gateway auth: %s key %d has no key ID", pluginauth.EnvVarGrafanaJWKS, i)
 		case !key.IsPublic():
-			return nil, fmt.Errorf("gateway auth: %s key %d is not a public key", plugin.EnvVarGrafanaJWKS, i)
+			return nil, fmt.Errorf("gateway auth: %s key %d is not a public key", pluginauth.EnvVarGrafanaJWKS, i)
 		case !key.Valid():
-			return nil, fmt.Errorf("gateway auth: %s key %d is invalid", plugin.EnvVarGrafanaJWKS, i)
+			return nil, fmt.Errorf("gateway auth: %s key %d is invalid", pluginauth.EnvVarGrafanaJWKS, i)
 		case key.Use != "" && key.Use != "sig":
-			return nil, fmt.Errorf("gateway auth: %s key %d is not a signing key", plugin.EnvVarGrafanaJWKS, i)
+			return nil, fmt.Errorf("gateway auth: %s key %d is not a signing key", pluginauth.EnvVarGrafanaJWKS, i)
 		}
 		if _, duplicate := keys[key.KeyID]; duplicate {
-			return nil, fmt.Errorf("gateway auth: %s has duplicate key IDs", plugin.EnvVarGrafanaJWKS)
+			return nil, fmt.Errorf("gateway auth: %s has duplicate key IDs", pluginauth.EnvVarGrafanaJWKS)
 		}
 		keys[key.KeyID] = key
 	}
