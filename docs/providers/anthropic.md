@@ -4,6 +4,28 @@ Use the Anthropic provider for Claude through the direct Anthropic API or Google
 Vertex AI. It supports the common generation, streaming, tool, reasoning, and
 structured-output workflows of the core SDK.
 
+## Changing tools during a conversation
+
+A system message after the conversation has started can add a tool by reference
+or define it inline. Use `AnthropicSystemMessageOptions.ToolChanges` with
+`ToolName` for a declared tool, or `Tool: &provider.Tool{...}` for a function or
+provider definition. Removals use `ToolName`. See
+[`ToolChange`](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/anthropic#ToolChange)
+for the option shape.
+
+Inline definitions do not need a top-level declaration. Their required beta is
+added automatically, and explicit tool options such as cache control and eager
+input streaming are preserved. Streaming alone does not alter a replayed inline
+definition. Initial-system additions and computer tools added by value are
+ignored with warnings; declare computer tools and add them by reference instead.
+Vertex continues to ignore unsupported tool changes.
+
+When a named choice falls back to automatic selection, or a JSON response tool
+widens a named or `none` choice, conflicting inline definitions fail before HTTP,
+including definitions replayed from history. In textless system messages with
+inline definitions, message cache control marks the last change unless that
+final definition already has its own marker.
+
 ## Install
 
 ```bash
