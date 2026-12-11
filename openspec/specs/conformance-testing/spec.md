@@ -1190,6 +1190,22 @@ The gateway suite SHALL produce a machine-readable report and human-readable sum
 - **WHEN** a discovered fixture/client pair has no result record
 - **THEN** inventory reconciliation fails the run as incomplete
 
+### Requirement: Shared selected Gateway row execution
+
+A Gateway conformance runner SHALL accept selected rows without selecting them again. It SHALL preserve each row's identity and attribute client execution only to the spawn of the row's SDK driver. It SHALL reconcile the results with the selection and retain the primary failure stage and available diagnostics.
+
+#### Scenario: Setup or comparison runs without an SDK client
+
+- **WHEN** a row is skipped, rejected, or cannot start its client
+- **THEN** its result does not count a client invocation and cannot pass
+- **AND** later independently runnable rows continue
+
+#### Scenario: Row or aggregate evidence cannot be saved
+
+- **WHEN** a row's evidence write fails
+- **THEN** the result records the failure without referencing unavailable evidence
+- **AND** when aggregate reporting fails, the run cannot report completion successfully
+
 ### Requirement: Required gateway conformance for merging
 
 The repository SHALL provide `mise run test-conformance-gateway` and an independent gateway CI job that runs the full two-client provider matrix. The existing required `conformance-test` status SHALL succeed only when both direct conformance and gateway conformance succeed. The direct conformance job SHALL run independently and retain its own failing status. Gateway conformance SHALL NOT be a prerequisite of plugin package validation or retention. The gateway job SHALL use the same pinned Grafana image as the plugin end-to-end tests. CI SHALL publish available summaries and diagnostics after failures.
