@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chatExpectedFile, checkBackendBearer, checkChatCapture, discoverChatCases, loadChatCase, type ChatExpectation } from "./gateway-inbound-scenarios.mts";
-import { captureChat, verifyChatReferenceVersion } from "./gateway-chat-client.mts";
+import { chatExpectedFile, checkBackendBearer, checkChatExchanges, discoverChatCases, loadChatCase, type ChatExpectation } from "./gateway-inbound-scenarios.mts";
+import { captureChat, runChatExchanges, verifyChatReferenceVersion } from "./gateway-chat-client.mts";
 import { replayRequestErrors, startReplayServer } from "./replay.mts";
 
 const tools = import.meta.dirname;
@@ -13,14 +13,15 @@ export async function generateChatExpectation(recording: ReturnType<typeof loadC
   const replay = await startReplayServer(recording.tc.provider, undefined, req => checkBackendBearer(req.headers, token));
   try {
     const session = replay.activate(recording.tc.name, recording.fixture);
-    const capture = await captureChat({ baseURL: `${replay.url}/v1/`, token, request: recording.request }, signal);
+    const capture = await runChatExchanges(recording.config, recording.request,
+      request => captureChat({ baseURL: `${replay.url}/v1/`, token, request }, signal));
     await replay.close();
     assert.deepEqual([...replayRequestErrors(session), ...replay.stray], []);
-    assert.equal(session.requests.length, 1, "expected one direct Chat request");
-    const { method, path, headers, body } = session.requests[0];
-    const nativeRequest = { method, path, headers, body };
+    const requests = session.requests.map(({ method, path, headers, body }) => ({ method, path, headers, body }));
+    const nativeRequest = Array.isArray(recording.nativeRequest) ? requests : requests[0];
+    assert.equal(requests.length, recording.fixture.responses.length, "unexpected count of direct Chat requests");
     assert.deepEqual(nativeRequest, recording.nativeRequest, "official SDK request differs from the explicit reference request projection");
-    checkChatCapture(capture);
+    checkChatExchanges(recording.config, capture);
     assert.deepEqual(capture, recording.observedSDK, "independent direct replay differs from the observed live SDK result");
     return { reference: { client: "openai-node", version }, inputs: recording.inputs, capture, nativeRequest };
   } catch (error) {

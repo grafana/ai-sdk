@@ -1,0 +1,16 @@
+{
+  "profile": "openai-chat",
+  "source": "live",
+  "origin": "https://api.openai.com",
+  "client": {
+    "name": "openai-node",
+    "version": "7.65.0"
+  },
+  "model": "gpt-4.1-mini",
+  "inputs": {
+    "config.yaml": "8842b3ada1cbaef6ef5aa22d6115a244d3c10631b8e6e5669f4a1305d2341bc7",
+    "input.chunks.txt": "029e8902f5f0c267c88e5264dff02c3ab81d556a0472ab85b02288f029e76d43",
+    "recorded-requests.jsonl": "3cfba497e1cc53f976a49ff95421b408b269d1d741dd8a6df060d31ebc9dca2f",
+    "recorded-sdk.json": "c46649caeaf5d04a1022f1c0db78b74d40780ccc0b6b865eadd180e3e11aecf0"
+  }
+}

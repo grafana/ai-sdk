@@ -1,0 +1,23 @@
+model: gpt-4.1-mini
+prompt: Call both echo_flower for tulip and echo_fruit for pear together in your first reply. After receiving both tool results, name each item next to its own receipt.
+stopWhenStepCount: 2
+providerOptions:
+  openai-compatible:
+    max_tokens: 112
+tools:
+  echo_flower:
+    description: Echo a flower argument and return its receipt.
+    inputSchema:
+      type: object
+      properties:
+        flower: {type: string}
+      required: [flower]
+      additionalProperties: false
+  echo_fruit:
+    description: Echo a fruit argument and return its receipt.
+    inputSchema:
+      type: object
+      properties:
+        fruit: {type: string}
+      required: [fruit]
+      additionalProperties: false

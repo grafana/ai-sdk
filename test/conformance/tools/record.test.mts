@@ -11,8 +11,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { captureBedrockFixture, replayBedrockFixture } from "./bedrock-framing.mts";
 import { fixtureResponse } from "./replay.mts";
-import { acquisitionFiles, officialProfile } from "./official-profile.mts";
+import { captureChat, chatRequestForRecording, runChatExchanges } from "./gateway-chat-client.mts";
+import { acquisitionFiles, officialProfile, officialStreamValues, openAIChat } from "./official-profile.mts";
 import {
+  acquireOfficialCase,
   commitRecording,
   compatibleRecordingEndpoint,
   makeBedrockFetchTap,
@@ -216,6 +218,45 @@ test("official relay waits for EOF and requires one terminal sentinel", { timeou
   }
 });
 
+test("official SSE eligibility rejects a missing, quoted, or duplicate sentinel", () => {
+  for (const terminal of ["", 'data: "[DONE]"\n\n', "data: [DONE]\n\ndata: [DONE]\n\n"]) {
+    const wire = Buffer.from(`data: {}\n\n${terminal}`);
+    assert.throws(() => officialStreamValues(wire, openAIChat.terminal), /literal terminal Chat SSE sentinel/);
+  }
+});
+
+test("an unsafe captured tool response stops before continuation or fixture publication", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "chat-comment-guard-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = join(import.meta.dirname, "..", "openai-compatible", "recorded", "tool-call-delta");
+  const configText = readFileSync(join(source, "config.yaml"), "utf8");
+  const cfg = Buffer.from(`stopWhenStepCount: 2\n${configText.replace(/^stopWhenStepCount: .*\n/m, "")}`);
+  writeFileSync(join(dir, "config.yaml"), cfg);
+  const apiKey = "dummy-provider-key";
+  const config = parseOfficialChatConfig(cfg, apiKey);
+  const request = chatRequestForRecording(config);
+  const input = join(source, "input.chunks.txt");
+  const wire = Buffer.concat([Buffer.from(": test@example.invalid\n\n"), fixtureResponse(readFileSync(input), openAIChat.provider, input), Buffer.from("data: [DONE]\n\n")]);
+  const external = t.mock.method(https, "request", (_options: unknown, respond: (response: IncomingMessage) => void) => {
+    const req = new PassThrough();
+    req.once("finish", () => {
+      const inbound = Object.assign(new PassThrough(), { statusCode: 200, complete: true, headers: { "content-type": "text/event-stream" } });
+      respond(inbound as unknown as IncomingMessage);
+      inbound.end(wire);
+    });
+    return req;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { external.mock.restore(); syncBuiltinESMExports(); });
+  await assert.rejects(acquireOfficialCase({
+    tc: { dir, name: "local-sensitive-capture", provider: openAIChat.provider }, configBytes: cfg,
+    protocol: openAIChat, model: config.model, apiKey, client: { name: "openai-node", version: "test" },
+    operation: "stream", count: 2, execute: invoke => runChatExchanges(config, request, body => invoke(body, captureChat)),
+  }), /local sensitive-content guard/);
+  assert.equal(external.mock.callCount(), 1);
+  assert.deepEqual(readdirSync(dir), ["config.yaml"]);
+});
+
 test("official capture rejects sensitive config and materialized requests before egress", async t => {
   const key = "dummy-operator-key";
   const guard = /local sensitive-content guard/;
@@ -225,7 +266,7 @@ test("official capture rejects sensitive config and materialized requests before
   let captured = 0;
   await assert.rejects(startRecordingProxy({
     provider: "openai-compatible", target: "https://api.openai.com",
-    official: { proxyToken: "dummy-loopback-token", apiKey: key, request: { messages: [{ role: "user", content: key }] } },
+    official: { protocol: openAIChat, proxyToken: "dummy-loopback-token", apiKey: key, requests: [{ messages: [{ role: "user", content: key }] }] },
     onRequest: () => { captured++; }, onResponse: () => { captured++; },
   }), error => {
     assert.match(String(error), guard);
@@ -238,12 +279,12 @@ test("official capture rejects sensitive config and materialized requests before
   const escapedKey = "dummy\\operator-key";
   await assert.rejects(startRecordingProxy({
     provider: "openai-compatible", target: "https://api.openai.com",
-    official: { proxyToken: "dummy-loopback-token", apiKey: escapedKey, request: { messages: [{ role: "user", content: escapedKey }] } },
+    official: { protocol: openAIChat, proxyToken: "dummy-loopback-token", apiKey: escapedKey, requests: [{ messages: [{ role: "user", content: escapedKey }] }] },
     onRequest: () => { captured++; }, onResponse: () => { captured++; },
   }), guard);
   const proxy = await startRecordingProxy({
     provider: "openai-compatible", target: "https://api.openai.com",
-    official: { proxyToken: "dummy-loopback-token", apiKey: key, request: { messages: [{ role: "user", content: "Public prompt" }] } },
+    official: { protocol: openAIChat, proxyToken: "dummy-loopback-token", apiKey: key, requests: [{ messages: [{ role: "user", content: "Public prompt" }] }] },
     onRequest: () => { captured++; }, onResponse: () => { captured++; },
   });
   try {
@@ -261,19 +302,91 @@ test("official capture rejects sensitive config and materialized requests before
   assert.equal(captured, 0);
 });
 
+test("official unary SDK transport retains complete imported JSON and rejects transport outside the envelope", async t => {
+  const dir = join(import.meta.dirname, "..", "openai-compatible", "upstream", "unary-xai-tool-call");
+  const imported = readFileSync(join(dir, "input.response.json"));
+  const request = chatRequestForRecording({ model: "gpt-4.1-mini", operation: "generate", prompt: "Public offline probe" });
+  for (const [name, body, encoding, accepted] of [
+    ["exact JSON", imported, undefined, true],
+    ["encoded response", imported, "gzip", false],
+    ["over-limit body", Buffer.concat([imported, Buffer.alloc(128 * 1024, 32)]), undefined, false],
+  ] as const) {
+    await t.test(name, async t => {
+      const captured: Buffer[] = [];
+      const external = t.mock.method(https, "request", (_options: unknown, respond: (response: IncomingMessage) => void) => {
+        const req = new PassThrough();
+        req.once("finish", () => {
+          const inbound = Object.assign(new PassThrough(), { statusCode: 200, complete: true,
+            headers: { "content-type": "application/json", ...(encoding ? { "content-encoding": encoding } : {}) } });
+          respond(inbound as unknown as IncomingMessage);
+          inbound.end(body);
+        });
+        return req;
+      });
+      syncBuiltinESMExports();
+      t.after(() => { external.mock.restore(); syncBuiltinESMExports(); });
+      const proxy = await startRecordingProxy({ provider: openAIChat.provider, operation: "generate", target: openAIChat.origin,
+        official: { protocol: openAIChat, proxyToken: "dummy-loopback-token", apiKey: "dummy-operator-key", requests: [request] },
+        onRequest: () => {}, onResponse: (_, bytes) => { captured.push(bytes); },
+      });
+      try {
+        const result = await captureChat({ baseURL: `http://127.0.0.1:${proxy.port}/v1/`, token: "dummy-loopback-token", request }, AbortSignal.timeout(4_000));
+        assert.equal(result.completed, accepted);
+        assert.equal(external.mock.callCount(), 1);
+        assert.deepEqual(captured, accepted ? [imported] : []);
+      } finally {
+        await proxy.close();
+      }
+    });
+  }
+});
+
+test("official proxy rejects even allowlisted tool history with sensitive content appended after startup", async t => {
+  const key = "dummy-operator-key";
+  const approval: Record<string, unknown>[] = [];
+  const external = t.mock.method(https, "request", () => { throw new Error("test HTTPS egress prohibited"); });
+  syncBuiltinESMExports();
+  t.after(() => { external.mock.restore(); syncBuiltinESMExports(); });
+  let captured = 0;
+  const proxy = await startRecordingProxy({ provider: openAIChat.provider, target: openAIChat.origin,
+    official: { protocol: openAIChat, proxyToken: "dummy-loopback-token", apiKey: key, requests: approval },
+    onRequest: () => { captured++; }, onResponse: () => { captured++; },
+  });
+  try {
+    const late = { messages: [{ role: "tool", tool_call_id: "local-call", content: '{"receipt":"test\\u0040example.invalid"}' }] };
+    approval.push(late);
+    const response = await fetch(`http://127.0.0.1:${proxy.port}${openAIChat.path}`, {
+      method: "POST", headers: { authorization: "Bearer dummy-loopback-token" }, body: JSON.stringify(late),
+    });
+    assert.equal(response.status, 400);
+    assert.ok(!(await response.text()).includes(key));
+  } finally {
+    await proxy.close();
+  }
+  assert.equal(external.mock.callCount(), 0);
+  assert.equal(captured, 0);
+});
+
 test("official profile is explicit and rejects replacement before publishing evidence", async t => {
   assert.equal(officialProfile({}), false);
   assert.equal(officialProfile({ CONFORMANCE_PROFILE: "openai-chat" }), true);
   assert.throws(() => officialProfile({ CONFORMANCE_PROFILE: "other" }), /unsupported conformance profile/);
   await assert.rejects(startRecordingProxy({ provider: "openai-compatible", target: "https://other.example.invalid",
-    official: { proxyToken: "dummy-loopback-token", apiKey: "dummy-openai-token", request: {} }, onResponse: () => {}, onRequest: () => {},
-  }), /requires the approved OpenAI HTTPS endpoint/);
+    official: { protocol: openAIChat, proxyToken: "dummy-loopback-token", apiKey: "dummy-openai-token", requests: [{}] }, onResponse: () => {}, onRequest: () => {},
+  }), /requires the approved provider HTTPS endpoint/);
+  for (const headers of [{ Authorization: "dummy-override" }, { "x-api-key": "dummy-override" }, { "Content-Length": "0" },
+    { "Anthropic-Version": "a", "anthropic-version": "b" }] as Record<string, string>[]) {
+    await assert.rejects(startRecordingProxy({ provider: "openai-compatible", operation: "stream", target: openAIChat.origin,
+      official: { protocol: { ...openAIChat, requestHeaders: headers }, proxyToken: "dummy", apiKey: "dummy", requests: [{}] },
+      onResponse: () => {}, onRequest: () => {},
+    }), /conflict with proxy-owned headers or each other/);
+  }
   const dir = mkdtempSync(join(tmpdir(), "offline-acquisition-staging-test-"));
   t.after(() => rmSync(dir, { force: true, recursive: true }));
   const original = readFileSync(join(import.meta.dirname, "..", "openai-compatible", "recorded", "simple-text", "input.chunks.txt"));
   writeFileSync(join(dir, "input.chunks.txt"), original);
   assert.throws(() => commitRecording(dir, stage => {
-    for (const name of acquisitionFiles) {
+    for (const name of ["input.sse", ...acquisitionFiles]) {
       writeFileSync(join(stage, name), name === "input.sse" ? fixtureResponse(original, "openai-compatible", "input.chunks.txt") : "offline staging test\n");
     }
   }, "acquisition"), /fresh case directory/);
