@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { nativeProxyCertificate, startNativeProviderProxy } from "../../../ai-gateway/test/providerwire-v4/native-provider-proxy.ts";
 import { verifiesConverseSignature } from "../../../ai-gateway/test/providerwire-v4/native-bedrock.ts";
-import { bedrockAuthority, bedrockRegion, containerHost } from "./gateway-runtime.mts";
+import { bedrockAuthority, bedrockRegion, containerHost, openAIAuthority } from "./gateway-runtime.mts";
 
 export function redactReplaySecrets(value: string, secrets: string[]) {
   return secrets.reduce((text, secret) => secret ? text.replaceAll(secret, "<redacted>") : text, value);
@@ -35,12 +35,15 @@ export function checkBedrockRequest(request: Pick<IncomingMessage, "headers" | "
   }
 }
 
-export async function startBedrockProxy(host: string, replayURL: string, env: ReturnType<typeof bedrockReplayCredentials>) {
-  const proxy = await startNativeProviderProxy({ [bedrockAuthority]: replayURL }, { host });
+export async function startNativeReplayProxy(host: string, routes: { openai?: string; bedrock?: string }, bedrockEnv: ReturnType<typeof bedrockReplayCredentials>) {
+  const proxy = await startNativeProviderProxy({
+    ...(routes.openai ? { [openAIAuthority]: routes.openai } : {}),
+    ...(routes.bedrock ? { [bedrockAuthority]: routes.bedrock } : {}),
+  }, { host });
   return {
     proxy: `http://${containerHost}:${new URL(proxy.url).port}`,
     ca: nativeProxyCertificate,
-    env,
+    env: routes.bedrock ? bedrockEnv : {},
     close: proxy.stop,
   };
 }

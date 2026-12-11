@@ -14,7 +14,7 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
   const directory = mkdtempSync(join(tmpdir(), 'chat-completions-adapter-js-'));
   const supplied = process.env.AI_SDK_CHAT_CONTRACT_BIN_DIR;
   const binaries = supplied ?? directory;
-  const binary = join(binaries, 'gateway-tls');
+  const binary = join(binaries, 'gateway');
   const hostBinary = join(binaries, 'plugin-host');
   try {
     assert.ok(isAbsolute(binaries), 'command-contract binary directory must be absolute');
@@ -326,8 +326,7 @@ test('official JavaScript SDK against platform plugin: Responses, compatible and
               GF_PLUGIN_MODEL_CATALOG: readFileSync(config, 'utf8'),
               GF_PLUGIN_ACCESS_MODE: 'self-hosted',
               CHAT_COMPLETIONS_ADAPTER_JS_KEY: 'fake-key',
-              GATEWAY_TEST_CA_FILE: cert,
-              GODEBUG: [process.env.GODEBUG, 'x509usefallbackroots=1'].filter(Boolean).join(','),
+              SSL_CERT_FILE: cert,
               GORACE: `log_path='${join(directory, raceReport)}'`,
             },
             stdio: ['ignore', 'pipe', 'pipe'],

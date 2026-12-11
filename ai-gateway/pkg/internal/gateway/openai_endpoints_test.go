@@ -83,7 +83,12 @@ func TestOperatorCatalog_OpenAIHTTPS(t *testing.T) {
 				assert.Contains(t, body, "trusted openai")
 				assert.Equal(t, before+1, requests.Load())
 			} else {
-				assert.NotEqual(t, http.StatusOK, status)
+				assert.Equal(t, http.StatusBadGateway, status, body)
+				var failure struct {
+					Error json.RawMessage `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(body), &failure))
+				assert.JSONEq(t, `{"message":"upstream failure","type":"internal_server_error","param":null,"code":"upstream_error"}`, string(failure.Error))
 				assert.Equal(t, before, requests.Load())
 			}
 		})

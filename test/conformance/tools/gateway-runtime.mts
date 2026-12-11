@@ -21,6 +21,7 @@ export const routePrefix = "/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/
 export const containerHost = "host.docker.internal";
 export const backendKey = "conformance-backend-key";
 export const bedrockRegion = "us-east-2";
+export const openAIAuthority = "api.openai.com:443";
 export const bedrockAuthority = `bedrock-runtime.${bedrockRegion}.amazonaws.com:443`;
 const providerKeySetting = "conformance_provider_key";
 const providerKeyEnv = `GF_PLUGIN_${providerKeySetting.toUpperCase()}`;
@@ -105,7 +106,9 @@ export function route(rowID: string, provider: string, config: Pick<Config, "mod
     rowID, provider, model: config.model,
     instance: provider,
     modelID: `conformance/${provider}/${config.model}`,
-    replayURL: `http://${containerHost}:${replayPort}${replayAdapter(provider).basePath}`,
+    replayURL: provider === "openai"
+      ? `https://${openAIAuthority}/v1`
+      : `http://${containerHost}:${replayPort}${replayAdapter(provider).basePath}`,
     policy: candidatePolicy(provider, config.providerOptions),
   };
 }
@@ -148,7 +151,8 @@ export function catalog(routes: Route[]): string {
     const backend = providers[r.instance];
     if (backend?.baseURL && backend.baseURL !== r.replayURL) throw new Error(`provider instance ${r.instance} has more than one replay URL`);
     providers[r.instance] = r.provider === "bedrock" ? { type: "bedrock", region: bedrockRegion } : {
-      type: r.provider, apiKeyEnv: providerKeyEnv, baseURL: r.replayURL,
+      type: r.provider, apiKeyEnv: providerKeyEnv,
+      ...(r.provider === "openai" ? {} : { baseURL: r.replayURL }),
       ...(r.provider === "openai-compatible" ? { providerName: "openai-compatible", supportsStructuredOutputs: true } : {}),
     };
     models.set(r.modelID, [...models.get(r.modelID) ?? [], r]);

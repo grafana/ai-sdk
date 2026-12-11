@@ -11,7 +11,7 @@ import { addRowErrors, discoverMatrix, parseComparisonErrors, reconcile, runMatr
 import { backendKey, command, route, routePrefix, StackError, startStack, type Route, type Stack } from "./gateway-runtime.mts";
 import { loadReplayFixture, replayRequestErrors, startReplayServer, type ReplayFixture, type ReplayServer, type ReplaySession } from "./replay.mts";
 import { normalizeOpenAIApprovalToolCallIds, type ScenarioResult } from "./scenario.mts";
-import { bedrockReplayCredentials, checkBedrockRequest, redactReplaySecrets, startBedrockProxy } from "./gateway-native-replay.mts";
+import { bedrockReplayCredentials, checkBedrockRequest, redactReplaySecrets, startNativeReplayProxy } from "./gateway-native-replay.mts";
 
 const tools = dirname(fileURLToPath(import.meta.url));
 const root = resolve(tools, "..");
@@ -43,7 +43,7 @@ async function main() {
   const replays = new Map<string, ReplayServer>();
   const fixtures = new Map<string, ReplayFixture>();
   let stack: Stack | undefined;
-  let native: Awaited<ReturnType<typeof startBedrockProxy>> | undefined;
+  let native: Awaited<ReturnType<typeof startNativeReplayProxy>> | undefined;
   const buildDirectory = mkdtempSync(join(tmpdir(), "gateway-conformance-build-"));
   try {
     const matrix = discoverMatrix(root, { scenario: values.scenario, client: values.client as Client | undefined });
@@ -69,8 +69,9 @@ async function main() {
         unrouted.set(row.id, String(error));
       }
     }
+    const openai = replays.get("openai");
     const bedrock = replays.get("bedrock");
-    if (bedrock) native = await startBedrockProxy(bridge, bedrock.url, bedrockCredentials);
+    if (openai || bedrock) native = await startNativeReplayProxy(bridge, { openai: openai?.url, bedrock: bedrock?.url }, bedrockCredentials);
     stack = await startStack({
       image, pluginDirectory, routes: [...routes.values()], native, signal: controller.signal,
       trackSecrets: (...values) => { secrets.push(...values); },

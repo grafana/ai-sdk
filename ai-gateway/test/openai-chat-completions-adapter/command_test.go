@@ -185,7 +185,7 @@ func startCommandWithOptions(t *testing.T, backend *httptest.Server, topology st
 	require.True(t, filepath.IsAbs(dir), "command-contract binary directory must be absolute")
 	binary := options.pluginBinary
 	if binary == "" {
-		binary = filepath.Join(dir, "gateway-tls")
+		binary = filepath.Join(dir, "gateway")
 	}
 	hostBinary := filepath.Join(dir, "plugin-host")
 	require.FileExists(t, binary)
@@ -209,7 +209,10 @@ func startCommandWithOptions(t *testing.T, backend *httptest.Server, topology st
 	if topology == "cloud" {
 		cmd.Env = append(cmd.Env, "GF_PLUGIN_ACCESS_INTERNAL_SERVICES=integration")
 	}
-	cmd.Env = append(cmd.Env, "GATEWAY_TEST_CA_FILE="+ca, "GODEBUG=x509usefallbackroots=1")
+	cmd.Env = append(cmd.Env, "SSL_CERT_FILE="+ca)
+	if options.pluginBinary != "" {
+		cmd.Env = append(cmd.Env, "GATEWAY_TEST_CA_FILE="+ca, "GODEBUG=x509usefallbackroots=1")
+	}
 	cmd.Env = append(cmd.Env, options.environment...)
 	stdout, err := cmd.StdoutPipe()
 	require.NoError(t, err)

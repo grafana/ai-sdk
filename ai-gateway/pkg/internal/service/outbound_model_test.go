@@ -146,6 +146,24 @@ func TestOpenAICompatibleModel_UsesHardenedClient(t *testing.T) {
 }
 
 func TestOpenAIModel_UsesHardenedClient(t *testing.T) {
+	t.Run("response-header timeout", func(t *testing.T) {
+		arrived := make(chan struct{}, 1)
+		release := make(chan struct{})
+		server := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+			arrived <- struct{}{}
+			select {
+			case <-req.Context().Done():
+			case <-release:
+			}
+		}))
+		t.Cleanup(server.Close)
+		defer close(release)
+		model := hardenedTestModel(t, server, 1024, 100*time.Millisecond, "openai")
+		_, err := model.DoGenerate(t.Context(), modelTestOptions())
+		require.ErrorContains(t, err, "timeout awaiting response headers")
+		assert.Len(t, arrived, 1)
+	})
+
 	t.Run("unary response bound", func(t *testing.T) {
 		body := `{"id":"resp_test","object":"response","created_at":1,"status":"completed","model":"backend-private","output":[{"id":"msg_test","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","annotations":[],"text":"` + strings.Repeat("x", 512) + `"}]}]}`
 		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
