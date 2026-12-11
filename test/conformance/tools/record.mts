@@ -30,9 +30,8 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { convertToModelMessages, streamText, stepCountIs } from "ai";
 import { captureBedrockFixture } from "./bedrock-framing.mts";
 import { replayInputFiles } from "./replay.mts";
-import { discoverChatCases, checkChatExchanges } from "./gateway-inbound-scenarios.mts";
 import { acquisitionFiles, acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile, anthropicMessages, digest,
-  officialProfile, officialProfileRoot, officialResponseLimit, officialStreamValues, officialUnaryValue, openAIChat,
+  officialClientPin, officialProfile, officialProfileRoot, officialResponseLimit, officialStreamValues, officialUnaryValue, openAIChat,
   type OfficialProtocol } from "./official-profile.mts";
 import {
   type RequestSnapshot,
@@ -805,28 +804,33 @@ function assertPublicRecordingContent(content: unknown, secrets: readonly string
   }
 }
 
-export function parseOfficialChatConfig(bytes: Buffer, apiKey: string) {
-  const raw = bytes.toString("utf8");
+function hasOnlyConfig(dir: string) {
+  return readdirSync(dir).every(name => name === "config.yaml");
+}
+
+export function readOfficialConfig(path: string, apiKey: string) {
+  const configBytes = readFileSync(path);
+  const raw = configBytes.toString("utf8");
   assertPublicRecordingContent(raw, [apiKey]);
-  const config = parseConfig(raw, "official Chat config");
+  const config = parseConfig(raw, "official recording config");
   assertPublicRecordingContent(config, [apiKey]);
-  return config;
+  return { configBytes, config };
 }
 
 async function recordOfficialChat(selector: string | null, preflight: boolean) {
   if (!selector) throw new AcquisitionError("official Chat recording requires one exact --scenario");
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) throw new AcquisitionError("OPENAI_API_KEY is absent or empty");
-  const tc = discoverChatCases(officialProfileRoot(CONFORMANCE_ROOT)).find(candidate => candidate.name === selector);
-  if (!tc || readdirSync(tc.dir).some(name => name !== "config.yaml")) {
+  const chat: typeof import("./gateway-inbound-scenarios.mts") = await import("./gateway-inbound-scenarios.mts");
+  const tc = chat.discoverChatCases(officialProfileRoot(CONFORMANCE_ROOT)).find(candidate => candidate.name === selector);
+  if (!tc || !hasOnlyConfig(tc.dir)) {
     throw new AcquisitionError("official Chat recording requires one existing fresh config-only case directory");
   }
   const configPath = join(tc.dir, "config.yaml");
   if (!lstatSync(configPath).isFile()) throw new AcquisitionError("official Chat config must be a regular file");
-  const configBytes = readFileSync(configPath);
-  const config = parseOfficialChatConfig(configBytes, apiKey);
+  const { configBytes, config } = readOfficialConfig(configPath, apiKey);
   const { captureChat, chatExchangeCount, chatRequestForRecording, runChatExchanges, verifyChatReferenceVersion } = await import("./gateway-chat-client.mts");
-  const version = JSON.parse(readFileSync(join(__dirname, "package.json"), "utf8")).dependencies.openai;
+  const version = officialClientPin("openai");
   verifyChatReferenceVersion(version);
   const request = chatRequestForRecording(config);
   assertPublicRecordingContent(request, [apiKey]);
@@ -843,7 +847,7 @@ async function recordOfficialChat(selector: string | null, preflight: boolean) {
     operation: config.operation === "generate" ? "generate" : "stream", count: chatExchangeCount(config),
     async execute(invoke) {
       const capture = await runChatExchanges(config, request, body => invoke(body, captureChat));
-      checkChatExchanges(config, capture);
+      chat.checkChatExchanges(config, capture);
       return capture;
     },
   });
@@ -861,16 +865,15 @@ async function recordOfficialMessages(selector: string | null, preflight: boolea
     if (!lstatSync(path).isDirectory()) throw new AcquisitionError("official Messages case path must use regular directories");
   }
   const configPath = join(dir, "config.yaml");
-  if (!lstatSync(configPath).isFile() || readdirSync(dir).some(name => name !== "config.yaml")) {
+  if (!lstatSync(configPath).isFile() || !hasOnlyConfig(dir)) {
     throw new AcquisitionError("official Messages recording requires one fresh config-only case directory");
   }
-  const configBytes = readFileSync(configPath);
-  const config = parseOfficialChatConfig(configBytes, apiKey);
+  const { configBytes, config } = readOfficialConfig(configPath, apiKey);
   const { captureMessages, messagesExchangeCount, messagesProtocolForRequest, messagesRequestForRecording,
     verifyMessagesReferenceVersion } = await import("./gateway-messages-client.mts");
   const { runMessagesExchanges } = await import("./gateway-messages-continuation.mts");
   const { checkDirectMessagesExchanges } = await import("./gateway-messages-fixtures.mts");
-  const version = JSON.parse(readFileSync(join(__dirname, "package.json"), "utf8")).dependencies["@anthropic-ai/sdk"];
+  const version = officialClientPin("@anthropic-ai/sdk");
   verifyMessagesReferenceVersion(version);
   const request = messagesRequestForRecording(config);
   assertPublicRecordingContent(request, [apiKey]);
@@ -904,7 +907,7 @@ export async function acquireOfficialCase({ tc, configBytes, protocol, model, ap
   assertPublicRecordingContent(parseConfig(configBytes.toString("utf8"), "official recording config"), secrets);
   assertPublicRecordingContent(configBytes.toString("utf8"), secrets);
   const configPath = join(tc.dir, "config.yaml");
-  if (!lstatSync(configPath).isFile() || !readFileSync(configPath).equals(configBytes) || readdirSync(tc.dir).some(name => name !== "config.yaml")) {
+  if (!lstatSync(configPath).isFile() || !readFileSync(configPath).equals(configBytes) || !hasOnlyConfig(tc.dir)) {
     throw new AcquisitionError("official recording requires a fresh unchanged config-only case");
   }
   const responses = new Map<number, Buffer>();
@@ -991,9 +994,11 @@ async function main() {
   const scenarioFilter = values.scenario ?? null;
   const profileRoot = officialProfileRoot(CONFORMANCE_ROOT);
   if (values.profile === undefined && envProfile === undefined && scenarioFilter !== null &&
-      existsSync(join(profileRoot, "openai-compatible", "recorded")) &&
-      discoverChatCases(profileRoot).some(caseFile => caseFile.name === scenarioFilter)) {
-    throw new AcquisitionError("official Chat recording requires --profile openai-chat");
+      existsSync(join(profileRoot, "openai-compatible", "recorded"))) {
+    const { discoverChatCases } = await import("./gateway-inbound-scenarios.mts");
+    if (discoverChatCases(profileRoot).some(caseFile => caseFile.name === scenarioFilter)) {
+      throw new AcquisitionError("official Chat recording requires --profile openai-chat");
+    }
   }
 
   if (values.profile === anthropicMessages.name || envProfile === anthropicMessages.name) {

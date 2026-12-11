@@ -51,6 +51,10 @@ export function officialProfileRoot(root: string) {
   return join(root, "testdata", "inbound");
 }
 
+export function officialClientPin(dependency: string): string {
+  return JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).dependencies[dependency];
+}
+
 export function digest(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex");
 }
