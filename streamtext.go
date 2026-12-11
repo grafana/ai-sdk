@@ -52,6 +52,7 @@ type StreamTextResult struct {
 	lastResponse            ResponseMetadata
 	firstError              error
 	abortErr                error
+	stoppedBy               StoppedBy
 
 	outputValue any
 	outputErr   error
@@ -775,6 +776,11 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 			cfg.onStepFinish(OnStepFinishState{StepResult: step.StepResult})
 		}
 
+		if ctx.Err() != nil {
+			r.abort(ctx, cfg, nil)
+			return
+		}
+
 		// Check if we should continue — only count client (non-provider-executed)
 		// tool calls. Server-side tool calls (code_execution, web_search, etc.)
 		// are fully resolved within the same API response and do not require a
@@ -802,6 +808,11 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 			}
 		}
 
+		if ctx.Err() != nil {
+			r.abort(ctx, cfg, nil)
+			return
+		}
+
 		interrupted := step.FinishReason.Unified == provider.FinishReasonInterrupted
 		if interrupted || outcome.toolChoiceViolated || !hasClientToolCalls || stopped || hasUnresolvedClientToolCalls {
 			if cfg.output != nil && (cfg.parseOutputOnAllFinishes || step.FinishReason.Unified == provider.FinishReasonStop ||
@@ -822,6 +833,21 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 				r.mu.Unlock()
 			}
 
+			if ctx.Err() != nil {
+				r.abort(ctx, cfg, nil)
+				return
+			}
+
+			switch {
+			case interrupted || outcome.toolChoiceViolated:
+				r.stoppedBy = StoppedByModel
+			case hasUnresolvedClientToolCalls:
+				r.stoppedBy = pendingToolCallStoppedBy(step.StepResult)
+			case !hasClientToolCalls:
+				r.stoppedBy = modelStoppedBy(step.StepResult)
+			default:
+				r.stoppedBy = StoppedByStopCondition
+			}
 			r.totalUsage = aggregateUsage(r.steps)
 
 			if cfg.onFinish != nil {
@@ -829,6 +855,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 			}
 
 			r.emit(StreamFinish{
+				StoppedBy:    r.stoppedBy,
 				FinishReason: step.FinishReason,
 				TotalUsage:   &r.totalUsage,
 			})
@@ -2804,6 +2831,7 @@ func (r *StreamTextResult) finishState() OnFinishState {
 	projected.Warnings = slices.Clone(r.allWarnings)
 	projected.Usage = r.totalUsage
 	return OnFinishState{
+		StoppedBy:        r.stoppedBy,
 		StepResult:       projected,
 		Steps:            r.steps,
 		TotalUsage:       r.totalUsage,

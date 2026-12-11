@@ -206,6 +206,8 @@ type OnStepFinishState struct {
 // final step. ResponseMessages holds the full generated message history.
 type OnFinishState struct {
 	StepResult
+	// StoppedBy explains why the invocation ended its tool loop.
+	StoppedBy        StoppedBy
 	Steps            []StepResult
 	TotalUsage       provider.Usage
 	ResponseMessages []provider.Message
