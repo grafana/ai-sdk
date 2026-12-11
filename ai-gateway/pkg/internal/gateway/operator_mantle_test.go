@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/grafana/authlib/types"
 	"github.com/stretchr/testify/assert"
@@ -277,6 +279,67 @@ models:
 		})
 	}
 	assert.EqualValues(t, 2, credentialCalls.Load(), "instances share their workload chain across invocations")
+}
+
+func TestOperatorMantle_InferenceRequestBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stream bool
+		status int
+	}{
+		{name: "unary body stalls", status: http.StatusGatewayTimeout},
+		{name: "committed stream stalls", stream: true, status: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _ = mantleCredentialsServer(t, true)
+			stopped, release := make(chan struct{}), make(chan struct{})
+			defer close(release)
+			var fallbackCalls atomic.Int32
+			useNativeMantleHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				if r.Host == testMantleEast2 {
+					fallbackCalls.Add(1)
+					writeMantleTestResponse(w, mantleGenericModel, "resp_fallback", tc.stream)
+					return
+				}
+				if tc.stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, `data: {"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"msg_budget","type":"message","role":"assistant","status":"in_progress","content":[]}}`+"\n\n"+
+						`data: {"type":"response.output_text.delta","sequence_number":1,"output_index":0,"content_index":0,"item_id":"msg_budget","delta":"partial output","logprobs":[]}`+"\n\n")
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+				}
+				_ = http.NewResponseController(w).Flush()
+				select {
+				case <-r.Context().Done():
+					close(stopped)
+				case <-release:
+				}
+			}))
+			catalog := strings.Replace(mantleCatalog, "  generic:", "    fallback: [{provider: backup, model: openai.gpt-oss-20b}]\n  generic:", 1)
+			h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{env: map[string]string{
+				"GF_PLUGIN_MODEL_CATALOG": catalog, "GF_PLUGIN_INFERENCE_REQUEST_BUDGET": "1s",
+			}})
+			internal := accessToken(h.serviceToken(t, testInternalService))
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			status, body := do(t, catalogLanguageRequest(t, h.url("language-model"), "alias", unaryBody, tc.stream, internal).WithContext(ctx))
+			require.Equal(t, tc.status, status, body)
+			assert.Contains(t, body, `"code":"timeout"`)
+			if tc.stream {
+				assert.Contains(t, body, `"type":"text-delta","id":"msg_budget","delta":"partial output"`)
+				assert.NotContains(t, body, `"type":"finish"`)
+			}
+			select {
+			case <-stopped:
+			case <-ctx.Done():
+				t.Fatal("Mantle inference did not stop")
+			}
+			assert.Zero(t, fallbackCalls.Load())
+			assert.Contains(t, h.metrics(t), `grafana_ai_gateway_inference_terminations_total{reason="budget_exhausted"} 1`)
+		})
+	}
 }
 
 func TestOperatorMantle_ProtectsFailureEvidence(t *testing.T) {

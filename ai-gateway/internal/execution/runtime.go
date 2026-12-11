@@ -18,6 +18,12 @@ type Config struct {
 	// selection. Without it, a call invokes the selected model.
 	Compose ModelComposer
 	Limits  Limits
+	// RequestBudget bounds selection and execution without extending an incoming
+	// deadline. Zero uses only the incoming deadline, if present.
+	RequestBudget time.Duration
+	// ObserveTermination, if set, reports an observed execution context ending
+	// at most once per call, before or during teardown.
+	ObserveTermination func(context.Context, Termination)
 	// ConfiguredAPIKeys are provider and exporter credentials redacted from native
 	// failure summaries.
 	ConfiguredAPIKeys []string `json:"-"`
@@ -26,15 +32,19 @@ type Config struct {
 // Runtime selects and invokes models for one adapter. It is immutable and safe
 // for concurrent use.
 type Runtime struct {
-	selector RequestSelector
-	compose  ModelComposer
-	limits   Limits
-	redactor SummaryRedactor
+	selector           RequestSelector
+	compose            ModelComposer
+	limits             Limits
+	redactor           SummaryRedactor
+	requestBudget      time.Duration
+	observeTermination func(context.Context, Termination)
 }
 
 var (
-	errNilSelector = errors.New("execution: selector is nil")
-	errInternal    = errors.New("execution: internal failure")
+	errNilSelector          = errors.New("execution: selector is nil")
+	errInternal             = errors.New("execution: internal failure")
+	errRequestBudget        = errors.New("execution: inference request budget exhausted")
+	errInvalidRequestBudget = errors.New("execution: request budget must not be negative")
 )
 
 // New constructs a runtime.
@@ -42,27 +52,34 @@ func New(config Config) (*Runtime, error) {
 	if config.Selector == nil {
 		return nil, errNilSelector
 	}
+	if config.RequestBudget < 0 {
+		return nil, errInvalidRequestBudget
+	}
 	if err := config.Limits.validate(); err != nil {
 		return nil, err
 	}
 	return &Runtime{
-		selector: config.Selector,
-		compose:  config.Compose,
-		limits:   config.Limits,
-		redactor: NewSummaryRedactor(config.ConfiguredAPIKeys),
+		selector:           config.Selector,
+		compose:            config.Compose,
+		limits:             config.Limits,
+		redactor:           NewSummaryRedactor(config.ConfiguredAPIKeys),
+		requestBudget:      config.RequestBudget,
+		observeTermination: config.ObserveTermination,
 	}, nil
 }
 
 // Call is one selected model call. Its methods must be called from one
 // goroutine.
 type Call struct {
-	modelID  string
-	ctx      context.Context
-	model    provider.LanguageModel
-	options  provider.CallOptions
-	history  ToolHistory
-	attempts *attemptCapture
-	limits   Limits
+	modelID    string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	contextErr func() error
+	model      provider.LanguageModel
+	options    provider.CallOptions
+	history    ToolHistory
+	attempts   *attemptCapture
+	limits     Limits
 }
 
 // Call rebuilds the prompt's tool history, applies host request policy and
@@ -91,17 +108,54 @@ func (r *Runtime) Call(ctx context.Context, modelID string, options provider.Cal
 	if err != nil {
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
+	cancel := func() {}
+	if r.requestBudget > 0 {
+		ctx, cancel = context.WithTimeoutCause(ctx, r.requestBudget, errRequestBudget)
+	}
+	contextErr := r.contextError(ctx)
+	if err := contextErr(); err != nil {
+		cancel()
 		return nil, err
 	}
 	selected, attempts, err := r.selectModel(ctx, modelID, options, gateway)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, ctxErr
+	if ctxErr := contextErr(); ctxErr != nil {
+		err = ctxErr
 	}
 	if err != nil {
+		cancel()
 		return nil, err
 	}
-	return &Call{modelID: selected.ID, ctx: withTranslator(attempts.withObserver(ctx), config.translator), model: selected.Model, options: options, history: history, attempts: attempts, limits: r.limits}, nil
+	return &Call{modelID: selected.ID, ctx: withTranslator(attempts.withObserver(ctx), config.translator), cancel: cancel, contextErr: contextErr, model: selected.Model, options: options, history: history, attempts: attempts, limits: r.limits}, nil
+}
+
+// Termination identifies why an inference execution context ended.
+type Termination string
+
+const (
+	// TerminationBudget reports expiry of the Gateway's execution budget.
+	TerminationBudget Termination = "budget_exhausted"
+	// TerminationCanceled reports cancellation of the incoming context.
+	TerminationCanceled Termination = "canceled"
+	// TerminationDeadline reports expiry of the incoming context's deadline.
+	TerminationDeadline Termination = "deadline_exceeded"
+)
+
+func (r *Runtime) contextError(ctx context.Context) func() error {
+	observed := false
+	return func() error {
+		err := ctx.Err()
+		if err != nil && !observed && r.observeTermination != nil {
+			observed = true
+			reason := TerminationCanceled
+			if context.Cause(ctx) == errRequestBudget {
+				reason = TerminationBudget
+			} else if err == context.DeadlineExceeded {
+				reason = TerminationDeadline
+			}
+			r.observeTermination(ctx, reason)
+		}
+		return err
+	}
 }
 
 func (r *Runtime) selectModel(ctx context.Context, modelID string, options provider.CallOptions, gateway json.RawMessage) (selected Selection, attempts *attemptCapture, err error) {
@@ -167,13 +221,13 @@ func (c *Call) ModelID() string { return c.modelID }
 // Anthropic server-side fallback marker becomes the selected attempt's served
 // model, except for Foundry.
 func (c *Call) Generate() (*provider.GenerateResult, error) {
-	if err := c.ctx.Err(); err != nil {
+	if err := c.contextErr(); err != nil {
 		return nil, err
 	}
 	modelContext, cancel := context.WithCancel(c.ctx)
 	defer cancel()
 	result, err := c.generate(modelContext)
-	if ctxErr := c.ctx.Err(); ctxErr != nil {
+	if ctxErr := c.contextErr(); ctxErr != nil {
 		c.attempts.discard()
 		return nil, ctxErr
 	}
@@ -203,12 +257,12 @@ func (c *Call) generate(ctx context.Context) (result *provider.GenerateResult, e
 // after the context ended, is canceled and drained once. Validation is strict
 // unless the adapter opts into [WithInterruptedBlocks] or [WithSupersededText].
 func (c *Call) Stream(options ...StreamOption) (*Stream, error) {
-	if err := c.ctx.Err(); err != nil {
+	if err := c.contextErr(); err != nil {
 		return nil, err
 	}
 	modelContext, cancel := context.WithCancel(withStreamOptions(c.ctx, options...))
 	result, err := c.stream(modelContext)
-	if ctxErr := c.ctx.Err(); ctxErr != nil {
+	if ctxErr := c.contextErr(); ctxErr != nil {
 		c.abandon(cancel, result)
 		c.attempts.discard()
 		return nil, ctxErr
@@ -222,14 +276,14 @@ func (c *Call) Stream(options ...StreamOption) (*Stream, error) {
 		return nil, errInternal
 	}
 	return &Stream{
-		attempts:  c.attempts,
-		ctx:       c.ctx,
-		model:     modelContext,
-		cancel:    cancel,
-		parts:     result.Stream,
-		idle:      time.NewTimer(c.limits.StreamIdleDuration),
-		limits:    c.limits,
-		validator: NewStreamValidator(modelContext, c.history),
+		attempts:   c.attempts,
+		contextErr: c.contextErr,
+		model:      modelContext,
+		cancel:     cancel,
+		parts:      result.Stream,
+		idle:       time.NewTimer(c.limits.StreamIdleDuration),
+		limits:     c.limits,
+		validator:  NewStreamValidator(modelContext, c.history),
 	}, nil
 }
 
@@ -255,7 +309,14 @@ func (c *Call) abandon(cancel context.CancelFunc, result *provider.StreamResult)
 func (c *Call) View(err error) View { return c.attempts.view(err) }
 
 // Close seals the call's attempt capture.
-func (c *Call) Close() { c.attempts.discard() }
+func (c *Call) Close() {
+	if c.cancel != nil {
+		_ = c.contextErr()
+		c.cancel()
+		c.cancel = nil
+	}
+	c.attempts.discard()
+}
 
 // Wait is the outcome of waiting for a stream part.
 type Wait uint8
@@ -298,17 +359,17 @@ func (w Wait) Err() error {
 // Stream is an established model stream. Its methods must be called from one
 // goroutine, and Close must be called once the adapter is done.
 type Stream struct {
-	attempts  *attemptCapture
-	ctx       context.Context
-	model     context.Context
-	cancel    context.CancelFunc
-	parts     <-chan provider.StreamPart
-	idle      *time.Timer
-	limits    Limits
-	validator *StreamValidator
-	terminal  Wait
-	waited    bool
-	closeAll  sync.Once
+	attempts   *attemptCapture
+	contextErr func() error
+	model      context.Context
+	cancel     context.CancelFunc
+	parts      <-chan provider.StreamPart
+	idle       *time.Timer
+	limits     Limits
+	validator  *StreamValidator
+	terminal   Wait
+	waited     bool
+	closeAll   sync.Once
 }
 
 // Next waits for the next part and validates it with the call's
@@ -327,12 +388,18 @@ func (s *Stream) Next() (provider.StreamPart, Wait) {
 	if s.terminal != 0 {
 		return provider.StreamPart{}, s.terminal
 	}
+	if err := s.contextErr(); err != nil {
+		return s.endForContext(err)
+	}
 	if s.waited {
 		s.idle.Reset(s.limits.StreamIdleDuration)
 	}
 	s.waited = true
 	select {
 	case part, ok := <-s.parts:
+		if err := s.contextErr(); err != nil {
+			return s.endForContext(err)
+		}
 		if ok {
 			if s.validator.Check(part) != nil {
 				s.Close()
@@ -354,15 +421,24 @@ func (s *Stream) Next() (provider.StreamPart, Wait) {
 		}
 		return provider.StreamPart{}, WaitClosed
 	case <-s.model.Done():
-		s.cancel()
-		if errors.Is(s.ctx.Err(), context.DeadlineExceeded) {
-			return provider.StreamPart{}, WaitDeadline
-		}
-		return provider.StreamPart{}, WaitCanceled
+		return s.endForContext(s.contextErr())
 	case <-s.idle.C:
+		if err := s.contextErr(); err != nil {
+			return s.endForContext(err)
+		}
 		s.cancel()
 		return provider.StreamPart{}, WaitIdleTimeout
 	}
+}
+
+func (s *Stream) endForContext(err error) (provider.StreamPart, Wait) {
+	s.cancel()
+	if err == context.DeadlineExceeded {
+		s.terminal = WaitDeadline
+	} else {
+		s.terminal = WaitCanceled
+	}
+	return provider.StreamPart{}, s.terminal
 }
 
 // Close cancels the model context and starts one drain, bounded by the drain

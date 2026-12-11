@@ -119,7 +119,7 @@ Draining in-flight requests SHALL belong to the host; the Gateway SHALL NOT depe
 
 #### Scenario: Deployment guidance matches request bounds
 - **WHEN** operator documentation describes deployment
-- **THEN** it SHALL state that the host's termination grace period must exceed the platform request deadline plus drain time, and that host tracer shutdown shares the final-flush window
+- **THEN** it SHALL state that the host's termination grace period must exceed the effective inference request bound plus drain time, and that host tracer shutdown shares the final-flush window
 
 #### Scenario: Extension close shares the budget
 - **WHEN** an extension instance's close blocks, fails or panics during the final flush
@@ -193,7 +193,7 @@ Go and the exact registered Vercel clients SHALL prove service-account behavior 
 - **THEN** platform credentials SHALL be absent from ProviderWire bodies, native provider requests and automatic server logs, metrics and exports, while BYOK keys reach only the selected native provider
 
 ### Requirement: Host deadline reaches the plugin
-A deadline the host sets on a route RPC SHALL reach the Gateway as the deadline of the route request's context, and its expiry SHALL cancel selection and the model call. The Gateway SHALL classify the outcome from the request context's error, which the route RPC reports as a cancellation. Without a host deadline, the request context SHALL carry none, and the Gateway SHALL NOT add one.
+A deadline the host sets on a route RPC SHALL reach the Gateway as the deadline of the route request's context, and its expiry SHALL cancel selection and the model call. The Gateway SHALL classify the outcome from the request context's error, which the route RPC reports as a cancellation. The Gateway SHALL keep the incoming route context intact and derive a separate inference execution context bounded by the earlier of the incoming deadline and its own execution budget.
 
 #### Scenario: Route deadline carried into the plugin
 - **WHEN** the test host forwards a language-model request with a route deadline
@@ -206,7 +206,7 @@ A deadline the host sets on a route RPC SHALL reach the Gateway as the deadline 
 
 #### Scenario: Route without a deadline
 - **WHEN** the test host forwards a request without a route deadline
-- **THEN** the Gateway's request context SHALL carry no deadline, and caller cancellation SHALL still cancel the native request
+- **THEN** the incoming request context SHALL carry no deadline, the inference execution context SHALL carry the Gateway budget's deadline, and caller cancellation SHALL still cancel the native request
 
 ### Requirement: Adapter route table
 The Gateway SHALL compose its routes from one table. Each entry SHALL declare a method, a path under the namespaced route prefix, a fixed telemetry label, an adapter handler and that adapter's host-error writer. Every entry SHALL get the shared access decision and request telemetry. Adding an entry SHALL NOT require changes to dispatch, access, settings, catalog, discovery-listing or telemetry code.

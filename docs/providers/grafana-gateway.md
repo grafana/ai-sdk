@@ -38,8 +38,9 @@ before it sends an event: headers, the authorization value, and credential
 query parameters in the server URL.
 
 Raw events are never truncated, and their size does not end a stream. The
-Gateway does not limit the size of a provider stream; the request deadline and
-the stream idle limit bound it.
+Gateway does not limit the size of a provider stream; the earlier of the
+incoming route deadline and the Gateway inference budget bounds execution,
+and the stream idle limit bounds gaps between provider parts.
 
 ## Authenticate the client
 
