@@ -50,6 +50,7 @@ func prepareTools(body *responses.ResponseNewParams, opts provider.CallOptions, 
 	var tools []responses.ToolUnionParam
 	namespaceTools := map[string]*responses.NamespaceToolParam{}
 	allowed := newAllowedToolIndex()
+	omitted := false
 
 	for _, t := range opts.Tools {
 		switch t.Type {
@@ -57,6 +58,14 @@ func prepareTools(body *responses.ResponseNewParams, opts provider.CallOptions, 
 			openaiOptions, err := toolOptions(t)
 			if err != nil {
 				return nil, err
+			}
+			if openaiOptions.OmitFromRequestTools {
+				omitted = true
+				allowed.record(t.Name, allowedToolResolution{reason: "tools omitted from the request tools array cannot be allow-listed"}, "")
+				if popts.AllowedTools == nil && opts.ToolChoice != nil && opts.ToolChoice.Type == provider.ToolChoiceTool && opts.ToolChoice.ToolName == t.Name {
+					return nil, fmt.Errorf("openai: forcing tool %q omitted from the request tools array; use automatic tool choice for history-loaded tools", t.Name)
+				}
+				continue
 			}
 			if openaiOptions.Namespace != nil {
 				namespace := openaiOptions.Namespace
@@ -116,6 +125,8 @@ func prepareTools(body *responses.ResponseNewParams, opts provider.CallOptions, 
 
 	if len(tools) > 0 {
 		body.Tools = tools
+	} else if omitted {
+		body.Tools = []responses.ToolUnionParam{}
 	}
 
 	if popts.AllowedTools != nil {

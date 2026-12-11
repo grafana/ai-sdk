@@ -238,6 +238,8 @@ const (
 // OpenAIToolOptions carries per-tool OpenAI options attached to a
 // provider.Tool via ProviderOptions["openai"].
 type OpenAIToolOptions struct {
+	// OmitFromRequestTools omits a history-loaded function definition from requests while keeping it active locally.
+	OmitFromRequestTools bool `json:"omitFromRequestTools,omitempty"`
 	// Async controls whether the tool may run asynchronously; nil leaves it unspecified.
 	Async *bool `json:"async,omitempty"`
 	// DeferLoading defers function tool loading.
