@@ -122,7 +122,7 @@ The "Limits" section of `ai-gateway/README.md` SHALL list, for operators, each l
 - **AND** it SHALL explain that marked inference operations bypass ordinary in-flight request filters on Grafana 13.4 or later where those filters are enabled
 - **AND** it SHALL distinguish Grafana 13.4 or later, which omits the route timeout on marked inference operations, from older supported versions, which retain it for both unary and streaming requests
 - **AND** it SHALL explain that the Gateway's absolute inference budget still applies even without a host deadline
-- **AND** it SHALL state that the Gateway counts and logs its own budget expiry separately from incoming cancellation, that Grafana's route timeout can arrive as cancellation, that the plugin counts cancellations but filters out their Debug records, and that the termination grace period must exceed the effective request bound
+- **AND** it SHALL state that the Gateway counts and logs its own budget expiry separately from incoming cancellation, that Grafana's route timeout can arrive as cancellation, that the plugin counts cancellations but filters out their Debug records, that a request ending in cancellation is recorded as canceled unless an in-band provider error or denial was already observed, and that the termination grace period must exceed the effective request bound
 - **AND** it SHALL state that memory per request grows with the request and response size and JSON encoding, that total memory grows with concurrency, and recommend setting `GOMEMLIMIT` to about 85–90% of the container memory limit
 
 ### Requirement: Large-output client evidence
