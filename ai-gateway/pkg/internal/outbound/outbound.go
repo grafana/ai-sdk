@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"time"
@@ -34,17 +35,28 @@ var (
 // NewModelClient returns the shared model client. It rejects redirects and
 // limits response headers and decoded bodies, with a provider-specific
 // exception for incrementally decoded event streams.
-func NewModelClient(headerTimeout time.Duration, responseBytes int64) (*http.Client, error) {
+func NewModelClient(headerTimeout time.Duration, responseBytes int64, options ...Option) (*http.Client, error) {
 	if headerTimeout <= 0 {
 		return nil, fmt.Errorf("gateway outbound: timeout must be positive")
 	}
 	if responseBytes <= 0 {
 		return nil, fmt.Errorf("gateway outbound: response byte limit must be positive")
 	}
-	return &http.Client{
-		Transport:     &boundedTransport{base: newTransport(headerTimeout), bedrock: newHTTP1Transport(headerTimeout), limit: responseBytes},
-		CheckRedirect: rejectRedirect,
-	}, nil
+	transport := &boundedTransport{base: newTransport(headerTimeout), bedrock: newHTTP1Transport(headerTimeout), limit: responseBytes}
+	for _, option := range options {
+		option(transport)
+	}
+	return &http.Client{Transport: transport, CheckRedirect: rejectRedirect}, nil
+}
+
+// Option configures the model client.
+type Option func(*boundedTransport)
+
+// WithConnectionWaitObserver reports, for each request, how long it took to
+// obtain a connection. That includes waiting behind the per-host connection
+// limit, plus any dial and TLS handshake when no idle connection is reused.
+func WithConnectionWaitObserver(observe func(time.Duration)) Option {
+	return func(transport *boundedTransport) { transport.observeWait = observe }
 }
 
 // NewProbeTransport uses the model transport's proxy and timeout policy, but
@@ -106,6 +118,8 @@ type boundedTransport struct {
 	base    http.RoundTripper
 	bedrock *http.Transport
 	limit   int64
+
+	observeWait func(time.Duration)
 }
 
 type bedrockRequestKey struct{}
@@ -143,6 +157,14 @@ func (transport *boundedTransport) RoundTrip(request *http.Request) (*http.Respo
 		request = request.Clone(request.Context())
 		request.GetBody = nil
 		base = transport.bedrock
+	}
+	if transport.observeWait != nil {
+		var started time.Time
+		trace := &httptrace.ClientTrace{
+			GetConn: func(string) { started = time.Now() },
+			GotConn: func(httptrace.GotConnInfo) { transport.observeWait(time.Since(started)) },
+		}
+		request = request.WithContext(httptrace.WithClientTrace(request.Context(), trace))
 	}
 	response, err := base.RoundTrip(request)
 	if err != nil {
