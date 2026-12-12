@@ -197,11 +197,22 @@ func (transport *boundedTransport) RoundTrip(request *http.Request) (*http.Respo
 	}
 	if transport.observeWait != nil {
 		var started time.Time
+		var got atomic.Bool
 		trace := &httptrace.ClientTrace{
 			GetConn: func(string) { started = time.Now() },
-			GotConn: func(httptrace.GotConnInfo) { transport.observeWait(time.Since(started)) },
+			GotConn: func(httptrace.GotConnInfo) {
+				got.Store(true)
+				transport.observeWait(time.Since(started))
+			},
 		}
 		request = request.WithContext(httptrace.WithClientTrace(request.Context(), trace))
+		defer func() {
+			// A request that gives up while queued never gets a connection, and
+			// its wait is the longest one.
+			if !got.Load() && !started.IsZero() {
+				transport.observeWait(time.Since(started))
+			}
+		}()
 	}
 	response, err := roundTripper.RoundTrip(request)
 	if err != nil {
