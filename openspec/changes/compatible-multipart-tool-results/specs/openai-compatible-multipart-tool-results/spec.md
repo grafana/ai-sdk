@@ -13,8 +13,7 @@ The provider SHALL support a model-level multipart tool-content opt-in for both 
 #### Scenario: Opt-in applies only to multipart content
 
 - **WHEN** the opt-in is enabled and the prompt contains multipart, text, JSON, error, and denied tool results
-- **THEN** before applying prompt extensions, only multipart results SHALL have array content, including empty arrays
-- **AND** each tool message SHALL use its original tool-call ID
+- **THEN** the pre-extension representation SHALL use each result's original tool-call ID and contain arrays only for multipart results, including empty arrays
 
 #### Scenario: Request options cannot replace converted messages
 
