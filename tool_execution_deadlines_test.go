@@ -24,11 +24,11 @@ func TestStreamText_ModelTimersStopAtResponseEnd(t *testing.T) {
 			name: "finish before trailing parts and closure",
 			parts: []provider.StreamPart{
 				{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}},
-				{Type: provider.PartTextDelta, ID: "text", Delta: `{}`},
-				{Type: provider.PartRaw},
+				{Type: provider.PartRaw, RawValue: json.RawMessage(`"trailing raw event"`)},
 			},
 			check: func(t *testing.T, result *StreamTextResult, parts []TextStreamPart) {
 				require.NoError(t, result.Err())
+				assert.Contains(t, parts, StreamRaw{RawValue: json.RawMessage(`"trailing raw event"`)})
 				assert.IsType(t, StreamFinish{}, parts[len(parts)-1])
 			},
 		},
@@ -46,6 +46,7 @@ func TestStreamText_ModelTimersStopAtResponseEnd(t *testing.T) {
 			parts: []provider.StreamPart{{Type: provider.PartTextDelta, ID: "text", Delta: `{}`}},
 			check: func(t *testing.T, result *StreamTextResult, parts []TextStreamPart) {
 				require.NoError(t, result.Err())
+				assert.Contains(t, parts, StreamTextDelta{ID: "text", Text: `{}`})
 				assert.IsType(t, StreamFinish{}, parts[len(parts)-1])
 			},
 		},
@@ -72,28 +73,84 @@ func TestStreamText_ModelTimersStopAtResponseEnd(t *testing.T) {
 	}
 }
 
+func TestStreamText_ModelChunkTimerRearmsAfterBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		part provider.StreamPart
+	}{
+		{"finish", provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}}},
+		{"recoverable error", provider.StreamPart{Type: provider.PartError, APICallError: provider.NewAPICallError(provider.APICallErrorOptions{Message: "provider warning"})}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				stream := make(chan provider.StreamPart, 2)
+				stream <- tc.part
+				stream <- provider.StreamPart{Type: provider.PartTextDelta, ID: "resumed", Delta: "new output"}
+				model := &mockModel{streamFunc: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+					return &provider.StreamResult{Stream: stream}, nil
+				}}
+				const budget = time.Second
+				result := StreamText(ctx, model, WithModelMessages(provider.UserText("test")), WithTimeout(TimeoutConfig{Chunk: budget}))
+				synctest.Wait()
+				time.Sleep(budget + time.Millisecond)
+				synctest.Wait()
+				select {
+				case <-result.done:
+					assert.ErrorIs(t, result.abortError(), context.Canceled)
+				default:
+					assert.Fail(t, "resumed output did not arm the chunk timer")
+				}
+			})
+		})
+	}
+}
+
+func TestModelOutputTimer_DelayedExpiration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		watchdog := modelOutputTimer{cancel: cancel}
+		defer watchdog.stop()
+		watchdog.reset(time.Second)
+		dispatched := watchdog.expire
+		watchdog.stop()
+		time.Sleep(time.Second)
+		dispatched()
+		assert.NoError(t, ctx.Err())
+
+		watchdog.reset(2 * time.Second)
+		dispatched()
+		assert.NoError(t, ctx.Err())
+		<-ctx.Done()
+		assert.ErrorIs(t, ctx.Err(), context.Canceled)
+	})
+}
+
 func TestStreamText_ToolDeadlinesAreIndependent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		model := effectiveToolChoiceModel([]provider.StreamPart{
 			{Type: provider.PartToolCall, ToolCallID: "short", ToolName: "short", Input: `{}`},
+			{Type: provider.PartToolCall, ToolCallID: "lookup", ToolName: "lookup", Input: `{}`},
 			{Type: provider.PartToolCall, ToolCallID: "long", ToolName: "long", Input: `{}`},
 			{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonToolCalls}},
 		})
 		start := time.Now()
-		started := make(chan string, 2)
+		started := make(chan string, 3)
+		execute := func(ctx context.Context, _ json.RawMessage, opts ToolExecutionOptions) (json.RawMessage, error) {
+			started <- opts.ToolCallID
+			return nil, waitForToolCancellation(ctx)
+		}
 		result := StreamText(context.Background(), model,
 			WithModelMessages(provider.UserText("test")),
-			WithTimeout(TimeoutConfig{Tool: 3 * time.Second, Tools: map[string]time.Duration{"short": time.Second}, Chunk: 100 * time.Millisecond}),
-			WithTools(ToolSet{"short": {Execute: func(ctx context.Context, _ json.RawMessage, _ ToolExecutionOptions) (json.RawMessage, error) {
-				started <- "short"
-				return nil, waitForToolCancellation(ctx)
-			}}, "long": {Execute: func(ctx context.Context, _ json.RawMessage, _ ToolExecutionOptions) (json.RawMessage, error) {
-				started <- "long"
-				return nil, waitForToolCancellation(ctx)
-			}}}),
+			WithTimeout(TimeoutConfig{Tool: 3 * time.Second, Chunk: 100 * time.Millisecond, Tools: map[string]time.Duration{
+				"short": time.Second, "Lookup": 2 * time.Second, "long": 5 * time.Second,
+			}}),
+			WithTools(ToolSet{"short": {Execute: execute}, "lookup": {Execute: execute}, "long": {Execute: execute}}),
 		)
 		synctest.Wait()
-		require.Len(t, started, 2)
+		require.Len(t, started, 3)
 		var elapsed []time.Duration
 		var failures []string
 		for part := range result.FullStream() {
@@ -103,8 +160,8 @@ func TestStreamText_ToolDeadlinesAreIndependent(t *testing.T) {
 				failures = append(failures, failure.ToolCallID)
 			}
 		}
-		assert.Equal(t, []string{"short", "long"}, failures)
-		assert.Equal(t, []time.Duration{time.Second, 3 * time.Second}, elapsed)
+		assert.Equal(t, []string{"short", "lookup", "long"}, failures)
+		assert.Equal(t, []time.Duration{time.Second, 3 * time.Second, 5 * time.Second}, elapsed)
 		assert.NoError(t, result.Err())
 		assert.NoError(t, result.abortError())
 	})
@@ -122,6 +179,19 @@ func TestStreamText_ToolDeadlineStartsAfterAdmission(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const budget = time.Second
 				model, messages, _ := toolConcurrencyModel(tc.resume, "a", "b")
+				var modelResults []provider.ContentPart
+				stream := model.streamFunc
+				model.streamFunc = func(ctx context.Context, opts provider.CallOptions) (*provider.StreamResult, error) {
+					modelResults = nil
+					for _, msg := range opts.Prompt {
+						for _, part := range msg.Content {
+							if part.Type == provider.ContentPartTypeToolResult {
+								modelResults = append(modelResults, part)
+							}
+						}
+					}
+					return stream(ctx, opts)
+				}
 				var callbacks []string
 				var deadlines []time.Duration
 				start := time.Now()
@@ -168,6 +238,14 @@ func TestStreamText_ToolDeadlineStartsAfterAdmission(t *testing.T) {
 				assert.Equal(t, "done", result.Text())
 				assert.NoError(t, result.Err())
 				assert.NoError(t, result.abortError())
+				require.Len(t, modelResults, 2)
+				for i, id := range []string{"a", "b"} {
+					part := modelResults[i]
+					assert.Equal(t, id, part.ToolCallID)
+					require.NotNil(t, part.Output)
+					assert.Equal(t, provider.ToolOutputErrorText, part.Output.Type)
+					assert.Equal(t, context.DeadlineExceeded.Error(), part.Output.Text)
+				}
 			})
 		})
 	}
@@ -265,6 +343,23 @@ func TestGenerateText_ToolDeadline(t *testing.T) {
 				return nil, ctx.Err()
 			}}}),
 		)
+		require.NoError(t, err)
+		assert.Equal(t, "done", result.Text)
+		require.Len(t, result.Steps, 2)
+		assert.Contains(t, result.Steps[0].Content, ToolErrorContent{ToolCallID: "a", ToolName: "tool", Input: json.RawMessage(`{}`), Error: context.DeadlineExceeded})
+	})
+}
+
+func TestToolLoopAgent_GenerateUsesToolDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		model, messages, _ := toolConcurrencyModel(false, "a")
+		agent := NewToolLoopAgent(model, WithToolLoopAgentOptions(WithStopWhen(StepCountIs(2)),
+			WithTimeout(TimeoutConfig{Tools: map[string]time.Duration{"tool": time.Second}}),
+			WithTools(ToolSet{"tool": {Execute: func(ctx context.Context, _ json.RawMessage, _ ToolExecutionOptions) (json.RawMessage, error) {
+				return nil, waitForToolCancellation(ctx)
+			}}}),
+		))
+		result, err := agent.Generate(context.Background(), WithAgentModelMessages(messages...))
 		require.NoError(t, err)
 		assert.Equal(t, "done", result.Text)
 		require.Len(t, result.Steps, 2)

@@ -46,8 +46,9 @@ result := aisdk.StreamText(ctx, model,
 metadata, starts, ends, raw events, and empty deltas do not reset them. When the
 effective tool choice is `none`, the SDK withholds tool input and tool calls
 before checking these timeouts. Withheld events neither satisfy `FirstChunk`
-nor reset `Chunk`. These timers stop when the provider response ends or fails;
-they do not limit local tool execution afterward.
+nor reset `Chunk`. Finish, error, or stream closure clears these timers. If the
+provider sends more semantic output after a finish or error, `Chunk` can start
+again. Neither timer limits local tool execution after the provider stream closes.
 
 Timeouts are disabled unless configured. Choose values from the calling
 endpoint's latency budget; the example values are illustrative.

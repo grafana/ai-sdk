@@ -953,24 +953,11 @@ func (r *StreamTextResult) processStep(
 	var outputTextMeta provider.ProviderMetadata
 	r.lastPartialJSON = ""
 
-	var firstChunkTimer, chunkTimer *time.Timer
+	outputTimer := modelOutputTimer{cancel: opCancel}
 	if cfg.timeout.FirstChunk > 0 {
-		firstChunkTimer = time.AfterFunc(cfg.timeout.FirstChunk, opCancel)
+		outputTimer.reset(cfg.timeout.FirstChunk)
 	}
-	chunkTimeout := cfg.timeout.Chunk
-	modelOutputEnded := false
-	stopModelOutputTimers := func() {
-		modelOutputEnded = true
-		if firstChunkTimer != nil {
-			firstChunkTimer.Stop()
-			firstChunkTimer = nil
-		}
-		if chunkTimer != nil {
-			chunkTimer.Stop()
-			chunkTimer = nil
-		}
-	}
-	defer stopModelOutputTimers()
+	defer outputTimer.stop()
 
 	// Read from provider stream with context cancellation support.
 loop:
@@ -1007,21 +994,15 @@ loop:
 			continue
 		}
 		if part.Type == provider.PartFinish || part.Type == provider.PartError {
-			stopModelOutputTimers()
+			outputTimer.stop()
 		}
 		if isSemanticOutputStreamPart(part) {
+			if cfg.timeout.Chunk > 0 {
+				outputTimer.reset(cfg.timeout.Chunk)
+			} else if !hasOutput && cfg.timeout.FirstChunk > 0 {
+				outputTimer.stop()
+			}
 			hasOutput = true
-			if firstChunkTimer != nil {
-				firstChunkTimer.Stop()
-				firstChunkTimer = nil
-			}
-			if !modelOutputEnded && chunkTimeout > 0 {
-				if chunkTimer == nil {
-					chunkTimer = time.AfterFunc(chunkTimeout, opCancel)
-				} else {
-					chunkTimer.Reset(chunkTimeout)
-				}
-			}
 		}
 
 		if !started {
@@ -1395,7 +1376,7 @@ loop:
 		}
 	}
 
-	stopModelOutputTimers()
+	outputTimer.stop()
 	partialCompleted := !terminated && ctx.Err() == nil && hasOutput
 	if cfg.output != nil && outputTextChunk.Len() > 0 && (completed || partialCompleted) {
 		tsp := StreamTextDelta{ID: outputTextChunkID, Text: outputTextChunk.String(), ProviderMetadata: outputTextMeta}

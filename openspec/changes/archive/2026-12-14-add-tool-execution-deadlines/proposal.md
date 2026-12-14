@@ -19,6 +19,7 @@ None.
 ### Modified Capabilities
 
 - `timeout`: Local tool deadlines, timeout scope, and model output timer boundaries.
+- `streamed-tool-results`: Streaming-tool context and cancellation semantics.
 
 ## Impact
 

@@ -42,7 +42,7 @@ The step timeout SHALL cover model execution and retries and SHALL remain active
 - **THEN** the entire operation SHALL abort, including cancellation of any running local tool in that step
 
 ### Requirement: Chunk timeout (stall detection)
-The first-output timeout SHALL cover the wait for initial semantic model output after the provider stream starts. The inter-output timeout SHALL cover gaps between semantic model output parts. These timers SHALL apply to streaming only and SHALL stop on provider finish, error, or stream closure.
+The first-output timeout SHALL cover the wait for initial semantic model output after the provider stream starts. The inter-output timeout SHALL cover gaps between semantic model output parts. These timers SHALL apply to streaming only. Finish, error, and stream closure SHALL clear active model output timers.
 
 #### Scenario: Chunk timeout triggers on stall
 - **WHEN** a provider has begun semantic output and sends no further semantic output before the inter-output timeout
@@ -55,6 +55,10 @@ The first-output timeout SHALL cover the wait for initial semantic model output 
 #### Scenario: Non-content events do not extend the timeout
 - **WHEN** a provider sends only metadata or other non-output events while an output timer is active
 - **THEN** the timer SHALL remain on its existing schedule
+
+#### Scenario: Provider output resumes after finish or error
+- **WHEN** a provider sends another semantic output part after finish or error on a still-open stream
+- **THEN** only the inter-output timer SHALL restart
 
 #### Scenario: Provider finishes before a long-running tool
 - **WHEN** local execution continues after the provider stream has finished
