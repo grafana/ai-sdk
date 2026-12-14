@@ -685,7 +685,9 @@ The dimensions are `gateway.catalog` (verified catalog name, up to 63 bytes),
 failure is visible at position one. A stream commits when the adapter exposes its first part, which can
 be a stream start. A retryable setup error before handoff can advance the
 chain. For example, Anthropic can reject an initial native SSE error during
-preflight. An error after the adapter exposes stream start retains the selected
+preflight. Anthropic Messages and OpenAI Responses bound their startup lookahead:
+they hand off a valid prefix rather than rejecting it when the lookahead budget
+is reached. An error after handoff is a stream error and retains the selected
 candidate. Canceling before
 any candidate decision produces no catalog measurements. Ordinary model calls
 also omit these measurements.
