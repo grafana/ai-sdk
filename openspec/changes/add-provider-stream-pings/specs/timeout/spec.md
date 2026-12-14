@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Chunk timeout (stall detection)
-When `Chunk` is set, the timer SHALL start on the first semantic output part and reset on each subsequent semantic output part. Non-empty text, reasoning and tool-input deltas, files, reasoning files and tool calls SHALL count as semantic output. The system SHALL abort the operation when the timer expires. This timeout SHALL only apply to `StreamText`, not `GenerateText`.
+When `Chunk` is set, the timer SHALL start on the first semantic output part and reset on each subsequent semantic output part. Non-empty text, reasoning and tool-input deltas, files, reasoning files and tool calls SHALL count as semantic output unless withheld by the effective tool choice. The system SHALL abort the operation when the timer expires. This timeout SHALL only apply to `StreamText`, not `GenerateText`.
 
 #### Scenario: Chunk timeout triggers on stall
 - **WHEN** `Chunk` is set to 10s and no semantic output part arrives for 10s after the previous one

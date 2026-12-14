@@ -17,6 +17,25 @@ The Gateway execution runtime and response extension pipeline SHALL discard type
 
 ## MODIFIED Requirements
 
+### Requirement: Stream wait outcomes
+Each wait for a stream part SHALL return exactly one outcome: a part, closed, canceled, deadline, idle timeout, invalid output or finished. Deadline and canceled SHALL follow the request context's error. The idle duration SHALL start when setup returns the stream and restart at each later wait, after the adapter has represented the previous part. Every outcome other than a part SHALL cancel the model context before it is returned. Invalid output and finished SHALL be sticky.
+
+#### Scenario: Each outcome
+- **WHEN** a non-ping part arrives, the stream closes without a finished segment, the request is canceled, the deadline expires, no non-ping part arrives within the idle duration, a non-ping part violates a lifecycle rule or the stream closes after an accepted finish
+- **THEN** the wait SHALL return part, closed, canceled, deadline, idle timeout, invalid output or finished respectively
+
+#### Scenario: Activity resets idle time
+- **WHEN** represented parts arrive within each idle interval for longer than one idle duration in total
+- **THEN** no idle timeout SHALL occur
+
+#### Scenario: Context ends while waiting
+- **WHEN** the request context ends while a wait is pending
+- **THEN** the model context SHALL be canceled before the outcome is returned
+
+#### Scenario: Sticky terminal outcomes
+- **WHEN** an adapter waits again after invalid output, while the provider keeps sending parts, or after finished
+- **THEN** the wait SHALL return the same outcome without reading from the provider
+
 ### Requirement: Shared stream output validation
 The runtime SHALL validate each non-ping provider part before an adapter receives it. The rules are: the start position, response segments, text and reasoning IDs, the tool input, call, preview, result and approval phases (including calls seeded from history), finish preconditions and a registered finish reason. A violation SHALL end the stream with the invalid-output outcome. Each adapter SHALL retain its own representation checks and protocol mappings.
 
