@@ -1,0 +1,114 @@
+{
+  "scalarOutputs": [
+    {"type":"text","value":"plain"},
+    {"type":"json","value":{"success":true}},
+    {"type":"error-text","value":"error text"},
+    {"type":"error-json","value":{"code":7}},
+    {"type":"execution-denied"},
+    {"type":"execution-denied","reason":""},
+    {"type":"execution-denied","reason":"denied by policy"}
+  ],
+  "cases": [
+    {
+      "name": "mixed",
+      "modes": ["default","disabled","enabled"],
+      "parts": [
+        {"type":"text","text":"result","providerOptions":{"openaiCompatible":{"tag":"part"}}},
+        {"type":"file","data":{"type":"reference","reference":{"custom-provider":"file-123","customProvider":"wrong","openai":"other"}},"mediaType":"application/pdf","filename":"ignored.pdf","providerOptions":{"openaiCompatible":{"tag":"reference"}}},
+        {"type":"file","data":{"type":"reference","reference":{"custom-provider":""}},"mediaType":"video/mp4"},
+        {"type":"file","data":{"type":"data","data":"iVBORw0KGgo="},"mediaType":"image/*"},
+        {"type":"file","data":{"type":"data","data":"AAAAGGZ0eXBhdmlm"},"mediaType":"image/*"},
+        {"type":"file","data":{"type":"data","data":"_9j_"},"mediaType":"image"},
+        {"type":"file","data":{"type":"data","data":"PHN2Zz4="},"mediaType":"image/svg+xml;charset=utf-8"},
+        {"type":"file","data":{"type":"url","url":"https://example.com/image.png"},"mediaType":"image/png"},
+        {"type":"file","data":{"type":"data","data":"AAAAEGZ0eXBpc29t"},"mediaType":"video/mp4"},
+        {"type":"file","data":{"type":"url","url":"https://example.com/clip.mp4"},"mediaType":"video/mp4"},
+        {"type":"file","data":{"type":"data","data":"UklGRg=="},"mediaType":"audio/wav"},
+        {"type":"file","data":{"type":"data","data":"SUQz"},"mediaType":"audio/mpeg"},
+        {"type":"file","data":{"type":"data","data":"JVBERg=="},"mediaType":"application/pdf"},
+        {"type":"file","data":{"type":"data","data":"JVBERg=="},"mediaType":"application/pdf","filename":"report.pdf"},
+        {"type":"file","data":{"type":"text","text":"Résumé: café, 日本語"},"mediaType":"text/plain","providerOptions":{"openaiCompatible":{"tag":"inline"}}},
+        {"type":"file","data":{"type":"data","data":"aMOp"},"mediaType":"text/plain"},
+        {"type":"file","data":{"type":"data","data":"77u_ aGk"},"mediaType":"text/plain"},
+        {"type":"file","data":{"type":"url","url":"data:text/plain,raw"},"mediaType":"text/plain"}
+      ]
+    },
+    {
+      "name": "empty",
+      "modes": ["default","enabled"],
+      "parts": []
+    },
+    {
+      "name": "custom",
+      "modes": ["default","enabled"],
+      "reject": "unsupported",
+      "parts": [
+        {"type":"custom"}
+      ]
+    },
+    {
+      "name": "missing-reference",
+      "modes": ["enabled"],
+      "reject": "reference",
+      "parts": [
+        {"type":"file","data":{"type":"reference","reference":{"openai":"file-other","customProvider":"wrong"}},"mediaType":"image/png"}
+      ]
+    },
+    {
+      "name": "audio-url",
+      "modes": ["enabled"],
+      "reject": "unsupported",
+      "parts": [
+        {"type":"file","data":{"type":"url","url":"https://example.com/clip.wav"},"mediaType":"audio/wav"}
+      ]
+    },
+    {
+      "name": "pdf-data-url",
+      "modes": ["enabled"],
+      "reject": "unsupported",
+      "parts": [
+        {"type":"file","data":{"type":"url","url":"data:application/pdf;base64,JVBERg=="},"mediaType":"application/pdf"}
+      ]
+    },
+    {
+      "name": "unsupported-audio",
+      "modes": ["enabled"],
+      "reject": "unsupported",
+      "parts": [
+        {"type":"file","data":{"type":"data","data":"T2dnUw=="},"mediaType":"audio/ogg"}
+      ]
+    },
+    {
+      "name": "non-pdf",
+      "modes": ["enabled"],
+      "reject": "unsupported",
+      "parts": [
+        {"type":"file","data":{"type":"data","data":"UEsDBA=="},"mediaType":"application/zip"}
+      ]
+    },
+    {
+      "name": "non-text-inline",
+      "modes": ["enabled"],
+      "reject": "unsupported",
+      "parts": [
+        {"type":"file","data":{"type":"text","text":"not an image"},"mediaType":"image/png"}
+      ]
+    },
+    {
+      "name": "unrecognized-image-subtype",
+      "modes": ["enabled"],
+      "reject": "unsupported",
+      "parts": [
+        {"type":"file","data":{"type":"data","data":"R0lG"},"mediaType":"image"}
+      ]
+    },
+    {
+      "name": "unknown-media",
+      "modes": ["enabled"],
+      "reject": "unsupported",
+      "parts": [
+        {"type":"file","data":{"type":"data","data":"e30="},"mediaType":"model/gltf+json"}
+      ]
+    }
+  ]
+}

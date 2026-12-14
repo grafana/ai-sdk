@@ -75,6 +75,12 @@ func WithStructuredOutputs(enabled bool) Option {
 	return func(m *model) { m.supportsStructuredOutputs = enabled }
 }
 
+// WithMultipartToolContent sends content-valued tool results as native Chat
+// content parts. By default, the adapter sends them as JSON strings.
+func WithMultipartToolContent(enabled bool) Option {
+	return func(m *model) { m.supportsMultipartToolContent = enabled }
+}
+
 // WithRequestTransform rewrites the JSON body before it is sent. It is useful
 // for compatible providers that need a small deviation from OpenAI's shape.
 // It preserves request-conversion warnings. Use WithRequestTransformAndWarnings

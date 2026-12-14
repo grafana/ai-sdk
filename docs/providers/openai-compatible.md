@@ -68,9 +68,22 @@ A missing entry fails before the request is sent, while an explicitly empty
 ID remains empty for the server to validate. Media type and filename do not
 change the reference representation.
 
-This supports user messages; it does not upload files or enable multipart tool
-results. Synthetic request tests cover conversion, but each target server must
-support the emitted file-ID format.
+The adapter does not upload files. Synthetic request tests cover conversion, but
+each target server must support the emitted file-ID format.
+
+## Send multipart tool results
+
+Enable [`WithMultipartToolContent`](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/openai-compatible#WithMultipartToolContent)
+when the server accepts native content arrays on tool messages. Without the
+opt-in, the adapter sends those arrays as JSON strings. Scalar results, errors
+and denials are unaffected.
+
+Multipart results preserve part order and can include text, images, video,
+inline WAV or MP3 audio, inline PDFs and uploaded file references. References
+use the same provider namespace as user files. Audio and PDF URLs, including
+data URLs supplied as URLs, and custom parts fail before the request. Verify the
+part types you use against your server; offline request snapshots do not prove
+live acceptance.
 
 ## Adapt small request differences
 

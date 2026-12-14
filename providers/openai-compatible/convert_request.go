@@ -31,7 +31,7 @@ func (m *model) buildRequest(opts provider.CallOptions, streaming bool) (map[str
 	}
 
 	metadataKey := resolveMetadataKey(opts.ProviderOptions, m.providerName)
-	messages, err := convertPrompt(opts.Prompt, providerOptionsName(m.providerName), metadataKey)
+	messages, err := m.convertPrompt(opts.Prompt, metadataKey)
 	if err != nil {
 		return nil, warnings, err
 	}
@@ -332,7 +332,8 @@ func mergeOpenAIOptions(dst *OpenAIOptions, src OpenAIOptions) {
 	}
 }
 
-func convertPrompt(prompt []provider.Message, providerName, metadataKey string) ([]chatMessage, error) {
+func (m *model) convertPrompt(prompt []provider.Message, metadataKey string) ([]chatMessage, error) {
+	providerName := providerOptionsName(m.providerName)
 	messages := make([]chatMessage, 0, len(prompt))
 	for _, msg := range prompt {
 		switch msg.Role {
@@ -359,7 +360,7 @@ func convertPrompt(prompt []provider.Message, providerName, metadataKey string) 
 			}
 			messages = append(messages, converted)
 		case provider.RoleTool:
-			converted, err := convertToolMessages(msg.Content)
+			converted, err := convertToolMessages(msg.Content, providerName, m.supportsMultipartToolContent)
 			if err != nil {
 				return nil, err
 			}
@@ -403,7 +404,7 @@ func convertUserContent(parts []provider.ContentPart, messageOptions provider.Pr
 		case provider.ContentPartTypeText:
 			out = append(out, chatContentPart{Type: "text", Text: new(part.Text), ExtraFields: partExtra})
 		case provider.ContentPartTypeFile:
-			converted, err := convertFileContent(part, providerName)
+			converted, err := convertFileContent(part, providerName, provider.RoleUser)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -543,7 +544,7 @@ func configuredThoughtSignature(opt provider.ProviderOption) (*string, error) {
 	return configured.ThoughtSignature, nil
 }
 
-func convertToolMessages(parts []provider.ContentPart) ([]chatMessage, error) {
+func convertToolMessages(parts []provider.ContentPart, providerName string, multipart bool) ([]chatMessage, error) {
 	messages := make([]chatMessage, 0, len(parts))
 	for _, part := range parts {
 		if part.Type == provider.ContentPartTypeToolApprovalResponse {
@@ -552,7 +553,7 @@ func convertToolMessages(parts []provider.ContentPart) ([]chatMessage, error) {
 		if part.Type != provider.ContentPartTypeToolResult {
 			return nil, fmt.Errorf("openai: tool messages do not support content part %q", part.Type)
 		}
-		content, err := toolResultOutputString(part.Output)
+		content, err := convertToolResultOutput(part.Output, providerName, multipart)
 		if err != nil {
 			return nil, err
 		}
@@ -570,7 +571,7 @@ func convertToolMessages(parts []provider.ContentPart) ([]chatMessage, error) {
 	return messages, nil
 }
 
-func convertFileContent(part provider.ContentPart, providerName string) (chatContentPart, error) {
+func convertFileContent(part provider.ContentPart, providerName string, role provider.Role) (chatContentPart, error) {
 	if part.Data == nil {
 		return chatContentPart{}, fmt.Errorf("openai: file part has no data")
 	}
@@ -588,33 +589,46 @@ func convertFileContent(part provider.ContentPart, providerName string) (chatCon
 		}
 		return chatContentPart{Type: "file", File: &filePart{FileID: &id}}, nil
 	}
-	var err error
-	part, err = normalizeDataURLFilePart(part)
-	if err != nil {
-		return chatContentPart{}, err
+	mt := part.MediaType
+	if role == provider.RoleUser {
+		var err error
+		part, err = normalizeDataURLFilePart(part)
+		if err != nil {
+			return chatContentPart{}, err
+		}
+		mt = mediaType(part.MediaType)
 	}
 
-	topLevel := topLevelMediaType(part.MediaType)
+	topLevel, _, _ := strings.Cut(mt, "/")
+	if role == provider.RoleTool && part.Data.IsText() && topLevel != "text" {
+		return chatContentPart{}, fmt.Errorf("openai: inline text file parts are not supported for media type %q", part.MediaType)
+	}
 	switch topLevel {
-	case "image":
-		resolvedMediaType := mediaType(part.MediaType)
+	case "image", "video":
+		if topLevel == "video" && role != provider.RoleTool {
+			return chatContentPart{}, fmt.Errorf("openai: unsupported file media type %q", part.MediaType)
+		}
 		if !part.Data.IsURL() {
 			var err error
-			resolvedMediaType, err = resolveFullMediaType(part)
+			mt, err = resolveFullMediaType(part, mt, role)
 			if err != nil {
 				return chatContentPart{}, err
 			}
 		}
-		url, err := dataURL(resolvedMediaType, part.Data)
+		url, err := dataURL(mt, part.Data)
 		if err != nil {
 			return chatContentPart{}, err
 		}
-		return chatContentPart{Type: "image_url", ImageURL: &imageURLPart{URL: url}}, nil
+		media := &mediaURLPart{URL: url}
+		if topLevel == "video" {
+			return chatContentPart{Type: "video_url", VideoURL: media}, nil
+		}
+		return chatContentPart{Type: "image_url", ImageURL: media}, nil
 	case "audio":
 		if part.Data.IsURL() {
 			return chatContentPart{}, fmt.Errorf("openai: audio file URL parts are not supported")
 		}
-		resolvedMediaType, err := resolveFullMediaType(part)
+		resolvedMediaType, err := resolveFullMediaType(part, mt, role)
 		if err != nil {
 			return chatContentPart{}, err
 		}
@@ -631,7 +645,7 @@ func convertFileContent(part provider.ContentPart, providerName string) (chatCon
 		if part.Data.IsURL() {
 			return chatContentPart{}, fmt.Errorf("openai: PDF file URL parts are not supported")
 		}
-		resolvedMediaType, err := resolveFullMediaType(part)
+		resolvedMediaType, err := resolveFullMediaType(part, mt, role)
 		if err != nil {
 			return chatContentPart{}, err
 		}
@@ -651,7 +665,7 @@ func convertFileContent(part provider.ContentPart, providerName string) (chatCon
 			File: &filePart{Filename: &filename, FileData: "data:application/pdf;base64," + data},
 		}, nil
 	case "text":
-		text, err := textFileContent(part.Data)
+		text, err := textFileContent(part.Data, role)
 		if err != nil {
 			return chatContentPart{}, err
 		}
@@ -659,12 +673,6 @@ func convertFileContent(part provider.ContentPart, providerName string) (chatCon
 	default:
 		return chatContentPart{}, fmt.Errorf("openai: unsupported file media type %q", part.MediaType)
 	}
-}
-
-func topLevelMediaType(value string) string {
-	mt := mediaType(value)
-	before, _, _ := strings.Cut(mt, "/")
-	return before
 }
 
 func normalizeDataURLFilePart(part provider.ContentPart) (provider.ContentPart, error) {
@@ -684,9 +692,10 @@ func normalizeDataURLFilePart(part provider.ContentPart) (provider.ContentPart, 
 	}
 	part.MediaType = mediaHeader
 
-	topLevel := topLevelMediaType(mediaHeader)
+	mt := mediaType(mediaHeader)
+	topLevel, _, _ := strings.Cut(mt, "/")
 	if topLevel == "image" {
-		if !isFullMediaType(mediaHeader) {
+		if !isFullMediaType(mt) {
 			payload := parsed.Payload
 			marked := parsed.IsBase64()
 			if marked {
@@ -706,11 +715,11 @@ func normalizeDataURLFilePart(part provider.ContentPart) (provider.ContentPart, 
 	inline.Data = &data
 	switch topLevel {
 	case "audio":
-		if isFullMediaType(mediaHeader) && audioFormat(mediaHeader) == "" {
+		if isFullMediaType(mt) && audioFormat(mt) == "" {
 			return inline, nil
 		}
 	case "application":
-		if isFullMediaType(mediaHeader) && mediaType(mediaHeader) != "application/pdf" {
+		if isFullMediaType(mt) && mt != "application/pdf" {
 			return inline, nil
 		}
 	case "text":
@@ -756,18 +765,28 @@ func mediaType(value string) string {
 	return strings.ToLower(mt)
 }
 
-func resolveFullMediaType(part provider.ContentPart) (string, error) {
-	mt := mediaType(part.MediaType)
+func resolveFullMediaType(part provider.ContentPart, mt string, role provider.Role) (string, error) {
 	if isFullMediaType(mt) {
 		return mt, nil
 	}
 	if part.Data == nil || part.Data.IsURL() {
 		return "", fmt.Errorf("openai: file of media type %q must specify subtype since it is not passed as inline bytes", part.MediaType)
 	}
-	if detected := detectMediaType(part.Data, topLevelMediaType(part.MediaType)); detected != "" {
-		return detected, nil
+	topLevel, _, _ := strings.Cut(mt, "/")
+	var detected string
+	if role == provider.RoleTool {
+		var err error
+		detected, err = sniffToolMediaType(part.Data, topLevel)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		detected = mediatype.Detect(part.Data.Bytes, part.Data.Base64, topLevel)
 	}
-	return "", undetectedFileMediaType(part.MediaType)
+	if detected == "" {
+		return "", undetectedFileMediaType(part.MediaType)
+	}
+	return detected, nil
 }
 
 func undetectedFileMediaType(mediaType string) error {
@@ -775,16 +794,12 @@ func undetectedFileMediaType(mediaType string) error {
 }
 
 func isFullMediaType(value string) bool {
-	_, subtype, ok := strings.Cut(mediaType(value), "/")
+	_, subtype, ok := strings.Cut(value, "/")
 	return ok && subtype != "" && subtype != "*"
 }
 
-func detectMediaType(data *provider.DataContent, topLevel string) string {
-	return mediatype.Detect(data.Bytes, data.Base64, topLevel)
-}
-
 func audioFormat(value string) string {
-	switch mediaType(value) {
+	switch value {
 	case "audio/wav":
 		return "wav"
 	case "audio/mp3", "audio/mpeg":
@@ -816,7 +831,10 @@ func base64Data(data *provider.DataContent) (string, error) {
 	}
 }
 
-func textFileContent(data *provider.DataContent) (string, error) {
+func textFileContent(data *provider.DataContent, role provider.Role) (string, error) {
+	if role == provider.RoleTool && data.IsData() {
+		return decodeToolTextFile(data)
+	}
 	switch {
 	case data.IsText():
 		return data.Text, nil
@@ -835,7 +853,7 @@ func textFileContent(data *provider.DataContent) (string, error) {
 	}
 }
 
-func toolResultOutputString(output *provider.ToolResultOutput) (string, error) {
+func convertToolResultOutput(output *provider.ToolResultOutput, providerName string, multipart bool) (any, error) {
 	if output == nil {
 		return "null", nil
 	}
@@ -853,6 +871,9 @@ func toolResultOutputString(output *provider.ToolResultOutput) (string, error) {
 		}
 		return string(output.JSON), nil
 	case provider.ToolOutputContent:
+		if multipart {
+			return convertMultipartToolContent(output.Content, providerName)
+		}
 		b, err := json.Marshal(output.Content)
 		if err != nil {
 			return "", fmt.Errorf("openai: marshaling tool result content: %w", err)
@@ -861,6 +882,33 @@ func toolResultOutputString(output *provider.ToolResultOutput) (string, error) {
 	default:
 		return "", fmt.Errorf("openai: unsupported tool result output type %q", output.Type)
 	}
+}
+
+func convertMultipartToolContent(parts []provider.ToolResultContentValue, providerName string) ([]chatContentPart, error) {
+	content := make([]chatContentPart, 0, len(parts))
+	for i, part := range parts {
+		var converted chatContentPart
+		switch part.Type {
+		case provider.ToolContentText:
+			converted = chatContentPart{Type: "text", Text: new(part.Text)}
+		case provider.ToolContentFile:
+			file := provider.ContentPart{Data: part.Data, MediaType: part.MediaType, Filename: part.Filename}
+			var err error
+			converted, err = convertFileContent(file, providerName, provider.RoleTool)
+			if err != nil {
+				return nil, fmt.Errorf("openai: tool content part %d: %w", i, err)
+			}
+		default:
+			return nil, fmt.Errorf("openai: unsupported tool content part %q at index %d", part.Type, i)
+		}
+		extra, err := openAICompatibleMetadata(part.ProviderOptions)
+		if err != nil {
+			return nil, err
+		}
+		converted.ExtraFields = extra
+		content = append(content, converted)
+	}
+	return content, nil
 }
 
 func prepareTools(tools []provider.Tool, choice *provider.ToolChoice) ([]chatTool, any, []provider.Warning) {
