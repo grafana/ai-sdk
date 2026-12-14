@@ -71,7 +71,10 @@ describe("SSE message assembly", () => {
       "start", "start-step", "text-start", "text-delta", "text-delta",
       "text-end", "finish-step", "finish",
     ]);
-    expect(messages.at(-1)?.parts).toEqual([{ type: "text", text: "Hello, world!", state: "done" }]);
+    expect(messages.at(-1)?.parts).toEqual([
+      { type: "step-start" },
+      { type: "text", text: "Hello, world!", state: "done" },
+    ]);
   });
 
   it("assembles interleaved text when a precise partial flushes its buffered delta", async () => {

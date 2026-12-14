@@ -3,6 +3,7 @@ package anthropic
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -66,7 +67,12 @@ func TestModel_VertexRequestTarget(t *testing.T) {
 						if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 							return nil, err
 						}
-						return transportResponse(r, op.streaming), nil
+						response := transportResponse(r, op.streaming)
+						if op.streaming {
+							payload := transportSSE(transportEvents[:1]) + "data: {\"type\":\"ping\"}\n\n" + transportSSE(transportEvents[1:])
+							response.Body = io.NopCloser(strings.NewReader(payload))
+						}
+						return response, nil
 					})}
 					vertexGoogleAuth = func(ctx context.Context, region, project string, _ ...string) option.RequestOption {
 						return option.Join(option.WithHTTPClient(client), vertexsdk.WithCredentials(ctx, region, project, creds))
@@ -79,13 +85,18 @@ func TestModel_VertexRequestTarget(t *testing.T) {
 						MaxOutputTokens: &maxTokens,
 						Prompt:          []provider.Message{provider.UserText("hi")},
 						Headers:         map[string]string{"anthropic-beta": "call-beta"},
-						ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{Betas: []string{"feature-beta"}}),
+						ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{Betas: []string{"feature-beta"}, IncludePings: new(true)}),
 					}
 					if op.streaming {
 						result, err := m.DoStream(t.Context(), call)
 						require.NoError(t, err)
-						for range result.Stream {
+						var pings int
+						for part := range result.Stream {
+							if part.Type == provider.PartPing {
+								pings++
+							}
 						}
+						assert.Equal(t, 1, pings)
 						assert.Equal(t, "true", string(body["stream"]))
 					} else {
 						_, err := m.DoGenerate(t.Context(), call)
@@ -94,6 +105,7 @@ func TestModel_VertexRequestTarget(t *testing.T) {
 					}
 					assert.Equal(t, 1, requests)
 					assert.NotContains(t, body, "model")
+					assert.NotContains(t, body, "includePings")
 					assert.Equal(t, `"vertex-2023-10-16"`, string(body["anthropic_version"]))
 					assert.Equal(t, "64", string(body["max_tokens"]))
 					assert.JSONEq(t, `[{"role":"user","content":[{"type":"text","text":"hi"}]}]`, string(body["messages"]))

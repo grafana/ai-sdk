@@ -324,6 +324,29 @@ func TestPipeline_NormalizedParts(t *testing.T) {
 	assert.Equal(t, extension.PartFinish, streamed[3].Type)
 	assert.Equal(t, text(unary), text(streamed))
 
+	t.Run("ping does not block inspection or success", func(t *testing.T) {
+		var inspected []extension.Part
+		records := make(chan extension.Record, 1)
+		guard := inspect(&inspected)
+		guard.observe = func(_ context.Context, _ *extension.Call, record extension.Record) error {
+			records <- record
+			return nil
+		}
+		h := newHarness(t, define("guard", guard))
+		h.model.stream = func(context.Context) (*provider.StreamResult, error) {
+			ping := provider.StreamPart{Type: provider.PartPing}
+			parts := append([]provider.StreamPart{ping}, textParts("hello")...)
+			return &provider.StreamResult{Stream: streamOf(append(parts, ping)...)}, nil
+		}
+		parts, err := invoke(t, h.compose(t, extension.SourceOperatorCatalog), true)
+		require.NoError(t, err)
+		assert.NotContains(t, partTypes(parts), provider.PartPing)
+		assert.Equal(t, []extension.Part{{Type: extension.PartText, ID: "t", Text: "hello"}, {Type: extension.PartFinish}}, inspected)
+		h.flush()
+		require.Len(t, records, 1)
+		assert.Equal(t, extension.OutcomeSuccess, (<-records).Outcome)
+	})
+
 	t.Run("tool call", func(t *testing.T) {
 		var parts []extension.Part
 		h := newHarness(t, define("guard", inspect(&parts)))

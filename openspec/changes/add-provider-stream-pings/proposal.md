@@ -17,6 +17,7 @@ Providers can send keep-alives while a model is working. Applications need to ob
 - `provider-v4-core-types`: Define the ping stream part.
 - `anthropic-stream-finish-lifecycle`: Define opt-in ping emission and raw ordering.
 - `stream-text-lifecycle`: Forward pings without counting them as output.
+- `timeout`: Clarify the chunk deadline's semantic output requirements.
 - `gateway-execution-runtime`: Consume typed pings without exposing them to inbound protocol adapters.
 
 ## Impact

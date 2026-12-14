@@ -514,8 +514,9 @@ One provider stream can carry several native responses or messages. Each
 `response-metadata` part starts a response segment and each `finish` ends one,
 so a stream may contain several of both. A `finish` does not end the stream:
 the stream ends when the provider closes it, and that close is clean only
-when the last part other than raw parts and provider errors is a `finish`, or
-when a provider error follows that part, as the direct provider stream does.
+when the last validated lifecycle part is a `finish`, or when a provider
+error follows that part. Raw parts, typed pings and provider errors do not
+advance the lifecycle.
 Idle time, the deadline and cancellation still end with their terminal error,
 even after a written `finish`.
 

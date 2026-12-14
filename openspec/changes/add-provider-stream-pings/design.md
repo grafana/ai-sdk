@@ -10,9 +10,9 @@ The registered V4 provider contract defines `ping` as a payload-free part. The u
 
 ## Decisions
 
-- Use the SDK's existing transient stream model: a provider discriminator and an empty concrete orchestration part. Emit it through the ordinary full stream and OnChunk, preserving lifecycle ordering but not adding content. The UI mapper drops the part itself; an application metadata callback still owns any metadata it explicitly returns.
-- Decode the opt-in at the Anthropic transport boundary because the upstream Go client has no ping arm in its message union. Preserve the bounded startup preflight and raw-before-typed ordering; preflight may defer a ping received before the first message event.
-- Discard typed pings at the Gateway's shared execution boundary rather than adding wire arms to individual adapters. They neither advance the validated lifecycle nor extend the Gateway idle wait. Raw capture remains independent.
+- Use the SDK's existing transient stream model: a provider discriminator and an empty concrete orchestration part. Emit it through the ordinary full stream and OnChunk, preserving lifecycle ordering but not adding content. Like upstream, a ping can open a step, but the UI mapper drops the ping itself. An application metadata callback still owns any metadata it explicitly returns.
+- Keep the opt-in nullable so an explicit false can override a default. Decode ping frames at the Anthropic transport boundary because the upstream Go client has no ping arm in its message union. Preserve the bounded startup preflight and raw-before-typed ordering; preflight may defer a ping received before the first message event.
+- Discard typed pings before both Gateway output validation paths (extension host and shared runtime) rather than adding wire arms to individual adapters. They neither advance the validated lifecycle nor extend the Gateway idle wait. Raw capture remains independent.
 - Keep telemetry payload and usage metrics unchanged. Prometheus can count the part using its bounded ping label; structured logs already know how to count generic part types and the generation recorder ignores non-payload parts.
 
 ## Risks / Trade-offs

@@ -10,6 +10,12 @@ StreamText SHALL forward typed pings to FullStream and OnChunk without waiting f
 - **THEN** the pings SHALL reach the full stream and its callbacks in provider order
 - **AND** the corresponding first-output or chunk deadline SHALL still expire if no model output arrives in time
 
+#### Scenario: Only typed pings before EOF
+
+- **WHEN** the provider emits a typed ping before any part that opens the step, then closes without a finish
+- **THEN** the ping SHALL open the step normally but SHALL NOT prevent the no-output error
+- **AND** the UI stream SHALL include the normal lifecycle and error chunks, but no ping chunk
+
 #### Scenario: Typed ping between text chunks
 
 - **WHEN** a text stream with typed pings is converted to UI chunks

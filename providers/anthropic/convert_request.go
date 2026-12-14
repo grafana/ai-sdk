@@ -544,7 +544,10 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 
 	applyThinkingOption(&p, anthropicOpts.Thinking)
 	warnings = append(warnings, formatWarnings...)
-	br := buildResult{usesJsonResponseTool: jsonTool != nil, includePings: stream && anthropicOpts.IncludePings}
+	br := buildResult{
+		usesJsonResponseTool: jsonTool != nil,
+		includePings:         stream && anthropicOpts.IncludePings != nil && *anthropicOpts.IncludePings,
+	}
 	if jsonTool != nil {
 		p.Tools = append(p.Tools, anthropic.BetaToolUnionParam{OfTool: jsonTool})
 		warnings = append(warnings, applyJSONToolChoice(&p, caps.rejectsForcedToolUse, anthropicOpts.DisableParallelToolUse)...)

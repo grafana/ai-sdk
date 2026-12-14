@@ -47,6 +47,15 @@ func TestStreamText_Ping(t *testing.T) {
 		parts := collectLifecycleParts(result)
 		assert.Contains(t, parts, StreamPing{})
 		assert.ErrorIs(t, result.Err(), ErrNoOutputGenerated)
+
+		uiResult := StreamText(t.Context(), effectiveToolChoiceModel([]provider.StreamPart{{Type: provider.PartPing}}),
+			WithModelMessages(provider.UserText("test")),
+		)
+		var types []ChunkType
+		for chunk := range uiResult.ToUIMessageStream() {
+			types = append(types, chunk.Type)
+		}
+		assert.Equal(t, []ChunkType{ChunkStart, ChunkStartStep, ChunkError}, types)
 	})
 
 	for _, tc := range []struct {

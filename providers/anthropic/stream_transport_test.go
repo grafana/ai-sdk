@@ -15,6 +15,7 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/anthropics/anthropic-sdk-go/v2/packages/ssestream"
+	"github.com/grafana/ai-sdk/middleware"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -126,13 +127,24 @@ func TestConsumeStream_CancelStalledConsumer(t *testing.T) {
 
 func TestModel_IncludePings(t *testing.T) {
 	const ping = `{"type":"ping"}`
-	for _, value := range []string{"", "false", "true"} {
+	for _, tc := range []struct {
+		name          string
+		option        *bool
+		defaultOption bool
+		wantPing      bool
+	}{
+		{name: "omitted"},
+		{name: "disabled", option: new(false)},
+		{name: "enabled", option: new(true), wantPing: true},
+		{name: "inherited", defaultOption: true, wantPing: true},
+		{name: "override", option: new(false), defaultOption: true},
+	} {
 		for _, raw := range []bool{false, true} {
-			t.Run(fmt.Sprintf("option=%q/raw=%t", value, raw), func(t *testing.T) {
-				maxTokens := 64
-				opts := provider.CallOptions{IncludeRawChunks: raw, MaxOutputTokens: &maxTokens}
-				if value != "" {
-					opts.ProviderOptions = provider.BuildProviderOptions(provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(`{"includePings":` + value + `}`)})
+			t.Run(fmt.Sprintf("%s/raw=%t", tc.name, raw), func(t *testing.T) {
+				opts := provider.CallOptions{
+					IncludeRawChunks: raw,
+					MaxOutputTokens:  new(64),
+					ProviderOptions:  provider.BuildProviderOptions(AnthropicOptions{IncludePings: tc.option}),
 				}
 				client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 					body, err := io.ReadAll(r.Body)
@@ -148,6 +160,11 @@ func TestModel_IncludePings(t *testing.T) {
 					return response, nil
 				})}
 				model := New("test-key", "claude-sonnet-4-6", WithRequestOptions(option.WithMaxRetries(0), option.WithHTTPClient(client)))
+				if tc.defaultOption {
+					model = middleware.WrapLanguageModel(model, middleware.DefaultSettings(middleware.DefaultSettingsOptions{
+						ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{IncludePings: new(true)}),
+					}))
+				}
 
 				result, err := model.DoStream(t.Context(), opts)
 				require.NoError(t, err)
@@ -156,7 +173,7 @@ func TestModel_IncludePings(t *testing.T) {
 					if raw {
 						want = append(want, provider.PartRaw)
 					}
-					if value == "true" {
+					if tc.wantPing {
 						want = append(want, provider.PartPing)
 					}
 				}
