@@ -109,12 +109,17 @@ type boundedTransport struct {
 	limit   int64
 }
 
-type errorResponseLimitKey struct{}
+type errorResponseReadKey struct{}
 
-// TrackErrorResponseLimit reports whether the current HTTP error body exceeded the limit.
-func TrackErrorResponseLimit(ctx context.Context) (context.Context, func() bool) {
-	exceeded := new(atomic.Bool)
-	return context.WithValue(ctx, errorResponseLimitKey{}, exceeded), exceeded.Load
+// TrackErrorResponseRead returns the read error from the current HTTP error response, if any.
+func TrackErrorResponseRead(ctx context.Context) (context.Context, func() error) {
+	readError := new(atomic.Pointer[error])
+	return context.WithValue(ctx, errorResponseReadKey{}, readError), func() error {
+		if err := readError.Load(); err != nil {
+			return *err
+		}
+		return nil
+	}
 }
 
 type bedrockRequestKey struct{}
@@ -137,9 +142,9 @@ func WithMantleRequest(ctx context.Context, endpoint string, stream bool, onSign
 }
 
 func (transport *boundedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	exceeded, _ := request.Context().Value(errorResponseLimitKey{}).(*atomic.Bool)
-	if exceeded != nil {
-		exceeded.Store(false)
+	readError, _ := request.Context().Value(errorResponseReadKey{}).(*atomic.Pointer[error])
+	if readError != nil {
+		readError.Store(nil)
 	}
 	marker, bedrock := request.Context().Value(bedrockRequestKey{}).(bedrockRequest)
 	base := transport.base
@@ -179,7 +184,7 @@ func (transport *boundedTransport) RoundTrip(request *http.Request) (*http.Respo
 	if response.Body != nil && !stream {
 		body := &boundedBody{body: response.Body, remaining: transport.limit}
 		if response.StatusCode >= http.StatusBadRequest {
-			body.errorResponseLimit = exceeded
+			body.errorResponseRead = readError
 		}
 		response.Body = body
 	}
@@ -213,13 +218,21 @@ func (marker bedrockRequest) matches(request *http.Request) bool {
 }
 
 type boundedBody struct {
-	body               io.ReadCloser
-	remaining          int64
-	overflow           bool
-	errorResponseLimit *atomic.Bool
+	body              io.ReadCloser
+	remaining         int64
+	overflow          bool
+	errorResponseRead *atomic.Pointer[error]
 }
 
 func (body *boundedBody) Read(buffer []byte) (int, error) {
+	n, err := body.read(buffer)
+	if body.errorResponseRead != nil && err != nil && err != io.EOF {
+		body.errorResponseRead.Store(&err)
+	}
+	return n, err
+}
+
+func (body *boundedBody) read(buffer []byte) (int, error) {
 	if body.overflow {
 		return 0, ErrResponseTooLarge
 	}
@@ -239,9 +252,6 @@ func (body *boundedBody) Read(buffer []byte) (int, error) {
 	n, err := body.body.Read(extra[:])
 	if n > 0 {
 		body.overflow = true
-		if body.errorResponseLimit != nil {
-			body.errorResponseLimit.Store(true)
-		}
 		_ = body.body.Close()
 		return 0, ErrResponseTooLarge
 	}

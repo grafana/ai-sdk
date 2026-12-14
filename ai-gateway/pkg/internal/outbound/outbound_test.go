@@ -219,9 +219,9 @@ func TestBoundedTransport_DecompressedResponseBoundaries(t *testing.T) {
 	}
 }
 
-func TestBoundedTransport_TracksCurrentErrorResponseLimit(t *testing.T) {
-	ctx, exceeded := TrackErrorResponseLimit(t.Context())
-	otherCtx, otherExceeded := TrackErrorResponseLimit(t.Context())
+func TestBoundedTransport_TracksCurrentErrorResponseRead(t *testing.T) {
+	ctx, readError := TrackErrorResponseRead(t.Context())
+	otherCtx, otherReadError := TrackErrorResponseRead(t.Context())
 	const limit = 4
 	var body *trackedResponseBody
 	transport := &boundedTransport{limit: limit, base: responseTransport(func(r *http.Request) (*http.Response, error) {
@@ -251,17 +251,17 @@ func TestBoundedTransport_TracksCurrentErrorResponseLimit(t *testing.T) {
 	raw, err := read(ctx, "/overflow")
 	require.ErrorIs(t, err, ErrResponseTooLarge)
 	assert.Equal(t, "1234", raw)
-	assert.True(t, exceeded())
-	assert.False(t, otherExceeded())
+	require.ErrorIs(t, readError(), ErrResponseTooLarge)
+	require.NoError(t, otherReadError())
 
 	raw, err = read(ctx, "/exact")
 	require.NoError(t, err)
 	assert.Equal(t, "1234", raw)
-	assert.False(t, exceeded())
+	require.NoError(t, readError())
 
 	_, err = read(otherCtx, "/success")
 	require.ErrorIs(t, err, ErrResponseTooLarge)
-	assert.False(t, otherExceeded())
+	require.NoError(t, otherReadError())
 }
 
 type responseTransport func(*http.Request) (*http.Response, error)

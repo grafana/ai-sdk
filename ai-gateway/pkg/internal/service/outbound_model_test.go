@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativemodel"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
+	"github.com/grafana/ai-sdk/fallback"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -125,6 +127,59 @@ func TestAnthropicModel_HardenedErrorStatus(t *testing.T) {
 				}
 			}
 			assert.EqualValues(t, 6, requests.Load())
+		})
+	}
+}
+
+func TestAnthropicModel_HardenedErrorReadFailureFallback(t *testing.T) {
+	const body = `{"type":"error","error":{"type":"authentication_error","message":"not authorized"}}`
+	for _, tc := range []struct {
+		name        string
+		interrupted bool
+	}{
+		{name: "interrupted", interrupted: true},
+		{name: "complete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if tc.interrupted {
+					w.Header().Set("Content-Length", fmt.Sprint(len(body)+1))
+				}
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, body)
+			}))
+			defer server.Close()
+			primary := hardenedTestModel(t, server, int64(len(body)+2), time.Second, "anthropic")
+			backupResult := &provider.GenerateResult{Content: []provider.GenerateContentPart{{Type: provider.ContentText, Text: "backup"}}}
+			backup := &observabilityTestModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
+				return backupResult, nil
+			}}
+			chain, err := composeCandidates([]provider.LanguageModel{primary, backup}, []config.Primary{{Model: "primary"}, {Model: "backup"}}, nil)
+			require.NoError(t, err)
+			var attempts []fallback.Attempt
+			ctx := fallback.WithAttemptObserver(t.Context(), func(_ context.Context, attempt fallback.Attempt) {
+				attempts = append(attempts, attempt)
+			})
+			result, err := chain.DoGenerate(ctx, modelTestOptions())
+			require.NotEmpty(t, attempts)
+			if tc.interrupted {
+				require.ErrorIs(t, attempts[0].Err, io.ErrUnexpectedEOF)
+				assert.NotErrorIs(t, attempts[0].Err, outbound.ErrResponseTooLarge)
+				assert.Equal(t, execution.CategoryInternal, execution.ClassifyProvider(attempts[0].Err))
+				assert.True(t, attempts[0].WillFallback)
+				require.NoError(t, err)
+				assert.Equal(t, backupResult, result)
+				return
+			}
+			var apiErr *provider.APICallError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, http.StatusUnauthorized, apiErr.StatusCode)
+			assert.JSONEq(t, body, apiErr.ResponseBody)
+			assert.False(t, apiErr.IsRetryable)
+			assert.False(t, attempts[0].WillFallback)
+			assert.Len(t, attempts, 1)
+			assert.Nil(t, result)
 		})
 	}
 }
