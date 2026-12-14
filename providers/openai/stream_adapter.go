@@ -76,6 +76,7 @@ type streamAdapter struct {
 	encounteredStreamError bool
 	finishResponse         *responses.Response
 	finishReason           provider.FinishReason
+	outputConversionFailed bool
 
 	ongoingToolCalls          map[int64]*ongoingToolCall
 	ongoingAnnotations        []json.RawMessage
@@ -534,7 +535,7 @@ func (a *streamAdapter) handleOutputItemDone(e responses.ResponseOutputItemDoneE
 		a.hasFunctionCall = true
 		input, err := mapComputerCallInput(v)
 		if err != nil {
-			a.recordStreamError("")
+			a.outputConversionFailed = true
 			ch <- provider.StreamPart{Type: provider.PartError, APICallError: wrapAsAPICallError(err)}
 			return
 		}
@@ -669,7 +670,7 @@ func (a *streamAdapter) handleOutputItemDone(e responses.ResponseOutputItemDoneE
 		toolName := "mcp." + v.Name
 		result, err := mcpCallResult(v)
 		if err != nil {
-			a.recordStreamError("")
+			a.outputConversionFailed = true
 			ch <- provider.StreamPart{Type: provider.PartError, APICallError: wrapAsAPICallError(err)}
 			return
 		}
@@ -845,6 +846,9 @@ func (a *streamAdapter) flush(ch chan<- provider.StreamPart) {
 		for _, delta := range call.bufferedDeltas {
 			ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: call.toolCallID, Delta: delta}
 		}
+	}
+	if a.outputConversionFailed && a.finishReason.Unified == provider.FinishReasonInterrupted {
+		return
 	}
 	resp := a.finishResponse
 	if resp == nil {

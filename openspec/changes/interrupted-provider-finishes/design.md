@@ -7,15 +7,17 @@ The OpenAI Responses adapter, also used by Mantle, suppresses its EOF finish wit
 ## Goals / Non-Goals
 
 - Preserve the providers' observed lifecycle and report one final reason without fabricating a completed block.
-- Leave core orchestration, Gateway projections, setup retry eligibility, and stream framing unchanged.
+- Leave core orchestration, ProviderWire projection, setup retry eligibility, and stream framing unchanged.
+- Keep native Gateway interruption on the upstream-failure path, without presenting it as a successful completion.
 
 ## Decisions
 
 - Default each provider's accumulated finish reason to `interrupted`. An explicit terminal response or provider exception sets the actual reason; a frame decode failure still follows the transport error path. This avoids inventing a terminal provider event or treating an incomplete frame as a clean EOF.
 - Use the existing finish flush. It preserves metadata and usage even when completion never arrives, and does not promote incomplete input into a call.
+- Native adapters use the existing interruption-aware lifecycle validation, which permits only otherwise valid interrupted finishes to leave open blocks. Both adapters then emit their existing upstream-failure error without fabricating a completion. Invalid finishes, unfinished tool previews, and actual decoder errors keep their existing error paths.
 - Exercise synthetic HTTP and Smithy-frame cases in focused tests because cutoff scenarios lack matching imported or recorded provider inputs. Verify the provider-to-UI path with the pinned TypeScript parser.
 
 ## Risks / Trade-offs
 
 - Callers that depended on a missing finish or a retryable Bedrock error now receive a terminal interrupted result. Detect truncation through the unified finish reason. Genuine frame failures remain errors.
-- The provider can finish with open content blocks. The existing core handling keeps visible output and stops local tools and follow-up steps; Gateway adapter behavior is not expanded here.
+- The provider can finish with open content blocks. The existing core handling keeps visible output and stops local tools and follow-up steps.

@@ -188,6 +188,7 @@ func TestStream_LogprobsTerminalFinishPaths(t *testing.T) {
 		ch := make(chan provider.StreamPart, 16)
 		event := unmarshalEvent(t, delta)
 		consumeStreamParts(
+			t.Context(),
 			items,
 			[]responseStreamItem{{event: &event}},
 			ch,
@@ -646,14 +647,53 @@ func TestStream_MCPCallResultFieldPresence(t *testing.T) {
 }
 
 func TestStream_MCPCallResultConversionError(t *testing.T) {
-	parts := collectParts(t,
-		`{"type":"response.output_item.done","sequence_number":1,"output_index":0,"item":{"type":"mcp_call","id":"mcp_1","name":"do_thing","server_label":"srv","arguments":"{}","error":[]}}`,
-	)
-
-	require.Equal(t, []provider.StreamPartType{provider.PartStreamStart, provider.PartError, provider.PartFinish}, partTypes(parts))
-	assert.Equal(t, &provider.FinishReason{Unified: provider.FinishReasonError}, parts[2].FinishReason)
-	require.NotNil(t, parts[1].APICallError)
-	assert.Contains(t, parts[1].APICallError.Message, "openai: decoding mcp call error")
+	const malformed = `{"type":"response.output_item.done","sequence_number":1,"output_index":1,"item":{"type":"mcp_call","id":"mcp_1","name":"do_thing","server_label":"srv","arguments":"{}","error":[]}}`
+	for _, tc := range []struct {
+		name       string
+		terminal   string
+		wantFinish provider.UnifiedFinishReason
+	}{
+		{name: "EOF"},
+		{
+			name:       "completion",
+			terminal:   `{"type":"response.completed","response":{"id":"resp_1","status":"completed"}}`,
+			wantFinish: provider.FinishReasonStop,
+		},
+		{
+			name:       "provider failure",
+			terminal:   `{"type":"response.failed","response":{"id":"resp_1","status":"failed","error":{"code":"insufficient_quota","message":"Quota exhausted"}}}`,
+			wantFinish: provider.FinishReasonError,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := []string{
+				`{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}`,
+				`{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"delta":"partial"}`,
+				malformed,
+			}
+			wantParts := []provider.StreamPartType{provider.PartStreamStart, provider.PartTextStart, provider.PartTextDelta, provider.PartError}
+			if tc.terminal != "" {
+				events = append(events, tc.terminal)
+				if tc.wantFinish == provider.FinishReasonError {
+					wantParts = append(wantParts, provider.PartError)
+				}
+				wantParts = append(wantParts, provider.PartFinish)
+			}
+			parts := collectParts(t, events...)
+			require.Equal(t, wantParts, partTypes(parts))
+			require.NotNil(t, parts[3].APICallError)
+			assert.Contains(t, parts[3].APICallError.Message, "openai: decoding mcp call error")
+			if tc.terminal != "" {
+				require.NotNil(t, parts[len(parts)-1].FinishReason)
+				assert.Equal(t, tc.wantFinish, parts[len(parts)-1].FinishReason.Unified)
+			}
+			if tc.wantFinish == provider.FinishReasonError {
+				require.NotNil(t, parts[4].APICallError)
+				assert.Equal(t, "Quota exhausted", parts[4].APICallError.Message)
+				assert.False(t, parts[4].APICallError.IsRetryable)
+			}
+		})
+	}
 }
 
 func TestStream_MCPCallUsesApprovalToolCallID(t *testing.T) {

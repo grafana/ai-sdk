@@ -215,6 +215,10 @@ export async function startBedrock() {
     } else {
       delta(index, { text: scenario === "ordinary-raw" ? String(headers["x-amz-date"]) : "bedrock ok" });
     }
+    if (scenario === "cut-open" || scenario === "cut-frame") {
+      response.end(scenario === "cut-frame" ? frame("messageStop", { stopReason: "end_turn" }).subarray(0, 8) : undefined);
+      return;
+    }
     if (scenario === "hold" || scenario === "cancel") {
       await hold(response);
       if (response.destroyed) return;
@@ -235,6 +239,10 @@ export async function startBedrock() {
       }
     }
     end(index);
+    if (scenario === "cut-closed") {
+      response.end();
+      return;
+    }
     if (scenario === "late" || scenario === "byok-late" || scenario === "tool-then-fail") {
       response.end(frame("modelStreamErrorException", failure, true));
       return;

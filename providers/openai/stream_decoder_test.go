@@ -64,6 +64,28 @@ func TestDoStream_CancelWithoutConsumer(t *testing.T) {
 	}
 }
 
+func TestConsumeStreamParts_CanceledAtEOF(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	items := make(chan responseStreamItem)
+	ch := make(chan provider.StreamPart, 8)
+	start := unmarshalEvent(t, transportEvents[0])
+	delta := unmarshalEvent(t, transportEvents[1])
+	go func() {
+		defer close(ch)
+		consumeStreamParts(ctx, items, []responseStreamItem{{event: &start}, {event: &delta}}, ch, nil, buildResult{}, responses.ResponseNewParams{}, nil, seqIDGen(), "openai")
+	}()
+
+	assert.Equal(t, provider.PartStreamStart, (<-ch).Type)
+	assert.Equal(t, provider.PartResponseMeta, (<-ch).Type)
+	assert.Equal(t, provider.PartTextDelta, (<-ch).Type)
+	cancel()
+	close(items)
+	_, ok := <-ch
+	assert.False(t, ok, "cancellation cannot produce a finish")
+}
+
 func TestConsumeStream_CancelStalledConsumer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

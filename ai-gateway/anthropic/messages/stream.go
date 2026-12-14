@@ -163,7 +163,7 @@ func (s *streamState) consume(part provider.StreamPart, finish *provider.FinishR
 }
 
 func (h *handler) serveStream(ctx context.Context, w http.ResponseWriter, call *execution.Call) {
-	stream, err := call.Stream()
+	stream, err := call.Stream(execution.WithInterruptedBlocks())
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return
@@ -206,6 +206,10 @@ func (h *handler) serveStream(ctx context.Context, w http.ResponseWriter, call *
 		}
 		if part.Type == provider.PartError {
 			state.events.errorEvent(categoryStatus(execution.ClassifyStreamPart(part.APICallError)))
+			return
+		}
+		if part.Type == provider.PartFinish && part.FinishReason.Unified == provider.FinishReasonInterrupted {
+			state.events.errorEvent(http.StatusBadGateway)
 			return
 		}
 		if !state.consume(part, &finish) {

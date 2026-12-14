@@ -363,9 +363,9 @@ knownGaps:
   - id: openai-legacy-stream-error-envelope
     surface: provider-openai
     status: intentional-deviation
-    description: Legacy nested-error envelopes terminate stream consumption in
-      the Go SDK decoder instead of allowing later Responses events. This does
-      not affect clean EOF without a terminal or error event.
+    description: The Go Responses adapter stops reading when it receives a
+      legacy nested-error envelope. The registered upstream adapter can consume
+      later Responses events after emitting the error.
   - id: pre-model-approval-tool-step-attribution
     surface: core-streamtext
     status: documented-deviation

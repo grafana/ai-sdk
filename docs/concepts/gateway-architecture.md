@@ -521,8 +521,10 @@ ProviderWire preserves an `interrupted` finish after partial text, reasoning or
 tool input without adding block ends. Only this finish reason may end a segment
 with open blocks, and an unfinished tool result preview still makes any finish
 invalid. A later segment may reuse text and reasoning IDs, but it cannot resume
-or reuse an abandoned tool input ID. Native adapters still reject a finish
-with open blocks. Extension inspection and observation use the same call policy
+or reuse an abandoned tool input ID. Native Chat Completions and Messages
+report a valid interrupted finish as an upstream failure, with or without open
+blocks, and do not send a success terminator. Other finishes with open blocks
+remain invalid. Extension inspection and observation use the same call policy
 as the shared lifecycle validator. A finish rejected by that validator is not
 inspected; adapter-specific representation checks still run separately.
 

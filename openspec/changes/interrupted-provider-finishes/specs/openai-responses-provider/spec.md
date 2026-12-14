@@ -21,3 +21,14 @@
 
 - **WHEN** a handed-off stream emits an `error` event and ends without a terminal response
 - **THEN** it SHALL emit an error part and one final finish with unified reason `error`
+
+#### Scenario: Adapter cannot convert a decoded output item
+
+- **WHEN** a handed-off stream emits an error part for a local output-item conversion failure
+- **THEN** a later provider terminal event SHALL retain its normal mapping, including any provider error details
+- **AND** a close without a terminal event or other stream error SHALL NOT emit a finish
+
+#### Scenario: Cancellation before close
+
+- **WHEN** the call is canceled before stream finalization
+- **THEN** EOF SHALL NOT synthesize an interrupted finish

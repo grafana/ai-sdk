@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -238,35 +239,32 @@ func TestDoStream_HTTPErrorBeforeStream(t *testing.T) {
 }
 
 func TestDoStream_TransportFailureMidStream(t *testing.T) {
-	// Server starts writing valid bytes but cuts off mid-frame.
-	frames := encodeFixtures(t, `{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"hi"}}}`)
-	truncated := frames[:len(frames)/2]
+	text := encodeFixture(t, `{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"hi"}}}`)
+	stop := encodeFixture(t, `{"messageStop":{"stopReason":"end_turn"}}`)
+	body := append(text, stop[:len(stop)/2]...)
 	lm := newStubBedrockProvider(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
-		w.WriteHeader(http.StatusOK)
-		_, err := w.Write(truncated)
-		require.NoError(t, err)
-		// Hijack and close so the client sees a truncated body.
-		if hj, ok := w.(http.Hijacker); ok {
-			conn, _, _ := hj.Hijack()
-			_ = conn.Close()
-		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		_, err := w.Write(body)
+		assert.NoError(t, err)
 	}))
 
-	result, err := lm.DoStream(context.Background(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("x")}})
+	result, err := lm.DoStream(t.Context(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("x")}})
 	require.NoError(t, err)
 
-	var sawError bool
-	for p := range result.Stream {
-		if p.Type == provider.PartError {
-			sawError = true
-			require.NotNil(t, p.APICallError)
-			assert.True(t, p.APICallError.IsRetryable)
-			assert.ErrorIs(t, p.APICallError, io.ErrUnexpectedEOF)
-		}
-		assert.NotEqual(t, provider.PartFinish, p.Type)
+	var parts []provider.StreamPart
+	for part := range result.Stream {
+		parts = append(parts, part)
 	}
-	assert.True(t, sawError, "expected a PartError for truncated stream")
+	deltas := findParts(parts, provider.PartTextDelta)
+	require.Len(t, deltas, 1)
+	assert.Equal(t, "hi", parts[deltas[0]].Delta)
+	require.Equal(t, []int{len(parts) - 1}, findParts(parts, provider.PartError))
+	apiErr := parts[len(parts)-1].APICallError
+	require.NotNil(t, apiErr)
+	assert.True(t, apiErr.IsRetryable)
+	assert.ErrorIs(t, apiErr, io.ErrUnexpectedEOF)
+	assert.Empty(t, findParts(parts, provider.PartFinish))
 }
 
 func TestDoStream_ContextCancellation(t *testing.T) {
@@ -299,7 +297,7 @@ func TestDoStream_EOFBeforeMessageStop(t *testing.T) {
 		wantEnd   provider.StreamPartType
 		wantTool  bool
 		withError bool
-		usage     *int
+		metadata  bool
 	}{
 		{name: "empty body"},
 		{
@@ -334,9 +332,9 @@ func TestDoStream_EOFBeforeMessageStop(t *testing.T) {
 			partType: provider.PartTextDelta, wantDelta: "partial", withError: true,
 		},
 		{
-			name:  "metadata without messageStop",
-			lines: []string{`{"metadata":{"usage":{"inputTokens":10,"outputTokens":5}}}`},
-			usage: new(10),
+			name:     "metadata without messageStop",
+			lines:    []string{`{"metadata":{"usage":{"inputTokens":10,"outputTokens":5},"serviceTier":{"type":"priority"}}}`},
+			metadata: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -395,7 +393,14 @@ func TestDoStream_EOFBeforeMessageStop(t *testing.T) {
 			require.NotNil(t, finish.FinishReason)
 			assert.Equal(t, provider.FinishReason{Unified: want}, *finish.FinishReason)
 			require.NotNil(t, finish.Usage)
-			assert.Equal(t, tc.usage, finish.Usage.InputTokens.Total)
+			if tc.metadata {
+				assert.Equal(t, new(10), finish.Usage.InputTokens.Total)
+				assert.Equal(t, new(5), finish.Usage.OutputTokens.Total)
+				assert.JSONEq(t, `{"serviceTier":{"type":"priority"}}`, string(finish.ProviderMetadata["amazonBedrock"]))
+				assert.Equal(t, finish.ProviderMetadata["amazonBedrock"], finish.ProviderMetadata["bedrock"])
+			} else {
+				assert.Equal(t, &provider.Usage{}, finish.Usage)
+			}
 		})
 	}
 }
