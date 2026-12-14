@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { parseRequestSnapshots } from "./common.mts";
+import { loadConfig, parseRequestSnapshots } from "./common.mts";
 import { discoverGatewayInventory, inboundPins } from "./gateway-conformance.mts";
 import { inboundInventory } from "./gateway-inbound.mts";
 import { discoverMatrix } from "./gateway-matrix.mts";
-import { officialProfileRoot } from "./official-profile.mts";
-import { checkResponsesReplayRequest, observeResponses, responsesAPI, responsesRows } from "./gateway-responses-inbound.mts";
+import { officialProfileRoot, officialResponseLimit } from "./official-profile.mts";
+import { checkResponsesReplayRequest, observeResponses, recordedStructuredValidator, responsesAPI, responsesRows } from "./gateway-responses-inbound.mts";
+import { captureResponsesWire } from "./gateway-responses-wire.mts";
 import { command } from "./gateway-runtime.mts";
 import { loadReplayFixture, replayRequestErrors, startReplayServer } from "./replay.mts";
 
@@ -78,6 +79,26 @@ test("a real SDK final response is not sufficient if interim or lifecycle eviden
   }
   assert.deepEqual(replayRequestErrors(session), []);
   assert.deepEqual(replay.stray, []);
+});
+
+test("structured replay requires the configured native format and synchronous validation", () => {
+  const dir = join(root, "openai", "recorded", "structured-json-output");
+  const [request] = parseRequestSnapshots(readFileSync(join(dir, "expected-requests.jsonl"), "utf8"));
+  const { responseFormat } = loadConfig(dir);
+  assert.ok(responseFormat);
+  const body = request.body as { text: { format: { schema: Record<string, unknown> } } };
+  const validate = recordedStructuredValidator(body, responseFormat);
+  assert.ok(validate);
+  validate(readFileSync(join(dir, "expected-object.json"), "utf8"));
+  assert.throws(() => validate("{}"), /recorded request schema/);
+  assert.throws(() => recordedStructuredValidator({}, responseFormat), /requires a native text format/);
+  const schema = { ...responseFormat.schema, $async: true };
+  assert.throws(() => recordedStructuredValidator({ text: { format: { ...body.text.format, schema } } }, { ...responseFormat, schema }), /synchronous/);
+});
+
+test("the independent Responses wire capture has a byte limit", async () => {
+  const response = new Response(Buffer.alloc(officialResponseLimit + 1));
+  await assert.rejects(captureResponsesWire(response), /exceeded the capture limit/);
 });
 
 test("native request rejects the caller role and a changed recorded body", async () => {

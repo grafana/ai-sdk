@@ -6,4 +6,4 @@
 
 ## 2. Verify
 
-- [ ] Run the mounted proof and conformance tooling validations; review against the exact integration parent.
+- [x] Run the mounted proof and conformance tooling validations; review against the exact integration parent.

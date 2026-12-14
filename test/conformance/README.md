@@ -611,7 +611,8 @@ next request; both the tool result and the native continuation are checked.
 
 The report records native requests, event order and correlation, Go typed
 deltas, Node accumulated snapshots, and terminal payload/usage. Node's raw
-frames are also inspected so SDK recovery cannot hide missing wire fields.
+frames are also inspected with a bounded capture so SDK recovery cannot hide
+missing wire fields.
 The event checks describe this selected corpus, not all Responses item shapes. It also
 checks that anonymous, wrong-method, and disallowed-storage probes send no
 native request. A local platform test host is not a packaged Grafana deployment

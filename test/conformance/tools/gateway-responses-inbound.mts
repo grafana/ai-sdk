@@ -6,7 +6,7 @@ import { join } from "node:path";
 import Ajv, { type AnySchema } from "ajv";
 import { stringify } from "yaml";
 import type { Response, ResponseOutputItem, ResponseStreamEvent } from "openai/resources/responses/responses";
-import { parseRequestSnapshots, type TestCase } from "./common.mts";
+import { loadConfig, parseRequestSnapshots, type Config, type TestCase } from "./common.mts";
 import type { DriverInput } from "./gateway-chat-client.mts";
 import { rowResult, type Identity } from "./gateway-conformance-report.mts";
 import { addRowErrors, invokeClient, type Execution } from "./gateway-matrix.mts";
@@ -26,6 +26,23 @@ type Body = Record<string, unknown>;
 function object(value: unknown): Body {
   assert.ok(value && typeof value === "object" && !Array.isArray(value));
   return value as Body;
+}
+
+export function recordedStructuredValidator(request: Body, declaration: Config["responseFormat"]) {
+  if (!declaration) {
+    assert.equal(request.text, undefined, "undeclared structured Responses request");
+    return;
+  }
+  assert.ok(request.text, "recorded structured output requires a native text format");
+  const format = object(object(request.text).format);
+  const schema = object(format.schema);
+  assert.equal(format.type, "json_schema");
+  assert.equal(format.strict, true);
+  assert.equal(format.name, declaration.name);
+  assert.deepEqual(schema, declaration.schema);
+  assert.notEqual(schema.$async, true, "recorded Responses schema must be synchronous");
+  const validate = new Ajv().compile(schema as AnySchema);
+  return (text: string) => assert.equal(validate(JSON.parse(text)), true, "SDK output does not match the recorded request schema");
 }
 
 interface Capture {
@@ -228,6 +245,7 @@ export async function attemptResponses(
   let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
   let replay: Awaited<ReturnType<typeof startReplayServer>> | undefined;
   try {
+    const config = loadConfig(row.tc.dir);
     const fixture = loadReplayFixture(row.tc);
     const inputs = replayInputFiles(row.tc.dir);
     const snapshots = parseRequestSnapshots(readFileSync(join(row.tc.dir, "expected-requests.jsonl"), "utf8"));
@@ -244,9 +262,11 @@ export async function attemptResponses(
       return { ...body, store: false } as Body;
     });
     const first = nativeBodies[0];
-    assert.equal(typeof first.model, "string");
-    const model = first.model as string;
-    assert.ok(nativeBodies.length === 1 || nativeBodies.length === 2, "expected one recorded turn or a tool continuation");
+    const model = config.model;
+    assert.equal(first.model, model);
+    const turns = config.stopWhenStepCount ?? 1;
+    assert.ok(turns === 1 || turns === 2, "expected one recorded turn or a tool continuation");
+    assert.equal(nativeBodies.length, turns, "recorded turns differ from the declaration");
     assert.ok(Array.isArray(first.input));
     const toolResult = nativeBodies[1] && (() => {
       const history = nativeBodies[1].input;
@@ -256,12 +276,7 @@ export async function attemptResponses(
       assert.equal(typeof output.output, "string");
       return output.output;
     })();
-    const format = first.text === undefined ? undefined : object(object(first.text).format);
-    if (format) {
-      assert.equal(format.type, "json_schema");
-      assert.equal(format.strict, true);
-    }
-    const validate = format && new Ajv().compile(object(format.schema) as AnySchema);
+    const validate = recordedStructuredValidator(first, config.responseFormat);
     replay = await startReplayServer("openai", undefined, (request, body) => {
       assert.ok(expectation, "unexpected native request outside a selected turn");
       checkResponsesReplayRequest(request, body, expectation.body, { host: new URL(replay!.url).host, credential: expectation.credential, caller: token });
@@ -324,7 +339,7 @@ export async function attemptResponses(
           const observation = observeResponses(capture, row.driver);
           observations.push(observation);
           if (mode === "mounted") assert.equal(capture.final.model, publicModel);
-          if (validate) assert.equal(validate(JSON.parse(capture.text)), true, "SDK output does not match the recorded request schema synchronously");
+          validate?.(capture.text);
           if (turn < nativeBodies.length - 1) {
             assert.ok(capture.call, "SDK did not observe the call required for continuation");
             assert.ok(Array.isArray(first.input));
