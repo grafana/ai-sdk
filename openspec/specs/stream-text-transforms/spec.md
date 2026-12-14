@@ -1,10 +1,10 @@
-# Spec Delta
+# stream-text-transforms Specification
 
 ## Purpose
 
 Allow callers to transform orchestrated streaming parts consistently across SDK results, history, callbacks, and client output.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Ordered opt-in transformation
 
@@ -23,6 +23,12 @@ Structured output, step and final results, subsequent model history, chunk callb
 
 - **WHEN** a local tool executes and a transform changes its final result
 - **THEN** the transformed value appears in the UI stream, chunk and step callbacks, recorded result, and next model prompt
+
+#### Scenario: A hosted tool error is rewritten
+
+- **WHEN** a transform rewrites a preliminary hosted-tool error and a final success follows for the same call
+- **THEN** the error remains preliminary and only the final success enters history
+- **AND** rewritten final hosted-tool errors retain the model-facing JSON error format
 
 #### Scenario: A tool executes before the first model call from an approval in input history
 

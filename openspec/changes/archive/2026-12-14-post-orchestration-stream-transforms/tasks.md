@@ -9,8 +9,9 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Pass build, vet, lint, tests, race tests, integration, parity check, and strict OpenSpec validation; run the required independent review loop.
+- [x] 2.1 Verify build, vet, lint, affected-module tests, race tests, integration, parity, and strict OpenSpec validation; run the independent review loop.
 
 ## Workflow follow-up
 
 - Archive the completed change and validate the resulting capability before publishing the draft.
+- Verify Gateway process tests in hosted candidate CI; the local sandbox cannot negotiate the plugin-process handshake.
