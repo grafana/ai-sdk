@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -211,38 +212,65 @@ func TestPreflightResponseStream(t *testing.T) {
 		assert.NotEmpty(t, apiErr.RequestBodyValues)
 	})
 
-	t.Run("returns after accepted grace and surfaces later error in stream", func(t *testing.T) {
-		items := make(chan responseStreamItem, 2)
-		accepted := unmarshalEvent(t, `{"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_1","status":"in_progress"}}`)
-		failed := unmarshalEvent(t, `{"type":"error","sequence_number":2,"message":"late failure","code":"rate_limit_error"}`)
-		items <- responseStreamItem{event: &accepted}
-		go func() {
-			time.Sleep(acceptedStreamErrorGrace + 25*time.Millisecond)
-			items <- responseStreamItem{event: &failed}
-			close(items)
-		}()
+	t.Run("named-only frames do not restart accepted grace", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			items := make(chan responseStreamItem, 2)
+			accepted := unmarshalEvent(t, `{"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_1","status":"in_progress"}}`)
+			failed := unmarshalEvent(t, `{"type":"error","sequence_number":2,"message":"late failure","code":"rate_limit_error"}`)
+			items <- responseStreamItem{event: &accepted}
+			go func() {
+				time.Sleep(acceptedStreamErrorGrace / 2)
+				items <- responseStreamItem{}
+				time.Sleep(acceptedStreamErrorGrace * 3 / 4)
+				items <- responseStreamItem{event: &failed}
+				close(items)
+			}()
 
-		buffered, err := preflightResponseStream(context.Background(), items, requestBody, nil)
-		require.NoError(t, err)
-		require.Len(t, buffered, 1)
+			start := time.Now()
+			buffered, err := preflightResponseStream(t.Context(), items, requestBody, nil)
+			require.NoError(t, err)
+			require.Len(t, buffered, 1)
+			assert.Equal(t, acceptedStreamErrorGrace, time.Since(start))
 
-		parts := make(chan provider.StreamPart, 8)
-		go func() {
-			defer close(parts)
-			consumeStream(context.Background(), items, buffered, parts, nil, buildResult{}, requestBody, nil, seqIDGen(), "openai", nil)
-		}()
-		var got []provider.StreamPart
-		for part := range parts {
-			got = append(got, part)
-		}
-		require.Len(t, got, 3)
-		assert.Equal(t, provider.PartStreamStart, got[0].Type)
-		assert.Equal(t, provider.PartError, got[1].Type)
-		require.NotNil(t, got[1].APICallError)
-		assert.Equal(t, 429, got[1].APICallError.StatusCode)
-		assert.Equal(t, provider.PartFinish, got[2].Type)
-		require.NotNil(t, got[2].FinishReason)
-		assert.Equal(t, provider.FinishReasonError, got[2].FinishReason.Unified)
+			parts := make(chan provider.StreamPart, 8)
+			go func() {
+				defer close(parts)
+				consumeStream(t.Context(), items, buffered, parts, nil, buildResult{}, requestBody, nil, seqIDGen(), "openai", nil)
+			}()
+			var got []provider.StreamPart
+			for part := range parts {
+				got = append(got, part)
+			}
+			require.Len(t, got, 3)
+			assert.Equal(t, provider.PartStreamStart, got[0].Type)
+			assert.Equal(t, provider.PartError, got[1].Type)
+			require.NotNil(t, got[1].APICallError)
+			assert.Equal(t, 429, got[1].APICallError.StatusCode)
+			assert.Equal(t, provider.PartFinish, got[2].Type)
+			require.NotNil(t, got[2].FinishReason)
+			assert.Equal(t, provider.FinishReasonError, got[2].FinishReason.Unified)
+		})
+	})
+
+	t.Run("parsed events restart accepted grace", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			items := make(chan responseStreamItem, 2)
+			accepted := unmarshalEvent(t, `{"type":"response.in_progress"}`)
+			ignored := unmarshalEvent(t, `{"type":"unknown_chunk"}`)
+			failed := unmarshalEvent(t, `{"type":"error","message":"busy","code":"rate_limit_error"}`)
+			items <- responseStreamItem{event: &accepted}
+			go func() {
+				time.Sleep(acceptedStreamErrorGrace / 2)
+				items <- responseStreamItem{event: &ignored}
+				time.Sleep(acceptedStreamErrorGrace * 3 / 4)
+				items <- responseStreamItem{event: &failed}
+				close(items)
+			}()
+			_, err := preflightResponseStream(t.Context(), items, requestBody, nil)
+			var apiErr *provider.APICallError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+		})
 	})
 
 	t.Run("response failed returns structured error", func(t *testing.T) {

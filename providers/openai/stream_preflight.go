@@ -115,11 +115,8 @@ func pumpResponseStream(ctx context.Context, response *http.Response, requestErr
 func preflightResponseStream(ctx context.Context, items <-chan responseStreamItem, requestBody responses.ResponseNewParams, response *http.Response) ([]responseStreamItem, error) {
 	var buffered []responseStreamItem
 	var frames, frameBytes int
-	accepted := false
-	if err := ctx.Err(); err != nil {
-		drainResponseStream(items)
-		return nil, err
-	}
+	var timer *time.Timer
+	var grace <-chan time.Time
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -130,39 +127,17 @@ func preflightResponseStream(ctx context.Context, items <-chan responseStreamIte
 			item responseStreamItem
 			ok   bool
 		)
-		if accepted {
-			timer := time.NewTimer(acceptedStreamErrorGrace)
-			select {
-			case item, ok = <-items:
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-			case <-timer.C:
-				if err := ctx.Err(); err != nil {
-					drainResponseStream(items)
-					return nil, err
-				}
-				return buffered, nil
-			case <-ctx.Done():
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
+		select {
+		case item, ok = <-items:
+		case <-grace:
+			if err := ctx.Err(); err != nil {
 				drainResponseStream(items)
-				return nil, ctx.Err()
+				return nil, err
 			}
-		} else {
-			select {
-			case item, ok = <-items:
-			case <-ctx.Done():
-				drainResponseStream(items)
-				return nil, ctx.Err()
-			}
+			return buffered, nil
+		case <-ctx.Done():
+			drainResponseStream(items)
+			return nil, ctx.Err()
 		}
 
 		if err := ctx.Err(); err != nil {
@@ -198,13 +173,19 @@ func preflightResponseStream(ctx context.Context, items <-chan responseStreamIte
 			continue
 		}
 		switch item.event.Type {
-		case "response.created":
 		case "response.in_progress":
-			accepted = true
-		case "response.failed", "error":
-		case "unknown_chunk":
+			if timer == nil {
+				timer = time.NewTimer(acceptedStreamErrorGrace)
+				defer timer.Stop()
+				grace = timer.C
+				continue
+			}
+		case "response.created", "response.failed", "error", "unknown_chunk":
 		default:
 			return buffered, nil
+		}
+		if timer != nil {
+			timer.Reset(acceptedStreamErrorGrace)
 		}
 	}
 }
