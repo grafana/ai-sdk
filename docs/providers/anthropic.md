@@ -140,6 +140,12 @@ Reasoning increases token usage and latency. Decide whether reasoning content
 should be forwarded to a frontend; UI streams include it by default unless
 configured otherwise.
 
+Anthropic replays signed and redacted reasoning from earlier assistant turns,
+but drops unsigned reasoning instead of sending an invalid thinking block.
+Set `SendReasoning: new(false)` to omit even authenticated reasoning from the
+next request. This does not stop the model from producing new reasoning or
+change what the UI displays.
+
 Some models always think and reject forced tool use. On `claude-sonnet-5-5`,
 disabled and budget-based thinking, a `required` tool choice, and a named tool
 choice all fail at the API. The provider rewrites them instead: root reasoning
@@ -167,11 +173,17 @@ tool's `ValidateInput` hook for action-specific argument checks before
 execution. Toolset acceptance on Vertex and Foundry has not been verified.
 The Bedrock Converse adapter does not support this toolset.
 
-Anthropic-specific options also cover effort, beta features, remote MCP servers,
-containers, task budgets, and tool streaming. Enable only options supported by
-the chosen model. Large-default-output unary calls need a context deadline or
-an explicit Anthropic request timeout; otherwise the underlying client may
-require streaming. See [Retry and timeout](../guides/retry-and-timeout.md).
+### Other request controls
+
+Anthropic-specific options also cover prompt caching, inference speed and
+placement, effort, beta features, remote MCP servers, containers, task budgets,
+and tool streaming. Enable only options supported by the chosen model and
+endpoint. Use an opaque user ID in request metadata, not an email address or
+other personal information.
+
+Large-default-output unary calls need a context deadline or an explicit
+Anthropic request timeout; otherwise the underlying client may require
+streaming. See [Retry and timeout](../guides/retry-and-timeout.md).
 
 When configuring remote MCP servers, use pointer fields to distinguish omitted
 authorization tokens and `enabled` from explicit empty strings or false. A

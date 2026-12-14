@@ -167,6 +167,7 @@ type providerCapabilities struct {
 	supportsNativeStructuredOutput bool
 	supportsStrictTools            bool
 	supportsDirectBetaFeatures     bool
+	allowCompatibleServiceTiers    bool
 }
 
 var (
@@ -177,6 +178,7 @@ var (
 	}
 	vertexProviderCapabilities = providerCapabilities{
 		supportsNativeStructuredOutput: true,
+		allowCompatibleServiceTiers:    true,
 	}
 )
 
@@ -202,7 +204,12 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 	if err != nil {
 		return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, fmt.Errorf("anthropic: invalid provider options: %w", err)
 	}
-	compaction, err := resolveCompactionRequest(anthropicOpts.Compaction, extractRawJSON(opts.ProviderOptions))
+	rawOptions := extractRawJSON(opts.ProviderOptions)
+	if err := validateRequestControls(anthropicOpts, rawOptions); err != nil {
+		return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, fmt.Errorf("anthropic: invalid provider options: %w", err)
+	}
+	anthropicOpts.ServiceTier = resolveServiceTierOption(anthropicOpts.ServiceTier, providerCaps, &warnings)
+	compaction, err := resolveCompactionRequest(anthropicOpts.Compaction, rawOptions)
 	if err != nil {
 		return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, fmt.Errorf("anthropic: invalid provider options: %w", err)
 	}
@@ -293,6 +300,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 	// in the message immediately after the `tool_use`.
 	blocks := groupIntoBlocks(opts.Prompt)
 	systemSet := false
+	sendReasoning := anthropicOpts.SendReasoning == nil || *anthropicOpts.SendReasoning
 	for blockIndex, block := range blocks {
 		switch block.kind {
 		case promptBlockKindSystem:
@@ -394,7 +402,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 				if slices.ContainsFunc(parts, isEmptyText) {
 					parts = slices.DeleteFunc(slices.Clone(parts), isEmptyText)
 				}
-				converted := convertAssistantContent(v, mapping, parts, msg.ProviderOptions, mcpToolUseIDs, &warnings)
+				converted := convertAssistantContent(v, mapping, parts, msg.ProviderOptions, mcpToolUseIDs, &warnings, sendReasoning)
 				isFinalAssistantText := blockIndex == len(blocks)-1 &&
 					messageIndex == len(block.messages)-1 &&
 					len(parts) > 0 &&
@@ -474,14 +482,16 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 	// AnthropicOptions but effort is not, we still derive effort from the
 	// top-level reasoning hint. Mirrors upstream
 	// anthropic-language-model.ts:390-413.
-	if opts.Reasoning != provider.ReasoningProviderDefault && !hasProviderEffort(opts.ProviderOptions) {
+	if opts.Reasoning != provider.ReasoningProviderDefault && anthropicOpts.Effort == "" {
 		rc := resolveReasoningConfig(modelID, opts.Reasoning, caps, &warnings)
 		if rc != nil {
-			providerThinking := providerThinkingType(opts.ProviderOptions)
-			applyReasoningConfigWithProviderHints(&p, rc, providerThinking)
+			if anthropicOpts.Thinking == nil {
+				applyThinkingOption(&p, rc.thinking)
+			}
 			// The effort caps below read anthropicOpts.Effort, so the derived
 			// effort has to go through them as well.
-			if providerThinking != ThinkingDisabled {
+			if anthropicOpts.Thinking == nil || anthropicOpts.Thinking.Type != ThinkingDisabled {
+				p.OutputConfig.Effort = anthropic.BetaOutputConfigEffort(rc.effort)
 				anthropicOpts.Effort = rc.effort
 			}
 		}
@@ -588,6 +598,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 
 	applyFallbacks(&p, anthropicOpts.Fallbacks, providerCaps, &br, &warnings)
 	applyProviderOptions(&p, anthropicOpts, hasAnthropicOpts, opts.Tools, &warnings)
+	applyRequestControls(&p, anthropicOpts)
 	// When a fallback widens a restricted choice, disable connectors on this
 	// request so they cannot reintroduce unselected tools. Leave caller
 	// allowlists unchanged.
@@ -897,12 +908,12 @@ func convertUserContent(
 		isLast := i == len(parts)-1
 		switch p.Type {
 		case provider.ContentPartTypeText:
-			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true)
+			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast)
 			blocks = append(blocks, anthropic.BetaContentBlockParamUnion{
 				OfText: &anthropic.BetaTextBlockParam{Text: p.Text, CacheControl: cc},
 			})
 		case provider.ContentPartTypeFile:
-			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true)
+			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast)
 			if p.Data != nil && len(p.Data.Reference) > 0 {
 				fileID, err := resolveAnthropicFileID(p.Data.Reference)
 				if err != nil {
@@ -1175,13 +1186,13 @@ func isEmptyText(part provider.ContentPart) bool {
 	return part.Type == provider.ContentPartTypeText && part.Text == ""
 }
 
-func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, parts []provider.ContentPart, msgOpts provider.ProviderOptions, mcpToolUseIDs map[string]bool, warnings *[]provider.Warning) []anthropic.BetaContentBlockParamUnion {
+func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, parts []provider.ContentPart, msgOpts provider.ProviderOptions, mcpToolUseIDs map[string]bool, warnings *[]provider.Warning, sendReasoning bool) []anthropic.BetaContentBlockParamUnion {
 	var blocks []anthropic.BetaContentBlockParamUnion
 	for i, p := range parts {
 		isLast := i == len(parts)-1
 		switch p.Type {
 		case provider.ContentPartTypeText:
-			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true)
+			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast)
 			if signature, compaction := compactionReplayMetadata(p.ProviderOptions); compaction {
 				block := &anthropic.BetaCompactionBlockParam{
 					Content:      anthropic.String(p.Text),
@@ -1201,16 +1212,15 @@ func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, 
 				})
 			}
 		case provider.ContentPartTypeReasoning:
-			v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, false)
-			// Mirror upstream convert-to-anthropic-prompt.ts:512-545:
-			// signature -> thinking block, otherwise redactedData ->
-			// redacted_thinking block. Bare text reasoning still goes through
-			// as a thinking block for backwards compatibility with providers
-			// that don't surface a signature.
+			if !sendReasoning {
+				*warnings = append(*warnings, provider.Warning{Type: provider.WarnOther, Message: "sending reasoning content is disabled for this model"})
+				continue
+			}
 			sig := extractSignature(p.ProviderOptions)
 			redacted := extractRedactedData(p.ProviderOptions)
 			switch {
 			case sig != nil:
+				v.getCacheControl(p.ProviderOptions, false)
 				blocks = append(blocks, anthropic.BetaContentBlockParamUnion{
 					OfThinking: &anthropic.BetaThinkingBlockParam{
 						Thinking:  p.Text,
@@ -1218,20 +1228,17 @@ func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, 
 					},
 				})
 			case redacted != nil:
+				v.getCacheControl(p.ProviderOptions, false)
 				blocks = append(blocks, anthropic.BetaContentBlockParamUnion{
 					OfRedactedThinking: &anthropic.BetaRedactedThinkingBlockParam{
 						Data: *redacted,
 					},
 				})
-			case p.Text != "":
-				blocks = append(blocks, anthropic.BetaContentBlockParamUnion{
-					OfThinking: &anthropic.BetaThinkingBlockParam{
-						Thinking: p.Text,
-					},
-				})
+			default:
+				*warnings = append(*warnings, provider.Warning{Type: provider.WarnOther, Message: "unsupported reasoning metadata"})
 			}
 		case provider.ContentPartTypeToolCall:
-			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true)
+			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast)
 			if p.ProviderExecuted && isMCPToolUse(p.ProviderOptions) {
 				mcpToolUseIDs[p.ToolCallID] = true
 				serverName, ok := extractMCPServerName(p.ProviderOptions)
@@ -1292,7 +1299,7 @@ func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, 
 				blocks = append(blocks, anthropic.BetaContentBlockParamUnion{OfToolUse: &block})
 			}
 		case provider.ContentPartTypeToolResult:
-			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true)
+			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast)
 			block := convertProviderExecutedToolResult(p, mapping, cc, mcpToolUseIDs, warnings)
 			if block != nil {
 				if caller, ok := extractCallerMetadata(p.ProviderOptions); ok {
@@ -2922,35 +2929,6 @@ func hasCodeExecutionTool(tools []provider.Tool) bool {
 		}
 	}
 	return false
-}
-
-func applyThinkingOption(p *anthropic.BetaMessageNewParams, thinking *ThinkingConfig) {
-	if thinking != nil {
-		switch thinking.Type {
-		case ThinkingEnabled:
-			p.Thinking = anthropic.BetaThinkingConfigParamUnion{
-				OfEnabled: &anthropic.BetaThinkingConfigEnabledParam{
-					BudgetTokens: int64(thinking.BudgetTokens),
-				},
-			}
-		case ThinkingDisabled:
-			p.Thinking = anthropic.BetaThinkingConfigParamUnion{
-				OfDisabled: &anthropic.BetaThinkingConfigDisabledParam{},
-			}
-		case ThinkingBetweenTools:
-			p.Thinking = anthropic.BetaThinkingConfigParamUnion{
-				OfBetweenTools: &anthropic.BetaThinkingConfigBetweenToolsParam{},
-			}
-		case ThinkingAdaptive:
-			adaptive := &anthropic.BetaThinkingConfigAdaptiveParam{}
-			if thinking.Display != "" {
-				adaptive.Display = anthropic.BetaThinkingConfigAdaptiveDisplay(thinking.Display)
-			}
-			p.Thinking = anthropic.BetaThinkingConfigParamUnion{
-				OfAdaptive: adaptive,
-			}
-		}
-	}
 }
 
 func applyProviderOptions(p *anthropic.BetaMessageNewParams, ao AnthropicOptions, ok bool, tools []provider.Tool, warnings *[]provider.Warning) {

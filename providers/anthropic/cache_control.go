@@ -50,12 +50,12 @@ func (v *cacheControlValidator) getCacheControl(opts provider.ProviderOptions, c
 	return param
 }
 
-func (v *cacheControlValidator) resolveCacheControl(partOpts, msgOpts provider.ProviderOptions, isLast, canCache bool) anthropic.BetaCacheControlEphemeralParam {
+func (v *cacheControlValidator) resolveCacheControl(partOpts, msgOpts provider.ProviderOptions, isLast bool) anthropic.BetaCacheControlEphemeralParam {
 	if extractCacheControl(partOpts) != nil {
-		return v.getCacheControl(partOpts, canCache)
+		return v.getCacheControl(partOpts, true)
 	}
 	if isLast {
-		return v.getCacheControl(msgOpts, canCache)
+		return v.getCacheControl(msgOpts, true)
 	}
 	return anthropic.BetaCacheControlEphemeralParam{}
 }
@@ -64,7 +64,7 @@ func (v *cacheControlValidator) resolveToolResultCacheControl(p provider.Content
 	if extractCacheControl(p.ProviderOptions) != nil {
 		return v.getCacheControl(p.ProviderOptions, true)
 	}
-	return v.resolveCacheControl(toolResultOutputProviderOptions(p.Output), msgOpts, isLast, true)
+	return v.resolveCacheControl(toolResultOutputProviderOptions(p.Output), msgOpts, isLast)
 }
 
 func toolResultOutputProviderOptions(output *provider.ToolResultOutput) provider.ProviderOptions {

@@ -775,5 +775,73 @@
         ]
       }
     ]
+  },
+  {
+    "name": "request-controls",
+    "description": "SYNTHETIC: global caching coexists with content caching; fast mode, admission, geography and empty user ID are forwarded.",
+    "providerOptions": {
+      "anthropic": {
+        "cacheControl": { "type": "ephemeral", "ttl": "1h" },
+        "metadata": { "userId": "" },
+        "speed": "fast",
+        "serviceTier": "standard_only",
+        "inferenceGeo": "us"
+      }
+    },
+    "prompt": [
+      { "role": "user", "content": [{ "type": "text", "text": "Hello", "providerOptions": { "anthropic": { "cacheControl": { "type": "ephemeral", "ttl": "5m" } } } }] }
+    ]
+  },
+  {
+    "name": "request-controls-standard-speed",
+    "description": "SYNTHETIC: standard speed adds no beta; empty metadata is omitted and an incompatible tier is warned and omitted.",
+    "providerOptions": {
+      "anthropic": {
+        "metadata": {},
+        "speed": "standard",
+        "serviceTier": "priority",
+        "inferenceGeo": "global"
+      }
+    },
+    "prompt": [
+      { "role": "user", "content": [{ "type": "text", "text": "Hello" }] }
+    ]
+  },
+  {
+    "name": "request-controls-reasoning-replay-disabled",
+    "description": "SYNTHETIC: reasoning replay and new thinking are independently controlled.",
+    "providerOptions": {
+      "anthropic": {
+        "sendReasoning": false,
+        "serviceTier": "priority",
+        "thinking": { "type": "adaptive", "display": "updates", "blockBinding": { "prefixMismatchBehavior": "drop_block" } }
+      }
+    },
+    "prompt": [
+      { "role": "user", "content": [{ "type": "text", "text": "Hello" }] },
+      { "role": "assistant", "content": [
+        { "type": "reasoning", "text": "signed thought", "providerOptions": { "anthropic": { "signature": "signature" } } },
+        { "type": "reasoning", "text": "", "providerOptions": { "anthropic": { "redactedData": "encrypted" } } },
+        { "type": "text", "text": "Hello to you" }
+      ] },
+      { "role": "user", "content": [{ "type": "text", "text": "Again" }] }
+    ]
+  },
+  {
+    "name": "request-controls-binding-only",
+    "description": "SYNTHETIC: binding-only requests omit thinking mode and replay only authenticated reasoning by default.",
+    "providerOptions": {
+      "anthropic": { "thinking": { "blockBinding": { "prefixMismatchBehavior": "error" } } }
+    },
+    "prompt": [
+      { "role": "user", "content": [{ "type": "text", "text": "Hello" }] },
+      { "role": "assistant", "content": [
+        { "type": "reasoning", "text": "unverified thought" },
+        { "type": "reasoning", "text": "signed thought", "providerOptions": { "anthropic": { "signature": "signature" } } },
+        { "type": "reasoning", "text": "", "providerOptions": { "anthropic": { "redactedData": "encrypted" } } },
+        { "type": "text", "text": "Hello to you" }
+      ] },
+      { "role": "user", "content": [{ "type": "text", "text": "Again" }] }
+    ]
   }
 ]

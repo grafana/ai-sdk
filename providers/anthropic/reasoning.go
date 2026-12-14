@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -119,62 +118,4 @@ func mapReasoningToBudget(reasoning provider.ReasoningEffort, maxOutputTokens in
 		budget = maxOutputTokens
 	}
 	return budget
-}
-
-// hasProviderEffort reports whether AnthropicOptions explicitly set Effort.
-// Used to gate top-level Reasoning -> effort fallback so that provider-level
-// effort takes precedence; thinking-only provider options still allow
-// top-level reasoning to fill in the effort.
-func hasProviderEffort(opts provider.ProviderOptions) bool {
-	ao, ok, err := provider.ResolveOption[AnthropicOptions](opts, "anthropic")
-	if err != nil || !ok {
-		return false
-	}
-	return ao.Effort != ""
-}
-
-// providerThinkingType returns the ThinkingType set on AnthropicOptions, or
-// the empty string if unset. Used to honor upstream's "do not derive effort
-// when provider thinking is disabled" rule (anthropic-language-model.ts:408).
-func providerThinkingType(opts provider.ProviderOptions) ThinkingType {
-	ao, ok, err := provider.ResolveOption[AnthropicOptions](opts, "anthropic")
-	if err != nil || !ok || ao.Thinking == nil {
-		return ""
-	}
-	return ao.Thinking.Type
-}
-
-// applyReasoningConfigWithProviderHints applies a reasoning-derived config to
-// p, honoring the rule that effort is not derived when provider options
-// already set thinking to "disabled" (mirrors upstream
-// anthropic-language-model.ts:406-411). Thinking is only applied when the
-// provider has not set thinking at all.
-func applyReasoningConfigWithProviderHints(p *anthropic.BetaMessageNewParams, rc *reasoningConfig, providerThinking ThinkingType) {
-	if rc.thinking != nil && providerThinking == "" {
-		switch rc.thinking.Type {
-		case ThinkingEnabled:
-			p.Thinking = anthropic.BetaThinkingConfigParamUnion{
-				OfEnabled: &anthropic.BetaThinkingConfigEnabledParam{
-					BudgetTokens: int64(rc.thinking.BudgetTokens),
-				},
-			}
-		case ThinkingDisabled:
-			p.Thinking = anthropic.BetaThinkingConfigParamUnion{
-				OfDisabled: &anthropic.BetaThinkingConfigDisabledParam{},
-			}
-		case ThinkingBetweenTools:
-			p.Thinking = anthropic.BetaThinkingConfigParamUnion{
-				OfBetweenTools: &anthropic.BetaThinkingConfigBetweenToolsParam{},
-			}
-		case ThinkingAdaptive:
-			p.Thinking = anthropic.BetaThinkingConfigParamUnion{
-				OfAdaptive: &anthropic.BetaThinkingConfigAdaptiveParam{
-					Display: anthropic.BetaThinkingConfigAdaptiveDisplay(rc.thinking.Display),
-				},
-			}
-		}
-	}
-	if rc.effort != "" && providerThinking != ThinkingDisabled {
-		p.OutputConfig.Effort = anthropic.BetaOutputConfigEffort(rc.effort)
-	}
 }

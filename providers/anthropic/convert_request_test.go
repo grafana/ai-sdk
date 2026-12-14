@@ -1224,10 +1224,12 @@ func TestBuildParams_AssistantWithMappedProviderToolCall(t *testing.T) {
 }
 
 func TestBuildParams_AssistantWithReasoning(t *testing.T) {
+	part := provider.ReasoningPart("thinking...")
+	part.ProviderOptions = makeProviderOpts(`{"signature":"opaque"}`)
 	opts := provider.CallOptions{
 		Prompt: []provider.Message{
 			provider.NewAssistantMessage(
-				provider.ReasoningPart("thinking..."),
+				part,
 				provider.TextPart("answer"),
 			),
 		},
@@ -3148,7 +3150,7 @@ func TestBuildParams_ToolResultIsError(t *testing.T) {
 }
 
 func TestBuildParams_ReasoningBlockNonCacheable(t *testing.T) {
-	ccOpts := makeProviderOpts(`{"cacheControl": {"type": "ephemeral"}}`)
+	ccOpts := makeProviderOpts(`{"signature":"opaque","cacheControl":{"type":"ephemeral"}}`)
 	opts := provider.CallOptions{
 		Prompt: []provider.Message{
 			provider.NewAssistantMessage(
@@ -5222,7 +5224,7 @@ func TestConvertAssistantContent_ProviderExecutedToolCalls(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		require.Len(t, blocks, 1)
 		require.NotNil(t, blocks[0].OfServerToolUse)
 		assert.Equal(t, "srv-1", blocks[0].OfServerToolUse.ID)
@@ -5240,7 +5242,7 @@ func TestConvertAssistantContent_ProviderExecutedToolCalls(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		require.Len(t, blocks, 1)
 		require.NotNil(t, blocks[0].OfServerToolUse)
 		assert.Equal(t, sdk.BetaServerToolUseBlockParamNameCodeExecution, blocks[0].OfServerToolUse.Name)
@@ -5256,7 +5258,7 @@ func TestConvertAssistantContent_ProviderExecutedToolCalls(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		require.Len(t, blocks, 1)
 		require.NotNil(t, blocks[0].OfServerToolUse)
 		assert.Equal(t, sdk.BetaServerToolUseBlockParamName("text_editor_code_execution"), blocks[0].OfServerToolUse.Name)
@@ -5278,7 +5280,7 @@ func TestConvertAssistantContent_ProviderExecutedToolCalls(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		require.Len(t, blocks, 1)
 		require.NotNil(t, blocks[0].OfServerToolUse)
 		assert.Equal(t, sdk.BetaServerToolUseBlockParamNameCodeExecution, blocks[0].OfServerToolUse.Name)
@@ -5299,7 +5301,7 @@ func TestConvertAssistantContent_ProviderExecutedToolCalls(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		require.Len(t, blocks, 1)
 		require.NotNil(t, blocks[0].OfServerToolUse)
 		assert.Equal(t, sdk.BetaServerToolUseBlockParamNameToolSearchToolRegex, blocks[0].OfServerToolUse.Name)
@@ -5315,7 +5317,7 @@ func TestConvertAssistantContent_ProviderExecutedToolCalls(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		assert.Empty(t, blocks)
 		require.Len(t, warnings, 1)
 		assert.Contains(t, warnings[0].Message, "unknown_tool")
@@ -5326,7 +5328,7 @@ func TestConvertAssistantContent_ProviderExecutedToolCalls(t *testing.T) {
 			provider.ToolCallPart("tc-1", "my_func", json.RawMessage(`{}`)),
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		require.Len(t, blocks, 1)
 		require.NotNil(t, blocks[0].OfToolUse)
 		assert.Equal(t, "tc-1", blocks[0].OfToolUse.ID)
@@ -5342,7 +5344,7 @@ func TestConvertAssistantContent_ProviderExecutedToolCalls(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		require.Len(t, blocks, 1)
 		require.NotNil(t, blocks[0].OfToolUse)
 		require.NotNil(t, blocks[0].OfToolUse.Caller.OfCodeExecution20250825)
@@ -5362,7 +5364,7 @@ func TestConvertAssistantContent_ProviderExecutedToolCalls(t *testing.T) {
 		}
 		localMCPIDs := map[string]bool{}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, localMCPIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, localMCPIDs, &warnings, true)
 		require.Len(t, blocks, 1)
 		require.NotNil(t, blocks[0].OfMCPToolUse, "should emit mcp_tool_use, not server_tool_use")
 		assert.Equal(t, "mcp-1", blocks[0].OfMCPToolUse.ID)
@@ -5390,7 +5392,7 @@ func TestConvertAssistantContent_InlineToolResults(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		require.Len(t, blocks, 1)
 		require.NotNil(t, blocks[0].OfWebSearchToolResult)
 		assert.Equal(t, "srv-1", blocks[0].OfWebSearchToolResult.ToolUseID)
@@ -5414,7 +5416,7 @@ func TestConvertAssistantContent_InlineToolResults(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		require.Len(t, blocks, 1)
 		require.NotNil(t, blocks[0].OfBashCodeExecutionToolResult)
 		content := blocks[0].OfBashCodeExecutionToolResult.Content
@@ -5435,7 +5437,7 @@ func TestConvertAssistantContent_InlineToolResults(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		require.Len(t, blocks, 1)
 		encoded, err := json.Marshal(blocks[0])
 		require.NoError(t, err)
@@ -5454,7 +5456,7 @@ func TestConvertAssistantContent_InlineToolResults(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		assert.Empty(t, blocks)
 		require.Len(t, warnings, 1)
 		assert.Contains(t, warnings[0].Message, "missing content")
@@ -5472,7 +5474,7 @@ func TestConvertAssistantContent_InlineToolResults(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		require.Len(t, blocks, 1)
 		require.NotNil(t, blocks[0].OfWebSearchToolResult)
 		results := blocks[0].OfWebSearchToolResult.Content.OfResultBlock
@@ -5506,7 +5508,7 @@ func TestConvertAssistantContent_InlineToolResults(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		require.Len(t, blocks, 1)
 		require.NotNil(t, blocks[0].OfCodeExecutionToolResult)
 		assert.Equal(t, "srv-2", blocks[0].OfCodeExecutionToolResult.ToolUseID)
@@ -5521,7 +5523,7 @@ func TestConvertAssistantContent_InlineToolResults(t *testing.T) {
 			}),
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDsLocal, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDsLocal, &warnings, true)
 		require.Len(t, blocks, 1)
 		require.NotNil(t, blocks[0].OfMCPToolResult)
 		assert.Equal(t, "mcp-1", blocks[0].OfMCPToolResult.ToolUseID)
@@ -5539,7 +5541,7 @@ func TestConvertAssistantContent_InlineToolResults(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		require.Len(t, blocks, 1)
 		require.NotNil(t, blocks[0].OfToolSearchToolResult)
 		assert.Equal(t, "srv-3", blocks[0].OfToolSearchToolResult.ToolUseID)
@@ -5574,7 +5576,7 @@ func TestConvertAssistantContent_InlineToolResults(t *testing.T) {
 					},
 				}
 				warnings = nil
-				blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+				blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 				require.Len(t, blocks, 1)
 				require.NotNil(t, blocks[0].OfToolSearchToolResult)
 				assert.Empty(t, warnings)
@@ -5601,7 +5603,7 @@ func TestConvertAssistantContent_InlineToolResults(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		require.Len(t, blocks, 1)
 		require.NotNil(t, blocks[0].OfWebFetchToolResult)
 		assert.Equal(t, "srv-wf-1", blocks[0].OfWebFetchToolResult.ToolUseID)
@@ -5626,7 +5628,7 @@ func TestConvertAssistantContent_InlineToolResults(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		require.Len(t, blocks, 1)
 		require.NotNil(t, blocks[0].OfWebFetchToolResult)
 		assert.Equal(t, "srv-wf-2", blocks[0].OfWebFetchToolResult.ToolUseID)
@@ -5644,7 +5646,7 @@ func TestConvertAssistantContent_InlineToolResults(t *testing.T) {
 			},
 		}
 		warnings = nil
-		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings)
+		blocks := convertAssistantContent(v, mapping, parts, nil, mcpIDs, &warnings, true)
 		assert.Empty(t, blocks)
 		require.Len(t, warnings, 1)
 		assert.Contains(t, warnings[0].Message, "unknown_tool")

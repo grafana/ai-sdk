@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAnthropic } from "@ai-sdk/anthropic";
+import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { normalizeRequestSnapshot, type RequestSnapshot } from "./common.mts";
 import { withReplayServer } from "./replay-server.mts";
 
@@ -19,7 +20,12 @@ const RESPONSE = {
   usage: { input_tokens: 1, output_tokens: 1 },
 };
 
-type SyntheticCase = { name: string; description: string; prompt: unknown[] };
+type SyntheticCase = {
+  name: string;
+  description: string;
+  prompt: unknown[];
+  providerOptions?: LanguageModelV4CallOptions["providerOptions"];
+};
 
 async function generateCase(tc: SyntheticCase): Promise<Record<string, unknown>> {
   let request: RequestSnapshot | undefined;
@@ -28,7 +34,11 @@ async function generateCase(tc: SyntheticCase): Promise<Record<string, unknown>>
     { "Content-Type": "application/json" },
     async port => {
       const model = createAnthropic({ baseURL: `http://127.0.0.1:${port}/v1`, apiKey: "test-api-key" })(MODEL_ID) as any;
-      const result = await model.doGenerate({ prompt: tc.prompt, maxOutputTokens: MAX_OUTPUT_TOKENS });
+      const result = await model.doGenerate({
+        prompt: tc.prompt,
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        providerOptions: tc.providerOptions,
+      });
       if (!request) throw new Error(`no request captured for ${tc.name}`);
       return { name: tc.name, request, warnings: result.warnings };
     },
