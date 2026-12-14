@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -151,6 +152,28 @@ func promptToolOutputs(messages []provider.Message) map[string]*provider.ToolRes
 }
 
 func TestToolResults_MixedContentKinds(t *testing.T) {
+	t.Run("default", func(t *testing.T) { testToolResultsMixedContentKinds(t, provider.ToolOutputErrorJSON) })
+	t.Run("identity transform", func(t *testing.T) {
+		testToolResultsMixedContentKinds(t, provider.ToolOutputErrorJSON, WithStreamTransforms(func(StreamTextTransformOptions) StreamTextTransformer {
+			return StreamTextTransformer{}
+		}))
+	})
+	t.Run("wrapped hosted error", func(t *testing.T) {
+		testToolResultsMixedContentKinds(t, provider.ToolOutputErrorText, WithStreamTransforms(func(StreamTextTransformOptions) StreamTextTransformer {
+			return StreamTextTransformer{Transform: func(_ context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
+				if toolErr, ok := part.(StreamToolError); ok && toolErr.ToolCallID == "hosted-error" {
+					toolErr.Error = fmt.Errorf("rewritten: %w", toolErr.Error)
+					part = toolErr
+				}
+				emit(part)
+				return nil
+			}}
+		}))
+	})
+}
+
+func testToolResultsMixedContentKinds(t *testing.T, hostedErrorType provider.ToolResultOutputType, opts ...StreamOption) {
+	t.Helper()
 	call := func(id, name string, hosted bool) provider.StreamPart {
 		return provider.StreamPart{Type: provider.PartToolCall, ToolCallID: id, ToolName: name, Input: `{}`, ProviderExecuted: hosted}
 	}
@@ -172,6 +195,7 @@ func TestToolResults_MixedContentKinds(t *testing.T) {
 				call("hosted-preview", "hosted", true),
 				providerResult("hosted-preview", false, true),
 				providerResult("hosted-error", true, false),
+				providerResult("hosted-ok", true, true),
 				providerResult("hosted-ok", false, false),
 				provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonToolCalls}},
 			)}, nil
@@ -179,7 +203,7 @@ func TestToolResults_MixedContentKinds(t *testing.T) {
 		nextPrompt = opts.Prompt
 		return &provider.StreamResult{Stream: textStreamParts("Recovered")}, nil
 	}
-	result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("lookup")), WithStopWhen(StepCountIs(2)),
+	opts = append(opts, WithModelMessages(provider.UserText("lookup")), WithStopWhen(StepCountIs(2)),
 		WithTools(ToolSet{
 			"ordinary": {
 				Execute: func(context.Context, json.RawMessage, ToolExecutionOptions) (json.RawMessage, error) {
@@ -194,10 +218,17 @@ func TestToolResults_MixedContentKinds(t *testing.T) {
 				return nil, nil
 			}},
 		}), WithToolApproval(ToolApprovalMap{"denied": ApprovalPolicy(ToolApprovalDenied, "not authorized")}))
-	for range result.FullStream() {
-	}
+	result := StreamText(t.Context(), model, opts...)
+	parts := collectLifecycleParts(result)
 	require.NoError(t, result.Err())
 	assert.Equal(t, "Recovered", result.Text())
+	var sawHostedPreviewError bool
+	for _, part := range parts {
+		if toolErr, ok := part.(StreamToolError); ok && toolErr.ToolCallID == "hosted-ok" {
+			sawHostedPreviewError = true
+		}
+	}
+	assert.True(t, sawHostedPreviewError)
 	steps := result.Steps()
 	require.Len(t, steps, 2)
 	assert.Equal(t, []string{"ordinary", "hosted-ok"}, toolResultIDs(steps[0].ToolResults))
@@ -214,9 +245,21 @@ func TestToolResults_MixedContentKinds(t *testing.T) {
 	require.Contains(t, outputs, "denied")
 	assert.Equal(t, provider.ToolOutputExecutionDenied, outputs["denied"].Type)
 	require.Contains(t, outputs, "hosted-error")
-	assert.Equal(t, provider.ToolOutputErrorJSON, outputs["hosted-error"].Type)
+	assert.Equal(t, hostedErrorType, outputs["hosted-error"].Type)
+	if hostedErrorType == provider.ToolOutputErrorText {
+		assert.Contains(t, outputs["hosted-error"].Text, "rewritten:")
+	}
 	assert.NotContains(t, outputs, "hosted-preview")
 	assert.Contains(t, outputs, "hosted-ok")
+	var hostedFinalResults int
+	for _, msg := range nextPrompt {
+		for _, part := range msg.Content {
+			if part.Type == provider.ContentPartTypeToolResult && part.ToolCallID == "hosted-ok" {
+				hostedFinalResults++
+			}
+		}
+	}
+	assert.Equal(t, 1, hostedFinalResults)
 	require.Contains(t, outputs, "ordinary")
 	assert.Equal(t, "reported by application", outputs["ordinary"].Text)
 }

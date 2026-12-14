@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -269,6 +270,7 @@ func (a *ToolLoopAgent) Generate(ctx context.Context, opts ...AgentGenerateOptio
 	cfg := mergeStreamConfig(settingsCfg, callCfg)
 	cfg.onChunk = nil
 	cfg.onAbort = nil
+	cfg.transforms = nil
 	cfg.includeRawChunks = false
 	cfg.parseOutputOnAllFinishes = false
 	cfg.providerExecutedDenialResults = true
@@ -336,6 +338,7 @@ func mergeStreamConfig(settings *streamConfig, call *streamConfig) *streamConfig
 	if call.onAbort != nil {
 		cfg.onAbort = mergeCallbacks1(cfg.onAbort, call.onAbort)
 	}
+	cfg.transforms = append(cfg.transforms, call.transforms...)
 	if call.includeRawChunks {
 		cfg.includeRawChunks = true
 	}
@@ -487,6 +490,7 @@ func cloneStreamConfig(src *streamConfig) *streamConfig {
 		baseConfig:               base,
 		onChunk:                  src.onChunk,
 		onAbort:                  src.onAbort,
+		transforms:               slices.Clone(src.transforms),
 		includeRawChunks:         src.includeRawChunks,
 		parseOutputOnAllFinishes: src.parseOutputOnAllFinishes,
 	}

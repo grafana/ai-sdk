@@ -1,0 +1,104 @@
+import { parseJsonEventStream } from "@ai-sdk/provider-utils";
+import { readUIMessageStream, smoothStream, streamText, tool, jsonSchema, uiMessageChunkSchema, type TextStreamPart, type UIMessage, type UIMessageChunk } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
+import { describe, expect, it } from "vitest";
+import { fetchScenario } from "./helpers.js";
+
+async function assemble(body: ReadableStream<Uint8Array>) {
+  const chunks: UIMessageChunk[] = [];
+  for await (const parsed of parseJsonEventStream({ stream: body, schema: uiMessageChunkSchema })) {
+    if (!parsed.success) throw parsed.error;
+    chunks.push(parsed.value);
+  }
+  let message: UIMessage | undefined;
+  for await (const next of readUIMessageStream({
+    stream: new ReadableStream<UIMessageChunk>({
+      start(controller) {
+        chunks.forEach(chunk => controller.enqueue(chunk));
+        controller.close();
+      },
+    }),
+    terminateOnError: true,
+  })) message = next;
+  return { chunks, parts: message?.parts };
+}
+
+function assertTransformedMessage({ chunks, parts }: Awaited<ReturnType<typeof assemble>>) {
+  expect(chunks.slice(-2).map(c => c.type)).toEqual(["finish-step", "finish"]);
+  expect(chunks.filter(c => c.type === "text-delta")).toEqual([{ type: "text-delta", id: "text-1", delta: "CHECKING " }]);
+  expect(chunks.filter(c => c.type === "tool-output-available")).toEqual([
+    expect.objectContaining({ type: "tool-output-available", toolCallId: "local-1", output: { status: "redacted" } }),
+  ]);
+  expect(parts).toEqual([
+    { type: "step-start" },
+    expect.objectContaining({ type: "text", state: "done", text: "CHECKING " }),
+    expect.objectContaining({ type: "tool-lookup", toolCallId: "local-1", state: "output-available", output: { status: "redacted" } }),
+  ]);
+}
+
+describe("post-orchestration stream transforms", () => {
+  it("assembles transformed text and local tool output from Go", async () => {
+    const response = await fetchScenario("stream-transforms");
+    expect(response.status).toBe(200);
+    assertTransformedMessage(await assemble(response.body!));
+  });
+
+  it("assembles a stopped prefix when the transform supplies terminal parts", async () => {
+    const response = await fetchScenario("stream-transform-stop");
+    expect(response.status).toBe(200);
+    const { chunks, parts } = await assemble(response.body!);
+    expect(chunks.slice(-3)).toEqual([
+      { type: "text-end", id: "text-1" },
+      { type: "finish-step" },
+      { type: "finish", finishReason: "stop" },
+    ]);
+    expect(parts).toEqual([{ type: "step-start" }, { type: "text", state: "done", text: "checking " }]);
+  });
+
+  it("assembles the same content with the registered TypeScript SDK", async () => {
+    const tools = {
+      lookup: tool({ inputSchema: jsonSchema({ type: "object" }), execute: () => ({ status: "secret" }) }),
+    };
+    const result = streamText({
+      model: new MockLanguageModelV4({
+        doStream: {
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "text-start", id: "text-1" });
+              controller.enqueue({ type: "text-delta", id: "text-1", delta: "checking " });
+              controller.enqueue({ type: "text-delta", id: "text-1", delta: "secret" });
+              controller.enqueue({ type: "text-end", id: "text-1" });
+              controller.enqueue({ type: "tool-call", toolCallId: "local-1", toolName: "lookup", input: "{}" });
+              controller.enqueue({
+                type: "finish",
+                finishReason: { unified: "tool-calls", raw: undefined },
+                usage: {
+                  inputTokens: { total: undefined, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
+                  outputTokens: { total: undefined, text: undefined, reasoning: undefined },
+                },
+              });
+              controller.close();
+            },
+          }),
+        },
+      }),
+      prompt: "Look up data.",
+      tools,
+      experimental_transform: [
+        () => new TransformStream<TextStreamPart<typeof tools>, TextStreamPart<typeof tools>>({
+          transform(part, controller) {
+            if (part.type === "text-delta") {
+              if (part.text !== "secret") controller.enqueue({ ...part, text: part.text.toUpperCase() });
+            } else if (part.type === "tool-result" && part.dynamic !== true) {
+              controller.enqueue({ ...part, output: { status: "redacted" } });
+            } else {
+              controller.enqueue(part);
+            }
+          },
+        }),
+        smoothStream({ delayInMs: null }),
+      ],
+    });
+    assertTransformedMessage(await assemble(result.toUIMessageStreamResponse().body!));
+  });
+});

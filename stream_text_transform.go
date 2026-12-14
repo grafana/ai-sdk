@@ -1,0 +1,197 @@
+package aisdk
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/grafana/ai-sdk/provider"
+)
+
+// StreamTextTransform creates one transformer per streaming invocation.
+type StreamTextTransform func(StreamTextTransformOptions) StreamTextTransformer
+
+// StreamTextTransformOptions describes the original input to the transform chain.
+type StreamTextTransformOptions struct {
+	// Tools is the read-only, non-nil configured tool set, before per-step selection.
+	Tools ToolSet
+	// StopStream cancels the source without dropping the current transform's emissions.
+	// Call it synchronously from a hook. It does not cancel the hook context or
+	// synthesize terminal parts. Forward or emit matching boundaries to finish a step.
+	StopStream func()
+}
+
+// StreamTextTransformer can forward, replace, expand, drop, or buffer parts.
+// Treat input parts and referenced data as read-only. Call emit only while the
+// hook is running, on the same goroutine. Preserve lifecycle boundaries and
+// emit buffered step content before forwarding its finish-step boundary.
+type StreamTextTransformer struct {
+	// Transform processes one part. A nil hook forwards the part unchanged.
+	Transform func(ctx context.Context, part TextStreamPart, emit func(TextStreamPart)) error
+	// Flush runs at clean closure and graceful stop, but not on cancellation or
+	// failure. Its emissions pass through any remaining transforms.
+	Flush func(ctx context.Context, emit func(TextStreamPart)) error
+}
+
+// WithStreamTransforms appends post-orchestration transforms in execution order.
+// Transformed parts feed streaming results and continuation history. Original
+// tool calls and outcomes still control execution and continuation eligibility.
+func WithStreamTransforms(transforms ...StreamTextTransform) StreamOption {
+	factories := slices.Clone(transforms)
+	return streamOnlyOption{fn: func(cfg *streamConfig) {
+		cfg.transforms = append(cfg.transforms, factories...)
+	}}
+}
+
+type streamTransforms struct {
+	ctx          context.Context
+	cancelSource context.CancelFunc
+	result       *StreamTextResult
+	output       Output
+	stages       []StreamTextTransformer
+	publish      func(TextStreamPart)
+	projection   *transformedStep
+	finishPart   *StreamFinish
+	sourceUsage  provider.Usage
+	stopped      bool
+	flushed      bool
+	err          error
+}
+
+func newStreamTransforms(ctx context.Context, cancelSource context.CancelFunc, r *StreamTextResult, cfg *streamConfig) *streamTransforms {
+	p := &streamTransforms{ctx: ctx, cancelSource: cancelSource, result: r, output: cfg.output}
+	p.publish = func(part TextStreamPart) {
+		r.publish(part)
+		if cfg.onChunk != nil {
+			cfg.onChunk(OnChunkState{Chunk: part})
+		}
+		if part, ok := part.(StreamError); ok {
+			r.recordStreamError(part.Error)
+			if cfg.onError != nil {
+				cfg.onError(part.Error)
+			}
+		}
+	}
+	tools := make(ToolSet, len(cfg.tools))
+	maps.Copy(tools, cfg.tools)
+	options := StreamTextTransformOptions{Tools: tools, StopStream: func() {
+		p.stopped = true
+		cancelSource()
+	}}
+	for _, factory := range cfg.transforms {
+		if factory != nil {
+			p.stages = append(p.stages, factory(options))
+		}
+	}
+	return p
+}
+
+func (p *streamTransforms) emit(part TextStreamPart) {
+	if !p.stopped {
+		p.apply(0, part)
+	}
+}
+
+func (p *streamTransforms) apply(index int, part TextStreamPart) {
+	if p.err != nil || p.ctx.Err() != nil {
+		return
+	}
+	for ; index < len(p.stages); index++ {
+		if apply := p.stages[index].Transform; apply != nil {
+			if err := apply(p.ctx, part, func(next TextStreamPart) { p.apply(index+1, next) }); err != nil {
+				p.fail(fmt.Errorf("aisdk: stream transform %d: %w", index+1, err))
+			}
+			return
+		}
+	}
+	p.record(part)
+}
+
+func (p *streamTransforms) fail(err error) {
+	if p.err == nil {
+		p.err = err
+		p.cancelSource()
+	}
+}
+
+func (p *streamTransforms) flush() {
+	if p.flushed {
+		return
+	}
+	p.flushed = true
+	for i, stage := range p.stages {
+		if p.err != nil || p.ctx.Err() != nil {
+			return
+		}
+		if stage.Flush != nil {
+			if err := stage.Flush(p.ctx, func(part TextStreamPart) { p.apply(i+1, part) }); err != nil {
+				p.fail(fmt.Errorf("aisdk: flushing stream transform %d: %w", i+1, err))
+			}
+		}
+	}
+}
+
+func (p *streamTransforms) record(part TextStreamPart) {
+	switch part := part.(type) {
+	case nil:
+		p.fail(errors.New("aisdk: stream transform emitted a nil part"))
+		return
+	case StreamFinish:
+		if p.finishPart != nil || (p.projection != nil && !p.projection.finished) {
+			p.fail(errors.New("aisdk: stream transform emitted an unexpected finish"))
+			return
+		}
+		p.finishPart = &part
+		return
+	}
+	if p.projection != nil {
+		if err := p.projection.record(p.result, p.output, part, p.publish); err != nil {
+			p.fail(err)
+		}
+		return
+	}
+	p.publish(part)
+}
+
+func (p *streamTransforms) endStep(raw stepDraft, outcome stepStreamOutcome, tools ToolSet) (StepResult, bool, error) {
+	step := p.projection
+	if p.stopped {
+		p.flush()
+		if p.err == nil && p.ctx.Err() == nil {
+			step.flushOutput(p.publish)
+		}
+	}
+	p.projection = nil
+	if p.err != nil {
+		return StepResult{}, false, p.err
+	}
+	if step.finished {
+		result, err := step.result(p.ctx, raw, tools)
+		return result, true, err
+	}
+	if !p.stopped && p.ctx.Err() == nil && (outcome.completed || outcome.terminated || outcome.hasOutput) {
+		return StepResult{}, false, fmt.Errorf("%w: stream transform ended without a recorded step", ErrNoOutputGenerated)
+	}
+	return StepResult{}, false, nil
+}
+
+func (p *streamTransforms) finish(fallback StreamFinish) *StreamFinish {
+	if !p.stopped {
+		p.emit(fallback)
+	}
+	p.flush()
+	if p.err != nil || p.ctx.Err() != nil {
+		return nil
+	}
+	if p.finishPart != nil {
+		if p.finishPart.TotalUsage == nil {
+			usage := aggregateUsage(nil)
+			p.finishPart.TotalUsage = &usage
+		}
+	} else if !p.stopped {
+		p.fail(fmt.Errorf("%w: stream transform ended without a finish part", ErrNoOutputGenerated))
+	}
+	return p.finishPart
+}
