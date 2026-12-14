@@ -10,8 +10,10 @@ const client = new OpenAI({
   baseURL, apiKey: token, maxRetries: 0, timeout: 15_000,
   fetch: async (input, init) => {
     const response = await fetch(input, { ...init, redirect: "error" });
-    wire = captureResponsesWire(response.clone());
-    void wire.catch(error => controller.abort(error));
+    if (response.ok) {
+      wire = captureResponsesWire(response.clone());
+      void wire.catch(error => controller.abort(error));
+    }
     return response;
   },
 });

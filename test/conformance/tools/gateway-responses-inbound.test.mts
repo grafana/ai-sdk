@@ -128,6 +128,15 @@ test("native request rejects the caller role and a changed recorded body", async
       assert.match(replayRequestErrors(session).join("\n"), error);
       assert.match(session.errors.join("\n"), /consumed 0 of 1/);
     }
+    const session = replay.activate(tc.name, fixture);
+    await assert.rejects(command(process.execPath, ["--import", "tsx", join(import.meta.dirname, "gateway-responses-node.mts")], {
+      cwd: import.meta.dirname,
+      input: { baseURL: replay.url + "/v1/", token: caller, request: expected },
+      timeout: 20_000,
+    }), /400 Invalid request snapshot/);
+    replay.deactivate();
+    assert.equal(session.requestCount, 1);
+    assert.match(session.errors.join("\n"), /consumed 0 of 1/);
   } finally {
     await replay.close();
   }
