@@ -12,7 +12,7 @@ Malformed JSON SSE SHALL emit nonretryable error without discarding later decoda
 - **AND** subsequent valid events remain visible
 - **AND** the final finish reason is error, including when malformed data follows a completion event
 
-#### Scenario: Custom SDK decoder owns framing resources
+#### Scenario: Provider bypasses registered SDK framing decoders
 - **WHEN** an SDK client has a custom decoder registered and hands an SSE response body off to the provider
 - **THEN** the provider SHALL decode standard SSE within the Responses limit without invoking a vendor-registered framing decoder
 - **AND** the provider SHALL close the same response body once on completion, cancellation, or failure

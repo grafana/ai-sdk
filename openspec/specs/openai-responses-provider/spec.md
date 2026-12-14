@@ -714,7 +714,7 @@ copies.
 
 ### Requirement: Recoverable malformed Responses stream events
 
-Malformed JSON SSE SHALL emit nonretryable error without discarding later decodable events. Transport/setup SHALL retain preflight retry/error behavior. At most one finish SHALL follow pending-input flush. Malformed-frame error SHALL survive completed/incomplete responses with their usage/metadata. SDK transport/auth SHALL stay in control; each acquired framing decoder SHALL be constructed/closed exactly once.
+Malformed JSON SSE SHALL emit nonretryable error without discarding later decodable events. Transport/setup SHALL retain preflight error classification during lookahead. At most one finish SHALL follow pending-input flush. Malformed-frame error SHALL survive completed/incomplete responses with their usage/metadata. SDK transport/auth SHALL stay in control, but the adapter SHALL own bounded framing and streaming response-body cleanup.
 
 #### Scenario: Malformed events surround valid output
 - **WHEN** malformed JSON occurs before and after valid tool or text events
@@ -722,9 +722,10 @@ Malformed JSON SSE SHALL emit nonretryable error without discarding later decoda
 - **AND** subsequent valid events remain visible
 - **AND** the final finish reason is error, including when malformed data follows a completion event
 
-#### Scenario: Custom SDK decoder owns framing resources
-- **WHEN** a configured SDK decoder consumes a framing prefix or owns resources
-- **THEN** one decoder consumes the stream and that same instance is closed on completion or cancellation
+#### Scenario: Provider bypasses registered SDK framing decoders
+- **WHEN** an SDK client has a custom decoder registered and hands an SSE response body off to the provider
+- **THEN** the provider SHALL decode standard SSE within the Responses limit without invoking a vendor-registered framing decoder
+- **AND** the provider SHALL close the same response body once on completion, cancellation, or failure
 
 ### Requirement: Apply-patch calls contribute tool finish reasons
 Client-executed apply-patch calls SHALL contribute to tool-calls finish mapping in
