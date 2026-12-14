@@ -2,6 +2,7 @@ package aisdk
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -155,22 +156,8 @@ func (s *transformedStep) record(r *StreamTextResult, output Output, part TextSt
 		if p.Error == nil {
 			return errors.New("aisdk: stream transform emitted a tool error without an error")
 		}
-		result := ToolResult{
-			ToolCallID: p.ToolCallID, ToolName: p.ToolName, Input: p.Input, IsError: true, Error: p.Error,
-			ProviderExecuted: p.ProviderExecuted, Dynamic: p.Dynamic, Title: p.Title, ProviderMetadata: p.ProviderMetadata,
-			ModelOutput: &provider.ToolResultOutput{Type: provider.ToolOutputErrorText, Text: p.Error.Error()},
-		}
-		if p.ProviderExecuted {
-			for _, original := range s.hostedErrors[p.ToolCallID] {
-				if original.Error == p.Error && original.ToolName == p.ToolName {
-					result.Output, result.ModelOutput = original.Output, original.ModelOutput
-					result.Preliminary = original.Preliminary
-					break
-				}
-			}
-		}
-		if !result.Preliminary {
-			s.addToolOutcome(result)
+		if !p.Preliminary {
+			s.addToolOutcome(s.toolErrorResult(p))
 		}
 	case StreamToolApprovalRequest:
 		s.ToolApprovalRequests = append(s.ToolApprovalRequests, ToolApprovalRequest(p))
@@ -215,6 +202,25 @@ func (s *transformedStep) flushOutput(publish func(TextStreamPart)) {
 
 func transformFilePart(kind provider.ContentPartType, file GeneratedFile, meta provider.ProviderMetadata) provider.ContentPart {
 	return provider.ContentPart{Type: kind, Data: generatedFileData(file), MediaType: file.MediaType, ProviderOptions: providerMetadataToOptions(meta)}
+}
+
+func (s *transformedStep) toolErrorResult(p StreamToolError) ToolResult {
+	result := ToolResult{
+		ToolCallID: p.ToolCallID, ToolName: p.ToolName, Input: p.Input, IsError: true, Error: p.Error,
+		ProviderExecuted: p.ProviderExecuted, Dynamic: p.Dynamic, Title: p.Title, ProviderMetadata: p.ProviderMetadata,
+	}
+	if !p.ProviderExecuted {
+		result.ModelOutput = &provider.ToolResultOutput{Type: provider.ToolOutputErrorText, Text: p.Error.Error()}
+		return result
+	}
+	for _, original := range s.hostedErrors[p.ToolCallID] {
+		if original.Error == p.Error && original.ToolName == p.ToolName {
+			result.Output = original.Output
+			return result
+		}
+	}
+	result.Output, _ = json.Marshal(p.Error.Error())
+	return result
 }
 
 func (s *transformedStep) rememberHostedError(result ToolResult) {

@@ -152,16 +152,16 @@ func promptToolOutputs(messages []provider.Message) map[string]*provider.ToolRes
 }
 
 func TestToolResults_MixedContentKinds(t *testing.T) {
-	t.Run("default", func(t *testing.T) { testToolResultsMixedContentKinds(t, provider.ToolOutputErrorJSON) })
+	t.Run("default", func(t *testing.T) { testToolResultsMixedContentKinds(t, false) })
 	t.Run("identity transform", func(t *testing.T) {
-		testToolResultsMixedContentKinds(t, provider.ToolOutputErrorJSON, WithStreamTransforms(func(StreamTextTransformOptions) StreamTextTransformer {
+		testToolResultsMixedContentKinds(t, false, WithStreamTransforms(func(StreamTextTransformOptions) StreamTextTransformer {
 			return StreamTextTransformer{}
 		}))
 	})
 	t.Run("wrapped hosted error", func(t *testing.T) {
-		testToolResultsMixedContentKinds(t, provider.ToolOutputErrorText, WithStreamTransforms(func(StreamTextTransformOptions) StreamTextTransformer {
+		testToolResultsMixedContentKinds(t, true, WithStreamTransforms(func(StreamTextTransformOptions) StreamTextTransformer {
 			return StreamTextTransformer{Transform: func(_ context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
-				if toolErr, ok := part.(StreamToolError); ok && toolErr.ToolCallID == "hosted-error" {
+				if toolErr, ok := part.(StreamToolError); ok && toolErr.ProviderExecuted {
 					toolErr.Error = fmt.Errorf("rewritten: %w", toolErr.Error)
 					part = toolErr
 				}
@@ -172,7 +172,7 @@ func TestToolResults_MixedContentKinds(t *testing.T) {
 	})
 }
 
-func testToolResultsMixedContentKinds(t *testing.T, hostedErrorType provider.ToolResultOutputType, opts ...StreamOption) {
+func testToolResultsMixedContentKinds(t *testing.T, wrappedHostedErrors bool, opts ...StreamOption) {
 	t.Helper()
 	call := func(id, name string, hosted bool) provider.StreamPart {
 		return provider.StreamPart{Type: provider.PartToolCall, ToolCallID: id, ToolName: name, Input: `{}`, ProviderExecuted: hosted}
@@ -226,6 +226,10 @@ func testToolResultsMixedContentKinds(t *testing.T, hostedErrorType provider.Too
 	for _, part := range parts {
 		if toolErr, ok := part.(StreamToolError); ok && toolErr.ToolCallID == "hosted-ok" {
 			sawHostedPreviewError = true
+			assert.True(t, toolErr.Preliminary)
+			if wrappedHostedErrors {
+				assert.ErrorContains(t, toolErr.Error, "rewritten:")
+			}
 		}
 	}
 	assert.True(t, sawHostedPreviewError)
@@ -245,9 +249,13 @@ func testToolResultsMixedContentKinds(t *testing.T, hostedErrorType provider.Too
 	require.Contains(t, outputs, "denied")
 	assert.Equal(t, provider.ToolOutputExecutionDenied, outputs["denied"].Type)
 	require.Contains(t, outputs, "hosted-error")
-	assert.Equal(t, hostedErrorType, outputs["hosted-error"].Type)
-	if hostedErrorType == provider.ToolOutputErrorText {
-		assert.Contains(t, outputs["hosted-error"].Text, "rewritten:")
+	assert.Equal(t, provider.ToolOutputErrorJSON, outputs["hosted-error"].Type)
+	if wrappedHostedErrors {
+		var message string
+		require.NoError(t, json.Unmarshal(outputs["hosted-error"].JSON, &message))
+		assert.Equal(t, `rewritten: {"message":"error-looking data"}`, message)
+	} else {
+		assert.JSONEq(t, `{"message":"error-looking data"}`, string(outputs["hosted-error"].JSON))
 	}
 	assert.NotContains(t, outputs, "hosted-preview")
 	assert.Contains(t, outputs, "hosted-ok")

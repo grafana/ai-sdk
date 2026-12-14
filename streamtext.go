@@ -1724,16 +1724,16 @@ func (r *StreamTextResult) handleToolResult(
 	}
 	if part.IsError {
 		tr.Error = toolResultError(part.Result)
-		if r.transforms != nil {
-			r.transforms.projection.rememberHostedError(tr)
-		}
 		if !preliminary {
 			step.toolOutcomes = append(step.toolOutcomes, tr)
+			if r.transforms != nil {
+				r.transforms.projection.rememberHostedError(tr)
+			}
 		}
 		tsp := StreamToolError{
 			ToolCallID: part.ToolCallID, ToolName: part.ToolName,
 			Input: input, Error: tr.Error, ProviderExecuted: true,
-			Dynamic: dynamic, ProviderMetadata: part.ProviderMetadata,
+			Dynamic: dynamic, Preliminary: preliminary, ProviderMetadata: part.ProviderMetadata,
 		}
 		r.emit(tsp)
 		r.callOnChunk(cfg, tsp)
@@ -2851,8 +2851,8 @@ func (r *StreamTextResult) Sources() []Source {
 	return r.sources()
 }
 
-// FinishReason returns the finish reason from the last step.
-// Blocks until the stream completes.
+// FinishReason returns the final stream finish reason when using transforms,
+// or the last step's finish reason otherwise. Blocks until the stream completes.
 func (r *StreamTextResult) FinishReason() provider.FinishReason {
 	r.Wait()
 	if r.transformedFinish != nil {
@@ -2864,21 +2864,20 @@ func (r *StreamTextResult) FinishReason() provider.FinishReason {
 	return provider.FinishReason{}
 }
 
-// Usage returns the aggregate token usage across all steps.
-// Blocks until the stream completes.
+// Usage returns the final stream's total token usage. Blocks until the stream completes.
 func (r *StreamTextResult) Usage() provider.Usage {
 	return r.TotalUsage()
 }
 
-// TotalUsage returns the aggregate token usage across all steps.
+// TotalUsage returns the token usage reported by the transformed final finish,
+// or the aggregate across recorded steps when no transform is configured.
 // Blocks until the stream completes.
 func (r *StreamTextResult) TotalUsage() provider.Usage {
 	r.Wait()
 	return r.totalUsage
 }
 
-// AggregateUsage returns the aggregate token usage across all steps.
-// Blocks until the stream completes.
+// AggregateUsage is an alias for TotalUsage. Blocks until the stream completes.
 func (r *StreamTextResult) AggregateUsage() provider.Usage {
 	return r.TotalUsage()
 }
