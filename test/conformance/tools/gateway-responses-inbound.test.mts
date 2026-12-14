@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { parseRequestSnapshots } from "./common.mts";
+import { discoverGatewayInventory, inboundPins } from "./gateway-conformance.mts";
+import { inboundInventory } from "./gateway-inbound.mts";
+import { discoverMatrix } from "./gateway-matrix.mts";
+import { officialProfileRoot } from "./official-profile.mts";
+import { observeResponses, responsesAPI, responsesRows } from "./gateway-responses-inbound.mts";
+import { command } from "./gateway-runtime.mts";
+import { loadReplayFixture, replayRequestErrors, startReplayServer } from "./replay.mts";
+
+const root = resolve(import.meta.dirname, "..");
+const gateway = resolve(root, "../../ai-gateway");
+const deps = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).dependencies;
+
+test("Responses requires explicit selection and keeps both required inventories intact", () => {
+  const inventory = (filter: Parameters<typeof discoverGatewayInventory>[3]) => discoverGatewayInventory(root, gateway, deps, filter);
+  const defaults = inventory({});
+  const pins = inboundPins(readFileSync(join(gateway, "go.mod"), "utf8"), deps);
+  assert.deepEqual(defaults.wireRows.map(({ id }) => id), discoverMatrix(root).rows.map(({ id }) => id));
+  assert.deepEqual(defaults.inbound, inboundInventory(officialProfileRoot(root), pins));
+  assert.deepEqual(inventory({ lane: "inbound" }).rows, defaults.inbound);
+  const { rows } = inventory({ lane: "inbound", nativeBackend: responsesAPI });
+  assert.deepEqual(rows.map(({ id }) => id), [
+    "inbound/simple-text/openai-responses/openai-go", "inbound/simple-text/openai-responses/openai-node",
+    "inbound/tool-call/openai-responses/openai-go", "inbound/tool-call/openai-responses/openai-node",
+    "inbound/structured-json-output/openai-responses/openai-go", "inbound/structured-json-output/openai-responses/openai-node",
+  ]);
+  for (const row of rows) assert.deepEqual(inventory({ id: row.id }).rows, [row]);
+  assert.throws(() => inventory({ id: "inbound/missing/openai-responses/openai-node" }), /no rows matched/);
+});
+
+test("a real SDK final response is not sufficient if interim or lifecycle evidence is lost", async () => {
+  const [{ tc }] = responsesRows(root, { "openai-go": "unused", "openai-node": deps.openai });
+  const [request] = parseRequestSnapshots(readFileSync(join(tc.dir, "expected-requests.jsonl"), "utf8"));
+  const replay = await startReplayServer("openai");
+  const session = replay.activate(tc.name, loadReplayFixture(tc));
+  try {
+    const json = await command(process.execPath, ["--import", "tsx", join(import.meta.dirname, "gateway-responses-node.mts")], {
+      cwd: import.meta.dirname,
+      input: { baseURL: replay.url + "/v1/", token: "direct-control", request: { ...(request.body as object), store: false } },
+      timeout: 20_000,
+    });
+    const capture: Parameters<typeof observeResponses>[0] = JSON.parse(json);
+    assert.equal(observeResponses(capture, "openai-node").type, "message");
+    for (const type of ["response.output_item.added", "response.output_item.done", "response.content_part.added", "response.output_text.delta", "response.completed"]) {
+      const i = capture.events.findIndex(event => event.type === type);
+      assert.ok(i >= 0, `recorded SDK event missing: ${type}`);
+      const events = capture.events.toSpliced(i, 1);
+      assert.throws(() => observeResponses({ ...capture, events }, "openai-node"), { name: "AssertionError" });
+    }
+    assert.throws(() => observeResponses({ ...capture, interim: capture.interim.slice(1) }, "openai-node"), /every interim event/);
+    assert.equal(session.requestCount, 1);
+  } finally {
+    await replay.close();
+  }
+  assert.deepEqual(replayRequestErrors(session), []);
+  assert.deepEqual(replay.stray, []);
+});

@@ -318,9 +318,9 @@ pnpm --filter @ai-sdk/conformance-tools gateway:compatibility-preview \
 
 Use `--format json` for the versioned projection (Markdown is the default).
 Use an extracted `report.json` with its original sibling row artifacts, from
-one recorded inbound invocation or one standalone packaged ProviderWire
-invocation. Other report layouts (including combined-lane reports) are not
-accepted. Preview paths are relative to the calling directory. Save Markdown
+a recorded Chat/Messages inbound invocation or one standalone packaged
+ProviderWire invocation. Other report layouts (including combined-lane
+reports and the opt-in legacy-tape Responses report) are not accepted. Preview paths are relative to the calling directory. Save Markdown
 beside the source report if using its relative row evidence links; those links
 point to diagnostic artifacts, not to public or permanently hosted evidence.
 The preview does not read `summary.md`, publish artifacts, or determine CI
@@ -583,6 +583,43 @@ actual local result. These are evidence requirements, not scripted replies.
 The recorder still takes provider output, argument values and call IDs from
 the real SDK. A different stop reason, missing call or premature text reply
 does not satisfy a declared case.
+
+## Opt-in mounted OpenAI Responses replay
+
+Use an explicitly selected offline run to compare the pinned official Go and
+Node SDKs directly against native OpenAI fixtures and through the Gateway's
+authenticated public **namespace** route. The existing required ProviderWire
+and Chat/Messages inbound selections do not include these rows.
+
+```bash
+mise run gateway-conformance -- --lane inbound --backend openai-responses
+mise run gateway-conformance -- --row inbound/tool-call/openai-responses/openai-node
+```
+
+The text, two-turn tool, and structured JSON cases use the original
+`openai/recorded/` event payloads unchanged. They are Vercel adapter acquisitions:
+legacy JSONL carries native events, not original HTTP/SSE bytes or a live
+acquisition by either official SDK. The runner uses the existing legacy replay
+framing. Each selected row observes the pinned SDK independently against direct
+and mounted replay; no checked-in SDK golden is written. The request oracle is
+the fixture's existing Vercel request snapshot, with explicit `store: false`
+for the stateless route. The authenticated caller uses a public model alias;
+the native POST must use the configured backend model and backend-only key.
+A completed tool response supplies the actual SDK-observed call and ID for the
+next request; both the tool result and the native continuation are checked.
+
+The report records native requests, wire event order and correlation, Go typed
+deltas, Node accumulated snapshots, and terminal payload/usage. It also
+checks that anonymous, wrong-method, and disallowed-storage probes send no
+native request. A local platform test host is not a packaged Grafana deployment
+or a real Codex run. This opt-in selection does not prove the model-catalog
+route, original HTTP timing, unary behavior, or live Responses access.
+The selected native tapes all terminate with `response.completed`. In
+particular, `structured-json-output-length` is not evidence of
+`response.incomplete`. The pinned upstream quota-error fixture and focused
+codec failure tests are separate evidence; neither is a mounted SDK failure
+result. Fresh official-client acquisition is required for an official live
+acquisition claim.
 
 ## Structure
 

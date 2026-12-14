@@ -1,0 +1,325 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import Ajv, { type AnySchema } from "ajv";
+import { stringify } from "yaml";
+import type { Response, ResponseOutputItem, ResponseStreamEvent } from "openai/resources/responses/responses";
+import { parseRequestSnapshots, type TestCase } from "./common.mts";
+import type { DriverInput } from "./gateway-chat-client.mts";
+import { rowResult, type Identity } from "./gateway-conformance-report.mts";
+import { addRowErrors, invokeClient, type Execution } from "./gateway-matrix.mts";
+import { startPlatformHost } from "./gateway-platform-host.mts";
+import { loadReplayFixture, replayInputFiles, replayRequestErrors, startReplayServer, type ReplaySession } from "./replay.mts";
+
+export const responsesAPI = "openai-responses";
+export const responsesCases = ["simple-text", "tool-call", "structured-json-output"] as const;
+const routeAlias = "responses-conformance";
+const publicModel = "public/conformance";
+const nativePath = "/v1/responses";
+const drivers = ["openai-go", "openai-node"] as const;
+type Driver = typeof drivers[number];
+type Stage = "setup" | "client-invocation" | "native-request" | "sdk-outcome" | "cleanup";
+type Body = Record<string, unknown>;
+
+function object(value: unknown): Body {
+  assert.ok(value && typeof value === "object" && !Array.isArray(value));
+  return value as Body;
+}
+
+interface Capture {
+  events: ResponseStreamEvent[];
+  interim: { sequence: number; value: string }[];
+  final: Response;
+  text: string;
+  call?: { call_id: string; name: string; arguments: string };
+}
+
+export function responsesRows(root: string, pins: Record<Driver, string>) {
+  return responsesCases.flatMap(name => drivers.map(driver => {
+    assert.ok(pins[driver], `missing pin for ${driver}`);
+    const tc: TestCase = { provider: "openai", name, dir: join(root, "openai", "recorded", name) };
+    return {
+      id: `inbound/${name}/${responsesAPI}/${driver}`, scenario: name, tc, driver, client: driver,
+      clientVersion: pins[driver], referenceVersion: pins[driver], inboundAPI: responsesAPI, nativeBackend: responsesAPI,
+      source: "recorded" as const, lane: "inbound" as const, host: "platform-test-host" as const,
+    };
+  }));
+}
+
+type Row = Identity & { driver: Driver; tc: TestCase };
+
+function usage(response: Response) {
+  const u = response.usage;
+  assert.ok(u, "terminal usage missing");
+  const values = [u.input_tokens, u.output_tokens, u.total_tokens, u.input_tokens_details.cached_tokens, u.output_tokens_details.reasoning_tokens];
+  assert.ok(values.every(n => Number.isSafeInteger(n) && n >= 0), "invalid terminal usage");
+  assert.ok(u.input_tokens > 0 && u.output_tokens > 0);
+  assert.equal(u.total_tokens, u.input_tokens + u.output_tokens);
+  return values;
+}
+
+function completedItem(item: ResponseOutputItem) {
+  assert.ok(item.type === "message" || item.type === "function_call", `unsupported recorded item: ${item.type}`);
+  assert.equal(item.status, "completed");
+  switch (item.type) {
+    case "message": {
+      assert.equal(item.role, "assistant");
+      assert.equal(item.content.length, 1);
+      const part = item.content[0];
+      assert.equal(part.type, "output_text");
+      return { type: item.type, value: part.text };
+    }
+    case "function_call":
+      assert.ok(item.call_id && item.name);
+      return { type: item.type, value: item.arguments, callID: item.call_id, name: item.name };
+  }
+}
+
+export function observeResponses(capture: Capture, driver: Driver) {
+  const { events, interim, final } = capture;
+  const [created, inProgress, added, ...remaining] = events;
+  assert.equal(created?.type, "response.created");
+  assert.equal(inProgress?.type, "response.in_progress");
+  assert.equal(added?.type, "response.output_item.added");
+  assert.ok(created.response.id.startsWith("resp_"));
+  for (const { response } of [created, inProgress]) {
+    assert.equal(response.id, created.response.id);
+    assert.equal(response.model, created.response.model);
+    assert.equal(response.status, "in_progress");
+    assert.deepEqual(response.output, []);
+  }
+  const { item } = added;
+  assert.equal(added.output_index, 0);
+  assert.ok(item.type === "message" || item.type === "function_call");
+  assert.equal(item.status, "in_progress");
+  const message = item.type === "message";
+  assert.ok(item.id?.startsWith(message ? "msg_" : "fc_"));
+  if (item.type === "message") {
+    assert.equal(item.role, "assistant");
+    assert.deepEqual(item.content, []);
+  } else {
+    assert.equal(item.type, "function_call");
+    assert.equal(item.arguments ?? "", "");
+  }
+  const terminal = remaining.pop();
+  const done = remaining.pop();
+  assert.equal(terminal?.type, "response.completed");
+  assert.equal(done?.type, "response.output_item.done");
+  assert.equal(done.output_index, 0);
+  assert.equal(done.item.id, item.id);
+  const outcome = completedItem(done.item);
+  assert.equal(outcome.type, item.type);
+  if (item.type === "function_call") {
+    assert.equal(outcome.callID, item.call_id);
+    assert.equal(outcome.name, item.name);
+  }
+  if (message) {
+    const partAdded = remaining.shift();
+    const partDone = remaining.pop();
+    assert.equal(partAdded?.type, "response.content_part.added");
+    assert.equal(partDone?.type, "response.content_part.done");
+    for (const event of [partAdded, partDone]) {
+      assert.deepEqual([event.output_index, event.content_index, event.item_id], [0, 0, item.id]);
+      assert.equal(event.part.type, "output_text");
+      assert.equal(event.part.text, event === partAdded ? "" : outcome.value);
+    }
+  }
+  const deltaDone = remaining.pop();
+  assert.ok(remaining.length > 1, "expected multiple actual interim events");
+  assert.equal(interim.length, remaining.length, "SDK did not observe every interim event");
+  let value = "";
+  remaining.forEach((event, index) => {
+    if (message) {
+      assert.equal(event.type, "response.output_text.delta");
+      assert.equal(event.content_index, 0);
+    } else assert.equal(event.type, "response.function_call_arguments.delta");
+    assert.deepEqual([event.output_index, event.item_id], [0, item.id]);
+    value += event.delta;
+    assert.deepEqual(interim[index], { sequence: event.sequence_number, value: driver === "openai-node" ? value : event.delta });
+  });
+  if (message) {
+    assert.equal(deltaDone?.type, "response.output_text.done");
+    assert.equal(deltaDone.content_index, 0);
+    assert.equal(deltaDone.text, value);
+  } else {
+    assert.equal(deltaDone?.type, "response.function_call_arguments.done");
+    assert.equal(deltaDone.arguments, value);
+  }
+  assert.deepEqual([deltaDone.output_index, deltaDone.item_id], [0, item.id]);
+  assert.equal(outcome.value, value);
+  assert.ok(value.length);
+  assert.equal(capture.text, message ? value : "");
+  assert.deepEqual(capture.call, outcome.type === "function_call" ? { call_id: outcome.callID, name: outcome.name, arguments: value } : undefined);
+  assert.ok(final, "SDK did not complete");
+  const terminalUsage = usage(terminal.response);
+  for (const response of [terminal.response, final]) {
+    assert.equal(response.id, created.response.id);
+    assert.equal(response.model, created.response.model);
+    assert.equal(response.status, "completed");
+    assert.equal(response.output.length, 1);
+    assert.equal(response.output[0].id, item.id);
+    assert.deepEqual(completedItem(response.output[0]), outcome);
+    assert.deepEqual(usage(response), terminalUsage);
+  }
+  assert.deepEqual(events.map(event => event.sequence_number), events.map((_, i) => i), "event sequence is not contiguous");
+  return { ...outcome, events: events.map(event => event.type), interim, usage: terminalUsage };
+}
+
+async function refusals(url: string, token: string, request: Body, signal: AbortSignal) {
+  const outcomes = [];
+  for (const probe of [
+    { method: "POST", token: undefined, status: 401 },
+    { method: "GET", token, status: 405 },
+    { method: "POST", token, status: 400 },
+  ]) {
+    const response = await fetch(url, {
+      method: probe.method, signal, redirect: "error",
+      headers: probe.token ? { authorization: `Bearer ${probe.token}`, "content-type": "application/json" } : {},
+      ...(probe.method === "POST" ? { body: JSON.stringify(probe.token ? { ...request, store: true } : request) } : {}),
+    });
+    const raw = await response.text();
+    assert.equal(response.status, probe.status, `unexpected ${probe.method} refusal status`);
+    if (probe.method === "GET") assert.equal(response.headers.get("allow"), "POST");
+    if (probe.status === 400) assert.equal(JSON.parse(raw).error.param, "store");
+    outcomes.push({ method: probe.method, authenticated: !!probe.token, status: response.status });
+  }
+  return outcomes;
+}
+
+export async function attemptResponses(
+  row: Row, execution: Execution<Stage>, artifact: string,
+  options: { binaries: string; gateway: string; tools: string; signal: AbortSignal; driverFile: string; protect: (secret: string) => void; save: (path: string, value: unknown) => void },
+) {
+  const { binaries, gateway, tools, signal, driverFile, protect, save } = options;
+  const evidence: Record<string, unknown> = {};
+  const key = `backend-${randomUUID()}`;
+  const token = `glsa_${randomUUID()}`;
+  protect(key);
+  protect(token);
+  let expectedCredential = key;
+  let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
+  let replay: Awaited<ReturnType<typeof startReplayServer>> | undefined;
+  try {
+    const fixture = loadReplayFixture(row.tc);
+    const inputs = replayInputFiles(row.tc.dir);
+    const snapshots = parseRequestSnapshots(readFileSync(join(row.tc.dir, "expected-requests.jsonl"), "utf8"));
+    assert.equal(snapshots.length, inputs.length);
+    assert.ok(!fixture.unary && inputs.every(input => input.endsWith(".chunks.txt")));
+    evidence.inputs = inputs.map(name => ({ name, sha256: createHash("sha256").update(readFileSync(join(row.tc.dir, name))).digest("hex") }));
+    evidence.provenance = "Vercel adapter OpenAI provider recording (native JSONL events, not original SSE or an official SDK acquisition)";
+    const nativeBodies = snapshots.map(snapshot => {
+      assert.equal(snapshot.method, "POST");
+      assert.equal(snapshot.path, nativePath);
+      const body = object(snapshot.body);
+      assert.equal(body.stream, true);
+      assert.ok(body.store === undefined || body.store === false);
+      return { ...body, store: false } as Body;
+    });
+    const first = nativeBodies[0];
+    assert.equal(typeof first.model, "string");
+    const model = first.model as string;
+    const tool = row.scenario === "tool-call";
+    assert.equal(nativeBodies.length, tool ? 2 : 1);
+    assert.ok(Array.isArray(first.input));
+    const toolResult = tool ? (() => {
+      const history = nativeBodies[1].input;
+      assert.ok(Array.isArray(history));
+      const output = object(history.at(-1));
+      assert.equal(output.type, "function_call_output");
+      assert.equal(typeof output.output, "string");
+      return output.output;
+    })() : undefined;
+    const format = row.scenario === "structured-json-output" ? object(object(first.text).format) : undefined;
+    if (format) {
+      assert.equal(format.type, "json_schema");
+      assert.equal(format.strict, true);
+    }
+    const validate = format && new Ajv().compile(object(format.schema) as AnySchema);
+    replay = await startReplayServer("openai", undefined, request => {
+      assert.equal(request.method, "POST");
+      assert.equal(request.url, nativePath);
+      assert.equal(request.headers.host, new URL(replay!.url).host);
+      assert.equal(request.headers.authorization === `Bearer ${expectedCredential}`, true, "wrong replay credential role");
+      assert.ok(!Object.values(request.headers).some(value => String(value).includes(token)), "caller token reached native backend");
+      assert.equal(request.headers["content-type"]?.split(";", 1)[0], "application/json");
+    });
+    const directToken = `direct-${randomUUID()}`;
+    protect(directToken);
+    const catalog = stringify({
+      providers: { replay: { type: "openai", apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY", baseURL: replay.url + "/v1" } },
+      models: { [publicModel]: { name: "Conformance", primary: { provider: "replay", model }, aliases: [routeAlias] } },
+    });
+    host = await startPlatformHost({ binaries, gateway, catalog, token, key, signal });
+    evidence.publicPath = new URL("responses", host.url).pathname;
+    const refused = replay.activate(`${row.id}/refusals`, { responses: [], unary: false });
+    try {
+      evidence.refusals = await refusals(host.url + "responses", token, { ...first, model: routeAlias }, signal);
+    } finally {
+      replay.deactivate();
+      evidence.refusalNativeRequestCount = refused.requestCount;
+      assert.equal(refused.requestCount, 0, "refused public request reached native backend");
+    }
+    const direct = await exchange("direct", replay.url + "/v1/", directToken, model, directToken);
+    const mounted = await exchange("mounted", host.url, token, routeAlias, key);
+    execution.stage = "sdk-outcome";
+    assert.deepEqual(mounted, direct, "mounted SDK stream differs from the independent direct SDK observation");
+
+    async function exchange(mode: "direct" | "mounted", baseURL: string, credential: string, model: string, replayKey: string) {
+      let request: Body = { ...first, model };
+      expectedCredential = replayKey;
+      const session = replay!.activate(`${row.id}/${mode}`, fixture);
+      const side = { captures: [] as Capture[], native: session, credentialMatched: false };
+      evidence[mode] = side;
+      const observations = [];
+      try {
+        for (const [turn, expectedBody] of nativeBodies.entries()) {
+          execution.stage = "client-invocation";
+          const input: DriverInput = { baseURL, token: credential, request };
+          const invocation = mode === "mounted" ? execution : { invoked: false };
+          const invocationOptions = { cwd: tools, input, signal, timeout: 20_000 };
+          const stdout = row.driver === "openai-go"
+            ? await invokeClient(invocation, driverFile, ["responses"], invocationOptions)
+            : await invokeClient(invocation, process.execPath, ["--import", "tsx", join(tools, "gateway-responses-node.mts")], invocationOptions);
+          const capture = JSON.parse(stdout) as Capture;
+          side.captures.push(capture);
+          execution.stage = "native-request";
+          assert.deepEqual(replayRequestErrors(session), []);
+          assert.equal(session.requestCount, turn + 1);
+          assert.deepEqual(JSON.parse(session.requests[turn].bodyJSON), expectedBody, `${mode} native request body differs from recording at turn ${turn + 1}`);
+          execution.stage = "sdk-outcome";
+          const observation = observeResponses(capture, row.driver);
+          observations.push(observation);
+          if (mode === "mounted") assert.equal(capture.final.model, publicModel);
+          if (validate) assert.ok(validate(JSON.parse(capture.text)), "SDK output does not match the recorded request schema");
+          if (turn < nativeBodies.length - 1) {
+            assert.ok(capture.call, "SDK did not observe the call required for continuation");
+            assert.ok(Array.isArray(first.input));
+            request = { ...first, model, input: [
+              ...first.input,
+              { type: "function_call", ...capture.call },
+              { type: "function_call_output", call_id: capture.call.call_id, output: toolResult },
+            ] };
+          } else assert.equal(observation.type, "message", "last turn did not produce an SDK-observed text response");
+        }
+      } finally {
+        replay!.deactivate();
+      }
+      execution.stage = "native-request";
+      assert.deepEqual(replayRequestErrors(session), []);
+      assert.equal(session.requestCount, inputs.length);
+      side.credentialMatched = true;
+      assert.equal(new Set(side.captures.map(capture => capture.final.id)).size, side.captures.length, "response ID reused across turns");
+      return observations;
+    }
+  } catch (error) {
+    addRowErrors(execution, execution.stage, [String(error)]);
+  } finally {
+    try { await host?.close(); }
+    catch (error) { addRowErrors(execution, "cleanup", [String(error)]); }
+    try { await replay?.close(); }
+    catch (error) { addRowErrors(execution, "cleanup", [String(error)]); }
+    if (replay) addRowErrors(execution, "native-request", replay.stray);
+  }
+  return (finished: Execution<Stage>) => save(artifact, { result: rowResult(row, finished), ...evidence });
+}
