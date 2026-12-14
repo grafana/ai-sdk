@@ -407,6 +407,26 @@ type ThinkingConfig struct {
 	BlockBinding *ThinkingBlockBinding `json:"blockBinding,omitempty"`
 }
 
+// UnmarshalJSON decodes binding only for thinking modes that support it.
+func (t *ThinkingConfig) UnmarshalJSON(data []byte) error {
+	type fields ThinkingConfig
+	var result fields
+	wire := struct {
+		*fields
+		BlockBinding json.RawMessage `json:"blockBinding"`
+	}{fields: &result}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if len(wire.BlockBinding) > 0 && (result.Type == "" || result.Type == ThinkingAdaptive) {
+		if err := json.Unmarshal(wire.BlockBinding, &result.BlockBinding); err != nil {
+			return fmt.Errorf("decoding thinking.blockBinding: %w", err)
+		}
+	}
+	*t = ThinkingConfig(result)
+	return nil
+}
+
 // TaskBudgetType identifies the task-budget unit.
 type TaskBudgetType string
 

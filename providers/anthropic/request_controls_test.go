@@ -93,6 +93,11 @@ func TestModel_RequestControls(t *testing.T) {
 			},
 			betas: []string{"thinking-binding-controls-2026-08-01"},
 		},
+		{
+			name: "disabled thinking ignores inactive binding",
+			opts: makeProviderOpts(`{"thinking":{"type":"disabled","blockBinding":"ignored"}}`),
+			want: map[string]string{"thinking": `{"type":"disabled"}`},
+		},
 		{name: "empty metadata", opts: makeProviderOpts(`{"metadata":{}}`)},
 		{name: "incompatible standard", opts: makeProviderOpts(`{"serviceTier":"standard"}`), compatible: "standard"},
 		{name: "incompatible priority", opts: makeProviderOpts(`{"serviceTier":"priority"}`), compatible: "priority"},
@@ -211,9 +216,42 @@ func TestBuildParams_RequestControlsWithExistingSettings(t *testing.T) {
 		assert.JSONEq(t, `{"block_binding":{"prefix_mismatch_behavior":"error"}}`, string(b))
 	})
 
+	t.Run("prefill trims text exposed by omitted trailing reasoning", func(t *testing.T) {
+		signed := provider.ReasoningPart("thinking")
+		signed.ProviderOptions = makeProviderOpts(`{"signature":"sig"}`)
+		for _, tc := range []struct {
+			name string
+			part provider.ContentPart
+			send bool
+			want string
+		}{
+			{name: "suppressed", part: signed, want: "answer"},
+			{name: "unsigned", part: provider.ReasoningPart("unverified"), send: true, want: "answer"},
+			{name: "retained", part: signed, send: true, want: "answer  \n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				opts := provider.CallOptions{
+					Prompt: []provider.Message{
+						provider.UserText("finish this"),
+						provider.NewAssistantMessage(provider.TextPart("answer  \n"), tc.part),
+					},
+					ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{SendReasoning: new(tc.send)}),
+				}
+				p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
+				require.NoError(t, err)
+				prefill := requestMessageContent(t, p.Messages[1])
+				require.NotEmpty(t, prefill)
+				require.NotNil(t, prefill[0].OfText)
+				assert.Equal(t, tc.want, prefill[0].OfText.Text)
+			})
+		}
+	})
+
 	t.Run("global control and reasoning do not spend valid breakpoints", func(t *testing.T) {
 		thinking := provider.ReasoningPart("thinking")
-		thinking.ProviderOptions = makeProviderOpts(`{"signature":"opaque","cacheControl":{"type":"ephemeral"}}`)
+		thinking.ProviderOptions = makeProviderOpts(`{"signature":"opaque"}`)
+		assistant := provider.NewAssistantMessage(thinking)
+		assistant.ProviderOptions = makeProviderOpts(`{"cacheControl":{"type":"ephemeral"}}`)
 		var text []provider.ContentPart
 		for range maxCacheBreakpoints {
 			part := provider.TextPart("cache this")
@@ -223,7 +261,7 @@ func TestBuildParams_RequestControlsWithExistingSettings(t *testing.T) {
 		for _, send := range []bool{false, true} {
 			opts := provider.CallOptions{
 				Prompt: []provider.Message{
-					provider.NewAssistantMessage(thinking),
+					assistant,
 					{Role: provider.RoleUser, Content: text},
 				},
 				ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{
@@ -235,6 +273,10 @@ func TestBuildParams_RequestControlsWithExistingSettings(t *testing.T) {
 			require.NoError(t, err)
 			assert.False(t, param.IsOmitted(p.CacheControl))
 			require.Len(t, warnings, 1)
+			if send {
+				assert.Equal(t, provider.WarnUnsupported, warnings[0].Type)
+				assert.Equal(t, "cacheControl", warnings[0].Feature)
+			}
 			last := requestMessageContent(t, p.Messages[len(p.Messages)-1])
 			require.Len(t, last, maxCacheBreakpoints)
 			for _, block := range last {

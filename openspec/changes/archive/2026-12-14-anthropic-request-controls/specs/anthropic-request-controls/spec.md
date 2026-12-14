@@ -41,3 +41,7 @@ Generate and stream requests SHALL support adaptive thinking with updates displa
 #### Scenario: Binding has no thinking mode
 - **WHEN** a call configures only block binding
 - **THEN** the request SHALL carry `thinking.block_binding` and the binding beta without setting a thinking type
+
+#### Scenario: An inactive mode ignores block binding
+- **WHEN** thinking is disabled, uses a budget, or runs only between tools
+- **THEN** the provider SHALL ignore block binding without deriving the binding beta

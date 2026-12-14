@@ -403,11 +403,8 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 					parts = slices.DeleteFunc(slices.Clone(parts), isEmptyText)
 				}
 				converted := convertAssistantContent(v, mapping, parts, msg.ProviderOptions, mcpToolUseIDs, &warnings, sendReasoning)
-				isFinalAssistantText := blockIndex == len(blocks)-1 &&
-					messageIndex == len(block.messages)-1 &&
-					len(parts) > 0 &&
-					parts[len(parts)-1].Type == provider.ContentPartTypeText
-				if isFinalAssistantText && len(converted) > 0 {
+				isFinalMessage := blockIndex == len(blocks)-1 && messageIndex == len(block.messages)-1
+				if isFinalMessage && len(converted) > 0 && endsWithAssistantText(parts, sendReasoning) {
 					finalPart := &converted[len(converted)-1]
 					if finalPart.OfText != nil {
 						finalPart.OfText.Text = ecmascript.TrimSpace(finalPart.OfText.Text)
@@ -908,12 +905,12 @@ func convertUserContent(
 		isLast := i == len(parts)-1
 		switch p.Type {
 		case provider.ContentPartTypeText:
-			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast)
+			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true)
 			blocks = append(blocks, anthropic.BetaContentBlockParamUnion{
 				OfText: &anthropic.BetaTextBlockParam{Text: p.Text, CacheControl: cc},
 			})
 		case provider.ContentPartTypeFile:
-			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast)
+			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true)
 			if p.Data != nil && len(p.Data.Reference) > 0 {
 				fileID, err := resolveAnthropicFileID(p.Data.Reference)
 				if err != nil {
@@ -1186,13 +1183,25 @@ func isEmptyText(part provider.ContentPart) bool {
 	return part.Type == provider.ContentPartTypeText && part.Text == ""
 }
 
+func endsWithAssistantText(parts []provider.ContentPart, sendReasoning bool) bool {
+	for i := len(parts) - 1; i >= 0; i-- {
+		p := parts[i]
+		if p.Type == provider.ContentPartTypeReasoning &&
+			(!sendReasoning || (extractSignature(p.ProviderOptions) == nil && extractRedactedData(p.ProviderOptions) == nil)) {
+			continue
+		}
+		return p.Type == provider.ContentPartTypeText
+	}
+	return false
+}
+
 func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, parts []provider.ContentPart, msgOpts provider.ProviderOptions, mcpToolUseIDs map[string]bool, warnings *[]provider.Warning, sendReasoning bool) []anthropic.BetaContentBlockParamUnion {
 	var blocks []anthropic.BetaContentBlockParamUnion
 	for i, p := range parts {
 		isLast := i == len(parts)-1
 		switch p.Type {
 		case provider.ContentPartTypeText:
-			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast)
+			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true)
 			if signature, compaction := compactionReplayMetadata(p.ProviderOptions); compaction {
 				block := &anthropic.BetaCompactionBlockParam{
 					Content:      anthropic.String(p.Text),
@@ -1220,7 +1229,7 @@ func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, 
 			redacted := extractRedactedData(p.ProviderOptions)
 			switch {
 			case sig != nil:
-				v.getCacheControl(p.ProviderOptions, false)
+				v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, false)
 				blocks = append(blocks, anthropic.BetaContentBlockParamUnion{
 					OfThinking: &anthropic.BetaThinkingBlockParam{
 						Thinking:  p.Text,
@@ -1228,7 +1237,7 @@ func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, 
 					},
 				})
 			case redacted != nil:
-				v.getCacheControl(p.ProviderOptions, false)
+				v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, false)
 				blocks = append(blocks, anthropic.BetaContentBlockParamUnion{
 					OfRedactedThinking: &anthropic.BetaRedactedThinkingBlockParam{
 						Data: *redacted,
@@ -1238,7 +1247,7 @@ func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, 
 				*warnings = append(*warnings, provider.Warning{Type: provider.WarnOther, Message: "unsupported reasoning metadata"})
 			}
 		case provider.ContentPartTypeToolCall:
-			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast)
+			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true)
 			if p.ProviderExecuted && isMCPToolUse(p.ProviderOptions) {
 				mcpToolUseIDs[p.ToolCallID] = true
 				serverName, ok := extractMCPServerName(p.ProviderOptions)
@@ -1299,7 +1308,7 @@ func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, 
 				blocks = append(blocks, anthropic.BetaContentBlockParamUnion{OfToolUse: &block})
 			}
 		case provider.ContentPartTypeToolResult:
-			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast)
+			cc := v.resolveCacheControl(p.ProviderOptions, msgOpts, isLast, true)
 			block := convertProviderExecutedToolResult(p, mapping, cc, mcpToolUseIDs, warnings)
 			if block != nil {
 				if caller, ok := extractCallerMetadata(p.ProviderOptions); ok {

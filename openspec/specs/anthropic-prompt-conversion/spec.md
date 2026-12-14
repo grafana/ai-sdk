@@ -276,3 +276,8 @@ The Anthropic adapter SHALL replay signed or redacted reasoning by default. `sen
 #### Scenario: An ineligible reasoning marker does not spend a breakpoint
 - **WHEN** a reasoning part has an explicit marker and other parts carry four eligible markers
 - **THEN** the request SHALL keep the four eligible markers whether reasoning replay is enabled or disabled
+- **AND** a message-level marker on a last retained reasoning part SHALL warn without spending a breakpoint
+
+#### Scenario: Omission exposes the final assistant text as a prefill
+- **WHEN** trailing reasoning in the final assistant message is omitted and ordinary text becomes its last retained part
+- **THEN** the provider SHALL trim that text under the final prefill rule, rather than send whitespace that the endpoint rejects
