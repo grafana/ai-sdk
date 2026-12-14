@@ -22,6 +22,22 @@ verification:
     conformance: mise run test-conformance
     regenerate: mise run generate-conformance
 knownGaps:
+  - id: openai-text-format-cache-evidence
+    surface: provider-openai
+    status: gap
+    description: Positioned and stable text formats and prompt cache comparison
+      have synthetic pinned-provider request and metadata snapshots under
+      testdata/openai-text-formats, plus public output validation and terminal
+      stream tests. No live cache-reuse recording or Mantle configuration-update
+      acceptance is claimed. Existing endpoint model capability gates remain;
+      exhaustive catalog parity is tracked separately by issue 974.
+  - id: openai-malformed-cache-diagnostics
+    surface: provider-openai
+    status: intentional-deviation
+    description: Invalid prompt_cache_diagnostics extensions are omitted without
+      discarding an otherwise valid result, following the Go metadata boundary.
+      Upstream rejects invalid response schemas. Valid diagnostics strip unknown
+      fields and preserve absent versus null optional fields as upstream does.
   - id: openai-compatible-chat-completion-metadata
     surface: provider-openai-compatible
     status: intentional-deviation

@@ -80,6 +80,29 @@ Not every option applies to every model. Provider options cover conversation
 IDs, response continuation, reasoning, storage, metadata, service tier, tool
 controls, text verbosity, and other Responses settings.
 
+## Change structured output without rewriting the request prefix
+
+Keep the initial wire format in
+[`OpenAIResponsesOptions.TextFormat`](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/openai#OpenAIResponsesOptions).
+Place a new format in an empty system message's
+[`OpenAIPartOptions.TextFormatUpdate`](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/openai#OpenAIPartOptions)
+when the conversation changes schema. The current `output.Object` still validates
+the returned object against its own schema; the initial format does not replace
+that validation.
+
+On supported models, format and reasoning-effort updates can share the same
+empty system message. Adjacent configuration updates, non-empty system content,
+pro reasoning mode, automatic compaction and automatic truncation are rejected
+before dispatch. Mantle retains its existing endpoint capability restrictions
+on positioned updates; a request-level format override is independent of them.
+
+For cache comparison, set
+[`PromptCacheOptions.ComparisonResponseID`](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/openai#PromptCacheOptions).
+Returned diagnostics appear as `promptCacheDiagnostics` in the resolved provider
+metadata namespace for generation and terminal stream results. The diagnostic
+fields retain the server's snake_case names. Synthetic parity tests cover the
+request and metadata shapes; they do not establish live cache reuse.
+
 ## Choose conversation storage behavior
 
 The Responses API can reference stored response items or resend prior content

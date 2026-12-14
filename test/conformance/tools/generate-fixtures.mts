@@ -5,6 +5,7 @@ import { createModel } from "./direct-model.mts";
 import { generateAnthropicStreamParts } from "./anthropic-stream-parts.mts";
 import { generateAnthropicUnary } from "./anthropic-unary.mts";
 import { generateOpenAICompatibleToolArguments } from "./openai-compatible-tool-arguments.mts";
+import { generateOpenAITextFormats } from "./openai-text-formats.mts";
 import { generateAnthropicPromptConversion } from "./anthropic-prompt-conversion.mts";
 import { loadConfig, requiredOutputError, writeRequestSnapshots, type TestCase } from "./common.mts";
 import { discoverCases } from "./gateway-matrix.mts";
@@ -63,9 +64,10 @@ export async function main() {
   const includeStreamParts = matchesFilter("anthropic-stream-parts");
   const includeUnary = matchesFilter("anthropic-unary");
   const includePromptConversion = matchesFilter("anthropic-prompt-conversion");
+  const includeOpenAITextFormats = matchesFilter("openai-text-formats");
   const includeCompatibleToolArguments = matchesFilter("openai-compatible-tool-arguments");
   const cases = discoverCases(CONFORMANCE_ROOT).filter(tc => !filter || tc.name.includes(filter));
-  if (!cases.length && !includeStreamParts && !includeUnary && !includePromptConversion && !includeCompatibleToolArguments) throw new Error("No test cases found");
+  if (!cases.length && !includeStreamParts && !includeUnary && !includePromptConversion && !includeCompatibleToolArguments && !includeOpenAITextFormats) throw new Error("No test cases found");
   let errors = 0;
   for (const tc of cases) {
     console.log(`Generating: ${tc.name}`);
@@ -77,6 +79,7 @@ export async function main() {
     if (includeUnary) await generateAnthropicUnary();
     if (includePromptConversion) await generateAnthropicPromptConversion();
     if (includeCompatibleToolArguments) await generateOpenAICompatibleToolArguments();
+    if (includeOpenAITextFormats) await generateOpenAITextFormats();
   } catch (error) {
     console.error(error);
     errors++;

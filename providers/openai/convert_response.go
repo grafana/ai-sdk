@@ -729,6 +729,9 @@ func responseMeta(providerName string, resp *responses.Response, logprobs [][]re
 	if transformations := responseInputTransformations(resp); transformations != nil {
 		m["inputTransformations"] = transformations
 	}
+	if diagnostics := responsePromptCacheDiagnostics(resp); diagnostics != nil {
+		m["promptCacheDiagnostics"] = diagnostics
+	}
 	b, _ := json.Marshal(m)
 	return provider.ProviderMetadata{providerName: b}
 }

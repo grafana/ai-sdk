@@ -131,6 +131,8 @@ type OpenAIResponsesOptions struct {
 	PassThroughUnsupportedFiles *bool `json:"passThroughUnsupportedFiles,omitempty"`
 	// StrictJSONSchema controls strict JSON schema validation. Defaults to true.
 	StrictJSONSchema *bool `json:"strictJsonSchema,omitempty"`
+	// TextFormat fixes the initial wire format independently of the current output schema.
+	TextFormat *OpenAIResponsesTextFormat `json:"textFormat,omitempty"`
 	// TextVerbosity is "low","medium","high".
 	TextVerbosity string `json:"textVerbosity,omitempty"`
 	// Truncation is "auto" or "disabled".
@@ -221,8 +223,10 @@ type ContextManagementEntry struct {
 
 // PromptCacheOptions controls GPT-5.6+ prompt cache behavior.
 type PromptCacheOptions struct {
-	Mode string `json:"mode,omitempty"`
-	TTL  string `json:"ttl,omitempty"`
+	// ComparisonResponseID selects a previous response for cache diagnostics.
+	ComparisonResponseID string `json:"comparisonResponseId,omitempty"`
+	Mode                 string `json:"mode,omitempty"`
+	TTL                  string `json:"ttl,omitempty"`
 }
 
 // OpenAIAllowedCaller identifies a function-tool invocation context.
@@ -279,6 +283,8 @@ type OpenAIToolCaller struct {
 // used for round-tripping item references, reasoning, approvals, image detail,
 // prompt cache breakpoints, replaying additional tool definitions, and positioned reasoning effort updates.
 type OpenAIPartOptions struct {
+	// TextFormatUpdate changes the output format at an empty system message.
+	TextFormatUpdate *OpenAIResponsesTextFormat `json:"textFormatUpdate,omitempty"`
 	// ItemID is the OpenAI output item id used to emit item references.
 	ItemID string `json:"itemId,omitempty"`
 	// ReasoningEncryptedContent is the encrypted reasoning blob for stateless continuation.
