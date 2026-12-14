@@ -1,0 +1,153 @@
+package aisdk
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/grafana/ai-sdk/provider"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func streamErrorModel(parts ...provider.StreamPart) *mockModel {
+	return &mockModel{streamFunc: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+		ch := make(chan provider.StreamPart, len(parts))
+		for _, p := range parts {
+			ch <- p
+		}
+		close(ch)
+		return &provider.StreamResult{Stream: ch}, nil
+	}}
+}
+
+func TestStreamError_Collectors(t *testing.T) {
+	failure := provider.NewAPICallError(provider.APICallErrorOptions{Message: "observed error", StatusCode: 529})
+	for _, tc := range []struct {
+		name        string
+		errorEvent  bool
+		finish      provider.FinishReason
+		disposition provider.StreamDisposition
+		wantErr     bool
+	}{
+		{name: "recovered stop", errorEvent: true, finish: provider.FinishReason{Unified: provider.FinishReasonStop}},
+		{name: "native failed length", errorEvent: true, finish: provider.FinishReason{Unified: provider.FinishReasonLength, Raw: "max_output_tokens"}, disposition: provider.StreamNativeFailedFinish, wantErr: true},
+		{name: "native failed length without event stays unchanged", finish: provider.FinishReason{Unified: provider.FinishReasonLength, Raw: "max_output_tokens"}, disposition: provider.StreamNativeFailedFinish},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parts := []provider.StreamPart{
+				{Type: provider.PartTextStart, ID: "t"},
+				{Type: provider.PartTextDelta, ID: "t", Delta: "visible"},
+			}
+			if tc.errorEvent {
+				parts = append(parts, provider.StreamPart{Type: provider.PartError, APICallError: failure})
+			}
+			parts = append(parts,
+				provider.StreamPart{Type: provider.PartTextDelta, ID: "t", Delta: " output"},
+				provider.StreamPart{Type: provider.PartTextEnd, ID: "t"},
+				provider.StreamPart{Type: provider.PartFinish, FinishReason: &tc.finish, Disposition: tc.disposition, Usage: &provider.Usage{InputTokens: provider.InputTokenUsage{Total: new(7)}}},
+			)
+			for _, collect := range []struct {
+				name string
+				run  func(*mockModel) (*GenerateTextResult, error)
+			}{
+				{"generate", func(m *mockModel) (*GenerateTextResult, error) {
+					return GenerateText(t.Context(), m, WithModelMessages(provider.UserText("hi")))
+				}},
+				{"agent", func(m *mockModel) (*GenerateTextResult, error) {
+					return NewToolLoopAgent(m).Generate(t.Context(), WithAgentModelMessages(provider.UserText("hi")))
+				}},
+			} {
+				t.Run(collect.name, func(t *testing.T) {
+					m := streamErrorModel(parts...)
+					got, err := collect.run(m)
+					assert.Equal(t, 1, m.callCount)
+					if tc.wantErr {
+						assert.Nil(t, got)
+						assert.Same(t, failure, err)
+						return
+					}
+					require.NoError(t, err)
+					assert.Equal(t, "visible output", got.Text)
+					assert.Equal(t, tc.finish, got.FinishReason)
+					assert.Equal(t, new(7), got.Usage.InputTokens.Total)
+				})
+			}
+		})
+	}
+}
+
+func TestStreamError_CancelBeforeRecovery(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	failure := provider.NewAPICallError(provider.APICallErrorOptions{Message: "observed error"})
+	m := streamErrorModel(
+		provider.StreamPart{Type: provider.PartError, APICallError: failure},
+		provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}},
+	)
+	result := StreamText(ctx, m, WithModelMessages(provider.UserText("hi")), OnError(func(error) { cancel() }))
+	var events []error
+	aborts, finishes := 0, 0
+	for p := range result.FullStream() {
+		switch p := p.(type) {
+		case StreamError:
+			events = append(events, p.Error)
+		case StreamAbort:
+			aborts++
+		case StreamFinish, StreamFinishStep:
+			finishes++
+		}
+	}
+	require.Len(t, events, 1)
+	assert.Same(t, failure, events[0])
+	assert.Equal(t, 1, aborts)
+	assert.Zero(t, finishes)
+	assert.NoError(t, result.Err())
+	assert.ErrorIs(t, result.abortError(), context.Canceled)
+}
+
+func TestStreamError_FailedStepDoesNotContinueWithResolvedTools(t *testing.T) {
+	failure := provider.NewAPICallError(provider.APICallErrorOptions{Message: "failed tool stream"})
+	m := streamErrorModel(
+		provider.StreamPart{Type: provider.PartToolCall, ToolCallID: "call", ToolName: "tool", Input: `{}`},
+		provider.StreamPart{Type: provider.PartToolResult, ToolCallID: "call", ToolName: "tool", Result: json.RawMessage(`{"ok":true}`)},
+		provider.StreamPart{Type: provider.PartError, APICallError: failure},
+		provider.StreamPart{
+			Type: provider.PartFinish, Disposition: provider.StreamNativeFailedFinish,
+			FinishReason: &provider.FinishReason{Unified: provider.FinishReasonToolCalls},
+		},
+	)
+	approvals, executions := 0, 0
+	result := StreamText(t.Context(), m, WithModelMessages(provider.UserText("hi")), WithStopWhen(StepCountIs(3)), WithTools(ToolSet{"tool": {
+		NeedsApproval: ApprovalIf(func(json.RawMessage, ToolExecutionOptions) (bool, error) {
+			approvals++
+			return true, nil
+		}),
+		Execute: func(context.Context, json.RawMessage, ToolExecutionOptions) (json.RawMessage, error) {
+			executions++
+			return json.RawMessage(`null`), nil
+		},
+	}}))
+	for range result.FullStream() {
+	}
+	assert.Same(t, failure, result.Err())
+	assert.Equal(t, 1, m.callCount)
+	assert.Zero(t, approvals)
+	assert.Zero(t, executions)
+	require.Len(t, result.Steps(), 1)
+	assert.Len(t, result.Steps()[0].ToolResults, 1)
+}
+
+func TestStreamError_RecoveredStepValidatesToolChoice(t *testing.T) {
+	failure := provider.NewAPICallError(provider.APICallErrorOptions{Message: "recovered event"})
+	m := streamErrorModel(
+		provider.StreamPart{Type: provider.PartError, APICallError: failure},
+		provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}},
+	)
+	result := StreamText(t.Context(), m, WithModelMessages(provider.UserText("hi")), WithTools(ToolSet{"tool": {Description: "tool"}}), WithToolChoice(provider.ToolChoice{Type: provider.ToolChoiceRequired}))
+	for range result.FullStream() {
+	}
+	assert.ErrorContains(t, result.Err(), "tool choice required")
+	assert.Equal(t, provider.FinishReasonError, result.FinishReason().Unified)
+	assert.Equal(t, 1, m.callCount)
+}
