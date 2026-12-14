@@ -200,6 +200,19 @@ func TestModel_RequestControls(t *testing.T) {
 	}
 }
 
+func TestThinkingConfig_UnmarshalBindingRespectsExistingMode(t *testing.T) {
+	config := ThinkingConfig{
+		Type:         ThinkingAdaptive,
+		BlockBinding: &ThinkingBlockBinding{PrefixMismatchBehavior: ThinkingPrefixMismatchDropBlock},
+	}
+	require.NoError(t, json.Unmarshal([]byte(`{"display":"updates"}`), &config))
+	assert.Equal(t, ThinkingConfig{
+		Type:         ThinkingAdaptive,
+		Display:      ThinkingDisplayUpdates,
+		BlockBinding: &ThinkingBlockBinding{PrefixMismatchBehavior: ThinkingPrefixMismatchDropBlock},
+	}, config)
+}
+
 func TestBuildParams_RequestControlsWithExistingSettings(t *testing.T) {
 	t.Run("binding only takes precedence over inferred thinking mode", func(t *testing.T) {
 		opts := provider.CallOptions{

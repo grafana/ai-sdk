@@ -410,7 +410,7 @@ type ThinkingConfig struct {
 // UnmarshalJSON decodes binding only for thinking modes that support it.
 func (t *ThinkingConfig) UnmarshalJSON(data []byte) error {
 	type fields ThinkingConfig
-	var result fields
+	result := fields(*t)
 	wire := struct {
 		*fields
 		BlockBinding json.RawMessage `json:"blockBinding"`
