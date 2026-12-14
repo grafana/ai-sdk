@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -108,6 +109,14 @@ type boundedTransport struct {
 	limit   int64
 }
 
+type errorResponseLimitKey struct{}
+
+// TrackErrorResponseLimit reports whether the current HTTP error body exceeded the limit.
+func TrackErrorResponseLimit(ctx context.Context) (context.Context, func() bool) {
+	exceeded := new(atomic.Bool)
+	return context.WithValue(ctx, errorResponseLimitKey{}, exceeded), exceeded.Load
+}
+
 type bedrockRequestKey struct{}
 
 type bedrockRequest struct {
@@ -128,6 +137,10 @@ func WithMantleRequest(ctx context.Context, endpoint string, stream bool, onSign
 }
 
 func (transport *boundedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	exceeded, _ := request.Context().Value(errorResponseLimitKey{}).(*atomic.Bool)
+	if exceeded != nil {
+		exceeded.Store(false)
+	}
 	marker, bedrock := request.Context().Value(bedrockRequestKey{}).(bedrockRequest)
 	base := transport.base
 	if bedrock {
@@ -164,7 +177,11 @@ func (transport *boundedTransport) RoundTrip(request *http.Request) (*http.Respo
 		}
 	}
 	if response.Body != nil && !stream {
-		response.Body = &boundedBody{body: response.Body, remaining: transport.limit}
+		body := &boundedBody{body: response.Body, remaining: transport.limit}
+		if response.StatusCode >= http.StatusBadRequest {
+			body.errorResponseLimit = exceeded
+		}
+		response.Body = body
 	}
 	return response, nil
 }
@@ -196,9 +213,10 @@ func (marker bedrockRequest) matches(request *http.Request) bool {
 }
 
 type boundedBody struct {
-	body      io.ReadCloser
-	remaining int64
-	overflow  bool
+	body               io.ReadCloser
+	remaining          int64
+	overflow           bool
+	errorResponseLimit *atomic.Bool
 }
 
 func (body *boundedBody) Read(buffer []byte) (int, error) {
@@ -221,6 +239,9 @@ func (body *boundedBody) Read(buffer []byte) (int, error) {
 	n, err := body.body.Read(extra[:])
 	if n > 0 {
 		body.overflow = true
+		if body.errorResponseLimit != nil {
+			body.errorResponseLimit.Store(true)
+		}
 		_ = body.body.Close()
 		return 0, ErrResponseTooLarge
 	}

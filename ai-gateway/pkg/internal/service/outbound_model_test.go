@@ -2,15 +2,17 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/config"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativemodel"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
@@ -49,9 +51,80 @@ func TestAnthropicModel_HardenedResponseBoundaries(t *testing.T) {
 			}))
 			defer server.Close()
 			model := hardenedTestModel(t, server, 128, time.Second, "anthropic")
-			_, err := model.DoGenerate(context.Background(), modelTestOptions())
-			require.Error(t, err)
-			assert.True(t, errors.Is(err, outbound.ErrResponseTooLarge) || strings.Contains(err.Error(), "response exceeds byte limit"))
+			result, err := model.DoGenerate(context.Background(), modelTestOptions())
+			assert.Nil(t, result)
+			require.ErrorIs(t, err, outbound.ErrResponseTooLarge)
+		})
+	}
+}
+
+func TestAnthropicModel_HardenedErrorStatus(t *testing.T) {
+	const errorBody = `{"type":"error","error":{"type":"api_error","message":"provider unavailable"}}`
+	for _, name := range []string{"direct", "foundry", "vertex"} {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int32
+			padding := [...]string{"  ", " ", ""}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/token" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"access_token":"synthetic","token_type":"Bearer","expires_in":3600}`)
+					return
+				}
+				if name == "vertex" {
+					assert.Equal(t, "Bearer synthetic", r.Header.Get("Authorization"))
+				} else {
+					assert.Equal(t, "fixture-key", r.Header.Get("X-Api-Key"))
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = io.WriteString(w, errorBody+padding[(requests.Add(1)-1)%3])
+			}))
+			defer server.Close()
+			client, err := outbound.NewModelClient(time.Second, int64(len(errorBody)+1))
+			require.NoError(t, err)
+			settings := nativemodel.Config{APIKey: "fixture-key", BaseURL: server.URL}
+			var model provider.LanguageModel
+			switch name {
+			case "direct":
+				model = nativemodel.NewAnthropic(settings, "claude-sonnet-4-6", client)
+			case "foundry":
+				model, err = nativemodel.NewFoundry(settings, "claude-sonnet-4-6", "fixture-deployment", client)
+			case "vertex":
+				base := client.Transport
+				client.Transport = selectionTransport(func(r *http.Request) (*http.Response, error) {
+					local := r.Clone(r.Context())
+					if r.URL.Host == "oauth2.googleapis.com" {
+						local.URL.Path = "/token"
+					}
+					local.URL.Scheme, local.URL.Host = "http", server.Listener.Addr().String()
+					return base.RoundTrip(local)
+				})
+				account := config.ResolvedVertex{Auth: config.VertexServiceAccount, Project: "fixture", Location: "global", ServiceAccountKey: vertexFixtureKey(t, "fixture@example.test")}
+				model, err = nativemodel.NewVertex(t.Context(), account, config.VertexPublisherAnthropic, "claude-sonnet-4-6", client)
+			}
+			require.NoError(t, err)
+
+			for _, stream := range []bool{false, true} {
+				call := func() error {
+					if stream {
+						result, err := model.DoStream(t.Context(), modelTestOptions())
+						assert.Nil(t, result)
+						return err
+					}
+					result, err := model.DoGenerate(t.Context(), modelTestOptions())
+					assert.Nil(t, result)
+					return err
+				}
+				assert.ErrorIs(t, call(), outbound.ErrResponseTooLarge, "stream=%t", stream)
+				for _, boundary := range []string{"exact", "under"} {
+					var apiErr *provider.APICallError
+					require.ErrorAs(t, call(), &apiErr, "stream=%t boundary=%s", stream, boundary)
+					assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+					assert.JSONEq(t, errorBody, apiErr.ResponseBody)
+					assert.True(t, apiErr.IsRetryable)
+				}
+			}
+			assert.EqualValues(t, 6, requests.Load())
 		})
 	}
 }

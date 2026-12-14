@@ -43,18 +43,23 @@ func NewAnthropic(config Config, modelID string, client *http.Client) provider.L
 	if baseURL == "" {
 		baseURL = AnthropicBaseURL
 	}
-	return anthropicprovider.New(config.APIKey, modelID, anthropicprovider.WithRequestOptions(
+	model := anthropicprovider.New(config.APIKey, modelID, anthropicprovider.WithRequestOptions(
 		anthropicoption.WithBaseURL(baseURL),
 		anthropicoption.WithHTTPClient(client),
 		anthropicoption.WithMaxRetries(0),
 	))
+	return anthropicModel{LanguageModel: model}
 }
 
 func NewFoundry(config Config, modelID, deployment string, client *http.Client) (provider.LanguageModel, error) {
-	return azure.NewAnthropic(foundry.Config{APIKey: config.APIKey, BaseURL: config.BaseURL}, modelID, deployment, anthropicprovider.WithRequestOptions(
+	model, err := azure.NewAnthropic(foundry.Config{APIKey: config.APIKey, BaseURL: config.BaseURL}, modelID, deployment, anthropicprovider.WithRequestOptions(
 		anthropicoption.WithHTTPClient(client),
 		anthropicoption.WithMaxRetries(0),
 	))
+	if err != nil {
+		return nil, err
+	}
+	return anthropicModel{LanguageModel: model}, nil
 }
 
 func NewOpenAI(config Config, modelID string, client *http.Client) provider.LanguageModel {
