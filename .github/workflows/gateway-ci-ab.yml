@@ -119,11 +119,13 @@ jobs:
         env:
           AI_GATEWAY_VCS_REF: ${{ env.CANDIDATE }}
           GRAFANA_VERSION: nightly@sha256:5d4bd69f298a7d45b3e14e93d65cd4636cc77619eea120bc1d065662c1b1ceb3
+        shell: bash
         run: |
           unset SCENARIO CLIENT AI_GATEWAY_PLUGIN_DIR GRAFANA_PLATFORM
-          export GATEWAY_CONFORMANCE_OUTPUT="$(mktemp -d "$RUNNER_TEMP/gateway-wire-XXXXXX")"
-          echo "raw=$GATEWAY_CONFORMANCE_OUTPUT" >> "$GITHUB_OUTPUT"
-          mise run test-conformance-gateway > "$RUNNER_TEMP/wire.log" 2>&1
+          output="$(mktemp -d "$RUNNER_TEMP/gateway-wire-XXXXXX")"
+          echo "raw=$output" >> "$GITHUB_OUTPUT"
+          GITHUB_SHA="$CANDIDATE" GATEWAY_CONFORMANCE_OUTPUT="$output" mise run test-conformance-gateway 2>&1 |
+            python3 "$RUNNER_TEMP/gateway_ci_trial.py" trace packaged
       - name: Validate packaged evidence without exporting bodies
         id: wire_evidence
         if: ${{ !cancelled() && steps.wire.outcome == 'success' }}
@@ -145,14 +147,15 @@ jobs:
         shell: bash
         run: |
           unset SCENARIO ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY OPENAI_COMPATIBLE_API_KEY
-          {
-            for profile in openai-chat anthropic-messages; do
-              CONFORMANCE_PROFILE="$profile" CONFORMANCE_CHECK=1 pnpm --filter @ai-sdk/conformance-tools generate
-            done
-            evidence="$(mktemp -d "$RUNNER_TEMP/recorded-inbound-XXXXXX")"
-            printf 'raw=%s\n' "$evidence" >> "$GITHUB_OUTPUT"
-            mise run gateway-conformance -- --lane inbound --output "$evidence"
-          } > "$RUNNER_TEMP/inbound.log" 2>&1
+          for profile in openai-chat anthropic-messages; do
+            printf 'Checking required freshness: %s\n' "$profile"
+            CONFORMANCE_PROFILE="$profile" CONFORMANCE_CHECK=1 pnpm --filter @ai-sdk/conformance-tools generate \
+              > "$RUNNER_TEMP/freshness.log" 2>&1
+          done
+          evidence="$(mktemp -d "$RUNNER_TEMP/recorded-inbound-XXXXXX")"
+          printf 'raw=%s\n' "$evidence" >> "$GITHUB_OUTPUT"
+          mise run gateway-conformance -- --lane inbound --output "$evidence" 2>&1 |
+            python3 "$RUNNER_TEMP/gateway_ci_trial.py" trace inbound
       - &inbound_evidence
         name: Validate recorded inbound evidence without exporting bodies
         id: inbound_evidence

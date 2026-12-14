@@ -11,6 +11,17 @@ CANDIDATE = "9db9c062314c9ec5ce77460d62f057cf0094cf24"
 PROOF_REF = r"refs/heads/nrbrd/gateway-ci-ab-9db9c062/p0[1-5]-([ab])"
 GRAFANA_IMAGE = "grafana/grafana:nightly@sha256:5d4bd69f298a7d45b3e14e93d65cd4636cc77619eea120bc1d065662c1b1ceb3"
 EXPECTED = {"packaged": (330, 372), "inbound": (30, 48)}
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+LANDMARKS = {
+    "packaged": {
+        "[build-ai-gateway-plugin] $": "package build started",
+        'exec: go "build" "-o" "dist/gpx_aigateway_linux_amd64"': "amd64 build started",
+        'exec: go "build" "-o" "dist/gpx_aigateway_linux_arm64"': "arm64 build started",
+        'exec: bash "scripts/package-licenses.sh"': "license packaging started",
+        "$ tsx gateway.mts ": "replay CLI started",
+    },
+    "inbound": {"$ tsx gateway-conformance.mts --lane inbound ": "replay CLI started"},
+}
 
 
 def require(condition, message):
@@ -30,24 +41,33 @@ def read_json(path):
         return json.load(source, object_pairs_hook=unique_keys)
 
 
+def fixture_requests(case):
+    return sum(entry.is_file() and (entry.name == "input.response.json" or
+               (entry.name.startswith("input") and entry.name.endswith((".sse", ".chunks.txt"))))
+               for entry in case.iterdir())
+
+
 def inventory(source):
     root = source / "test/conformance"
-    packaged = set()
+    packaged = {}
     for category in ("recorded", "upstream"):
         for config in root.glob(f"*/{category}/*/config.yaml"):
             case = config.parent.relative_to(root)
             if case.parts[0] != "ui":
-                packaged.update(f"{case.as_posix()}/{client}" for client in ("typescript", "go"))
-    inbound = set()
+                count = fixture_requests(config.parent)
+                packaged.update({f"{case.as_posix()}/{client}": count for client in ("typescript", "go")})
+    inbound = {}
     recorded = root / "testdata/inbound"
     for backend, api, sdk in (("openai-compatible", "openai-chat-completions", "openai"),
                               ("anthropic", "anthropic-messages", "anthropic")):
         for case in (recorded / backend / "recorded").iterdir():
             if case.is_dir():
-                inbound.update(f"inbound/{case.relative_to(recorded).as_posix()}/{api}/{sdk}-{client}"
-                               for client in ("go", "node"))
+                count = fixture_requests(case)
+                inbound.update({f"inbound/{case.relative_to(recorded).as_posix()}/{api}/{sdk}-{client}": count
+                                for client in ("go", "node")})
     result = {"packaged": packaged, "inbound": inbound}
-    require(all(len(ids) == EXPECTED[lane][0] for lane, ids in result.items()), "candidate inventory changed")
+    require(all((len(rows), sum(rows.values())) == EXPECTED[lane] and all(rows.values())
+                for lane, rows in result.items()), "candidate inventory changed")
     return result
 
 
@@ -81,11 +101,36 @@ def passed(row):
             row.get("failedStage") is None)
 
 
-def binary_source(info, race):
-    settings = {line.strip() for line in info}
-    require({f"build\tvcs.revision={CANDIDATE}", "build\tvcs.modified=false", "build\tGOOS=linux",
-             "build\tGOARCH=amd64"} <= settings, "wrong binary provenance")
-    require(("build\t-race=true" in settings) == race, "wrong binary race build mode")
+def binary_source(info, race=None):
+    settings = {}
+    for line in info:
+        kind, _, field = line.strip().partition("\t")
+        key, _, value = field.partition("=")
+        if kind == "build":
+            require(key not in settings, "contradictory binary metadata")
+            settings[key] = value
+    require(all(settings.get(key) == expected for key, expected in {
+        "vcs.revision": CANDIDATE, "vcs.modified": "false", "GOOS": "linux", "GOARCH": "amd64",
+    }.items()), "wrong binary provenance")
+    if race is not None:
+        require(settings.get("-race") == ("true" if race else None), "wrong inbound race build mode")
+
+
+def packaged_images(metadata, expected):
+    grafana, replay = metadata["grafanaImage"], metadata["replayImage"]
+    require(grafana["requested"] == GRAFANA_IMAGE and replay["requested"] == "node:24-alpine" and
+            grafana["platform"] == replay["platform"] == "linux/amd64", "wrong replay image or platform")
+    boots = metadata["boots"]
+    providers = {row.split("/", 1)[0] for row in expected}
+    require(len(boots) == 1 and boots[0]["outcome"] == "ready" and metadata["rejectedProviders"] == {} and
+            len(boots[0]["providers"]) == len(providers) and set(boots[0]["providers"]) == providers,
+            "packaged stack did not admit every expected provider")
+    running = boots[0]["image"]
+    manifest = running["manifest"]
+    require(manifest["digest"] == grafana["manifestDigest"] and
+            manifest["platform"] == {"os": "linux", "architecture": "amd64"}, "ready boot disagrees with selected manifest")
+    return {"grafana": grafana["id"], "grafanaBoot": running["id"], "grafanaManifest": manifest["digest"],
+            "replay": replay["id"], "platform": grafana["platform"]}
 
 
 def project(lane, raw, expected, run, image):
@@ -99,15 +144,12 @@ def project(lane, raw, expected, run, image):
                 filters.get("grafana-image") == GRAFANA_IMAGE and report["scope"] == "full", "filtered packaged report")
         metadata = report["metadata"]
         plugin = metadata["plugin"]
-        grafana, replay = metadata["grafanaImage"], metadata["replayImage"]
         require(metadata["sourceRevision"] == plugin["sourceRevision"] == CANDIDATE and
                 metadata["checkoutStatus"] == "" and plugin["revisionVerified"] is True and
                 plugin["backend"] == "gpx_aigateway_linux_amd64" and
                 metadata["runnerHost"] == {"os": "linux", "arch": "x64"}, "wrong packaged candidate or runner")
-        require(grafana["requested"] == GRAFANA_IMAGE and replay["requested"] == "node:24-alpine" and
-                grafana["platform"] == replay["platform"] == "linux/amd64", "wrong replay image or platform")
-        binary_source(plugin["backendModules"].splitlines(), race=False)
-        projection.update(grafana=grafana["id"], replay=replay["id"], backend="sha256:" + plugin["backendSHA256"])
+        binary_source(plugin["backendModules"].splitlines())
+        projection.update(packaged_images(metadata, expected), backend="sha256:" + plugin["backendSHA256"])
     else:
         require(report["filter"] == {"lane": "inbound"} and report["scope"] == "full-lane", "filtered inbound report")
         exact_ids(report["expectedRows"], expected)
@@ -130,14 +172,19 @@ def project(lane, raw, expected, run, image):
         require(passed(row) and evidence["result"] == row, "row result and artifact disagree or failed")
         count = evidence["requestCount"]
         capture, requests = evidence["capture"], evidence["requests"]
-        require(type(count) is int and isinstance(requests, list) and count == len(requests) and
-                all(isinstance(request, dict) and {"method", "path", "headers", "body"} <= request.keys()
-                    for request in requests), "missing native request evidence")
+        require(type(count) is int and isinstance(requests, list) and count == len(requests) == expected[row["id"]] and
+                all(request["method"] == "POST" and request["path"].startswith("/") and
+                    isinstance(request["headers"], dict) and isinstance(request["body"], dict) for request in requests),
+                "missing or contradictory native request evidence")
         if lane == "packaged":
+            provider = row["id"].split("/", 1)[0]
+            route = evidence["route"]
+            require(row["stage"] == "comparison" and row["provider"] == route["provider"] == provider and
+                    route["rowID"] == row["id"], "packaged route or comparison stage does not match the row")
             require(isinstance(capture["chunks"], list) and isinstance(capture["usage"], list), "missing packaged SDK capture")
         else:
             turns = capture if isinstance(capture, list) else [capture]
-            require(len(turns) == count and all(type(turn["completed"]) is bool for turn in turns), "missing inbound SDK capture")
+            require(len(turns) == count and all(turn["completed"] is True for turn in turns), "incomplete inbound SDK capture")
             checks = evidence["credentialCheckResults"]
             require(evidence["credentialMatched"] is True and len(checks) == count and all(check is True for check in checks),
                     "inbound credential evidence incomplete")
@@ -150,26 +197,28 @@ def project(lane, raw, expected, run, image):
 
 
 def exact_ids(ids, expected):
-    require(len(ids) == len(expected) and set(ids) == expected, "missing, duplicate, or unexpected row ID")
+    require(len(ids) == len(expected) and set(ids) == expected.keys(), "missing, duplicate, or unexpected row ID")
 
 
 def validate(report, lane, expected, run):
     scope = "full" if lane == "packaged" else "full-lane"
-    detail = {"grafana", "replay", "backend"} if lane == "packaged" else {"buildMs"}
+    digests = {"grafana", "grafanaBoot", "grafanaManifest", "replay", "backend"}
+    detail = digests | {"platform"} if lane == "packaged" else {"buildMs"}
     require(set(report) == set(run) | detail | {"lane", "scope", "rows", "runnerImage"} and
             all(report[key] == value for key, value in run.items()) and
             report["lane"] == lane and report["scope"] == scope, "wrong lane, candidate, scope, or run identity")
     require(re.fullmatch(r"[0-9.]+", report["runnerImage"]), "invalid runner image version")
     if lane == "packaged":
-        require(all(sha(report[field]) for field in detail), "missing packaged build/image digest")
+        require(report["platform"] == "linux/amd64" and all(sha(report[field]) for field in digests),
+                "missing packaged build/image identity")
     else:
         times = report["buildMs"]
         require(set(times) == {"pluginHostBuildMs", "goDriverBuildMs"} and all(map(timing, times.values())),
                 "missing inbound build timings")
     rows = report["rows"]
     exact_ids([row["id"] for row in rows], expected)
-    require(all(set(row) == {"id", "requests"} and type(row["requests"]) is int and row["requests"] > 0 for row in rows)
-            and sum(row["requests"] for row in rows) == EXPECTED[lane][1], "incomplete request evidence")
+    require(all(set(row) == {"id", "requests"} and type(row["requests"]) is int and
+                row["requests"] == expected[row["id"]] for row in rows), "incomplete request evidence")
 
 
 def aggregate(path, expected, run, results):
@@ -188,7 +237,30 @@ def aggregate(path, expected, run, results):
     return reports
 
 
+def trace(lane, lines):
+    seen = set()
+    counts = dict.fromkeys(("passed", "failed", "not-executed"), 0)
+    for raw in lines:
+        line = ANSI.sub("", raw).strip()
+        marker = next((label for prefix, label in LANDMARKS[lane].items() if line.startswith(prefix)), None)
+        if marker and marker not in seen:
+            seen.add(marker)
+            print(f"{lane}: {marker}", flush=True)
+        outcome, _, _ = line.partition(": ")
+        if outcome in counts:
+            if not any(counts.values()):
+                print(f"{lane}: first row result", flush=True)
+            counts[outcome] += 1
+        elif line.startswith("Report: "):
+            print(f"{lane}: report written", flush=True)
+    status = ", ".join(f"{count} {outcome}" for outcome, count in counts.items())
+    print(f"{lane}: {status}", flush=True)
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "trace" and sys.argv[2] in LANDMARKS:
+        trace(sys.argv[2], sys.stdin)
+        return 0
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=(*EXPECTED, "aggregate"))
     parser.add_argument("path", type=Path)

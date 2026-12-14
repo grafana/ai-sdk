@@ -1,6 +1,9 @@
+from contextlib import redirect_stdout
 from copy import deepcopy
+from io import StringIO
 import json
 from pathlib import Path
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -31,7 +34,6 @@ class MemoryPath:
         return isinstance(self.tree, str)
 
     def open(self, encoding):
-        from io import StringIO
         return StringIO(self.tree)
 
     def iterdir(self):
@@ -39,11 +41,10 @@ class MemoryPath:
 
 
 def projection(lane, run):
-    count, requests = trial.EXPECTED[lane]
-    rows = [{"id": name, "requests": 1 + (index < requests - count)}
-            for index, name in enumerate(sorted(INVENTORY[lane]))]
+    rows = [{"id": name, "requests": count} for name, count in sorted(INVENTORY[lane].items())]
     scope = "full" if lane == "packaged" else "full-lane"
-    detail = ({"grafana": DIGEST, "replay": DIGEST, "backend": DIGEST} if lane == "packaged" else
+    detail = ({"grafana": DIGEST, "grafanaBoot": DIGEST, "grafanaManifest": DIGEST, "replay": DIGEST,
+               "backend": DIGEST, "platform": "linux/amd64"} if lane == "packaged" else
               {"buildMs": {"pluginHostBuildMs": 12, "goDriverBuildMs": 1}})
     return {**run, **detail, "lane": lane, "scope": scope, "runnerImage": "20261129.15.1", "rows": rows}
 
@@ -59,17 +60,26 @@ def raw_evidence(lane):
         count = row["requests"]
         report["rows"].append(result)
         capture = {"chunks": [], "usage": [], "body": "PRIVATE"} if lane == "packaged" else [{"completed": True}] * count
-        requests = [{"method": "POST", "path": "/private", "headers": {}, "body": "PRIVATE"}] * count
+        requests = [{"method": "POST", "path": "/private", "headers": {}, "body": {"text": "PRIVATE"}}] * count
         tree[name] = {"result": result, "requestCount": count, "requests": requests, "capture": capture,
                       "credentialMatched": True, "credentialCheckResults": [True] * count}
+        if lane == "packaged":
+            provider = row["id"].split("/", 1)[0]
+            result.update(provider=provider, stage="comparison")
+            tree[name]["route"] = {"provider": provider, "rowID": row["id"]}
     if lane == "packaged":
         report.update(filter={"grafana-image": trial.GRAFANA_IMAGE}, metadata={
             "sourceRevision": trial.CANDIDATE, "checkoutStatus": "", "runnerHost": {"os": "linux", "arch": "x64"},
             "plugin": {"sourceRevision": trial.CANDIDATE, "revisionVerified": True,
                        "backend": "gpx_aigateway_linux_amd64", "backendSHA256": DIGEST[7:],
                        "backendModules": "\n".join(build_info)},
-            "grafanaImage": {"id": DIGEST, "platform": "linux/amd64", "requested": trial.GRAFANA_IMAGE},
-            "replayImage": {"id": DIGEST, "platform": "linux/amd64", "requested": "node:24-alpine"}})
+            "grafanaImage": {"id": DIGEST, "platform": "linux/amd64", "requested": trial.GRAFANA_IMAGE,
+                             "manifestDigest": DIGEST},
+            "replayImage": {"id": DIGEST, "platform": "linux/amd64", "requested": "node:24-alpine"},
+            "rejectedProviders": {},
+            "boots": [{"outcome": "ready", "providers": ["anthropic", "bedrock", "openai-compatible", "openai"],
+                       "image": {"id": DIGEST, "manifest": {
+                           "digest": DIGEST, "platform": {"os": "linux", "architecture": "amd64"}}}}]})
     else:
         race = build_info + ["\tbuild\t-race=true"]
         build = {"pluginBuildInfo": race, "hostBuildInfo": race, "goDriverBuildInfo": build_info,
@@ -130,10 +140,50 @@ class TrialTests(unittest.TestCase):
                 with self.subTest(lane=lane, invalid=modify.__code__.co_firstlineno), self.assertRaises((KeyError, ValueError)):
                     trial.project(lane, encode(tree), INVENTORY[lane], RUN, "20261129.15.1")
 
+    def test_contradictory_rows_and_grafana_boot(self):
+        cases = (
+            ("packaged", lambda tree: tree["row-0.json"]["route"].update(rowID=tree["row-1.json"]["result"]["id"])),
+            ("packaged", lambda tree: tree["row-0.json"]["route"].update(provider="wrong")),
+            ("packaged", lambda tree: tree["row-0.json"]["result"].update(stage="execution")),
+            ("packaged", lambda tree: tree["row-0.json"]["requests"][0].update(method="GET")),
+            ("packaged", lambda tree: tree["report.json"]["metadata"]["boots"][0].update(outcome="failed")),
+            ("packaged", lambda tree: tree["report.json"]["metadata"]["boots"][0]["providers"].pop()),
+            ("packaged", lambda tree: tree["report.json"]["metadata"]["grafanaImage"].update(manifestDigest="sha256:" + "3" * 64)),
+            ("packaged", lambda tree: tree["report.json"]["metadata"]["grafanaImage"].update(platform="linux/arm64")),
+            ("inbound", lambda tree: tree["inbound-0.json"]["capture"][0].update(completed=False)),
+        )
+        for lane, modify in cases:
+            tree = raw_evidence(lane)
+            modify(tree)
+            with self.subTest(lane=lane, invalid=modify.__code__.co_firstlineno), self.assertRaises(ValueError):
+                trial.project(lane, encode(tree), INVENTORY[lane], RUN, "20261129.15.1")
+
+    def test_moved_request_cannot_preserve_aggregate_or_raw_success(self):
+        for lane in trial.EXPECTED:
+            result = projection(lane, RUN)
+            rows = result["rows"]
+            one = next(index for index, row in enumerate(rows) if row["requests"] == 1)
+            two = next(index for index, row in enumerate(rows) if row["requests"] == 2)
+            rows[one]["requests"], rows[two]["requests"] = 2, 1
+            with self.assertRaisesRegex(ValueError, "incomplete request evidence"):
+                trial.validate(result, lane, INVENTORY[lane], RUN)
+
+            tree = raw_evidence(lane)
+            prefix = "row" if lane == "packaged" else "inbound"
+            to, source = tree[f"{prefix}-{one}.json"], tree[f"{prefix}-{two}.json"]
+            to["requests"].append(source["requests"].pop())
+            to["requestCount"], source["requestCount"] = 2, 1
+            if lane == "inbound":
+                to["capture"].append(source["capture"].pop())
+                to["credentialCheckResults"].append(source["credentialCheckResults"].pop())
+            with self.assertRaisesRegex(ValueError, "contradictory native request evidence"):
+                trial.project(lane, encode(tree), INVENTORY[lane], RUN, "20261129.15.1")
+
     def test_wrong_binary_revision_failed_race_or_missing_credential(self):
         checks = (("packaged", lambda tree: tree["report.json"]["metadata"]["plugin"].update(sourceRevision="wrong")),
                   ("inbound", lambda tree: tree["report.json"]["candidate"].update(revision="wrong")),
                   ("inbound", lambda tree: tree["inbound-build.json"]["pluginBuildInfo"].remove("\tbuild\t-race=true")),
+                  ("inbound", lambda tree: tree["inbound-build.json"]["hostBuildInfo"].append("\tbuild\tvcs.modified=true")),
                   ("inbound", lambda tree: tree["inbound-0.json"].update(credentialMatched=False)))
         for lane, modify in checks:
             tree = raw_evidence(lane)
@@ -183,6 +233,27 @@ class TrialTests(unittest.TestCase):
     def test_duplicate_json_keys_cannot_replace_attestation(self):
         with self.assertRaises(ValueError):
             trial.read_json(MemoryPath('{"candidate":"wrong","candidate":"right"}'))
+
+    def test_trace_emits_only_fixed_milestones_and_counts(self):
+        out = StringIO()
+        sample = ["[build-ai-gateway-plugin] $ hidden", "exec: go build hidden", "$ tsx gateway.mts hidden",
+                  "\x1b[0mpassed: private-row", "failed: private-row", "Report: private-path", "hidden error"]
+        with redirect_stdout(out):
+            trial.trace("packaged", sample)
+        self.assertEqual(out.getvalue().splitlines(), ["packaged: package build started", "packaged: replay CLI started",
+                         "packaged: first row result", "packaged: report written", "packaged: 1 passed, 1 failed, 0 not-executed"])
+
+    def test_package_command_only_sees_candidate_sha(self):
+        workflow = (SOURCE / ".github/workflows/gateway-ci-ab.yml").read_text()
+        command = next(line.strip().removesuffix("|") for line in workflow.splitlines()
+                       if 'mise run test-conformance-gateway 2>&1 |' in line)
+        shell = '''
+          output=proof
+          mise() { printf 'build:%s\\n' "$GITHUB_SHA"; }
+        ''' + command + '\nprintf "launch:%s\\n" "$GITHUB_SHA"'
+        output = subprocess.check_output(["bash", "-e", "-c", shell],
+                                         env={"CANDIDATE": trial.CANDIDATE, "GITHUB_SHA": RUN["launch"]}, text=True)
+        self.assertEqual(output.splitlines(), [f"build:{trial.CANDIDATE}", f"launch:{RUN['launch']}"])
 
     def test_workflow_isolated_trigger_permissions_and_graph(self):
         workflow = (SOURCE / ".github/workflows/gateway-ci-ab.yml").read_text()
