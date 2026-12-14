@@ -50,6 +50,7 @@ func TestDoStream_NativeFailedFinishEvidence(t *testing.T) {
 		name, errorJSON string
 		sequence        string
 		incomplete      string
+		serviceTier     string
 		origin          provider.StreamErrorOrigin
 		wantStatus      int
 		wantKind        provider.UnifiedFinishReason
@@ -61,6 +62,7 @@ func TestDoStream_NativeFailedFinishEvidence(t *testing.T) {
 		{name: "no native error", errorJSON: `null`, wantKind: provider.FinishReasonLength, wantDisposition: provider.StreamNativeFailedFinish},
 		{name: "malformed sequence without native error", errorJSON: `null`, sequence: `"2"`, origin: provider.StreamErrorDecode, wantKind: provider.FinishReasonError},
 		{name: "malformed reason without native error", errorJSON: `null`, incomplete: `{"reason":42}`, origin: provider.StreamErrorDecode, wantKind: provider.FinishReasonError},
+		{name: "malformed service tier without native error", errorJSON: `null`, serviceTier: `42`, origin: provider.StreamErrorDecode, wantKind: provider.FinishReasonError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sequence, incomplete := tc.sequence, tc.incomplete
@@ -70,7 +72,11 @@ func TestDoStream_NativeFailedFinishEvidence(t *testing.T) {
 			if incomplete == "" {
 				incomplete = `{"reason":"max_output_tokens","hidden_field":"not selected"}`
 			}
-			frame := `{"type":"response.failed","sequence_number":` + sequence + `,"response":{"id":"secret-id","error":` + tc.errorJSON + `,"incomplete_details":` + incomplete + `,"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}}}`
+			serviceTier := tc.serviceTier
+			if serviceTier == "" {
+				serviceTier = `null`
+			}
+			frame := `{"type":"response.failed","sequence_number":` + sequence + `,"response":{"id":"secret-id","error":` + tc.errorJSON + `,"incomplete_details":` + incomplete + `,"service_tier":` + serviceTier + `,"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}}}`
 			model := responseErrorTestModel(responseErrorTestOutput + "data: " + frame + "\n\n")
 			result, err := model.DoStream(t.Context(), provider.CallOptions{})
 			require.NoError(t, err)

@@ -88,5 +88,5 @@ Update callers that use collector errors as event telemetry to observe `FullStre
 [stream-text]: https://github.com/vercel/ai/blob/768cd3ac/packages/ai/src/generate-text/stream-text.ts#L3515-L3534
 [core-test]: https://github.com/vercel/ai/blob/768cd3ac/packages/ai/src/generate-text/stream-text.test.ts#L3040-L3083
 [chat]: https://github.com/vercel/ai/blob/768cd3ac/packages/ai/src/ui/chat.ts#L1419-L1497
-[gateway]: ../../../docs/concepts/gateway-architecture.md#streaming-failures-and-the-point-of-no-return
-[glossary]: ../../../docs/concepts/gateway-glossary.md
+[gateway]: ../../../../docs/concepts/gateway-architecture.md#streaming-failures-and-the-point-of-no-return
+[glossary]: ../../../../docs/concepts/gateway-glossary.md

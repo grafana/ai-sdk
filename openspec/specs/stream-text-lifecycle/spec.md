@@ -26,7 +26,7 @@ Each model step SHALL use the number of previously recorded steps in the current
 
 ### Requirement: Provider stream terminal recognition
 
-StreamText SHALL consume established provider parts in order until closure or cancellation. An error event alone SHALL NOT stop reads; it SHALL prevent misclassifying closure as a missing terminal signal. A finish can complete the model call. Closure without finish or error SHALL remain incomplete.
+StreamText SHALL consume established provider parts in order. An error event alone SHALL NOT stop reads; it SHALL prevent misclassifying closure as a missing terminal signal. Part processing failures may end the read. A finish can complete the model call. Closure without finish or error SHALL remain incomplete.
 
 #### Scenario: Provider finish completes a step
 - **WHEN** a provider stream emits a finish part and closes with no tool-choice violation
