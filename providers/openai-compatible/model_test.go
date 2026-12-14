@@ -1345,16 +1345,31 @@ func TestDoStreamStructuredError(t *testing.T) {
 		name        string
 		errorJSON   string
 		wantMessage string
+		wantStream  *provider.StreamErrorDetails
 	}{
 		{
 			name:        "custom error without message",
 			errorJSON:   `{"status":"failed","details":{"errorMessage":"blocked","extra":true},"note":"vendor"}`,
 			wantMessage: "openai: stream error:",
+			wantStream:  &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode},
 		},
 		{
 			name:        "OpenAI error preserves unknown fields",
 			errorJSON:   `{"message":"rate limited","type":"rate_limit","code":"slow_down","unknown":{"retryAfter":5}}`,
 			wantMessage: "openai: rate limited",
+			wantStream:  &provider.StreamErrorDetails{Origin: provider.StreamErrorProvider, Message: "rate limited", Type: new("rate_limit"), Code: json.RawMessage(`"slow_down"`), Data: json.RawMessage(`{"message":"rate limited","type":"rate_limit","code":"slow_down","unknown":{"retryAfter":5}}`)},
+		},
+		{
+			name:        "inferred retry does not change API call status",
+			errorJSON:   `{"message":"slow down","code":429,"isRetryable":false}`,
+			wantMessage: "openai: slow down",
+			wantStream:  &provider.StreamErrorDetails{Origin: provider.StreamErrorProvider, Message: "slow down", Code: json.RawMessage(`429`), StatusCode: 429, IsRetryable: true, Data: json.RawMessage(`{"message":"slow down","code":429,"isRetryable":false}`)},
+		},
+		{
+			name:        "schema invalid code does not infer retry",
+			errorJSON:   `{"message":"Overloaded","code":{}}`,
+			wantMessage: "openai: Overloaded",
+			wantStream:  &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode},
 		},
 	}
 
@@ -1383,7 +1398,9 @@ func TestDoStreamStructuredError(t *testing.T) {
 			require.NotNil(t, errors[0].APICallError)
 			apiErr := errors[0].APICallError
 			require.Contains(t, apiErr.Message, tc.wantMessage)
+			require.Equal(t, tc.wantStream, apiErr.Stream)
 			require.Equal(t, server.URL+"/chat/completions", apiErr.URL)
+			require.Zero(t, apiErr.StatusCode)
 			require.False(t, apiErr.IsRetryable)
 			require.Equal(t, []string{"test"}, apiErr.ResponseHeaders["X-Provider"])
 			require.JSONEq(t, tc.errorJSON, string(apiErr.Data))
