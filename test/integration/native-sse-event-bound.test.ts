@@ -25,5 +25,8 @@ it("assembles output after a native Responses event larger than the startup budg
     }),
     onError: error => { throw error; },
   })) message = next;
-  expect(message?.parts).toEqual([{ type: "text", text: "accepted", state: "done" }]);
+  expect(message?.parts).toEqual([
+    { type: "step-start" },
+    { type: "text", text: "accepted", state: "done", providerMetadata: { openai: { itemId: "msg_1" } } },
+  ]);
 });

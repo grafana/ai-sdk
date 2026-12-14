@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,36 +35,18 @@ func (b *startupBody) Close() error {
 	return err
 }
 
-type countingMessageDecoder struct {
-	ssestream.Decoder
-	closes atomic.Int32
-	closed chan struct{}
-	once   sync.Once
-}
-
-func (d *countingMessageDecoder) Close() error {
-	d.closes.Add(1)
-	defer d.once.Do(func() { close(d.closed) })
-	return d.Decoder.Close()
-}
-
-func TestDoStream_SDKDecoderOwnership(t *testing.T) {
+func TestDoStream_ResponseBodyOwnership(t *testing.T) {
 	for _, cancelStream := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cancel=%t", cancelStream), func(t *testing.T) {
 			contentType := fmt.Sprintf("application/x-aisdk-anthropic-decoder-%t", cancelStream)
-			instances := make(chan *countingMessageDecoder, 2)
+			var decoderCalls atomic.Int32
 			ssestream.RegisterDecoder(contentType, func(body io.ReadCloser) ssestream.Decoder {
-				var marker [1]byte
-				_, err := io.ReadFull(body, marker[:])
-				assert.NoError(t, err)
-				assert.Equal(t, byte('!'), marker[0])
-				d := &countingMessageDecoder{Decoder: ssestream.NewDecoder(&http.Response{Body: body, Header: http.Header{"Content-Type": {"text/event-stream"}}}), closed: make(chan struct{})}
-				instances <- d
-				return d
+				decoderCalls.Add(1)
+				return ssestream.NewDecoder(&http.Response{Body: body})
 			})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", contentType)
-				_, _ = io.WriteString(w, "!"+transportSSE(transportEvents))
+				_, _ = io.WriteString(w, transportSSE(transportEvents))
 				if cancelStream {
 					for range 512 {
 						_, _ = io.WriteString(w, transportSSE([]string{transportEvents[2]}))
@@ -75,12 +56,24 @@ func TestDoStream_SDKDecoderOwnership(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			m := New("test-key", "claude-sonnet-4-6", WithRequestOptions(option.WithBaseURL(server.URL), option.WithHTTPClient(server.Client()), option.WithMaxRetries(0)))
+			httpClient := server.Client()
+			transport := httpClient.Transport
+			var responseBody *startupBody
+			httpClient.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+				response, err := transport.RoundTrip(r)
+				if err != nil {
+					return nil, err
+				}
+				responseBody = &startupBody{ReadCloser: response.Body, closed: make(chan struct{})}
+				response.Body = responseBody
+				return response, nil
+			})
+			m := New("test-key", "claude-sonnet-4-6", WithRequestOptions(option.WithBaseURL(server.URL), option.WithHTTPClient(httpClient), option.WithMaxRetries(0)))
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			result, err := m.DoStream(ctx, provider.CallOptions{IncludeRawChunks: true})
 			require.NoError(t, err)
-			instance := <-instances
+			require.NotNil(t, responseBody)
 			if cancelStream {
 				require.Eventually(t, func() bool { return len(result.Stream) == cap(result.Stream) }, time.Second, time.Millisecond)
 				cancel()
@@ -89,12 +82,12 @@ func TestDoStream_SDKDecoderOwnership(t *testing.T) {
 				}
 			}
 			select {
-			case <-instance.closed:
+			case <-responseBody.closed:
 			case <-time.After(5 * time.Second):
-				require.FailNow(t, "decoder was not closed")
+				require.FailNow(t, "response body was not closed")
 			}
-			assert.Equal(t, int32(1), instance.closes.Load())
-			assert.Empty(t, instances)
+			assert.Equal(t, int32(1), responseBody.closes.Load())
+			assert.Zero(t, decoderCalls.Load())
 		})
 	}
 }

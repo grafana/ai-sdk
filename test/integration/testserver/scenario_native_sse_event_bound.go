@@ -17,9 +17,11 @@ func init() { registerScenario("native-sse-large-startup-event", handleNativeSSE
 func handleNativeSSELargeStartupEvent(w http.ResponseWriter, r *http.Request) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, `data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"accepted","padding":"`)
+		_, _ = io.WriteString(w, `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]},"padding":"`)
 		_, _ = io.WriteString(w, strings.Repeat("A", 1<<20))
 		_, _ = io.WriteString(w, "\"}\n\n"+
+			`data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"accepted"}`+"\n\n"+
+			`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"accepted","annotations":[]}]}}`+"\n\n"+
 			`data: {"type":"response.completed","response":{"id":"resp_large","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":20,"total_tokens":30}}}`+"\n\n")
 	}))
 	defer upstream.Close()

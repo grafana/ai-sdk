@@ -19,7 +19,7 @@ The native models obtain streaming HTTP responses through their vendor clients, 
 
 ## Risks / Trade-offs
 
-- A newly admissible Responses event can be large even before typed decoding. Bound framing consistently, avoid unnecessary raw copies, and avoid increasing reader lookahead.
+- A newly admissible Responses event can be large even before typed decoding. Bound framing consistently, avoid unnecessary raw copies, and hand each decoded frame to its consumer without queueing decoded frames in the pump.
 - After an earlier handoff, Gateway receives a later provider failure as a stream error instead of a setup failure. Errors inspected within the existing startup window are still classified before handoff.
 - Anthropic keeps its existing SSE event-name dispatch, rather than broadening native message normalization to dispatch on JSON type alone.
 

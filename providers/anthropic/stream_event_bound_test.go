@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/grafana/ai-sdk/internal/sse"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -80,7 +81,7 @@ func TestDoStream_EventSize(t *testing.T) {
 			assert.Equal(t, int32(1), body.closes.Load())
 			if tc.wantError {
 				require.Len(t, errors, 1)
-				require.NotNil(t, errors[0])
+				require.ErrorIs(t, errors[0], sse.ErrEventTooLarge)
 				assert.False(t, errors[0].IsRetryable)
 				assert.Len(t, rawSizes, 1)
 				assert.Empty(t, text)

@@ -14,6 +14,10 @@ OpenAI Responses, including Mantle, SHALL limit one SSE event to 512 Mi UTF-16 c
 - **WHEN** an Anthropic event exceeds 32 MiB of ASCII data but stays within the Messages bound
 - **THEN** the event SHALL be handled normally, including raw evidence if requested
 
+#### Scenario: Anthropic dispatches named SSE events
+- **WHEN** an Anthropic response uses an `event:` field to identify a Messages or error event
+- **THEN** the adapter SHALL preserve named dispatch, including named-only frames, and count any retained event name against the event bound
+
 #### Scenario: Oversized event ends the stream
 - **WHEN** an event exceeds its provider's limit, including before the first semantic output or across several data lines
 - **THEN** the adapter SHALL expose one terminal stream error, with no raw or normalized part from the offending event or a later event

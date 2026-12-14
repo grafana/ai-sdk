@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/grafana/ai-sdk/internal/sse"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/stretchr/testify/assert"
@@ -67,7 +68,7 @@ func TestDoStream_EventSize(t *testing.T) {
 			assert.Equal(t, int32(1), body.closes.Load())
 			if tc.wantError {
 				require.Len(t, errors, 1)
-				require.NotNil(t, errors[0])
+				require.ErrorIs(t, errors[0], sse.ErrEventTooLarge)
 				assert.False(t, errors[0].IsRetryable)
 				consumed := int64(len(tc.prefix)+tc.mib*miB+len(tc.suffix)) - wire.N
 				assert.Greater(t, consumed, int64(512*miB))

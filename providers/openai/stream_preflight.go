@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/grafana/ai-sdk/internal/sse"
 	"github.com/grafana/ai-sdk/internal/streamrecover"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/openai/openai-go/v3/packages/ssestream"
@@ -23,6 +25,7 @@ const (
 	acceptedStreamErrorGrace = 50 * time.Millisecond
 	maxPreflightFrames       = 64
 	maxPreflightBytes        = 1 << 20
+	maxResponsesEventSize    = 512 * 1024 * 1024
 )
 
 type responseStreamItem struct {
@@ -35,7 +38,7 @@ type responseStreamItem struct {
 }
 
 func pumpResponseStream(ctx context.Context, response *http.Response, requestErr error, includeRaw bool) <-chan responseStreamItem {
-	items := make(chan responseStreamItem, 64)
+	items := make(chan responseStreamItem)
 	go func() {
 		defer close(items)
 		send := func(item responseStreamItem) bool {
@@ -51,27 +54,34 @@ func pumpResponseStream(ctx context.Context, response *http.Response, requestErr
 			send(responseStreamItem{err: requestErr})
 			return
 		}
-		decoder := ssestream.NewDecoder(response)
-		if decoder == nil {
+		if response == nil || response.Body == nil {
 			send(responseStreamItem{err: errors.New("openai: missing stream response")})
 			return
 		}
-		var closeOnce sync.Once
-		closeDecoder := func() { closeOnce.Do(func() { streamrecover.Close(decoder) }) }
-		stopClose := context.AfterFunc(ctx, closeDecoder)
-		defer func() { stopClose(); closeDecoder() }()
-		for decoder.Next() {
-			frame := decoder.Event()
+		body := response.Body
+		closeBody := sync.OnceFunc(func() { streamrecover.Close(body) })
+		stopClose := context.AfterFunc(ctx, closeBody)
+		defer func() { stopClose(); closeBody() }()
+		reader := sse.NewBoundedReader(body, maxResponsesEventSize)
+		for {
+			frame, err := reader.NextEvent()
+			if err != nil {
+				closeBody()
+				if err != io.EOF {
+					send(responseStreamItem{err: err})
+				}
+				return
+			}
 			data := bytes.TrimSpace(frame.Data)
 			if bytes.Equal(data, []byte("[DONE]")) {
 				return
 			}
-			if len(frame.Data) == 0 {
+			if frame.Data == nil {
 				continue
 			}
 			item := responseStreamItem{hasRaw: includeRaw, frameBytes: len(frame.Data)}
 			if includeRaw && json.Valid(frame.Data) {
-				item.rawValue = append(json.RawMessage(nil), frame.Data...)
+				item.rawValue = json.RawMessage(frame.Data)
 			}
 			var event responses.ResponseStreamEventUnion
 			if err := json.Unmarshal(frame.Data, &event); err != nil {
@@ -86,7 +96,7 @@ func pumpResponseStream(ctx context.Context, response *http.Response, requestErr
 				Error json.RawMessage `json:"error"`
 			}
 			if json.Unmarshal(frame.Data, &envelope) == nil && len(envelope.Error) > 0 && string(envelope.Error) != "null" {
-				item.err = &ssestream.StreamError{Message: "received error while streaming: " + string(envelope.Error), Event: frame}
+				item.err = &ssestream.StreamError{Message: "received error while streaming: " + string(envelope.Error), Event: ssestream.Event{Type: frame.Type, Data: frame.Data}}
 				send(item)
 				return
 			}
@@ -94,9 +104,6 @@ func pumpResponseStream(ctx context.Context, response *http.Response, requestErr
 			if !send(item) {
 				return
 			}
-		}
-		if err := decoder.Err(); err != nil {
-			send(responseStreamItem{err: err})
 		}
 	}()
 	return items
@@ -162,15 +169,7 @@ func preflightResponseStream(ctx context.Context, items <-chan responseStreamIte
 		if !ok {
 			return buffered, nil
 		}
-		if item.frameBytes > 0 {
-			frames++
-			frameBytes += item.frameBytes
-			if frames > maxPreflightFrames || frameBytes > maxPreflightBytes {
-				retryable := false
-				return nil, provider.NewAPICallError(provider.APICallErrorOptions{Message: "openai: stream startup buffer limit exceeded", IsRetryable: &retryable})
-			}
-		}
-		if item.recoverable {
+		if item.recoverable || errors.Is(item.err, sse.ErrEventTooLarge) {
 			return append(buffered, item), nil
 		}
 		if item.err != nil {
@@ -188,6 +187,11 @@ func preflightResponseStream(ctx context.Context, items <-chan responseStreamIte
 			return nil, apiErr
 		}
 		buffered = append(buffered, item)
+		frames++
+		frameBytes += item.frameBytes
+		if frames >= maxPreflightFrames || frameBytes >= maxPreflightBytes {
+			return buffered, nil
+		}
 
 		switch event.Type {
 		case "response.created":
@@ -230,7 +234,7 @@ func wrapStreamTransportError(err error, requestBody responses.ResponseNewParams
 			responseURL = urlErr.URL
 		}
 	}
-	retryable := true
+	retryable := !errors.Is(err, sse.ErrEventTooLarge)
 	return provider.NewAPICallError(provider.APICallErrorOptions{
 		Message:           err.Error(),
 		URL:               responseURL,

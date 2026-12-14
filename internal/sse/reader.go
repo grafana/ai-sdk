@@ -15,7 +15,13 @@ const DefaultMaxEventSize = 64 * 1024 * 1024
 // ErrEventTooLarge reports that the event or its pending line exceeded the budget.
 var ErrEventTooLarge = errors.New("sse: event exceeds size limit")
 
-// Reader extracts data from an SSE stream without interpreting the payload.
+// Event is a framed SSE message. Data is nil if the event had no data field.
+type Event struct {
+	Type string
+	Data []byte
+}
+
+// Reader frames an SSE stream without interpreting the payload.
 type Reader struct {
 	src          *bufio.Reader
 	maxEventSize int
@@ -41,45 +47,59 @@ func NewBoundedReader(src io.Reader, maxEventSize int) *Reader {
 // Next returns one blank-line-delimited data event, including empty data.
 // At EOF, any unfinished event is discarded. ErrEventTooLarge is terminal.
 func (r *Reader) Next() ([]byte, error) {
+	event, err := r.readEvent(false)
+	return event.Data, err
+}
+
+// NextEvent returns one named or data-bearing event, preserving its event type.
+// At EOF, any unfinished event is discarded. ErrEventTooLarge is terminal.
+func (r *Reader) NextEvent() (Event, error) {
+	return r.readEvent(true)
+}
+
+func (r *Reader) readEvent(named bool) (Event, error) {
 	if r.exceeded {
-		return nil, ErrEventTooLarge
+		return Event{}, ErrEventTooLarge
 	}
-	data, err := r.next()
+	event, err := r.next(named)
 	r.exceeded = err == ErrEventTooLarge
-	return data, err
+	return event, err
 }
 
 type lineField uint8
 
 const (
 	fieldPrefix lineField = iota
-	fieldDataStart
-	fieldData
+	fieldValueStart
+	fieldValue
 	fieldIgnored
 )
 
-const dataField = "data:"
+const (
+	dataField  = "data:"
+	eventField = "event:"
+)
 
-func (r *Reader) next() ([]byte, error) {
+func (r *Reader) next(named bool) (Event, error) {
 	if !r.started {
 		r.started = true
 		prefix, err := r.src.Peek(3)
 		if err != nil && err != io.EOF {
-			return nil, err
+			return Event{}, err
 		}
 		if bytes.Equal(prefix, []byte("\xef\xbb\xbf")) {
 			_, _ = r.src.Discard(3)
 		}
 	}
-	event := eventData{data: []byte{}, limit: r.maxEventSize}
-	field, lineUnits := fieldPrefix, 0
+	event := eventData{limit: r.maxEventSize}
+	field, prefix, lineUnits := fieldPrefix, dataField, 0
 	for {
 		b, err := r.src.ReadByte()
 		if err != nil {
 			if err == io.EOF && field == fieldPrefix && !event.fits(lineUnits) {
-				return nil, ErrEventTooLarge
+				return Event{}, ErrEventTooLarge
 			}
-			return nil, err
+			return Event{}, err
 		}
 		if r.skipLF {
 			r.skipLF = false
@@ -89,19 +109,19 @@ func (r *Reader) next() ([]byte, error) {
 		}
 		if b == '\r' || b == '\n' {
 			r.skipLF = b == '\r'
-			if lineUnits == 0 && event.present {
-				return event.data, nil
+			if lineUnits == 0 && (event.data != nil || len(event.name) != 0) {
+				return Event{Type: string(event.name), Data: event.data}, nil
 			}
 			if field == fieldPrefix {
-				if lineUnits == len(dataField)-1 {
-					if !event.beginLine() {
-						return nil, ErrEventTooLarge
+				if lineUnits == len(prefix)-1 {
+					if !event.beginLine(prefix) {
+						return Event{}, ErrEventTooLarge
 					}
 				} else if !event.fits(lineUnits) {
-					return nil, ErrEventTooLarge
+					return Event{}, ErrEventTooLarge
 				}
 			}
-			field, lineUnits = fieldPrefix, 0
+			field, prefix, lineUnits = fieldPrefix, dataField, 0
 			continue
 		}
 
@@ -112,27 +132,30 @@ func (r *Reader) next() ([]byte, error) {
 				pendingUnits = lineUnits
 			}
 			if !event.fits(pendingUnits + 1) {
-				return nil, ErrEventTooLarge
+				return Event{}, ErrEventTooLarge
 			}
 			_ = r.src.UnreadByte()
 			c, size, err = r.src.ReadRune()
 			if err != nil {
-				return nil, err
+				return Event{}, err
 			}
 		}
 
 		switch field {
 		case fieldPrefix:
 			if !event.fits(1) {
-				return nil, ErrEventTooLarge
+				return Event{}, ErrEventTooLarge
 			}
-			if c == rune(dataField[lineUnits]) {
+			if named && lineUnits == 0 && c == 'e' {
+				prefix = eventField
+			}
+			if c == rune(prefix[lineUnits]) {
 				lineUnits++
-				if lineUnits == len(dataField) {
-					if !event.beginLine() {
-						return nil, ErrEventTooLarge
+				if lineUnits == len(prefix) {
+					if !event.beginLine(prefix) {
+						return Event{}, ErrEventTooLarge
 					}
-					field = fieldDataStart
+					field = fieldValueStart
 				}
 				continue
 			}
@@ -141,17 +164,17 @@ func (r *Reader) next() ([]byte, error) {
 		case fieldIgnored:
 			lineUnits += utf16Units(c)
 			if !event.fits(lineUnits) {
-				return nil, ErrEventTooLarge
+				return Event{}, ErrEventTooLarge
 			}
-		case fieldDataStart:
-			field = fieldData
+		case fieldValueStart:
+			field = fieldValue
 			if c == ' ' {
 				continue
 			}
 			fallthrough
-		case fieldData:
-			if !event.appendRune(c, b, size) {
-				return nil, ErrEventTooLarge
+		case fieldValue:
+			if !event.appendRune(prefix, c, b, size) {
+				return Event{}, ErrEventTooLarge
 			}
 		}
 	}
@@ -165,41 +188,55 @@ func utf16Units(c rune) int {
 }
 
 type eventData struct {
-	data    []byte
-	units   int
-	limit   int
-	present bool
+	data      []byte
+	name      []byte
+	nameUnits int
+	units     int
+	limit     int
 }
 
 func (e *eventData) fits(extra int) bool {
 	return e.limit == 0 || extra <= e.limit-e.units
 }
 
-func (e *eventData) beginLine() bool {
-	if e.present {
-		return e.appendRune('\n', '\n', 1)
+func (e *eventData) beginLine(prefix string) bool {
+	if prefix == eventField {
+		e.units -= e.nameUnits
+		e.name, e.nameUnits = nil, 0
+		return true
 	}
-	e.present = true
+	if e.data != nil {
+		return e.appendRune(dataField, '\n', '\n', 1)
+	}
+	e.data = []byte{}
 	return true
 }
 
-func (e *eventData) appendRune(c rune, original byte, size int) bool {
+func (e *eventData) appendRune(prefix string, c rune, original byte, size int) bool {
 	units := utf16Units(c)
 	if !e.fits(units) {
 		return false
 	}
+	e.units += units
+	if prefix == eventField {
+		e.nameUnits += units
+		e.name = appendEventRune(e.name, c, original, size, e.limit)
+	} else {
+		e.data = appendEventRune(e.data, c, original, size, e.limit)
+	}
+	return true
+}
+
+func appendEventRune(dst []byte, c rune, original byte, size, limit int) []byte {
 	const maxBytesPerUnit = 3
-	if e.limit > 0 && e.limit <= math.MaxInt/maxBytesPerUnit && len(e.data)+size > cap(e.data) {
-		capacity := min(max(64, len(e.data)+size, 2*cap(e.data)), maxBytesPerUnit*e.limit)
-		grown := make([]byte, len(e.data), capacity)
-		copy(grown, e.data)
-		e.data = grown
+	if limit > 0 && limit <= math.MaxInt/maxBytesPerUnit && len(dst)+size > cap(dst) {
+		capacity := min(max(64, len(dst)+size, 2*cap(dst)), maxBytesPerUnit*limit)
+		grown := make([]byte, len(dst), capacity)
+		copy(grown, dst)
+		dst = grown
 	}
 	if size == 1 {
-		e.data = append(e.data, original)
-	} else {
-		e.data = utf8.AppendRune(e.data, c)
+		return append(dst, original)
 	}
-	e.units += units
-	return true
+	return utf8.AppendRune(dst, c)
 }
