@@ -38,6 +38,17 @@ func init() {
 			}
 		})
 	}
+	registerScenario("stream-system-message-rejected", func(w http.ResponseWriter, r *http.Request) {
+		result := aisdk.StreamText(r.Context(), &simpleTextModel{},
+			aisdk.WithMessages(
+				aisdk.UIMessage{ID: "s1", Role: aisdk.RoleSystem, Parts: []aisdk.Part{aisdk.TextPart{Text: "Be brief."}}},
+				aisdk.UIMessage{ID: "u1", Role: aisdk.RoleUser, Parts: []aisdk.Part{aisdk.TextPart{Text: "Hello"}}},
+			),
+		)
+		if err := aisdk.WriteUIMessageStream(w, result); err != nil && r.Context().Err() == nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+	})
 }
 
 type startupModel struct {

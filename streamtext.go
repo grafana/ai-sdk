@@ -498,6 +498,10 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		}
 	}
 
+	if err := cfg.validateConversationMessages(msgs); err != nil {
+		r.emitError(err, cfg.onError)
+		return
+	}
 	initialMessages := cloneMessages(msgs)
 
 	// Prepend system messages
@@ -553,7 +557,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 				Steps:            r.steps,
 				StepNumber:       stepNum,
 				Model:            currentModel,
-				Messages:         currentMsgs,
+				Messages:         slices.Clone(currentMsgs),
 				InitialMessages:  initialMessages,
 				ResponseMessages: collectResponseMessages(r.initialResponseMessages, r.steps),
 				Context:          currentRuntimeContext,
@@ -592,6 +596,10 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 					activeToolsSet = true
 				}
 				if result.Messages != nil {
+					if err := cfg.validateConversationMessages(result.Messages); err != nil {
+						r.emitError(err, cfg.onError)
+						return
+					}
 					currentMsgs = result.Messages
 				}
 				if result.ProviderOptions != nil {
@@ -2518,6 +2526,20 @@ func cloneMessages(msgs []provider.Message) []provider.Message {
 	result := make([]provider.Message, len(msgs))
 	copy(result, msgs)
 	return result
+}
+
+const systemMessagesNotAllowed = "System messages are not allowed in the prompt or messages fields. Use the instructions option instead."
+
+func (cfg *baseConfig) validateConversationMessages(msgs []provider.Message) error {
+	if cfg.allowSystemInMessages != nil && *cfg.allowSystemInMessages {
+		return nil
+	}
+	for _, msg := range msgs {
+		if msg.Role == provider.RoleSystem {
+			return fmt.Errorf("aisdk: invalid prompt: %s", systemMessagesNotAllowed)
+		}
+	}
+	return nil
 }
 
 func sanitizePromptForProvider(msgs []provider.Message) ([]provider.Message, error) {
