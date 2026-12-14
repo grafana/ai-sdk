@@ -383,11 +383,20 @@ For a valid registered envelope the client SHALL retain the complete bounded JSO
 
 ### Requirement: Bounded error fallback messages
 
-Unknown or malformed error bodies, wrong media types, and transport failures SHALL use local bounded error text rather than copying arbitrary response bytes into the primary message. Context cancellation and deadlines SHALL remain discoverable with `errors.Is`.
+Except for Grafana-answered errors, unknown or malformed error bodies, wrong media types and transport failures SHALL use local bounded error text rather than copying arbitrary response bytes into the primary message. Context cancellation and deadlines SHALL remain discoverable with `errors.Is`.
 
 #### Scenario: Untrusted error content is not reflected
 - **WHEN** a malformed error envelope contains arbitrary response data
 - **THEN** the public message SHALL use bounded local text without reflecting untrusted data
+
+### Requirement: Grafana-answered errors
+
+A well-formed JSON non-2xx body without an `error` member SHALL be reported as a Grafana response rather than a Gateway envelope. The client SHALL return a non-retryable `*provider.APICallError` with the HTTP status, local primary text that names Grafana followed by the body's top-level `message` string when it is valid non-blank UTF-8, and the complete bounded body in ResponseBody.
+
+#### Scenario: Grafana answers before the Gateway
+- **WHEN** a non-2xx model or discovery response is a JSON object without an `error` member, such as a Kubernetes Status document or a Grafana API error
+- **THEN** the client SHALL return a non-retryable `*provider.APICallError` that is not a `GatewayError`, with the HTTP status, a primary message naming Grafana and including Grafana's `message` when present, and the complete body in ResponseBody
+- **AND** a body whose `error` member is present but null or invalid SHALL keep the bounded local Gateway envelope error with an empty ResponseBody
 
 ### Requirement: Authenticated public discovery
 ListModels SHALL read authenticated bounded /config into public typed rows and optional configured-route facts using ordinary Go decoding. It SHALL preserve order, ignore additive fields and avoid server-policy revalidation or inferred configuration. Discovery by a BYOK caller SHALL report its fixed unsupported-operation error.

@@ -19,7 +19,7 @@ import {
   compatibleRecordingEndpoint,
   makeBedrockFetchTap,
   normalizeRecordingValue,
-  parseOfficialChatConfig,
+  readOfficialConfig,
   recordTestCase,
   resolveRecordingPlaceholders,
   relayOfficialStream,
@@ -233,7 +233,7 @@ test("an unsafe captured tool response stops before continuation or fixture publ
   const cfg = Buffer.from(`stopWhenStepCount: 2\n${configText.replace(/^stopWhenStepCount: .*\n/m, "")}`);
   writeFileSync(join(dir, "config.yaml"), cfg);
   const apiKey = "dummy-provider-key";
-  const config = parseOfficialChatConfig(cfg, apiKey);
+  const { config } = readOfficialConfig(join(dir, "config.yaml"), apiKey);
   const request = chatRequestForRecording(config);
   const input = join(source, "input.chunks.txt");
   const wire = Buffer.concat([Buffer.from(": test@example.invalid\n\n"), fixtureResponse(readFileSync(input), openAIChat.provider, input), Buffer.from("data: [DONE]\n\n")]);
@@ -260,9 +260,13 @@ test("an unsafe captured tool response stops before continuation or fixture publ
 test("official capture rejects sensitive config and materialized requests before egress", async t => {
   const key = "dummy-operator-key";
   const guard = /local sensitive-content guard/;
-  assert.throws(() => parseOfficialChatConfig(Buffer.from(`model: gpt-4.1-mini\nprompt: ${key}\n`), key), guard);
-  const encoded = Buffer.from('model: gpt-4.1-mini\nprompt: "test\\u0040example.invalid"\n');
-  assert.throws(() => parseOfficialChatConfig(encoded, key), guard);
+  const dir = mkdtempSync(join(tmpdir(), "official-config-guard-"));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const configPath = join(dir, "config.yaml");
+  for (const prompt of [key, '"test\\u0040example.invalid"']) {
+    writeFileSync(configPath, `model: gpt-4.1-mini\nprompt: ${prompt}\n`);
+    assert.throws(() => readOfficialConfig(configPath, key), guard);
+  }
   let captured = 0;
   await assert.rejects(startRecordingProxy({
     provider: "openai-compatible", target: "https://api.openai.com",

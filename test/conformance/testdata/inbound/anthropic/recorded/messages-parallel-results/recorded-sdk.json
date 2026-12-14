@@ -1,0 +1,247 @@
+[
+  {
+    "completed": true,
+    "message": {
+      "model": "claude-haiku-4-5-20251001",
+      "id": "msg_011ChrhY7nJvZWVjzE1HXCiR",
+      "role": "assistant",
+      "stopReason": "tool_use",
+      "stopSequence": null,
+      "usage": [
+        735,
+        74,
+        0,
+        0
+      ],
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "toolu_01YHVdn7AmFp3xSTNtZE2N1k",
+          "name": "lookup_city",
+          "input": {
+            "city": "Oslo"
+          }
+        },
+        {
+          "type": "tool_use",
+          "id": "toolu_01PBSsTRhrGxjdMjYoq23Jgc",
+          "name": "lookup_country",
+          "input": {
+            "city": "Oslo"
+          }
+        }
+      ]
+    },
+    "events": [
+      {
+        "type": "message_start"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "toolStart": {
+          "id": "toolu_01YHVdn7AmFp3xSTNtZE2N1k",
+          "name": "lookup_city",
+          "input": {}
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "inputJSONDelta": ""
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "inputJSONDelta": "{\"city\": \"Oslo"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "inputJSONDelta": "\"}"
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "content_block_start",
+        "index": 1,
+        "toolStart": {
+          "id": "toolu_01PBSsTRhrGxjdMjYoq23Jgc",
+          "name": "lookup_country",
+          "input": {}
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "inputJSONDelta": ""
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "inputJSONDelta": "{\"city\": \"Oslo"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "inputJSONDelta": "\"}"
+      },
+      {
+        "type": "content_block_stop",
+        "index": 1
+      },
+      {
+        "type": "message_delta"
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/messages",
+        "credential": "bearer",
+        "status": 200,
+        "model": "claude-haiku-4-5-20251001"
+      }
+    ]
+  },
+  {
+    "completed": true,
+    "message": {
+      "model": "claude-haiku-4-5-20251001",
+      "id": "msg_011ChrhYPDVZfNQkTx6yMAzg",
+      "role": "assistant",
+      "stopReason": "end_turn",
+      "stopSequence": null,
+      "usage": [
+        818,
+        76,
+        0,
+        0
+      ],
+      "content": [
+        {
+          "type": "text",
+          "text": "Based on the lookups, here's what I found about Oslo:\n\n**City Information:**\n- **City:** Oslo\n- **River:** Akerselva\n\n**Country Information:**\n- **City:** Oslo\n- **Country:** Norway\n\nSo Oslo is the capital city of Norway and is situated along the Akerselva river."
+        }
+      ]
+    },
+    "events": [
+      {
+        "type": "message_start"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": "Based"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": " on the look"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": "ups, here"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": "'s what I found about"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": " Oslo:\n\n**City Information"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": ":**\n- **"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": "City"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": ":** Oslo\n- **River:**"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": " Akerselva\n\n**Country Information"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": ":**\n- **City"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": ":** Oslo\n- **Country:** Norway"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": "\n\nSo"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": " Oslo is the"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": " capital city"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": " of Norway and is situated"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": " along"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": " the Akerselva river."
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta"
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/messages",
+        "credential": "bearer",
+        "status": 200,
+        "model": "claude-haiku-4-5-20251001"
+      }
+    ]
+  }
+]

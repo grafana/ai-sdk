@@ -452,7 +452,7 @@ even if discovery can't list them.
 
 ## Manage a coding-agent key
 
-To set up Claude Code and manage your key in Grafana, see
+To set up a coding agent and manage your key in Grafana, see
 [Connect a coding agent](connect-coding-agents.md). The underlying key API also
 lets a signed-in user manage their key directly.
 

@@ -30,9 +30,9 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { convertToModelMessages, streamText, stepCountIs } from "ai";
 import { captureBedrockFixture } from "./bedrock-framing.mts";
 import { replayInputFiles } from "./replay.mts";
-import { discoverChatCases, checkChatExchanges } from "./gateway-inbound-scenarios.mts";
-import { acquisitionFiles, acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile, digest, officialProfile, officialProfileRoot,
-  officialResponseLimit, officialStreamValues, officialUnaryValue, openAIChat, type OfficialProtocol } from "./official-profile.mts";
+import { acquisitionFiles, acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile, anthropicMessages, digest,
+  officialClientPin, officialProfile, officialProfileRoot, officialResponseLimit, officialStreamValues, officialUnaryValue, openAIChat,
+  type OfficialProtocol } from "./official-profile.mts";
 import {
   type RequestSnapshot,
   type TestCase,
@@ -97,7 +97,9 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
   const targetURL = new URL(target);
   if (targetURL.protocol !== "https:" && targetURL.protocol !== "http:") throw new Error("recording requires an HTTP(S) provider endpoint");
   const unary = operation === "generate";
-  if (unary && (!official || provider !== "openai-compatible")) throw new Error("unsupported official unary recording operation");
+  if (unary && (!official || (provider !== "openai-compatible" && provider !== anthropicMessages.provider))) {
+    throw new Error("unsupported official unary recording operation");
+  }
   if (official) {
     if (targetURL.protocol !== "https:" || targetURL.href !== official.protocol.origin + "/" || provider !== official.protocol.provider) {
       throw new Error("official recording requires the approved provider HTTPS endpoint");
@@ -134,6 +136,10 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
             if (!approved || clientReq.method !== "POST" || clientReq.url !== official.protocol.path ||
                 clientReq.headers.authorization !== `Bearer ${official.proxyToken}` || !isDeepStrictEqual(received, approved)) {
               throw new Error("official SDK request did not match the authorized request");
+            }
+            if (official.protocol.name === anthropicMessages.name && clientReq.headers["anthropic-beta"] !== undefined &&
+                !protocolHeaders.some(([name]) => name === "anthropic-beta")) {
+              throw new Error("official Messages SDK sent an undeclared beta header");
             }
             for (const [name, expected] of protocolHeaders) {
               if (clientReq.headers[name] !== expected) throw new Error("official SDK request did not match the required protocol headers");
@@ -209,7 +215,7 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
               if (unary) {
                 try {
                   if (!proxyRes.complete) throw new Error("incomplete HTTP response");
-                  officialUnaryValue(body);
+                  officialUnaryValue(body, official?.protocol.terminal);
                   onResponse(currentIndex, body);
                 }
                 catch { errors.push("provider did not return a complete native unary response"); clientRes.destroy(); return; }
@@ -798,28 +804,33 @@ function assertPublicRecordingContent(content: unknown, secrets: readonly string
   }
 }
 
-export function parseOfficialChatConfig(bytes: Buffer, apiKey: string) {
-  const raw = bytes.toString("utf8");
+function hasOnlyConfig(dir: string) {
+  return readdirSync(dir).every(name => name === "config.yaml");
+}
+
+export function readOfficialConfig(path: string, apiKey: string) {
+  const configBytes = readFileSync(path);
+  const raw = configBytes.toString("utf8");
   assertPublicRecordingContent(raw, [apiKey]);
-  const config = parseConfig(raw, "official Chat config");
+  const config = parseConfig(raw, "official recording config");
   assertPublicRecordingContent(config, [apiKey]);
-  return config;
+  return { configBytes, config };
 }
 
 async function recordOfficialChat(selector: string | null, preflight: boolean) {
   if (!selector) throw new AcquisitionError("official Chat recording requires one exact --scenario");
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) throw new AcquisitionError("OPENAI_API_KEY is absent or empty");
-  const tc = discoverChatCases(officialProfileRoot(CONFORMANCE_ROOT)).find(candidate => candidate.name === selector);
-  if (!tc || readdirSync(tc.dir).some(name => name !== "config.yaml")) {
+  const chat: typeof import("./gateway-inbound-scenarios.mts") = await import("./gateway-inbound-scenarios.mts");
+  const tc = chat.discoverChatCases(officialProfileRoot(CONFORMANCE_ROOT)).find(candidate => candidate.name === selector);
+  if (!tc || !hasOnlyConfig(tc.dir)) {
     throw new AcquisitionError("official Chat recording requires one existing fresh config-only case directory");
   }
   const configPath = join(tc.dir, "config.yaml");
   if (!lstatSync(configPath).isFile()) throw new AcquisitionError("official Chat config must be a regular file");
-  const configBytes = readFileSync(configPath);
-  const config = parseOfficialChatConfig(configBytes, apiKey);
+  const { configBytes, config } = readOfficialConfig(configPath, apiKey);
   const { captureChat, chatExchangeCount, chatRequestForRecording, runChatExchanges, verifyChatReferenceVersion } = await import("./gateway-chat-client.mts");
-  const version = JSON.parse(readFileSync(join(__dirname, "package.json"), "utf8")).dependencies.openai;
+  const version = officialClientPin("openai");
   verifyChatReferenceVersion(version);
   const request = chatRequestForRecording(config);
   assertPublicRecordingContent(request, [apiKey]);
@@ -836,8 +847,46 @@ async function recordOfficialChat(selector: string | null, preflight: boolean) {
     operation: config.operation === "generate" ? "generate" : "stream", count: chatExchangeCount(config),
     async execute(invoke) {
       const capture = await runChatExchanges(config, request, body => invoke(body, captureChat));
-      checkChatExchanges(config, capture);
+      chat.checkChatExchanges(config, capture);
       return capture;
+    },
+  });
+}
+
+async function recordOfficialMessages(selector: string | null, preflight: boolean) {
+  if (!selector || !/^anthropic\/recorded\/[a-z0-9][a-z0-9-]*$/.test(selector)) {
+    throw new AcquisitionError("official Messages recording requires one exact --scenario anthropic/recorded/<case>");
+  }
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  if (!apiKey?.trim()) throw new AcquisitionError("ANTHROPIC_API_KEY is absent or empty");
+  const root = officialProfileRoot(CONFORMANCE_ROOT);
+  const dir = join(root, selector);
+  for (const path of [root, join(root, "anthropic"), join(root, "anthropic", "recorded"), dir]) {
+    if (!lstatSync(path).isDirectory()) throw new AcquisitionError("official Messages case path must use regular directories");
+  }
+  const configPath = join(dir, "config.yaml");
+  if (!lstatSync(configPath).isFile() || !hasOnlyConfig(dir)) {
+    throw new AcquisitionError("official Messages recording requires one fresh config-only case directory");
+  }
+  const { configBytes, config } = readOfficialConfig(configPath, apiKey);
+  const { captureMessages, messagesExchangeCount, messagesProtocolForRequest, messagesRequestForRecording,
+    verifyMessagesReferenceVersion } = await import("./gateway-messages-client.mts");
+  const { runMessagesExchanges } = await import("./gateway-messages-continuation.mts");
+  const { checkDirectMessagesExchanges } = await import("./gateway-messages-fixtures.mts");
+  const version = officialClientPin("@anthropic-ai/sdk");
+  verifyMessagesReferenceVersion(version);
+  const request = messagesRequestForRecording(config);
+  assertPublicRecordingContent(request, [apiKey]);
+  if (preflight) {
+    console.log(`Official Messages recording preflight passed: ${selector}; no request sent`);
+    return;
+  }
+  await acquireOfficialCase({ tc: { name: selector, dir, provider: anthropicMessages.provider }, configBytes,
+    protocol: messagesProtocolForRequest(request), model: config.model, apiKey, client: { name: "anthropic-node", version },
+    operation: config.operation === "generate" ? "generate" : "stream", count: messagesExchangeCount(config),
+    async execute(invoke) {
+      const capture = await runMessagesExchanges(config, request, body => invoke(body, captureMessages));
+      return checkDirectMessagesExchanges(config, capture);
     },
   });
 }
@@ -858,7 +907,7 @@ export async function acquireOfficialCase({ tc, configBytes, protocol, model, ap
   assertPublicRecordingContent(parseConfig(configBytes.toString("utf8"), "official recording config"), secrets);
   assertPublicRecordingContent(configBytes.toString("utf8"), secrets);
   const configPath = join(tc.dir, "config.yaml");
-  if (!lstatSync(configPath).isFile() || !readFileSync(configPath).equals(configBytes) || readdirSync(tc.dir).some(name => name !== "config.yaml")) {
+  if (!lstatSync(configPath).isFile() || !readFileSync(configPath).equals(configBytes) || !hasOnlyConfig(tc.dir)) {
     throw new AcquisitionError("official recording requires a fresh unchanged config-only case");
   }
   const responses = new Map<number, Buffer>();
@@ -874,7 +923,7 @@ export async function acquireOfficialCase({ tc, configBytes, protocol, model, ap
     if (approved.length >= count) throw new AcquisitionError("official SDK exceeded the declared exchange count");
     assertPublicRecordingContent(request, secrets);
     approved.push(request);
-    const result = await driver({ baseURL: `http://127.0.0.1:${proxy.port}/v1/`, token: proxyToken, request }, signal);
+    const result = await driver({ baseURL: `http://127.0.0.1:${proxy.port}${protocol.sdkBasePath ?? "/v1/"}`, token: proxyToken, request }, signal);
     const status = proxy.providerStatus;
     if (status === 401 || status === 403) throw new AcquisitionError(`Provider rejected authentication or access (HTTP ${status})`);
     if (status === 429) throw new AcquisitionError("Provider rejected the request due to quota or rate limiting (HTTP 429)");
@@ -888,10 +937,18 @@ export async function acquireOfficialCase({ tc, configBytes, protocol, model, ap
       throw new AcquisitionError("official SDK did not complete a live native exchange");
     }
     assertPublicRecordingContent(response.toString("utf8"), secrets);
-    assertPublicRecordingContent(operation === "generate" ? officialUnaryValue(response) : officialStreamValues(response, protocol.terminal), secrets);
+    assertPublicRecordingContent(operation === "generate" ? officialUnaryValue(response, protocol.terminal) : officialStreamValues(response, protocol.terminal), secrets);
     assertPublicRecordingContent(result, secrets);
     return result;
-  }).finally(proxy.close);
+  }).finally(async () => {
+    try { await proxy.close(); }
+    finally {
+      if (protocol.name === anthropicMessages.name) {
+        const status = proxy.providerStatus;
+        console.log(`provider_http_status=${status !== undefined && status >= 100 && status <= 599 ? status : "unreported"}`);
+      }
+    }
+  });
   if (proxy.requestCount !== count || responses.size !== count || requests.size !== count) {
     throw new AcquisitionError("official Chat capture did not complete exactly the declared native exchanges");
   }
@@ -913,7 +970,8 @@ export async function acquireOfficialCase({ tc, configBytes, protocol, model, ap
     for (const [name, bytes] of Object.entries(files)) writeFileSync(join(stage, name), bytes);
     const inputs = Object.fromEntries(Object.entries({ "config.yaml": configBytes, ...files }).map(([name, value]) => [name, digest(value)]));
     writeFileSync(join(stage, acquisitionMetadataFile), JSON.stringify({ profile: protocol.name, source: "live", origin: protocol.origin,
-      client, model, inputs }, null, 2) + "\n");
+      client, model, ...(protocol.requestHeaders ? { protocolHeaders: Object.fromEntries(Object.keys(protocol.requestHeaders).map(name =>
+        [name, requests.get(0)?.headers[name]])) } : {}), inputs }, null, 2) + "\n");
   }, "acquisition");
   console.log(`Recorded ${count} completed ${protocol.name} exchange${count > 1 ? "s" : ""} and observed SDK and native request evidence`);
 }
@@ -936,11 +994,26 @@ async function main() {
   const scenarioFilter = values.scenario ?? null;
   const profileRoot = officialProfileRoot(CONFORMANCE_ROOT);
   if (values.profile === undefined && envProfile === undefined && scenarioFilter !== null &&
-      existsSync(join(profileRoot, "openai-compatible", "recorded")) &&
-      discoverChatCases(profileRoot).some(caseFile => caseFile.name === scenarioFilter)) {
-    throw new AcquisitionError("official Chat recording requires --profile openai-chat");
+      existsSync(join(profileRoot, "openai-compatible", "recorded"))) {
+    const { discoverChatCases } = await import("./gateway-inbound-scenarios.mts");
+    if (discoverChatCases(profileRoot).some(caseFile => caseFile.name === scenarioFilter)) {
+      throw new AcquisitionError("official Chat recording requires --profile openai-chat");
+    }
   }
 
+  if (values.profile === anthropicMessages.name || envProfile === anthropicMessages.name) {
+    if (values.profile !== anthropicMessages.name) throw new AcquisitionError("official Messages recording requires explicit --profile anthropic-messages");
+    try { await recordOfficialMessages(scenarioFilter, values.preflight === true); }
+    catch (error) {
+      console.error(error instanceof AcquisitionError ? error.message : "official Messages recording failed validation or setup; no evidence authorized");
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (values.profile === undefined && scenarioFilter !== null && /^anthropic\/recorded\/[a-z0-9][a-z0-9-]*$/.test(scenarioFilter) &&
+      existsSync(join(profileRoot, scenarioFilter))) {
+    throw new AcquisitionError("official Messages recording requires explicit --profile anthropic-messages");
+  }
   if (officialProfile({ CONFORMANCE_PROFILE: values.profile ?? envProfile })) {
     try { await recordOfficialChat(scenarioFilter, values.preflight === true); }
     catch (error) {

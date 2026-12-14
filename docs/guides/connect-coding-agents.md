@@ -1,6 +1,6 @@
 # Connect a coding agent to Grafana AI Gateway
 
-**Preview:** The setup page supports Claude Code and OpenCode. Pi and Codex are
+**Preview:** The setup page supports Claude Code, OpenCode, and Pi. Codex is
 coming soon. Verify the connection from your agent; the page doesn't test it.
 
 ## Choose a catalog and get a key
@@ -20,6 +20,43 @@ If you already have a Grafana service account token from this stack, select
 **Use an existing token** and paste it into **Service account token**. Where
 key management isn't available, the page shows **Add a service account token**
 instead. Paste your token there. The page doesn't store a pasted token.
+
+## Choose who records usage
+
+On a Grafana Cloud stack with Agent Observability enabled, **Configure**
+defaults to **Gateway records**. The Gateway records usage without a local
+install. If you already installed agento11y capture for this agent, disable it
+before starting the agent. Running the stock agent does not disable capture.
+
+Choose **agento11y CLI** if you want the local CLI to record instead. This
+option appears only for supported agents and catalogs that allow client
+recording. The setup page keeps the same model route, models, and Gateway key.
+
+1. Copy the updated configuration for your agent.
+2. If the CLI isn't already connected to this stack:
+   1. [Install the agento11y CLI](https://github.com/grafana/agento11y/tree/main/plugins/agento11y#install)
+      if needed, then run `agento11y login` and choose **Grafana Cloud**.
+   2. When login asks for your connection details, open **Agent Observability
+      setup** from the Gateway page. Create the separate `sigil:write` token
+      there and paste the connection block into your terminal, not into AI Gateway.
+3. Start the agent with `agento11y claude`, `agento11y opencode`, or
+   `agento11y pi` instead of the stock command below. Use the launcher for
+   OpenCode 2 so an existing background server doesn't keep old settings.
+
+For managed setup, see the [noninteractive agent installers](https://github.com/grafana/agento11y/tree/main/plugins/agento11y#noninteractive-agent-setup).
+
+Change modes between runs: stop the agent, replace the previous config, then
+start it again. For Claude Code, keep any unrelated custom headers and replace
+the old capture header rather than adding a second one. Remove the old capture
+header if you switch to a configuration without a mode.
+
+If a catalog administrator makes Gateway recording mandatory, an older CLI
+configuration no longer opts the calls out of Gateway recording. Copy the
+Gateway configuration again and disable installed capture to avoid duplicate
+usage.
+
+Self-hosted Grafana shows inference-only setup, without a tracking choice.
+Cloud does the same if the page can't confirm that Agent Observability is enabled.
 
 ## Get a service account token
 
@@ -44,7 +81,7 @@ Choose one of the page's configuration tabs:
   `~/.zshrc` or `~/.bashrc`, and open a new terminal. To undo, remove the exports
   from the profile and open a new terminal.
 - **Settings file:** Merge the variables into `env` in `~/.claude/settings.json`,
-  keeping any other settings. To undo, remove those four entries from `env`.
+  keeping any other settings. To undo, remove the copied entries from `env`.
 
 Never put your token in a project's `.claude/settings.json` or commit it. Keep
 `ANTHROPIC_API_KEY` empty so Claude Code uses `ANTHROPIC_AUTH_TOKEN` as the bearer
@@ -111,6 +148,44 @@ and add this provider to your OpenCode config:
 
 Use the same method to add a known alias to a copied configuration. If you
 don't know a served ID, ask the catalog owner to add a configured model.
+
+## Configure and start Pi
+
+These instructions use Pi 1.8.0.
+
+1. Set `GRAFANA_AI_GATEWAY_TOKEN` in the shell that starts Pi, or add the
+   page's export to your personal shell profile and open a new terminal.
+   OpenCode uses the same export. Never commit the token or its export.
+2. Merge the copied `grafana-ai-gateway` provider into `~/.pi/agent/models.json`.
+   Keep the literal `$GRAFANA_AI_GATEWAY_TOKEN` in the JSON. When changing
+   catalogs, replace just that provider block.
+3. Run `pi` and use `/model` to choose a Grafana AI Gateway model.
+
+Pi uses Chat Completions and doesn't discover models for this custom provider.
+If the list changes, copy the configuration again. To undo the setup, remove
+the provider and, if no other agent uses it, remove the export.
+
+### Add a served model ID manually in Pi
+
+For a catalog with no configured models, ask its owner for a served model ID.
+Copy the catalog URL from **AI Gateway → Overview** and append `/v1`. Use the
+page's token export and add this provider to your `models.json`:
+
+```json
+{
+  "providers": {
+    "grafana-ai-gateway": {
+      "baseUrl": "https://grafana.example/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/default/modelcatalogs/team/v1",
+      "api": "openai-completions",
+      "apiKey": "$GRAFANA_AI_GATEWAY_TOKEN",
+      "models": [{ "id": "anthropic/claude-sonnet-5" }]
+    }
+  }
+}
+```
+
+If you already have the generated Pi configuration, add the served ID or a
+known alias to its `models` array instead.
 
 ## Check or revoke your key
 

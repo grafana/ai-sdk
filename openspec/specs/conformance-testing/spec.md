@@ -1086,7 +1086,7 @@ Gateway streaming scenarios SHALL execute the calling SDK's high-level text stre
 
 ### Requirement: Gateway replay runs the plugin package in one Grafana stack
 
-Gateway conformance SHALL target the AI Gateway plugin package built from the checked-out revision, loaded by one Grafana instance at the Grafana image pinned for the plugin end-to-end tests, and reached through Grafana's App Platform route with a Grafana service account token. Provider responses SHALL come from deterministic replay servers reachable only from the local Docker host. Plugin settings SHALL use the plugin's Grafana settings section and the repository's development feature toggles. The harness SHALL disable plugin preinstallation and update checks, SHALL NOT require live provider credentials or send model requests to live providers, and SHALL NOT import the gateway implementation into reusable SDK or conformance modules. Reports SHALL identify the Grafana image digest, plugin source revision and backend module inventory, client versions, registered upstream baseline, and every stack boot.
+Gateway conformance SHALL target the candidate plugin package loaded by one Grafana instance at the pinned plugin end-to-end image and reached at the Grafana App Platform route with a service account token. Plugin settings SHALL use the plugin's Grafana settings section and the repository's development feature toggles. The harness SHALL disable plugin preinstallation and update checks and SHALL NOT import the gateway implementation into reusable SDK or conformance modules.
 
 #### Scenario: Offline plugin execution
 - **WHEN** gateway conformance runs without provider credentials
@@ -1375,3 +1375,106 @@ independently, without modifying fixture inputs or expectations.
 
 - **WHEN** mounted evidence is available
 - **THEN** direct and required ProviderWire parity and legacy Chat tests remain independent
+
+### Requirement: Required recorded Chat replay
+
+The Gateway CI worker SHALL verify the independent direct SDK expectations for the recorded Chat and Messages profiles and run one complete offline mounted inbound replay on the candidate checkout. Its result SHALL contribute to required conformance without replacing the direct, ProviderWire, or standalone Chat checks.
+
+#### Scenario: Required source candidates
+
+- **WHEN** CI validates a source pull request, a merge group, or a push to the default branch
+- **THEN** it checks every discovered recorded Chat and Messages expectation and runs the full mounted inbound lane once without external provider credentials
+- **AND** missing or stale expectations, failed replay, or an absent report prevent required conformance from passing
+- **AND** a filtered run does not satisfy the required check
+
+#### Scenario: Narrative-only exemption
+
+- **WHEN** the classifier confirms a narrative-only pull request
+- **THEN** CI skips recorded inbound work
+- **AND** failed or unknown classification does not bypass required replay
+
+### Requirement: Official recorded Messages profiles
+
+The inbound harness SHALL audit recorded Messages cases independently of Chat.
+Acquisition SHALL use the pinned official SDK on the explicit compatibility
+API version. Missing, stale or partial evidence SHALL fail verification.
+
+#### Scenario: Text and history
+
+- **WHEN** a declared Messages request uses string content or explicit text blocks
+- **THEN** acquisition and direct replay SHALL preserve the declared shape and ordered history
+- **AND** mounted native comparison SHALL report equivalent string-to-block conversion or coalescing of contiguous plain-text turns of the same role without accepting any changed text, order or metadata
+
+#### Scenario: Native tool negotiation
+
+- **WHEN** an applicable Messages case declares client function tools on a model that requires a beta header in the native provider profile
+- **THEN** the official SDK SHALL send that header explicitly and the recorder SHALL verify and preserve the observed value
+- **AND** mounted replay SHALL compare the header and the tool declarations without deleting either from the evidence
+- **AND** a text-only case SHALL NOT send the tool beta
+
+#### Scenario: Unary and streamed tool responses
+
+- **WHEN** a declared case includes a unary request or numbered streamed client-tool exchanges
+- **THEN** the recorder SHALL retain the complete native JSON entity or each ordered response respectively
+- **AND** each continuation SHALL use actual SDK-observed assistant calls and IDs with their validated fixture-owned local results
+- **AND** every materialized request SHALL be guarded before outbound I/O, including appended tool results
+
+#### Scenario: Separate acquisition and proof
+
+- **WHEN** a profile has no complete live acquisition or a case fails replay
+- **THEN** the harness SHALL report the missing or mismatched evidence and SHALL NOT call an offline control a live or mounted pass
+
+### Requirement: Portable isolated Gateway replay
+
+Gateway conformance SHALL use the same fixture and comparison workflow on native Linux Docker and macOS Docker Desktop. Grafana and replay SHALL share a run-owned internal Docker network. No test container SHALL publish a port or receive a Docker control socket. Host access to Grafana SHALL be loopback-only. The test SHALL NOT require live provider credentials or send model requests to live providers.
+
+#### Scenario: Same offline command across Docker hosts
+- **WHEN** either host runs ordinary and signed Bedrock streaming fixtures
+- **THEN** both public clients use the same fixture inputs and direct expectations
+- **AND** Bedrock replay still validates the regional scoped signature and dummy session credentials over verified TLS
+
+#### Scenario: Standalone and combined selection
+- **WHEN** either Gateway command selects ProviderWire rows
+- **THEN** it passes the selected rows to the same packaged Grafana runtime and honors the same platform selection
+- **AND** the combined command keeps inbound replay and its race-enabled test host independent
+
+### Requirement: Gateway matrix attributes the mounted backend
+
+Reports SHALL identify the actual Grafana image digest and Linux platform, corresponding mounted plugin executable and digest, plugin source revision and backend module inventory, client versions, registered upstream baseline, and every stack boot.
+
+#### Scenario: Image platform differs from the host
+- **WHEN** the selected Grafana image architecture differs from the orchestrating host architecture
+- **THEN** the harness identifies and validates the packaged Linux backend for the selected image architecture
+- **AND** it fails before client invocation if the corresponding backend is missing or mismatched
+
+### Requirement: Offline Gateway compatibility evidence preview
+
+The repository SHALL provide an opt-in preview that projects one existing recorded inbound or standalone ProviderWire conformance report to versioned JSON and Markdown. The preview SHALL identify its scope and describe execution evidence, not product support.
+
+#### Scenario: Project a scoped attempt
+
+- **WHEN** a contributor previews one Gateway report
+- **THEN** the preview shows recognized row identities, client pins where evidenced, row outcomes, invocation and matching evidence counts
+- **AND** it distinguishes an uninvoked selected row from a failed comparison or a combination outside the inventory
+- **AND** it does not infer a refusal or capability from outcomes or diagnostics
+
+#### Scenario: Do not overstate a run
+
+- **WHEN** selection is filtered, evidence is partial, a row was not invoked, the tested checkout was dirty, or source, pin or provenance cannot be verified
+- **THEN** the preview does not claim a complete pass and makes the limitation visible
+- **AND** caller-supplied CI metadata is separate from report facts and binds only the supplied attempt
+
+#### Scenario: Match passing row evidence
+
+- **WHEN** the preview checks a passing row
+- **THEN** its native request count matches the fixture replay inputs
+- **AND** an inbound row has one captured SDK exchange and one successful native credential-role check per request, with an affirmative aggregate credential result
+- **AND** a standalone ProviderWire row's replay route identifies the same row and provider
+- **AND** missing or contradictory evidence prevents a complete pass without changing the recorded outcome of the row
+
+#### Scenario: Safe preview data
+
+- **WHEN** the source evidence contains logs, payloads, arbitrary labels or unsafe paths
+- **THEN** the preview does not include those values
+- **AND** a local row evidence link is emitted only for a matching safe sibling artifact
+- **AND** previewing the report does not contact CI or change any existing gate or publication behavior

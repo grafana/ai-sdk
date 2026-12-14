@@ -2,7 +2,9 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { nativeProxyCertificate, startNativeProviderProxy } from "../../../ai-gateway/test/providerwire-v4/native-provider-proxy.ts";
 import { verifiesConverseSignature } from "../../../ai-gateway/test/providerwire-v4/native-bedrock.ts";
-import { bedrockAuthority, bedrockRegion, containerHost, openAIAuthority } from "./gateway-runtime.mts";
+import { bedrockAuthority, bedrockRegion, openAIAuthority } from "./gateway-runtime.mts";
+
+export { nativeProxyCertificate };
 
 export function redactReplaySecrets(value: string, secrets: string[]) {
   return secrets.reduce((text, secret) => secret ? text.replaceAll(secret, "<redacted>") : text, value);
@@ -17,7 +19,9 @@ export function bedrockReplayCredentials() {
   };
 }
 
-export function checkBedrockRequest(request: Pick<IncomingMessage, "headers" | "method" | "url">, bodyBytes: Buffer, credentials: ReturnType<typeof bedrockReplayCredentials>) {
+export type BedrockReplayCredentials = ReturnType<typeof bedrockReplayCredentials>;
+
+export function checkBedrockRequest(request: Pick<IncomingMessage, "headers" | "method" | "url">, bodyBytes: Buffer, credentials: BedrockReplayCredentials) {
   if (request.headers.host !== bedrockAuthority.replace(":443", "") || request.method !== "POST" || !request.url) {
     throw new Error("Bedrock replay expected a POST to its regional host");
   }
@@ -35,15 +39,9 @@ export function checkBedrockRequest(request: Pick<IncomingMessage, "headers" | "
   }
 }
 
-export async function startNativeReplayProxy(host: string, routes: { openai?: string; bedrock?: string }, bedrockEnv: ReturnType<typeof bedrockReplayCredentials>) {
-  const proxy = await startNativeProviderProxy({
+export function startNativeReplayProxy(host: string, routes: { openai?: string; bedrock?: string }) {
+  return startNativeProviderProxy({
     ...(routes.openai ? { [openAIAuthority]: routes.openai } : {}),
     ...(routes.bedrock ? { [bedrockAuthority]: routes.bedrock } : {}),
   }, { host });
-  return {
-    proxy: `http://${containerHost}:${new URL(proxy.url).port}`,
-    ca: nativeProxyCertificate,
-    env: routes.bedrock ? bedrockEnv : {},
-    close: proxy.stop,
-  };
 }

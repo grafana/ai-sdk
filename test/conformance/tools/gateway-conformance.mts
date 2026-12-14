@@ -6,7 +6,7 @@ import { parse } from "yaml";
 import { runProviderWire } from "./gateway.mts";
 import { discoverMatrix, type Execution, type Row } from "./gateway-matrix.mts";
 import { command } from "./gateway-runtime.mts";
-import { officialProfileRoot, profile } from "./official-profile.mts";
+import { anthropicMessages, officialProfileRoot, openAIChat } from "./official-profile.mts";
 import { inboundInventory, runInbound, type InboundRow } from "./gateway-inbound.mts";
 import { checkResults, rowResult, scope, selectRows, type Identity, type Result, type Selection } from "./gateway-conformance-report.mts";
 
@@ -18,8 +18,8 @@ const backends: Record<string, string> = {
   openai: "openai-responses", "openai-compatible": "openai-chat-completions", anthropic: "anthropic-messages", bedrock: "bedrock-converse",
 };
 
-function pinnedModule(directory: string, module: string) {
-  const line = readFileSync(join(directory, "go.mod"), "utf8").split("\n").find(line => line.trim().startsWith(module + " v"));
+export function pinnedModule(contents: string, module: string) {
+  const line = contents.split("\n").find(line => line.trim().startsWith(module + " v"));
   if (!line) throw new Error(`missing Go version for ${module}`);
   return line.trim().split(/\s+/)[1];
 }
@@ -28,7 +28,7 @@ function cli() {
   const { values } = parseArgs({ options: {
     lane: { type: "string" }, scenario: { type: "string" }, client: { type: "string" },
     backend: { type: "string" }, row: { type: "string" }, output: { type: "string" },
-    "plugin-dir": { type: "string" }, "grafana-image": { type: "string" },
+    "plugin-dir": { type: "string" }, "grafana-image": { type: "string" }, "grafana-platform": { type: "string" },
   } });
   const { lane, scenario, client, backend, row } = values;
   if (lane !== undefined && lane !== "inbound" && lane !== "providerwire") throw new Error("lane must be inbound or providerwire");
@@ -44,6 +44,15 @@ type WireIdentity = Identity & { lane: "providerwire" };
 type WireRow = Row & { identity: WireIdentity };
 type WirePlan = WireIdentity & { wire: WireRow };
 
+export function wireIdentity(row: Row, goVersion: string, nodeVersion: string): WireIdentity {
+  return {
+    id: `providerwire/${row.id}`, lane: "providerwire", scenario: row.name,
+    client: row.client, clientVersion: row.client === "go" ? `${goVersion} (local checkout replacement)` : nodeVersion,
+    inboundAPI: "providerwire-v4", nativeBackend: backends[row.provider] ?? row.provider,
+    host: "grafana-container", source: row.name.includes("/upstream/") ? "upstream" : "recorded",
+  };
+}
+
 function wireResult(row: WireRow & Execution<string>): Result {
   return rowResult(row.identity, {
     ...row, artifact: row.artifact ? `providerwire/${row.artifact}` : undefined,
@@ -54,25 +63,26 @@ export function discoverGatewayInventory(root: string, gateway: string, deps: Re
   const includesLane = (lane: Identity["lane"]) =>
     (filter.lane === undefined || filter.lane === lane) && (filter.id === undefined || filter.id.startsWith(`${lane}/`));
   const wireRows = includesLane("providerwire") ? discoverMatrix(root).rows : [];
-  const wireVersion = wireRows.length ? pinnedModule(root, "github.com/grafana/ai-sdk/providers/grafana") : undefined;
+  const wireVersion = wireRows.length ? pinnedModule(readFileSync(join(root, "go.mod"), "utf8"), "github.com/grafana/ai-sdk/providers/grafana") : "";
   const wirePlans = wireRows.map((row): WirePlan => {
-    const identity: WireIdentity = {
-      id: `providerwire/${row.id}`, lane: "providerwire", scenario: row.name,
-      client: row.client, clientVersion: row.client === "go" ? `${wireVersion} (local checkout replacement)` : deps["@ai-sdk/gateway"],
-      inboundAPI: "providerwire-v4", nativeBackend: backends[row.provider] ?? row.provider,
-      host: "grafana-container", source: row.name.includes("/upstream/") ? "upstream" : "recorded",
-    };
+    const identity = wireIdentity(row, wireVersion, deps["@ai-sdk/gateway"]);
     return { ...identity, wire: { ...row, identity } };
   });
-  const inbound = includesLane("inbound") ? inboundInventory(officialProfileRoot(root), {
-    "openai-go": pinnedModule(gateway, "github.com/openai/openai-go/v3"),
-    "openai-node": deps.openai,
-  }) : [];
+  const inbound = includesLane("inbound") ? inboundInventory(officialProfileRoot(root), inboundPins(readFileSync(join(gateway, "go.mod"), "utf8"), deps)) : [];
   const rows = selectRows<WirePlan | InboundRow>([...wirePlans, ...inbound], filter);
   return {
     rows,
     wireRows: rows.flatMap(row => row.lane === "providerwire" ? [row.wire] : []),
     inbound: rows.filter(row => row.lane === "inbound"),
+  };
+}
+
+export function inboundPins(goMod: string, deps: Record<string, string>) {
+  return {
+    "openai-go": pinnedModule(goMod, "github.com/openai/openai-go/v3"),
+    "openai-node": deps.openai,
+    "anthropic-go": pinnedModule(goMod, "github.com/anthropics/anthropic-sdk-go/v2"),
+    "anthropic-node": deps["@anthropic-ai/sdk"],
   };
 }
 
@@ -107,7 +117,9 @@ async function main() {
   };
   const protect = (...values: string[]) => values.forEach(value => { if (value) secrets.add(value); });
   const report = {
-    scope: scope(filter), filter, profile,
+    scope: scope(filter), filter,
+    profiles: [...new Set(rows.filter(row => row.lane === "inbound").map(row =>
+      row.inboundAPI === anthropicMessages.name ? anthropicMessages.name : openAIChat.name))],
     candidate: { revision: "unknown", checkoutStatus: "unknown" }, baseline,
     laneEvidence: {} as Record<string, unknown>, expectedRows: rows.map(row => row.id),
     rows: [] as Result[], errors: [] as string[],
@@ -128,7 +140,6 @@ async function main() {
     }
     if (wireRows.length) {
       try {
-        if (process.platform !== "linux") throw new Error("ProviderWire requires Linux with a local Docker daemon");
         const image = values["grafana-image"] ?? (process.env.GRAFANA_VERSION && `grafana/${process.env.GRAFANA_IMAGE ?? "grafana"}:${process.env.GRAFANA_VERSION}`);
         if (!image) throw new Error("set GRAFANA_VERSION or pass --grafana-image");
         let plugin = values["plugin-dir"] ?? process.env.AI_GATEWAY_PLUGIN_DIR;
@@ -137,9 +148,12 @@ async function main() {
           plugin = join(gateway, "dist");
         }
         const evidence = await runProviderWire(wireRows, {
-          pluginDirectory: resolve(caller, plugin), image, signal: controller.signal, protect,
+          pluginDirectory: resolve(caller, plugin), image, platform: values["grafana-platform"] ?? process.env.GRAFANA_PLATFORM, signal: controller.signal, protect,
           save: (name, value) => save(`providerwire/${name}`, value),
-          record: row => record(wireResult(row)),
+          record: (row, metadata) => {
+            report.laneEvidence.providerwire = metadata;
+            record(wireResult(row));
+          },
         });
         report.rows = [...report.rows.filter(row => row.lane !== "providerwire"), ...evidence.rows.map(wireResult)];
         report.laneEvidence.providerwire = evidence.metadata;

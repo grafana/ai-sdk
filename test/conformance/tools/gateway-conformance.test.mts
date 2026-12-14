@@ -7,15 +7,18 @@ import { request as postRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { checkResults, scope, selectRows, selector, type Result } from "./gateway-conformance-report.mts";
-import { buildModuleEvidence, captureInboundDriver, checkInboundRequests, compareInboundEvidence, inboundInventory } from "./gateway-inbound.mts";
-import { runMatrix } from "./gateway-matrix.mts";
+import { buildModuleEvidence, captureInboundDriver, checkInboundRequests, compareInboundEvidence, compareMessagesInboundEvidence, inboundInventory } from "./gateway-inbound.mts";
+import { addRowErrors, runMatrix } from "./gateway-matrix.mts";
+import { runMessagesExchanges } from "./gateway-messages-continuation.mts";
+import { loadMessagesCase, loadMessagesExpectation } from "./gateway-messages-fixtures.mts";
 import { command } from "./gateway-runtime.mts";
 import { chatAPI, chatExpectedFile, checkBackendBearer, checkChatCapture, discoverChatCases, loadChatCase, loadChatExpectation } from "./gateway-inbound-scenarios.mts";
 import { generateChatExpectation } from "./gateway-generate-inbound.mts";
 import { acquisitionMetadataFile, digest } from "./official-profile.mts";
 import { startReplayServer } from "./replay.mts";
 const root = resolve(import.meta.dirname, "../testdata/inbound");
-const pins = { "openai-go": "go-test-pin", "openai-node": JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).dependencies.openai };
+const deps = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).dependencies;
+const pins = { "openai-go": "go-test-pin", "openai-node": deps.openai, "anthropic-go": "go-test-pin", "anthropic-node": deps["@anthropic-ai/sdk"] };
 const [go, node] = inboundInventory(root, pins).filter(row => row.scenario === "openai-compatible/recorded/chat-text");
 const recording = loadChatCase(go.tc, pins["openai-node"]);
 const { nativeRequest: request, capture } = loadChatExpectation(recording, pins["openai-node"]);
@@ -222,6 +225,37 @@ test("inbound native and SDK diagnostics are independent and retain the first fa
   assert.equal(prior.errors[0], "driver interrupted");
   assert.match(prior.errors[1], /wrong backend credential/);
   assert.match(prior.errors[2], /SDK did not complete/);
+});
+
+test("a failed second Messages SDK turn retains the first capture and both diagnostic paths", async t => {
+  const name = "anthropic/recorded/messages-parallel-results";
+  const recording = loadMessagesCase({ name, dir: join(root, name), provider: "anthropic" }, pins["anthropic-node"]);
+  const expected = loadMessagesExpectation(recording, pins["anthropic-node"]);
+  assert.ok(Array.isArray(expected.capture) && Array.isArray(recording.nativeRequest));
+  const first = expected.capture[0];
+  const execution = { stage: "client-invocation" as const, invoked: false, errors: [] as string[] };
+  const turns: unknown[] = [];
+  let launches = 0;
+  await assert.rejects(runMessagesExchanges(recording.config, recording.request, async () => {
+    const stdout = launches++ === 0 ? JSON.stringify(first) : "invalid JSON";
+    return captureInboundDriver(execution, process.execPath, ["-e", "console.log(process.argv[1])", stdout], { signal: t.signal }, turns);
+  }), error => {
+    assert.ok(error instanceof SyntaxError);
+    addRowErrors(execution, "client-invocation", [String(error)]);
+    return true;
+  });
+  assert.equal(launches, 2);
+  assert.equal(execution.invoked, true);
+  assert.deepEqual(turns, [first]);
+
+  const native = recording.nativeRequest[0];
+  compareMessagesInboundEvidence(execution, recording, expected, {
+    requestCount: 1, requests: [{ ...native, bodyJSON: JSON.stringify(native.body) }], errors: [],
+  }, turns, "/namespace");
+  assert.equal(execution.stage, "client-invocation");
+  assert.match(execution.errors[0], /SyntaxError/);
+  assert.match(execution.errors[1], /native request count differs/);
+  assert.match(execution.errors[2], /SDK observations differ from declared exchange count/);
 });
 
 test("authentic parallel Chat replay rejects a mismatched result ID even when the SDK capture matches", () => {

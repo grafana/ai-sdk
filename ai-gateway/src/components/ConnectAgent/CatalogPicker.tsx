@@ -3,11 +3,17 @@ import { config, isFetchError } from '@grafana/runtime';
 import { Alert, Box, Button, Combobox, LinkButton, LoadingPlaceholder, Stack, Text } from '@grafana/ui';
 import { listModelCatalogs } from '../../api/modelCatalogs';
 import { prefixRoute, ROUTES } from '../../constants';
+import { Spec } from '../../generated/modelcatalog/v1alpha1/types.spec.gen';
 import { NoCatalogAccess } from '../NoCatalogAccess/NoCatalogAccess';
 
 export interface CatalogSelection {
   name: string;
   models: Array<{ id: string; name: string }>;
+  allowsClientObservabilityOptOut: boolean;
+}
+
+function allowsClientObservabilityOptOut(spec: Spec) {
+  return (spec as Spec & { allowClientObservabilityOptOut?: boolean }).allowClientObservabilityOptOut ?? true;
 }
 
 type CatalogState = { kind: 'loading' | 'denied' | 'error' } | { kind: 'ready'; catalogs: CatalogSelection[] };
@@ -35,6 +41,7 @@ export function CatalogPicker({ canRead, canCreate, selected, onChange }: Props)
             kind: 'ready',
             catalogs: catalogs.map(({ metadata, spec }) => ({
               name: metadata.name,
+              allowsClientObservabilityOptOut: allowsClientObservabilityOptOut(spec),
               models: Object.entries(spec.models).map(([id, model]) => ({ id, name: model.name })),
             })),
           });

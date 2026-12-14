@@ -13,8 +13,9 @@ not silently truncated according to a different protocol's semantics.
 
 The adapter SHALL decode requests into typed Chat fields for the current clients.
 The subset supports text, client-owned functions, structured output, reasoning
-effort and sampling settings. Unknown protocol fields and unsupported values,
-including multiple choices and storage true, SHALL fail before model resolution.
+effort and sampling settings. Unknown protocol fields, unsupported values
+(including multiple choices and storage true) and a prompt without content
+SHALL fail before model resolution.
 Mapping SHALL enforce collection, byte and numeric bounds and relationships
 across fields and messages using the same decoded values.
 
@@ -38,6 +39,12 @@ across fields and messages using the same decoded values.
 #### Scenario: Function with no parameters
 - **WHEN** a function declaration omits parameters
 - **THEN** the adapter supplies an empty object parameter schema.
+
+#### Scenario: Prompt without content
+- **WHEN** no message has non-empty text or a function call, such as a single
+  user message with empty content
+- **THEN** the request fails with `400 invalid_request_error` before model
+  resolution; a prompt with any non-empty text or function call is mapped.
 
 ### Requirement: Candidate-local Chat defaults
 
@@ -370,6 +377,17 @@ mapping/protocol-hop proof from live-provider or deployed-Grafana acceptance.
   until the caller cancels
 - **THEN** the client sees incremental output and cancellation reaches the
   provider through the shared runtime and plugin host.
+- **AND** the TypeScript held-stream test SHALL show that the native connection
+  is open and unterminated before caller abort and disconnects before native
+  completion or test teardown. Normal completion SHALL NOT count as cancellation.
+
+#### Scenario: Authenticated namespace routing
+- **WHEN** a caller authenticated by the test host probes the namespace
+  Chat Completions path with an undeclared method, requests the undeclared
+  namespace model-listing path, or submits an invalid Chat Completions POST
+- **THEN** the test SHALL distinguish method rejection, the missing route,
+  and Chat request validation by status and body, with no native provider
+  invocation. An unauthenticated rejection SHALL NOT count as routing evidence.
 
 #### Scenario: Official SDK calls catalog in both Gateway modes
 - **WHEN** an official OpenAI client uses a delegated service-account identity
