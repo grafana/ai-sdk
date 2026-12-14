@@ -37,7 +37,7 @@ An observed provider error SHALL set the step's unified finish reason to `error`
 - **WHEN** a provider stream emits a recoverable event error and then a valid finish with reason `stop`
 - **THEN** the step finish reason SHALL be `stop`, with that finish's usage and metadata
 
-### Requirement: Completed choice failures retain model-call data
+### Requirement: Completed tool-choice failures retain model-call data
 
 Completed choice violations SHALL retain usage, raw finish, response/provider metadata, warnings and content other than tool events withheld under none, set unified step finish to error, build normal content/response projections, emit finish-step and record the failed completed step before terminal finalization. Last-step/response/provider-metadata accessors SHALL reflect it. Prior steps SHALL remain recorded; total usage SHALL include all completed calls.
 
@@ -57,6 +57,12 @@ Completed choice violations SHALL retain usage, raw finish, response/provider me
 - **WHEN** a named-choice violation contains unrelated provider-executed calls or client calls already resolved by provider results
 - **THEN** the semantic failure SHALL still terminate the invocation
 - **AND** no additional model call SHALL occur even when stop conditions permit more steps
+
+#### Scenario: Generate and Agent preserve existing return contracts
+- **WHEN** GenerateText or ToolLoopAgent.Generate encounters a completed tool-choice violation
+- **THEN** it SHALL return nil result and the semantic error
+- **AND** existing completion callbacks SHALL receive the failed completed step, retained usage/metadata and aggregate totals
+- **AND** direct calls to both streaming entry points SHALL expose equivalent failure and retained data through existing results
 
 #### Scenario: Incomplete and canceled calls are not choice violations
 - **WHEN** an enforced choice is active but the stream ends without a provider finish, fails without a recovered outcome, or is canceled before completing
