@@ -217,6 +217,10 @@ func loadExpectedProviderParts(path string) ([]providerPartsCall, error) {
 }
 
 func providerPartsMismatch(expected, actual []providerPartsCall) string {
+	return providerPartsMismatchInLane(expected, actual, false)
+}
+
+func providerPartsMismatchInLane(expected, actual []providerPartsCall, gateway bool) string {
 	if len(expected) != len(actual) {
 		return fmt.Sprintf("model call count: expected %d, got %d", len(expected), len(actual))
 	}
@@ -229,7 +233,7 @@ func providerPartsMismatch(expected, actual []providerPartsCall) string {
 				return fmt.Sprintf("call %d: unexpected part %d: %s", callIdx, partIdx, mustJSON(actual[callIdx][partIdx]))
 			}
 			wantPart, gotPart := expected[callIdx][partIdx], actual[callIdx][partIdx]
-			want, got := mustJSON(wantPart), mustJSON(providerPartForComparison(wantPart, gotPart))
+			want, got := mustJSON(wantPart), mustJSON(providerPartForComparison(wantPart, gotPart, gateway))
 			if want != got {
 				return fmt.Sprintf("call %d part %d (%d expected parts, %d actual):\n  expected: %s\n  actual:   %s",
 					callIdx, partIdx, len(expected[callIdx]), len(actual[callIdx]), want, got)
@@ -239,12 +243,16 @@ func providerPartsMismatch(expected, actual []providerPartsCall) string {
 	return ""
 }
 
-func providerPartForComparison(want, got map[string]any) map[string]any {
+func providerPartForComparison(want, got map[string]any, gateway bool) map[string]any {
 	if want["type"] != string(provider.PartError) || got["type"] != string(provider.PartError) {
 		return got
 	}
 	wantError, _ := want["error"].(map[string]any)
 	gotError, _ := got["error"].(map[string]any)
+	if gateway && len(want) == 1 && len(got) == 2 && len(gotError) == 3 &&
+		gotError["code"] == "provider_error" && gotError["type"] == "internal_server_error" && gotError["message"] == "provider stream error" {
+		return want
+	}
 	if wantError == nil || gotError == nil {
 		return got
 	}

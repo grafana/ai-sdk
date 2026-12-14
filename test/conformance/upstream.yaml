@@ -296,6 +296,16 @@ knownGaps:
       unary results and finish parts that carry the overview. All other gateway
       keys, native provider metadata, and content remain compared exactly. The
       direct suite is unaffected.
+  - id: gateway-statusless-stream-error-projection
+    surface: conformance-gateway
+    status: documented-deviation
+    description: A direct SDK parser or validation error may have no native
+      structured details, while ProviderWire projects it as the fixed status-less
+      provider_error envelope. Only in the Gateway candidate comparison, an
+      exact fixed projection (provider stream error, internal_server_error,
+      provider_error) is equivalent to a position-only error on the direct
+      oracle. All other details and both direct provider-parts lanes remain
+      compared, and the public projection is tested separately.
   - id: generate-text-collects-stream
     surface: core-streamtext
     status: documented-deviation
