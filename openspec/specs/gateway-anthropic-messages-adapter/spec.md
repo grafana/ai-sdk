@@ -331,6 +331,11 @@ response SHALL include `X-Accel-Buffering: no` to disable nginx response bufferi
 - **WHEN** the provider closes its stream without a finish part
 - **THEN** the adapter emits a fixed upstream-failure `api_error`, not an internal-error message, and no `message_stop`
 
+#### Scenario: Interrupted provider finish
+- **WHEN** the provider emits an otherwise valid `interrupted` finish, with or without open content blocks
+- **THEN** the adapter emits its fixed upstream-failure `api_error` where writable without `message_delta` or `message_stop`
+- **AND** a finish with an invalid shape, an unfinished tool preview, or open blocks under any other finish reason still fails lifecycle validation
+
 #### Scenario: Setup deadline
 - **WHEN** the request deadline expires while the provider stream is being established
 - **THEN** the adapter returns HTTP 504 with a fixed Anthropic timeout error before sending any SSE headers
