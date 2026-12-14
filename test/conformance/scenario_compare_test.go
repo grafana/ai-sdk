@@ -81,6 +81,45 @@ func TestCompareScenario_RequiresRegisteredProviderPartsGolden(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
+func TestCompareScenario_GatewayTypedPings(t *testing.T) {
+	dir := t.TempDir()
+	for file, contents := range map[string]string{
+		"config.yaml":             "model: test\n",
+		"expected.jsonl":          "",
+		"expected-requests.jsonl": "",
+		providerPartsFile:         `{"parts":[{"type":"raw","rawValue":{"type":"ping"}},{"type":"ping"},{"type":"text-delta","delta":"hello"}]}`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(contents), 0o600))
+	}
+
+	rawPing := map[string]any{"type": string(provider.PartRaw), "rawValue": map[string]any{"type": string(provider.PartPing)}}
+	ping := map[string]any{"type": string(provider.PartPing)}
+	text := map[string]any{"type": string(provider.PartTextDelta), "delta": "hello"}
+	for _, tc := range []struct {
+		name     string
+		parts    providerPartsCall
+		gateway  bool
+		mismatch bool
+	}{
+		{name: "gateway omits typed ping", parts: providerPartsCall{rawPing, text}, gateway: true},
+		{name: "gateway leaks typed ping", parts: providerPartsCall{rawPing, ping, text}, gateway: true, mismatch: true},
+		{name: "gateway loses raw ping", parts: providerPartsCall{text}, gateway: true, mismatch: true},
+		{name: "direct retains both pings", parts: providerPartsCall{rawPing, ping, text}},
+		{name: "direct loses typed ping", parts: providerPartsCall{rawPing, text}, mismatch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := ScenarioResult{ProviderParts: []providerPartsCall{tc.parts}}
+			errors, err := CompareScenario(TestCase{Dir: dir, Provider: "anthropic"}, result, nil, tc.gateway)
+			require.NoError(t, err)
+			if tc.mismatch {
+				assert.Contains(t, strings.Join(errors, "\n"), "provider parts differ")
+			} else {
+				assert.Empty(t, errors)
+			}
+		})
+	}
+}
+
 func TestCompareScenario_ExpectedSchemaRejection(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
