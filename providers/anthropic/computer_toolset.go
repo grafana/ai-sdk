@@ -7,6 +7,7 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/packages/param"
+	"github.com/anthropics/anthropic-sdk-go/v2/packages/respjson"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -25,6 +26,27 @@ var computerToolsetMembers = map[string]struct{}{
 type computerToolsetMemberConfig struct {
 	Enabled      *bool `json:"enabled,omitempty"`
 	DeferLoading *bool `json:"defer_loading,omitempty"`
+}
+
+func validateComputerToolsetDeclarations(tools []provider.Tool) error {
+	declared := false
+	for _, tool := range tools {
+		if tool.Type == provider.ToolTypeProvider && tool.ID == computerToolsetID {
+			if declared {
+				return fmt.Errorf("anthropic: only one computer toolset declaration is allowed")
+			}
+			declared = true
+		}
+	}
+	return nil
+}
+
+func validateToolsetName(field respjson.Field) error {
+	raw := field.Raw()
+	if raw != respjson.Omitted && raw != respjson.Null && (raw[0] != '"' || !field.Valid()) {
+		return fmt.Errorf("anthropic: toolset_name must be a string or null")
+	}
+	return nil
 }
 
 func prepareComputerToolset(args map[string]json.RawMessage) (*anthropic.BetaComputerToolset20260801Param, error) {

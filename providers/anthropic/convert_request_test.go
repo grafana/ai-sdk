@@ -308,6 +308,11 @@ func TestWebTool_HTTPNumberProjection(t *testing.T) {
 					require.Len(t, p.Tools, 1)
 					assert.Contains(t, warningFeatures(warnings), "provider tool anthropic.unknown")
 				}
+				wantTools := tc.wantTools
+				if tc.name == "older fractional fetch" {
+					opts.Tools = append([]provider.Tool{{Type: provider.ToolTypeProvider, ID: computerToolsetID, Name: "desktop"}}, opts.Tools...)
+					wantTools = `[{"type":"computer_toolset_20260801"},` + wantTools[1:]
+				}
 				if tc.choice == "none" {
 					opts.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceNone}
 				}
@@ -328,7 +333,7 @@ func TestWebTool_HTTPNumberProjection(t *testing.T) {
 				if tc.schema != "" && stream {
 					assert.JSONEq(t, `[{"name":"json","description":"Respond with a JSON object.","input_schema":{"type":"object"},"eager_input_streaming":true}]`, string(body["tools"]))
 				} else {
-					assert.JSONEq(t, tc.wantTools, string(body["tools"]))
+					assert.JSONEq(t, wantTools, string(body["tools"]))
 				}
 				server.Close()
 			}

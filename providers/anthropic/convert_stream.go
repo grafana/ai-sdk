@@ -174,13 +174,20 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 				}
 				continue
 			}
+			if err := validateToolsetName(block.JSON.ToolsetName); err != nil {
+				return err
+			}
 			part := provider.GenerateContentPart{ToolName: block.Name, Input: block.Input}
 			if err := convertClientToolCall(a.mapping, block.AsToolUse(), &part); err != nil {
 				return err
 			}
 			inputStr := "{}"
 			if len(part.Input) != 0 {
-				inputStr = string(part.Input)
+				input, err := json.Marshal(part.Input)
+				if err != nil {
+					return fmt.Errorf("marshaling pre-populated tool input: %w", err)
+				}
+				inputStr = string(input)
 			}
 			ch <- provider.StreamPart{
 				Type:     provider.PartToolInputStart,
@@ -258,6 +265,9 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 				ch <- provider.StreamPart{Type: provider.PartTextDelta, ID: id, Delta: compaction.Content}
 			}
 		case "tool_use":
+			if err := validateToolsetName(cb.JSON.ToolsetName); err != nil {
+				return err
+			}
 			if a.usesJsonResponseTool && cb.Name == jsonResponseToolName && !cb.JSON.ToolsetName.Valid() {
 				a.isJsonResponseFromTool = true
 				a.blocks[idx] = &blockState{blockType: "json_response"}

@@ -41,7 +41,7 @@ func TestComputerToolset_MemberResponses(t *testing.T) {
 				requests := make(chan http.Header, 1)
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					requests <- r.Header.Clone()
-					writeComputerToolsetResponse(w, stream, tc.member, tc.input)
+					writeComputerToolsetResponse(w, stream, tc.member, tc.input, `"computer"`, false)
 				}))
 				defer server.Close()
 				model := New("test-key", "claude-opus-5-5", WithRequestOptions(option.WithBaseURL(server.URL), option.WithMaxRetries(0)))
@@ -112,6 +112,87 @@ func TestComputerToolset_MemberResponses(t *testing.T) {
 	}
 }
 
+func TestComputerToolset_ResponseDiscriminator(t *testing.T) {
+	for _, tc := range []struct {
+		name, member, field, input, toolName, wantInput, wantError string
+		stream, prepopulated                                       bool
+	}{
+		{name: "unary malformed", member: "screenshot", field: "42", input: "{}", wantError: "toolset_name must be a string"},
+		{name: "stream malformed", member: "screenshot", field: "42", input: "{}", wantError: "toolset_name must be a string", stream: true},
+		{name: "prepopulated member", member: "screenshot", field: `"computer"`, input: `{"action":"wait"}`, toolName: "desktop", wantInput: `{"action":"screenshot"}`, stream: true, prepopulated: true},
+		{name: "prepopulated disabled", member: "zoom", field: `"computer"`, input: "{}", wantError: "unavailable toolset member", stream: true, prepopulated: true},
+		{name: "prepopulated malformed", member: "screenshot", field: `{}`, input: "{}", wantError: "toolset_name must be a string", stream: true, prepopulated: true},
+		{name: "prepopulated ordinary", member: "ordinary", field: "null", input: `{ "answer" : "ok" }`, toolName: "ordinary", wantInput: `{"answer":"ok"}`, stream: true, prepopulated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeComputerToolsetResponse(w, tc.stream, tc.member, tc.input, tc.field, tc.prepopulated)
+			}))
+			defer server.Close()
+			model := New("test-key", "claude-opus-5-5", WithRequestOptions(option.WithBaseURL(server.URL), option.WithMaxRetries(0)))
+			opts := provider.CallOptions{MaxOutputTokens: new(64), Tools: []provider.Tool{{
+				Type: provider.ToolTypeProvider, ID: computerToolsetID, Name: "desktop",
+				Args: map[string]json.RawMessage{"configs": json.RawMessage(`{"zoom":{"enabled":false}}`)},
+			}}}
+			if !tc.stream {
+				_, err := model.DoGenerate(t.Context(), opts)
+				require.ErrorContains(t, err, tc.wantError)
+				return
+			}
+			res, err := model.DoStream(t.Context(), opts)
+			require.NoError(t, err)
+			var calls []provider.StreamPart
+			var delta string
+			var streamErr error
+			for part := range res.Stream {
+				switch part.Type {
+				case provider.PartToolCall:
+					calls = append(calls, part)
+				case provider.PartToolInputDelta:
+					delta += part.Delta
+				case provider.PartError:
+					streamErr = part.APICallError
+				}
+			}
+			if tc.wantError != "" {
+				require.ErrorContains(t, streamErr, tc.wantError)
+				assert.Empty(t, calls)
+				assert.Empty(t, delta)
+				return
+			}
+			require.NoError(t, streamErr)
+			require.Len(t, calls, 1)
+			assert.Equal(t, tc.toolName, calls[0].ToolName)
+			assert.Equal(t, tc.wantInput, calls[0].Input)
+			assert.Equal(t, tc.wantInput, delta)
+		})
+	}
+}
+
+func TestComputerToolset_DuplicateDeclarations(t *testing.T) {
+	opts := provider.CallOptions{Tools: []provider.Tool{
+		{Type: provider.ToolTypeProvider, ID: computerToolsetID, Name: "desktopA"},
+		{Type: provider.ToolTypeProvider, ID: computerToolsetID, Name: "desktopB"},
+	}, ToolChoice: &provider.ToolChoice{Type: provider.ToolChoiceTool, ToolName: "desktopA"},
+		ResponseFormat: &provider.ResponseFormat{Type: provider.ResponseFormatJSON, Schema: json.RawMessage(`{"type":"object"}`)},
+	}
+	for _, stream := range []bool{false, true} {
+		_, _, _, _, err := buildParams("claude-opus-5-5", opts, stream)
+		require.ErrorContains(t, err, "only one computer toolset")
+	}
+}
+
+func TestComputerToolset_VertexRequestProjection(t *testing.T) {
+	params, _, warnings, _, err := buildParamsWithCapabilities("claude-opus-5-5", provider.CallOptions{
+		Tools: []provider.Tool{{Type: provider.ToolTypeProvider, ID: computerToolsetID, Name: "desktop"}},
+	}, true, vertexProviderCapabilities)
+	require.NoError(t, err)
+	assert.Empty(t, warnings)
+	wire, err := json.Marshal(params.Tools)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"type":"computer_toolset_20260801"}]`, string(wire))
+}
+
 func TestComputerToolset_Replay(t *testing.T) {
 	for _, fromMetadata := range []bool{false, true} {
 		t.Run(fmt.Sprintf("metadata=%t", fromMetadata), func(t *testing.T) {
@@ -149,24 +230,34 @@ func assertToolsetMetadata(t *testing.T, meta provider.ProviderMetadata) {
 	assert.JSONEq(t, `{"toolsetName":"computer","caller":{"type":"direct"}}`, string(meta["anthropic"]))
 }
 
-func writeComputerToolsetResponse(w http.ResponseWriter, stream bool, member, input string) {
+func writeComputerToolsetResponse(w http.ResponseWriter, stream bool, member, input, toolsetField string, prepopulated bool) {
 	const message = `{"id":"msg_member","type":"message","role":"assistant","model":"claude-opus-5-5","usage":{"input_tokens":4,"output_tokens":12},"stop_reason":%s,"content":%s}`
-	const block = `{"type":"tool_use","name":%q,"id":"member","toolset_name":"computer","caller":{"type":"direct"},"input":%s}`
+	const block = `{"type":"tool_use","name":%q,"id":"member","toolset_name":%s,"caller":{"type":"direct"},"input":%s}`
+	memberContent := "[" + fmt.Sprintf(block, member, toolsetField, input) + "]"
 	if !stream {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, message, `"tool_use"`, "["+fmt.Sprintf(block, member, input)+"]")
+		_, _ = fmt.Fprintf(w, message, `"tool_use"`, memberContent)
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
-	for _, event := range []string{
-		`{"type":"message_start","message":` + fmt.Sprintf(message, "null", "[]") + `}`,
-		`{"type":"content_block_start","index":0,"content_block":` + fmt.Sprintf(block, member, "{}") + `}`,
-		fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%q}}`, input[:len(input)/2]),
-		fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%q}}`, input[len(input)/2:]),
-		`{"type":"content_block_stop","index":0}`,
+	content := "[]"
+	if prepopulated {
+		content = memberContent
+	}
+	events := []string{`{"type":"message_start","message":` + fmt.Sprintf(message, "null", content) + `}`}
+	if !prepopulated {
+		events = append(events,
+			`{"type":"content_block_start","index":0,"content_block":`+fmt.Sprintf(block, member, toolsetField, "{}")+`}`,
+			fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%q}}`, input[:len(input)/2]),
+			fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%q}}`, input[len(input)/2:]),
+			`{"type":"content_block_stop","index":0}`,
+		)
+	}
+	events = append(events,
 		`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":12}}`,
 		`{"type":"message_stop"}`,
-	} {
+	)
+	for _, event := range events {
 		var frame struct {
 			Type string `json:"type"`
 		}

@@ -13,7 +13,7 @@ The registered reference is Vercel AI SDK `768cd3ac`, Anthropic 4.0.115 and Amaz
 
 - Add specific Anthropic capability rows ahead of broad family cases. Extend the existing Converse Claude 5 reasoning model matching and forced-choice routing instead of sharing model tables across public modules. Explicit Converse budget configuration is not rewritten by the pinned provider.
 - Use the pinned Go client’s native toolset declaration and tool use/result wire fields. Validate returned members against the effective toolset after choice filtering and keep the member action authoritative. Reuse existing custom-tool names, tool-call IDs and Anthropic provider metadata on replay. Streams aggregate member input until it is validated, then emit the normal tool input and call events.
-- Use existing `provider.Tool` ID and args rather than introducing a public factory. The local executor remains application-owned. Only the supported Anthropic transport advertises this wire shape.
+- Use existing `provider.Tool` ID and args rather than introducing a public factory. The local executor remains application-owned. Messages transports share this request projection, as in the pinned adapter; direct Anthropic is the toolset evidence boundary. This does not establish Vertex or Foundry availability.
 
 ## Risks / Trade-offs
 

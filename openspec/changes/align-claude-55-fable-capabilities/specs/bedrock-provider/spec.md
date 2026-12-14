@@ -48,7 +48,7 @@ When deriving adaptive effort without an explicit effort override, the provider 
 - **WHEN** portable reasoning is `xhigh` without explicit effort on Claude Opus 4.7 or Claude Sonnet 4.6
 - **THEN** Opus 4.7 SHALL receive `xhigh` without a warning, and Sonnet 4.6 SHALL receive `high` with a compatibility warning
 
-#### Scenario: Fable 5.1, Fable 5.2 and Opus 5.5 retain the existing mapping
+#### Scenario: Fable 5.1, Fable 5.2 and Opus 5.5 effort mapping
 
 - **WHEN** portable reasoning is `xhigh` on Claude Fable 5.1, Fable 5.2 or Opus 5.5 without explicit effort
 - **THEN** Converse SHALL send `xhigh` without a mapping warning
@@ -74,7 +74,7 @@ Portable `none` and explicit disabled config SHALL send `thinking: {type: "disab
 - **AND** for portable `none`, it SHALL preserve explicit provider effort or pass-through `output_config.effort` if present, preferring provider effort; otherwise it SHALL default to `low`
 - **AND** for explicit disabled thinking, it SHALL NOT invent a default effort
 
-#### Scenario: Fable 5.1, Fable 5.2 and Opus 5.5 retain disabled-field omission
+#### Scenario: Fable 5.1, Fable 5.2 and Opus 5.5 disabled thinking
 
 - **WHEN** Claude Fable 5.1, Fable 5.2 or Opus 5.5 is called with portable `none` or explicit `reasoningConfig.type = disabled`
 - **THEN** Converse SHALL omit the disabled form and send adaptive thinking, with the effort precedence and warnings described above

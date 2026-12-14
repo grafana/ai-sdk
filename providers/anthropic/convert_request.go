@@ -191,6 +191,9 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 	if err := provider.ValidateTools(opts.Tools); err != nil {
 		return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, err
 	}
+	if err := validateComputerToolsetDeclarations(opts.Tools); err != nil {
+		return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, err
+	}
 	var warnings []provider.Warning
 	if err := rejectRawSafeguardNulls(opts.ProviderOptions); err != nil {
 		return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, fmt.Errorf("anthropic: invalid provider options: %w", err)
@@ -2386,7 +2389,7 @@ func webToolNumberOptions(tools []provider.Tool, converted []anthropic.BetaToolU
 		}
 		if !isWebTool(tool.ID) {
 			convertedTool, _, _ := convertProviderTool(tool)
-			if convertedTool.GetName() == nil {
+			if !isSupportedProviderTool(convertedTool) {
 				continue
 			}
 		}
@@ -2453,7 +2456,7 @@ func convertToolsWithStrictTools(v *cacheControlValidator, tools []provider.Tool
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			if param.GetName() == nil && param.OfComputerToolset20260801 == nil {
+			if !isSupportedProviderTool(param) {
 				warnings = append(warnings, provider.Warning{
 					Type:    provider.WarnUnsupported,
 					Feature: fmt.Sprintf("provider tool %s", t.ID),
@@ -2551,6 +2554,10 @@ func convertToolsWithStrictTools(v *cacheControlValidator, tools []provider.Tool
 		betas = append(betas, b)
 	}
 	return result, warnings, betas, nil
+}
+
+func isSupportedProviderTool(tool anthropic.BetaToolUnionParam) bool {
+	return tool.GetName() != nil || tool.OfComputerToolset20260801 != nil
 }
 
 func convertProviderTool(t provider.Tool) (anthropic.BetaToolUnionParam, []string, error) {

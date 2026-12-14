@@ -162,8 +162,10 @@ provider-selected member in the input's `action` field. Use automatic tool
 choice with the toolset.
 
 The provider translates tool calls and results but does not operate a computer.
-Your application controls whether and how it executes each action. This
-toolset is not supported by the Bedrock Converse adapter.
+Your application controls whether and how it executes each action. Use the
+tool's `ValidateInput` hook for action-specific argument checks before
+execution. Toolset acceptance on Vertex and Foundry has not been verified.
+The Bedrock Converse adapter does not support this toolset.
 
 Anthropic-specific options also cover effort, beta features, remote MCP servers,
 containers, task budgets, and tool streaming. Enable only options supported by

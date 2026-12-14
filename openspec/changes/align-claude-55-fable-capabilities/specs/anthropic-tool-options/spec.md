@@ -10,12 +10,13 @@ Anthropic Messages SHALL accept `anthropic.computer_toolset_20260801` as a provi
 
 - **WHEN** the tool is declared with per-member `enabled` or `deferLoading` arguments
 - **THEN** the request SHALL emit a native toolset definition with sparse per-member `enabled` and `defer_loading` settings without a legacy computer beta
+- **AND** the adapter SHALL reject multiple declarations of the same native toolset rather than route a member to an ambiguous application name
 
 #### Scenario: Member call in generation or streaming
 
 - **WHEN** the provider returns a member of the declared computer toolset with object input
 - **THEN** the tool call SHALL retain its ID and application name and include the provider-selected action
-- **AND** streamed input SHALL be emitted with that authoritative action when the block completes
+- **AND** streamed input SHALL be emitted with that authoritative action when the block completes or arrives prepopulated in the message start
 
 #### Scenario: Unavailable member or invalid arguments
 

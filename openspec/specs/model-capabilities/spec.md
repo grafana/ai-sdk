@@ -65,7 +65,7 @@ The system SHALL provide unexported `getModelCapabilities(modelID string)` retur
 - **WHEN** an ID contains `claude-sonnet-5-5`
 - **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling rejected, xhigh effort supported, disabled thinking rejected above high effort, disabled and budget thinking rejected, forced tool use rejected, `between_tools` thinking supported, known; boolean capabilities not enabled here SHALL be false
 
-#### Scenario: Opus 5.5 does not inherit the Opus 5 budget-thinking rejection
+#### Scenario: Opus 5.5 capability classification
 
 - **WHEN** an ID contains `claude-opus-5-5`
 - **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling rejected, xhigh effort supported, disabled thinking rejected above high effort, known

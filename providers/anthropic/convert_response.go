@@ -106,6 +106,9 @@ func convertResponse(msg *anthropic.BetaMessage, mapping toolNameMapping, usesJs
 				}
 			}
 		case "tool_use":
+			if err := validateToolsetName(block.JSON.ToolsetName); err != nil {
+				return nil, err
+			}
 			if usesJsonResponseTool && block.Name == jsonResponseToolName && !block.JSON.ToolsetName.Valid() {
 				isJsonResponseFromTool = true
 				inputJSON, err := json.Marshal(block.Input)
