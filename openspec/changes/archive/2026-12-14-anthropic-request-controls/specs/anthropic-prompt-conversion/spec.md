@@ -24,7 +24,7 @@ The Anthropic adapter SHALL replay signed or redacted reasoning by default. `sen
 
 #### Scenario: Omission exposes the final assistant text as a prefill
 - **WHEN** the final assistant block ends with ordinary text followed only by omitted reasoning, including in subsequent source messages
-- **THEN** the provider SHALL trim that text under the final prefill rule, rather than send whitespace that the endpoint rejects
+- **THEN** the provider SHALL trim that text under the final prefill rule, intentionally avoiding trailing whitespace that the pinned upstream converter would send and the endpoint rejects
 
 ## MODIFIED Requirements
 
