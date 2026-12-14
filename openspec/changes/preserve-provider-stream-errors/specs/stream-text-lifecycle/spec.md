@@ -103,7 +103,7 @@ Completed choice violations SHALL retain usage, raw finish, response/provider me
 
 ### Requirement: Observed stream errors are separate from the invocation result
 
-Each error event SHALL be delivered in order to stream consumers and error callbacks. Only errors that leave the call failed SHALL populate the invocation error. A valid recovery clears pending event errors. Neither mapped finish reason nor retryability SHALL turn a reported fatal processing or native response failure into a successful call.
+Each error event SHALL be delivered in order to stream consumers and error callbacks. Only errors that leave the call failed SHALL populate the invocation error. A valid recovery clears pending event errors. Neither mapped finish reason nor retryability SHALL recover an outstanding error after a reported fatal processing failure or native failed finish.
 
 #### Scenario: Recoverable event followed by more text and normal finish
 - **WHEN** an established call emits text, a recoverable error, more text, and a successful finish
@@ -120,6 +120,10 @@ Each error event SHALL be delivered in order to stream consumers and error callb
 - **THEN** the invocation SHALL retain visible output and any reported finish reason, usage and metadata, including `length` on a native failed response
 - **AND** `Err()` and the collecting APIs SHALL return the first pending error, not an earlier recovered event's error
 - **AND** previously notified provider errors SHALL NOT be emitted a second time on finalization
+
+#### Scenario: Native failed finish is not itself a new error event
+- **WHEN** a native failed finish has no accompanying error event, no outstanding earlier error, and no fatal processing failure
+- **THEN** this recovery policy SHALL NOT synthesize an invocation error or change the existing finish-only outcome
 
 #### Scenario: Recovery clears the pending error window
 - **WHEN** the stream emits an error, a valid finish, then a different error and closes
