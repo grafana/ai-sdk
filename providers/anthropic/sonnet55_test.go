@@ -35,7 +35,7 @@ func TestSonnet55Capabilities(t *testing.T) {
 
 	sonnet5 := getModelCapabilities("claude-sonnet-5")
 	assert.False(t, sonnet5.rejectsThinkingDisabled)
-	assert.False(t, sonnet5.rejectsBudgetThinking)
+	assert.True(t, sonnet5.rejectsBudgetThinking)
 	assert.False(t, sonnet5.rejectsForcedToolUse)
 	assert.False(t, sonnet5.supportsBetweenToolsThinking)
 }

@@ -13,6 +13,7 @@
     "test:gateway": "tsx --test gateway-*.test.mts generate.test.mts scenario.test.mts replay.test.mts",
     "gateway": "tsx gateway.mts",
     "gateway:conformance": "tsx gateway-conformance.mts",
+    "gateway:compatibility-preview": "tsx gateway-compatibility-preview.mts",
     "generate": "tsx generate.mts",
     "record": "tsx record.mts"
   },
@@ -35,7 +36,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@babel/parser": "8.1.5",
+    "@babel/parser": "8.1.6",
     "@types/node": "^26.0.0",
     "esbuild": "0.28.2",
     "tsx": "^4.20.0",
