@@ -56,6 +56,10 @@ The Anthropic provider SHALL wrap SDK API call failures in `*provider.APICallErr
 - **THEN** `DoStream` SHALL return a synchronous `*provider.APICallError` with status 529 and retryability true
 - **AND** its message, inner provider error body, request URL, and structured evidence SHALL be retained
 
+#### Scenario: Malformed first semantic SSE event fails setup
+- **WHEN** Anthropic preflight rejects an invalid first semantic event
+- **THEN** it SHALL return a setup error, not a provider event with inferred provider metadata
+
 #### Scenario: Initial HTTP 200 API error is promoted and retryable
 - **WHEN** the first semantic SSE event is an `api_error` encountered before handoff
 - **THEN** `DoStream` SHALL return a synchronous `*provider.APICallError` with status 500 and retryability true
@@ -102,7 +106,7 @@ The Anthropic provider SHALL wrap SDK API call failures in `*provider.APICallErr
 
 ### Requirement: Established stream error origin and provider evidence
 
-SDK consumers SHALL be able to distinguish provider events, local event decoding or validation failures, and stream transport failures. A well-formed provider error SHALL preserve its message, optional provider type, optional string or numeric code, meaningful status, retryability, and approved raw evidence. Error origin and retryability SHALL NOT decide whether a stream has completed.
+SDK consumers SHALL distinguish provider events, local decoding or validation failures, and stream transport failures. Accepted provider errors SHALL preserve message, optional provider type and code, meaningful status, retryability, and approved raw evidence. A producer SHALL explicitly signal fatal failures independent of error origin, retryability and mapped finish reason.
 
 #### Scenario: Structured provider event with explicit metadata
 - **WHEN** an established stream emits an Anthropic-compatible error with `type`, a numeric `code`, a provider `data` value, and explicit status and retryability
@@ -126,3 +130,7 @@ Provider-domain evidence SHALL NOT be copied into UI or Gateway errors by defaul
 - **WHEN** an error embeds a known credential in a raw field or provider detail
 - **THEN** the default UI and Gateway responses SHALL NOT disclose the credential or serialize provider-domain error details wholesale
 - **AND** authorized diagnostics SHALL retain permitted native fields after applying the owning redaction policy
+
+#### Scenario: SDK metadata does not implicitly reclassify a Gateway error
+- **WHEN** the SDK infers status from a compatible error code or retains Anthropic's explicit scalar evidence
+- **THEN** Gateway public classification and authorized native summaries SHALL remain governed by their existing contracts, not by incidental changes in the provider error object

@@ -7,7 +7,7 @@ Provider error events can carry retry and diagnostic information and can be foll
 ## What Changes
 
 - Propose typed, origin-aware stream error details without changing how failed HTTP calls are classified.
-- Propose separating error notification, stream consumption, and final call outcome. A subsequent valid finish can recover the call; close or failure without recovery retains the provider error.
+- Propose separating error notification, stream consumption, and final call outcome. A subsequent valid finish can recover the call; a native failed finish or fatal stream failure cannot, regardless of the mapped finish reason.
 - Define what the SDK retains and what UI and Gateway projections can safely disclose. Default policy never replays a handed-off stream.
 - This change is an investigation and approval proposal only. It changes no Go code, fixtures, registered baseline, or active specification.
 
@@ -24,4 +24,4 @@ None.
 
 ## Impact
 
-After approval, the provider adapters, provider error and stream serializers, StreamText and its GenerateText/Agent collectors, and the provider-parts conformance comparator would change. **BREAKING (proposed)**: a recovered error event would remain observable without causing `Err()` or a collecting call to fail. Gateway commitment, default retry/fallback, and public wire projection are not part of that change. Any Gateway-visible contract change requires separate approval.
+After approval, the provider adapters, provider error and stream serializers, StreamText and its GenerateText/Agent collectors, and the provider-parts conformance comparator would change. **BREAKING (proposed)**: a recovered error event would remain observable without causing `Err()` or a collecting call to fail. Default retry/fallback, Gateway commitment, and public wire behavior are not targets of this design. Approval is needed for the shared transport-failure contract and any Gateway-visible difference from normalization.

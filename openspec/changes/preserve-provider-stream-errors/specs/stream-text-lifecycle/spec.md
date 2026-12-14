@@ -21,7 +21,7 @@ StreamText SHALL consume established provider parts in order until closure or ca
 
 ### Requirement: Step finish reason follows the last terminal part
 
-An observed provider error SHALL set the step's unified finish reason to `error` without clearing a prior raw reason. A subsequent finish SHALL set both reasons, unless a fatal local stream failure invalidated completion. Recorded results and stream projections SHALL agree. A recovered error SHALL NOT invalidate an otherwise successful completed step.
+An observed error SHALL set the step's unified finish reason to `error` without clearing a prior raw reason. A subsequent finish SHALL set both projected reasons, even if its failure disposition does not recover the call. Recorded results and stream projections SHALL agree. An error followed by a valid recovered finish SHALL NOT invalidate the completed step.
 
 #### Scenario: Error after a finish
 - **WHEN** a provider stream emits text, a finish with reason `stop` and raw reason `end_turn`, then an error, and closes
@@ -36,6 +36,36 @@ An observed provider error SHALL set the step's unified finish reason to `error`
 #### Scenario: Finish after an error
 - **WHEN** a provider stream emits a recoverable event error and then a valid finish with reason `stop`
 - **THEN** the step finish reason SHALL be `stop`, with that finish's usage and metadata
+
+### Requirement: Tool execution requires an allowed finish
+
+Local executable tools SHALL dispatch only after stop/tool-calls without an effective tool-choice violation or an unresolved stream failure. Existing provider events SHALL stay visible. Completed semantic failures and failed steps with an unresolved or fatal stream error SHALL bypass new local approval/execution and SHALL NOT continue. Other continuation SHALL require matching result/denial for every client call.
+
+#### Scenario: Recovered calls follow a malformed provider event
+- **WHEN** malformed provider data and otherwise valid, non-withheld tool calls result in an error finish without a completed tool-choice violation
+- **THEN** the calls remain visible without invoking executable callbacks
+- **AND** no subsequent model request occurs
+
+#### Scenario: Approval observations precede dispatch eligibility
+- **WHEN** a disallowed finish contains non-withheld calls requiring approval or automatic decisions without an unresolved or fatal stream error or a completed tool-choice violation
+- **THEN** approval requests and decisions remain observable
+- **AND** approved calls are not executed under that finish
+- **AND** matching denials may satisfy continuation without executing a tool, subject to other finish restrictions
+
+#### Scenario: Allowed finishes execute normally
+- **WHEN** a step finishes with stop or tool-calls, satisfies its applicable tool choice, has no unresolved or fatal stream error, and contains eligible local calls
+- **THEN** callbacks execute and matching results may permit the next step
+
+#### Scenario: Choice violation bypasses local processing
+- **WHEN** a completed response violates effective required or named choice
+- **THEN** no new local approval processing or executable callback SHALL run for that step
+- **AND** the received tool calls SHALL remain visible
+- **AND** no subsequent model request SHALL start
+
+#### Scenario: Failed stream cannot continue even with resolved calls
+- **WHEN** an unresolved stream error is followed by a failed finish, all visible client calls already have matching results or denials, and stop conditions would permit another step
+- **THEN** already observed calls and results SHALL remain visible
+- **AND** no new local approval, executable callback, or subsequent model request SHALL occur
 
 ### Requirement: Completed tool-choice failures retain model-call data
 
@@ -73,7 +103,7 @@ Completed choice violations SHALL retain usage, raw finish, response/provider me
 
 ### Requirement: Observed stream errors are separate from the invocation result
 
-Each error event SHALL be delivered in order to stream consumers and error callbacks. Only errors that leave the call failed SHALL populate the invocation error. An unresolved error or fatal failure SHALL prevent local tool execution and subsequent model steps; a recovered, valid finish SHALL use normal tool-choice and execution rules.
+Each error event SHALL be delivered in order to stream consumers and error callbacks. Only errors that leave the call failed SHALL populate the invocation error. A valid recovery clears pending event errors. Neither mapped finish reason nor retryability SHALL turn a reported fatal processing or native response failure into a successful call.
 
 #### Scenario: Recoverable event followed by more text and normal finish
 - **WHEN** an established call emits text, a recoverable error, more text, and a successful finish
@@ -86,11 +116,24 @@ Each error event SHALL be delivered in order to stream consumers and error callb
 - **AND** no tool or subsequent model call SHALL execute
 
 #### Scenario: Failed call with visible provider errors and usage
-- **WHEN** a provider error is followed by an error or interrupted finish or by closure without recovery, or a fatal local stream failure occurs
-- **THEN** the invocation SHALL retain visible output and any reported finish usage and metadata, and return the first error of that failed step
-- **AND** a collector SHALL return nil result and the error, not an earlier recovered event's error
+- **WHEN** a pending provider error is followed by a failed native finish, an error or interrupted finish, or closure without recovery
+- **THEN** the invocation SHALL retain visible output and any reported finish reason, usage and metadata, including `length` on a native failed response
+- **AND** `Err()` and the collecting APIs SHALL return the first pending error, not an earlier recovered event's error
 - **AND** previously notified provider errors SHALL NOT be emitted a second time on finalization
 
+#### Scenario: Recovery clears the pending error window
+- **WHEN** the stream emits an error, a valid finish, then a different error and closes
+- **THEN** the invocation SHALL fail with the second error and still notify consumers of both in arrival order
+
+#### Scenario: Fatal local failure cannot recover through a cleanup finish
+- **WHEN** a pending provider error is followed by a reported fatal local processing error, then a finish
+- **THEN** `Err()` and the collecting APIs SHALL return the fatal error preserving its cause, and SHALL NOT authorize tool dispatch or another model call
+
+#### Scenario: Cancellation precedes recovery
+- **WHEN** a pending error was reported and the caller cancels before the stream can recover
+- **THEN** the stream SHALL follow abort handling without converting the observed event into `Err()` or replaying its notification
+- **AND** the collecting APIs SHALL return the abort cause without a result
+
 #### Scenario: Retry eligibility after handoff does not replay
-- **WHEN** a valid provider stream carries an observed retryable error event
+- **WHEN** a selected provider stream carries an observed retryable error event
 - **THEN** default StreamText and fallback SHALL NOT replay the attempt or switch candidates, and SHALL NOT duplicate output or tool effects
