@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -204,59 +205,43 @@ func TestDoStream_RawTransportEvents(t *testing.T) {
 }
 
 func TestDoStream_StartupBudget(t *testing.T) {
-	ping := `{"type":"ping"}`
-	largePing := `{"type":"ping","padding":"` + strings.Repeat("a", (maxPreflightBytes/32)-1-len(`{"type":"ping","padding":""}`)) + `"}`
+	const ignored = `{"type":"ping"}`
+	const overloaded = `{"type":"error","error":{"type":"overloaded_error","message":"busy"}}`
+	pad := func(data string) string {
+		prefix := strings.TrimSuffix(data, "}") + `,"padding":"`
+		return prefix + strings.Repeat("a", maxPreflightBytes-len(prefix)-2) + `"}`
+	}
 	for _, tc := range []struct {
-		name           string
-		frame          string
-		count          int
-		overflow       bool
-		initialError   bool
-		oversizedError bool
+		name    string
+		prefix  []string
+		failure string
+		handoff bool
 	}{
-		{name: "frame boundary", frame: ping, count: maxPreflightFrames - 1},
-		{name: "frame overflow", frame: ping, count: maxPreflightFrames, overflow: true},
-		{name: "byte boundary", frame: largePing, count: 31},
-		{name: "byte overflow", frame: largePing, count: 33, overflow: true},
-		{name: "initial error", frame: ping, count: 2, initialError: true},
-		{name: "error frame overflow", frame: ping, count: maxPreflightFrames, overflow: true, initialError: true},
-		{name: "error byte overflow", overflow: true, initialError: true, oversizedError: true},
+		{name: "below frame threshold", prefix: slices.Repeat([]string{ignored}, maxPreflightFrames-1), failure: overloaded},
+		{name: "frame threshold", prefix: slices.Repeat([]string{ignored}, maxPreflightFrames), failure: overloaded, handoff: true},
+		{name: "byte threshold", prefix: []string{pad(ignored)}, failure: overloaded, handoff: true},
+		{name: "large initial provider error", failure: pad(overloaded)},
 	} {
 		for _, raw := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/raw=%t", tc.name, raw), func(t *testing.T) {
-				events := make([]string, tc.count)
-				for i := range events {
-					events[i] = tc.frame
-				}
-				if tc.initialError {
-					events = append(events, `{"type":"error","error":{"type":"overloaded_error","message":"busy"}}`)
-				} else {
-					handoff := transportEvents[0]
-					if tc.name == "byte boundary" {
-						prefix := strings.TrimSuffix(handoff, "}") + `,"padding":"`
-						handoff = prefix + strings.Repeat("a", (maxPreflightBytes/32)-1-len(prefix)-2) + `"}`
-					}
-					events = append(events, handoff)
-				}
-				payload := transportSSE(events)
-				if tc.oversizedError {
-					chunks := make([]string, 33)
-					for i := range chunks {
-						chunks[i] = `data: "` + strings.Repeat("a", 32*1024) + `"`
-						if i < len(chunks)-1 {
-							chunks[i] += ","
-						}
-					}
-					payload = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"},\"padding\":[\n" + strings.Join(chunks, "\n") + "\ndata: ]}\n\n"
-				}
-				body := &startupBody{ReadCloser: io.NopCloser(strings.NewReader(payload)), closed: make(chan struct{})}
-				if tc.overflow {
+				prefix, failure := transportSSE(tc.prefix), transportSSE([]string{tc.failure})
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				body := &startupBody{ReadCloser: io.NopCloser(strings.NewReader(prefix + failure))}
+				sendFailure := make(chan struct{})
+				if tc.handoff {
 					reader, writer := io.Pipe()
 					body.ReadCloser = reader
 					go func() {
 						defer func() { _ = writer.Close() }()
-						_, _ = io.WriteString(writer, payload)
-						<-body.closed
+						if _, err := io.WriteString(writer, prefix); err != nil {
+							return
+						}
+						select {
+						case <-sendFailure:
+							_, _ = io.WriteString(writer, failure)
+						case <-ctx.Done():
+						}
 					}()
 				}
 				m := New("test-key", "claude-sonnet-4-6", WithRequestOptions(option.WithMaxRetries(0), option.WithHTTPClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
@@ -264,23 +249,32 @@ func TestDoStream_StartupBudget(t *testing.T) {
 					response.Body = body
 					return response, nil
 				})})))
-				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-				defer cancel()
 				result, err := m.DoStream(ctx, provider.CallOptions{IncludeRawChunks: raw})
-				if tc.overflow || tc.initialError {
-					require.Error(t, err)
+				if !tc.handoff {
 					assert.Nil(t, result)
 					var apiErr *provider.APICallError
 					require.ErrorAs(t, err, &apiErr)
-					if tc.overflow {
-						assert.Contains(t, err.Error(), "startup buffer limit exceeded")
-						assert.False(t, apiErr.IsRetryable)
-					} else {
-						assert.Equal(t, 529, apiErr.StatusCode)
-					}
+					assert.Equal(t, 529, apiErr.StatusCode)
 				} else {
 					require.NoError(t, err)
-					for range result.Stream {
+					close(sendFailure)
+					var rawCount, errorCount int
+					for part := range result.Stream {
+						switch part.Type {
+						case provider.PartRaw:
+							rawCount++
+						case provider.PartError:
+							errorCount++
+							require.NotNil(t, part.APICallError)
+							assert.Equal(t, 529, part.APICallError.StatusCode)
+							if raw {
+								assert.Equal(t, len(tc.prefix)+1, rawCount)
+							}
+						}
+					}
+					assert.Equal(t, 1, errorCount)
+					if !raw {
+						assert.Zero(t, rawCount)
 					}
 				}
 				require.Eventually(t, func() bool { return body.closes.Load() == 1 }, time.Second, time.Millisecond)
