@@ -1017,7 +1017,8 @@ loop:
 
 		if !started {
 			started = true
-			r.emit(StreamStartStep{Warnings: step.Warnings, Request: streamResult.Request})
+			step.Request = cfg.include.stepRequest(streamResult.Request, currentMsgs)
+			r.emit(StreamStartStep{Warnings: step.Warnings, Request: step.Request.forStepStart()})
 		}
 
 		switch part.Type {
@@ -1412,10 +1413,6 @@ loop:
 		ResponseMetadata: responseMeta,
 		Headers:          responseHeaders,
 	}
-	if streamResult.Request != nil {
-		step.Request = *streamResult.Request
-	}
-
 	if partialCompleted {
 		step.FinishReason = provider.FinishReason{Unified: provider.FinishReasonOther}
 	}

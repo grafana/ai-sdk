@@ -27,7 +27,7 @@ func (StreamStart) textStreamPart() {}
 // ends before such a part is processed emits no StreamStartStep.
 type StreamStartStep struct {
 	Warnings []provider.Warning
-	Request  *provider.RequestMetadata
+	Request  *RequestMetadata
 }
 
 func (StreamStartStep) textStreamPart() {}

@@ -49,6 +49,7 @@ type baseConfig struct {
 	activeTools        []string
 	activeToolsSet     bool
 	stopWhen           []StopCondition
+	include            *Include
 	toolApproval       toolApprovalConfig
 	toolApprovalSecret []byte
 

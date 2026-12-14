@@ -1,0 +1,176 @@
+package aisdk
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/grafana/ai-sdk/middleware"
+	"github.com/grafana/ai-sdk/provider"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestStepRequest_DefaultDoesNotRetainProviderBody(t *testing.T) {
+	const body = `{"inlineData":"YXNkZg=="}`
+	raw := json.RawMessage(`{"raw":true}`)
+	request := &provider.RequestMetadata{Body: json.RawMessage(body)}
+	model := &mockModel{streamFunc: func(_ context.Context, options provider.CallOptions) (*provider.StreamResult, error) {
+		assert.True(t, options.IncludeRawChunks)
+		parts := projectionParts(
+			provider.StreamPart{Type: provider.PartRaw, RawValue: raw},
+			provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}},
+		)
+		return &provider.StreamResult{Stream: parts, Request: request}, nil
+	}}
+	var middlewareRequest *provider.RequestMetadata
+	wrapped := middleware.WrapLanguageModel(model, middleware.Middleware{WrapStream: func(ctx context.Context, params middleware.WrapStreamParams) (*provider.StreamResult, error) {
+		result, err := params.DoStream(ctx)
+		if err == nil {
+			middlewareRequest = result.Request
+		}
+		return result, err
+	}})
+
+	result := StreamText(t.Context(), wrapped, WithModelMessages(provider.UserText("hello")), WithIncludeRawChunks())
+	parts := collectLifecycleParts(result)
+	require.NoError(t, result.Err())
+	require.IsType(t, StreamStartStep{}, parts[1])
+	assert.Nil(t, parts[1].(StreamStartStep).Request)
+	assert.Equal(t, StreamRaw{RawValue: raw}, parts[2])
+	require.Len(t, result.Steps(), 1)
+	assert.Nil(t, result.Steps()[0].Request.Body)
+	require.Same(t, request, middlewareRequest)
+	assert.JSONEq(t, body, string(middlewareRequest.Body))
+}
+
+func TestStepRequest_Include(t *testing.T) {
+	body := json.RawMessage(`{"payload":"outbound"}`)
+	message := provider.UserText("hello")
+	for _, tc := range []struct {
+		name    string
+		include Include
+	}{
+		{name: "default"},
+		{name: "body only", include: Include{RequestBody: true}},
+		{name: "messages only", include: Include{RequestMessages: true}},
+		{name: "both", include: Include{RequestBody: true, RequestMessages: true}},
+	} {
+		for _, entry := range []string{"stream", "generate", "agent stream", "agent generate"} {
+			t.Run(tc.name+"/"+entry, func(t *testing.T) {
+				model := &mockModel{streamFunc: func(_ context.Context, options provider.CallOptions) (*provider.StreamResult, error) {
+					assert.Equal(t, []provider.Message{message}, options.Prompt)
+					assert.False(t, options.IncludeRawChunks)
+					return &provider.StreamResult{Stream: finishStreamParts(), Request: &provider.RequestMetadata{Body: body}}, nil
+				}}
+				prompt := WithModelMessages(message)
+				streamOptions := []StreamOption{prompt}
+				generateOptions := []GenerateOption{prompt}
+				agentOptions := []Option{prompt}
+				want := RequestMetadata{}
+				if tc.include != (Include{}) {
+					include := WithInclude(tc.include)
+					streamOptions = append(streamOptions, include)
+					generateOptions = append(generateOptions, include)
+					agentOptions = append(agentOptions, include)
+				}
+				if tc.include.RequestBody {
+					want.Body = body
+				}
+				if tc.include.RequestMessages {
+					want.Messages = []provider.Message{message}
+				}
+				var stream *StreamTextResult
+				var generated *GenerateTextResult
+				var err error
+				switch entry {
+				case "stream":
+					stream = StreamText(t.Context(), model, streamOptions...)
+				case "generate":
+					generated, err = GenerateText(t.Context(), model, generateOptions...)
+				case "agent stream":
+					stream = NewToolLoopAgent(model).Stream(t.Context(), WithAgentOptions(agentOptions...))
+				case "agent generate":
+					generated, err = NewToolLoopAgent(model).Generate(t.Context(), WithAgentOptions(agentOptions...))
+				}
+				require.NoError(t, err)
+				var steps []StepResult
+				if stream != nil {
+					parts := collectLifecycleParts(stream)
+					require.NoError(t, stream.Err())
+					require.IsType(t, StreamStartStep{}, parts[1])
+					start := parts[1].(StreamStartStep)
+					if tc.include == (Include{}) {
+						assert.Nil(t, start.Request)
+					} else {
+						assert.Equal(t, &want, start.Request)
+					}
+					steps = stream.Steps()
+				} else {
+					steps = generated.Steps
+				}
+				require.Len(t, steps, 1)
+				assert.Equal(t, want, steps[0].Request)
+				assert.Equal(t, 1, model.callCount)
+			})
+		}
+	}
+}
+
+func TestStepRequest_PreparedMessagesAndContinuation(t *testing.T) {
+	file := provider.FilePart("image/png", provider.BytesDataContent([]byte{1, 2}))
+	prepared := provider.NewUserMessage(provider.TextPart("prepared"), file)
+	result := StreamText(t.Context(), projectionModel(),
+		WithModelMessages(provider.UserText("original")), WithTools(projectionTools(t)), WithStopWhen(StepCountIs(2)),
+		WithInclude(Include{RequestMessages: true}),
+		WithPrepareStep(func(state PrepareStepState) (*PrepareStepResult, error) {
+			if state.StepNumber == 0 {
+				return &PrepareStepResult{Messages: []provider.Message{prepared}}, nil
+			}
+			state.Messages[0].Content[1].Data.Bytes[0] = 3
+			return nil, nil
+		}),
+	)
+	var starts []*RequestMetadata
+	for part := range result.FullStream() {
+		if start, ok := part.(StreamStartStep); ok {
+			starts = append(starts, start.Request)
+		}
+	}
+	require.NoError(t, result.Err())
+	require.Len(t, starts, 2)
+	steps := result.Steps()
+	require.Len(t, steps, 2)
+	assert.Equal(t, &steps[0].Request, starts[0])
+	assert.Equal(t, &steps[1].Request, starts[1])
+	assert.Nil(t, steps[0].Request.Body)
+	require.Len(t, steps[0].Request.Messages, 1)
+	assert.Equal(t, "prepared", steps[0].Request.Messages[0].Content[0].Text)
+	assert.Equal(t, []byte{1, 2}, steps[0].Request.Messages[0].Content[1].Data.Bytes)
+	assert.Equal(t, append([]provider.Message{prepared}, steps[0].Response.Messages...), steps[1].Request.Messages)
+	starts[0].Messages[0].Content[1].Data.Bytes[0] = 4
+	assert.Equal(t, []byte{1, 2}, steps[0].Request.Messages[0].Content[1].Data.Bytes)
+}
+
+func TestStepRequest_AgentOverridesRetentionForOneCall(t *testing.T) {
+	model := &mockModel{streamFunc: func(_ context.Context, _ provider.CallOptions) (*provider.StreamResult, error) {
+		return &provider.StreamResult{Stream: finishStreamParts(), Request: &provider.RequestMetadata{Body: json.RawMessage(`{}`)}}, nil
+	}}
+	agent := NewToolLoopAgent(model, WithToolLoopAgentOptions(WithInclude(Include{RequestBody: true})))
+	prompt := WithAgentPrompt("hello")
+	stream := agent.Stream(t.Context(), prompt, WithAgentOptions(WithInclude(Include{RequestMessages: true})))
+	collectLifecycleParts(stream)
+	require.NoError(t, stream.Err())
+	require.Len(t, stream.Steps(), 1)
+	assert.Equal(t, RequestMetadata{Messages: []provider.Message{provider.UserText("hello")}}, stream.Steps()[0].Request)
+
+	cleared, err := agent.Generate(t.Context(), prompt, WithAgentOptions(WithInclude(Include{})))
+	require.NoError(t, err)
+	require.Len(t, cleared.Steps, 1)
+	assert.Equal(t, RequestMetadata{}, cleared.Steps[0].Request)
+
+	inherited, err := agent.Generate(t.Context(), prompt)
+	require.NoError(t, err)
+	require.Len(t, inherited.Steps, 1)
+	assert.Equal(t, RequestMetadata{Body: json.RawMessage(`{}`)}, inherited.Steps[0].Request)
+}

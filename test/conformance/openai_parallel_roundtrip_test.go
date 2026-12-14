@@ -82,7 +82,7 @@ func TestParallelToolCall_StreamTextRoundTrip(t *testing.T) {
 				}
 			}
 			model := openai.NewResponses("test", "gpt-5.4", openai.WithRequestOptions(option.WithBaseURL(server.URL), option.WithMaxRetries(0)))
-			result := aisdk.StreamText(t.Context(), model, aisdk.WithModelMessages(provider.UserText("weather")), aisdk.WithTools(tools), aisdk.WithStopWhen(aisdk.StepCountIs(2)), aisdk.WithProviderOptions(openai.OpenAIResponsesOptions{Conversation: "conv_1"}))
+			result := aisdk.StreamText(t.Context(), model, aisdk.WithModelMessages(provider.UserText("weather")), aisdk.WithTools(tools), aisdk.WithStopWhen(aisdk.StepCountIs(2)), aisdk.WithInclude(aisdk.Include{RequestBody: true}), aisdk.WithProviderOptions(openai.OpenAIResponsesOptions{Conversation: "conv_1"}))
 			var calls []string
 			var finishReason provider.UnifiedFinishReason
 			for part := range result.FullStream() {

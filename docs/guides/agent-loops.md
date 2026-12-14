@@ -44,6 +44,21 @@ valid index into the recorded steps. Vercel's tool execution callbacks do not
 carry a step number. These changes do not affect the UI stream or provider
 requests.
 
+## Inspect a step's model request
+
+Step results and full-stream step starts omit request bodies and messages by
+default. If you previously read `step.Request.Body`, add
+[`WithInclude`](https://pkg.go.dev/github.com/grafana/ai-sdk#WithInclude) with
+`Include{RequestBody: true}` to the call. Opt into `RequestMessages` instead
+when you only need to see which model messages the step used after `PrepareStep`.
+Use the same option in reusable Agent settings or per call via `WithAgentOptions`.
+
+Only enable retention for diagnostics that need it: the request can contain
+sensitive content and large inline files. The option does not change provider
+middleware capture or expose request data in the UI stream. `GenerateText` and
+`Agent.Generate` still use the streaming provider call, so no unary response body
+is available to retain.
+
 ## Create a reusable agent
 
 ```go

@@ -22,24 +22,25 @@ func TestFinalStep_MultiStep(t *testing.T) {
 			model := finalStepModel()
 			tools := projectionTools(t)
 			stop := WithStopWhen(StepCountIs(2))
+			include := WithInclude(Include{RequestBody: true})
 			var got StepResult
 			var ok bool
 			var steps []StepResult
 			switch entry {
 			case "stream":
-				result := StreamText(t.Context(), model, WithModelMessages(input), WithTools(tools), stop)
+				result := StreamText(t.Context(), model, WithModelMessages(input), WithTools(tools), stop, include)
 				for range result.FullStream() {
 				}
 				require.NoError(t, result.Err())
 				got, ok = result.FinalStep()
 				steps = result.Steps()
 			case "generate":
-				result, err := GenerateText(t.Context(), model, WithModelMessages(input), WithTools(tools), stop)
+				result, err := GenerateText(t.Context(), model, WithModelMessages(input), WithTools(tools), stop, include)
 				require.NoError(t, err)
 				got, ok = result.FinalStep()
 				steps = result.Steps
 			case "agent generate":
-				agent := NewToolLoopAgent(model, WithToolLoopAgentOptions(WithTools(tools), stop))
+				agent := NewToolLoopAgent(model, WithToolLoopAgentOptions(WithTools(tools), stop, include))
 				result, err := agent.Generate(t.Context(), WithAgentPrompt("weather?"))
 				require.NoError(t, err)
 				got, ok = result.FinalStep()
