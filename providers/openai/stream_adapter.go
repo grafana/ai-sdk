@@ -112,6 +112,7 @@ func newStreamAdapter(warnings []provider.Warning, br buildResult, requestBody r
 		response:                  response,
 		responseHeaders:           responseHeaders,
 		generateID:                generateID,
+		finishReason:              provider.FinishReason{Unified: provider.FinishReasonInterrupted},
 		providerOptionsName:       providerOptionsName,
 		providerIdentity:          providerIdentity,
 		retrievedFileIDs:          make(map[string]bool),
@@ -533,6 +534,7 @@ func (a *streamAdapter) handleOutputItemDone(e responses.ResponseOutputItemDoneE
 		a.hasFunctionCall = true
 		input, err := mapComputerCallInput(v)
 		if err != nil {
+			a.recordStreamError("")
 			ch <- provider.StreamPart{Type: provider.PartError, APICallError: wrapAsAPICallError(err)}
 			return
 		}
@@ -667,6 +669,7 @@ func (a *streamAdapter) handleOutputItemDone(e responses.ResponseOutputItemDoneE
 		toolName := "mcp." + v.Name
 		result, err := mcpCallResult(v)
 		if err != nil {
+			a.recordStreamError("")
 			ch <- provider.StreamPart{Type: provider.PartError, APICallError: wrapAsAPICallError(err)}
 			return
 		}
@@ -842,9 +845,6 @@ func (a *streamAdapter) flush(ch chan<- provider.StreamPart) {
 		for _, delta := range call.bufferedDeltas {
 			ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: call.toolCallID, Delta: delta}
 		}
-	}
-	if a.finishResponse == nil && !a.encounteredStreamError {
-		return
 	}
 	resp := a.finishResponse
 	if resp == nil {

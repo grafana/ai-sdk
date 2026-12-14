@@ -13,6 +13,38 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestNewResponses_InterruptedStream(t *testing.T) {
+	const events = `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}
+
+data: {"type":"response.output_text.delta","output_index":0,"item_id":"msg_1","delta":"Partial answer"}
+
+`
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		_ = req.Body.Close()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(events)),
+			Request:    req,
+		}, nil
+	})}
+	model, err := NewResponses(t.Context(), "openai.gpt-5.6-luna", Config{
+		BaseURL: "https://mantle.example.test/openai/v1", AWSRegion: "us-west-2", APIKey: "offline-mantle",
+	}, option.WithHTTPClient(client), option.WithMaxRetries(0))
+	require.NoError(t, err)
+	result, err := model.DoStream(t.Context(), provider.CallOptions{Prompt: []provider.Message{provider.UserText("hi")}})
+	require.NoError(t, err)
+	var parts []provider.StreamPart
+	var types []provider.StreamPartType
+	for part := range result.Stream {
+		parts = append(parts, part)
+		types = append(types, part.Type)
+	}
+	require.Equal(t, []provider.StreamPartType{provider.PartStreamStart, provider.PartTextStart, provider.PartTextDelta, provider.PartFinish}, types)
+	assert.Equal(t, "Partial answer", parts[2].Delta)
+	assert.Equal(t, &provider.FinishReason{Unified: provider.FinishReasonInterrupted}, parts[3].FinishReason)
+}
+
 func TestNewResponses_StreamTextAndUsageThroughMantleClient(t *testing.T) {
 	const (
 		modelID = "openai.gpt-5.6-luna"

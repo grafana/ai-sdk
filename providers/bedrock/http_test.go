@@ -262,7 +262,9 @@ func TestDoStream_TransportFailureMidStream(t *testing.T) {
 			sawError = true
 			require.NotNil(t, p.APICallError)
 			assert.True(t, p.APICallError.IsRetryable)
+			assert.ErrorIs(t, p.APICallError, io.ErrUnexpectedEOF)
 		}
+		assert.NotEqual(t, provider.PartFinish, p.Type)
 	}
 	assert.True(t, sawError, "expected a PartError for truncated stream")
 }
@@ -286,45 +288,62 @@ func TestDoStream_ContextCancellation(t *testing.T) {
 }
 
 func TestDoStream_EOFBeforeMessageStop(t *testing.T) {
+	const toolStart = `{"contentBlockStart":{"contentBlockIndex":0,"start":{"toolUse":{"toolUseId":"call-1","name":"weather"}}}}`
+	const blockStop = `{"contentBlockStop":{"contentBlockIndex":0}}`
+	const textDelta = `{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"partial"}}}`
 	for _, tc := range []struct {
 		name      string
 		lines     []string
 		partType  provider.StreamPartType
 		wantDelta string
+		wantEnd   provider.StreamPartType
+		wantTool  bool
+		withError bool
+		usage     *int
 	}{
 		{name: "empty body"},
 		{
 			name: "partial text",
 			lines: []string{
 				`{"messageStart":{"role":"assistant"}}`,
-				`{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"partial"}}}`,
+				textDelta,
 			},
 			partType: provider.PartTextDelta, wantDelta: "partial",
 		},
 		{
-			name: "closed text block",
-			lines: []string{
-				`{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"partial"}}}`,
-				`{"contentBlockStop":{"contentBlockIndex":0}}`,
-			},
-			partType: provider.PartTextDelta, wantDelta: "partial",
+			name: "closed text block", lines: []string{textDelta, blockStop},
+			partType: provider.PartTextDelta, wantDelta: "partial", wantEnd: provider.PartTextEnd,
 		},
 		{
-			name: "partial tool input",
-			lines: []string{
-				`{"messageStart":{"role":"assistant"}}`,
-				`{"contentBlockStart":{"contentBlockIndex":0,"start":{"toolUse":{"toolUseId":"call-1","name":"weather"}}}}`,
-				`{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"toolUse":{"input":"{\"city\":"}}}}`,
-			},
+			name:     "partial reasoning",
+			lines:    []string{`{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"Considering"}}}}`},
+			partType: provider.PartReasoningDelta, wantDelta: "Considering",
+		},
+		{
+			name:     "partial tool input",
+			lines:    []string{toolStart, `{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"toolUse":{"input":"{\"city\":"}}}}`},
 			partType: provider.PartToolInputDelta, wantDelta: `{"city":`,
+		},
+		{
+			name:     "completed tool call",
+			lines:    []string{toolStart, `{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"toolUse":{"input":"{\"city\":\"Paris\"}"}}}}`, blockStop},
+			partType: provider.PartToolInputDelta, wantDelta: `{"city":"Paris"}`, wantEnd: provider.PartToolInputEnd, wantTool: true,
+		},
+		{
+			name: "error then EOF", lines: []string{textDelta},
+			partType: provider.PartTextDelta, wantDelta: "partial", withError: true,
 		},
 		{
 			name:  "metadata without messageStop",
 			lines: []string{`{"metadata":{"usage":{"inputTokens":10,"outputTokens":5}}}`},
+			usage: new(10),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := encodeFixtures(t, tc.lines...)
+			if tc.withError {
+				body = append(body, encodeFrame(frameHeader{MessageType: "exception", ExceptionType: "modelStreamErrorException"}, []byte(`{"message":"Stream failed"}`))...)
+			}
 			lm := newStubBedrockProvider(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.True(t, strings.HasSuffix(r.URL.Path, "/converse-stream"))
 				w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
@@ -344,17 +363,39 @@ func TestDoStream_EOFBeforeMessageStop(t *testing.T) {
 				require.Len(t, indices, 1)
 				assert.Equal(t, tc.wantDelta, parts[indices[0]].Delta)
 			}
-			assert.Empty(t, findParts(parts, provider.PartFinish))
-			assert.Empty(t, findParts(parts, provider.PartToolCall))
-			assert.Empty(t, findParts(parts, provider.PartToolInputEnd))
-			indices := findParts(parts, provider.PartError)
-			require.Len(t, indices, 1)
-			assert.Equal(t, len(parts)-1, indices[0])
-			apiErr := parts[indices[0]].APICallError
-			require.NotNil(t, apiErr)
-			assert.True(t, apiErr.IsRetryable)
-			assert.Contains(t, apiErr.Message, "stream ended before messageStop")
-			assert.ErrorIs(t, apiErr, io.ErrUnexpectedEOF)
+			for _, partType := range []provider.StreamPartType{provider.PartTextEnd, provider.PartReasoningEnd, provider.PartToolInputEnd} {
+				ends := findParts(parts, partType)
+				if tc.wantEnd == partType {
+					assert.Len(t, ends, 1, partType)
+				} else {
+					assert.Empty(t, ends, partType)
+				}
+			}
+			calls := findParts(parts, provider.PartToolCall)
+			if tc.wantTool {
+				require.Len(t, calls, 1)
+				assert.Equal(t, "call-1", parts[calls[0]].ToolCallID)
+				assert.JSONEq(t, `{"city":"Paris"}`, parts[calls[0]].Input)
+			} else {
+				assert.Empty(t, calls)
+			}
+			errors := findParts(parts, provider.PartError)
+			want := provider.FinishReasonInterrupted
+			if tc.withError {
+				require.Equal(t, []int{len(parts) - 2}, errors)
+				require.NotNil(t, parts[errors[0]].APICallError)
+				assert.Contains(t, parts[errors[0]].APICallError.Message, "Stream failed")
+				want = provider.FinishReasonError
+			} else {
+				assert.Empty(t, errors)
+			}
+			finishes := findParts(parts, provider.PartFinish)
+			require.Equal(t, []int{len(parts) - 1}, finishes)
+			finish := parts[finishes[0]]
+			require.NotNil(t, finish.FinishReason)
+			assert.Equal(t, provider.FinishReason{Unified: want}, *finish.FinishReason)
+			require.NotNil(t, finish.Usage)
+			assert.Equal(t, tc.usage, finish.Usage.InputTokens.Total)
 		})
 	}
 }
