@@ -25,6 +25,7 @@ type model struct {
 	provider                         string
 	providerOptionsName              string
 	requestOpts                      []option.RequestOption
+	apiKeyFunc                       func(context.Context) (string, error)
 	generateID                       func() string
 	webSearchSourcesIncludeSupported bool
 	defaultReasoningSummary          string
@@ -32,6 +33,10 @@ type model struct {
 
 // NewResponses creates a [provider.LanguageModel] for the OpenAI Responses API.
 func NewResponses(apiKey, modelID string, opts ...Option) provider.LanguageModel {
+	return newResponses(apiKey, modelID, opts...)
+}
+
+func newResponses(apiKey, modelID string, opts ...Option) *model {
 	m := newModel(modelID, opts...)
 	clientOpts := append([]option.RequestOption{option.WithAPIKey(apiKey)}, m.requestOpts...)
 	client := openaisdk.NewClient(clientOpts...)
@@ -92,7 +97,17 @@ func (m *model) DoGenerate(ctx context.Context, params provider.CallOptions) (*p
 	var requestBody json.RawMessage
 	diagnostics := newHostedToolDiagnostics(body)
 	requestOpts := append(m.requestOptions(params.Headers), option.WithResponseInto(&rawResponse), option.WithMiddleware(captureRequestBody(&requestBody, diagnostics)))
+	var credentialFailure error
+	if m.apiKeyFunc != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		requestOpts = m.withAPIKey(requestOpts, cancel, &credentialFailure)
+	}
 	resp, err := m.client.New(ctx, body, requestOpts...)
+	if credentialFailure != nil {
+		return nil, credentialFailure
+	}
 	protectCredentials := diagnostics.protected()
 	if protectCredentials {
 		requestBody = nil
@@ -177,7 +192,13 @@ func (m *model) DoStream(ctx context.Context, params provider.CallOptions) (*pro
 	diagnostics := newHostedToolDiagnostics(body)
 	requestOptions := append(m.requestOptions(params.Headers), option.WithResponseBodyInto(&rawResponse), option.WithJSONSet("stream", true), option.WithMiddleware(captureRequestBody(&requestBody, diagnostics)))
 	streamCtx, cancel := context.WithCancel(ctx)
+	var credentialFailure error
+	requestOptions = m.withAPIKey(requestOptions, cancel, &credentialFailure)
 	_, err = m.client.New(streamCtx, body, requestOptions...)
+	if credentialFailure != nil {
+		cancel()
+		return nil, credentialFailure
+	}
 	protectCredentials := diagnostics.protected()
 	var headers http.Header
 	if rawResponse != nil {

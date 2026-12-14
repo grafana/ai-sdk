@@ -26,6 +26,7 @@ type model struct {
 	modelID                        string
 	providerName                   string
 	apiKey                         string
+	apiKeyFunc                     func(context.Context) (string, error)
 	baseURL                        string
 	headers                        map[string]string
 	queryParams                    map[string]string

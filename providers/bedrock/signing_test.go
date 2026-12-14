@@ -147,6 +147,9 @@ func TestSignRequest_BearerTokenSkipsSigV4(t *testing.T) {
 
 func TestSignRequest_SigV4Only(t *testing.T) {
 	t.Setenv(bearerTokenEnv, "dummy-ambient-bearer")
+	dynamic := WithBearerTokenFunc(func(context.Context) (string, error) {
+		return "  dummy-dynamic-bearer  ", nil
+	})
 	for _, tc := range []struct {
 		name       string
 		opts       []Option
@@ -157,6 +160,9 @@ func TestSignRequest_SigV4Only(t *testing.T) {
 		{name: "ambient ignored", opts: []Option{WithSigV4Only()}},
 		{name: "explicit ignored before mode", opts: []Option{WithBearerToken("dummy-explicit-bearer"), WithSigV4Only()}},
 		{name: "explicit ignored after mode", opts: []Option{WithSigV4Only(), WithBearerToken("dummy-explicit-bearer")}},
+		{name: "dynamic bearer preferred and trimmed", opts: []Option{dynamic}, wantBearer: "dummy-dynamic-bearer"},
+		{name: "dynamic ignored before mode", opts: []Option{dynamic, WithSigV4Only()}},
+		{name: "dynamic ignored after mode", opts: []Option{WithSigV4Only(), dynamic}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := append([]Option{
@@ -175,6 +181,7 @@ func TestSignRequest_SigV4Only(t *testing.T) {
 			assert.Contains(t, req.Header.Get("Authorization"), "Credential=DUMMYACCESS/")
 			assert.Contains(t, req.Header.Get("Authorization"), "/us-east-2/bedrock/aws4_request")
 			assert.Equal(t, "dummy-session", req.Header.Get("X-Amz-Security-Token"))
+			assert.Nil(t, m.bearerTokenFunc)
 		})
 	}
 	m := newSigningTestModel(WithSigV4Only(), WithCredentials(stubCredentialsProvider{err: errors.New("missing test credentials")}))

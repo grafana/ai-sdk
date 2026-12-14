@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/grafana/ai-sdk/internal/streamrecover"
 	"github.com/grafana/ai-sdk/provider"
@@ -24,7 +25,9 @@ func (m *model) doGenerate(ctx context.Context, params provider.CallOptions) (*p
 	if err != nil {
 		return nil, fmt.Errorf("openai: building request: %w", err)
 	}
-	m.setHeaders(req, params.Headers, false)
+	if err := m.setHeaders(req, params.Headers, false); err != nil {
+		return nil, err
+	}
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
@@ -72,7 +75,9 @@ func (m *model) doStream(ctx context.Context, params provider.CallOptions) (*pro
 	if err != nil {
 		return nil, fmt.Errorf("openai: building request: %w", err)
 	}
-	m.setHeaders(req, params.Headers, true)
+	if err := m.setHeaders(req, params.Headers, true); err != nil {
+		return nil, err
+	}
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
@@ -119,7 +124,7 @@ func (m *model) prepareRequest(params provider.CallOptions, streaming bool) ([]p
 	return warnings, bodyBytes, endpoint, nil
 }
 
-func (m *model) setHeaders(req *http.Request, callHeaders map[string]string, streaming bool) {
+func (m *model) setHeaders(req *http.Request, callHeaders map[string]string, streaming bool) error {
 	req.Header.Set("Content-Type", "application/json")
 	if streaming {
 		req.Header.Set("Accept", "text/event-stream")
@@ -136,4 +141,23 @@ func (m *model) setHeaders(req *http.Request, callHeaders map[string]string, str
 	for k, v := range callHeaders {
 		req.Header.Set(k, v)
 	}
+	if m.apiKeyFunc == nil {
+		return nil
+	}
+	ctx := req.Context()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	key, err := m.apiKeyFunc(ctx)
+	if err != nil {
+		return provider.NewAPICallError(provider.APICallErrorOptions{Message: "openai-compatible: resolving API key failed", Cause: err})
+	}
+	if strings.TrimSpace(key) == "" {
+		return provider.NewAPICallError(provider.APICallErrorOptions{Message: "openai-compatible: API key source returned an empty key"})
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	return nil
 }

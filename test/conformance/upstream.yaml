@@ -276,6 +276,13 @@ knownGaps:
       preempts ambient authentication and supports per-attempt API-key rotation.
       Hosting-specific capability restrictions, approved deployments and
       residency policy belong to consumers. No live Foundry recording is claimed.
+  - id: grafana-static-token-sources
+    surface: provider-grafana
+    status: intentional-deviation
+    description: Grafana's token-exchange client resolves an access token per
+      call and may reuse a valid exchanged token. Direct access-token and
+      service-account constructors take fixed strings; unlike Vercel Gateway
+      apiKey, those Grafana flows do not accept a credential callback.
   - id: gateway-execution-overview-metadata
     surface: conformance-gateway
     status: documented-deviation

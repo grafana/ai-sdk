@@ -23,6 +23,15 @@ Continue with [Generate text from Go](../getting-started/backend-only.md) or
 [Full-stack chat](../getting-started/full-stack-chat.md). The same model also
 works with tools, structured output, middleware, and Agents.
 
+## Rotate an API key without rebuilding the model
+
+Use [`NewResponsesWithAPIKeyFunc`](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/openai#NewResponsesWithAPIKeyFunc)
+when your application owns key rotation. Pass a callback that returns the
+current key and honors the supplied context. The model calls it before every
+attempt, including retries, and stops without sending the request if the
+callback fails or returns an empty key. The callback supplies the request's
+Authorization header.
+
 ## Reuse Responses in a provider integration
 
 Provider packages whose APIs implement OpenAI Responses semantics can call
