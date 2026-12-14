@@ -108,7 +108,7 @@ For direct and Vertex generate and stream requests, the provider SHALL stably mo
 
 ### Requirement: Final assistant prefill text is trimmed
 
-The provider SHALL filter empty assistant text before per-source caching. When the prompt ends in an assistant block it SHALL inspect the last emitting source message, skipping omitted reasoning at its end. It SHALL apply ECMAScript `String.prototype.trim()` only if the source ends with ordinary text after those skips and the final emitted block is ordinary text. Other text SHALL keep its whitespace. Compaction follows its separate contract.
+The provider SHALL filter empty assistant text before per-source caching. When the prompt ends in an assistant block it SHALL inspect the last emitting source message, skipping omitted reasoning at its end. It SHALL apply ECMAScript `String.prototype.trim()` only if the source ends with ordinary text after those skips and the last converted block before tool-use normalization is ordinary text. Other text SHALL keep its whitespace. Compaction follows its separate contract.
 
 #### Scenario: Metadata-only text does not block prefill trimming
 - **WHEN** the final assistant message contains `[text("Answer  "), text("")]` and the empty part carries provider options
