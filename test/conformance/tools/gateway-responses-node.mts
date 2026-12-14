@@ -1,9 +1,19 @@
 import { readFileSync } from "node:fs";
 import OpenAI from "openai";
 import type { DriverInput } from "./gateway-chat-client.mts";
+import { responsesWireEvents } from "./gateway-responses-wire.mts";
 
 const { baseURL, token, request } = JSON.parse(readFileSync(0, "utf8")) as DriverInput;
-const client = new OpenAI({ baseURL, apiKey: token, maxRetries: 0, timeout: 15_000 });
+let wire: Promise<string> | undefined;
+const client = new OpenAI({
+  baseURL, apiKey: token, maxRetries: 0, timeout: 15_000,
+  fetch: async (input, init) => {
+    const response = await fetch(input, { ...init, redirect: "error" });
+    wire = response.clone().text();
+    void wire.catch(() => {});
+    return response;
+  },
+});
 const stream = client.responses.stream(request as unknown as Parameters<typeof client.responses.stream>[0]);
 const events: unknown[] = [];
 const interim: { sequence: number; value: string }[] = [];
@@ -13,4 +23,5 @@ stream.on("response.function_call_arguments.delta", event => interim.push({ sequ
 const final = await stream.finalResponse();
 const tool = final.output.find(item => item.type === "function_call");
 const call = tool && { call_id: tool.call_id, name: tool.name, arguments: tool.arguments };
-console.log(JSON.stringify({ events, interim, final, text: final.output_text, call }));
+if (!wire) throw new Error("Responses SDK did not receive an HTTP response");
+console.log(JSON.stringify({ events, wire: responsesWireEvents(await wire), interim, final, text: final.output_text, call }));

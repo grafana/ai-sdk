@@ -602,14 +602,17 @@ legacy JSONL carries native events, not original HTTP/SSE bytes or a live
 acquisition by either official SDK. The runner uses the existing legacy replay
 framing. Each selected row observes the pinned SDK independently against direct
 and mounted replay; no checked-in SDK golden is written. The request oracle is
-the fixture's existing Vercel request snapshot, with explicit `store: false`
-for the stateless route. The authenticated caller uses a public model alias;
+the fixture's existing normalized Vercel request snapshot, not original
+request bytes. The Gateway route requires explicit `store: false`, so both
+replay legs send it even when the original request snapshot omitted it. The authenticated caller uses a public model alias;
 the native POST must use the configured backend model and backend-only key.
 A completed tool response supplies the actual SDK-observed call and ID for the
 next request; both the tool result and the native continuation are checked.
 
-The report records native requests, wire event order and correlation, Go typed
-deltas, Node accumulated snapshots, and terminal payload/usage. It also
+The report records native requests, event order and correlation, Go typed
+deltas, Node accumulated snapshots, and terminal payload/usage. Node's raw
+frames are also inspected so SDK recovery cannot hide missing wire fields.
+The event checks describe this selected corpus, not all Responses item shapes. It also
 checks that anonymous, wrong-method, and disallowed-storage probes send no
 native request. A local platform test host is not a packaged Grafana deployment
 or a real Codex run. This opt-in selection does not prove the model-catalog

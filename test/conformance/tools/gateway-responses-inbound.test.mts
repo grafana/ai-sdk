@@ -7,7 +7,7 @@ import { discoverGatewayInventory, inboundPins } from "./gateway-conformance.mts
 import { inboundInventory } from "./gateway-inbound.mts";
 import { discoverMatrix } from "./gateway-matrix.mts";
 import { officialProfileRoot } from "./official-profile.mts";
-import { observeResponses, responsesAPI, responsesRows } from "./gateway-responses-inbound.mts";
+import { checkResponsesReplayRequest, observeResponses, responsesAPI, responsesRows } from "./gateway-responses-inbound.mts";
 import { command } from "./gateway-runtime.mts";
 import { loadReplayFixture, replayRequestErrors, startReplayServer } from "./replay.mts";
 
@@ -52,10 +52,63 @@ test("a real SDK final response is not sufficient if interim or lifecycle eviden
       assert.throws(() => observeResponses({ ...capture, events }, "openai-node"), { name: "AssertionError" });
     }
     assert.throws(() => observeResponses({ ...capture, interim: capture.interim.slice(1) }, "openai-node"), /every interim event/);
+    const { wire } = capture;
+    assert.ok(wire);
+    const terminal = wire.at(-1);
+    assert.equal(terminal?.type, "response.completed");
+    const { usage } = terminal.response;
+    assert.ok(usage);
+    const withoutOutput = structuredClone(terminal);
+    Reflect.deleteProperty(withoutOutput.response, "output");
+    const withoutCacheWrite = { ...terminal, response: { ...terminal.response, usage: structuredClone(usage) } };
+    Reflect.deleteProperty(withoutCacheWrite.response.usage.input_tokens_details, "cache_write_tokens");
+    assert.throws(() => observeResponses({ ...capture, wire: [...wire.slice(0, -1), withoutOutput] }, "openai-node"), /missing the recorded item/);
+    assert.throws(() => observeResponses({ ...capture, wire: [...wire.slice(0, -1), withoutCacheWrite] }, "openai-node"), /invalid terminal usage/);
+    const invalidTerminal: [Partial<typeof terminal.response>, RegExp][] = [
+      [{ incomplete_details: { reason: "max_output_tokens" } }, /incomplete reason/],
+      [{ error: { code: "server_error", message: "test" } }, /contains an error/],
+    ];
+    for (const [override, error] of invalidTerminal) {
+      const changed = { ...terminal, response: { ...terminal.response, ...override } };
+      assert.throws(() => observeResponses({ ...capture, wire: [...wire.slice(0, -1), changed] }, "openai-node"), error);
+    }
     assert.equal(session.requestCount, 1);
   } finally {
     await replay.close();
   }
   assert.deepEqual(replayRequestErrors(session), []);
+  assert.deepEqual(replay.stray, []);
+});
+
+test("native request rejects the caller role and a changed recorded body", async () => {
+  const [{ tc }] = responsesRows(root, { "openai-go": "unused", "openai-node": deps.openai });
+  const [{ body }] = parseRequestSnapshots(readFileSync(join(tc.dir, "expected-requests.jsonl"), "utf8"));
+  const expected = { ...(body as Record<string, unknown>), store: false };
+  const caller = "public-caller";
+  const credential = "backend-key";
+  const replay = await startReplayServer("openai", undefined, (request, bytes) => {
+    checkResponsesReplayRequest(request, bytes, expected, { host: new URL(replay.url).host, credential, caller });
+  });
+  const fixture = loadReplayFixture(tc);
+  try {
+    for (const [bearer, request, error] of [
+      [caller, expected, /credential role/],
+      [credential, { ...expected, store: true }, /differs from the recorded snapshot/],
+    ] as const) {
+      const session = replay.activate(tc.name, fixture);
+      const response = await fetch(replay.url + "/v1/responses", {
+        method: "POST", headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" }, body: JSON.stringify(request),
+      });
+      assert.equal(response.status, 400);
+      await response.text();
+      replay.deactivate();
+      assert.equal(session.requestCount, 1);
+      assert.deepEqual(session.requests, []);
+      assert.match(replayRequestErrors(session).join("\n"), error);
+      assert.match(session.errors.join("\n"), /consumed 0 of 1/);
+    }
+  } finally {
+    await replay.close();
+  }
   assert.deepEqual(replay.stray, []);
 });

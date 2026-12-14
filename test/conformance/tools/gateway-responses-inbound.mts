@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import type { IncomingMessage } from "node:http";
 import { join } from "node:path";
 import Ajv, { type AnySchema } from "ajv";
 import { stringify } from "yaml";
@@ -29,6 +30,7 @@ function object(value: unknown): Body {
 
 interface Capture {
   events: ResponseStreamEvent[];
+  wire?: ResponseStreamEvent[];
   interim: { sequence: number; value: string }[];
   final: Response;
   text: string;
@@ -52,7 +54,8 @@ type Row = Identity & { driver: Driver; tc: TestCase };
 function usage(response: Response) {
   const u = response.usage;
   assert.ok(u, "terminal usage missing");
-  const values = [u.input_tokens, u.output_tokens, u.total_tokens, u.input_tokens_details.cached_tokens, u.output_tokens_details.reasoning_tokens];
+  const values = [u.input_tokens, u.output_tokens, u.total_tokens, u.input_tokens_details.cached_tokens,
+    u.input_tokens_details.cache_write_tokens, u.output_tokens_details.reasoning_tokens];
   assert.ok(values.every(n => Number.isSafeInteger(n) && n >= 0), "invalid terminal usage");
   assert.ok(u.input_tokens > 0 && u.output_tokens > 0);
   assert.equal(u.total_tokens, u.input_tokens + u.output_tokens);
@@ -77,7 +80,16 @@ function completedItem(item: ResponseOutputItem) {
 }
 
 export function observeResponses(capture: Capture, driver: Driver) {
-  const { events, interim, final } = capture;
+  const observed = observeRecordedTurn(capture, capture.events, driver);
+  if (driver === "openai-node") {
+    assert.ok(capture.wire, "missing raw Node Responses frames");
+    assert.deepEqual(observeRecordedTurn(capture, capture.wire, driver), observed, "SDK observation differs from the raw wire");
+  }
+  return observed;
+}
+
+function observeRecordedTurn(capture: Capture, events: ResponseStreamEvent[], driver: Driver) {
+  const { interim, final } = capture;
   const [created, inProgress, added, ...remaining] = events;
   assert.equal(created?.type, "response.created");
   assert.equal(inProgress?.type, "response.in_progress");
@@ -157,7 +169,9 @@ export function observeResponses(capture: Capture, driver: Driver) {
     assert.equal(response.id, created.response.id);
     assert.equal(response.model, created.response.model);
     assert.equal(response.status, "completed");
-    assert.equal(response.output.length, 1);
+    assert.equal(response.error, null, "completed response contains an error");
+    assert.equal(response.incomplete_details, null, "completed response contains an incomplete reason");
+    assert.ok(Array.isArray(response.output) && response.output.length === 1, "completed response is missing the recorded item");
     assert.equal(response.output[0].id, item.id);
     assert.deepEqual(completedItem(response.output[0]), outcome);
     assert.deepEqual(usage(response), terminalUsage);
@@ -166,8 +180,22 @@ export function observeResponses(capture: Capture, driver: Driver) {
   return { ...outcome, events: events.map(event => event.type), interim, usage: terminalUsage };
 }
 
-async function refusals(url: string, token: string, request: Body, signal: AbortSignal) {
-  const outcomes = [];
+export function checkResponsesReplayRequest(
+  request: Pick<IncomingMessage, "method" | "url" | "headers">, body: Buffer, expectedBody: Body,
+  { host, credential, caller }: { host: string; credential: string; caller: string },
+) {
+  assert.equal(request.method, "POST");
+  assert.equal(request.url, nativePath);
+  assert.equal(request.headers.host, host);
+  assert.equal(request.headers.authorization === `Bearer ${credential}`, true, "wrong replay credential role");
+  assert.ok(!Object.values(request.headers).some(value => String(value).includes(caller)), "caller token reached native backend");
+  assert.equal(request.headers["content-type"]?.split(";", 1)[0], "application/json");
+  assert.deepEqual(JSON.parse(body.toString("utf8")), expectedBody, "native Responses request body differs from the recorded snapshot");
+}
+
+type Refusal = { method: string; authenticated: boolean; status: number };
+
+async function refusals(url: string, token: string, request: Body, signal: AbortSignal, outcomes: Refusal[]) {
   for (const probe of [
     { method: "POST", token: undefined, status: 401 },
     { method: "GET", token, status: 405 },
@@ -175,16 +203,15 @@ async function refusals(url: string, token: string, request: Body, signal: Abort
   ]) {
     const response = await fetch(url, {
       method: probe.method, signal, redirect: "error",
-      headers: probe.token ? { authorization: `Bearer ${probe.token}`, "content-type": "application/json" } : {},
+      headers: { ...(probe.token ? { authorization: `Bearer ${probe.token}` } : {}), "content-type": "application/json" },
       ...(probe.method === "POST" ? { body: JSON.stringify(probe.token ? { ...request, store: true } : request) } : {}),
     });
     const raw = await response.text();
+    outcomes.push({ method: probe.method, authenticated: !!probe.token, status: response.status });
     assert.equal(response.status, probe.status, `unexpected ${probe.method} refusal status`);
     if (probe.method === "GET") assert.equal(response.headers.get("allow"), "POST");
     if (probe.status === 400) assert.equal(JSON.parse(raw).error.param, "store");
-    outcomes.push({ method: probe.method, authenticated: !!probe.token, status: response.status });
   }
-  return outcomes;
 }
 
 export async function attemptResponses(
@@ -197,7 +224,7 @@ export async function attemptResponses(
   const token = `glsa_${randomUUID()}`;
   protect(key);
   protect(token);
-  let expectedCredential = key;
+  let expectation: { body: Body; credential: string } | undefined;
   let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
   let replay: Awaited<ReturnType<typeof startReplayServer>> | undefined;
   try {
@@ -219,30 +246,25 @@ export async function attemptResponses(
     const first = nativeBodies[0];
     assert.equal(typeof first.model, "string");
     const model = first.model as string;
-    const tool = row.scenario === "tool-call";
-    assert.equal(nativeBodies.length, tool ? 2 : 1);
+    assert.ok(nativeBodies.length === 1 || nativeBodies.length === 2, "expected one recorded turn or a tool continuation");
     assert.ok(Array.isArray(first.input));
-    const toolResult = tool ? (() => {
+    const toolResult = nativeBodies[1] && (() => {
       const history = nativeBodies[1].input;
       assert.ok(Array.isArray(history));
       const output = object(history.at(-1));
       assert.equal(output.type, "function_call_output");
       assert.equal(typeof output.output, "string");
       return output.output;
-    })() : undefined;
-    const format = row.scenario === "structured-json-output" ? object(object(first.text).format) : undefined;
+    })();
+    const format = first.text === undefined ? undefined : object(object(first.text).format);
     if (format) {
       assert.equal(format.type, "json_schema");
       assert.equal(format.strict, true);
     }
     const validate = format && new Ajv().compile(object(format.schema) as AnySchema);
-    replay = await startReplayServer("openai", undefined, request => {
-      assert.equal(request.method, "POST");
-      assert.equal(request.url, nativePath);
-      assert.equal(request.headers.host, new URL(replay!.url).host);
-      assert.equal(request.headers.authorization === `Bearer ${expectedCredential}`, true, "wrong replay credential role");
-      assert.ok(!Object.values(request.headers).some(value => String(value).includes(token)), "caller token reached native backend");
-      assert.equal(request.headers["content-type"]?.split(";", 1)[0], "application/json");
+    replay = await startReplayServer("openai", undefined, (request, body) => {
+      assert.ok(expectation, "unexpected native request outside a selected turn");
+      checkResponsesReplayRequest(request, body, expectation.body, { host: new URL(replay!.url).host, credential: expectation.credential, caller: token });
     });
     const directToken = `direct-${randomUUID()}`;
     protect(directToken);
@@ -253,45 +275,56 @@ export async function attemptResponses(
     host = await startPlatformHost({ binaries, gateway, catalog, token, key, signal });
     evidence.publicPath = new URL("responses", host.url).pathname;
     const refused = replay.activate(`${row.id}/refusals`, { responses: [], unary: false });
+    const probes: Refusal[] = [];
+    evidence.refusals = probes;
+    execution.stage = "native-request";
     try {
-      evidence.refusals = await refusals(host.url + "responses", token, { ...first, model: routeAlias }, signal);
+      await refusals(host.url + "responses", token, { ...first, model: routeAlias }, signal, probes);
+    } catch (error) {
+      addRowErrors(execution, "native-request", [String(error)]);
     } finally {
       replay.deactivate();
       evidence.refusalNativeRequestCount = refused.requestCount;
-      assert.equal(refused.requestCount, 0, "refused public request reached native backend");
+      if (refused.requestCount) addRowErrors(execution, "native-request", ["refused public request reached native backend"]);
     }
-    const direct = await exchange("direct", replay.url + "/v1/", directToken, model, directToken);
-    const mounted = await exchange("mounted", host.url, token, routeAlias, key);
-    execution.stage = "sdk-outcome";
-    assert.deepEqual(mounted, direct, "mounted SDK stream differs from the independent direct SDK observation");
+    if (!execution.errors.length) {
+      const direct = await exchange("direct", replay.url + "/v1/", directToken, model, directToken);
+      const mounted = await exchange("mounted", host.url, token, routeAlias, key);
+      execution.stage = "sdk-outcome";
+      assert.deepEqual(mounted, direct, "mounted SDK stream differs from the independent direct SDK observation");
+    }
 
     async function exchange(mode: "direct" | "mounted", baseURL: string, credential: string, model: string, replayKey: string) {
       let request: Body = { ...first, model };
-      expectedCredential = replayKey;
       const session = replay!.activate(`${row.id}/${mode}`, fixture);
       const side = { captures: [] as Capture[], native: session, credentialMatched: false };
       evidence[mode] = side;
       const observations = [];
       try {
         for (const [turn, expectedBody] of nativeBodies.entries()) {
+          expectation = { body: expectedBody, credential: replayKey };
           execution.stage = "client-invocation";
           const input: DriverInput = { baseURL, token: credential, request };
           const invocation = mode === "mounted" ? execution : { invoked: false };
           const invocationOptions = { cwd: tools, input, signal, timeout: 20_000 };
-          const stdout = row.driver === "openai-go"
-            ? await invokeClient(invocation, driverFile, ["responses"], invocationOptions)
-            : await invokeClient(invocation, process.execPath, ["--import", "tsx", join(tools, "gateway-responses-node.mts")], invocationOptions);
+          const stdout = await (row.driver === "openai-go"
+            ? invokeClient(invocation, driverFile, ["responses"], invocationOptions)
+            : invokeClient(invocation, process.execPath, ["--import", "tsx", join(tools, "gateway-responses-node.mts")], invocationOptions))
+            .catch(error => {
+              addRowErrors(execution, "native-request", replayRequestErrors(session));
+              throw error;
+            });
           const capture = JSON.parse(stdout) as Capture;
           side.captures.push(capture);
           execution.stage = "native-request";
           assert.deepEqual(replayRequestErrors(session), []);
           assert.equal(session.requestCount, turn + 1);
-          assert.deepEqual(JSON.parse(session.requests[turn].bodyJSON), expectedBody, `${mode} native request body differs from recording at turn ${turn + 1}`);
+          expectation = undefined;
           execution.stage = "sdk-outcome";
           const observation = observeResponses(capture, row.driver);
           observations.push(observation);
           if (mode === "mounted") assert.equal(capture.final.model, publicModel);
-          if (validate) assert.ok(validate(JSON.parse(capture.text)), "SDK output does not match the recorded request schema");
+          if (validate) assert.equal(validate(JSON.parse(capture.text)), true, "SDK output does not match the recorded request schema synchronously");
           if (turn < nativeBodies.length - 1) {
             assert.ok(capture.call, "SDK did not observe the call required for continuation");
             assert.ok(Array.isArray(first.input));
@@ -303,6 +336,7 @@ export async function attemptResponses(
           } else assert.equal(observation.type, "message", "last turn did not produce an SDK-observed text response");
         }
       } finally {
+        expectation = undefined;
         replay!.deactivate();
       }
       execution.stage = "native-request";

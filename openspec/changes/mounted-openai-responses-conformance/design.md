@@ -1,6 +1,6 @@
 ## Context
 
-Direct codec tests bypass the public manifest, host authentication and native provider adapter. Existing Responses JSONL fixtures are Vercel-adapter acquisitions; they contain native events, not raw HTTP/SSE or official-client acquisitions. See the [compatibility test plan](/articles/gateway-compatibility-test-plan) for the delivery sequence.
+Direct codec tests exercise the OpenAI provider adapter without public host authentication or configured plugin routing. The existing mounted route tests use a synthetic backend. Existing Responses JSONL fixtures are Vercel-adapter acquisitions; they contain native events, not raw HTTP/SSE or official-client acquisitions. See the [compatibility test plan](/articles/gateway-compatibility-test-plan) for the delivery sequence.
 
 ## Decisions
 
@@ -10,4 +10,4 @@ Direct codec tests bypass the public manifest, host authentication and native pr
 
 ## Boundaries
 
-The local platform test host proves the public request path and plugin composition but not the packaged Grafana deployment. Fixtures and direct evidence cannot prove official live acquisition or any unobserved terminal states.
+The local platform test host proves the public request path and plugin composition but not packaged Grafana or its manifest-driven route registration. Fixtures and direct evidence cannot prove official live acquisition or any unobserved terminal states.
