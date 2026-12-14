@@ -264,6 +264,41 @@ class TrialTests(unittest.TestCase):
                                          env={"CANDIDATE": trial.CANDIDATE, "GITHUB_SHA": RUN["launch"]}, text=True)
         self.assertEqual(output.splitlines(), [f"build:{trial.CANDIDATE}", f"launch:{RUN['launch']}"])
 
+    def test_verifier_checkout_cannot_share_the_candidate_path(self):
+        workflow = (SOURCE / ".github/workflows/gateway-ci-ab.yml").read_text()
+        verifier = workflow.split("- &controls\n", 1)[1].split("- *candidate\n", 1)[0]
+        self.assertIn("path: .gateway-ab-controls", verifier)
+        self.assertIn('git -C "$controls" rev-parse HEAD', verifier)
+        self.assertIn('mv "$controls" "$retained/checkout"', verifier)
+        self.assertIn('"$retained/checkout/scripts/gateway_ci_trial.py"', verifier)
+        expected = "- *controls\n      - *stage_controls\n      - *candidate"
+        self.assertEqual(workflow.count(expected), 2)
+
+    def test_candidate_source_check_explains_stray_or_wrong_head(self):
+        workflow = (SOURCE / ".github/workflows/gateway-ci-ab.yml").read_text()
+        block = workflow.split("name: Verify clean pinned source\n        run: |\n", 1)[1].split("\n      - &verify_tools", 1)[0]
+        run = '''
+          git() {
+            case "$*" in
+              'rev-parse HEAD') printf '%s\\n' "$HEAD" ;;
+              'status --porcelain --untracked-files=all') printf '%s' "$STATUS"; return "$STATUS_RC" ;;
+              *) return 128 ;;
+            esac
+          }
+        ''' + block
+        for head, status, status_rc, reason in (
+            (trial.CANDIDATE, "", "0", ""),
+            (trial.CANDIDATE, "?? private-stray-marker", "0", "Candidate checkout is not clean."),
+            (RUN["launch"], "", "0", "Candidate HEAD does not match the pinned revision."),
+            (trial.CANDIDATE, "", "128", "Could not read candidate status."),
+        ):
+            result = subprocess.run(["bash", "-e", "-c", run], env={"HEAD": head, "STATUS": status, "STATUS_RC": status_rc,
+                                    "CANDIDATE": trial.CANDIDATE}, text=True, capture_output=True)
+            with self.subTest(status=status, head=head, status_rc=status_rc):
+                self.assertEqual(bool(reason), result.returncode != 0)
+                self.assertEqual(reason, result.stderr.strip())
+                self.assertEqual("", result.stdout)
+
     def test_workflow_isolated_trigger_permissions_and_graph(self):
         workflow = (SOURCE / ".github/workflows/gateway-ci-ab.yml").read_text()
         trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]

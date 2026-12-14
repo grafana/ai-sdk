@@ -53,16 +53,20 @@ jobs:
           cache_save: false
           version: "2026.5.4"
           experimental: true
-      - &verify_candidate
-        name: Verify pinned source, runner and tools
+      - &verify_source
+        name: Verify clean pinned source
         run: |
-          test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          test -z "$(git status --porcelain)"
-          test "$ImageOS" = ubuntu26
-          test "$RUNNER_ARCH" = X64
-          test "$(go env GOVERSION)" = go1.27.4
-          test "$(node --version)" = v26.15.0
-          test "$(pnpm --version)" = 12.28.0
+          [[ "$(git rev-parse HEAD)" == "$CANDIDATE" ]] || { echo 'Candidate HEAD does not match the pinned revision.' >&2; exit 1; }
+          status=$(git status --porcelain --untracked-files=all) || { echo 'Could not read candidate status.' >&2; exit 1; }
+          [[ -z "$status" ]] || { echo 'Candidate checkout is not clean.' >&2; exit 1; }
+      - &verify_tools
+        name: Verify pinned runner and tools
+        run: |
+          [[ "$ImageOS" == ubuntu26 ]] || { echo 'Expected Ubuntu 26 runner image.' >&2; exit 1; }
+          [[ "$RUNNER_ARCH" == X64 ]] || { echo 'Expected an x64 runner.' >&2; exit 1; }
+          [[ "$(go env GOVERSION)" == go1.27.4 ]] || { echo 'Expected Go 1.27.4.' >&2; exit 1; }
+          [[ "$(node --version)" == v26.15.0 ]] || { echo 'Expected Node 26.15.0.' >&2; exit 1; }
+          [[ "$(pnpm --version)" == 12.28.0 ]] || { echo 'Expected pnpm 12.28.0.' >&2; exit 1; }
           printf 'Runner image: %s\n' "$ImageVersion"
       - &go_cache
         uses: ./.github/actions/cache-go
@@ -94,15 +98,22 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
+          path: .gateway-ab-controls
           persist-credentials: false
           sparse-checkout: /scripts/gateway_ci_trial.py
           sparse-checkout-cone-mode: false
       - &stage_controls
         name: Stage trial verifier outside candidate
-        run: install -m 600 scripts/gateway_ci_trial.py "$RUNNER_TEMP/gateway_ci_trial.py"
+        run: |
+          controls="$GITHUB_WORKSPACE/.gateway-ab-controls"
+          [[ "$(git -C "$controls" rev-parse HEAD)" == "$GITHUB_SHA" ]] || { echo 'Verifier HEAD does not match launch revision.' >&2; exit 1; }
+          retained=$(mktemp -d "$RUNNER_TEMP/gateway-ab-controls-XXXXXX")
+          mv "$controls" "$retained/checkout"
+          install -m 600 "$retained/checkout/scripts/gateway_ci_trial.py" "$RUNNER_TEMP/gateway_ci_trial.py"
       - *candidate
       - *mise
-      - *verify_candidate
+      - *verify_source
+      - *verify_tools
       - *go_cache
       - *pnpm_store
       - &deps
@@ -183,7 +194,8 @@ jobs:
       - *stage_controls
       - *candidate
       - *mise
-      - *verify_candidate
+      - *verify_source
+      - *verify_tools
       - *go_cache
       - *pnpm_store
       - *deps
@@ -200,6 +212,7 @@ jobs:
       - *controls
       - *stage_controls
       - *candidate
+      - *verify_source
       - name: Download this run's trial row indices
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -214,5 +227,4 @@ jobs:
         run: |
           printf 'Classifier: %s; Direct: %s; Packaged: %s; Split inbound: %s\n' \
             "$CHANGES_RESULT" "$DIRECT_RESULT" "$PACKAGED_RESULT" "$INBOUND_RESULT"
-          test "$(git rev-parse HEAD)" = "$CANDIDATE"
           python3 "$RUNNER_TEMP/gateway_ci_trial.py" aggregate "$RUNNER_TEMP/gateway-ab-evidence"

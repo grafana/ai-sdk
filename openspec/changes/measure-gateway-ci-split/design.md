@@ -10,7 +10,7 @@ The direct suite already runs in parallel. Only the timing of full recorded inbo
 
 ## Decisions
 
-- Use a fresh reserved proof ref per arm, in sequential predeclared order, both at the same signed launch commit. Check out the fixed production source SHA separately from the trial verifier. Use one common setup for the Gateway jobs, restore-only caches, identical pins and a fixed Linux x64 runner class. Report image changes as cohort mismatch, not a win.
+- Use a fresh reserved proof ref per arm, in sequential predeclared order, both at the same signed launch commit. Check out the verifier in an isolated sparse directory and move that checkout out of the workspace before checking out the fixed production source once, at the workspace root. Verify the verifier's launch SHA, the candidate SHA and the candidate's clean worktree separately. Use one common setup for the Gateway jobs, restore-only caches, identical pins and a fixed Linux x64 runner class. Report image changes as cohort mismatch, not a win.
 - Validate each unmodified report and its individual files against the pinned checkout inventory before uploading a body-free row index associated with the candidate revision, launch revision, runner image, ref and attempt. The aggregate requires expected job results and independently reconciles both downloads from the current run. A separate inbound job is intentionally skipped only in the serial arm; its inbound evidence is still mandatory.
 
 ## Risks / Trade-offs
