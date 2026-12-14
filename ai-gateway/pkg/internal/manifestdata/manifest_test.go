@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/grafana/grafana-app-sdk/app"
@@ -409,6 +410,35 @@ func TestManifest_CatalogModelsKindRoute(t *testing.T) {
 		}
 	}
 	require.Fail(t, "catalog models route was not parsed")
+}
+
+func TestManifest_PluginGrantsEveryModelInvokerAction(t *testing.T) {
+	raw, err := os.ReadFile("../../../src/plugin.json")
+	require.NoError(t, err)
+	var metadata struct {
+		IAM struct {
+			Permissions []struct {
+				Action string `json:"action"`
+			} `json:"permissions"`
+		} `json:"iam"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &metadata))
+	granted := map[string]bool{}
+	for _, permission := range metadata.IAM.Permissions {
+		granted[permission.Action] = true
+	}
+	data := LocalManifest().ManifestData
+	for _, kind := range data.Roles["aigateway:modelinvoker"].Kinds {
+		resource, subresource, _ := strings.Cut(kind.Kind, "/")
+		resource = strings.ToLower(resource) + "s"
+		if subresource != "" {
+			resource += "/" + subresource
+		}
+		for _, verb := range kind.Verbs {
+			action := data.Group + "/" + resource + ":" + verb
+			assert.True(t, granted[action], "plugin.json iam.permissions must grant %s, because the plugin can delegate only roles whose permissions it holds", action)
+		}
+	}
 }
 
 func TestManifest_Roles(t *testing.T) {

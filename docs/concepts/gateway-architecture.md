@@ -27,7 +27,8 @@ follows the Gateway plugin backend in `ai-gateway/pkg`. For setup, see
 
 The shipped plugin backend accepts **ProviderWire V4**, used by the Go Grafana provider
 and server-side Vercel Gateway client, a **Chat Completions subset** for
-official OpenAI clients, OpenCode, and Pi, and an **Anthropic Messages subset** for
+official OpenAI clients, OpenCode, and Pi, a **Responses subset** for clients of
+the OpenAI Responses API, and an **Anthropic Messages subset** for
 official Anthropic clients and Claude Code. These are separate adapters over one execution runtime.
 Neither is the
 browser UI message stream protocol. A Go application can consume Gateway output
@@ -64,6 +65,7 @@ flowchart LR
     subgraph ingress[Inbound protocol]
       pw[ProviderWire V4 decoder and response encoder]
       chat[Chat Completions decoder and response encoder]
+      responses[Responses decoder and response encoder]
       messages[Anthropic Messages decoder and response encoder]
       anthropicmodels[Anthropic model list: paging and response encoder]
     end
@@ -119,6 +121,7 @@ flowchart LR
   listing -->|model listings and saved Vertex OAuth| apis
   host -->|namespace inference| pw
   host -->|namespace inference| chat --> runtime
+  host -->|namespace inference| responses --> runtime
   host -->|namespace inference| messages --> runtime
   host -->|catalog model list| anthropicmodels
   anthropicmodels -->|same listing as discovery| stack
@@ -126,6 +129,7 @@ flowchart LR
   host -->|catalog inference after parent and access checks| catalogIngress
   catalogIngress --> pw
   catalogIngress --> chat
+  catalogIngress --> responses
   catalogIngress --> messages
   pw --> runtime -->|first selects| select
   select -->|private| catalog
@@ -228,7 +232,7 @@ the host's API access configuration, as the plugin, and caches each namespace
 (see step 4 below). Without API access, tenant extensions keep their defaults
 and the validator refuses every `Middleware` create and update.
 
-Host failures use a closed set of categories (permission, internal, and BYOK
+Host failures use a closed set of categories (permission, internal, catalog configuration, and BYOK
 discovery unsupported), which each adapter writes in its own format. Discovery
 is host-owned: the host lists the catalog for configured callers and returns the
 BYOK-discovery error for BYOK callers, and the adapter only projects the listed

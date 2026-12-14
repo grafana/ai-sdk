@@ -18,13 +18,17 @@ test('official JavaScript SDK through the plugin host Responses route', async (t
     stdio: 'inherit',
   });
   const requests: Record<string, any>[] = [];
+  const mismatches: string[] = [];
   const upstream = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString());
     requests.push(body);
-    assert.equal(req.url, '/v1/messages');
-    assert.equal(req.headers['x-api-key'], 'fake-key');
+    if (req.url !== '/v1/messages' || req.headers['x-api-key'] !== 'fake-key') {
+      mismatches.push(`${req.url} with key ${req.headers['x-api-key'] === 'fake-key' ? 'ok' : 'wrong'}`);
+      res.writeHead(500).end();
+      return;
+    }
     const tool = !!body.tools?.length && !JSON.stringify(body.messages).includes('tool_result');
     const message = {
       id: 'msg_1',
@@ -211,6 +215,10 @@ models:
         assert.equal(error.param, 'store');
         return true;
       });
+    });
+
+    await t.test('the upstream saw the configured URL and key', () => {
+      assert.deepEqual(mismatches, []);
     });
   } finally {
     host.kill();

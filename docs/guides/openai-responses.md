@@ -92,4 +92,4 @@ calls the model chose.
 
 ---
 
-[Prev: OpenAI Chat Completions](openai-chat-completions.md) · [Docs index](../README.md) · [Next: Gateway architecture](../concepts/gateway-architecture.md)
+[Prev: OpenAI Chat Completions](openai-chat-completions.md) · [Docs index](../README.md) · [Next: Anthropic Messages](anthropic-messages.md)
