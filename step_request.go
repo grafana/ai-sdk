@@ -25,22 +25,17 @@ func WithInclude(include Include) Option {
 type RequestMetadata struct {
 	// Body is the provider's outbound body, when available. Treat it as read-only.
 	Body json.RawMessage `json:"body,omitempty"`
-	// Messages are the effective model messages before provider prompt normalization.
-	// Treat opaque typed provider options in these messages as immutable.
+	// Messages are the effective model messages before provider prompt normalization,
+	// including system instructions when present in those messages. Treat opaque
+	// typed provider options in these messages as immutable.
 	Messages []provider.Message `json:"messages,omitempty"`
 }
 
-func (i *Include) stepRequest(request *provider.RequestMetadata, messages []provider.Message) RequestMetadata {
-	var retained RequestMetadata
-	if i != nil {
-		if i.RequestBody && request != nil {
-			retained.Body = request.Body
-		}
-		if i.RequestMessages {
-			retained.Messages = cloneRequestMessages(messages)
-		}
+func (i *Include) requestMessages(messages []provider.Message) []provider.Message {
+	if i == nil || !i.RequestMessages {
+		return nil
 	}
-	return retained
+	return cloneRequestMessages(messages)
 }
 
 func (r RequestMetadata) forStepStart() *RequestMetadata {

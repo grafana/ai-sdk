@@ -35,6 +35,7 @@ func TestStepRequest_DefaultDoesNotRetainProviderBody(t *testing.T) {
 	result := StreamText(t.Context(), wrapped, WithModelMessages(provider.UserText("hello")), WithIncludeRawChunks())
 	parts := collectLifecycleParts(result)
 	require.NoError(t, result.Err())
+	require.Len(t, parts, 5)
 	require.IsType(t, StreamStartStep{}, parts[1])
 	assert.Nil(t, parts[1].(StreamStartStep).Request)
 	assert.Equal(t, StreamRaw{RawValue: raw}, parts[2])
@@ -42,6 +43,25 @@ func TestStepRequest_DefaultDoesNotRetainProviderBody(t *testing.T) {
 	assert.Nil(t, result.Steps()[0].Request.Body)
 	require.Same(t, request, middlewareRequest)
 	assert.JSONEq(t, body, string(middlewareRequest.Body))
+
+	retained := StreamText(t.Context(), wrapped, WithModelMessages(provider.UserText("hello")), WithIncludeRawChunks(), WithInclude(Include{RequestBody: true, RequestMessages: true}))
+	retainedParts := collectLifecycleParts(retained)
+	require.NoError(t, retained.Err())
+	require.Len(t, retainedParts, len(parts))
+	start, ok := retainedParts[1].(StreamStartStep)
+	require.True(t, ok)
+	require.NotNil(t, start.Request)
+	assert.Equal(t, request.Body, start.Request.Body)
+	assert.Equal(t, StreamRaw{RawValue: raw}, retainedParts[2])
+
+	uiTypes := []UIMessageChunk{{Type: ChunkStart}, {Type: ChunkStartStep}, {Type: ChunkFinishStep}, {Type: ChunkFinish, FinishReason: "stop"}}
+	for _, fullStream := range [][]TextStreamPart{parts, retainedParts} {
+		var chunks []UIMessageChunk
+		for _, part := range fullStream {
+			chunks = append(chunks, translateToChunks(part, buildUIMessageStreamConfig(nil))...)
+		}
+		assert.Equal(t, uiTypes, chunks)
+	}
 }
 
 func TestStepRequest_Include(t *testing.T) {
@@ -98,6 +118,7 @@ func TestStepRequest_Include(t *testing.T) {
 				if stream != nil {
 					parts := collectLifecycleParts(stream)
 					require.NoError(t, stream.Err())
+					require.Len(t, parts, 4)
 					require.IsType(t, StreamStartStep{}, parts[1])
 					start := parts[1].(StreamStartStep)
 					if tc.include == (Include{}) {
@@ -127,6 +148,7 @@ func TestStepRequest_PreparedMessagesAndContinuation(t *testing.T) {
 			if state.StepNumber == 0 {
 				return &PrepareStepResult{Messages: []provider.Message{prepared}}, nil
 			}
+			state.Messages[0].Content[0] = provider.TextPart("second step")
 			state.Messages[0].Content[1].Data.Bytes[0] = 3
 			return nil, nil
 		}),
@@ -150,6 +172,54 @@ func TestStepRequest_PreparedMessagesAndContinuation(t *testing.T) {
 	assert.Equal(t, append([]provider.Message{prepared}, steps[0].Response.Messages...), steps[1].Request.Messages)
 	starts[0].Messages[0].Content[1].Data.Bytes[0] = 4
 	assert.Equal(t, []byte{1, 2}, steps[0].Request.Messages[0].Content[1].Data.Bytes)
+}
+
+func TestStepRequest_SnapshotsBeforeProviderNormalizationAndMiddleware(t *testing.T) {
+	toolResult := &provider.ToolResultOutput{Type: provider.ToolOutputText, Text: "ok"}
+	prepared := []provider.Message{
+		provider.NewAssistantMessage(
+			provider.ToolCallPart("a", "lookup", json.RawMessage(`{}`)),
+			provider.ToolCallPart("b", "lookup", json.RawMessage(`{}`)),
+		),
+		provider.NewToolMessage(provider.ToolResultPart("a", "lookup", toolResult)),
+		provider.NewToolMessage(provider.ToolResultPart("b", "lookup", toolResult)),
+		provider.UserText("prepared"),
+	}
+	var providerPrompt []provider.Message
+	model := &mockModel{streamFunc: func(_ context.Context, options provider.CallOptions) (*provider.StreamResult, error) {
+		providerPrompt = options.Prompt
+		return &provider.StreamResult{Stream: finishStreamParts()}, nil
+	}}
+	wrapped := middleware.WrapLanguageModel(model, middleware.Middleware{TransformParams: func(_ context.Context, input middleware.TransformParamsInput) (provider.CallOptions, error) {
+		last := &input.Params.Prompt[len(input.Params.Prompt)-1]
+		last.Content[0].Text = "rewritten by middleware"
+		return input.Params, nil
+	}})
+	result := StreamText(t.Context(), wrapped,
+		WithModelMessages(provider.UserText("original")), WithInstructions("instructions"),
+		WithInclude(Include{RequestMessages: true}),
+		WithPrepareStep(func(state PrepareStepState) (*PrepareStepResult, error) {
+			return &PrepareStepResult{Messages: append([]provider.Message{state.Messages[0]}, prepared...)}, nil
+		}),
+	)
+	parts := collectLifecycleParts(result)
+	require.NoError(t, result.Err())
+	require.Len(t, providerPrompt, 4)
+	assert.Len(t, providerPrompt[2].Content, 2)
+	assert.Equal(t, "rewritten by middleware", providerPrompt[3].Content[0].Text)
+
+	require.Len(t, parts, 4)
+	start, ok := parts[1].(StreamStartStep)
+	require.True(t, ok)
+	require.NotNil(t, start.Request)
+	require.Len(t, result.Steps(), 1)
+	for _, request := range []RequestMetadata{*start.Request, result.Steps()[0].Request} {
+		require.Len(t, request.Messages, 5)
+		assert.Equal(t, provider.NewSystemMessage("instructions"), request.Messages[0])
+		assert.Equal(t, "a", request.Messages[2].Content[0].ToolCallID)
+		assert.Equal(t, "b", request.Messages[3].Content[0].ToolCallID)
+		assert.Equal(t, provider.UserText("prepared"), request.Messages[4])
+	}
 }
 
 func TestStepRequest_AgentOverridesRetentionForOneCall(t *testing.T) {

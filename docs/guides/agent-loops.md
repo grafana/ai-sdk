@@ -50,8 +50,13 @@ Step results and full-stream step starts omit request bodies and messages by
 default. If you previously read `step.Request.Body`, add
 [`WithInclude`](https://pkg.go.dev/github.com/grafana/ai-sdk#WithInclude) with
 `Include{RequestBody: true}` to the call. Opt into `RequestMessages` instead
-when you only need to see which model messages the step used after `PrepareStep`.
-Use the same option in reusable Agent settings or per call via `WithAgentOptions`.
+when you need the effective model messages after `PrepareStep`, including
+any system instructions in those messages. Use the same option in reusable
+Agent settings or per call via `WithAgentOptions`.
+
+Both core request fields now use `aisdk.RequestMetadata` rather than provider
+metadata. Check `StreamStartStep.Request` for nil before reading it: a step
+start without retained request data has no request metadata.
 
 Only enable retention for diagnostics that need it: the request can contain
 sensitive content and large inline files. The option does not change provider
