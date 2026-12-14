@@ -272,41 +272,89 @@ func TestToolCallPreparation_InvalidCalls(t *testing.T) {
 	}
 }
 
-func TestToolCallPreparation_RepairCannotSelectHiddenTool(t *testing.T) {
+func TestToolCallPreparation_RepairRequiresProviderDefinition(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		kind   UserToolType
+		routes ToolRoutes
+	}{
+		{name: "route hidden", routes: ToolRoutes{"target": {}}},
+		{name: "unsupported tool type", kind: UserToolType("unsupported")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := &mockModel{streamFunc: func(_ context.Context, opts provider.CallOptions) (*provider.StreamResult, error) {
+				assert.Equal(t, []string{"visible"}, toolNames(opts.Tools))
+				return &provider.StreamResult{Stream: toolCallStreamParts("missing", `{}`)}, nil
+			}}
+			result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("test")),
+				WithTools(ToolSet{
+					"visible": {},
+					"target": {Type: tc.kind, Execute: func(context.Context, json.RawMessage, ToolExecutionOptions) (json.RawMessage, error) {
+						t.Error("unadvertised tool executed")
+						return nil, nil
+					}},
+				}), WithToolRoutes(tc.routes),
+				WithRepairToolCall(func(_ context.Context, opts ToolCallRepairOptions) (*ToolCallRepairResult, error) {
+					assert.NotContains(t, opts.Tools, "target")
+					return &ToolCallRepairResult{ToolName: "target", Input: json.RawMessage(`{}`)}, nil
+				}),
+			)
+			result.Wait()
+			require.NoError(t, result.Err())
+			calls := result.ToolCalls()
+			require.Len(t, calls, 1)
+			assert.Equal(t, "missing", calls[0].ToolName)
+			assert.True(t, calls[0].Invalid)
+			assert.ErrorContains(t, calls[0].Error, "unavailable tool 'target'")
+		})
+	}
+}
+
+func TestToolCallPreparation_RepairValidatesExecutionTool(t *testing.T) {
+	errBound := errors.New("bound caller rejects input")
 	model := &mockModel{streamFunc: func(_ context.Context, opts provider.CallOptions) (*provider.StreamResult, error) {
-		assert.Equal(t, []string{"visible"}, toolNames(opts.Tools))
-		return &provider.StreamResult{Stream: toolCallStreamParts("missing", `{}`)}, nil
+		assert.Equal(t, []string{"runner"}, toolNames(opts.Tools))
+		return &provider.StreamResult{Stream: toolCallStreamParts("runner", `invalid`)}, nil
 	}}
-	result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("test")),
-		WithTools(ToolSet{
-			"visible": {},
-			"hidden": {Execute: func(context.Context, json.RawMessage, ToolExecutionOptions) (json.RawMessage, error) {
-				t.Error("hidden tool executed")
-				return nil, nil
-			}},
-		}), WithToolRoutes(ToolRoutes{"hidden": {}}),
+	result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("test")), WithToolRoutes(ToolRoutes{}),
+		WithTools(ToolSet{"runner": {Caller: &ToolCaller{
+			Type: ToolCallerLocal,
+			Bind: func(ToolSet) Tool {
+				return Tool{
+					ValidateInput: func(json.RawMessage) error { return errBound },
+					Execute: func(context.Context, json.RawMessage, ToolExecutionOptions) (json.RawMessage, error) {
+						t.Error("bound validation was bypassed")
+						return nil, nil
+					},
+				}
+			},
+			PrepareModelMessage: func(ToolSet) *string { return new("available runner") },
+		}}}),
 		WithRepairToolCall(func(_ context.Context, opts ToolCallRepairOptions) (*ToolCallRepairResult, error) {
-			assert.NotContains(t, opts.Tools, "hidden")
-			return &ToolCallRepairResult{ToolName: "hidden", Input: json.RawMessage(`{}`)}, nil
+			assert.Contains(t, opts.Tools, "runner")
+			assert.Nil(t, opts.Tools["runner"].ValidateInput)
+			return &ToolCallRepairResult{Input: json.RawMessage(`{}`)}, nil
 		}),
 	)
 	result.Wait()
 	require.NoError(t, result.Err())
 	calls := result.ToolCalls()
 	require.Len(t, calls, 1)
-	assert.Equal(t, "missing", calls[0].ToolName)
 	assert.True(t, calls[0].Invalid)
-	assert.ErrorContains(t, calls[0].Error, "unavailable tool 'hidden'")
+	assert.ErrorIs(t, calls[0].Error, errBound)
 }
 
 func TestToolCallPreparation_ProviderExecutedRepair(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		replacement string
+		repairInput string
 		wantInput   string
+		wantError   string
 	}{
-		{"keep provider tool identity", "", `{"value":"fixed"}`},
-		{"reject provider tool rename", "lookup", `{"value":42}`},
+		{"keep provider tool identity", "", `{"value":"fixed"}`, `{"value":"fixed"}`, ""},
+		{"reject provider tool rename", "lookup", `{"value":"fixed"}`, `{"value":42}`, "cannot rename a provider-executed tool"},
+		{"still validate a hidden provider tool", "", `{"value":23}`, `{"value":42}`, "invalid input for tool remote"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := &mockModel{streamFunc: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
@@ -324,9 +372,10 @@ func TestToolCallPreparation_ProviderExecutedRepair(t *testing.T) {
 						assert.JSONEq(t, tc.wantInput, string(out.Input))
 						return &provider.ToolResultOutput{Type: provider.ToolOutputText, Text: "converted"}, nil
 					},
-				}}),
-				WithRepairToolCall(func(context.Context, ToolCallRepairOptions) (*ToolCallRepairResult, error) {
-					return &ToolCallRepairResult{ToolName: tc.replacement, Input: json.RawMessage(`{"value":"fixed"}`)}, nil
+				}}), WithToolRoutes(ToolRoutes{"remote": {}}),
+				WithRepairToolCall(func(_ context.Context, opts ToolCallRepairOptions) (*ToolCallRepairResult, error) {
+					assert.NotContains(t, opts.Tools, "remote")
+					return &ToolCallRepairResult{ToolName: tc.replacement, Input: json.RawMessage(tc.repairInput)}, nil
 				}),
 			)
 			result.Wait()
@@ -336,9 +385,9 @@ func TestToolCallPreparation_ProviderExecutedRepair(t *testing.T) {
 			assert.Equal(t, "remote", calls[0].ToolName)
 			assert.Equal(t, "c1", calls[0].ToolCallID)
 			assert.True(t, calls[0].ProviderExecuted)
-			assert.Equal(t, tc.replacement != "", calls[0].Invalid)
-			if calls[0].Invalid {
-				assert.ErrorContains(t, calls[0].Error, "cannot rename a provider-executed tool")
+			assert.Equal(t, tc.wantError != "", calls[0].Invalid)
+			if tc.wantError != "" {
+				assert.ErrorContains(t, calls[0].Error, tc.wantError)
 			}
 			history := result.ResponseMessages()
 			require.Len(t, history, 1)

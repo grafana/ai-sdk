@@ -205,9 +205,10 @@ func (r *StreamTextResult) ToUIMessageStream(opts ...UIMessageStreamOption) <-ch
 		assembly := cfg.newCallbackAssembly(messageID)
 		invalidToolCallIDs := make(map[string]struct{})
 		type toolPresentation struct {
-			name    string
-			dynamic *bool
-			pinned  bool
+			name     string
+			dynamic  *bool
+			hasTitle bool
+			pinned   bool
 		}
 		toolPresentations := make(map[string]toolPresentation)
 		for part := range r.consumeStream() {
@@ -236,13 +237,15 @@ func (r *StreamTextResult) ToUIMessageStream(opts ...UIMessageStreamOption) <-ch
 				case ChunkStartStep:
 					clear(toolPresentations)
 				case ChunkToolInputStart:
-					toolPresentations[chunk.ToolCallID] = toolPresentation{name: chunk.ToolName, dynamic: chunk.Dynamic}
+					toolPresentations[chunk.ToolCallID] = toolPresentation{name: chunk.ToolName, dynamic: chunk.Dynamic, hasTitle: chunk.Title != ""}
 				case ChunkToolInputAvailable:
-					if start, ok := toolPresentations[chunk.ToolCallID]; ok && start.name != chunk.ToolName &&
-						(start.dynamic != nil && *start.dynamic) != (chunk.Dynamic != nil && *chunk.Dynamic) {
-						chunk.Dynamic = start.dynamic
-						start.pinned = true
-						toolPresentations[chunk.ToolCallID] = start
+					if start, ok := toolPresentations[chunk.ToolCallID]; ok && start.name != chunk.ToolName {
+						chunk.titlePresent = start.hasTitle
+						if (start.dynamic != nil && *start.dynamic) != (chunk.Dynamic != nil && *chunk.Dynamic) {
+							chunk.Dynamic = start.dynamic
+							start.pinned = true
+							toolPresentations[chunk.ToolCallID] = start
+						}
 					}
 				case ChunkToolOutputAvailable, ChunkToolOutputError:
 					if start := toolPresentations[chunk.ToolCallID]; start.pinned {
@@ -686,6 +689,13 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		currentMsgs = appendToolCallerMessages(currentMsgs, callerMessages)
 		provTools, toolWarnings := toolSetToProviderTools(modelTools, toolOrder...)
 		r.allWarnings = append(r.allWarnings, toolWarnings...)
+		var repairTools ToolSet
+		if cfg.repairToolCall != nil && modelTools != nil {
+			repairTools = make(ToolSet, len(provTools))
+			for _, definition := range provTools {
+				repairTools[definition.Name] = modelTools[definition.Name]
+			}
+		}
 		if cfg.toolRoutes == nil && activeToolsSet && len(provTools) == 0 {
 			provTools = nil
 		}
@@ -754,7 +764,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		if toolSearch == nil && cfg.toolRoutes == nil {
 			providerResultTools = cfg.tools
 		}
-		step, outcome, err := r.processStep(ctx, stepNum, stepModel, streamResult, &stepCfg, modelTools, providerResultTools, stepContext, currentMsgs, opCancel)
+		step, outcome, err := r.processStep(ctx, stepNum, stepModel, streamResult, &stepCfg, repairTools, providerResultTools, stepContext, currentMsgs, opCancel)
 		if stepTimer != nil {
 			stepTimer.Stop()
 		}
@@ -915,7 +925,7 @@ func (r *StreamTextResult) processStep(
 	stepModel StepModel,
 	streamResult *provider.StreamResult,
 	cfg *streamConfig,
-	modelTools, providerResultTools ToolSet,
+	repairTools, providerResultTools ToolSet,
 	stepContext any,
 	currentMsgs []provider.Message,
 	opCancel context.CancelFunc,
@@ -1214,7 +1224,7 @@ loop:
 			r.callOnChunk(cfg, tsp)
 
 		case provider.PartToolCall:
-			prepared, input, err := prepareToolCall(ctx, part, cfg, modelTools, currentMsgs, stepContext)
+			prepared, input, err := prepareToolCall(ctx, part, cfg, repairTools, currentMsgs, stepContext)
 			if ctx.Err() != nil {
 				break loop
 			}

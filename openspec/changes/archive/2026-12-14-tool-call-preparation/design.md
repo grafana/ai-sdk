@@ -20,9 +20,11 @@ features of this change.
 - Apply the partial order only when projecting the step's model-visible tools.
   Preserve alphabetical defaults for Go maps. Distinguish an omitted per-step
   order from an explicit empty order.
-- Validate the original call with the existing execution lookup. The new
-  repair path receives and validates against the model-visible tools, as in
-  upstream; it does not change legacy caller routing. A local replacement can
+- Validate the original and repaired arguments against the tool's execution
+  definition, which can differ from the advertised one for a bound caller.
+  The repair callback and local replacement eligibility use only tools
+  projected into the provider request; legacy caller routing is unchanged.
+  A local replacement can
   change the tool name and arguments, not the ID or provider provenance. Go
   also forbids changing a provider-executed name: it identifies the provider's
   actual operation and correlates with later results.
@@ -34,7 +36,8 @@ features of this change.
   presentation kind for that ID without changing the actual Go tool kind.
   The pinned assembler uses different part lookups for the two kinds and
   otherwise creates two parts for one call. This keeps the raw start and
-  finalized input correlated without changing the chunk schema.
+  finalized input correlated without changing the chunk schema. A rename
+  replaces the old title, clearing it when the new tool has none.
 - Approval signs and resumes against the final refined input. Unlike upstream,
   the Go approval round trip does not persist pre-refinement schema input or
   re-run refinement; refinement must preserve both schema and custom validation

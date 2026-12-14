@@ -42,14 +42,14 @@ describe("tool call preparation", () => {
       type: "tool-input-delta", toolCallId: "call-1", inputTextDelta: '{"value":42}',
     });
     expect(chunks).toContainEqual({
-      type: "tool-input-available", toolCallId: "call-1", toolName: "lookup", input,
+      type: "tool-input-available", toolCallId: "call-1", toolName: "lookup", input, title: "",
     });
     expect(chunks).toContainEqual({
       type: "tool-output-available", toolCallId: "call-1", output: input,
     });
     expect(parts).toEqual([expect.objectContaining({
       type: "tool-lookup", toolCallId: "call-1", state: "output-available",
-      input, output: input,
+      input, output: input, title: "",
     })]);
   });
 
@@ -60,10 +60,10 @@ describe("tool call preparation", () => {
     const { chunks, parts } = await readScenario(`tool-call-preparation-${scenario}`);
     const input = { value: "fixed" };
     expect(chunks).toContainEqual({
-      type: "tool-input-available", toolCallId: "call-1", toolName: "lookup", input, dynamic,
+      type: "tool-input-available", toolCallId: "call-1", toolName: "lookup", input, dynamic, title: "",
     });
     expect(parts).toEqual([expect.objectContaining({
-      type, toolCallId: "call-1", state: "output-available", input, output: input,
+      type, toolCallId: "call-1", state: "output-available", input, output: input, title: "",
       ...(toolName ? { toolName } : {}),
     })]);
   });
@@ -73,11 +73,12 @@ describe("tool call preparation", () => {
     const input = { value: 42 };
     expect(chunks).toContainEqual({
       type: "tool-input-error", toolCallId: "call-1", toolName: "unavailable",
-      dynamic: true, input, errorText: 'refining input for tool "lookup": refinement failed',
+      dynamic: true, input, title: "Old tool title",
+      errorText: 'refining input for tool "lookup": refinement failed',
     });
     expect(chunks.some((chunk) => chunk.type === "tool-output-available")).toBe(false);
     expect(parts).toEqual([expect.objectContaining({
-      type: "tool-unavailable", toolCallId: "call-1", state: "output-error", input,
+      type: "tool-unavailable", toolCallId: "call-1", state: "output-error", input, title: "Old tool title",
     })]);
   });
 });

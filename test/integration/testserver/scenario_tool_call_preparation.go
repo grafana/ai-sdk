@@ -25,7 +25,7 @@ type toolCallPreparationModel struct {
 
 func (m toolCallPreparationModel) DoStream(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
 	parts := []provider.StreamPart{
-		{Type: provider.PartToolInputStart, ID: "call-1", ToolName: "unavailable", Dynamic: new(m.initialDynamic)},
+		{Type: provider.PartToolInputStart, ID: "call-1", ToolName: "unavailable", Dynamic: new(m.initialDynamic), Title: "Old tool title"},
 		{Type: provider.PartToolInputDelta, ID: "call-1", Delta: `{"value":42}`},
 		{Type: provider.PartToolInputEnd, ID: "call-1"},
 		{Type: provider.PartToolCall, ToolCallID: "call-1", ToolName: "unavailable", Input: `{"value":42}`},

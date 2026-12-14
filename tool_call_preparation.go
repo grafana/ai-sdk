@@ -39,11 +39,11 @@ type ToolCallRepairResult struct {
 // executed. Return valid JSON that still satisfies the tool's input constraints.
 type RefineToolInputFunc func(ctx context.Context, input json.RawMessage) (json.RawMessage, error)
 
-func prepareToolCall(ctx context.Context, part provider.StreamPart, cfg *streamConfig, modelTools ToolSet, messages []provider.Message, stepContext any) (provider.StreamPart, json.RawMessage, error) {
+func prepareToolCall(ctx context.Context, part provider.StreamPart, cfg *streamConfig, repairTools ToolSet, messages []provider.Message, stepContext any) (provider.StreamPart, json.RawMessage, error) {
 	input, err := parseToolCallInput(part, cfg.tools)
 	originalInput := input
 	prepared := part
-	if err != nil && cfg.repairToolCall != nil && modelTools != nil {
+	if err != nil && repairTools != nil {
 		repair, repairErr := awaitToolCallRepair(ctx, cfg.repairToolCall, ToolCallRepairOptions{
 			ToolCall: ToolCall{
 				ToolCallID:       part.ToolCallID,
@@ -54,7 +54,7 @@ func prepareToolCall(ctx context.Context, part provider.StreamPart, cfg *streamC
 				Dynamic:          part.Dynamic,
 				Title:            part.Title,
 			},
-			Tools:    cloneToolSet(modelTools),
+			Tools:    cloneToolSet(repairTools),
 			Messages: cloneProviderMessages(messages),
 			Error:    err,
 			Context:  stepContext,
@@ -68,10 +68,13 @@ func prepareToolCall(ctx context.Context, part provider.StreamPart, cfg *streamC
 					return part, originalInput, fmt.Errorf("repairing tool call %q: cannot rename a provider-executed tool", part.ToolCallID)
 				}
 				prepared.ToolName = repair.ToolName
-				prepared.Title = modelTools[repair.ToolName].Title
+				prepared.Title = repairTools[repair.ToolName].Title
+			}
+			if _, visible := repairTools[prepared.ToolName]; !part.ProviderExecuted && !visible {
+				return part, originalInput, unavailableToolError(prepared.ToolName, repairTools)
 			}
 			prepared.Input = string(repair.Input)
-			input, err = parseToolCallInput(prepared, modelTools)
+			input, err = parseToolCallInput(prepared, cfg.tools)
 		}
 	}
 	if err != nil {
@@ -106,16 +109,20 @@ func parseToolCallInput(part provider.StreamPart, tools ToolSet) (json.RawMessag
 		input, _ = json.Marshal(part.Input)
 	}
 	if unavailable {
-		message := fmt.Sprintf("AI_NoSuchToolError: Model tried to call unavailable tool '%s'.", part.ToolName)
-		if tools == nil {
-			return input, errors.New(message + " No tools are available.")
-		}
-		return input, errors.New(message + " Available tools: " + strings.Join(orderedToolNames(tools, nil), ", ") + ".")
+		return input, unavailableToolError(part.ToolName, tools)
 	}
 	if !validJSON {
 		return input, fmt.Errorf("invalid JSON input for tool %q", part.ToolName)
 	}
 	return input, validateParsedToolInput(part.ToolName, input, tool)
+}
+
+func unavailableToolError(name string, tools ToolSet) error {
+	message := fmt.Sprintf("AI_NoSuchToolError: Model tried to call unavailable tool '%s'.", name)
+	if tools == nil {
+		return errors.New(message + " No tools are available.")
+	}
+	return errors.New(message + " Available tools: " + strings.Join(orderedToolNames(tools, nil), ", ") + ".")
 }
 
 func validateParsedToolInput(name string, input json.RawMessage, tool Tool) error {
