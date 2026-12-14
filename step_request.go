@@ -22,12 +22,13 @@ func WithInclude(include Include) Option {
 }
 
 // RequestMetadata holds the opted-in request data for a model step.
+// The step-start event and recorded step share this data; treat it as read-only.
 type RequestMetadata struct {
-	// Body is the provider's outbound body, when available. Treat it as read-only.
+	// Body is the provider's outbound body, when available.
 	Body json.RawMessage `json:"body,omitempty"`
 	// Messages are the effective model messages before provider prompt normalization,
-	// including system instructions when present in those messages. Treat opaque
-	// typed provider options in these messages as immutable.
+	// including system instructions when present. The snapshot shares non-raw typed
+	// provider options with the input messages.
 	Messages []provider.Message `json:"messages,omitempty"`
 }
 
@@ -42,7 +43,6 @@ func (r RequestMetadata) forStepStart() *RequestMetadata {
 	if r.Body == nil && r.Messages == nil {
 		return nil
 	}
-	r.Messages = cloneRequestMessages(r.Messages)
 	return &r
 }
 

@@ -52,6 +52,7 @@ func TestStepRequest_DefaultDoesNotRetainProviderBody(t *testing.T) {
 	require.True(t, ok)
 	require.NotNil(t, start.Request)
 	assert.Equal(t, request.Body, start.Request.Body)
+	assert.Equal(t, []provider.Message{provider.UserText("hello")}, start.Request.Messages)
 	assert.Equal(t, StreamRaw{RawValue: raw}, retainedParts[2])
 
 	uiTypes := []UIMessageChunk{{Type: ChunkStart}, {Type: ChunkStartStep}, {Type: ChunkFinishStep}, {Type: ChunkFinish, FinishReason: "stop"}}
@@ -138,16 +139,43 @@ func TestStepRequest_Include(t *testing.T) {
 	}
 }
 
+func TestStepRequest_UnavailableBody(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		request *provider.RequestMetadata
+	}{
+		{name: "no metadata"},
+		{name: "empty body", request: &provider.RequestMetadata{Body: json.RawMessage{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := &mockModel{streamFunc: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+				return &provider.StreamResult{Stream: finishStreamParts(), Request: tc.request}, nil
+			}}
+			result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("hello")), WithInclude(Include{RequestBody: true}))
+			parts := collectLifecycleParts(result)
+			require.NoError(t, result.Err())
+			require.Len(t, parts, 4)
+			start, ok := parts[1].(StreamStartStep)
+			require.True(t, ok)
+			assert.Nil(t, start.Request)
+			require.Len(t, result.Steps(), 1)
+			assert.Equal(t, RequestMetadata{}, result.Steps()[0].Request)
+		})
+	}
+}
+
 func TestStepRequest_PreparedMessagesAndContinuation(t *testing.T) {
 	file := provider.FilePart("image/png", provider.BytesDataContent([]byte{1, 2}))
 	prepared := provider.NewUserMessage(provider.TextPart("prepared"), file)
+	sourceMessages := []provider.Message{prepared}
 	result := StreamText(t.Context(), projectionModel(),
 		WithModelMessages(provider.UserText("original")), WithTools(projectionTools(t)), WithStopWhen(StepCountIs(2)),
 		WithInclude(Include{RequestMessages: true}),
 		WithPrepareStep(func(state PrepareStepState) (*PrepareStepResult, error) {
 			if state.StepNumber == 0 {
-				return &PrepareStepResult{Messages: []provider.Message{prepared}}, nil
+				return &PrepareStepResult{Messages: sourceMessages}, nil
 			}
+			sourceMessages[0] = provider.UserText("source replaced")
 			state.Messages[0].Content[0] = provider.TextPart("second step")
 			state.Messages[0].Content[1].Data.Bytes[0] = 3
 			return nil, nil
@@ -170,8 +198,7 @@ func TestStepRequest_PreparedMessagesAndContinuation(t *testing.T) {
 	assert.Equal(t, "prepared", steps[0].Request.Messages[0].Content[0].Text)
 	assert.Equal(t, []byte{1, 2}, steps[0].Request.Messages[0].Content[1].Data.Bytes)
 	assert.Equal(t, append([]provider.Message{prepared}, steps[0].Response.Messages...), steps[1].Request.Messages)
-	starts[0].Messages[0].Content[1].Data.Bytes[0] = 4
-	assert.Equal(t, []byte{1, 2}, steps[0].Request.Messages[0].Content[1].Data.Bytes)
+	assert.Same(t, &steps[0].Request.Messages[0], &starts[0].Messages[0])
 }
 
 func TestStepRequest_SnapshotsBeforeProviderNormalizationAndMiddleware(t *testing.T) {

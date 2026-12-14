@@ -56,7 +56,8 @@ Agent settings or per call via `WithAgentOptions`.
 
 Both core request fields now use `aisdk.RequestMetadata` rather than provider
 metadata. Check `StreamStartStep.Request` for nil before reading it: a step
-start without retained request data has no request metadata.
+start without retained request data has no request metadata. Treat retained
+request data as read-only; the event and step result share it.
 
 Only enable retention for diagnostics that need it: the request can contain
 sensitive content and large inline files. The option does not change provider

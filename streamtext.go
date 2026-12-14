@@ -730,7 +730,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		if toolSearch == nil && cfg.toolRoutes == nil {
 			providerResultTools = cfg.tools
 		}
-		if cfg.include != nil && cfg.include.RequestBody && streamResult.Request != nil {
+		if cfg.include != nil && cfg.include.RequestBody && streamResult.Request != nil && len(streamResult.Request.Body) > 0 {
 			stepRequest.Body = streamResult.Request.Body
 		}
 		step, outcome, err := r.processStep(ctx, stepNum, stepModel, streamResult, &stepCfg, providerResultTools, stepContext, currentMsgs, stepRequest, opCancel)

@@ -424,7 +424,7 @@ StreamText, GenerateText and ToolLoopAgent SHALL omit request bodies and request
 - **WHEN** the caller requests request messages and step preparation overrides the messages or a tool result leads to a continuation
 - **THEN** the step-start event and recorded step SHALL reflect the effective model messages for that step, before provider prompt normalization
 - **AND** a missing provider request body SHALL NOT prevent capturing those messages
-- **AND** later changes to the model-message and content slices SHALL NOT change previously captured messages
+- **AND** later changes to the source model-message and content slices SHALL NOT change previously captured messages
 
 #### Scenario: Agent call overrides reusable retention
 
