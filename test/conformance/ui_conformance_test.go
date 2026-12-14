@@ -260,6 +260,50 @@ func TestUIConformance_EffectiveToolChoice(t *testing.T) {
 	}
 }
 
+func TestUIConformance_ToolCallPreparation(t *testing.T) {
+	fixtureDir := filepath.Join("ui", "tool-call-preparation")
+	parts := loadUIFixtureParts(t, filepath.Join(fixtureDir, "input.jsonl"))
+	expected := loadUIExpected(t, filepath.Join(fixtureDir, "expected.jsonl"))
+	inputSchema, err := schema.SchemaFromJSON(json.RawMessage(`{"type":"object","properties":{"value":{"type":"string"}},"required":["value"]}`))
+	require.NoError(t, err)
+	result := aisdk.StreamText(t.Context(), uiFixtureModel{parts: parts},
+		aisdk.WithModelMessages(provider.UserText("test")),
+		aisdk.WithTools(aisdk.ToolSet{"lookup": {
+			InputSchema: inputSchema,
+			Execute: func(_ context.Context, input json.RawMessage, _ aisdk.ToolExecutionOptions) (json.RawMessage, error) {
+				var parsed struct{ Value json.RawMessage }
+				err := json.Unmarshal(input, &parsed)
+				return parsed.Value, err
+			},
+		}}),
+		aisdk.WithRepairToolCall(func(context.Context, aisdk.ToolCallRepairOptions) (*aisdk.ToolCallRepairResult, error) {
+			return &aisdk.ToolCallRepairResult{Input: json.RawMessage(`{"value":" fixed "}`)}, nil
+		}),
+		aisdk.WithRefineToolInput(map[string]aisdk.RefineToolInputFunc{
+			"lookup": func(_ context.Context, input json.RawMessage) (json.RawMessage, error) {
+				var parsed struct {
+					Value string `json:"value"`
+				}
+				if err := json.Unmarshal(input, &parsed); err != nil {
+					return nil, err
+				}
+				parsed.Value = strings.TrimSpace(parsed.Value)
+				return json.Marshal(parsed)
+			},
+		}),
+	)
+	var actual []map[string]any
+	for chunk := range result.ToUIMessageStream(aisdk.WithUIMessageStreamGenerateID(func() string { return "message-1" })) {
+		data, err := json.Marshal(chunk)
+		require.NoError(t, err)
+		var decoded map[string]any
+		require.NoError(t, json.Unmarshal(data, &decoded))
+		actual = append(actual, decoded)
+	}
+	require.NoError(t, result.Err())
+	require.Equal(t, expected, actual)
+}
+
 func TestUIConformance_BoundedArrayOutput(t *testing.T) {
 	for _, tc := range []struct {
 		name string

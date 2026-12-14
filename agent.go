@@ -378,6 +378,15 @@ func mergeBaseConfig(dst *baseConfig, call *baseConfig) {
 		dst.activeTools = append([]string(nil), call.activeTools...)
 		dst.activeToolsSet = true
 	}
+	if call.toolOrder != nil {
+		dst.toolOrder = call.toolOrder
+	}
+	if call.repairToolCall != nil {
+		dst.repairToolCall = call.repairToolCall
+	}
+	if call.refineToolInput != nil {
+		dst.refineToolInput = call.refineToolInput
+	}
 	if len(call.stopWhen) > 0 {
 		dst.stopWhen = append([]StopCondition(nil), call.stopWhen...)
 	}

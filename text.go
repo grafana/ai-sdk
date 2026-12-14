@@ -303,10 +303,13 @@ type PrepareStepFunc func(PrepareStepState) (*PrepareStepResult, error)
 
 // PrepareStepResult contains per-step overrides from PrepareStep.
 type PrepareStepResult struct {
-	Model            provider.LanguageModel
-	System           []SystemModelMessage
-	ToolChoice       *provider.ToolChoice
-	ActiveTools      []string
+	Model       provider.LanguageModel
+	System      []SystemModelMessage
+	ToolChoice  *provider.ToolChoice
+	ActiveTools []string
+	// ToolOrder overrides the call order for this step. A non-nil empty list
+	// uses alphabetical order.
+	ToolOrder        []string
 	Messages         []provider.Message
 	ProviderOptions  provider.ProviderOptions
 	Context          any

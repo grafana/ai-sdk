@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -205,6 +204,12 @@ func (r *StreamTextResult) ToUIMessageStream(opts ...UIMessageStreamOption) <-ch
 		messageID := responseUIMessageID(cfg)
 		assembly := cfg.newCallbackAssembly(messageID)
 		invalidToolCallIDs := make(map[string]struct{})
+		type toolPresentation struct {
+			name    string
+			dynamic *bool
+			pinned  bool
+		}
+		toolPresentations := make(map[string]toolPresentation)
 		for part := range r.consumeStream() {
 			metadata := messageMetadataForPart(part, cfg)
 			var chunks []UIMessageChunk
@@ -226,6 +231,23 @@ func (r *StreamTextResult) ToUIMessageStream(opts ...UIMessageStreamOption) <-ch
 				}
 				if !shouldSendChunk(chunk, cfg) {
 					continue
+				}
+				switch chunk.Type {
+				case ChunkStartStep:
+					clear(toolPresentations)
+				case ChunkToolInputStart:
+					toolPresentations[chunk.ToolCallID] = toolPresentation{name: chunk.ToolName, dynamic: chunk.Dynamic}
+				case ChunkToolInputAvailable:
+					if start, ok := toolPresentations[chunk.ToolCallID]; ok && start.name != chunk.ToolName &&
+						(start.dynamic != nil && *start.dynamic) != (chunk.Dynamic != nil && *chunk.Dynamic) {
+						chunk.Dynamic = start.dynamic
+						start.pinned = true
+						toolPresentations[chunk.ToolCallID] = start
+					}
+				case ChunkToolOutputAvailable, ChunkToolOutputError:
+					if start := toolPresentations[chunk.ToolCallID]; start.pinned {
+						chunk.Dynamic = start.dynamic
+					}
 				}
 				assembly.beforeForward(chunk, cfg)
 				out <- chunk
@@ -532,6 +554,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		toolChoice := cfg.toolChoice
 		activeTools := cfg.activeTools
 		activeToolsSet := cfg.activeToolsSet
+		toolOrder := cfg.toolOrder
 		providerOpts := cfg.providerOptions
 		maxOutputTokens := cfg.maxOutputTokens
 		temperature := cfg.temperature
@@ -591,6 +614,9 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 					activeTools = result.ActiveTools
 					activeToolsSet = true
 				}
+				if result.ToolOrder != nil {
+					toolOrder = result.ToolOrder
+				}
 				if result.Messages != nil {
 					currentMsgs = result.Messages
 				}
@@ -649,7 +675,6 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 			cfg.onStepStart(OnStepStartState{StepNumber: stepNum, Model: stepModel})
 		}
 
-		// Build provider tools (sorted for deterministic order)
 		stepTools := toolSearch.prepare(cfg.tools, activeTools, activeToolsSet, stepContext)
 		stepTools = resolveToolDescriptions(stepTools, stepContext)
 		executionTools, modelTools, callerMessages := prepareToolsForCallers(stepTools, cfg.toolRoutes)
@@ -659,7 +684,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 			return
 		}
 		currentMsgs = appendToolCallerMessages(currentMsgs, callerMessages)
-		provTools, toolWarnings := toolSetToProviderTools(modelTools)
+		provTools, toolWarnings := toolSetToProviderTools(modelTools, toolOrder...)
 		r.allWarnings = append(r.allWarnings, toolWarnings...)
 		if cfg.toolRoutes == nil && activeToolsSet && len(provTools) == 0 {
 			provTools = nil
@@ -729,7 +754,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		if toolSearch == nil && cfg.toolRoutes == nil {
 			providerResultTools = cfg.tools
 		}
-		step, outcome, err := r.processStep(ctx, stepNum, stepModel, streamResult, &stepCfg, providerResultTools, stepContext, currentMsgs, opCancel)
+		step, outcome, err := r.processStep(ctx, stepNum, stepModel, streamResult, &stepCfg, modelTools, providerResultTools, stepContext, currentMsgs, opCancel)
 		if stepTimer != nil {
 			stepTimer.Stop()
 		}
@@ -890,7 +915,7 @@ func (r *StreamTextResult) processStep(
 	stepModel StepModel,
 	streamResult *provider.StreamResult,
 	cfg *streamConfig,
-	providerResultTools ToolSet,
+	modelTools, providerResultTools ToolSet,
 	stepContext any,
 	currentMsgs []provider.Message,
 	opCancel context.CancelFunc,
@@ -1189,22 +1214,32 @@ loop:
 			r.callOnChunk(cfg, tsp)
 
 		case provider.PartToolCall:
-			r.handleToolCall(part, &step, cfg, toolTitleByID, stepContext)
-			if len(step.ToolCalls) > 0 {
-				tc := step.ToolCalls[len(step.ToolCalls)-1]
-				input := tc.Input
-				if tc.Invalid && !isJSONObject(input) {
-					input = json.RawMessage(`{}`)
-				}
-				step.responseContent = append(step.responseContent, provider.ContentPart{
-					Type:             provider.ContentPartTypeToolCall,
-					ToolCallID:       tc.ToolCallID,
-					ToolName:         tc.ToolName,
-					Input:            input,
-					ProviderExecuted: tc.ProviderExecuted,
-					ProviderOptions:  providerMetadataToOptions(tc.ProviderMetadata),
-				})
+			prepared, input, err := prepareToolCall(ctx, part, cfg, modelTools, currentMsgs, stepContext)
+			if ctx.Err() != nil {
+				break loop
 			}
+			if err != nil {
+				r.rejectToolCall(part, input, &step, cfg, toolTitleByID, err)
+			} else {
+				title := toolTitleByID[part.ToolCallID]
+				if prepared.ToolName != part.ToolName {
+					title = ""
+				}
+				r.handleToolCall(prepared, input, &step, cfg, title, stepContext)
+			}
+			tc := step.ToolCalls[len(step.ToolCalls)-1]
+			input = tc.Input
+			if tc.Invalid && !isJSONObject(input) {
+				input = json.RawMessage(`{}`)
+			}
+			step.responseContent = append(step.responseContent, provider.ContentPart{
+				Type:             provider.ContentPartTypeToolCall,
+				ToolCallID:       tc.ToolCallID,
+				ToolName:         tc.ToolName,
+				Input:            input,
+				ProviderExecuted: tc.ProviderExecuted,
+				ProviderOptions:  providerMetadataToOptions(tc.ProviderMetadata),
+			})
 
 		case provider.PartToolResult:
 			if err := r.handleToolResult(part, &step, cfg, providerResultTools); err != nil {
@@ -1510,61 +1545,15 @@ func isSemanticOutputStreamPart(part provider.StreamPart) bool {
 
 func (r *StreamTextResult) handleToolCall(
 	part provider.StreamPart,
+	parsedInput json.RawMessage,
 	step *stepDraft,
 	cfg *streamConfig,
-	toolTitleByID map[string]string,
+	title string,
 	stepContext any,
 ) {
-	t, toolExists := cfg.tools[part.ToolName]
-	unavailable := !toolExists && !part.ProviderExecuted
-	parsedInput := json.RawMessage(part.Input)
-	if !unavailable && strings.TrimSpace(part.Input) == "" {
-		parsedInput = json.RawMessage(`{}`)
-	}
-	validJSON := json.Valid(parsedInput)
-	if !validJSON {
-		parsedInput, _ = json.Marshal(part.Input)
-	}
-
-	if unavailable {
-		availableTools := make([]string, 0, len(cfg.tools))
-		for name := range cfg.tools {
-			availableTools = append(availableTools, name)
-		}
-		sort.Strings(availableTools)
-		// Prefix matches upstream `NoSuchToolError`'s default error message
-		// format in @ai-sdk/provider. Keeping it byte-identical lets
-		// conformance fixtures compare without per-provider patching.
-		errMsg := fmt.Sprintf("AI_NoSuchToolError: Model tried to call unavailable tool '%s'. Available tools: %s.", part.ToolName, strings.Join(availableTools, ", "))
-		if cfg.tools == nil {
-			errMsg = fmt.Sprintf("AI_NoSuchToolError: Model tried to call unavailable tool '%s'. No tools are available.", part.ToolName)
-		}
-		r.rejectToolCall(part, parsedInput, step, cfg, toolTitleByID, errors.New(errMsg))
-		return
-	}
-
-	if !validJSON {
-		r.rejectToolCall(part, parsedInput, step, cfg, toolTitleByID, fmt.Errorf("invalid JSON input for tool %q", part.ToolName))
-		return
-	}
-	if toolExists {
-		if t.InputSchema.Compiled() != nil {
-			if err := t.InputSchema.Validate(parsedInput); err != nil {
-				r.rejectToolCall(part, parsedInput, step, cfg, toolTitleByID, fmt.Errorf("invalid input for tool %s: %w", part.ToolName, err))
-				return
-			}
-		}
-		if t.ValidateInput != nil {
-			if valErr := t.ValidateInput(parsedInput); valErr != nil {
-				r.rejectToolCall(part, parsedInput, step, cfg, toolTitleByID, fmt.Errorf("invalid input for tool %s: %w", part.ToolName, valErr))
-				return
-			}
-		}
-	}
-
-	title := part.Title
-	if title == "" {
-		title = toolTitleByID[part.ToolCallID]
+	t := cfg.tools[part.ToolName]
+	if part.Title != "" {
+		title = part.Title
 	}
 
 	dynamic := isDynamic(part.ToolName, part.Dynamic, cfg.tools)
@@ -1588,7 +1577,7 @@ func (r *StreamTextResult) handleToolCall(
 	r.emit(tsp)
 	r.callOnChunk(cfg, tsp)
 
-	if toolExists && t.OnInputAvailable != nil {
+	if t.OnInputAvailable != nil {
 		t.OnInputAvailable(parsedInput, ToolExecutionOptions{ToolCallID: part.ToolCallID, Context: stepContext})
 	}
 }

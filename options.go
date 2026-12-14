@@ -1,6 +1,7 @@
 package aisdk
 
 import (
+	"maps"
 	"time"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -48,6 +49,9 @@ type baseConfig struct {
 	toolChoice         *provider.ToolChoice
 	activeTools        []string
 	activeToolsSet     bool
+	toolOrder          []string
+	repairToolCall     ToolCallRepairFunc
+	refineToolInput    map[string]RefineToolInputFunc
 	stopWhen           []StopCondition
 	toolApproval       toolApprovalConfig
 	toolApprovalSecret []byte
@@ -332,6 +336,25 @@ func WithActiveTools(names ...string) Option {
 		c.activeTools = names
 		c.activeToolsSet = true
 	}}
+}
+
+// WithToolOrder places the listed active tool definitions first in provider
+// requests. Duplicate or unavailable names are skipped; unlisted tools follow
+// alphabetically. Use an empty list to restore alphabetical order.
+func WithToolOrder(names ...string) Option {
+	order := append([]string{}, names...)
+	return sharedOption{fn: func(c *baseConfig) { c.toolOrder = order }}
+}
+
+// WithRepairToolCall attempts to repair an unavailable tool call or invalid input.
+func WithRepairToolCall(fn ToolCallRepairFunc) Option {
+	return sharedOption{fn: func(c *baseConfig) { c.repairToolCall = fn }}
+}
+
+// WithRefineToolInput configures refinements by tool name for finalized tool calls.
+func WithRefineToolInput(refinements map[string]RefineToolInputFunc) Option {
+	refinements = maps.Clone(refinements)
+	return sharedOption{fn: func(c *baseConfig) { c.refineToolInput = refinements }}
 }
 
 // WithStopWhen sets stop conditions for the multi-step loop.

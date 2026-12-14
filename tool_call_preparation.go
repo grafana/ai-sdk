@@ -1,0 +1,154 @@
+package aisdk
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/grafana/ai-sdk/provider"
+)
+
+// ToolCallRepairFunc attempts one repair. Returning nil without an error declines
+// repair. The SDK stops waiting on cancellation; the callback must honor ctx
+// to avoid running after the generation ends.
+type ToolCallRepairFunc func(ctx context.Context, opts ToolCallRepairOptions) (*ToolCallRepairResult, error)
+
+// ToolCallRepairOptions describes the failed call and effective step. Treat the
+// tools and messages (including any system messages) as read-only.
+type ToolCallRepairOptions struct {
+	// ToolCall contains the original input bytes, which might not be valid JSON.
+	ToolCall ToolCall
+	Tools    ToolSet
+	Messages []provider.Message
+	Error    error
+	Context  any
+}
+
+// ToolCallRepairResult replaces a tool call's arguments and optionally its name.
+// An empty ToolName keeps the original name. Provider-executed calls can only
+// repair arguments. Replacements for local calls must name model-visible tools.
+type ToolCallRepairResult struct {
+	ToolName string
+	Input    json.RawMessage
+}
+
+// RefineToolInputFunc transforms a validated input before it is published or
+// executed. Return valid JSON that still satisfies the tool's input constraints.
+type RefineToolInputFunc func(ctx context.Context, input json.RawMessage) (json.RawMessage, error)
+
+func prepareToolCall(ctx context.Context, part provider.StreamPart, cfg *streamConfig, modelTools ToolSet, messages []provider.Message, stepContext any) (provider.StreamPart, json.RawMessage, error) {
+	input, err := parseToolCallInput(part, cfg.tools)
+	originalInput := input
+	prepared := part
+	if err != nil && cfg.repairToolCall != nil && modelTools != nil {
+		repair, repairErr := awaitToolCallRepair(ctx, cfg.repairToolCall, ToolCallRepairOptions{
+			ToolCall: ToolCall{
+				ToolCallID:       part.ToolCallID,
+				ToolName:         part.ToolName,
+				Input:            json.RawMessage(part.Input),
+				ProviderExecuted: part.ProviderExecuted,
+				ProviderMetadata: cloneProviderMetadata(part.ProviderMetadata),
+				Dynamic:          part.Dynamic,
+				Title:            part.Title,
+			},
+			Tools:    cloneToolSet(modelTools),
+			Messages: cloneProviderMessages(messages),
+			Error:    err,
+			Context:  stepContext,
+		})
+		if repairErr != nil {
+			return part, originalInput, fmt.Errorf("repairing tool call %q: %w", part.ToolCallID, repairErr)
+		}
+		if repair != nil && ctx.Err() == nil {
+			if repair.ToolName != "" && repair.ToolName != part.ToolName {
+				if part.ProviderExecuted {
+					return part, originalInput, fmt.Errorf("repairing tool call %q: cannot rename a provider-executed tool", part.ToolCallID)
+				}
+				prepared.ToolName = repair.ToolName
+				prepared.Title = modelTools[repair.ToolName].Title
+			}
+			prepared.Input = string(repair.Input)
+			input, err = parseToolCallInput(prepared, modelTools)
+		}
+	}
+	if err != nil {
+		return part, originalInput, err
+	}
+	if refine := cfg.refineToolInput[prepared.ToolName]; refine != nil && ctx.Err() == nil {
+		refined, refineErr := refine(ctx, bytes.Clone(input))
+		if refineErr == nil && ctx.Err() == nil && !bytes.Equal(input, refined) {
+			if !json.Valid(refined) {
+				refineErr = errors.New("invalid JSON")
+			} else {
+				refineErr = validateParsedToolInput(prepared.ToolName, refined, cfg.tools[prepared.ToolName])
+			}
+		}
+		if refineErr != nil {
+			return part, originalInput, fmt.Errorf("refining input for tool %q: %w", prepared.ToolName, refineErr)
+		}
+		input = refined
+	}
+	return prepared, input, nil
+}
+
+func parseToolCallInput(part provider.StreamPart, tools ToolSet) (json.RawMessage, error) {
+	tool, exists := tools[part.ToolName]
+	unavailable := !exists && !part.ProviderExecuted
+	input := json.RawMessage(part.Input)
+	if !unavailable && strings.TrimSpace(part.Input) == "" {
+		input = json.RawMessage(`{}`)
+	}
+	validJSON := json.Valid(input)
+	if !validJSON {
+		input, _ = json.Marshal(part.Input)
+	}
+	if unavailable {
+		message := fmt.Sprintf("AI_NoSuchToolError: Model tried to call unavailable tool '%s'.", part.ToolName)
+		if tools == nil {
+			return input, errors.New(message + " No tools are available.")
+		}
+		return input, errors.New(message + " Available tools: " + strings.Join(orderedToolNames(tools, nil), ", ") + ".")
+	}
+	if !validJSON {
+		return input, fmt.Errorf("invalid JSON input for tool %q", part.ToolName)
+	}
+	return input, validateParsedToolInput(part.ToolName, input, tool)
+}
+
+func validateParsedToolInput(name string, input json.RawMessage, tool Tool) error {
+	if tool.InputSchema.Compiled() != nil {
+		if err := tool.InputSchema.Validate(input); err != nil {
+			return fmt.Errorf("invalid input for tool %s: %w", name, err)
+		}
+	}
+	if tool.ValidateInput != nil {
+		if err := tool.ValidateInput(input); err != nil {
+			return fmt.Errorf("invalid input for tool %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func awaitToolCallRepair(ctx context.Context, fn ToolCallRepairFunc, opts ToolCallRepairOptions) (*ToolCallRepairResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type outcome struct {
+		result *ToolCallRepairResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		result, err := fn(ctx, opts)
+		done <- outcome{result: result, err: err}
+	}()
+	select {
+	case result := <-done:
+		return result.result, result.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
