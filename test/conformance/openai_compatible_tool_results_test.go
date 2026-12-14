@@ -31,10 +31,11 @@ func TestOpenAICompatibleToolResults(t *testing.T) {
 	var fixtures struct {
 		ScalarOutputs []provider.ToolResultOutput
 		Cases         []struct {
-			Name   string
-			Modes  []string
-			Parts  []provider.ToolResultContentValue
-			Reject string
+			Name          string
+			Modes         []string
+			Parts         []provider.ToolResultContentValue
+			GoError       string
+			ResultOptions provider.ProviderOptions
 		}
 	}
 	require.NoError(t, json.Unmarshal(data, &fixtures))
@@ -52,9 +53,12 @@ func TestOpenAICompatibleToolResults(t *testing.T) {
 		multipart := provider.ToolResultPart("multi", "lookup", &provider.ToolResultOutput{
 			Type: provider.ToolOutputContent, Content: tc.Parts,
 		})
-		multipart.ProviderOptions = provider.BuildProviderOptions(provider.RawProviderOption{
-			Key: "openaiCompatible", Raw: json.RawMessage(`{"tag":"result"}`),
-		})
+		multipart.ProviderOptions = tc.ResultOptions
+		if multipart.ProviderOptions == nil {
+			multipart.ProviderOptions = provider.BuildProviderOptions(provider.RawProviderOption{
+				Key: "openaiCompatible", Raw: json.RawMessage(`{"tag":"result"}`),
+			})
+		}
 		results := []provider.ContentPart{multipart}
 		for j := range fixtures.ScalarOutputs {
 			results = append(results, provider.ToolResultPart(fmt.Sprintf("scalar-%d", j), "lookup", &fixtures.ScalarOutputs[j]))
@@ -82,9 +86,12 @@ func TestOpenAICompatibleToolResults(t *testing.T) {
 						name, body = "stream", want.Stream
 					}
 					t.Run(name, func(t *testing.T) {
-						rejected := mode == "enabled" && tc.Reject != ""
-						require.Equal(t, rejected, body == nil)
-						checkMultipartToolResultRequest(t, opts, mode, streaming, body)
+						var wantError string
+						if mode == "enabled" {
+							wantError = tc.GoError
+						}
+						require.Equal(t, wantError != "", body == nil)
+						checkMultipartToolResultRequest(t, opts, mode, streaming, body, wantError)
 					})
 				}
 			})
@@ -93,7 +100,7 @@ func TestOpenAICompatibleToolResults(t *testing.T) {
 	require.Len(t, expected, i)
 }
 
-func checkMultipartToolResultRequest(t *testing.T, opts provider.CallOptions, mode string, streaming bool, want *json.RawMessage) {
+func checkMultipartToolResultRequest(t *testing.T, opts provider.CallOptions, mode string, streaming bool, want *json.RawMessage, wantError string) {
 	t.Helper()
 	var requestBody []byte
 	requests := 0
@@ -128,8 +135,8 @@ func checkMultipartToolResultRequest(t *testing.T, opts provider.CallOptions, mo
 	} else {
 		_, err = model.DoGenerate(t.Context(), opts)
 	}
-	if want == nil {
-		require.Error(t, err)
+	if wantError != "" {
+		require.ErrorContains(t, err, wantError)
 		assert.Zero(t, requests, "conversion must fail before transport")
 		return
 	}

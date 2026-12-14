@@ -59,20 +59,25 @@ func sniffToolMediaType(data *provider.DataContent, topLevel string) (string, er
 	if err != nil {
 		return "", err
 	}
+	prefix := raw
 	if len(raw) > id3HeaderBytes && bytes.HasPrefix(raw, []byte("ID3")) {
 		offset := id3HeaderBytes + (int(raw[6]&0x7f)<<21 | int(raw[7]&0x7f)<<14 | int(raw[8]&0x7f)<<7 | int(raw[9]&0x7f))
 		raw, err = read(id3ScanBytes)
 		if err != nil {
 			return "", err
 		}
-		if topLevel == "image" {
-			raw = raw[min(len(raw), offset):]
+		prefix = raw[min(len(raw), offset):]
+	}
+	if topLevel == "image" {
+		return sniffToolImage(prefix), nil
+	}
+	if topLevel == "audio" && len(prefix) >= 2 && prefix[0] == 0xff {
+		switch prefix[1] {
+		case 0xf0, 0xf1, 0xf8, 0xf9:
+			return "audio/aac", nil
 		}
 	}
-	if topLevel != "image" {
-		return mediatype.Detect(raw, "", topLevel), nil
-	}
-	return sniffToolImage(raw), nil
+	return mediatype.Detect(raw, "", topLevel), nil
 }
 
 func sniffToolImage(raw []byte) string {

@@ -80,7 +80,8 @@ and denials are unaffected.
 
 Multipart results preserve part order and can include text, images, video,
 inline WAV or MP3 audio, inline PDFs and uploaded file references. References
-use the same provider namespace as user files. Audio and PDF URLs, including
+use the same provider namespace as user files. The adapter forwards supported
+URL strings as supplied. Audio and PDF URLs, including
 data URLs supplied as URLs, and custom parts fail before the request. Verify the
 part types you use against your server; offline request snapshots do not prove
 live acceptance.

@@ -19,7 +19,7 @@ type Mode = "default" | "disabled" | "enabled";
 type Rejection = "reference" | "unsupported";
 type RequestCases = {
   scalarOutputs: Exclude<LanguageModelV4ToolResultOutput, ContentOutput>[];
-  cases: { name: string; modes: Mode[]; parts: WirePart[]; reject?: Rejection }[];
+  cases: { name: string; modes: Mode[]; parts: WirePart[]; reject?: Rejection; resultOptions?: ContentPart["providerOptions"] }[];
 };
 
 function toContentPart(part: WirePart): ContentPart {
@@ -75,7 +75,7 @@ export async function generateOpenAICompatibleToolResults(): Promise<void> {
       {
         type: "tool-result", toolCallId: "multi", toolName: "lookup",
         output: { type: "content", value: tc.parts.map(toContentPart) },
-        providerOptions: { openaiCompatible: { tag: "result" } },
+        providerOptions: tc.resultOptions ?? { openaiCompatible: { tag: "result" } },
       },
       ...cases.scalarOutputs.map((output, i) => ({
         type: "tool-result" as const, toolCallId: `scalar-${i}`, toolName: "lookup", output,

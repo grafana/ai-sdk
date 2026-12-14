@@ -21,11 +21,12 @@
         {"type":"file","data":{"type":"data","data":"_9j_"},"mediaType":"image"},
         {"type":"file","data":{"type":"data","data":"PHN2Zz4="},"mediaType":"image/svg+xml;charset=utf-8"},
         {"type":"file","data":{"type":"url","url":"https://example.com/image.png"},"mediaType":"image/png"},
-        {"type":"file","data":{"type":"data","data":"AAAAEGZ0eXBpc29t"},"mediaType":"video/mp4"},
+        {"type":"file","data":{"type":"data","data":"AAAAEGZ0eXBpc29t"},"mediaType":"video/*"},
         {"type":"file","data":{"type":"url","url":"https://example.com/clip.mp4"},"mediaType":"video/mp4"},
-        {"type":"file","data":{"type":"data","data":"UklGRg=="},"mediaType":"audio/wav"},
+        {"type":"file","data":{"type":"data","data":"UklGRgAAAABXQVZF"},"mediaType":"audio"},
+        {"type":"file","data":{"type":"data","data":"SUQzBAAAAAAAAgAA//s="},"mediaType":"audio/*"},
         {"type":"file","data":{"type":"data","data":"SUQz"},"mediaType":"audio/mpeg"},
-        {"type":"file","data":{"type":"data","data":"JVBERg=="},"mediaType":"application/pdf"},
+        {"type":"file","data":{"type":"data","data":"JVBERg=="},"mediaType":"application"},
         {"type":"file","data":{"type":"data","data":"JVBERg=="},"mediaType":"application/pdf","filename":"report.pdf"},
         {"type":"file","data":{"type":"text","text":"Résumé: café, 日本語"},"mediaType":"text/plain","providerOptions":{"openaiCompatible":{"tag":"inline"}}},
         {"type":"file","data":{"type":"data","data":"aMOp"},"mediaType":"text/plain"},
@@ -39,8 +40,24 @@
       "parts": []
     },
     {
+      "name": "metadata-precedence",
+      "modes": ["enabled"],
+      "parts": [
+        {"type":"text","text":"original","providerOptions":{"openaiCompatible":{"text":"replacement"}}}
+      ]
+    },
+    {
+      "name": "result-metadata-precedence",
+      "modes": ["enabled"],
+      "resultOptions": {"openaiCompatible":{"tool_call_id":"replacement-id","content":"replacement-content"}},
+      "parts": [
+        {"type":"text","text":"original"}
+      ]
+    },
+    {
       "name": "custom",
       "modes": ["default","enabled"],
+      "goError": "unsupported tool content part",
       "reject": "unsupported",
       "parts": [
         {"type":"custom"}
@@ -49,6 +66,7 @@
     {
       "name": "missing-reference",
       "modes": ["enabled"],
+      "goError": "no file reference for provider \"custom-provider\"",
       "reject": "reference",
       "parts": [
         {"type":"file","data":{"type":"reference","reference":{"openai":"file-other","customProvider":"wrong"}},"mediaType":"image/png"}
@@ -56,7 +74,8 @@
     },
     {
       "name": "audio-url",
-      "modes": ["enabled"],
+      "modes": ["disabled","enabled"],
+      "goError": "audio file URL parts are not supported",
       "reject": "unsupported",
       "parts": [
         {"type":"file","data":{"type":"url","url":"https://example.com/clip.wav"},"mediaType":"audio/wav"}
@@ -65,14 +84,25 @@
     {
       "name": "pdf-data-url",
       "modes": ["enabled"],
+      "goError": "PDF file URL parts are not supported",
       "reject": "unsupported",
       "parts": [
         {"type":"file","data":{"type":"url","url":"data:application/pdf;base64,JVBERg=="},"mediaType":"application/pdf"}
       ]
     },
     {
+      "name": "adts-aac",
+      "modes": ["enabled"],
+      "goError": "unsupported audio media type \"audio/aac\"",
+      "reject": "unsupported",
+      "parts": [
+        {"type":"file","data":{"type":"data","data":"//E="},"mediaType":"audio/*"}
+      ]
+    },
+    {
       "name": "unsupported-audio",
       "modes": ["enabled"],
+      "goError": "unsupported audio media type \"audio/ogg\"",
       "reject": "unsupported",
       "parts": [
         {"type":"file","data":{"type":"data","data":"T2dnUw=="},"mediaType":"audio/ogg"}
@@ -81,6 +111,7 @@
     {
       "name": "non-pdf",
       "modes": ["enabled"],
+      "goError": "unsupported file media type \"application/zip\"",
       "reject": "unsupported",
       "parts": [
         {"type":"file","data":{"type":"data","data":"UEsDBA=="},"mediaType":"application/zip"}
@@ -89,6 +120,7 @@
     {
       "name": "non-text-inline",
       "modes": ["enabled"],
+      "goError": "inline text file parts are not supported",
       "reject": "unsupported",
       "parts": [
         {"type":"file","data":{"type":"text","text":"not an image"},"mediaType":"image/png"}
@@ -97,6 +129,7 @@
     {
       "name": "unrecognized-image-subtype",
       "modes": ["enabled"],
+      "goError": "could not be auto-detected",
       "reject": "unsupported",
       "parts": [
         {"type":"file","data":{"type":"data","data":"R0lG"},"mediaType":"image"}
@@ -105,6 +138,7 @@
     {
       "name": "unknown-media",
       "modes": ["enabled"],
+      "goError": "unsupported file media type \"model/gltf+json\"",
       "reject": "unsupported",
       "parts": [
         {"type":"file","data":{"type":"data","data":"e30="},"mediaType":"model/gltf+json"}

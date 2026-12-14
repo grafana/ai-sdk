@@ -11,4 +11,4 @@
 
 ## 3. Verification
 
-- [ ] 3.1 Validate the OpenSpec change and run the affected Go build, vet, lint, standalone tests, and parity checks.
+- [x] 3.1 Validate the OpenSpec change and run the affected Go build, vet, lint, standalone tests, and parity checks.
