@@ -220,3 +220,12 @@ Serializing a stream part SHALL emit `warnings` on `stream-start`, as an empty a
 - **WHEN** a source stream part is serialized
 - **THEN** nonempty metadata on its nested source SHALL replace flat provider metadata without validating the discarded value; otherwise flat provider metadata SHALL be used
 - **AND** malformed selected metadata SHALL fail encoding
+
+### Requirement: Payload-free provider ping
+
+A streaming model SHALL be able to emit a `ping` part as a transient keep-alive, distinct from raw capture and model output.
+
+#### Scenario: Encode a provider ping
+
+- **WHEN** a provider emits a ping
+- **THEN** its V4 JSON representation SHALL be `{"type":"ping"}`
