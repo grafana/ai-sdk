@@ -15,6 +15,7 @@ The OpenAI Responses adapter, also used by Mantle, suppresses its EOF finish wit
 - Default each provider's accumulated finish reason to `interrupted`. An explicit terminal response or provider exception sets the actual reason; a frame decode failure still follows the transport error path. This avoids inventing a terminal provider event or treating an incomplete frame as a clean EOF.
 - Use the existing finish flush. It preserves metadata and usage even when completion never arrives, and does not promote incomplete input into a call.
 - Native adapters use the existing interruption-aware lifecycle validation, which permits only otherwise valid interrupted finishes to leave open blocks. Both adapters then emit their existing upstream-failure error without fabricating a completion. Invalid finishes, unfinished tool previews, and actual decoder errors keep their existing error paths.
+- Response inspection still runs on an otherwise valid provider finish before adapter encoding. Extension observation records the provider lifecycle, not the native adapter's error projection; that observation policy is unchanged.
 - Exercise synthetic HTTP and Smithy-frame cases in focused tests because cutoff scenarios lack matching imported or recorded provider inputs. Verify the provider-to-UI path with the pinned TypeScript parser.
 
 ## Risks / Trade-offs

@@ -526,7 +526,9 @@ report a valid interrupted finish as an upstream failure, with or without open
 blocks, and do not send a success terminator. Other finishes with open blocks
 remain invalid. Extension inspection and observation use the same call policy
 as the shared lifecycle validator. A finish rejected by that validator is not
-inspected; adapter-specific representation checks still run separately.
+inspected; adapter-specific representation checks still run separately. A
+valid interruption can reach a response inspector even when the native
+adapter ultimately reports it as an upstream failure.
 
 ProviderWire also forwards a text block that a provider leaves open when it
 starts another one with a new ID, as the pinned Bedrock provider does for its

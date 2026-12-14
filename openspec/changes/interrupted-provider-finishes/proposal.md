@@ -17,6 +17,7 @@ A clean transport close without a provider completion signal can leave usable ou
 
 - `openai-responses-provider`: Define finish behavior for Responses streams that end without a terminal event.
 - `bedrock-provider`: Report a clean frame-boundary EOF before `messageStop` as interrupted, not a retryable decode error.
+- `gateway-execution-runtime`: Treat an otherwise valid interruption as a valid provider finish for both native adapters as well as ProviderWire.
 - `gateway-openai-chat-completions-adapter` and `gateway-anthropic-messages-adapter`: Distinguish valid interruptions from invalid output without adding a new native finish representation.
 
 ## Impact
