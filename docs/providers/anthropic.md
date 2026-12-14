@@ -147,6 +147,24 @@ choice all fail at the API. The provider rewrites them instead: root reasoning
 tool choice is sent as `auto` with an `unsupported` warning. Tell the model in
 the prompt to call the tool, and check the result for the tool call.
 
+Claude Opus 5.5, Fable 5.1, and Fable 5.2 also reject disabled and budget-based
+thinking and forced tool choice. They do not support sampling parameters. Use
+effort instead of a thinking budget; portable reasoning `none` uses low effort
+rather than disabling thinking.
+
+### Computer toolset
+
+On the direct Anthropic API, declare `anthropic.computer_toolset_20260801` as a
+provider tool with an application-chosen name. In its `configs` argument you
+can disable individual members with `enabled: false` or defer loading them with
+`deferLoading: true`. Tool calls use your application name and identify the
+provider-selected member in the input's `action` field. Use automatic tool
+choice with the toolset.
+
+The provider translates tool calls and results but does not operate a computer.
+Your application controls whether and how it executes each action. This
+toolset is not supported by the Bedrock Converse adapter.
+
 Anthropic-specific options also cover effort, beta features, remote MCP servers,
 containers, task budgets, and tool streaming. Enable only options supported by
 the chosen model. Large-default-output unary calls need a context deadline or

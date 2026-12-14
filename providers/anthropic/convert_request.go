@@ -369,13 +369,13 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 			for _, msg := range block.messages {
 				switch msg.Role {
 				case provider.RoleUser:
-					converted, err := convertUserContent(v, msg.Content, msg.ProviderOptions, &p.Betas, &warnings)
+					converted, err := convertUserContent(v, mapping, msg.Content, msg.ProviderOptions, &p.Betas, &warnings)
 					if err != nil {
 						return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, err
 					}
 					content = append(content, converted...)
 				case provider.RoleTool:
-					converted, err := convertToolContent(v, msg.Content, msg.ProviderOptions, &p.Betas, &warnings)
+					converted, err := convertToolContent(v, mapping, msg.Content, msg.ProviderOptions, &p.Betas, &warnings)
 					if err != nil {
 						return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, err
 					}
@@ -571,6 +571,12 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 			}
 		}
 		applyDisableParallelToolUse(&p, anthropicOpts.DisableParallelToolUse, len(p.Tools) > 0)
+	}
+	for _, tool := range p.Tools {
+		if tool.OfComputerToolset20260801 != nil {
+			mapping.preparedComputerToolset = tool.OfComputerToolset20260801
+			break
+		}
 	}
 	br.markCodeExecutionDynamic = hasDynamicFilteringWebToolWithoutCodeExecution(p.Tools)
 	if len(p.Tools) > 0 {
@@ -877,6 +883,7 @@ func moveToolUseBlocksToEnd(content []anthropic.BetaContentBlockParamUnion) []an
 // upstream line 319).
 func convertUserContent(
 	v *cacheControlValidator,
+	mapping toolNameMapping,
 	parts []provider.ContentPart,
 	msgOpts provider.ProviderOptions,
 	betas *[]anthropic.AnthropicBeta,
@@ -946,7 +953,7 @@ func convertUserContent(
 		case provider.ContentPartTypeToolResult:
 			cc := v.resolveToolResultCacheControl(p, msgOpts, isLast)
 			var err error
-			blocks, err = appendToolResultBlock(blocks, p, cc, betas, warnings)
+			blocks, err = appendToolResultBlock(blocks, p, cc, betas, warnings, mapping.toolsetForPart(p))
 			if err != nil {
 				return nil, err
 			}
@@ -1266,6 +1273,15 @@ func convertAssistantContent(v *cacheControlValidator, mapping toolNameMapping, 
 					Name:         mapping.toProviderToolName(p.ToolName),
 					Input:        toAnthropicToolInput(p.Input),
 					CacheControl: cc,
+				}
+				if toolsetName := mapping.toolsetForPart(p); toolsetName != "" {
+					block.ToolsetName = anthropic.String(toolsetName)
+					if action, ok := toolsetReplayAction(block.Input); ok {
+						block.Name = action
+					} else {
+						block.Name = toolsetName
+						*warnings = append(*warnings, provider.Warning{Type: provider.WarnOther, Message: fmt.Sprintf("toolset tool call for tool %s is missing the action", p.ToolName)})
+					}
 				}
 				if caller, ok := extractCallerMetadata(p.ProviderOptions); ok {
 					block.Caller = caller
@@ -2074,7 +2090,7 @@ func toolOutputTypeLabel(output *provider.ToolResultOutput) string {
 	return string(output.Type)
 }
 
-func convertToolContent(v *cacheControlValidator, parts []provider.ContentPart, msgOpts provider.ProviderOptions, betas *[]anthropic.AnthropicBeta, warnings *[]provider.Warning) ([]anthropic.BetaContentBlockParamUnion, error) {
+func convertToolContent(v *cacheControlValidator, mapping toolNameMapping, parts []provider.ContentPart, msgOpts provider.ProviderOptions, betas *[]anthropic.AnthropicBeta, warnings *[]provider.Warning) ([]anthropic.BetaContentBlockParamUnion, error) {
 	var blocks []anthropic.BetaContentBlockParamUnion
 	for i, p := range parts {
 		isLast := i == len(parts)-1
@@ -2082,7 +2098,7 @@ func convertToolContent(v *cacheControlValidator, parts []provider.ContentPart, 
 		case provider.ContentPartTypeToolResult:
 			cc := v.resolveToolResultCacheControl(p, msgOpts, isLast)
 			var err error
-			blocks, err = appendToolResultBlock(blocks, p, cc, betas, warnings)
+			blocks, err = appendToolResultBlock(blocks, p, cc, betas, warnings, mapping.toolsetForPart(p))
 			if err != nil {
 				return nil, err
 			}
@@ -2111,6 +2127,7 @@ func appendToolResultBlock(
 	cc anthropic.BetaCacheControlEphemeralParam,
 	betas *[]anthropic.AnthropicBeta,
 	warnings *[]provider.Warning,
+	toolsetName string,
 ) ([]anthropic.BetaContentBlockParamUnion, error) {
 	content, err := serializeToolOutput(p.Output, betas, warnings)
 	if err != nil {
@@ -2120,6 +2137,9 @@ func appendToolResultBlock(
 		ToolUseID:    p.ToolCallID,
 		Content:      content,
 		CacheControl: cc,
+	}
+	if toolsetName != "" {
+		result.ToolsetName = anthropic.String(toolsetName)
 	}
 	// Mirrors upstream `convert-to-anthropic-prompt.ts:471-474`: set
 	// is_error: true when the tool output is an error variant; otherwise
@@ -2433,7 +2453,7 @@ func convertToolsWithStrictTools(v *cacheControlValidator, tools []provider.Tool
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			if param.GetName() == nil {
+			if param.GetName() == nil && param.OfComputerToolset20260801 == nil {
 				warnings = append(warnings, provider.Warning{
 					Type:    provider.WarnUnsupported,
 					Feature: fmt.Sprintf("provider tool %s", t.ID),
@@ -2571,6 +2591,13 @@ func convertProviderTool(t provider.Tool) (anthropic.BetaToolUnionParam, []strin
 		return anthropic.BetaToolUnionParam{
 			OfCodeExecutionTool20260120: &anthropic.BetaCodeExecutionTool20260120Param{},
 		}, nil, nil
+
+	case computerToolsetID:
+		tool, err := prepareComputerToolset(t.Args)
+		if err != nil {
+			return anthropic.BetaToolUnionParam{}, nil, err
+		}
+		return anthropic.BetaToolUnionParam{OfComputerToolset20260801: tool}, nil, nil
 
 	case "anthropic.computer_20241022":
 		param := &anthropic.BetaToolComputerUse20241022Param{}

@@ -106,7 +106,7 @@ func convertResponse(msg *anthropic.BetaMessage, mapping toolNameMapping, usesJs
 				}
 			}
 		case "tool_use":
-			if usesJsonResponseTool && block.Name == jsonResponseToolName {
+			if usesJsonResponseTool && block.Name == jsonResponseToolName && !block.JSON.ToolsetName.Valid() {
 				isJsonResponseFromTool = true
 				inputJSON, err := json.Marshal(block.Input)
 				if err != nil {
@@ -124,12 +124,8 @@ func convertResponse(msg *anthropic.BetaMessage, mapping toolNameMapping, usesJs
 				ToolName:   block.Name,
 				Input:      block.Input,
 			}
-			if block.Caller.Type != "" {
-				callerMeta, err := marshalCallerMetadata(block.Caller.Type, block.Caller.ToolID)
-				if err != nil {
-					return nil, err
-				}
-				part.ProviderMetadata = callerMeta
+			if err := convertClientToolCall(mapping, block.AsToolUse(), &part); err != nil {
+				return nil, err
 			}
 			content = append(content, part)
 		case "thinking":
@@ -558,21 +554,47 @@ func isContinuationStopReason(reason string) bool {
 	return reason == string(anthropic.BetaStopReasonToolUse) || reason == string(anthropic.BetaStopReasonPauseTurn)
 }
 
+func convertClientToolCall(mapping toolNameMapping, block anthropic.BetaToolUseBlock, part *provider.GenerateContentPart) error {
+	if block.JSON.ToolsetName.Valid() {
+		name, err := mapping.resolveComputerToolsetMember(block.ToolsetName, block.Name)
+		if err != nil {
+			return err
+		}
+		input, err := computerToolsetInput(block.Name, json.RawMessage(block.JSON.Input.Raw()))
+		if err != nil {
+			return err
+		}
+		part.ToolName, part.Input = name, input
+	}
+	var err error
+	part.ProviderMetadata, err = marshalToolCallMetadata(block.Caller.Type, block.Caller.ToolID, block.ToolsetName)
+	return err
+}
+
 func marshalCallerMetadata(callerType, callerToolID string) (provider.ProviderMetadata, error) {
-	if callerType == "" {
+	return marshalToolCallMetadata(callerType, callerToolID, "")
+}
+
+func marshalToolCallMetadata(callerType, callerToolID, toolsetName string) (provider.ProviderMetadata, error) {
+	if callerType == "" && toolsetName == "" {
 		return nil, nil
 	}
-	caller := map[string]string{"type": callerType}
-	if callerToolID != "" {
-		caller["toolId"] = callerToolID
+	metadata := make(map[string]any, 2)
+	if callerType != "" {
+		caller := map[string]string{"type": callerType}
+		if callerToolID != "" {
+			caller["toolId"] = callerToolID
+		}
+		metadata["caller"] = caller
 	}
-	callerJSON, err := json.Marshal(map[string]any{"caller": caller})
+	if toolsetName != "" {
+		metadata["toolsetName"] = toolsetName
+	}
+	raw, err := json.Marshal(metadata)
 	if err != nil {
-		return nil, fmt.Errorf("marshaling caller metadata: %w", err)
+		return nil, fmt.Errorf("marshaling tool call metadata: %w", err)
 	}
-	return provider.ProviderMetadata{
-		"anthropic": callerJSON,
-	}, nil
+	return provider.ProviderMetadata{"anthropic": raw}, nil
 }
 
 func mapFinishReason(reason anthropic.BetaStopReason) provider.FinishReason {

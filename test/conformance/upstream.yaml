@@ -64,6 +64,13 @@ knownGaps:
       zero. Synthetic HTTP generation and streaming tests cover this policy;
       existing imported compaction fixtures contain no cache activity, so live
       cached-compaction conformance is not claimed.
+  - id: claude-adaptive-only-model-acceptance
+    surface: provider-anthropic
+    status: gap
+    description: Opus 5.5, Fable 5.1 and Fable 5.2 request handling on direct
+      Anthropic and Bedrock Converse is verified offline. Anthropic Messages
+      computer toolset coverage uses synthetic HTTP tests and schema-parsed UI
+      streams with the pinned TypeScript SDK, not live toolset acceptance.
   - id: anthropic-explicit-configuration
     surface: provider-anthropic
     status: intentional-deviation

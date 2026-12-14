@@ -167,7 +167,7 @@ func TestBuildRequest_PortableNoneWithOtherFamilyConfig(t *testing.T) {
 	}
 }
 
-func TestBuildRequest_DeferredClaudeReasoningUnchanged(t *testing.T) {
+func TestBuildRequest_AdaptiveOnlyClaudeReasoning(t *testing.T) {
 	for _, modelID := range []string{
 		"global.anthropic.claude-fable-5-1",
 		"us.anthropic.claude-fable-5-2-v1:0",
@@ -176,25 +176,35 @@ func TestBuildRequest_DeferredClaudeReasoningUnchanged(t *testing.T) {
 		t.Run(modelID, func(t *testing.T) {
 			opts := provider.CallOptions{Prompt: []provider.Message{provider.UserText("hi")}, Reasoning: provider.ReasoningNone}
 			req, warnings, _ := mustBuildRequest(t, modelID, opts)
-			assert.Empty(t, req.AdditionalModelRequestFields)
-			assert.Empty(t, warnings)
+			assert.Equal(t, map[string]any{
+				"thinking":      map[string]any{"type": "adaptive"},
+				"output_config": map[string]any{"effort": "low"},
+			}, req.AdditionalModelRequestFields)
+			require.Len(t, warnings, 1)
+			assert.Equal(t, provider.WarnCompatibility, warnings[0].Type)
+			assert.Equal(t, "reasoning", warnings[0].Feature)
 
 			opts.Reasoning = provider.ReasoningProviderDefault
 			opts.ProviderOptions = provider.BuildProviderOptions(BedrockOptions{
 				ReasoningConfig: &ReasoningConfig{Type: "disabled", MaxReasoningEffort: "max"},
 			})
 			req, warnings, _ = mustBuildRequest(t, modelID, opts)
-			assert.Equal(t, map[string]any{"output_config": map[string]any{"effort": "max"}}, req.AdditionalModelRequestFields)
-			assert.Empty(t, warnings)
+			assert.Equal(t, map[string]any{
+				"thinking":      map[string]any{"type": "adaptive"},
+				"output_config": map[string]any{"effort": "max"},
+			}, req.AdditionalModelRequestFields)
+			require.Len(t, warnings, 1)
+			assert.Equal(t, provider.WarnUnsupported, warnings[0].Type)
+			assert.Equal(t, "providerOptions.amazonBedrock.reasoningConfig", warnings[0].Feature)
 
 			opts.Reasoning = provider.ReasoningXHigh
 			opts.ProviderOptions = nil
 			req, warnings, _ = mustBuildRequest(t, modelID, opts)
 			assert.Equal(t, map[string]any{
 				"thinking":      map[string]any{"type": "adaptive"},
-				"output_config": map[string]any{"effort": "max"},
+				"output_config": map[string]any{"effort": "xhigh"},
 			}, req.AdditionalModelRequestFields)
-			assert.Equal(t, []provider.Warning{{Type: provider.WarnCompatibility, Feature: "reasoning", Details: `reasoning "xhigh" is not directly supported by this model. mapped to effort "max".`}}, warnings)
+			assert.Empty(t, warnings)
 		})
 	}
 }
