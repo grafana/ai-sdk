@@ -9,7 +9,7 @@ A clean transport close without a provider completion signal can leave usable ou
 - OpenAI Responses, including Bedrock Mantle Responses, and Bedrock Converse emit `interrupted` on a clean close without a completion or error signal.
 - Partial output is preserved without promoting unfinished tool input to a tool call. Existing interrupted-step handling prevents local tool execution and follow-up steps.
 - Explicit completions, provider errors, and malformed Bedrock frames keep their distinct outcomes.
-- Native Gateway Chat Completions and Messages report a valid interruption as an upstream failure, not a successful finish or an internal lifecycle error.
+- Native Gateway Chat Completions and Messages report a cutoff as an upstream failure, not a successful finish or an internal lifecycle error. Messages can still project a healthy later segment if the interrupted segment left no open blocks.
 
 ## Capabilities
 

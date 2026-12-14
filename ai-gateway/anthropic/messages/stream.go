@@ -208,7 +208,7 @@ func (h *handler) serveStream(ctx context.Context, w http.ResponseWriter, call *
 			state.events.errorEvent(categoryStatus(execution.ClassifyStreamPart(part.APICallError)))
 			return
 		}
-		if part.Type == provider.PartFinish && part.FinishReason.Unified == provider.FinishReasonInterrupted {
+		if stream.LastPartAbandonedBlocks() {
 			state.events.errorEvent(http.StatusBadGateway)
 			return
 		}

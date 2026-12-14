@@ -431,6 +431,11 @@ func (s *Stream) Next() (provider.StreamPart, Wait) {
 	}
 }
 
+// LastPartAbandonedBlocks reports whether the last delivered finish abandoned open blocks.
+func (s *Stream) LastPartAbandonedBlocks() bool {
+	return s.validator.abandonedOpenBlocks
+}
+
 func (s *Stream) endForContext(err error) (provider.StreamPart, Wait) {
 	s.cancel()
 	if err == context.DeadlineExceeded {
