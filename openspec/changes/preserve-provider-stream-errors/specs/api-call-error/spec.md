@@ -17,7 +17,7 @@
   - `ResponseBody string` -- `json:"responseBody,omitempty"`
   - `IsRetryable bool` -- `json:"isRetryable"`
   - `Data json.RawMessage` -- `json:"data,omitempty"`
-  - Optional stream error details -- `json:"stream,omitempty"`
+  - `Stream *StreamErrorDetails` -- `json:"stream,omitempty"`
 
 #### Scenario: Field shape
 - **WHEN** the `APICallError` struct is inspected
@@ -106,12 +106,13 @@ The Anthropic provider SHALL wrap SDK API call failures in `*provider.APICallErr
 
 ### Requirement: Established stream error origin and provider evidence
 
-SDK consumers SHALL distinguish provider events, local decoding or validation failures, and stream transport failures. Accepted provider errors SHALL preserve message, optional provider type and code, meaningful status, retryability, and approved raw evidence. A producer SHALL explicitly signal fatal failures independent of error origin, retryability and mapped finish reason.
+`APICallError.Stream` SHALL distinguish provider events, local decoding or validation failures, and stream transport failures. For an accepted provider error it SHALL preserve message, optional provider type and string or numeric code, meaningful status, retryability, and approved raw evidence. These normalized details SHALL NOT override existing setup classification or Gateway projections.
 
 #### Scenario: Structured provider event with explicit metadata
 - **WHEN** an established stream emits an Anthropic-compatible error with `type`, a numeric `code`, a provider `data` value, and explicit status and retryability
 - **THEN** the SDK SHALL retain those fields, honor explicit retryability even when false, and NOT replace the code with the status
 - **AND** provider-domain JSON round-trip SHALL preserve the code as a number and distinguish absent metadata from present values
+- **AND** the stream-specific status and selected payload SHALL NOT overwrite the API call's existing classification or evidence fields
 
 #### Scenario: Payload is malformed or already typed
 - **WHEN** an event fails decoding or validation, or an already-typed error reaches orchestration

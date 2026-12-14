@@ -37,6 +37,23 @@ An observed error SHALL set the step's unified finish reason to `error` without 
 - **WHEN** a provider stream emits a recoverable event error and then a valid finish with reason `stop`
 - **THEN** the step finish reason SHALL be `stop`, with that finish's usage and metadata
 
+### Requirement: Cancellation skips the finish callback
+
+Matching upstream, which skips `onEnd` when aborted, cancellation SHALL call OnAbort with the completed steps and SHALL NOT call OnFinish, even when earlier steps completed. The StreamTextResult SHALL still retain those steps, their all-step projection and their total usage.
+
+#### Scenario: Cancellation during step startup
+
+- **WHEN** `PrepareStep` or provider `DoStream` returns an error and the operation context is canceled
+- **THEN** `StreamText` SHALL emit `StreamAbort` with the context cancellation cause and call `OnAbort` once
+- **AND** it SHALL NOT emit `StreamError` or `StreamFinish`, or call `OnError` or `OnFinish`
+- **AND** `GenerateText` SHALL return a nil result and the error from `PrepareStep` or from the existing `DoStream` retry path, even if the abort chunk contains a different context cause
+
+#### Scenario: Cancellation after a completed step
+
+- **WHEN** the context is canceled while a later step's provider stream is being read
+- **THEN** OnAbort SHALL receive the completed steps and OnFinish SHALL NOT be called
+- **AND** result accessors SHALL project the completed steps and TotalUsage SHALL aggregate their usage
+
 ### Requirement: Tool execution requires an allowed finish
 
 Local executable tools SHALL dispatch only after stop/tool-calls without an effective tool-choice violation or an unresolved stream failure. Existing provider events SHALL stay visible. Completed semantic failures and failed steps with an unresolved or fatal stream error SHALL bypass new local approval/execution and SHALL NOT continue. Other continuation SHALL require matching result/denial for every client call.

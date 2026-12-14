@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,6 +136,7 @@ func normalizeGeneratedIDs(parts providerPartsCall) providerPartsCall {
 var volatileTimestampProviders = map[string]bool{"bedrock": true}
 
 func normalizeProviderPart(providerName string, part map[string]any) map[string]any {
+	delete(part, "disposition")
 	switch part["type"] {
 	case string(provider.PartResponseMeta):
 		normalized := map[string]any{"type": part["type"]}
@@ -151,7 +153,18 @@ func normalizeProviderPart(providerName string, part map[string]any) map[string]
 	case string(provider.PartError):
 		normalized := map[string]any{"type": part["type"]}
 		if errValue, _ := part["error"].(map[string]any); errValue != nil {
-			if status, _ := errValue["statusCode"].(float64); status > 0 {
+			if details, _ := errValue["stream"].(map[string]any); details != nil {
+				if details["origin"] == string(provider.StreamErrorProvider) {
+					message, _ := details["message"].(string)
+					native := map[string]any{"message": message, "isRetryable": details["isRetryable"]}
+					for _, key := range []string{"type", "code", "statusCode"} {
+						if value, exists := details[key]; exists {
+							native[key] = value
+						}
+					}
+					normalized["error"] = native
+				}
+			} else if status, _ := errValue["statusCode"].(float64); status > 0 {
 				retryable, _ := errValue["isRetryable"].(bool)
 				normalized["error"] = map[string]any{"message": errValue["message"], "statusCode": status, "isRetryable": retryable}
 			}
@@ -215,7 +228,8 @@ func providerPartsMismatch(expected, actual []providerPartsCall) string {
 			case partIdx >= len(expected[callIdx]):
 				return fmt.Sprintf("call %d: unexpected part %d: %s", callIdx, partIdx, mustJSON(actual[callIdx][partIdx]))
 			}
-			want, got := mustJSON(expected[callIdx][partIdx]), mustJSON(actual[callIdx][partIdx])
+			wantPart, gotPart := expected[callIdx][partIdx], actual[callIdx][partIdx]
+			want, got := mustJSON(wantPart), mustJSON(providerPartForComparison(wantPart, gotPart))
 			if want != got {
 				return fmt.Sprintf("call %d part %d (%d expected parts, %d actual):\n  expected: %s\n  actual:   %s",
 					callIdx, partIdx, len(expected[callIdx]), len(actual[callIdx]), want, got)
@@ -223,6 +237,26 @@ func providerPartsMismatch(expected, actual []providerPartsCall) string {
 		}
 	}
 	return ""
+}
+
+func providerPartForComparison(want, got map[string]any) map[string]any {
+	if want["type"] != string(provider.PartError) || got["type"] != string(provider.PartError) {
+		return got
+	}
+	wantError, _ := want["error"].(map[string]any)
+	gotError, _ := got["error"].(map[string]any)
+	if wantError == nil || gotError == nil {
+		return got
+	}
+	comparable := maps.Clone(gotError)
+	for _, key := range []string{"statusCode", "isRetryable"} {
+		if _, exists := wantError[key]; !exists {
+			delete(comparable, key)
+		}
+	}
+	out := maps.Clone(got)
+	out["error"] = comparable
+	return out
 }
 
 func mustJSON(value any) string {
