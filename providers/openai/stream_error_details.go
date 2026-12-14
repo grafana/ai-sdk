@@ -45,6 +45,10 @@ func normalizedOpenAIStreamError(raw json.RawMessage, eventType string) (*provid
 	if err := json.Unmarshal(raw, &frame); err != nil {
 		return nil, fmt.Errorf("openai: decoding stream error event: %w", err)
 	}
+	var discriminator *string
+	if tag, present := frame["type"]; present && (json.Unmarshal(tag, &discriminator) != nil || discriminator == nil) {
+		return nil, errors.New("openai: invalid stream error event type")
+	}
 	if sequence := frame["sequence_number"]; len(sequence) != 0 {
 		var number *float64
 		if err := json.Unmarshal(sequence, &number); err != nil || number == nil {
@@ -56,14 +60,13 @@ func normalizedOpenAIStreamError(raw json.RawMessage, eventType string) (*provid
 	if eventType == "response.failed" {
 		return normalizedFailedResponse(frame["response"], selected)
 	}
-	var discriminator string
-	_ = json.Unmarshal(frame["type"], &discriminator)
+	tagged := discriminator != nil && *discriminator == "error"
 	keys := []string{"message", "type", "code", "param"}
 	if len(frame["error"]) != 0 && string(frame["error"]) != "null" {
 		var nested map[string]json.RawMessage
 		if json.Unmarshal(frame["error"], &nested) == nil && nested != nil {
 			if payload, wire, err := decodeOpenAIErrorPayload(nested, keys...); err == nil &&
-				(discriminator != "error" || payload.Type != nil) {
+				(!tagged || payload.Type != nil) {
 				selected["error"] = wire
 				return openAIEventDetails(payload, selected), nil
 			}

@@ -218,9 +218,6 @@ func drainResponseStream(items <-chan responseStreamItem) {
 }
 
 func wrapStreamTransportError(err error, requestBody responses.ResponseNewParams, response *http.Response, handedOff bool) error {
-	if errors.Is(err, streamrecover.ErrPanic) {
-		return streamrecover.Error()
-	}
 	var streamErr *ssestream.StreamError
 	if errors.As(err, &streamErr) {
 		if opts, ok := openAIStreamErrorOptions(streamErr.Event.Data, "error", requestBody, response); ok {

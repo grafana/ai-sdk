@@ -128,10 +128,49 @@ func TestDoStream_NativeFailedFinishEvidence(t *testing.T) {
 	}
 }
 
+func TestDoStream_MalformedErrorDiscriminatorIsNotProviderEvidence(t *testing.T) {
+	for _, discriminator := range []string{`42`, `null`} {
+		t.Run(discriminator, func(t *testing.T) {
+			const nested = `,"error":{"message":"busy","code":"429"}}` + "\n\n"
+			event := `data: {"type":` + discriminator + nested
+			startup, err := responseErrorTestModel(event).DoStream(t.Context(), provider.CallOptions{})
+			require.Nil(t, startup)
+			var api *provider.APICallError
+			require.ErrorAs(t, err, &api)
+			assert.Equal(t, 429, api.StatusCode)
+			assert.True(t, api.IsRetryable)
+			assert.Nil(t, api.Stream)
+
+			model := responseErrorTestModel(responseErrorTestOutput + event)
+			result, err := model.DoStream(t.Context(), provider.CallOptions{})
+			require.NoError(t, err)
+			var failures []provider.StreamPart
+			for part := range result.Stream {
+				if part.Type == provider.PartError {
+					failures = append(failures, part)
+				}
+			}
+			require.Len(t, failures, 1)
+			failure := failures[0]
+			require.NotNil(t, failure.APICallError)
+			require.NotNil(t, failure.APICallError.Stream)
+			assert.Equal(t, provider.StreamErrorDecode, failure.APICallError.Stream.Origin)
+			assert.Error(t, failure.APICallError.Unwrap())
+			assert.Empty(t, failure.APICallError.Stream.Data)
+			assert.False(t, failure.APICallError.Stream.IsRetryable)
+			assert.Equal(t, 429, failure.APICallError.StatusCode)
+			assert.True(t, failure.APICallError.IsRetryable)
+			assert.Equal(t, provider.StreamFatalFailure, failure.Disposition)
+		})
+	}
+}
+
 func TestNormalizedOpenAIStreamError_ValidatesNestedAndFlatUnion(t *testing.T) {
 	for _, raw := range []string{
 		`{"type":"error","sequence_number":2,"error":{"message":"busy","type":42,"code":"429"}}`,
 		`{"type":"err\u006fr","sequence_number":2,"error":{"message":"busy","code":"429"}}`,
+		`{"type":42,"error":{"message":"busy","code":"429"}}`,
+		`{"type":null,"error":{"message":"busy","code":"429"}}`,
 	} {
 		details, err := normalizedOpenAIStreamError(json.RawMessage(raw), "error")
 		assert.Nil(t, details)
@@ -143,4 +182,10 @@ func TestNormalizedOpenAIStreamError_ValidatesNestedAndFlatUnion(t *testing.T) {
 	assert.Equal(t, 429, details.StatusCode)
 	assert.Equal(t, "flat", details.Message)
 	assert.JSONEq(t, `{"type":"error","sequence_number":2,"message":"flat","code":"429"}`, string(details.Data))
+
+	legacy, err := normalizedOpenAIStreamError(json.RawMessage(`{"error":{"message":"busy","code":"429"}}`), "error")
+	require.NoError(t, err)
+	require.NotNil(t, legacy)
+	assert.Equal(t, provider.StreamErrorProvider, legacy.Origin)
+	assert.Equal(t, 429, legacy.StatusCode)
 }
