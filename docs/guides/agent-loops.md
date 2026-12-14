@@ -101,6 +101,18 @@ See [`CreateAgentUIStream`](https://pkg.go.dev/github.com/grafana/ai-sdk#CreateA
 and the [validation contract](../../openspec/specs/agent-tool-loop/spec.md#requirement-static-tool-schemas-use-pinned-agent-normalization-gates)
 for terminal-state rules.
 
+## Limit concurrent tool execution
+
+Set [`WithToolCallConcurrency`](https://pkg.go.dev/github.com/grafana/ai-sdk#WithToolCallConcurrency)
+to cap local tool work within each model step or when resuming approved calls.
+Use a limit of one for tools that must execute sequentially in model-call order,
+even if approval responses arrived out of order. Without a limit, local tool
+calls run concurrently and their outputs stream as the tools finish.
+
+Set the limit on a direct generation or on reusable agent settings. An agent
+call can override its configured limit. The cap applies per generation, not
+globally across requests or to provider-executed tools.
+
 ## Design bounded agents
 
 - Give every loop an explicit stop condition.
