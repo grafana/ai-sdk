@@ -166,6 +166,37 @@ func TestStreamError_FatalPrecedesLaterToolResultConversionFailure(t *testing.T)
 	assert.Equal(t, new(4), result.Usage().InputTokens.Total)
 }
 
+func TestStreamError_CancelDuringPartConversionDoesNotReportAnotherError(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fatal := provider.NewAPICallError(provider.APICallErrorOptions{Message: "fatal stream failure"})
+	m := streamErrorModel(
+		provider.StreamPart{Type: provider.PartError, Disposition: provider.StreamFatalFailure, APICallError: fatal},
+		provider.StreamPart{Type: provider.PartToolResult, ToolCallID: "call", ToolName: "tool", ProviderExecuted: true, Result: json.RawMessage(`42`)},
+	)
+	var events, callbacks []error
+	var aborted bool
+	result := StreamText(ctx, m, WithModelMessages(provider.UserText("hi")), WithTools(ToolSet{"tool": {
+		ToModelOutput: func(ToolOutputContext) (*provider.ToolResultOutput, error) {
+			cancel()
+			return nil, ctx.Err()
+		},
+	}}), OnError(func(err error) { callbacks = append(callbacks, err) }))
+	for part := range result.FullStream() {
+		switch p := part.(type) {
+		case StreamError:
+			events = append(events, p.Error)
+		case StreamAbort:
+			aborted = true
+		}
+	}
+	assert.Equal(t, []error{fatal}, events)
+	assert.Equal(t, []error{fatal}, callbacks)
+	assert.True(t, aborted)
+	assert.NoError(t, result.Err())
+	assert.ErrorIs(t, result.abortError(), context.Canceled)
+}
+
 func TestStreamError_RecoveredStepValidatesToolChoice(t *testing.T) {
 	failure := provider.NewAPICallError(provider.APICallErrorOptions{Message: "recovered event"})
 	m := streamErrorModel(

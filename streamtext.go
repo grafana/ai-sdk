@@ -1396,6 +1396,9 @@ loop:
 			r.reportStreamError(cfg, partErr)
 		}
 		if processingErr != nil {
+			if ctx.Err() != nil {
+				break loop
+			}
 			if fatalError == nil && nativeFailure == nil {
 				return step, stepStreamOutcome{hasOutput: hasOutput}, processingErr
 			}

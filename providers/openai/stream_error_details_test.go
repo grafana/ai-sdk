@@ -48,18 +48,29 @@ func TestDoStream_TaggedMalformedErrorBeforeAndAfterHandoff(t *testing.T) {
 func TestDoStream_NativeFailedFinishEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, errorJSON string
+		sequence        string
+		incomplete      string
 		origin          provider.StreamErrorOrigin
 		wantStatus      int
 		wantKind        provider.UnifiedFinishReason
 		wantDisposition provider.StreamDisposition
 	}{
-		{"empty native message", `{"message":"","code":"429"}`, provider.StreamErrorProvider, 429, provider.FinishReasonLength, provider.StreamNativeFailedFinish},
-		{"unknown fields do not classify stream event", `{"message":"busy","type":"insufficient_quota","extra":true}`, provider.StreamErrorProvider, 500, provider.FinishReasonLength, provider.StreamNativeFailedFinish},
-		{"malformed code", `{"message":"busy","code":{}}`, provider.StreamErrorDecode, 0, provider.FinishReasonError, ""},
-		{"no native error", `null`, "", 0, provider.FinishReasonLength, provider.StreamNativeFailedFinish},
+		{name: "empty native message", errorJSON: `{"message":"","code":"429"}`, origin: provider.StreamErrorProvider, wantStatus: 429, wantKind: provider.FinishReasonLength, wantDisposition: provider.StreamNativeFailedFinish},
+		{name: "unknown fields do not classify stream event", errorJSON: `{"message":"busy","type":"insufficient_quota","extra":true}`, origin: provider.StreamErrorProvider, wantStatus: 500, wantKind: provider.FinishReasonLength, wantDisposition: provider.StreamNativeFailedFinish},
+		{name: "malformed code", errorJSON: `{"message":"busy","code":{}}`, origin: provider.StreamErrorDecode, wantKind: provider.FinishReasonError},
+		{name: "no native error", errorJSON: `null`, wantKind: provider.FinishReasonLength, wantDisposition: provider.StreamNativeFailedFinish},
+		{name: "malformed sequence without native error", errorJSON: `null`, sequence: `"2"`, origin: provider.StreamErrorDecode, wantKind: provider.FinishReasonError},
+		{name: "malformed reason without native error", errorJSON: `null`, incomplete: `{"reason":42}`, origin: provider.StreamErrorDecode, wantKind: provider.FinishReasonError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			frame := `{"type":"response.failed","sequence_number":2,"response":{"id":"secret-id","error":` + tc.errorJSON + `,"incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}}}`
+			sequence, incomplete := tc.sequence, tc.incomplete
+			if sequence == "" {
+				sequence = "2"
+			}
+			if incomplete == "" {
+				incomplete = `{"reason":"max_output_tokens","hidden_field":"not selected"}`
+			}
+			frame := `{"type":"response.failed","sequence_number":` + sequence + `,"response":{"id":"secret-id","error":` + tc.errorJSON + `,"incomplete_details":` + incomplete + `,"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}}}`
 			model := responseErrorTestModel(responseErrorTestOutput + "data: " + frame + "\n\n")
 			result, err := model.DoStream(t.Context(), provider.CallOptions{})
 			require.NoError(t, err)
@@ -94,6 +105,7 @@ func TestDoStream_NativeFailedFinishEvidence(t *testing.T) {
 					assert.Equal(t, new("response.failed"), failures[0].Stream.Type)
 					assert.NotContains(t, string(failures[0].Stream.Data), "secret-id")
 					assert.NotContains(t, string(failures[0].Stream.Data), "insufficient_quota")
+					assert.NotContains(t, string(failures[0].Stream.Data), "hidden_field")
 				}
 			}
 			collected, err := aisdk.GenerateText(t.Context(), model, aisdk.WithModelMessages(provider.UserText("hi")))
@@ -110,8 +122,19 @@ func TestDoStream_NativeFailedFinishEvidence(t *testing.T) {
 	}
 }
 
-func TestNormalizedOpenAIStreamError_RejectsMalformedNestedDiscriminator(t *testing.T) {
-	details, err := normalizedOpenAIStreamError(json.RawMessage(`{"type":"error","sequence_number":2,"error":{"message":"busy","type":42,"code":"429"}}`), "error")
-	assert.Nil(t, details)
-	assert.Error(t, err)
+func TestNormalizedOpenAIStreamError_ValidatesNestedAndFlatUnion(t *testing.T) {
+	for _, raw := range []string{
+		`{"type":"error","sequence_number":2,"error":{"message":"busy","type":42,"code":"429"}}`,
+		`{"type":"err\u006fr","sequence_number":2,"error":{"message":"busy","code":"429"}}`,
+	} {
+		details, err := normalizedOpenAIStreamError(json.RawMessage(raw), "error")
+		assert.Nil(t, details)
+		assert.Error(t, err)
+	}
+	details, err := normalizedOpenAIStreamError(json.RawMessage(`{"type":"error","sequence_number":2,"error":{"message":"bad","type":42},"message":"flat","code":"429"}`), "error")
+	require.NoError(t, err)
+	assert.Equal(t, provider.StreamErrorProvider, details.Origin)
+	assert.Equal(t, 429, details.StatusCode)
+	assert.Equal(t, "flat", details.Message)
+	assert.JSONEq(t, `{"type":"error","sequence_number":2,"message":"flat","code":"429"}`, string(details.Data))
 }

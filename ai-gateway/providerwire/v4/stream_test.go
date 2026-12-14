@@ -1102,7 +1102,7 @@ func TestInvocation_StreamDiagnosticsPreservePublicProjection(t *testing.T) {
 		{"anthropic selected scalar data", `{"type":"error","error":{"message":"busy","type":"overloaded_error","code":"busy_code","data":"details-canary"}}`, "overloaded_error", `"busy_code"`, 529, 418, "overloaded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			serve := func(details *provider.StreamErrorDetails) errorResponse {
+			serve := func(details *provider.StreamErrorDetails) (errorResponse, []string) {
 				api := provider.NewAPICallError(provider.APICallErrorOptions{
 					Message: "busy", StatusCode: tc.status, Data: json.RawMessage(tc.envelope), Stream: details,
 				})
@@ -1127,13 +1127,16 @@ func TestInvocation_StreamDiagnosticsPreservePublicProjection(t *testing.T) {
 				require.Len(t, frames, 3)
 				var result errorResponse
 				require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(frames[1], "data: ")), &result))
-				return result
+				return result, frames
 			}
-			before := serve(nil)
-			after := serve(&provider.StreamErrorDetails{
+			before, beforeFrames := serve(nil)
+			after, afterFrames := serve(&provider.StreamErrorDetails{
 				Origin: provider.StreamErrorProvider, Message: "details-canary", Type: new(tc.nativeType),
 				Code: json.RawMessage(tc.nativeCode), StatusCode: tc.streamStatus, IsRetryable: true, Data: json.RawMessage(`"details-canary"`),
 			})
+			for i := range beforeFrames {
+				assert.JSONEq(t, strings.TrimPrefix(beforeFrames[i], "data: "), strings.TrimPrefix(afterFrames[i], "data: "))
+			}
 			assert.Equal(t, tc.code, after.Error.Code)
 			assert.Equal(t, before.Error.StatusCode, after.Error.StatusCode)
 			assert.Equal(t, before.Error.Retryable, after.Error.Retryable)
