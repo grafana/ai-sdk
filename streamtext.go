@@ -205,7 +205,11 @@ func (r *StreamTextResult) ToUIMessageStream(opts ...UIMessageStreamOption) <-ch
 		messageID := responseUIMessageID(cfg)
 		assembly := cfg.newCallbackAssembly(messageID)
 		invalidToolCallIDs := make(map[string]struct{})
+		var toolErrorWarning uiToolErrorWarning
 		for part := range r.consumeStream() {
+			if _, ok := part.(StreamStartStep); ok {
+				toolErrorWarning.startStep()
+			}
 			metadata := messageMetadataForPart(part, cfg)
 			var chunks []UIMessageChunk
 			if !isInvalidToolCallError(part, invalidToolCallIDs) {
@@ -227,6 +231,7 @@ func (r *StreamTextResult) ToUIMessageStream(opts ...UIMessageStreamOption) <-ch
 				if !shouldSendChunk(chunk, cfg) {
 					continue
 				}
+				toolErrorWarning.observe(part, chunk, cfg.onWarning)
 				assembly.beforeForward(chunk, cfg)
 				out <- chunk
 			}
@@ -234,6 +239,50 @@ func (r *StreamTextResult) ToUIMessageStream(opts ...UIMessageStreamOption) <-ch
 		assembly.finish(cfg)
 	}()
 	return out
+}
+
+type uiToolErrorWarning struct {
+	current *string
+	earlier *string
+	warned  bool
+}
+
+func (w *uiToolErrorWarning) startStep() {
+	if w.earlier == nil {
+		w.earlier = w.current
+	}
+	w.current = nil
+}
+
+func (w *uiToolErrorWarning) observe(part TextStreamPart, chunk UIMessageChunk, onWarning func(provider.Warning)) {
+	if onWarning == nil || w.warned {
+		return
+	}
+	if chunk.Type == ChunkReasoningStart && w.earlier != nil {
+		w.warned = true
+		onWarning(provider.Warning{
+			Type: provider.WarnOther,
+			Message: fmt.Sprintf(`The error text sent to the UI for tool call "%s" differs from the error text the model received, `, *w.earlier) +
+				"and reasoning from a later step was sent to the UI. " +
+				"Converting these UI messages back to model messages changes the tool result. " +
+				"Models that bind reasoning to the preceding messages (for example Anthropic models with preserved thinking) reject that history. " +
+				"See https://ai-sdk.dev/docs/ai-sdk-ui/chatbot-tool-usage#tool-error-text-and-message-history",
+		})
+		return
+	}
+	if w.current != nil || chunk.ProviderExecuted || (chunk.Type != ChunkToolInputError && chunk.Type != ChunkToolOutputError) {
+		return
+	}
+	var err error
+	switch p := part.(type) {
+	case StreamToolCall:
+		err = p.Error
+	case StreamToolError:
+		err = p.Error
+	}
+	if err != nil && chunk.ErrorText != err.Error() {
+		w.current = &chunk.ToolCallID
+	}
 }
 
 func responseUIMessageID(cfg uiMessageStreamConfig) string {
