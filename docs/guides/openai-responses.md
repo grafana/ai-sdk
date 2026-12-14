@@ -140,6 +140,9 @@ Limits of this support:
 - Only Anthropic models were run. OpenAI, Bedrock and OpenAI-compatible targets
   have codec and unit coverage but no Codex run. A reasoning item replayed to a
   different model, for example after a fallback, is dropped.
+- The Gateway cannot check a provider signature. A client that forges a
+  reasoning value naming the serving model reaches the provider, which rejects
+  it, and the response is a 424 `failed_dependency` instead of a client error.
 - The run is a manual check, not part of default CI. `mise run
   test-codex-responses` repeats it when you have the pinned Codex binary and a
   provider key.
