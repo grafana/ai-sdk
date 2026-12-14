@@ -138,6 +138,11 @@ Each error event SHALL be delivered in order to stream consumers and error callb
 - **AND** `Err()` and the collecting APIs SHALL return the first pending error, not an earlier recovered event's error
 - **AND** previously notified provider errors SHALL NOT be emitted a second time on finalization
 
+#### Scenario: A cleanup finish does not clear a confirmed native failure
+- **WHEN** a pending error is followed by a native failed finish and then a regular finish
+- **THEN** the final projection SHALL retain the later finish reason, but the invocation error SHALL remain the error associated with the native failed finish
+- **AND** no new local approvals, tool executions, or model calls SHALL occur
+
 #### Scenario: Native failed finish is not itself a new error event
 - **WHEN** a native failed finish has no accompanying error event, no outstanding earlier error, and no fatal processing failure
 - **THEN** this recovery policy SHALL NOT synthesize an invocation error or change the existing finish-only outcome
@@ -149,6 +154,7 @@ Each error event SHALL be delivered in order to stream consumers and error callb
 #### Scenario: Fatal local failure cannot recover through a cleanup finish
 - **WHEN** a pending provider error is followed by a reported fatal local processing error, then a finish
 - **THEN** `Err()` and the collecting APIs SHALL return the fatal error preserving its cause, and SHALL NOT authorize tool dispatch or another model call
+- **AND** a later local part conversion error SHALL NOT replace that fatal result
 
 #### Scenario: Cancellation precedes recovery
 - **WHEN** a pending error was reported and the caller cancels before the stream can recover

@@ -3,6 +3,7 @@ package aisdk
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -116,6 +117,7 @@ func TestStreamError_FailedStepDoesNotContinueWithResolvedTools(t *testing.T) {
 			Type: provider.PartFinish, Disposition: provider.StreamNativeFailedFinish,
 			FinishReason: &provider.FinishReason{Unified: provider.FinishReasonToolCalls},
 		},
+		provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}},
 	)
 	approvals, executions := 0, 0
 	result := StreamText(t.Context(), m, WithModelMessages(provider.UserText("hi")), WithStopWhen(StepCountIs(3)), WithTools(ToolSet{"tool": {
@@ -136,6 +138,32 @@ func TestStreamError_FailedStepDoesNotContinueWithResolvedTools(t *testing.T) {
 	assert.Zero(t, executions)
 	require.Len(t, result.Steps(), 1)
 	assert.Len(t, result.Steps()[0].ToolResults, 1)
+	assert.Equal(t, provider.FinishReasonStop, result.FinishReason().Unified)
+}
+
+func TestStreamError_FatalPrecedesLaterToolResultConversionFailure(t *testing.T) {
+	fatal := provider.NewAPICallError(provider.APICallErrorOptions{Message: "fatal stream failure"})
+	convertErr := errors.New("tool result conversion failed")
+	m := streamErrorModel(
+		provider.StreamPart{Type: provider.PartError, Disposition: provider.StreamFatalFailure, APICallError: fatal},
+		provider.StreamPart{Type: provider.PartToolResult, ToolCallID: "call", ToolName: "tool", ProviderExecuted: true, Result: json.RawMessage(`42`)},
+		provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}, Usage: &provider.Usage{InputTokens: provider.InputTokenUsage{Total: new(4)}}},
+	)
+	var events []error
+	result := StreamText(t.Context(), m, WithModelMessages(provider.UserText("hi")), WithTools(ToolSet{"tool": {
+		ToModelOutput: func(ToolOutputContext) (*provider.ToolResultOutput, error) { return nil, convertErr },
+	}}))
+	for event := range result.FullStream() {
+		if e, ok := event.(StreamError); ok {
+			events = append(events, e.Error)
+		}
+	}
+	require.Len(t, events, 2)
+	assert.Same(t, fatal, events[0])
+	assert.ErrorIs(t, events[1], convertErr)
+	assert.Same(t, fatal, result.Err())
+	require.Len(t, result.Steps(), 1)
+	assert.Equal(t, new(4), result.Usage().InputTokens.Total)
 }
 
 func TestStreamError_RecoveredStepValidatesToolChoice(t *testing.T) {

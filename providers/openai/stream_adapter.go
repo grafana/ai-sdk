@@ -275,21 +275,24 @@ func (a *streamAdapter) handleEvent(event responses.ResponseStreamEventUnion, ch
 		a.recordFinish(e.Response)
 
 	case responses.ResponseFailedEvent:
-		if !a.encounteredStreamError {
-			if apiErr := openAIStreamEventError(event, a.requestBody, a.response); apiErr != nil {
-				a.encounteredStreamError = true
-				ch <- provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
-			}
+		apiErr, valid := lateOpenAIStreamEventError(event, a.requestBody, a.response)
+		if !valid {
+			a.recordStreamError("")
+			ch <- provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
+			break
+		}
+		if !a.encounteredStreamError && apiErr != nil {
+			a.encounteredStreamError = true
+			ch <- provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
 		}
 		a.recordFailedFinish(e.Response)
 
 	case responses.ResponseErrorEvent:
-		a.recordStreamError("error")
-		apiErr := openAIStreamEventError(event, a.requestBody, a.response)
-		if apiErr == nil {
-			apiErr = provider.NewAPICallError(provider.APICallErrorOptions{
-				Message: e.Message, Stream: &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode},
-			})
+		apiErr, valid := lateOpenAIStreamEventError(event, a.requestBody, a.response)
+		if valid {
+			a.recordStreamError("error")
+		} else {
+			a.recordStreamError("")
 		}
 		ch <- provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
 

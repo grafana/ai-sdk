@@ -161,10 +161,14 @@ func TestOpenAIStreamRawError_QuotaMatching(t *testing.T) {
 			assert.Contains(t, err.Message, "busy")
 			assert.Equal(t, tc.raw, err.ResponseBody)
 			assert.Equal(t, tc.raw, string(err.Data))
-			require.NotNil(t, err.Stream)
-			assert.Equal(t, json.RawMessage(tc.code), err.Stream.Code)
-			assert.Equal(t, status, err.Stream.StatusCode)
-			assert.Equal(t, !tc.override, err.Stream.IsRetryable)
+			assert.Nil(t, err.Stream)
+			eventType := unmarshalEvent(t, tc.raw).Type
+			details, detailErr := normalizedOpenAIStreamError(json.RawMessage(tc.raw), eventType)
+			require.NoError(t, detailErr)
+			require.NotNil(t, details)
+			assert.Equal(t, json.RawMessage(tc.code), details.Code)
+			assert.Equal(t, status, details.StatusCode)
+			assert.Equal(t, !tc.override, details.IsRetryable)
 		})
 	}
 }

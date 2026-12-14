@@ -53,6 +53,16 @@ func (p Payload) Details(data json.RawMessage, status int, retryable *bool) *pro
 	}
 }
 
+func SelectFields(fields map[string]json.RawMessage, keys ...string) map[string]json.RawMessage {
+	selected := make(map[string]json.RawMessage, len(keys))
+	for _, key := range keys {
+		if value, exists := fields[key]; exists {
+			selected[key] = value
+		}
+	}
+	return selected
+}
+
 func codeStatus(code json.RawMessage) int {
 	if len(code) == 0 {
 		return 0

@@ -1107,9 +1107,13 @@ func TestInvocation_StreamDiagnosticsPreservePublicProjection(t *testing.T) {
 					Message: "busy", StatusCode: tc.status, Data: json.RawMessage(tc.envelope), Stream: details,
 				})
 				first := &recordingModel{stream: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+					failure := provider.StreamPart{Type: provider.PartError, APICallError: api}
 					finish := finishPart()
-					finish.Disposition = provider.StreamNativeFailedFinish
-					return &provider.StreamResult{Stream: makeStream(provider.StreamPart{Type: provider.PartError, APICallError: api}, finish)}, nil
+					if details != nil {
+						failure.Disposition = provider.StreamFatalFailure
+						finish.Disposition = provider.StreamNativeFailedFinish
+					}
+					return &provider.StreamResult{Stream: makeStream(failure, finish)}, nil
 				}}
 				second := &recordingModel{}
 				response := invocationHarness(t, testLimits(), first, second).serve(streamRequest(`{"prompt":[]}`))

@@ -201,13 +201,19 @@ func decodeStreamError(data []byte, endpoint string, requestBody []byte, headers
 	if json.Unmarshal(raw, &legacy) == nil && legacy.Message != "" {
 		opts.Message = "openai: " + legacy.Message
 	}
-	var payload streamerror.Payload
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
 		opts.Cause = err
-	} else if !payload.Valid() {
-		opts.Cause = errors.New("openai: invalid stream error payload")
 	} else {
-		opts.Stream = payload.Details(raw, 0, nil)
+		selected, _ := json.Marshal(streamerror.SelectFields(fields, "message", "type", "code", "param"))
+		var payload streamerror.Payload
+		if err := json.Unmarshal(selected, &payload); err != nil {
+			opts.Cause = err
+		} else if !payload.Valid() {
+			opts.Cause = errors.New("openai: invalid stream error payload")
+		} else {
+			opts.Stream = payload.Details(selected, 0, nil)
+		}
 	}
 	if opts.Cause != nil {
 		opts.Stream = &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode}

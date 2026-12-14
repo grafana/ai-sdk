@@ -934,7 +934,7 @@ func (r *StreamTextResult) processStep(
 	var completed bool
 	var terminated bool
 	var hasOutput bool
-	var pendingError, fatalError error
+	var pendingError, nativeFailure, fatalError error
 	withholdToolParts := cfg.toolChoice.Type == provider.ToolChoiceNone
 	var sawWithheldToolCall bool
 	toolNameByID := make(map[string]string)
@@ -1034,6 +1034,7 @@ loop:
 			part.ID = remapStreamPartID(part, reasoningPartIDs, r.usedReasoningIDs, cfg)
 		}
 
+		var processingErr error
 		switch part.Type {
 		case provider.PartTextStart:
 			responseTextIndex[part.ID] = len(step.responseContent)
@@ -1212,7 +1213,8 @@ loop:
 
 		case provider.PartToolResult:
 			if err := r.handleToolResult(part, &step, cfg, providerResultTools); err != nil {
-				return step, stepStreamOutcome{hasOutput: hasOutput}, err
+				processingErr = err
+				break
 			}
 			preliminary := part.Preliminary != nil && *part.Preliminary
 			if !preliminary && len(step.toolOutcomes) > 0 {
@@ -1259,7 +1261,8 @@ loop:
 		case provider.PartFile:
 			gf, err := resolveGeneratedFile(ctx, part.Data, part.MediaType)
 			if err != nil {
-				return step, stepStreamOutcome{hasOutput: hasOutput}, err
+				processingErr = err
+				break
 			}
 			step.Files = append(step.Files, gf)
 			step.responseContent = append(step.responseContent, provider.ContentPart{
@@ -1275,7 +1278,8 @@ loop:
 		case provider.PartReasoningFile:
 			gf, err := resolveGeneratedFile(ctx, part.Data, part.MediaType)
 			if err != nil {
-				return step, stepStreamOutcome{hasOutput: hasOutput}, err
+				processingErr = err
+				break
 			}
 			reasoningBlocks = append(reasoningBlocks, ReasoningFileOutput{File: gf, ProviderMetadata: part.ProviderMetadata})
 			step.responseContent = append(step.responseContent, provider.ContentPart{
@@ -1302,6 +1306,9 @@ loop:
 			terminated = true
 			if part.Usage != nil {
 				step.Usage = *part.Usage
+			}
+			if part.Disposition == provider.StreamNativeFailedFinish && nativeFailure == nil {
+				nativeFailure = pendingError
 			}
 			if part.FinishReason != nil {
 				step.FinishReason = *part.FinishReason
@@ -1386,12 +1393,13 @@ loop:
 			if fatalError == nil && part.Disposition == provider.StreamFatalFailure {
 				fatalError = partErr
 			}
-			tsp := StreamError{Error: partErr}
-			r.emit(tsp)
-			r.callOnChunk(cfg, tsp)
-			if cfg.onError != nil {
-				cfg.onError(partErr)
+			r.reportStreamError(cfg, partErr)
+		}
+		if processingErr != nil {
+			if fatalError == nil && nativeFailure == nil {
+				return step, stepStreamOutcome{hasOutput: hasOutput}, processingErr
 			}
+			r.reportStreamError(cfg, processingErr)
 		}
 	}
 
@@ -1428,10 +1436,7 @@ loop:
 	if partialCompleted {
 		step.FinishReason = provider.FinishReason{Unified: provider.FinishReasonOther}
 	}
-	failure := fatalError
-	if failure == nil {
-		failure = pendingError
-	}
+	failure := cmp.Or(fatalError, nativeFailure, pendingError)
 	var choiceViolation error
 	if completed && failure == nil && ctx.Err() == nil {
 		switch {
@@ -1474,6 +1479,15 @@ loop:
 		completed: completed, terminated: terminated, hasOutput: hasOutput,
 		toolChoiceViolated: choiceViolation != nil, failure: failure,
 	}, nil
+}
+
+func (r *StreamTextResult) reportStreamError(cfg *streamConfig, err error) {
+	part := StreamError{Error: err}
+	r.emit(part)
+	r.callOnChunk(cfg, part)
+	if cfg.onError != nil {
+		cfg.onError(err)
+	}
 }
 
 func validateToolChoice(choice provider.ToolChoice, calls []ToolCall) error {

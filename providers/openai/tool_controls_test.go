@@ -204,6 +204,12 @@ func TestResponses_HostedToolCredentialDiagnostics(t *testing.T) {
 						}
 						if part.Type == provider.PartError {
 							err = part.APICallError
+							require.NotNil(t, part.APICallError.Stream)
+							assert.Equal(t, provider.StreamErrorProvider, part.APICallError.Stream.Origin)
+							assert.Empty(t, part.APICallError.Stream.Message)
+							assert.Nil(t, part.APICallError.Stream.Type)
+							assert.Empty(t, part.APICallError.Stream.Code)
+							assert.Empty(t, part.APICallError.Stream.Data)
 						}
 					}
 					assert.True(t, finish)

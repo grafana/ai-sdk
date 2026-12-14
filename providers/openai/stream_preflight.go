@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/grafana/ai-sdk/internal/streamerror"
 	"github.com/grafana/ai-sdk/internal/streamrecover"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/openai/openai-go/v3/packages/ssestream"
@@ -29,6 +28,7 @@ const (
 type responseStreamItem struct {
 	event       *responses.ResponseStreamEventUnion
 	err         error
+	startupErr  error
 	recoverable bool
 	rawValue    json.RawMessage
 	hasRaw      bool
@@ -86,10 +86,14 @@ func pumpResponseStream(ctx context.Context, response *http.Response, requestErr
 			var envelope struct {
 				Error json.RawMessage `json:"error"`
 			}
-			if event.Type != "error" && json.Unmarshal(frame.Data, &envelope) == nil && len(envelope.Error) > 0 && string(envelope.Error) != "null" {
-				item.err = &ssestream.StreamError{Message: "received error while streaming: " + string(envelope.Error), Event: frame}
-				send(item)
-				return
+			if json.Unmarshal(frame.Data, &envelope) == nil && len(envelope.Error) > 0 && string(envelope.Error) != "null" {
+				streamErr := &ssestream.StreamError{Message: "received error while streaming: " + string(envelope.Error), Event: frame}
+				if event.Type != "error" {
+					item.err = streamErr
+					send(item)
+					return
+				}
+				item.startupErr = streamErr
 			}
 			item.event = &event
 			if !send(item) {
@@ -180,13 +184,16 @@ func preflightResponseStream(ctx context.Context, items <-chan responseStreamIte
 			}
 			return nil, wrapStreamTransportError(item.err, requestBody, response, false)
 		}
+		if item.startupErr != nil {
+			drainResponseStream(items)
+			return nil, wrapStreamTransportError(item.startupErr, requestBody, response, false)
+		}
 		if item.event == nil {
 			continue
 		}
 		event := *item.event
 		if apiErr := openAIStreamEventError(event, requestBody, response); apiErr != nil {
 			drainResponseStream(items)
-			apiErr.Stream = nil
 			return nil, apiErr
 		}
 		buffered = append(buffered, item)
@@ -216,11 +223,12 @@ func wrapStreamTransportError(err error, requestBody responses.ResponseNewParams
 	}
 	var streamErr *ssestream.StreamError
 	if errors.As(err, &streamErr) {
-		if apiErr := openAIStreamRawError(streamErr.Event.Data, "error", requestBody, response); apiErr != nil {
-			if !handedOff {
-				apiErr.Stream = nil
+		if opts, ok := openAIStreamErrorOptions(streamErr.Event.Data, "error", requestBody, response); ok {
+			if handedOff {
+				apiErr, _ := classifyLateOpenAIStreamError(streamErr.Event.Data, "error", opts)
+				return apiErr
 			}
-			return apiErr
+			return provider.NewAPICallError(opts)
 		}
 	}
 	wrapped := wrapAPIError(err, requestBody)
@@ -254,11 +262,19 @@ func openAIStreamEventError(event responses.ResponseStreamEventUnion, requestBod
 }
 
 func openAIStreamRawError(raw json.RawMessage, eventType string, requestBody responses.ResponseNewParams, response *http.Response) *provider.APICallError {
+	opts, ok := openAIStreamErrorOptions(raw, eventType, requestBody, response)
+	if !ok {
+		return nil
+	}
+	return provider.NewAPICallError(opts)
+}
+
+func openAIStreamErrorOptions(raw json.RawMessage, eventType string, requestBody responses.ResponseNewParams, response *http.Response) (provider.APICallErrorOptions, bool) {
 	var frame map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	if err := decoder.Decode(&frame); err != nil {
-		return nil
+		return provider.APICallErrorOptions{}, false
 	}
 	if value, ok := frame["type"].(string); ok && value != "" {
 		eventType = value
@@ -273,11 +289,11 @@ func openAIStreamRawError(raw json.RawMessage, eventType string, requestBody res
 		details = frame
 	}
 	if details == nil {
-		return nil
+		return provider.APICallErrorOptions{}, false
 	}
 	message, _ := details["message"].(string)
 	if message == "" {
-		return nil
+		return provider.APICallErrorOptions{}, false
 	}
 
 	code, errorType := details["code"], details["type"]
@@ -287,7 +303,7 @@ func openAIStreamRawError(raw json.RawMessage, eventType string, requestBody res
 	}
 	requestJSON, _ := json.Marshal(requestBody)
 	url, headers := openAIResponseContext(response)
-	apiErr := provider.NewAPICallError(provider.APICallErrorOptions{
+	return provider.APICallErrorOptions{
 		Message:           message,
 		URL:               url,
 		RequestBodyValues: requestJSON,
@@ -296,21 +312,7 @@ func openAIStreamRawError(raw json.RawMessage, eventType string, requestBody res
 		ResponseBody:      string(raw),
 		IsRetryable:       retryable,
 		Data:              append(json.RawMessage(nil), raw...),
-	})
-	codeJSON, _ := json.Marshal(code)
-	if !streamerror.ValidCode(codeJSON) {
-		apiErr.Stream = &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode}
-		return apiErr
-	}
-	var nativeType *string
-	if eventType == "response.failed" {
-		nativeType = &eventType
-	} else if value, ok := errorType.(string); ok {
-		nativeType = &value
-	}
-	native := streamerror.Payload{Message: &message, Type: nativeType, Code: codeJSON}
-	apiErr.Stream = native.Details(apiErr.Data, apiErr.StatusCode, &apiErr.IsRetryable)
-	return apiErr
+	}, true
 }
 
 func openAIResponseContext(response *http.Response) (string, map[string][]string) {
