@@ -23,14 +23,18 @@ import (
 func TestDoStream_CancelWithoutConsumer(t *testing.T) {
 	reader, writer := io.Pipe()
 	writerDone := make(chan struct{})
+	readAhead := make(chan struct{})
+	payload := strings.TrimSuffix(transportEvents[1], "}") + `,"padding":"` + strings.Repeat("a", 8<<10) + `"}`
+	frame := transportSSE([]string{payload})
 	go func() {
 		defer close(writerDone)
 		defer func() { _ = writer.Close() }()
-		for range 512 {
-			if _, err := io.WriteString(writer, transportSSE([]string{transportEvents[1]})); err != nil {
+		for range 8 {
+			if _, err := io.WriteString(writer, frame); err != nil {
 				return
 			}
 		}
+		close(readAhead)
 	}()
 	m := NewResponses("test-key", "gpt-4o", WithRequestOptions(option.WithMaxRetries(0), option.WithHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		response := transportResponse(r, true)
@@ -42,6 +46,11 @@ func TestDoStream_CancelWithoutConsumer(t *testing.T) {
 	result, err := m.DoStream(ctx, provider.CallOptions{IncludeRawChunks: true})
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return len(result.Stream) == cap(result.Stream) }, time.Second, time.Millisecond)
+	select {
+	case <-readAhead:
+		t.Error("decoded eight frames without a consumer")
+	case <-time.After(50 * time.Millisecond):
+	}
 	cancel()
 	select {
 	case <-writerDone:
@@ -59,7 +68,7 @@ func TestConsumeStream_CancelStalledConsumer(t *testing.T) {
 	}
 	body := &startupBody{ReadCloser: io.NopCloser(strings.NewReader(transportSSE(events)))}
 	response := &http.Response{Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: body}
-	items := pumpResponseStream(ctx, response, nil, true)
+	items := pumpResponseStream(ctx, response, nil, true, maxResponsesEventSize)
 	output := make(chan provider.StreamPart, 64)
 	done := make(chan struct{})
 	go func() {

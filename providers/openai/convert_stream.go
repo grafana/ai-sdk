@@ -12,7 +12,7 @@ import (
 
 func consumeStream(ctx context.Context, items <-chan responseStreamItem, buffered []responseStreamItem, ch chan<- provider.StreamPart, warnings []provider.Warning, br buildResult, requestBody responses.ResponseNewParams, response *http.Response, generateID func() string, providerName string, diagnostics *hostedToolDiagnostics) {
 	protectCredentials := diagnostics != nil && diagnostics.protected()
-	parts := make(chan provider.StreamPart, 64)
+	parts := make(chan provider.StreamPart, 1)
 	go func() {
 		defer close(parts)
 		defer streamrecover.Recover(func() { parts <- streamrecover.Part() })

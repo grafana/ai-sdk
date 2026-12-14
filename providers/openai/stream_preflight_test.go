@@ -42,19 +42,27 @@ func TestDoStream_StartupBudget(t *testing.T) {
 		return prefix + strings.Repeat("a", maxPreflightBytes-len(prefix)-2) + `"}`
 	}
 	for _, tc := range []struct {
-		name    string
-		prefix  []string
-		failure string
-		handoff bool
+		name      string
+		prefix    []string
+		failure   string
+		handoff   bool
+		namedOnly bool
 	}{
 		{name: "below frame threshold", prefix: slices.Repeat([]string{ignored}, maxPreflightFrames-1), failure: rateLimit},
 		{name: "frame threshold", prefix: slices.Repeat([]string{ignored}, maxPreflightFrames), failure: rateLimit, handoff: true},
+		{name: "below named-only threshold", prefix: make([]string, maxPreflightFrames-1), failure: rateLimit, namedOnly: true},
+		{name: "named-only threshold", prefix: make([]string, maxPreflightFrames), failure: rateLimit, handoff: true, namedOnly: true},
 		{name: "byte threshold", prefix: []string{pad(ignored)}, failure: rateLimit, handoff: true},
 		{name: "large initial provider error", failure: pad(rateLimit)},
 	} {
 		for _, raw := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/raw=%t", tc.name, raw), func(t *testing.T) {
 				prefix, failure := transportSSE(tc.prefix), transportSSE([]string{tc.failure})
+				wantRaw := len(tc.prefix) + 1
+				if tc.namedOnly {
+					prefix = strings.Repeat("event: ping\n\n", len(tc.prefix))
+					wantRaw = 1
+				}
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
 				body := &startupBody{ReadCloser: io.NopCloser(strings.NewReader(prefix + failure))}
@@ -98,7 +106,7 @@ func TestDoStream_StartupBudget(t *testing.T) {
 							require.NotNil(t, part.APICallError)
 							assert.Equal(t, http.StatusTooManyRequests, part.APICallError.StatusCode)
 							if raw {
-								assert.Equal(t, len(tc.prefix)+1, rawCount)
+								assert.Equal(t, wantRaw, rawCount)
 							}
 						}
 					}

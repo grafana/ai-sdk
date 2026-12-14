@@ -326,7 +326,7 @@ func (m *model) DoStream(ctx context.Context, params provider.CallOptions) (*pro
 		return nil, err
 	}
 
-	ch := make(chan provider.StreamPart, 64)
+	ch := make(chan provider.StreamPart, 1)
 	go func() {
 		defer close(ch)
 		defer cancel()
@@ -386,7 +386,7 @@ func (m *model) requestOptions(br buildResult, headers map[string]string) []opti
 }
 
 func consumeStream(ctx context.Context, items <-chan messageStreamItem, buffered []messageStreamItem, ch chan<- provider.StreamPart, mapping toolNameMapping, warnings []provider.Warning, usesJsonResponseTool bool, citDocs []citationDocument, generateID func() string, providerName string, markCodeExecutionDynamic bool, responseHeaders map[string]string) {
-	parts := make(chan provider.StreamPart, 64)
+	parts := make(chan provider.StreamPart, 1)
 	go func() {
 		defer close(parts)
 		defer streamrecover.Recover(func() { parts <- streamrecover.Part() })

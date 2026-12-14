@@ -37,7 +37,7 @@ type responseStreamItem struct {
 	frameBytes  int
 }
 
-func pumpResponseStream(ctx context.Context, response *http.Response, requestErr error, includeRaw bool) <-chan responseStreamItem {
+func pumpResponseStream(ctx context.Context, response *http.Response, requestErr error, includeRaw bool, maxEventSize int) <-chan responseStreamItem {
 	items := make(chan responseStreamItem)
 	go func() {
 		defer close(items)
@@ -62,7 +62,7 @@ func pumpResponseStream(ctx context.Context, response *http.Response, requestErr
 		closeBody := sync.OnceFunc(func() { streamrecover.Close(body) })
 		stopClose := context.AfterFunc(ctx, closeBody)
 		defer func() { stopClose(); closeBody() }()
-		reader := sse.NewBoundedReader(body, maxResponsesEventSize)
+		reader := sse.NewBoundedReader(body, maxEventSize)
 		for {
 			frame, err := reader.NextEvent()
 			if err != nil {
@@ -77,6 +77,9 @@ func pumpResponseStream(ctx context.Context, response *http.Response, requestErr
 				return
 			}
 			if frame.Data == nil {
+				if !send(responseStreamItem{}) {
+					return
+				}
 				continue
 			}
 			item := responseStreamItem{hasRaw: includeRaw, frameBytes: len(frame.Data)}
@@ -178,22 +181,23 @@ func preflightResponseStream(ctx context.Context, items <-chan responseStreamIte
 			}
 			return nil, wrapStreamTransportError(item.err, requestBody, response)
 		}
-		if item.event == nil {
-			continue
+		if item.event != nil {
+			if apiErr := openAIStreamEventError(*item.event, requestBody, response); apiErr != nil {
+				drainResponseStream(items)
+				return nil, apiErr
+			}
+			buffered = append(buffered, item)
 		}
-		event := *item.event
-		if apiErr := openAIStreamEventError(event, requestBody, response); apiErr != nil {
-			drainResponseStream(items)
-			return nil, apiErr
-		}
-		buffered = append(buffered, item)
 		frames++
 		frameBytes += item.frameBytes
 		if frames >= maxPreflightFrames || frameBytes >= maxPreflightBytes {
 			return buffered, nil
 		}
 
-		switch event.Type {
+		if item.event == nil {
+			continue
+		}
+		switch item.event.Type {
 		case "response.created":
 		case "response.in_progress":
 			accepted = true

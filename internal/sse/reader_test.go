@@ -179,7 +179,9 @@ func TestReader_NamedEventLimits(t *testing.T) {
 		{name: "name and data overflow", wire: "event: 🌷\ndata: ab\n\n", limit: 3, tooLarge: true},
 		{name: "name overflow after data", wire: "data: a\nevent: 🌷\n\n", limit: 2, tooLarge: true},
 		{name: "unfinished name overflow", wire: "event: abcd", limit: 3, tooLarge: true},
-		{name: "replaced name releases its budget", wire: "event: aaa\nevent: b\ndata: abc\n\n", limit: 4, want: Event{Type: "b", Data: []byte("abc")}},
+		{name: "replaced exact-limit name releases its budget", wire: "event: abcd\nevent: b\ndata: abc\n\n", limit: 4, want: Event{Type: "b", Data: []byte("abc")}},
+		{name: "bare reset releases exact-limit name", wire: "event: abcd\nevent\ndata: abcd\n\n", limit: 4, want: Event{Data: []byte("abcd")}},
+		{name: "unknown line still shares the budget", wire: "event: abcd\neventually: ignored\n\n", limit: 4, tooLarge: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reader := NewBoundedReader(iotest.OneByteReader(strings.NewReader(tc.wire)), tc.limit)

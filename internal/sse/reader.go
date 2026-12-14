@@ -143,7 +143,7 @@ func (r *Reader) next(named bool) (Event, error) {
 
 		switch field {
 		case fieldPrefix:
-			if !event.fits(1) {
+			if !named && !event.fits(1) {
 				return Event{}, ErrEventTooLarge
 			}
 			if named && lineUnits == 0 && c == 'e' {

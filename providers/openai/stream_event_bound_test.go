@@ -11,9 +11,39 @@ import (
 	"github.com/grafana/ai-sdk/internal/sse"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/responses"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestConsumeStream_MultilineEventOverflow(t *testing.T) {
+	const limit = 64
+	wire := "data: {\n" + strings.Repeat("data:                \n", 4) + "data: }\n\n" + transportSSE(transportEvents)
+	body := &startupBody{ReadCloser: io.NopCloser(strings.NewReader(wire)), closed: make(chan struct{})}
+	response := &http.Response{Body: body}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	items := pumpResponseStream(ctx, response, nil, true, limit)
+	buffered, err := preflightResponseStream(ctx, items, responses.ResponseNewParams{}, response)
+	require.NoError(t, err)
+	output := make(chan provider.StreamPart, 4)
+	go func() {
+		defer close(output)
+		consumeStream(ctx, items, buffered, output, nil, buildResult{}, responses.ResponseNewParams{}, response, seqIDGen(), "openai", nil)
+	}()
+	var parts []provider.StreamPart
+	for part := range output {
+		parts = append(parts, part)
+	}
+	require.Len(t, parts, 3)
+	assert.Equal(t, provider.PartStreamStart, parts[0].Type)
+	assert.Equal(t, provider.PartError, parts[1].Type)
+	require.ErrorIs(t, parts[1].APICallError, sse.ErrEventTooLarge)
+	assert.False(t, parts[1].APICallError.IsRetryable)
+	assert.Equal(t, provider.PartFinish, parts[2].Type)
+	assert.Equal(t, &provider.FinishReason{Unified: provider.FinishReasonError, Raw: "error"}, parts[2].FinishReason)
+	assert.Equal(t, int32(1), body.closes.Load())
+}
 
 func TestDoStream_EventSize(t *testing.T) {
 	const miB = 1 << 20

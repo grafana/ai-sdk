@@ -187,7 +187,7 @@ func (m *model) DoStream(ctx context.Context, params provider.CallOptions) (*pro
 		requestBody = nil
 		headers = diagnostics.safeHeaders(headers)
 	}
-	items := pumpResponseStream(streamCtx, rawResponse, err, params.IncludeRawChunks && !protectCredentials)
+	items := pumpResponseStream(streamCtx, rawResponse, err, params.IncludeRawChunks && !protectCredentials, maxResponsesEventSize)
 	buffered, err := preflightResponseStream(streamCtx, items, body, rawResponse)
 	if err != nil {
 		cancel()
@@ -197,7 +197,7 @@ func (m *model) DoStream(ctx context.Context, params provider.CallOptions) (*pro
 		return nil, err
 	}
 
-	ch := make(chan provider.StreamPart, 64)
+	ch := make(chan provider.StreamPart, 1)
 	go func() {
 		defer close(ch)
 		defer cancel()

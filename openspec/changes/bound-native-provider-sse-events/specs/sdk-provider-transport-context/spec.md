@@ -27,11 +27,12 @@ OpenAI Responses, including Mantle, SHALL limit one SSE event to 512 Mi UTF-16 c
 
 ### Requirement: Startup retention is bounded independently of raw selection
 
-Both native adapters SHALL stop preflight once the inspected prefix reaches 64 events or 1 MiB of event payload, using the same threshold with or without raw output. Valid events SHALL NOT fail this threshold. The adapter SHALL hand off the inspected events in order, including the event that reaches or crosses the threshold. Provider failures recognized during preflight SHALL retain setup-error classification; failures read after handoff SHALL surface on the stream.
+Both native adapters SHALL end preflight at 64 events or 1 MiB of event data, independent of raw selection. The adapter SHALL hand off inspected events in order, including the event that meets or crosses the threshold. Provider failures recognized in preflight SHALL retain setup-error classification; later failures SHALL surface on the stream.
 
 #### Scenario: Startup prefix exceeds the budget
 - **WHEN** pings, ignored events, or other startup frames reach a threshold before normal handoff
 - **THEN** DoStream SHALL hand off without waiting for a later event, preserving the buffered evidence and processing subsequent events in order
+- **AND** named-only frames SHALL count toward the event threshold without emitting raw payloads
 
 #### Scenario: First semantic event is larger than the startup budget
 - **WHEN** the first valid semantic event exceeds 1 MiB but fits within the provider's individual event bound
