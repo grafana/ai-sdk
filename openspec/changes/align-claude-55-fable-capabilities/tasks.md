@@ -11,4 +11,4 @@
 
 ## 3. Verification
 
-- [ ] 3.1 Validate OpenSpec and run module build, vet, lint and tests, cross-language integration and parity checks; review and fix the current diff.
+- [x] 3.1 Validate OpenSpec and run module build, vet, lint and tests, cross-language integration and parity checks; review and fix the current diff.
