@@ -444,6 +444,7 @@ func TestStreamRecorder_ToolCallFinalEvent(t *testing.T) {
 func TestStreamRecorder_FirstChunkAt(t *testing.T) {
 	nonPayload := []provider.StreamPart{
 		{Type: provider.PartStreamStart},
+		{Type: provider.PartPing},
 		{Type: provider.PartResponseMeta},
 		{Type: provider.PartTextDelta},
 		{Type: provider.PartToolResult},

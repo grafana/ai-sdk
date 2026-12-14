@@ -484,6 +484,7 @@ flowchart TD
   setup -->|setup fails| httpError
   setup -->|usable stream returned| commit[Commit HTTP 200 and SSE headers]
   commit --> read[Runtime reads and validates the part lifecycle]
+  read -->|typed ping, same idle wait| read
   commit -->|flush failure| cleanup
   read -->|valid part, including a finish| frame[Check representation, encode complete SSE frame and flush]
   frame -->|continue| read
@@ -496,9 +497,10 @@ flowchart TD
 For configured fallback, `DoStream` waits for candidate selection before
 returning the usable stream. For a direct model, the handler may commit HTTP
 success before the first provider part arrives. The execution runtime waits for
-each part and owns the idle timer and cleanup. It also
+each part and owns the idle timer and cleanup. It discards typed keep-alives
+without restarting the idle timer or passing them to an adapter. It also
 [validates the output lifecycle](../../ai-gateway/internal/execution/stream_validation.go)
-of every part, seeded from the prompt's tool history: event ordering, response
+of the remaining parts, seeded from the prompt's tool history: event ordering, response
 segments, text, reasoning and tool phases, and the finish preconditions. A
 violation ends the stream as invalid output. The runtime also decides how the
 stream ends, so every adapter treats a close after a `finish`, or right after a

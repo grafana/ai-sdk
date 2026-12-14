@@ -180,6 +180,12 @@ without a non-empty `anthropic` entry, or a skill of another type, fails before
 the request is sent. An empty `Version` selects the latest version. The provider
 adds the code-execution, skills and Files API betas.
 
+## Observe stream keep-alives
+
+Enable `IncludePings` in the Anthropic call options to observe keep-alives on
+`FullStream` or in `OnChunk`. Pings do not extend output timeouts, and the UI
+stream and Gateway protocols do not emit a ping event. Raw capture is separate.
+
 ## Avoid duplicate retry policy
 
 The underlying Anthropic Go client retries by default, and the core SDK has its

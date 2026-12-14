@@ -319,7 +319,7 @@ func (m *model) DoStream(ctx context.Context, params provider.CallOptions) (*pro
 		cancel()
 		return nil, wrapInitialStreamError(err, p)
 	}
-	items := pumpMessageStream(streamCtx, response, params.IncludeRawChunks)
+	items := pumpMessageStream(streamCtx, response, params.IncludeRawChunks, br.includePings)
 	buffered, err := preflightMessageStream(streamCtx, items, p)
 	if err != nil {
 		cancel()
@@ -456,6 +456,9 @@ func consumeStreamParts(ctx context.Context, items <-chan messageStreamItem, buf
 		if item.err != nil {
 			ch <- provider.StreamPart{Type: provider.PartError, APICallError: streamItemError(item)}
 			return item.errorFrame
+		}
+		if item.ping {
+			ch <- provider.StreamPart{Type: provider.PartPing}
 		}
 		if item.event == nil {
 			return true

@@ -34,6 +34,7 @@ const (
 )
 
 type buildResult struct {
+	includePings         bool
 	usesJsonResponseTool bool
 	// markCodeExecutionDynamic flags implicit code_execution calls from
 	// dynamic web tools so they bypass strict tool validation.
@@ -543,7 +544,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 
 	applyThinkingOption(&p, anthropicOpts.Thinking)
 	warnings = append(warnings, formatWarnings...)
-	br := buildResult{usesJsonResponseTool: jsonTool != nil}
+	br := buildResult{usesJsonResponseTool: jsonTool != nil, includePings: stream && anthropicOpts.IncludePings}
 	if jsonTool != nil {
 		p.Tools = append(p.Tools, anthropic.BetaToolUnionParam{OfTool: jsonTool})
 		warnings = append(warnings, applyJSONToolChoice(&p, caps.rejectsForcedToolUse, anthropicOpts.DisableParallelToolUse)...)

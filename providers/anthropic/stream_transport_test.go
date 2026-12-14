@@ -107,7 +107,7 @@ func TestConsumeStream_CancelStalledConsumer(t *testing.T) {
 	}
 	body := &startupBody{ReadCloser: io.NopCloser(strings.NewReader(transportSSE(events)))}
 	response := &http.Response{Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: body}
-	items := pumpMessageStream(ctx, response, true)
+	items := pumpMessageStream(ctx, response, true, false)
 	output := make(chan provider.StreamPart, 64)
 	done := make(chan struct{})
 	go func() {
@@ -122,6 +122,59 @@ func TestConsumeStream_CancelStalledConsumer(t *testing.T) {
 		require.FailNow(t, "producer required output reads after cancellation")
 	}
 	require.Eventually(t, func() bool { return body.closes.Load() == 1 }, time.Second, time.Millisecond)
+}
+
+func TestModel_IncludePings(t *testing.T) {
+	const ping = `{"type":"ping"}`
+	for _, value := range []string{"", "false", "true"} {
+		for _, raw := range []bool{false, true} {
+			t.Run(fmt.Sprintf("option=%q/raw=%t", value, raw), func(t *testing.T) {
+				maxTokens := 64
+				opts := provider.CallOptions{IncludeRawChunks: raw, MaxOutputTokens: &maxTokens}
+				if value != "" {
+					opts.ProviderOptions = provider.BuildProviderOptions(provider.RawProviderOption{Key: "anthropic", Raw: json.RawMessage(`{"includePings":` + value + `}`)})
+				}
+				client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+					body, err := io.ReadAll(r.Body)
+					require.NoError(t, err)
+					var fields map[string]json.RawMessage
+					require.NoError(t, json.Unmarshal(body, &fields))
+					assert.NotContains(t, fields, "includePings")
+					streaming := string(fields["stream"]) == "true"
+					response := transportResponse(r, streaming)
+					if streaming {
+						response.Body = io.NopCloser(strings.NewReader(": ping\n\nevent: ping\ndata: " + ping + "\n\n" + transportSSE(transportEvents[:1]) + "data: " + ping + "\n\n" + transportSSE(transportEvents[1:])))
+					}
+					return response, nil
+				})}
+				model := New("test-key", "claude-sonnet-4-6", WithRequestOptions(option.WithMaxRetries(0), option.WithHTTPClient(client)))
+
+				result, err := model.DoStream(t.Context(), opts)
+				require.NoError(t, err)
+				var want, got []provider.StreamPartType
+				for range 2 {
+					if raw {
+						want = append(want, provider.PartRaw)
+					}
+					if value == "true" {
+						want = append(want, provider.PartPing)
+					}
+				}
+				for part := range result.Stream {
+					if part.Type == provider.PartRaw && strings.TrimSpace(string(part.RawValue)) == ping || part.Type == provider.PartPing {
+						got = append(got, part.Type)
+					}
+					assert.NotEqual(t, provider.PartError, part.Type)
+				}
+				assert.Equal(t, want, got)
+
+				generated, err := model.DoGenerate(t.Context(), opts)
+				require.NoError(t, err)
+				require.Len(t, generated.Content, 1)
+				assert.Equal(t, "hello", generated.Content[0].Text)
+			})
+		}
+	}
 }
 
 func TestDoStream_RawTransportEvents(t *testing.T) {
@@ -335,7 +388,7 @@ func TestPumpMessageStream_GenericMessageFrame(t *testing.T) {
 		Header: http.Header{"Content-Type": {"text/event-stream"}},
 		Body:   io.NopCloser(strings.NewReader("event: message\ndata: " + data + "\n\n")),
 	}
-	items := pumpMessageStream(t.Context(), response, true)
+	items := pumpMessageStream(t.Context(), response, true, false)
 	item, ok := <-items
 	require.True(t, ok)
 	require.NoError(t, item.err)
@@ -350,7 +403,7 @@ func TestPumpMessageStream_GenericMessageFrame(t *testing.T) {
 
 func TestPumpMessageStream_EmptyEligibleFrame(t *testing.T) {
 	response := &http.Response{Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader("event: message_delta\n\n"))}
-	items := pumpMessageStream(t.Context(), response, true)
+	items := pumpMessageStream(t.Context(), response, true, false)
 	item, ok := <-items
 	require.True(t, ok)
 	require.Error(t, item.err)

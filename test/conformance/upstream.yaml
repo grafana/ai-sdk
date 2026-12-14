@@ -385,16 +385,6 @@ knownGaps:
       and -1 with an empty model when executing approved tools from input history
       before the first model call. The resume execution is not a recorded step
       in either implementation.
-  - id: provider-stream-ping
-    surface: provider-contract
-    status: gap
-    description: Go does not yet expose upstream's opt-in provider stream keep-alive
-      part. Tracked by grafana/ai-sdk#810.
-    providerShapeException:
-      version: 4.0.40
-      check: stream part
-      direction: upstream-only
-      value: ping
   - id: realtime-model-surface
     surface: provider-contract
     status: gap

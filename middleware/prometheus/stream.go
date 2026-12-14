@@ -193,6 +193,7 @@ func streamChunkTypeLabel(partType provider.StreamPartType) string {
 		provider.PartStreamStart,
 		provider.PartResponseMeta,
 		provider.PartFinish,
+		provider.PartPing,
 		provider.PartRaw,
 		provider.PartError,
 		provider.PartToolApprovalRequest,

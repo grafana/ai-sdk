@@ -28,10 +28,11 @@ type messageStreamItem struct {
 	errorFrame bool
 	rawValue   json.RawMessage
 	hasRaw     bool
+	ping       bool
 	frameBytes int
 }
 
-func pumpMessageStream(ctx context.Context, response *http.Response, includeRaw bool) <-chan messageStreamItem {
+func pumpMessageStream(ctx context.Context, response *http.Response, includeRaw, includePings bool) <-chan messageStreamItem {
 	items := make(chan messageStreamItem, 64)
 	go func() {
 		defer close(items)
@@ -83,8 +84,17 @@ func pumpMessageStream(ctx context.Context, response *http.Response, includeRaw 
 				}
 				continue
 			}
+			if includePings && (frame.Type == "ping" || frame.Type == "" || frame.Type == "message") {
+				var envelope struct {
+					Type provider.StreamPartType `json:"type"`
+				}
+				item.ping = json.Unmarshal(data, &envelope) == nil && envelope.Type == provider.PartPing
+			}
 			switch frame.Type {
 			case "message", "message_start", "message_delta", "message_stop", "content_block_start", "content_block_delta", "content_block_stop":
+				if item.ping {
+					break
+				}
 				var event sdk.BetaRawMessageStreamEventUnion
 				if err := json.Unmarshal(frame.Data, &event); err != nil {
 					item.err = fmt.Errorf("anthropic: decoding stream event: %w", err)
@@ -125,7 +135,7 @@ func preflightMessageStream(ctx context.Context, items <-chan messageStreamItem,
 			if item.err != nil {
 				return nil, wrapInitialStreamError(item.err, body)
 			}
-			if item.hasRaw || item.event != nil {
+			if item.hasRaw || item.ping || item.event != nil {
 				buffered = append(buffered, item)
 			}
 			if item.event != nil {

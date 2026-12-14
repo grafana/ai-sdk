@@ -63,6 +63,17 @@ describe("SSE message assembly", () => {
     expect(fullText).toBe("Hello, world!");
   });
 
+  it("removes provider pings without disturbing text assembly", async () => {
+    const chunks: UIMessageChunk[] = [];
+    const messages = await readScenarioMessages("simple-text-with-ping", chunk => chunks.push(chunk));
+
+    expect(chunks.map(chunk => chunk.type)).toEqual([
+      "start", "start-step", "text-start", "text-delta", "text-delta",
+      "text-end", "finish-step", "finish",
+    ]);
+    expect(messages.at(-1)?.parts).toEqual([{ type: "text", text: "Hello, world!", state: "done" }]);
+  });
+
   it("assembles interleaved text when a precise partial flushes its buffered delta", async () => {
     const deltas: Extract<UIMessageChunk, { type: "text-delta" }>[] = [];
     const messages = await readScenarioMessages("partial-output-equality", chunk => {
