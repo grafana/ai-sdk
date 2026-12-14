@@ -47,6 +47,7 @@ A transform's stop request SHALL close source intake and cancel producers withou
 - **WHEN** a transform emits a prefix and requests stop before the next source part
 - **THEN** the prefix and flushed output remain available, the provider is canceled, and no pending tool or continuation is started
 - **AND** no terminal parts are synthesized; without a completed step, collected results report no output even though the streamed prefix is retained
+- **AND** graceful stop also releases pending text from Go's structured-output buffer, even when incomplete JSON did not produce a partial value
 
 #### Scenario: The stopping transform supplies terminal parts
 

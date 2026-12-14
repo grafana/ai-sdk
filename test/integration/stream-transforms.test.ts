@@ -65,7 +65,9 @@ describe("post-orchestration stream transforms", () => {
           stream: new ReadableStream({
             start(controller) {
               controller.enqueue({ type: "text-start", id: "text-1" });
-              controller.enqueue({ type: "text-delta", id: "text-1", delta: "checking " });
+              controller.enqueue({ type: "text-delta", id: "text-1", delta: "check" });
+              controller.enqueue({ type: "ping" });
+              controller.enqueue({ type: "text-delta", id: "text-1", delta: "ing " });
               controller.enqueue({ type: "text-delta", id: "text-1", delta: "secret" });
               controller.enqueue({ type: "text-end", id: "text-1" });
               controller.enqueue({ type: "tool-call", toolCallId: "local-1", toolName: "lookup", input: "{}" });

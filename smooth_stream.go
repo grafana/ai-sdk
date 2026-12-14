@@ -64,6 +64,9 @@ func SmoothStream(opts ...SmoothStreamOption) StreamTextTransform {
 			Transform: func(ctx context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
 				var delta smoothBuffer
 				switch p := part.(type) {
+				case StreamPing:
+					emit(p)
+					return nil
 				case StreamTextDelta:
 					delta = smoothBuffer{id: p.ID, text: p.Text, metadata: p.ProviderMetadata}
 				case StreamReasoningDelta:

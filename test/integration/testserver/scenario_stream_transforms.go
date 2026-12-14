@@ -20,7 +20,9 @@ type streamTransformModel struct{ localPreliminaryModel }
 func (streamTransformModel) DoStream(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
 	parts := []provider.StreamPart{
 		{Type: provider.PartTextStart, ID: "text-1"},
-		{Type: provider.PartTextDelta, ID: "text-1", Delta: "checking "},
+		{Type: provider.PartTextDelta, ID: "text-1", Delta: "check"},
+		{Type: provider.PartPing},
+		{Type: provider.PartTextDelta, ID: "text-1", Delta: "ing "},
 		{Type: provider.PartTextDelta, ID: "text-1", Delta: "secret"},
 		{Type: provider.PartTextEnd, ID: "text-1"},
 		{Type: provider.PartToolCall, ToolCallID: "local-1", ToolName: "lookup", Input: `{}`},

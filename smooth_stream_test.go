@@ -28,6 +28,10 @@ func TestSmoothStream(t *testing.T) {
 			want: []TextStreamPart{text("1", " Hello\u00a0"), text("1", "world "), text("1", "again"), StreamTextEnd{ID: "1"}},
 		},
 		{
+			name: "ping does not flush", input: []TextStreamPart{StreamTextStart{ID: "1"}, text("1", "Hel"), StreamPing{}, text("1", "lo "), StreamTextEnd{ID: "1"}},
+			want: []TextStreamPart{StreamTextStart{ID: "1"}, StreamPing{}, text("1", "Hello "), StreamTextEnd{ID: "1"}},
+		},
+		{
 			name: "line", detector: SmoothStreamLineChunks,
 			input: []TextStreamPart{text("1", "first"), text("1", " line\n\nsecond"), text("1", " line\nthird")},
 			want:  []TextStreamPart{text("1", "first line\n\n"), text("1", "second line\n"), text("1", "third")},
