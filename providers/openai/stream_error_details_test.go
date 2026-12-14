@@ -129,15 +129,21 @@ func TestDoStream_NativeFailedFinishEvidence(t *testing.T) {
 }
 
 func TestDoStream_MalformedErrorDiscriminatorIsNotProviderEvidence(t *testing.T) {
-	for _, discriminator := range []string{`42`, `null`} {
-		t.Run(discriminator, func(t *testing.T) {
-			const nested = `,"error":{"message":"busy","code":"429"}}` + "\n\n"
-			event := `data: {"type":` + discriminator + nested
+	for _, tc := range []struct {
+		name, discriminator, message string
+		legacyStatus                 int
+	}{
+		{"numeric type", `42`, `"busy"`, 429},
+		{"null type", `null`, `"busy"`, 429},
+		{"numeric type and empty message", `42`, `""`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := `data: {"type":` + tc.discriminator + `,"error":{"message":` + tc.message + `,"code":"429"}}` + "\n\n"
 			startup, err := responseErrorTestModel(event).DoStream(t.Context(), provider.CallOptions{})
 			require.Nil(t, startup)
 			var api *provider.APICallError
 			require.ErrorAs(t, err, &api)
-			assert.Equal(t, 429, api.StatusCode)
+			assert.Equal(t, tc.legacyStatus, api.StatusCode)
 			assert.True(t, api.IsRetryable)
 			assert.Nil(t, api.Stream)
 
@@ -155,10 +161,10 @@ func TestDoStream_MalformedErrorDiscriminatorIsNotProviderEvidence(t *testing.T)
 			require.NotNil(t, failure.APICallError)
 			require.NotNil(t, failure.APICallError.Stream)
 			assert.Equal(t, provider.StreamErrorDecode, failure.APICallError.Stream.Origin)
-			assert.Error(t, failure.APICallError.Unwrap())
+			assert.ErrorContains(t, failure.APICallError.Unwrap(), "invalid stream error event type")
 			assert.Empty(t, failure.APICallError.Stream.Data)
 			assert.False(t, failure.APICallError.Stream.IsRetryable)
-			assert.Equal(t, 429, failure.APICallError.StatusCode)
+			assert.Equal(t, tc.legacyStatus, failure.APICallError.StatusCode)
 			assert.True(t, failure.APICallError.IsRetryable)
 			assert.Equal(t, provider.StreamFatalFailure, failure.Disposition)
 		})

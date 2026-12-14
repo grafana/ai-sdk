@@ -241,14 +241,21 @@ func wrapStreamTransportError(err error, requestBody responses.ResponseNewParams
 		}
 	}
 	retryable := true
-	return provider.NewAPICallError(provider.APICallErrorOptions{
+	opts := provider.APICallErrorOptions{
 		Message:           err.Error(),
 		URL:               responseURL,
 		RequestBodyValues: requestJSON,
 		ResponseHeaders:   headers,
 		IsRetryable:       &retryable,
 		Cause:             err,
-	})
+	}
+	if handedOff && streamErr != nil {
+		if _, decodeErr := normalizedOpenAIStreamError(streamErr.Event.Data, "error"); decodeErr != nil {
+			opts.Cause = errors.Join(err, decodeErr)
+			opts.Stream = &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode}
+		}
+	}
+	return provider.NewAPICallError(opts)
 }
 
 func openAIStreamEventError(event responses.ResponseStreamEventUnion, requestBody responses.ResponseNewParams, response *http.Response) *provider.APICallError {
