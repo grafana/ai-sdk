@@ -59,7 +59,9 @@ def raw_evidence(lane):
         result = {"id": row["id"], "artifact": name, "outcome": "passed", "invoked": True, "errors": []}
         count = row["requests"]
         report["rows"].append(result)
-        capture = {"chunks": [], "usage": [], "body": "PRIVATE"} if lane == "packaged" else [{"completed": True}] * count
+        capture = {"chunks": [], "usage": [], "body": "PRIVATE"} if lane == "packaged" else [
+            {"completed": True} for _ in range(count)
+        ]
         requests = [{"method": "POST", "path": "/private", "headers": {}, "body": {"text": "PRIVATE"}}] * count
         tree[name] = {"result": result, "requestCount": count, "requests": requests, "capture": capture,
                       "credentialMatched": True, "credentialCheckResults": [True] * count}
@@ -150,13 +152,20 @@ class TrialTests(unittest.TestCase):
             ("packaged", lambda tree: tree["report.json"]["metadata"]["boots"][0]["providers"].pop()),
             ("packaged", lambda tree: tree["report.json"]["metadata"]["grafanaImage"].update(manifestDigest="sha256:" + "3" * 64)),
             ("packaged", lambda tree: tree["report.json"]["metadata"]["grafanaImage"].update(platform="linux/arm64")),
-            ("inbound", lambda tree: tree["inbound-0.json"]["capture"][0].update(completed=False)),
         )
         for lane, modify in cases:
             tree = raw_evidence(lane)
             modify(tree)
             with self.subTest(lane=lane, invalid=modify.__code__.co_firstlineno), self.assertRaises(ValueError):
                 trial.project(lane, encode(tree), INVENTORY[lane], RUN, "20261129.15.1")
+
+    def test_inbound_looks_past_the_first_completed_turn(self):
+        tree = raw_evidence("inbound")
+        turns = next(row["capture"] for row in tree.values() if "capture" in row and row["requestCount"] > 1)
+        turns[-1]["completed"] = False
+        self.assertTrue(turns[0]["completed"])
+        with self.assertRaisesRegex(ValueError, "incomplete inbound SDK capture"):
+            trial.project("inbound", encode(tree), INVENTORY["inbound"], RUN, "20261129.15.1")
 
     def test_moved_request_cannot_preserve_aggregate_or_raw_success(self):
         for lane in trial.EXPECTED:
