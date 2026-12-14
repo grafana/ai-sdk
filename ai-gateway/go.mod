@@ -14,7 +14,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.7
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-openapi/runtime v0.33.5
-	github.com/grafana/agento11y/go v0.20.1
+	github.com/grafana/agento11y/go v0.21.0
 	github.com/grafana/ai-sdk v0.1.0-alpha.5
 	github.com/grafana/ai-sdk/middleware/agentobservability v0.1.0-alpha.2
 	github.com/grafana/ai-sdk/middleware/logger v0.1.0-alpha.2
