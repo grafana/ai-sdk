@@ -108,7 +108,7 @@ For direct and Vertex generate and stream requests, the provider SHALL stably mo
 
 ### Requirement: Final assistant prefill text is trimmed
 
-The Anthropic provider SHALL omit exactly empty assistant text before deciding each source message's last part for caching and prefill. It SHALL apply ECMAScript `String.prototype.trim()` only when ordinary text is the last retained part of the last source message in the final prompt block. All other retained text SHALL keep its whitespace. Compaction follows its separate contract.
+The Anthropic provider SHALL omit exactly empty assistant text before deciding each source message's last part for caching and prefill. It SHALL apply ECMAScript `String.prototype.trim()` only when ordinary text is the last retained part of the last source message that emits content in the final prompt block. All other retained text SHALL keep its whitespace. Compaction follows its separate contract.
 
 #### Scenario: Metadata-only text does not block prefill trimming
 - **WHEN** the final assistant message contains `[text("Answer  "), text("")]` and the empty part carries provider options
@@ -279,5 +279,5 @@ The Anthropic adapter SHALL replay signed or redacted reasoning by default. `sen
 - **AND** a message-level marker SHALL warn without spending a breakpoint when the last source part (after empty-text filtering) is replayed reasoning
 
 #### Scenario: Omission exposes the final assistant text as a prefill
-- **WHEN** trailing reasoning in the final assistant message is omitted and ordinary text becomes its last retained part
+- **WHEN** trailing reasoning is omitted in the final assistant block, including in consecutive source messages that become empty, and ordinary text becomes its last retained part
 - **THEN** the provider SHALL trim that text under the final prefill rule, rather than send whitespace that the endpoint rejects

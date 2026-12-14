@@ -23,10 +23,36 @@ The Anthropic adapter SHALL replay signed or redacted reasoning by default. `sen
 - **AND** a message-level marker SHALL warn without spending a breakpoint when the last source part (after empty-text filtering) is replayed reasoning
 
 #### Scenario: Omission exposes the final assistant text as a prefill
-- **WHEN** trailing reasoning in the final assistant message is omitted and ordinary text becomes its last retained part
+- **WHEN** trailing reasoning is omitted in the final assistant block, including in consecutive source messages that become empty, and ordinary text becomes its last retained part
 - **THEN** the provider SHALL trim that text under the final prefill rule, rather than send whitespace that the endpoint rejects
 
 ## MODIFIED Requirements
+
+### Requirement: Final assistant prefill text is trimmed
+
+The Anthropic provider SHALL omit exactly empty assistant text before deciding each source message's last part for caching and prefill. It SHALL apply ECMAScript `String.prototype.trim()` only when ordinary text is the last retained part of the last source message that emits content in the final prompt block. All other retained text SHALL keep its whitespace. Compaction follows its separate contract.
+
+#### Scenario: Metadata-only text does not block prefill trimming
+- **WHEN** the final assistant message contains `[text("Answer  "), text("")]` and the empty part carries provider options
+- **THEN** the request SHALL emit only the `"Answer"` text block for that source message
+
+#### Scenario: Final assistant text trims spaces and newlines
+- **WHEN** the prompt ends with `RoleAssistant([text("Final prefill  \n")])`
+- **THEN** the resulting Anthropic assistant message SHALL contain `OfText{Text: "Final prefill"}`
+
+#### Scenario: Earlier assistant text preserves whitespace
+- **WHEN** an assistant text part containing `"Earlier text  \n"` is followed by another prompt block or by another text part in the final assistant message
+- **THEN** that earlier text SHALL remain exactly `"Earlier text  \n"` in the Anthropic request
+
+#### Scenario: Text before a final non-text part preserves whitespace
+- **WHEN** the final assistant message has content `[text("Calling tool  \n"), tool_call("c1", "search", {})]`
+- **THEN** the resulting text block SHALL remain `OfText{Text: "Calling tool  \n"}`
+
+#### Scenario: ECMAScript whitespace semantics are preserved
+- **WHEN** the final ordinary assistant text is surrounded by U+FEFF byte order marks
+- **THEN** the resulting text SHALL omit those marks, matching JavaScript `trim()`
+- **AND WHEN** it is surrounded by U+0085 next-line characters
+- **THEN** those characters SHALL remain, because JavaScript `trim()` does not remove them
 
 ### Requirement: Wire-format and public API are unchanged
 

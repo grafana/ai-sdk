@@ -232,22 +232,31 @@ func TestBuildParams_RequestControlsWithExistingSettings(t *testing.T) {
 	t.Run("prefill trims text exposed by omitted trailing reasoning", func(t *testing.T) {
 		signed := provider.ReasoningPart("thinking")
 		signed.ProviderOptions = makeProviderOpts(`{"signature":"sig"}`)
+		unsigned := provider.ReasoningPart("unverified")
 		for _, tc := range []struct {
-			name string
-			part provider.ContentPart
-			send bool
-			want string
+			name  string
+			part  provider.ContentPart
+			send  bool
+			split bool
+			want  string
 		}{
 			{name: "suppressed", part: signed, want: "answer"},
-			{name: "unsigned", part: provider.ReasoningPart("unverified"), send: true, want: "answer"},
+			{name: "unsigned", part: unsigned, send: true, want: "answer"},
 			{name: "retained", part: signed, send: true, want: "answer  \n"},
+			{name: "suppressed in next source message", part: signed, split: true, want: "answer"},
+			{name: "unsigned in next source message", part: unsigned, send: true, split: true, want: "answer"},
+			{name: "retained in next source message", part: signed, send: true, split: true, want: "answer  \n"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				answer := provider.TextPart("answer  \n")
+				prompt := []provider.Message{provider.UserText("finish this")}
+				if tc.split {
+					prompt = append(prompt, provider.NewAssistantMessage(answer), provider.NewAssistantMessage(tc.part))
+				} else {
+					prompt = append(prompt, provider.NewAssistantMessage(answer, tc.part))
+				}
 				opts := provider.CallOptions{
-					Prompt: []provider.Message{
-						provider.UserText("finish this"),
-						provider.NewAssistantMessage(provider.TextPart("answer  \n"), tc.part),
-					},
+					Prompt:          prompt,
 					ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{SendReasoning: new(tc.send)}),
 				}
 				p, _, _, _, err := buildParams("claude-sonnet-4-6", opts, false)
@@ -256,6 +265,13 @@ func TestBuildParams_RequestControlsWithExistingSettings(t *testing.T) {
 				require.NotEmpty(t, prefill)
 				require.NotNil(t, prefill[0].OfText)
 				assert.Equal(t, tc.want, prefill[0].OfText.Text)
+				if tc.send && tc.part.ProviderOptions != nil {
+					require.Len(t, prefill, 2)
+					require.NotNil(t, prefill[1].OfThinking)
+					assert.Equal(t, "sig", prefill[1].OfThinking.Signature)
+				} else {
+					assert.Len(t, prefill, 1)
+				}
 			})
 		}
 	})

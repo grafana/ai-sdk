@@ -396,23 +396,23 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 			p.Messages = append(p.Messages, anthropic.NewBetaUserMessage(content...))
 		case promptBlockKindAssistant:
 			var content []anthropic.BetaContentBlockParamUnion
+			var lastEmittingParts []provider.ContentPart
 			mcpToolUseIDs := make(map[string]bool)
-			for messageIndex, msg := range block.messages {
+			for _, msg := range block.messages {
 				parts := msg.Content
 				if slices.ContainsFunc(parts, isEmptyText) {
 					parts = slices.DeleteFunc(slices.Clone(parts), isEmptyText)
 				}
 				converted := convertAssistantContent(v, mapping, parts, msg.ProviderOptions, mcpToolUseIDs, &warnings, sendReasoning)
-				isFinalMessage := blockIndex == len(blocks)-1 && messageIndex == len(block.messages)-1
-				if isFinalMessage && len(converted) > 0 && endsWithAssistantText(parts, sendReasoning) {
-					finalPart := &converted[len(converted)-1]
-					if finalPart.OfText != nil {
-						finalPart.OfText.Text = ecmascript.TrimSpace(finalPart.OfText.Text)
-					}
+				if len(converted) > 0 {
+					lastEmittingParts = parts
+					content = append(content, converted...)
 				}
-				content = append(content, converted...)
 			}
 			if len(content) > 0 {
+				if text := content[len(content)-1].OfText; blockIndex == len(blocks)-1 && text != nil && endsWithAssistantText(lastEmittingParts, sendReasoning) {
+					text.Text = ecmascript.TrimSpace(text.Text)
+				}
 				p.Messages = append(p.Messages, anthropic.BetaMessageParam{
 					OfAssistant: &anthropic.BetaAssistantMessageParam{Content: moveToolUseBlocksToEnd(content)},
 				})
