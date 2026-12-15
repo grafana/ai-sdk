@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 )
 
 // NewResponsesWithAPIKeyFunc creates a native OpenAI Responses model that resolves its
