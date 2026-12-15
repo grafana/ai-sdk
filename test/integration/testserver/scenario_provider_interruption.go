@@ -15,7 +15,7 @@ import (
 func init() { registerScenario("provider-interruption", handleProviderInterruption) }
 
 func handleProviderInterruption(w http.ResponseWriter, r *http.Request) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, event := range []string{
 			`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":""}}`,
@@ -45,7 +45,7 @@ func handleProviderInterruption(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	model := openai.NewResponses("test-key", "gpt-4o", openai.WithRequestOptions(option.WithBaseURL(upstream.URL), option.WithMaxRetries(0)))
+	model := openai.NewResponses("test-key", "gpt-4o", openai.WithRequestOptions(option.WithBaseURL(upstream.URL), option.WithHTTPClient(upstream.Client()), option.WithMaxRetries(0)))
 	result := aisdk.StreamText(r.Context(), model,
 		aisdk.WithModelMessages(provider.UserText("Look up the weather.")),
 		aisdk.WithTools(aisdk.ToolSet{"lookup": lookup}),
