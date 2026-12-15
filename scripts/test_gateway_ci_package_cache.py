@@ -52,7 +52,10 @@ class PackageCacheTests(unittest.TestCase):
         self.assertEqual(PLUGIN, package.plugin_key(NOW))
         with self.assertRaisesRegex(ValueError, "cache week has ended"):
             package.plugin_key(datetime(2026, 12, 21, tzinfo=timezone.utc))
+        self.writer.parent.rmdir()
         self.assertEqual(self.writer, package.writer_path(str(self.writer), self.home, self.temp))
+        self.assertTrue(self.writer.parent.is_dir())
+        self.assertFalse(self.writer.exists())
         with self.assertRaisesRegex(ValueError, "canonical writer path"):
             package.writer_path(str(self.temp / "go-build"), self.home, self.temp)
         def version(path):
@@ -115,6 +118,13 @@ class PackageCacheTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no intact Go action/data pair"):
             package.stage_seed(self.writer, bundle, PLUGIN, PLUGIN, "true", PLUGIN)
         wrong_shard.rename(action)
+        metadata = action.read_bytes()
+        shifted = metadata[:133] + b" " + metadata[133:154] + metadata[155:]
+        self.assertEqual(len(metadata), len(shifted))
+        action.write_bytes(shifted)
+        with self.assertRaisesRegex(ValueError, "no intact Go action/data pair"):
+            package.stage_seed(self.writer, bundle, PLUGIN, PLUGIN, "true", PLUGIN)
+        action.write_bytes(metadata)
         staged = package.stage_seed(self.writer, bundle, PLUGIN, PLUGIN, "true", PLUGIN)
         (staged / entry.relative_to(self.writer)).unlink()
         with self.assertRaisesRegex(ValueError, "no intact Go action/data pair"):
@@ -168,13 +178,29 @@ class PackageCacheTests(unittest.TestCase):
         self.assertFalse(partial.exists())
         self.assertFalse(bundle.exists())
 
+    def test_initially_absent_writer_is_rolled_back_only_before_native_resume(self):
+        bundle = self.bundle()
+        self.writer.mkdir()
+        (self.writer / "partial").write_text("partial restoration")
+        package.cleanup_bundle(self.writer, bundle)
+        self.assertFalse(self.writer.exists())
+        self.assertFalse(bundle.exists())
+        bundle = self.bundle()
+        package.resume_writer(self.writer, bundle)
+        self.writer.mkdir()
+        native = self.writer / "native"
+        native.write_text("legitimate native archive")
+        package.cleanup_bundle(self.writer, bundle)
+        self.assertEqual("legitimate native archive", native.read_text())
+        self.assertFalse(bundle.exists())
+
     def test_failed_rename_leaves_writer_for_cleanup(self):
         bundle = self.bundle()
         entry = self.seed()
         with patch.object(Path, "rename", side_effect=OSError("denied")), self.assertRaises(OSError):
             package.stage_seed(self.writer, bundle, PLUGIN, PLUGIN, "true", PLUGIN)
         self.assertTrue(entry.exists())
-        self.assertEqual([], list(bundle.iterdir()))
+        self.assertEqual(["initially-absent"], [item.name for item in bundle.iterdir()])
 
     def test_package_must_be_fresh_and_source_clean_even_on_failure(self):
         dist = self.root / "ai-gateway/dist"

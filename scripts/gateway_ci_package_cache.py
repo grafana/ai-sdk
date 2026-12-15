@@ -12,6 +12,9 @@ import tempfile
 import gateway_ci_trial as trial
 
 
+GO_INDEX_BYTES = 175
+
+
 def checked_path(raw):
     path = Path(raw)
     trial.require(path.is_absolute() and str(path) == raw and path.resolve() == path and
@@ -27,7 +30,8 @@ def plugin_key(now):
 def writer_path(go_cache, home, temp):
     path = checked_path(go_cache)
     trial.require(path == home / ".cache/go-build", "Go cache is not the canonical writer path")
-    trial.require(path.parent.is_dir() and path.parent.stat().st_dev == temp.stat().st_dev,
+    path.parent.mkdir(exist_ok=True)
+    trial.require(path.parent.stat().st_dev == temp.stat().st_dev,
                   "writer and staging directories must share a filesystem")
     return path
 
@@ -61,11 +65,13 @@ def preserve_writer(path, temp, publish):
     bundle = Path(tempfile.mkdtemp(prefix="gateway-plugin-seed-", dir=temp))
     try:
         publish(bundle)
-    except OSError:
+    except (KeyError, OSError):
         bundle.rmdir()
         raise
     if path.exists():
         path.rename(bundle / "initial")
+    else:
+        (bundle / "initially-absent").touch(exist_ok=False)
     return bundle
 
 
@@ -75,10 +81,11 @@ def resume_writer(path, bundle):
     if os.path.lexists(initial):
         trial.require(initial.is_dir() and not initial.is_symlink(), "unsafe preserved writer directory")
         initial.rename(path)
+    (bundle / "initially-absent").unlink(missing_ok=True)
 
 
 def cleanup_bundle(path, bundle):
-    if (bundle / "initial").exists():
+    if (bundle / "initial").exists() or (bundle / "initially-absent").exists():
         if path.exists():
             partial = bundle / "failed-restore"
             trial.require(path.is_dir() and not os.path.lexists(partial), "unsafe partial cache restore")
@@ -96,13 +103,16 @@ def intact_go_object(cache, entry):
             not re.fullmatch(r"[a-f0-9]{64}-a", entry.name)):
         return False
     with entry.open("rb") as source:
-        record = source.read(176)
-    match = re.fullmatch(rb"v1 ([a-f0-9]{64}) ([a-f0-9]{64}) +([0-9]+) +[0-9]+\n", record)
-    if len(record) != 175 or not match or match[1].decode() != entry.name[:-2]:
+        record = source.read(GO_INDEX_BYTES + 1)
+    match = re.fullmatch(rb"v1 ([a-f0-9]{64}) ([a-f0-9]{64}) ([ 0-9]{20}) ([ 0-9]{20})\n", record)
+    if not match or match[1].decode() != entry.name[:-2] or not all(re.fullmatch(rb" *[0-9]+", field) for field in match.groups()[2:]):
+        return False
+    size, timestamp = int(match[3]), int(match[4])
+    if not (0 < size < 2**63 and 0 <= timestamp < 2**63):
         return False
     digest = match[2].decode()
     data = cache / digest[:2] / (digest + "-d")
-    if data.parent.is_symlink() or data.is_symlink() or not data.is_file() or data.stat().st_size != int(match[3]):
+    if data.parent.is_symlink() or data.is_symlink() or not data.is_file() or data.stat().st_size != size:
         return False
     with data.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest() == digest

@@ -16,6 +16,7 @@ env:
   CANDIDATE: f930fb5e8b54de282f6ace228408bc2a208f21de
   MISE_NODE_VERSION: 26.15.0
   EXPECTED_MODULE_KEY: Linux-X64-go1.27.5-modules-v3-c58d6f61f34c0128c54fdc6377b88fdd3ebac103d6ff7f958b8d9d7a03996a61
+  EXPECTED_NATIVE_KEY: Linux-X64-go1.27.5-ubuntu26-build-v3-native-2026-W51
 
 jobs:
   changes:
@@ -69,21 +70,44 @@ jobs:
           [[ "$(node --version)" == v26.15.0 ]] || { echo 'Expected Node 26.15.0.' >&2; exit 1; }
           [[ "$(pnpm --version)" == 12.28.0 ]] || { echo 'Expected pnpm 12.28.0.' >&2; exit 1; }
           printf 'Runner image: %s\n' "$ImageVersion"
-      - &go_cache
-        uses: ./.github/actions/cache-go
-        id: go_cache
+      - &resolve_native
+        name: Resolve the exact native cache inputs
+        id: native_paths
+        env:
+          MODULE_INPUTS: ${{ hashFiles('**/go.mod', '**/go.sum') }}
+        run: |
+          [[ "$(date -u +%G-W%V)" == 2026-W51 ]] || { echo 'The pinned cache week has ended.' >&2; exit 1; }
+          [[ "Linux-X64-go1.27.5-modules-v3-$MODULE_INPUTS" == "$EXPECTED_MODULE_KEY" ]] || { echo 'Unexpected candidate module inputs.' >&2; exit 1; }
+          native=$(go env GOCACHE)
+          modules=$(go env GOMODCACHE)
+          [[ "$native" == "$HOME/.cache/go-build" && "$modules" == "$HOME/go/pkg/mod" ]] || { echo 'Unexpected canonical cache paths.' >&2; exit 1; }
+          printf 'native=%s\nmodules=%s\n' "$native" "$modules" >> "$GITHUB_OUTPUT"
+      - &module_cache
+        name: Restore exact Go module downloads
+        id: module_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ steps.native_paths.outputs.modules }}
+          key: ${{ env.EXPECTED_MODULE_KEY }}
+          fail-on-cache-miss: true
+      - &native_cache
+        name: Restore exact native build inputs
+        id: native_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ steps.native_paths.outputs.native }}
+          key: ${{ env.EXPECTED_NATIVE_KEY }}
+          fail-on-cache-miss: true
       - &verify_native_cache
         name: Require exact native caches and expire local test results
         env:
-          MODULE_KEY: ${{ steps.go_cache.outputs.module-key }}
-          MODULE_HIT: ${{ steps.go_cache.outputs.module-hit }}
-          NATIVE_KEY: ${{ steps.go_cache.outputs.build-key }}
-          NATIVE_PATH: ${{ steps.go_cache.outputs.build-path }}
-          NATIVE_HIT: ${{ steps.go_cache.outputs.build-hit }}
+          MODULE_KEY: ${{ steps.module_cache.outputs.cache-matched-key }}
+          MODULE_HIT: ${{ steps.module_cache.outputs.cache-hit }}
+          NATIVE_KEY: ${{ steps.native_cache.outputs.cache-matched-key }}
+          NATIVE_HIT: ${{ steps.native_cache.outputs.cache-hit }}
         run: |
           [[ "$MODULE_KEY" == "$EXPECTED_MODULE_KEY" && "$MODULE_HIT" == true ]] || { echo 'Exact module seed unavailable.' >&2; exit 1; }
-          [[ "$NATIVE_KEY" == Linux-X64-go1.27.5-ubuntu26-build-v3-native-2026-W51 && "$NATIVE_HIT" == true ]] || { echo 'Exact native seed unavailable.' >&2; exit 1; }
-          [[ "$NATIVE_PATH" == "$HOME/.cache/go-build" && "$NATIVE_PATH" == "$(go env GOCACHE)" ]] || { echo 'Unexpected native build cache path.' >&2; exit 1; }
+          [[ "$NATIVE_KEY" == "$EXPECTED_NATIVE_KEY" && "$NATIVE_HIT" == true ]] || { echo 'Exact native seed unavailable.' >&2; exit 1; }
           go clean -testcache
       - &pnpm_store
         uses: ./.github/actions/restore-pnpm-store
@@ -178,7 +202,9 @@ jobs:
           WRITER_PATH: ${{ steps.seed_request.outputs.path }}
           CACHE_BUNDLE: ${{ steps.seed_bundle.outputs.path }}
         run: python3 -B "$RUNNER_TEMP/gateway_ci_package_cache.py" resume
-      - *go_cache
+      - *resolve_native
+      - *module_cache
+      - *native_cache
       - *verify_native_cache
       - *pnpm_store
       - name: Install Gateway conformance dependencies
