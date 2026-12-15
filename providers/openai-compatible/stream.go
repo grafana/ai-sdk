@@ -71,24 +71,29 @@ func (m *model) runStream(ctx context.Context, endpoint string, requestBody []by
 		return
 	}
 
-	reader := sse.NewReader(body)
+	reader := sse.NewBoundedReader(body, sse.DefaultMaxEventSize)
 	firstChunk := true
 	for {
 		data, err := reader.Next()
 		if errors.Is(err, io.EOF) {
-			state.flush()
+			state.flush(false)
 			return
 		}
 		if err != nil {
+			oversized := errors.Is(err, sse.ErrEventTooLarge)
+			origin := provider.StreamErrorTransport
+			if oversized {
+				origin = provider.StreamErrorDecode
+			}
 			apiErr := streamDecodeError(endpoint, err)
-			apiErr.Stream = &provider.StreamErrorDetails{Origin: provider.StreamErrorTransport}
+			apiErr.Stream = &provider.StreamErrorDetails{Origin: origin}
 			state.errorEmitted = true
 			state.emitStreamError(apiErr, provider.StreamFatalFailure)
-			state.flush()
+			state.flush(oversized)
 			return
 		}
 		if string(data) == "[DONE]" {
-			state.flush()
+			state.flush(false)
 			return
 		}
 		if includeRaw {
@@ -419,7 +424,7 @@ func (s *streamState) resolveToolCall(delta chatToolCallDelta) *streamToolCall {
 	return s.latestToolCall
 }
 
-func (s *streamState) flush() {
+func (s *streamState) flush(abandonToolCalls bool) {
 	if s.reasoningActive {
 		_ = sendStreamPart(s.ctx, s.out, provider.StreamPart{Type: provider.PartReasoningEnd, ID: "reasoning-0"})
 		s.reasoningActive = false
@@ -431,6 +436,12 @@ func (s *streamState) flush() {
 
 	for _, tc := range s.toolCalls {
 		if tc.finished {
+			continue
+		}
+		if abandonToolCalls {
+			if tc.started && !s.endToolInput(tc.id) {
+				return
+			}
 			continue
 		}
 		if !tc.nameSet {
@@ -504,11 +515,12 @@ func (s *streamState) flush() {
 	})
 }
 
+func (s *streamState) endToolInput(id string) bool {
+	return sendStreamPart(s.ctx, s.out, provider.StreamPart{Type: provider.PartToolInputEnd, ID: id})
+}
+
 func (s *streamState) finishToolCall(tc *streamToolCall) bool {
-	if !sendStreamPart(s.ctx, s.out, provider.StreamPart{
-		Type: provider.PartToolInputEnd,
-		ID:   tc.id,
-	}) {
+	if !s.endToolInput(tc.id) {
 		return false
 	}
 	if !sendStreamPart(s.ctx, s.out, provider.StreamPart{

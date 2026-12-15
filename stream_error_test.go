@@ -141,6 +141,42 @@ func TestStreamError_FailedStepDoesNotContinueWithResolvedTools(t *testing.T) {
 	assert.Equal(t, provider.FinishReasonStop, result.FinishReason().Unified)
 }
 
+func TestStreamError_BoundedToolSchedulerFollowsStepOutcome(t *testing.T) {
+	failure := provider.NewAPICallError(provider.APICallErrorOptions{Message: "stream failure"})
+	for _, tc := range []struct {
+		name        string
+		disposition provider.StreamDisposition
+		wantCalls   []string
+		wantErr     error
+	}{
+		{name: "recovered", wantCalls: []string{"first", "second"}},
+		{name: "fatal", disposition: provider.StreamFatalFailure, wantErr: failure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := streamErrorModel(
+				provider.StreamPart{Type: provider.PartToolCall, ToolCallID: "first", ToolName: "tool", Input: `{}`},
+				provider.StreamPart{Type: provider.PartError, Disposition: tc.disposition, APICallError: failure},
+				provider.StreamPart{Type: provider.PartToolCall, ToolCallID: "second", ToolName: "tool", Input: `{}`},
+				provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonToolCalls}},
+			)
+			var calls []string
+			result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("hi")),
+				WithToolCallConcurrency(1), WithStopWhen(StepCountIs(1)), WithTools(ToolSet{"tool": {
+					Execute: func(_ context.Context, _ json.RawMessage, opts ToolExecutionOptions) (json.RawMessage, error) {
+						calls = append(calls, opts.ToolCallID)
+						return json.RawMessage(`null`), nil
+					},
+				}}))
+			for range result.FullStream() {
+			}
+			assert.Equal(t, tc.wantErr, result.Err())
+			assert.Equal(t, tc.wantCalls, calls)
+			assert.Len(t, result.ToolResults(), len(tc.wantCalls))
+			assert.Equal(t, 1, model.callCount)
+		})
+	}
+}
+
 func TestStreamError_FatalPrecedesLaterToolResultConversionFailure(t *testing.T) {
 	fatal := provider.NewAPICallError(provider.APICallErrorOptions{Message: "fatal stream failure"})
 	convertErr := errors.New("tool result conversion failed")
