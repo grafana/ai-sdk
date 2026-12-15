@@ -827,7 +827,11 @@ flowchart LR
   delivery -->|Acquire current binding and policy| pool
   pool --> lease[Recording lease]
   lease --> sdk[Owned trace or metric OTLP SDK]
-  sdk -->|Each send or retry| gate[Export gate]
+  sdk -->|Traces| gate[Export gate]
+  sdk -->|Cumulative metrics| stream[Per-series baseline and idle reset]
+  stream -->|Each send or retry| gate
+  stream -->|Clean idle shutdown| writers[Bounded idle writer IDs]
+  writers -->|Same target, exclusive checkout| sdk
   startup -->|Write credential| transport[Verified Basic-auth transport]
   gate --> transport
   transport --> receiver[Signal destination]
@@ -931,6 +935,56 @@ report input and output counts as tokens. The metric view filters dimensions
 before aggregation and disables exemplars. A periodic reader exports every
 30 seconds. Client completion releases the recording without flushing either
 shared exporter on the inference path.
+
+#### Customer metric writers
+
+The metric exporter projects only `service.name=grafana-ai-gateway` and a
+random UUIDv4 in `service.instance.id`. Each live provider owns its writer ID
+through shutdown, including while another provider for the same stack starts.
+Replicas allocate IDs independently.
+
+For each new instrument and dimension set, the exporter sends a zero baseline
+before the first nonzero collection. Each collection compares the raw SDK
+counter or histogram count to the last acknowledged value. The first
+unchanged collection starts a new cumulative sequence at zero. Later values
+exclude the previous sequence's count, sum and buckets. Lifetime histogram
+minima and maxima are omitted after a reset. For example, bursts of 11 and
+5 calls separated by a quiet collection produce `0, 11, 0, 5`. A quiet label
+can reset while another label on the same instrument stays busy.
+
+A failed measurement stays in the SDK total. An unconfirmed zero must be
+sent again before a later value. Every send uses the same authorization gate
+and collection deadline. Revocation, shutdown or delivery failures can still
+leave gaps.
+
+The metric pool retires idle clients after 4 minutes 55 seconds, leaving
+time for the final export before the discovery cache's five-minute idle
+limit. These clocks start on different events. A long-held recording can
+still lose authority first. After an authorized, successful shutdown with
+all series at zero and no failed exports, the delivery can reuse the ID
+for the same stack, endpoint, ingestion identity and credential reference.
+It retains at most 64 idle IDs, one per stack, eligible for 12 hours.
+A new provider must acquire fresh authority. Process restarts, overlapping
+writers and uncertain delivery can add series.
+
+Grafana Cloud maps the service name to `job` and the writer UUID to `instance`.
+For a per-catalog call rate aggregated across writers, apply `rate` to each
+counter before summing. With Prometheus metric suffixes enabled, the following
+query includes both the earlier unlabeled series and the new writers during
+the first rollout.
+
+```promql
+sum by (gateway_catalog) (
+  rate(grafana_gateway_catalog_call_count_total[5m])
+)
+```
+
+**Sparse traffic.** The baseline makes the first burst visible when both
+samples are in the window. The zero after a burst prevents an unchanged
+running total from looking like new traffic in a quiet single-sample window.
+A query can still miss the baseline, drop a writer with only one sample, or
+extrapolate at a window boundary. Frequent resets are expected. Inspect raw
+samples by `instance` when reconciling a short window with individual calls.
 
 The operator counter `grafana_ai_gateway_customer_recording_omissions_total`
 counts an omission at discovery or eligibility once per call with `signal="all"`. An eligible signal
