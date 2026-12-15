@@ -36,7 +36,10 @@ identities use `"openai"`. Empty names are ignored so optional configuration
 cannot erase the default `"openai"` identity.
 
 This is a composition seam, not a generic endpoint authentication feature. The
-integrating provider owns its client configuration and policy. OpenAI-specific
+integrating provider owns its client configuration and policy. Import the v4
+OpenAI Go SDK when supplying a client or raw request options; v3 types are not
+interchangeable. Authenticated OpenAI requests require HTTPS by default. Use a
+trusted TLS endpoint for custom backends and tests. OpenAI-specific
 call options and response metadata remain under that stable `"openai"` or
 `"azure"` provider-options key because request conversion still follows OpenAI
 Responses semantics. Keeping the namespace stable across calls preserves item

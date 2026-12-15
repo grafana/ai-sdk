@@ -87,8 +87,10 @@ mutually exclusive and fail closed when combined.
 
 A custom `Config.BaseURL` must include the intended API prefix, such as
 `https://proxy.example.com/v1` or `https://proxy.example.com/openai/v1`. HTTP
-clients, retry settings, and static headers can be passed using `openai-go`
-request options.
+clients, retry settings, and static headers can be passed using OpenAI Go v4
+request options. If your code imports the SDK's Bedrock configuration or token
+provider types directly, use the v4 `bedrock` package with this constructor;
+v3 clients and request options are not interchangeable.
 
 The model reports provider identity `bedrock-mantle.responses`; Responses call
 options and continuation metadata remain under the `openai` namespace. Mantle

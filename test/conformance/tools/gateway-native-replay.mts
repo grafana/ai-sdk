@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { nativeProxyCertificate, startNativeProviderProxy } from "../../../ai-gateway/test/providerwire-v4/native-provider-proxy.ts";
 import { verifiesConverseSignature } from "../../../ai-gateway/test/providerwire-v4/native-bedrock.ts";
-import { bedrockAuthority, bedrockRegion } from "./gateway-runtime.mts";
+import { bedrockAuthority, bedrockRegion, openAIAuthority } from "./gateway-runtime.mts";
 
 export { nativeProxyCertificate };
 
@@ -39,6 +39,9 @@ export function checkBedrockRequest(request: Pick<IncomingMessage, "headers" | "
   }
 }
 
-export function startBedrockProxy(host: string, replayURL: string) {
-  return startNativeProviderProxy({ [bedrockAuthority]: replayURL }, { host });
+export function startNativeReplayProxy(host: string, routes: { openai?: string; bedrock?: string }) {
+  return startNativeProviderProxy({
+    ...(routes.openai ? { [openAIAuthority]: routes.openai } : {}),
+    ...(routes.bedrock ? { [bedrockAuthority]: routes.bedrock } : {}),
+  }, { host });
 }

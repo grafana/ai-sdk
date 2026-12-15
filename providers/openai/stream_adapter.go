@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 )
 
 // ongoingToolCall tracks per-output-index tool call state during streaming.

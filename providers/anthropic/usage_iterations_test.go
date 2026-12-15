@@ -39,7 +39,8 @@ func TestModel_DoGenerateProjectsRawUsageIterations(t *testing.T) {
 		"extra": {"count": 1},
 		"iterations": [
 			{"type": "message", "input_tokens": 5, "output_tokens": 2,
-			 "cache_creation_input_tokens": 3, "cache_read_input_tokens": 4},
+			 "cache_creation_input_tokens": 3, "cache_read_input_tokens": 4,
+			 "cache_creation": {"ephemeral_5m_input_tokens": 3}},
 			{"type": "advisor_message", "model": "claude-haiku-4-5", "input_tokens": 30, "output_tokens": 10,
 			 "cache_creation_input_tokens": null}
 		]
@@ -58,7 +59,8 @@ func TestModel_DoGenerateProjectsRawUsageIterations(t *testing.T) {
 	require.NoError(t, json.Unmarshal(result.ProviderMetadata["anthropic"], &metadata))
 	assert.JSONEq(t, wantRaw, string(metadata["usage"]), "providerMetadata.anthropic.usage")
 	assert.JSONEq(t, `[
-		{"type": "message", "inputTokens": 5, "outputTokens": 2, "cacheCreationInputTokens": 3, "cacheReadInputTokens": 4},
+		{"type": "message", "inputTokens": 5, "outputTokens": 2, "cacheCreationInputTokens": 3, "cacheReadInputTokens": 4,
+		 "cacheCreation": {"ephemeral5mInputTokens": 3}},
 		{"type": "advisor_message", "model": "claude-haiku-4-5", "inputTokens": 30, "outputTokens": 10}
 	]`, string(metadata["iterations"]))
 	assert.Equal(t, provider.InputTokenUsage{
@@ -210,6 +212,41 @@ func TestModel_IterationUsage(t *testing.T) {
 					assert.JSONEq(t, tc.usage, string(got.Raw))
 				})
 			}
+		})
+	}
+}
+
+func TestMapUsageIterations_CacheCreation(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		cacheCreation string
+		want          string
+	}{
+		{name: "mixed split", cacheCreation: `{"ephemeral_5m_input_tokens":13,"ephemeral_1h_input_tokens":7}`, want: `{"ephemeral5mInputTokens":13,"ephemeral1hInputTokens":7}`},
+		{name: "one hour only", cacheCreation: `{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":20}`, want: `{"ephemeral5mInputTokens":0,"ephemeral1hInputTokens":20}`},
+		{name: "absent counter", cacheCreation: `{"ephemeral_1h_input_tokens":20}`, want: `{"ephemeral1hInputTokens":20}`},
+		{name: "null counter", cacheCreation: `{"ephemeral_5m_input_tokens":null,"ephemeral_1h_input_tokens":20}`, want: `{"ephemeral1hInputTokens":20}`},
+		{name: "missing"},
+		{name: "null", cacheCreation: `null`},
+		{name: "all zero", cacheCreation: `{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0}`},
+		{name: "malformed", cacheCreation: `{"ephemeral_1h_input_tokens":"20"}`},
+		{name: "negative", cacheCreation: `{"ephemeral_1h_input_tokens":-1}`},
+		{name: "fractional", cacheCreation: `{"ephemeral_1h_input_tokens":1.5}`},
+		{name: "unsafe integer", cacheCreation: `{"ephemeral_1h_input_tokens":9007199254740992}`},
+		{name: "array", cacheCreation: `[20]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			iteration := `{"type":"advisor_message","model":"claude-opus-4-8","input_tokens":100,"output_tokens":10,"cache_creation_input_tokens":20`
+			if tc.cacheCreation != "" {
+				iteration += `,"cache_creation":` + tc.cacheCreation
+			}
+			mapped, err := json.Marshal(mapUsageIterations(rawJSONValue(json.RawMessage("[" + iteration + "}]"))))
+			require.NoError(t, err)
+			want := `{"type":"advisor_message","model":"claude-opus-4-8","inputTokens":100,"outputTokens":10,"cacheCreationInputTokens":20`
+			if tc.want != "" {
+				want += `,"cacheCreation":` + tc.want
+			}
+			assert.JSONEq(t, "["+want+"}]", string(mapped))
 		})
 	}
 }

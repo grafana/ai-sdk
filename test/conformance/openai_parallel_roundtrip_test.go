@@ -13,7 +13,7 @@ import (
 	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/grafana/ai-sdk/providers/openai"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -26,7 +26,7 @@ func TestParallelToolCall_StreamTextRoundTrip(t *testing.T) {
 			bodies := make(chan map[string]any, 2)
 			arguments, err := json.Marshal(parallelInput)
 			require.NoError(t, err)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body map[string]any
 				if err := json.NewDecoder(r.Body).Decode(&body); !assert.NoError(t, err) {
 					return
@@ -81,7 +81,7 @@ func TestParallelToolCall_StreamTextRoundTrip(t *testing.T) {
 					},
 				}
 			}
-			model := openai.NewResponses("test", "gpt-5.4", openai.WithRequestOptions(option.WithBaseURL(server.URL), option.WithMaxRetries(0)))
+			model := openai.NewResponses("test", "gpt-5.4", openai.WithRequestOptions(option.WithBaseURL(server.URL), option.WithHTTPClient(server.Client()), option.WithMaxRetries(0)))
 			result := aisdk.StreamText(t.Context(), model, aisdk.WithModelMessages(provider.UserText("weather")), aisdk.WithTools(tools), aisdk.WithStopWhen(aisdk.StepCountIs(2)), aisdk.WithProviderOptions(openai.OpenAIResponsesOptions{Conversation: "conv_1"}))
 			var calls []string
 			var finishReason provider.UnifiedFinishReason

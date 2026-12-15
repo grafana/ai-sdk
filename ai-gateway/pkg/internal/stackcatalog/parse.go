@@ -131,6 +131,9 @@ func checkEndpoints(file config.File, endpoints outbound.CustomEndpoints) error 
 		case err != nil:
 			return fmt.Errorf("modelcatalog: providers.%s.baseURL is not a listed custom endpoint", name)
 		}
+		if err := nativemodel.ValidateEndpointScheme(provider.Type, endpoint); err != nil {
+			return fmt.Errorf("modelcatalog: providers.%s.baseURL %w", name, err)
+		}
 		provider.BaseURL = endpoint
 		file.Providers[name] = provider
 	}
