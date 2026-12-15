@@ -86,11 +86,12 @@ An Anthropic `error` frame SHALL produce an error part, or fail the call when it
 
 ### Requirement: Raw usage iterations keep declared fields
 
-The raw usage retained in finish usage and provider metadata SHALL keep, for each iteration, only `type`, `model`, `input_tokens`, `output_tokens`, `cache_creation_input_tokens` and `cache_read_input_tokens`, as upstream's response schema does.
+The raw usage retained in finish usage and provider metadata SHALL keep, for each iteration, only `type`, `model`, `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` and `cache_creation`, as upstream's response schema does.
 
 #### Scenario: Nested cache creation breakdown
 - **WHEN** a usage iteration contains a nested `cache_creation` object
-- **THEN** the retained raw usage iteration SHALL NOT contain it
+- **THEN** the retained raw usage iteration SHALL contain the provider's value unchanged
+- **AND** an unknown iteration field SHALL NOT be retained
 
 ### Requirement: Provider metadata is stream-level
 

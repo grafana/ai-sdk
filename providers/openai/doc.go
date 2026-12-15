@@ -1,6 +1,6 @@
 // Package openai implements a [provider.LanguageModel] backed by the OpenAI
 // Responses API (POST /v1/responses) using the official
-// github.com/openai/openai-go/v3 SDK for transport, request params, and SSE
+// github.com/openai/openai-go/v4 SDK for transport, request params, and SSE
 // event types.
 //
 // The provider mirrors the behavior of Vercel AI SDK's OpenAI Responses
