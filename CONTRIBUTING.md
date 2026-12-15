@@ -590,20 +590,22 @@ SDK's Go module dependency graph.
   backends into the built frontend package and adds the license inventory and
   `SOURCE_REVISION`; `mise run build-ai-gateway-plugin` uses it locally and in CI.
   `SOURCE_REVISION` is the checked-out commit in GitHub
-  Actions and `local-unverified` elsewhere. Plugin validation runs on pull
-  requests and pushes: manifest regeneration, `mise run test-ai-gateway-frontend`,
-  `mise run build-ai-gateway-plugin`, `mise run test-ai-gateway-e2e`,
-  `mise run validate-ai-gateway-plugin` and the plugin test host suites. Eligible
-  pushes keep the validated package, built from a clean checkout of the push
-  revision, as a workflow artifact. Full Gateway Go source tests run in parallel
-  with the plugin build and checks. The required `race` job runs the official
+  Actions and `local-unverified` elsewhere. On the full CI path, a short package
+  job checks the clean source and generated manifest, builds the frontend and
+  both backends once, and validates the package. Packaged ProviderWire replay
+  and browser tests restore and verify that same run-attempt package; neither
+  rebuilds it. Frontend checks, direct conformance, the Gateway harness, and
+  the Vertex witness remain required. The race-enabled recorded inbound lane
+  builds its own host and backend. The required `race` job runs the official
   OpenAI Go and TypeScript Chat Completions contracts once. They share a
   race-enabled candidate Gateway and host; the Go stack-catalog cases use a
   separate test-only Gateway build with the same host. Run them locally with
   `mise run test-openai-chat-completions-adapter`. The `Validate AI Gateway plugin` check waits
-  for both jobs to succeed before retaining the validated package; the build
-  job hands off a separate, short-lived candidate artifact. Gateway Go module tags
-  do not start this plugin flow. The plugin follows the create-plugin scaffold: `ai-gateway/.config/`
+  for the plugin tests and Gateway source job (including the main-only command
+  host suites). Only canonical main pushes retain the validated package, using
+  the same attempt's temporary artifact. If a partial rerun would consume an
+  earlier attempt's candidate, rerun all jobs. Gateway Go module tags do not
+  start this plugin flow. The plugin follows the create-plugin scaffold: `ai-gateway/.config/`
   changes only through `create-plugin update`, and `ai-gateway/kinds/` holds
   the app manifest source for `pnpm generate:kinds`.
 - **Cloud delivery:** This repository validates and packages the open-source

@@ -269,6 +269,7 @@ run = "bash test/module-policy.sh"
 description = "Check structural source and artifact workflow gates"
 run = """
 python3 -m unittest discover -s scripts -p test_ci_docs_only.py
+python3 -m unittest discover -s scripts -p test_ci_gateway_package.py
 mise deps install --only test
 cd test && pnpm --filter @ai-sdk/conformance-tools test:ci
 """

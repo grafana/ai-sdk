@@ -1,0 +1,54 @@
+name: Restore the CI Gateway candidate
+description: Download one same-run artifact and verify the staged plugin package
+inputs:
+  producer-result:
+    description: Result of the candidate package job
+    required: true
+  artifact-id:
+    description: Immutable artifact ID from the package job
+    required: true
+  identity:
+    description: Producer run ID, attempt and candidate SHA
+    required: true
+  sha256:
+    description: Expected SHA-256 of the candidate tar
+    required: true
+  directory:
+    description: Fresh destination for the verified plugin files
+    required: true
+outputs:
+  archive:
+    description: Path to the verified candidate tar
+    value: ${{ steps.stage.outputs.archive }}
+runs:
+  using: composite
+  steps:
+    - name: Require the current attempt and one artifact ID
+      shell: bash
+      env:
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+        CANDIDATE_IDENTITY: ${{ inputs.identity }}
+        PACKAGE_RESULT: ${{ inputs.producer-result }}
+      run: |
+        if [[ "$PACKAGE_RESULT" != success || ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ||
+          "$CANDIDATE_IDENTITY" != "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$GITHUB_SHA" ]]; then
+          echo 'No Gateway candidate from this workflow attempt; rerun all jobs.' >&2
+          exit 1
+        fi
+
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        artifact-ids: ${{ inputs.artifact-id }}
+        path: ${{ runner.temp }}/gateway-candidate
+        digest-mismatch: error
+
+    - name: Verify and stage the package
+      id: stage
+      shell: bash
+      env:
+        CANDIDATE_DIRECTORY: ${{ inputs.directory }}
+        CANDIDATE_SHA256: ${{ inputs.sha256 }}
+      run: |
+        archive="$RUNNER_TEMP/gateway-candidate/gateway-candidate.tar"
+        python3 scripts/ci_gateway_package.py stage "$archive" "$CANDIDATE_DIRECTORY" "$CANDIDATE_SHA256"
+        printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"

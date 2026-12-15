@@ -47,15 +47,15 @@ The package SHALL include the Gateway AGPL license and notice, applicable Apache
 - **THEN** the package SHALL list every Go module linked into it and include each module's license and notice files
 
 ### Requirement: Validated package artifact
-CI SHALL build and validate the plugin package on pull requests and eligible pushes, run the frontend end-to-end tests against it in a pinned Grafana, and SHALL retain the validated package of eligible pushes as a workflow artifact.
+CI SHALL build and validate the plugin package on eligible pull requests, merge groups and pushes, run frontend end-to-end tests against that package in a pinned Grafana, and retain the validated package only on eligible canonical main pushes. A temporary same-run handoff SHALL NOT be treated as a validated or release artifact.
 
 #### Scenario: End-to-end failure
 - **WHEN** the frontend end-to-end tests fail against the packaged plugin
-- **THEN** CI SHALL fail and no package artifact SHALL be retained for that revision
+- **THEN** CI SHALL fail and no validated package artifact SHALL be retained for that revision
 
 #### Scenario: Validator failure
 - **WHEN** plugin package validation fails for a revision
-- **THEN** CI SHALL fail and no package artifact SHALL be retained for that revision
+- **THEN** CI SHALL fail and no validated package artifact SHALL be retained for that revision
 
 ### Requirement: Common backend build entrypoint
 One plugin build entrypoint SHALL build the Linux amd64 and arm64 backend executables and add the license inventory and `SOURCE_REVISION` to an already built frontend package. Local builds and repository CI SHALL both use it, so every package has the same contents.

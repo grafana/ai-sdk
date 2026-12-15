@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { cpSync, createReadStream, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { command, type Run } from "./gateway-command.mts";
 
 export type LinuxPlatform = "linux/amd64" | "linux/arm64";
@@ -87,6 +87,16 @@ export function verifyRunningImage(expected: Image, actual: RunningImage) {
 
 export function stagePlugin(source: string, destination: string) {
   cpSync(realpathSync(source), destination, { recursive: true });
+}
+
+export async function verifyStagedCandidate(directory: string, checkout: string, signal: AbortSignal) {
+  const { AI_GATEWAY_CANDIDATE_TAR: archive, AI_GATEWAY_CANDIDATE_TAR_SHA256: digest, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA } = process.env;
+  if (archive === undefined && digest === undefined) return;
+  if (!archive || !digest || !GITHUB_RUN_ID || !GITHUB_RUN_ATTEMPT || !GITHUB_SHA) {
+    throw new Error("missing verified CI candidate archive, digest or workflow identity");
+  }
+  const script = resolve(import.meta.dirname, "../../../scripts/ci_gateway_package.py");
+  await command("python3", [script, "verify", archive, directory, digest, "--identity", `${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}`], { cwd: checkout, signal });
 }
 
 function packageFile(directory: string, name: string): string {

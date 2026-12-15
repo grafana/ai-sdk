@@ -399,6 +399,7 @@ jobs:
           experimental: true
 
       - uses: ./.github/actions/cache-go
+        id: gateway-go-cache
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
 
       - name: Gateway tests
@@ -407,9 +408,97 @@ jobs:
           GOFLAGS: -tags=ci_separate_chat_completions_contract
         run: mise run test-ai-gateway
 
+      - uses: ./.github/actions/restore-pnpm-store
+        id: gateway-command-store
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' && !cancelled() && steps.gateway-go-cache.outcome == 'success' }}
+
+      - name: Plugin test host suites
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' && !cancelled() && steps.gateway-command-store.outcome == 'success' }}
+        run: mise run test-ai-gateway-command
+
+  plugin-package:
+    name: Package AI Gateway candidate
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      identity: ${{ steps.archive.outputs.identity }}
+      sha256: ${{ steps.archive.outputs.sha256 }}
+    steps:
+      - name: Report documentation-only selection
+        if: ${{ github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true' }}
+        run: echo "Narrative documentation only; documentation lint remains required."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        with:
+          version: "2026.5.4"
+          experimental: true
+
+      - name: Verify clean plugin source at the artifact revision
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+
+      - uses: ./.github/actions/cache-go
+        id: go-cache
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        with:
+          build-flavor: plugin
+
+      - uses: ./.github/actions/restore-pnpm-store
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+
+      - name: Verify generated app manifest
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        run: |
+          mise deps install --only test
+          bash ai-gateway/scripts/verify-generated-manifest.sh
+          test -z "$(git status --porcelain --untracked-files=all -- ai-gateway)"
+
+      - name: Build plugin package
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        run: mise run build-ai-gateway-plugin
+
+      - name: Validate plugin package
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        run: mise run validate-ai-gateway-plugin
+
+      - name: Save Go build seed
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' && steps.go-cache.outputs.build-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ steps.go-cache.outputs.build-path }}
+          key: ${{ steps.go-cache.outputs.build-key }}
+
+      - name: Archive candidate plugin package
+        id: archive
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        run: |
+          sha256="$(python3 scripts/ci_gateway_package.py pack "$RUNNER_TEMP/gateway-candidate.tar" ai-gateway/dist)"
+          printf 'sha256=%s\nidentity=%s:%s:%s\n' "$sha256" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Keep candidate plugin package
+        id: upload
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/gateway-candidate.tar
+          if-no-files-found: error
+          retention-days: 1
+
   plugin-build:
     name: Build and test AI Gateway plugin
-    needs: changes
+    needs: [changes, plugin-package]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
@@ -429,18 +518,6 @@ jobs:
           version: "2026.5.4"
           experimental: true
 
-      - name: Verify clean plugin source at the artifact revision
-        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (github.event_name == 'push') }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test -z "$(git status --porcelain --untracked-files=all)"
-
-      - uses: ./.github/actions/cache-go
-        id: go-cache
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        with:
-          build-flavor: plugin
-
       - name: Resolve pnpm store path
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         id: pnpm-store
@@ -454,31 +531,19 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pnpm-
 
-      - name: Verify generated app manifest
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        run: |
-          mise deps install --only test
-          bash ai-gateway/scripts/verify-generated-manifest.sh
-          test -z "$(git status --porcelain --untracked-files=all -- ai-gateway)"
-
       - name: Frontend checks
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         run: mise run test-ai-gateway-frontend
 
-      - name: Build plugin package
+      - name: Restore verified candidate for plugin tests
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        run: mise run build-ai-gateway-plugin
-
-      - name: Validate plugin package
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        run: mise run validate-ai-gateway-plugin
-
-      - name: Save Go build seed
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' && steps.go-cache.outputs.build-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: ./.github/actions/restore-gateway-package
         with:
-          path: ${{ steps.go-cache.outputs.build-path }}
-          key: ${{ steps.go-cache.outputs.build-key }}
+          producer-result: ${{ needs.plugin-package.result }}
+          artifact-id: ${{ needs.plugin-package.outputs.artifact-id }}
+          identity: ${{ needs.plugin-package.outputs.identity }}
+          sha256: ${{ needs.plugin-package.outputs.sha256 }}
+          directory: ai-gateway/dist
 
       - name: Resolve Playwright version
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
@@ -508,37 +573,15 @@ jobs:
           path: ai-gateway/playwright-report
           if-no-files-found: ignore
 
-      - name: Plugin test host suites
-        if: >-
-          ${{ github.event_name == 'push' &&
-              github.ref == 'refs/heads/main' &&
-              github.repository == 'grafana/ai-sdk' }}
-        run: mise run test-ai-gateway-command
-
-      - name: Archive candidate plugin package
-        if: >-
-          ${{ github.event_name == 'push' &&
-              github.ref == 'refs/heads/main' &&
-              github.repository == 'grafana/ai-sdk' }}
-        run: tar -C ai-gateway/dist -cf "$RUNNER_TEMP/plugin-candidate.tar" .
-
-      - name: Keep candidate plugin package
-        if: >-
-          ${{ github.event_name == 'push' &&
-              github.ref == 'refs/heads/main' &&
-              github.repository == 'grafana/ai-sdk' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: gateway-candidate-${{ github.sha }}
-          path: ${{ runner.temp }}/plugin-candidate.tar
-          if-no-files-found: error
-          retention-days: 1
-
   plugin-validation:
     name: Validate AI Gateway plugin
     runs-on: ubuntu-latest
-    needs: [plugin-build, gateway-test]
+    needs: [plugin-build, gateway-test, plugin-package]
     if: ${{ always() }}
+    permissions: {}
+    env:
+      CANDIDATE_IDENTITY: ${{ needs.plugin-package.outputs.identity }}
+      CANDIDATE_SHA256: ${{ needs.plugin-package.outputs.sha256 }}
     steps:
       - name: Require plugin and Gateway source checks
         env:
@@ -546,24 +589,48 @@ jobs:
           GATEWAY_TEST_RESULT: ${{ needs.gateway-test.result }}
         run: test "$PLUGIN_BUILD_RESULT" = success && test "$GATEWAY_TEST_RESULT" = success
 
+      - name: Require the validated candidate from this attempt
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' }}
+        env:
+          ARTIFACT_ID: ${{ needs.plugin-package.outputs.artifact-id }}
+          PACKAGE_RESULT: ${{ needs.plugin-package.result }}
+        run: |
+          if [[ "$PACKAGE_RESULT" != success || ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ||
+            "$CANDIDATE_IDENTITY" != "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$GITHUB_SHA" ||
+            ! "$CANDIDATE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo 'No validated Gateway candidate from this workflow attempt; rerun all jobs.' >&2
+            exit 1
+          fi
+
       - name: Download candidate plugin package
-        if: >-
-          ${{ github.event_name == 'push' &&
-              github.ref == 'refs/heads/main' &&
-              github.repository == 'grafana/ai-sdk' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: gateway-candidate-${{ github.sha }}
-          path: ${{ runner.temp }}/plugin-candidate
+          artifact-ids: ${{ needs.plugin-package.outputs.artifact-id }}
+          path: ${{ runner.temp }}/gateway-candidate
+          digest-mismatch: error
 
       - name: Restore candidate plugin package
-        if: >-
-          ${{ github.event_name == 'push' &&
-              github.ref == 'refs/heads/main' &&
-              github.repository == 'grafana/ai-sdk' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' }}
         run: |
-          mkdir -p ai-gateway/dist
-          tar -C ai-gateway/dist -xf "$RUNNER_TEMP/plugin-candidate/plugin-candidate.tar"
+          archive="$RUNNER_TEMP/gateway-candidate/gateway-candidate.tar"
+          printf '%s  %s\n' "$CANDIDATE_SHA256" "$archive" | sha256sum --check --strict
+          stage="$RUNNER_TEMP/validated-gateway-candidate"
+          mkdir "$stage"
+          tar -xpf "$archive" --no-same-owner -C "$stage"
+          test "$(cat "$stage/candidate")" = "$CANDIDATE_IDENTITY"
+
+      - name: Verify the staged package for retention
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk' }}
+        working-directory: ${{ runner.temp }}/validated-gateway-candidate
+        run: |
+          unexpected="$(find dist ! -type f ! -type d -print -quit)"
+          test -z "$unexpected"
+          sha256sum --check --strict --quiet payload.sha256
+          test "$(find dist -type f | wc -l)" -eq "$(wc -l < payload.sha256)"
+          test "$(cat dist/SOURCE_REVISION)" = "$GITHUB_SHA"
+          test -x dist/gpx_aigateway_linux_amd64
+          test -x dist/gpx_aigateway_linux_arm64
 
       - name: Keep validated plugin package
         if: >-
@@ -573,7 +640,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: grafana-aigateway-app-${{ github.sha }}
-          path: ai-gateway/dist
+          path: ${{ runner.temp }}/validated-gateway-candidate/dist
           if-no-files-found: error
 
   direct-conformance-test:
@@ -613,6 +680,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pnpm-
 
+      - name: Install direct conformance dependencies
+        id: direct-test-deps
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        run: mise deps install --only test
+
       - name: Conformance tests
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         id: conformance
@@ -622,6 +694,7 @@ jobs:
           echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
 
       - name: Conformance test summary
+        id: direct-summary
         if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (always() && steps.conformance.outcome != 'skipped') }}
         run: |
           PASS=$(grep -c -e "--- PASS:.*/" conformance-output.txt 2>/dev/null || true)
@@ -639,9 +712,28 @@ jobs:
           fi
           exit "${{ steps.conformance.outputs.exit_code }}"
 
+      - name: Gateway conformance harness tests
+        id: harness
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.direct-test-deps.outcome == 'success' }}
+        run: pnpm --filter @ai-sdk/conformance-tools test:gateway
+
+      - name: Vertex Gateway fixture replay
+        id: vertex
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.direct-test-deps.outcome == 'success' }}
+        run: mise run test-conformance-gateway-vertex
+
+      - name: Require direct, harness and Vertex results
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() }}
+        env:
+          DIRECT: ${{ steps.conformance.outcome }}
+          DIRECT_SUMMARY: ${{ steps.direct-summary.outcome }}
+          HARNESS: ${{ steps.harness.outcome }}
+          VERTEX: ${{ steps.vertex.outcome }}
+        run: test "$DIRECT" = success && test "$DIRECT_SUMMARY" = success && test "$HARNESS" = success && test "$VERTEX" = success
+
   gateway-conformance-test:
     name: Gateway conformance
-    needs: changes
+    needs: [changes, plugin-package]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -674,20 +766,30 @@ jobs:
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         run: mise deps install --only test
 
-      - name: Gateway conformance harness tests
+      - name: Restore verified candidate for ProviderWire
+        id: candidate
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        run: cd test && pnpm --filter @ai-sdk/conformance-tools test:gateway
-
-      - name: Vertex Gateway fixture replay
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
-        run: mise run test-conformance-gateway-vertex
+        uses: ./.github/actions/restore-gateway-package
+        with:
+          producer-result: ${{ needs.plugin-package.result }}
+          artifact-id: ${{ needs.plugin-package.outputs.artifact-id }}
+          identity: ${{ needs.plugin-package.outputs.identity }}
+          sha256: ${{ needs.plugin-package.outputs.sha256 }}
+          directory: ${{ runner.temp }}/verified-gateway-candidate
 
       - name: Full gateway conformance matrix
-        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (!cancelled()) }}
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() }}
         env:
-          AI_GATEWAY_VCS_REF: ${{ github.sha }}
+          AI_GATEWAY_PLUGIN_DIR: ${{ runner.temp }}/verified-gateway-candidate
+          AI_GATEWAY_CANDIDATE_TAR: ${{ steps.candidate.outputs.archive }}
+          AI_GATEWAY_CANDIDATE_TAR_SHA256: ${{ needs.plugin-package.outputs.sha256 }}
           GRAFANA_VERSION: nightly@sha256:5d4bd69f298a7d45b3e14e93d65cd4636cc77619eea120bc1d065662c1b1ceb3
-        run: mise run test-conformance-gateway
+        run: |
+          test -n "$AI_GATEWAY_CANDIDATE_TAR" && test -d "$AI_GATEWAY_PLUGIN_DIR" || {
+            echo 'Verified CI package is required for ProviderWire; no local build fallback.' >&2
+            exit 1
+          }
+          mise run test-conformance-gateway
 
       - name: Gateway conformance artifacts
         id: gateway-artifacts
