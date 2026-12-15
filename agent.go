@@ -370,6 +370,10 @@ func mergeBaseConfig(dst *baseConfig, call *baseConfig) {
 	if call.toolRoutes != nil {
 		dst.toolRoutes = cloneToolRoutes(call.toolRoutes)
 	}
+	if call.toolCallConcurrency != nil {
+		v := *call.toolCallConcurrency
+		dst.toolCallConcurrency = &v
+	}
 	if call.toolChoice != nil {
 		v := *call.toolChoice
 		dst.toolChoice = &v
@@ -505,6 +509,10 @@ func cloneBaseConfig(src baseConfig) baseConfig {
 	cfg.stopSequences = append([]string(nil), src.stopSequences...)
 	cfg.providerOptions = cloneProviderOptions(src.providerOptions)
 	cfg.headers = cloneStringMap(src.headers)
+	if src.toolCallConcurrency != nil {
+		v := *src.toolCallConcurrency
+		cfg.toolCallConcurrency = &v
+	}
 	if src.toolChoice != nil {
 		v := *src.toolChoice
 		cfg.toolChoice = &v
