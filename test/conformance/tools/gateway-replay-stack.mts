@@ -117,7 +117,11 @@ export async function startReplayStack(options: { image: Image; providers: strin
     const ports = await send<ReplayPorts>({ operation: "start", providers: options.providers, credentials: options.credentials }, options.signal);
     ready = true;
     access = await listenForGrafana(() => spawn("docker", args("tunnel", grafanaHost, String(grafanaPort)), { env: commandEnvironment() }));
-    const native = ports.proxy ? { proxy: `http://${replayHost}:${ports.proxy}`, ca: nativeProxyCertificate, env: options.credentials } : undefined;
+    const native = ports.proxy ? {
+      proxy: `http://${replayHost}:${ports.proxy}`,
+      ca: nativeProxyCertificate,
+      env: options.providers.includes("bedrock") ? options.credentials : {},
+    } : undefined;
     return {
       network, url: access.url, ports: ports.providers, native, close,
       activate: (provider: string, row: string, fixture: ReplayFixture) => send<null>({ operation: "activate", provider, row, fixture: { unary: fixture.unary, responses: fixture.responses.map(response => response.toString("base64")) } }, options.signal),

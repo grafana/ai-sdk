@@ -264,6 +264,9 @@ func validateAccounts(ctx context.Context, name Provider, accounts []requestAcco
 		if err != nil {
 			return fmt.Errorf("%w: baseURL must be the provider's native endpoint or a listed custom endpoint", ErrInvalidRequest)
 		}
+		if err := nativemodel.ValidateEndpointScheme(string(name), endpoint); err != nil {
+			return fmt.Errorf("%w: baseURL %w", ErrInvalidRequest, err)
+		}
 		accounts[i].BaseURL = endpoint
 	}
 	return nil

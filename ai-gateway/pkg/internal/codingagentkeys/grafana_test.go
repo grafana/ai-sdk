@@ -114,12 +114,20 @@ func TestCloudIssuer_UsesTheStackForTheVerifiedNamespace(t *testing.T) {
 	mux := http.NewServeMux()
 	server := httptest.NewTLSServer(mux)
 	defer server.Close()
-	mux.HandleFunc("GET /api/instances/{id}", func(w http.ResponseWriter, r *http.Request) {
+	lookupMux := http.NewServeMux()
+	lookupMux.HandleFunc("GET /api/instances/{id}", func(w http.ResponseWriter, r *http.Request) {
 		lookups.Add(1)
 		assert.Equal(t, "Bearer synthetic-gcom", r.Header.Get("Authorization"))
 		assert.Empty(t, r.Header.Get(accessTokenHeader))
-		_, _ = fmt.Fprintf(w, `{"url":%q}`, server.URL+"/stack/"+r.PathValue("id"))
+		id := r.PathValue("id")
+		stackURL := server.URL + "/stack/" + id
+		if id == "99" {
+			stackURL = "http://stack.example"
+		}
+		_, _ = fmt.Fprintf(w, `{"url":%q}`, stackURL)
 	})
+	lookup := httptest.NewServer(lookupMux)
+	defer lookup.Close()
 	mux.HandleFunc("POST /exchange", func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Bearer synthetic-cap", r.Header.Get("Authorization"))
 		var request authn.TokenExchangeRequest
@@ -137,17 +145,21 @@ func TestCloudIssuer_UsesTheStackForTheVerifiedNamespace(t *testing.T) {
 	})
 	client := NewHTTPClient()
 	client.Transport = server.Client().Transport
-	issuer := CloudIssuer(server.URL+"/api", "synthetic-gcom", authn.TokenExchangeConfig{TokenExchangeURL: server.URL + "/exchange", Token: "synthetic-cap"}, client)
-	require.NotNil(t, issuer)
+	issuer, err := CloudIssuer(lookup.URL+"/api", "synthetic-gcom", authn.TokenExchangeConfig{TokenExchangeURL: server.URL + "/exchange", Token: "synthetic-cap"}, client)
+	require.NoError(t, err)
 	for _, ns := range []string{"stacks-31", "stacks-47", "stacks-31"} {
 		api, err := issuer(t.Context(), ns)
 		require.NoError(t, err)
 		_, err = api.FindAccount(t.Context(), "coding-agent-alice")
 		require.NoError(t, err)
 	}
-	_, err := issuer(t.Context(), "default")
+	_, err = issuer(t.Context(), "default")
 	require.ErrorIs(t, err, ErrPermissionDenied)
 	assert.EqualValues(t, 2, lookups.Load())
+
+	api, err := issuer(t.Context(), "stacks-99")
+	require.ErrorIs(t, err, errGrafanaResponse)
+	assert.Nil(t, api)
 }
 
 func TestIssuerHTTPClient_Redirect(t *testing.T) {
