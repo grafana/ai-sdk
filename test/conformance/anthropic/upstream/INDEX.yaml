@@ -7,6 +7,7 @@
 
 anthropic-advisor-20250301.1: advisor
 anthropic-advisor-stop-reasons: advisor-stop-reasons
+anthropic-advisor-cache-1h: advisor-cache-1h
 anthropic-text: text-generation
 anthropic-tool-no-args: tool-call-no-args
 anthropic-clear-thinking.1: clear-thinking
@@ -52,6 +53,7 @@ anthropic-web-fetch-tool.2: null
 anthropic-web-fetch-tool.error: null
 
 # Non-streaming counterparts to imported streaming fixtures:
+anthropic-advisor-cache-1h.json: null
 anthropic-clear-thinking.1.json: null
 anthropic-clear-tool-uses.1.json: unary-clear-tool-uses
 anthropic-code-execution-20250825.1.json: null
