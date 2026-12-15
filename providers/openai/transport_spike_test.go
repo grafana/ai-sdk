@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,7 +22,7 @@ func TestTransportSpike_SimpleTextRequest(t *testing.T) {
 	var capturedPath string
 	var capturedAuth string
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		capturedPath = r.URL.Path
 		capturedAuth = r.Header.Get("Authorization")
 		capturedBody, _ = io.ReadAll(r.Body)

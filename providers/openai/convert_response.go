@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 )
 
 func mcpApprovalRequestID(item responses.ResponseOutputItemMcpApprovalRequest) string {

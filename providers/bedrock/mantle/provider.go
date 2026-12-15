@@ -10,8 +10,8 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/grafana/ai-sdk/provider"
 	openaiprovider "github.com/grafana/ai-sdk/providers/openai"
-	openaibedrock "github.com/openai/openai-go/v3/bedrock"
-	"github.com/openai/openai-go/v3/option"
+	openaibedrock "github.com/openai/openai-go/v4/bedrock"
+	"github.com/openai/openai-go/v4/option"
 )
 
 const responsesProviderName = "bedrock-mantle.responses"

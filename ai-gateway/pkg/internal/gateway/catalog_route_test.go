@@ -49,8 +49,10 @@ func testCatalogInfo(parent []byte) *resource.RouteRequestInfo {
 }
 
 func TestCatalogRoutes_MalformedSpec(t *testing.T) {
-	h := newHarness(t, platformhost.TopologyCloud)
 	native := newFakeAnthropic(t)
+	h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{env: map[string]string{
+		"GF_PLUGIN_CUSTOM_ENDPOINTS": native.server.URL,
+	}})
 	useNativeAnthropic(t, native)
 	for _, tc := range []struct {
 		name    string
@@ -67,6 +69,10 @@ func TestCatalogRoutes_MalformedSpec(t *testing.T) {
 		{"undecodable models", func(parent map[string]any) {
 			parent["spec"].(map[string]any)["models"] = []any{}
 		}, true},
+		{"previously stored native OpenAI HTTP endpoint", func(parent map[string]any) {
+			providers := parent["spec"].(map[string]any)["providers"].(map[string]any)
+			providers["unused"] = map[string]any{"type": "openai", "baseURL": native.server.URL}
+		}, true},
 		{"stored blocklist conflicts with listed target", func(parent map[string]any) {
 			parent["spec"].(map[string]any)["providers"] = map[string]any{
 				"claude": map[string]any{"type": "anthropic", "modelBlocklist": []string{"claude-sonnet"}},
@@ -77,6 +83,8 @@ func TestCatalogRoutes_MalformedSpec(t *testing.T) {
 			info := testCatalogInfo(testCatalogParent(t, tc.mutate))
 			if !tc.withKey {
 				info.DecryptedSecureValues = nil
+			} else if tc.name == "previously stored native OpenAI HTTP endpoint" {
+				info.DecryptedSecureValues["unused"] = "unused-catalog-key"
 			}
 			for _, route := range []string{"config", "language-model", "health", "available-models?provider=claude"} {
 				t.Run(route, func(t *testing.T) {
@@ -89,6 +97,7 @@ func TestCatalogRoutes_MalformedSpec(t *testing.T) {
 					if route == "language-model" {
 						wire := bodyLanguageRequest(bodyBYOKCaller, strings.NewReader(unaryBody))
 						wire.URL, wire.RequestURI = request.URL, request.RequestURI
+						wire.Header.Set(providerv4.HeaderModelID, "balanced")
 						request = wire
 					}
 					request = request.WithContext(resource.WithRouteRequestInfo(request.Context(), info))
