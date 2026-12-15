@@ -137,7 +137,7 @@ func New(options Options) (*Gateway, error) {
 	if err := plan.ResolveSecrets(lookupEnv); err != nil {
 		return nil, err
 	}
-	keyIssuer := newCodingAgentIssuer(settings.Access.Mode, lookupEnv)
+	keyIssuer := newCodingAgentIssuer(settings.Access.Mode, lookupEnv, options.Logger)
 	sinks, err := newSinks(settings, options, agentSecret, plan, keyIssuer)
 	if err != nil {
 		return nil, err
