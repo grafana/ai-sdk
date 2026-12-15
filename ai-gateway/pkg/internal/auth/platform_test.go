@@ -11,7 +11,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/grafana/authlib/authn"
 	"github.com/grafana/authlib/types"
-	"github.com/grafana/grafana-app-sdk/plugin"
+	pluginauth "github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -171,22 +171,22 @@ func TestSigningKeys(t *testing.T) {
 		env   map[string]string
 		valid bool
 	}{
-		{name: "inline keys", env: map[string]string{plugin.EnvVarGrafanaJWKS: string(public)}, valid: true},
-		{name: "keys URL", env: map[string]string{plugin.EnvVarGrafanaJWKSURL: "http://auth.internal/jwks"}, valid: true},
+		{name: "inline keys", env: map[string]string{pluginauth.EnvVarGrafanaJWKS: string(public)}, valid: true},
+		{name: "keys URL", env: map[string]string{pluginauth.EnvVarGrafanaJWKSURL: "http://auth.internal/jwks"}, valid: true},
 		{name: "legacy inline keys", env: map[string]string{"GRAFANA_JWKS": string(public)}, valid: true},
 		{name: "legacy keys URL", env: map[string]string{"GRAFANA_JWKS_URL": "http://auth.internal/jwks"}, valid: true},
-		{name: "new name wins over legacy", env: map[string]string{plugin.EnvVarGrafanaJWKS: string(public), "GRAFANA_JWKS": "keys"}, valid: true},
-		{name: "empty new name falls back", env: map[string]string{plugin.EnvVarGrafanaJWKS: "", "GRAFANA_JWKS": string(public)}, valid: true},
-		{name: "new URL with legacy keys", env: map[string]string{plugin.EnvVarGrafanaJWKSURL: "https://auth.test/jwks", "GRAFANA_JWKS": string(public)}},
+		{name: "new name wins over legacy", env: map[string]string{pluginauth.EnvVarGrafanaJWKS: string(public), "GRAFANA_JWKS": "keys"}, valid: true},
+		{name: "empty new name falls back", env: map[string]string{pluginauth.EnvVarGrafanaJWKS: "", "GRAFANA_JWKS": string(public)}, valid: true},
+		{name: "new URL with legacy keys", env: map[string]string{pluginauth.EnvVarGrafanaJWKSURL: "https://auth.test/jwks", "GRAFANA_JWKS": string(public)}},
 		{name: "neither"},
-		{name: "both", env: map[string]string{plugin.EnvVarGrafanaJWKS: string(public), plugin.EnvVarGrafanaJWKSURL: "https://auth.test/jwks"}},
-		{name: "relative URL", env: map[string]string{plugin.EnvVarGrafanaJWKSURL: "/jwks"}},
-		{name: "non-http URL", env: map[string]string{plugin.EnvVarGrafanaJWKSURL: "file:///jwks"}},
-		{name: "not JSON", env: map[string]string{plugin.EnvVarGrafanaJWKS: "keys"}},
-		{name: "empty set", env: map[string]string{plugin.EnvVarGrafanaJWKS: keySet()}},
-		{name: "private key", env: map[string]string{plugin.EnvVarGrafanaJWKS: keySet(jose.JSONWebKey{Key: private, KeyID: "private", Algorithm: string(jose.ES256)})}},
-		{name: "missing key ID", env: map[string]string{plugin.EnvVarGrafanaJWKS: keySet(jose.JSONWebKey{Key: &private.PublicKey, Algorithm: string(jose.ES256)})}},
-		{name: "encryption key", env: map[string]string{plugin.EnvVarGrafanaJWKS: keySet(jose.JSONWebKey{Key: &private.PublicKey, KeyID: "enc", Algorithm: string(jose.ES256), Use: "enc"})}},
+		{name: "both", env: map[string]string{pluginauth.EnvVarGrafanaJWKS: string(public), pluginauth.EnvVarGrafanaJWKSURL: "https://auth.test/jwks"}},
+		{name: "relative URL", env: map[string]string{pluginauth.EnvVarGrafanaJWKSURL: "/jwks"}},
+		{name: "non-http URL", env: map[string]string{pluginauth.EnvVarGrafanaJWKSURL: "file:///jwks"}},
+		{name: "not JSON", env: map[string]string{pluginauth.EnvVarGrafanaJWKS: "keys"}},
+		{name: "empty set", env: map[string]string{pluginauth.EnvVarGrafanaJWKS: keySet()}},
+		{name: "private key", env: map[string]string{pluginauth.EnvVarGrafanaJWKS: keySet(jose.JSONWebKey{Key: private, KeyID: "private", Algorithm: string(jose.ES256)})}},
+		{name: "missing key ID", env: map[string]string{pluginauth.EnvVarGrafanaJWKS: keySet(jose.JSONWebKey{Key: &private.PublicKey, Algorithm: string(jose.ES256)})}},
+		{name: "encryption key", env: map[string]string{pluginauth.EnvVarGrafanaJWKS: keySet(jose.JSONWebKey{Key: &private.PublicKey, KeyID: "enc", Algorithm: string(jose.ES256), Use: "enc"})}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -221,7 +221,7 @@ func TestSigningKeys_InlineKeySelection(t *testing.T) {
 		raw, err := json.Marshal(jose.JSONWebKeySet{Keys: keys})
 		require.NoError(t, err)
 		return SigningKeys(func(name string) (string, bool) {
-			if name == plugin.EnvVarGrafanaJWKS {
+			if name == pluginauth.EnvVarGrafanaJWKS {
 				return string(raw), true
 			}
 			return "", false

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/grafana/ai-sdk/internal/jsonmerge"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -75,8 +76,8 @@ func TestMergeObject(t *testing.T) {
 		{
 			name:     "NestedPrototypeKeysIgnored",
 			base:     `{"metadata":{"user":"alice"}}`,
-			override: `{"metadata":{"__proto__":{"polluted":true},"role":"admin"}}`,
-			want:     `{"metadata":{"user":"alice","role":"admin"}}`,
+			override: `{"metadata":{"__proto__":{"polluted":true},"role":"admin","new":{"prototype":"keep"}}}`,
+			want:     `{"metadata":{"user":"alice","role":"admin","new":{"prototype":"keep"}}}`,
 		},
 		{name: "LargeNumbersPreserved", base: `{"a":{"n":1}}`, override: `{"a":{"m":12345678901234567890}}`, want: `{"a":{"n":1,"m":12345678901234567890}}`},
 	}
@@ -85,7 +86,7 @@ func TestMergeObject(t *testing.T) {
 			base := decodeObject(t, tc.base)
 			override := decodeObject(t, tc.override)
 
-			merged := mergeObject(base, override)
+			merged := jsonmerge.Objects(base, override)
 
 			assert.JSONEq(t, tc.want, encode(t, merged))
 			assert.JSONEq(t, tc.base, encode(t, base))

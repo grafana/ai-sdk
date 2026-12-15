@@ -154,12 +154,13 @@ func (a *attemptCapture) serve(model string) {
 
 func (a *attemptCapture) applyServed() { markServed(a.overview, a.served) }
 
-// markServed records served on overview's selected attempt, when there is one.
+// markServed records served on the selected attempt, except for Foundry, where
+// native Anthropic fallback markers do not determine Gateway identity.
 func markServed(overview *Overview, served string) {
 	if overview == nil || served == "" {
 		return
 	}
-	if last := &overview.Attempts[len(overview.Attempts)-1]; last.Outcome == fallback.AttemptSelected {
+	if last := &overview.Attempts[len(overview.Attempts)-1]; last.Outcome == fallback.AttemptSelected && last.Provider != "azure" {
 		last.ServedModelID = served
 	}
 }

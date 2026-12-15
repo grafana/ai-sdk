@@ -117,11 +117,13 @@ func applyDefaultBaseURL(ctx context.Context, modelID string, cfg *Config) error
 	}
 
 	cfg.AWSRegion = region
-	cfg.BaseURL = defaultBaseURL(region, modelID)
+	cfg.BaseURL = RegionalBaseURL(region, modelID)
 	return nil
 }
 
-func defaultBaseURL(region, modelID string) string {
+// RegionalBaseURL returns the native Mantle base URL for a validated AWS region
+// and model ID, independently of environment overrides.
+func RegionalBaseURL(region, modelID string) string {
 	path := "/v1"
 	if _, ok := openAICompatibilityPathModels[modelID]; ok {
 		path = "/openai/v1"

@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/grafana/agento11y/go/otelgenai"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/clientagent"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/sdk/instrumentation"
@@ -25,6 +27,8 @@ const (
 	timeToFirstToken  = "gen_ai.client.time_to_first_token"
 	operationName     = "gen_ai.operation.name"
 	tokenType         = "gen_ai.token.type"
+	tokenSemantics    = "gen_ai.token.semantics"
+	agentName         = "gen_ai.agent.name"
 	errorType         = "error.type"
 )
 
@@ -35,7 +39,7 @@ func metricAttributes(instrument string) []string {
 	case operationDuration:
 		return []string{operationName, errorType}
 	case tokenUsage:
-		return []string{operationName, tokenType}
+		return []string{operationName, tokenType, tokenSemantics, agentName}
 	case timeToFirstToken:
 		return []string{operationName}
 	default:
@@ -52,6 +56,15 @@ func allowedDimension(kv attribute.KeyValue) bool {
 		return kv.Value.AsString() == "chat" || kv.Value.AsString() == "text_completion"
 	case tokenType:
 		return kv.Value.AsString() == "input" || kv.Value.AsString() == "output"
+	case tokenSemantics:
+		return kv.Value.AsString() == "inclusive"
+	case agentName:
+		switch clientagent.Agent(kv.Value.AsString()) {
+		case clientagent.ClaudeCode, clientagent.OpenCode, clientagent.Pi:
+			return true
+		default:
+			return false
+		}
 	case errorType:
 		return slices.Contains([]string{"canceled", "timeout", "rate_limited", "provider_error", "other"}, kv.Value.AsString())
 	default:
@@ -147,15 +160,25 @@ func (p generationSpanProcessor) OnEnd(span sdktrace.ReadOnlySpan) {
 		return
 	}
 	var attrs []attribute.KeyValue
-	var marked, identified bool
+	var marked, identified, attributed bool
+	var owner codingagentkeys.OwnerAccount
 	for _, kv := range span.Attributes() {
 		switch kv.Key {
 		case "agento11y.record":
 			marked = kv.Value.AsString() == "true"
 		case "agento11y.generation.id":
 			identified = kv.Value.AsString() != ""
-		case "agento11y.generation.metadata":
-			kv = catalogGenerationMetadata(span.Attributes())
+		case ownerAccountID:
+			owner.ID = kv.Value.AsInt64()
+			continue
+		case ownerAccountUID:
+			owner.UID = kv.Value.AsString()
+			continue
+		case agentName:
+			if clientagent.BaseAgent(kv.Value.AsString()) == "" {
+				continue
+			}
+			attributed = true
 		case "agento11y.sdk.name", "gen_ai.operation.name", "gen_ai.provider.name", "gen_ai.request.model",
 			"gen_ai.conversation.id", "gen_ai.request.stream", "gen_ai.response.finish_reasons",
 			"gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.cache_read.input_tokens",
@@ -169,16 +192,25 @@ func (p generationSpanProcessor) OnEnd(span sdktrace.ReadOnlySpan) {
 	if !marked || !identified {
 		return
 	}
+	if !attributed {
+		owner = codingagentkeys.OwnerAccount{}
+	}
 	p.SpanProcessor.OnEnd(generationSpan{
 		customerSpan: customerSpan{attrs: attrs, start: span.StartTime(), end: span.EndTime(),
 			span: span.SpanContext().WithTraceState(trace.TraceState{}), code: sdktrace.Status{Code: span.Status().Code}},
-		name: span.Name(),
+		name: span.Name(), metadata: catalogGenerationMetadata(span.Attributes()), account: owner,
 	})
 }
 
 type generationSpan struct {
 	customerSpan
-	name string
+	name     string
+	metadata generationMetadata
+	account  codingagentkeys.OwnerAccount
+}
+
+func (s generationSpan) Attributes() []attribute.KeyValue {
+	return append(s.attrs[:len(s.attrs):len(s.attrs)], s.metadata.attribute())
 }
 
 func (s generationSpan) Name() string { return s.name }

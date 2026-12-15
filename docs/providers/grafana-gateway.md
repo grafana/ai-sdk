@@ -38,8 +38,15 @@ before it sends an event: headers, the authorization value, and credential
 query parameters in the server URL.
 
 Raw events are never truncated, and their size does not end a stream. The
-Gateway does not limit the size of a provider stream; the request deadline and
-the stream idle limit bound it.
+Gateway does not limit the size of a provider stream, but the stream idle
+limit bounds gaps between provider parts.
+
+Grafana 13.4+ lets unary and streaming calls on the
+[six inference operations](../../ai-gateway/README.md#request-duration) run
+past 60 seconds. The Gateway's `inference_request_budget` (4 minutes 30 seconds
+by default) still bounds execution. Older supported Grafana versions retain
+the 60-second route timeout. An earlier deadline still takes precedence,
+and a Grafana or proxy restart can interrupt an in-progress call.
 
 ## Authenticate the client
 
@@ -561,6 +568,97 @@ uses its own credentials instead. [Bedrock BYOK](#bring-a-bedrock-account) uses 
 To roll back, restore the previous target for the alias and remove the operator
 Bedrock instance when no routes use it.
 
+## Configure an operator Bedrock Mantle model
+
+Use a named instance per region. Map each public model and its aliases to a
+bare Mantle model ID (not a Converse profile ID or ARN). The same route can
+mix Mantle with other providers as primary or fallback.
+
+```yaml
+providers:
+  mantle-east-1: { type: bedrock-mantle, region: us-east-1 }
+  mantle-east-2: { type: bedrock-mantle, region: us-east-2 }
+models:
+  grafana/gpt-6-luna:
+    name: GPT-6 Luna
+    aliases: [luna]
+    primary: { provider: mantle-east-1, model: openai.gpt-6-luna }
+  grafana/gpt-oss-20b:
+    name: GPT OSS 20B
+    primary: { provider: mantle-east-2, model: openai.gpt-oss-20b }
+```
+
+The only instance settings are `type` and `region`. The SDK selects the
+regional Mantle HTTPS Responses endpoint and signs with the deployment's AWS
+workload credentials for the `bedrock-mantle` service. Ambient bearer,
+inference endpoint and region overrides do not change that choice.
+AWS [documents the IAM grants for Mantle inference](https://docs.aws.amazon.com/bedrock/latest/userguide/inference.html):
+`bedrock-mantle:CreateInference` for both unary and streaming, plus
+`bedrock-mantle:GetProject`, `bedrock-mantle:ListProjects` and
+`bedrock-mantle:ListTagsForResource` for project access. These are not the
+Bedrock Converse permissions. Allow outbound HTTPS to the regional Mantle
+endpoint. Startup and discovery do not contact AWS; verify workload permissions
+and Responses support for each model and region before serving traffic.
+
+Call listed models through ProviderWire V4 or the
+[Chat Completions subset](../guides/openai-chat-completions.md). Mantle uses
+the `openai` option and metadata namespace. The
+[Anthropic Messages subset](../guides/anthropic-messages.md) treats Mantle like
+direct OpenAI Responses, including disabling storage; Anthropic-specific
+features do not become available. Both native inbound subsets translate
+to outbound Responses, not Mantle Chat Completions or Anthropic Messages.
+There is no inbound Responses route. Only authorized operator-catalog callers
+can use these candidates; BYOK, saved stack catalogs and unlisted models
+cannot use them.
+
+Discovery and the routing summary use `bedrock-mantle`; pass that slug in
+`gateway.order` or `gateway.only`. The slug matches all Mantle instances, not
+one region or instance name. Execution attempts report
+`bedrock-mantle.responses`. Change the listed primary or fallback to switch
+providers without changing the public ID.
+
+## Configure Claude on Microsoft Foundry
+
+A named Foundry instance can be the primary or a fallback behind the same
+public ID or alias as any other operator model. Add it to the operator catalog:
+
+```yaml
+providers:
+  foundry:
+    type: azure-foundry
+    baseURL: https://my-resource.services.ai.azure.com/anthropic
+    apiKeyEnv: FOUNDRY_API_KEY
+models:
+  grafana/claude-sonnet-5-5:
+    name: Claude Sonnet 5.5
+    aliases: [assistant]
+    primary:
+      provider: foundry
+      model: claude-sonnet-5-5
+      deployment: assistant-sonnet
+```
+
+Use the Foundry HTTPS resource host or its `/anthropic` root, not the full
+`/v1/messages` route. Expose the key as the named environment variable to
+the Gateway process; do not put the key in YAML. Startup validates the
+configuration without probing Foundry. It does not verify permissions,
+deployment availability, or that the deployment matches the configured Claude
+model. Use a bare Claude ID and a deployment name that starts with an ASCII
+letter or digit, followed by letters, digits, dots, underscores, or hyphens.
+
+Call by the public ID or an alias through ProviderWire V4, Anthropic Messages,
+or OpenAI Chat Completions. For requests with routing controls, use `azure`
+in `gateway.only` and `gateway.order`, not the instance name or provider type.
+Authorized discovery lists the configured candidates without probing Azure.
+The native request sends `deployment` as its model. ProviderWire and Chat
+report the canonical Claude ID as native model identity, while Messages
+continues to report the public catalog ID.
+
+Only listed Claude targets are supported. `serveAllModels`, `modelBlocklist`,
+Anthropic `skills` and `serverFallbacks` are not supported for Foundry. Use
+Gateway fallbacks instead. Microsoft Entra identity, request BYOK, saved
+stack catalogs, and other Foundry model families are not supported.
+
 ## Structured output
 
 The SDK's [structured output helpers](../guides/structured-output.md) work with
@@ -693,7 +791,10 @@ When Anthropic [server-side fallback](#use-anthropic-server-side-fallback)
 moved the response to another model, the selected attempt also has
 `servedModelId`, the model that answered; `modelId` stays the model the
 Gateway called. A stream reports the latest such model in each finish and
-error. `gateway.routing` does not report it.
+error. `gateway.routing` does not report it. For Foundry, ProviderWire keeps
+native fallback markers as custom content and, when requested, raw stream
+events, but never derives `servedModelId` from them. The Messages and Chat
+Completions response subsets are unchanged.
 
 For configured models, the overview also has the resolved `canonicalModelId`
 and each attempt's `providerInstance`. For calls with your own key,

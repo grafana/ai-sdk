@@ -81,6 +81,7 @@ export const defaultServerFallbacks = (): ServerFallbacks => ({
 export interface Spec {
 	providers: Record<string, Provider>;
 	models: Record<string, Model>;
+	allowClientObservabilityOptOut?: boolean;
 }
 
 export const defaultSpec = (): Spec => ({

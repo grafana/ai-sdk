@@ -9,7 +9,10 @@ import (
 	"time"
 )
 
-const basicRoleNone = "None"
+const (
+	basicRoleNone     = "None"
+	accountNamePrefix = "coding-agent-"
+)
 
 var (
 	// ErrPermissionDenied means the issuer cannot serve the requested namespace.
@@ -25,6 +28,7 @@ type Issuer func(ctx context.Context, namespace string) (Grafana, error)
 
 // Grafana is the issuer's account, role and token API in one organization.
 type Grafana interface {
+	GetAccount(context.Context, int64) (Account, error)
 	FindAccount(context.Context, string) (Account, error)
 	CreateAccount(context.Context, string) (Account, error)
 	Roles(context.Context, int64) ([]string, error)
@@ -36,9 +40,9 @@ type Grafana interface {
 
 // Account is the identity, basic role and status of a Grafana service account.
 type Account struct {
-	ID         int64
-	Name, Role string
-	Disabled   bool
+	ID, OrgID       int64
+	UID, Name, Role string
+	Disabled        bool
 }
 
 // Key is the public metadata for the current token.
@@ -77,7 +81,7 @@ func (s *Service) account(ctx context.Context, namespace, uid string, create boo
 	if err != nil {
 		return nil, Account{}, err
 	}
-	name := "coding-agent-" + uid
+	name := accountNamePrefix + uid
 	account, err := api.FindAccount(ctx, name)
 	if err != nil {
 		return nil, Account{}, err
@@ -166,7 +170,7 @@ func (s *Service) Revoke(ctx context.Context, namespace, uid string) error {
 			return err
 		}
 	}
-	s.logger.InfoContext(ctx, "coding agent key revoked", "actor", "user:"+uid, "namespace", namespace, "account", "coding-agent-"+uid)
+	s.logger.InfoContext(ctx, "coding agent key revoked", "actor", "user:"+uid, "namespace", namespace, "account", accountNamePrefix+uid)
 	return nil
 }
 

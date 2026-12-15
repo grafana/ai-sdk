@@ -34,6 +34,7 @@ type Attempt struct {
 	// attempt of the requested model.
 	fallbackModel     string
 	fallbackCanonical string
+	routingProvider   string
 }
 
 // Failure contains optional candidate-local native error fields.
@@ -86,6 +87,10 @@ func projectExpected(requested, canonical string, decisions []fallback.Attempt, 
 			}
 		} else {
 			attempt.Provider, attempt.ModelID, attempt.ProviderInstance = want.Destination.Provider, want.Destination.ModelID, want.Destination.ProviderInstance
+			if want.Destination.AttemptProvider != "" {
+				attempt.routingProvider = attempt.Provider
+				attempt.Provider = want.Destination.AttemptProvider
+			}
 		}
 		attempt.Publisher = want.Destination.Publisher
 		if want.ModelID != requested {

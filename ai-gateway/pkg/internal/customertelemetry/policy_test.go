@@ -96,7 +96,7 @@ func TestPolicy_ProfileAndImmutableSnapshots(t *testing.T) {
 	clear(input.Eligibility)
 	clear(input.ServiceAllowed)
 	input.Preference = PreferenceDisabled
-	assert.Equal(t, "metadata-only-v2", DefaultProfileVersion)
+	assert.Equal(t, "metadata-only-v3", DefaultProfileVersion)
 	assert.Equal(t, CaptureMetadataOnly, policy.Capture(stack, SignalGenerations, testNow))
 	assert.Equal(t, CaptureMetadataOnly, policy.Capture(stack, SignalTraces, testNow))
 	assert.Equal(t, CaptureNone, policy.Capture(stack, SignalLogs, testNow))
@@ -125,7 +125,7 @@ func TestPolicy_ProfileAndImmutableSnapshots(t *testing.T) {
 		attributes []string
 	}{
 		{instrument: want[0], attributes: []string{"gen_ai.operation.name", "error.type"}},
-		{instrument: want[1], attributes: []string{"gen_ai.operation.name", "gen_ai.token.type"}},
+		{instrument: want[1], attributes: []string{"gen_ai.operation.name", "gen_ai.token.type", "gen_ai.token.semantics", "gen_ai.agent.name"}},
 		{instrument: want[2], attributes: []string{"gen_ai.operation.name"}},
 		{instrument: "gen_ai.client.tool_calls_per_operation"},
 		{instrument: "arbitrary"},

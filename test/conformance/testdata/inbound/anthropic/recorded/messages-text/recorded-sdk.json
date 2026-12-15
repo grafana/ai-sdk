@@ -1,0 +1,60 @@
+{
+  "completed": true,
+  "message": {
+    "model": "claude-haiku-4-5-20251001",
+    "id": "msg_011ChrYCCYCNXZn8wVDNPZe6",
+    "role": "assistant",
+    "stopReason": "end_turn",
+    "stopSequence": null,
+    "usage": [
+      14,
+      12,
+      0,
+      0
+    ],
+    "content": [
+      {
+        "type": "text",
+        "text": "Hello! How can I help you today?"
+      }
+    ]
+  },
+  "events": [
+    {
+      "type": "message_start"
+    },
+    {
+      "type": "content_block_start",
+      "index": 0
+    },
+    {
+      "type": "content_block_delta",
+      "index": 0,
+      "delta": "Hello! How"
+    },
+    {
+      "type": "content_block_delta",
+      "index": 0,
+      "delta": " can I help you today?"
+    },
+    {
+      "type": "content_block_stop",
+      "index": 0
+    },
+    {
+      "type": "message_delta"
+    },
+    {
+      "type": "message_stop"
+    }
+  ],
+  "requests": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "credential": "bearer",
+      "status": 200,
+      "model": "claude-haiku-4-5-20251001"
+    }
+  ]
+}

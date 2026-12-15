@@ -51,6 +51,9 @@ type ConfiguredCandidate struct {
 	Provider         string
 	ModelID          string
 	Publisher        VertexPublisher
+	// AttemptProvider replaces Provider only in execution attempt attribution.
+	// Discovery and routing continue to use Provider.
+	AttemptProvider string `json:"-"`
 }
 
 // ModelInfo describes a canonical public model route.

@@ -38,6 +38,9 @@ canonical ID.
 
 ## Claude Code
 
+For a guided setup and key management in Grafana, see
+[Connect a coding agent](connect-coding-agents.md) (Preview).
+
 ```bash
 export ANTHROPIC_BASE_URL="https://<grafana-host>/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/<namespace>/modelcatalogs/<catalog>"
 export ANTHROPIC_AUTH_TOKEN="<grafana service-account token>"
@@ -79,7 +82,7 @@ These points decide what the picker shows:
 - The entry for a model's canonical ID shows the model's name. An alias entry
   shows its own ID as its name, so Claude Code can use its own name for an ID it
   recognizes. Both carry the model's description.
-- Leave `ANTHROPIC_API_KEY` unset and authenticate with `ANTHROPIC_AUTH_TOKEN`.
+- Leave `ANTHROPIC_API_KEY` empty or unset and authenticate with `ANTHROPIC_AUTH_TOKEN`.
   Claude Code sends a resolved API key in `x-api-key`, and a credential from
   `apiKeyHelper` in both headers. The platform refuses `x-api-key`, as it does for
   messages, so a discovery request that carries it fails.
@@ -254,9 +257,11 @@ only on catalog routes.
 ## Errors
 
 Failures return `{"type":"error","error":{"type":...,"message":...}}` with a
-fixed message and no provider text. A deadline during stream setup returns
-HTTP 504 with `timeout_error`. A failure after a stream has started ends the
-stream with an `error` event and no `message_stop`. Failures the platform
+fixed message and no provider text. If the Gateway's inference budget expires
+before stream setup completes, the adapter returns HTTP 504 with
+`timeout_error`. After setup succeeds it flushes SSE headers before the first
+event. A failure after that ends the stream with an `error` event and no
+`message_stop`. Failures the platform
 produces before the plugin runs, such as a rejected `x-api-key`, use the
 platform's own format.
 

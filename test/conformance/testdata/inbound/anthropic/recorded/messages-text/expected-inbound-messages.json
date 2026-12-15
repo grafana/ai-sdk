@@ -1,0 +1,98 @@
+{
+  "reference": {
+    "client": "anthropic-node",
+    "version": "1.14.0"
+  },
+  "inputs": {
+    "config.yaml": "d800c56c115c2fca202f729e15b44fbbf9bb3c179242cf0dee7fa7bfa6da504c",
+    "input.chunks.txt": "5f1a8388c7fb92d0d300e6f981bf387a064cf351963deba9f46aca584aa08ed8",
+    "recorded-requests.jsonl": "45a2f2b9182d7cbdcad18420296cadd55fb2a085708a26e637135ce6076fcecd",
+    "recorded-sdk.json": "a8d5ee836da0b671b93915adb542b7a41bb2c03587a0eb9e70eee710a89b8894",
+    "recording.json": "e3e14f5cc441feadad2f5070c0cc3721140edb9eccec01bbc4a42710375baabf"
+  },
+  "capture": {
+    "completed": true,
+    "message": {
+      "model": "claude-haiku-4-5-20251001",
+      "id": "msg_011ChrYCCYCNXZn8wVDNPZe6",
+      "role": "assistant",
+      "stopReason": "end_turn",
+      "stopSequence": null,
+      "usage": [
+        14,
+        12,
+        0,
+        0
+      ],
+      "content": [
+        {
+          "type": "text",
+          "text": "Hello! How can I help you today?"
+        }
+      ]
+    },
+    "events": [
+      {
+        "type": "message_start"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": "Hello! How"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": " can I help you today?"
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta"
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/messages",
+        "credential": "bearer",
+        "status": 200,
+        "model": "claude-haiku-4-5-20251001"
+      }
+    ]
+  },
+  "nativeRequest": {
+    "method": "POST",
+    "path": "/v1/messages",
+    "headers": {
+      "anthropic-version": "2023-06-01",
+      "authorization": "<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "claude-haiku-4-5-20251001",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Say hello in a short sentence."
+            }
+          ]
+        }
+      ],
+      "max_tokens": 32,
+      "stream": true
+    }
+  }
+}

@@ -10,6 +10,7 @@ import (
 
 var (
 	bedrockRegionPattern   = regexp.MustCompile(`^(?:[a-z]{2}|eusc)(?:-[a-z0-9]+)+-[0-9]+$`)
+	mantleIDPattern        = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*\.[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	bedrockIDPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]*$`)
 	bedrockModelARNPattern = regexp.MustCompile(`^arn:aws(?:-[a-z0-9-]+)?:bedrock:[a-z0-9-]+:(?:[0-9]{12})?:(?:foundation-model|inference-profile|application-inference-profile)/[A-Za-z0-9][A-Za-z0-9._:-]*$`)
 )
@@ -34,17 +35,26 @@ func validateBedrockProvider(name string, provider Provider, operator bool) erro
 	if provider.APIKeyEnv != "" || provider.BaseURL != "" || provider.ProviderName != "" || provider.SupportsStructuredOutputs || provider.UseMaxCompletionTokens ||
 		(operator && (provider.ServeAllModels || provider.ModelBlocklist != nil)) ||
 		provider.Project != "" || provider.Location != "" || provider.Auth != "" || provider.ServiceAccountKeyEnv != nil {
-		return fmt.Errorf("config: providers.%s bedrock only accepts type and region", name)
+		return fmt.Errorf("config: providers.%s %s only accepts type and region", name, provider.Type)
 	}
 	return nil
 }
 
 func validateBedrockTarget(path, providerType, id string) error {
-	if providerType != "bedrock" {
-		return nil
-	}
-	if !ValidBedrockTarget(id) {
-		return fmt.Errorf("config: %s.model must be a Bedrock model or inference profile ID or ARN", path)
+	switch providerType {
+	case "bedrock":
+		if !ValidBedrockTarget(id) {
+			return fmt.Errorf("config: %s.model must be a Bedrock model or inference profile ID or ARN", path)
+		}
+	case "bedrock-mantle":
+		prefix, _, _ := strings.Cut(id, ".")
+		switch prefix {
+		case "global", "us", "eu", "apac", "au", "ca", "in", "jp":
+			return fmt.Errorf("config: %s.model must not be a Converse inference profile ID", path)
+		}
+		if !mantleIDPattern.MatchString(id) {
+			return fmt.Errorf("config: %s.model must be a bare vendor-qualified Mantle model ID", path)
+		}
 	}
 	return nil
 }
@@ -70,13 +80,13 @@ func validateBedrockEntries(providers *yaml.Node) error {
 		var discriminator struct {
 			Type string `yaml:"type"`
 		}
-		if err := fields.Decode(&discriminator); err != nil || discriminator.Type != "bedrock" {
+		if err := fields.Decode(&discriminator); err != nil || (discriminator.Type != "bedrock" && discriminator.Type != "bedrock-mantle") {
 			continue
 		}
 		for j := 0; j+1 < len(fields.Content); j += 2 {
 			key := fields.Content[j]
 			if key.Tag != "!!str" || (key.Value != "type" && key.Value != "region") {
-				return fmt.Errorf("config: bedrock providers only accept type and region")
+				return fmt.Errorf("config: %s providers only accept type and region", discriminator.Type)
 			}
 		}
 	}

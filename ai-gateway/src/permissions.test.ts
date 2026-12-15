@@ -6,6 +6,7 @@ describe('permissions', () => {
   test('names the ModelCatalog RBAC actions', () => {
     expect(CatalogActions).toEqual({
       Read: 'aigateway.ext.grafana.app/modelcatalogs:get',
+      Invoke: 'aigateway.ext.grafana.app/modelcatalogs/messages:get',
       CheckHealth: 'aigateway.ext.grafana.app/modelcatalogs/health:get',
       ListProviderModels: 'aigateway.ext.grafana.app/modelcatalogs/available-models:get',
       Create: 'aigateway.ext.grafana.app/modelcatalogs:create',
@@ -29,6 +30,7 @@ describe('permissions', () => {
     signInAs(role, actions);
     expect(catalogPermissions()).toEqual({
       ...expected,
+      invoke: actions.includes(CatalogActions.Invoke),
       checkHealth: actions.includes(CatalogActions.CheckHealth),
       listProviderModels: actions.includes(CatalogActions.ListProviderModels),
     });

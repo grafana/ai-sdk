@@ -16,10 +16,9 @@ disabled and retains `skip-github-release: true`.
 
 Merge the readiness and preview prerequisites before this implementation reaches
 `main`. Review the generated root preview and resolve its parser diagnostics.
-The known historical warnings are in squash commits for #341 and #168. The pinned
-parser discards those full messages despite valid Conventional Commit subjects.
-For each merged PR, a maintainer can append the supported override to its body,
-preserving the rest of the description:
+The parser used in the original exercise discarded squash commits #341 and #168
+despite valid Conventional Commit subjects. The current locked parser recovers
+both messages. The merged PR bodies already contain these explicit overrides:
 
 For #341:
 

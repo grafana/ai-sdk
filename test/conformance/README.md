@@ -167,7 +167,12 @@ orchestration run in the calling SDK. Gateway runs never record inputs or update
 expectations. Provider-independent `ui/` mock-model cases remain in the direct
 suite, not the gateway matrix.
 
-Run on Linux with a local Docker daemon, Go, and the workspace Node dependencies.
+Run from the repository root on native Linux Docker or macOS Docker Desktop.
+Use a local Docker daemon in Linux-container mode (Engine API 1.49+ for
+platform-specific image inspection) and the repository tools and dependencies
+managed by `mise`. The Docker daemon must be able to bind-mount the host temp
+folder. No provider accounts or credentials are needed. Cold setup can fetch
+build dependencies and the Grafana and `node:24-alpine` images.
 `GRAFANA_VERSION` selects the Grafana image; CI uses the digest pinned for the
 plugin end-to-end tests in `ai-gateway/docker-compose.yaml`:
 
@@ -181,10 +186,41 @@ AI_GATEWAY_PLUGIN_DIR=ai-gateway/dist SCENARIO=anthropic/recorded/simple-text \
 ```
 
 `CLIENT` accepts `typescript` or `go`; omit selectors for the full matrix.
+`GRAFANA_PLATFORM` optionally selects `linux/amd64` or `linux/arm64`; omit it
+to use the Docker daemon's platform. Docker Desktop may emulate the selected image
+if the pin has no native variant. The plugin package must come from the tested
+checkout and include the selected Linux backend. Locally built packages carry
+an unverified package marker, not a release attestation; the report records it
+separately from the checkout revision and the staged backend hash.
+
+For a representative cross-host check, run the following on the same committed
+revision on both hosts. It selects two unchanged streaming recordings, one
+ordinary Anthropic request and one signed Bedrock request, with both clients
+for each. Start from a clean checkout without a `CLIENT` environment override.
+The example explicitly selects the same Grafana architecture on both hosts.
+
+```bash
+unset CLIENT GRAFANA_IMAGE
+export GRAFANA_VERSION="$(awk '/grafana_version:/ { sub(/^.*:-/, ""); sub(/}.*/, ""); print; exit }' ai-gateway/docker-compose.yaml)"
+export GRAFANA_PLATFORM=linux/amd64
+mise run build-ai-gateway-plugin || exit 1
+for provider in anthropic bedrock; do
+  AI_GATEWAY_PLUGIN_DIR=ai-gateway/dist SCENARIO="$provider/recorded/simple-text" \
+    GATEWAY_CONFORMANCE_OUTPUT="$PWD/test/conformance/gateway-results/$provider" \
+    mise run test-conformance-gateway || exit 1
+done
+```
+
+Retain both reports and summaries with the Docker server version and host OS,
+source revision, Grafana image ID/digest and platform, and selected backend name
+and SHA-256. Each report must show two passed, invoked rows and no harness errors.
+Only a run on an actual Mac with Docker Desktop establishes Desktop evidence;
+Linux CI still runs the complete matrix. This does not validate production
+networking, live provider access, or a full Desktop matrix.
 
 How a run works:
 
-1. Each provider type gets one replay server on the Docker bridge and one
+1. Each provider type gets one replay listener in a shared Node sidecar and one
    provider instance in the generated catalog, with one public model per
    backend model, so the catalog stays small as fixtures are added. Instances
    mirror the direct baseline's provider setup (structured outputs for
@@ -196,9 +232,13 @@ How a run works:
    refused and fails the run.
 3. One Grafana container loads the plugin package with that catalog, the
    feature toggles from `ai-gateway/provisioning/grafana.ini`, a dummy backend
-   key and `access_mode = self-hosted`. Plugin preinstallation and update checks
-   are disabled; replay is reached through `host.docker.internal`. No live model
-   API is contacted.
+   key and `access_mode = self-hosted`. Grafana and the sidecar share a dedicated
+   internal Docker network in isolated bridge mode and resolve each other by
+   service name. No container publishes ports or receives a Docker socket. The
+   host runner uses Docker exec
+   for replay control and forwards a loopback-only TCP listener to Grafana.
+   Plugin preinstallation and update checks are disabled; no live model API is
+   contacted.
 4. If the plugin rejects a provider type at startup (Grafana then exits), every
    row of that provider fails at `provider-setup` with the logged reason, and the
    stack boots again without it. Any other startup exit fails the run as a
@@ -209,9 +249,11 @@ How a run works:
 Results are written to the ignored `test/conformance/gateway-results/` directory:
 
 - `summary.md`: per-provider/client totals, invocation counts, and evidence filenames.
-- `report.json`: every fixture/client row, scope, source revision, Grafana
-  image digest, plugin revision and backend modules, stack boots, rejected
-  providers, stages, outcomes, and infrastructure errors.
+- `report.json`: every fixture/client row, scope, source revision, host and Docker
+  server versions, selected Grafana and replay image identities/platforms,
+  the running Grafana image identity for each boot, plugin revision and backend
+  digest/modules, rejected providers,
+  stages, outcomes, and infrastructure errors.
 - `row-*.json`: route, client capture, backend requests, comparison diffs, and
   bounded, credential-redacted plugin logs for the row's time window.
 - `stack-startup.json`: only when the stack failed to start.
@@ -257,6 +299,290 @@ even if one was skipped or failed. The gateway job builds the plugin package
 from the checkout and uses the same pinned Grafana image as the plugin
 end-to-end tests; it is not a prerequisite of plugin package validation.
 Existing direct parity commands remain unchanged.
+
+For a single report covering ProviderWire and recorded inbound Chat and
+Messages, run `GRAFANA_VERSION=nightly@sha256:... mise run gateway-conformance`
+without selectors. Its ProviderWire lane uses the same packaged Grafana runner
+and `GRAFANA_PLATFORM` (or `--grafana-platform`). The inbound lane still builds
+its separate race-enabled test host and requires the host C toolchain; it does
+not use Docker or require the Grafana image when selected alone.
+
+## Preview one Gateway evidence report
+
+From the repository root, with test dependencies installed:
+
+```bash
+pnpm --filter @ai-sdk/conformance-tools gateway:compatibility-preview \
+  --report "$REPORT" --format markdown
+```
+
+Use `--format json` for the versioned projection (Markdown is the default).
+Use an extracted `report.json` with its original sibling row artifacts, from
+one recorded inbound invocation or one standalone packaged ProviderWire
+invocation. Other report layouts (including combined-lane reports) are not
+accepted. Preview paths are relative to the calling directory. Save Markdown
+beside the source report if using its relative row evidence links; those links
+point to diagnostic artifacts, not to public or permanently hosted evidence.
+The preview does not read `summary.md`, publish artifacts, or determine CI
+status. A successful command means it rendered a preview, not that tests passed.
+
+For candidate attribution, optionally pass `--provenance "$PROVENANCE"`. Supply a
+JSON object with these fields from an authoritative CI record for that attempt:
+
+| Fields | Source and check |
+| --- | --- |
+| `runId`, `jobId`, `attempt`, `artifactId` | Positive numeric identifiers supplied by the caller. The tool does not query CI or verify these identifiers. |
+| `stepConclusion`, `verifiedAt` | Step result (`success`, `failure`, or `cancelled`) and step completion as an ISO UTC timestamp. Not the fixture acquisition, commit, or download date. |
+| `sourceRevision`, `checkoutRevision`, `checkoutTree` | Full Git SHAs for the candidate, checkout and checkout tree. The tool checks the source tree in local Git and the checkout SHA against the report. A different checkout SHA is shown as tree equivalence, not as the same commit. If the checkout object is absent locally, tree equivalence relies on the caller-supplied checkout tree. |
+| `reportSha256` | Lowercase SHA-256 of the exact extracted `report.json` bytes from that artifact. The preview verifies the digest. |
+
+Keep the original extraction together. For passing rows the tool checks
+matching row facts, native request envelopes, and counts against the fixture's
+replay inputs. It also checks the inbound capture count and recorded native
+credential-role results, or the packaged ProviderWire replay route identity.
+It does not replay SDK assertions, authenticate each extracted file, or attest
+to a run independently. The current fixture directories must match the bound
+candidate (local `HEAD` for an unbound preview). The preview asks Git to
+verify the intended checkout, including linked worktrees, using normal Git
+ownership checks and the user and system trust policy. It does not add trust
+exceptions. Evidence reads then use that checkout without inheriting caller
+`GIT_*` overrides. Prepare an appropriate checkout if the inventories differ.
+Pins are checked
+against that candidate's package and module manifests, the reported SDK pin
+where present, and the inbound Go driver's unreplaced module evidence.
+`pinMatched` is `null` when evidence cannot establish a pin and `false` only when versions
+contradict. The ProviderWire Go version is shown only with a bound candidate
+and is a manifest pin with a local checkout replacement, not proof of a
+published module build. An uninvoked row shows configuration, not a client
+observed at runtime.
+
+The preview only prints recognized case identities and checked fields, never
+provider bodies, credentials, run logs, or caller-supplied links. Reported
+passes are not a complete lane pass if execution was filtered or incomplete,
+required evidence was absent, the checkout was dirty, or candidate attribution
+could not be established. An absent workflow is not a recorded outcome and a
+failed or uninvoked row is not evidence of an expected refusal. No agent or
+live-provider support claim is generated.
+
+## Recorded mounted Chat conformance
+
+The `openai-chat` profile checks unary, streaming, and multi-turn Chat through a
+built Gateway plugin under the platform test host. Its native OpenAI fixtures
+were acquired by the pinned official Node SDK, not adapted from ProviderWire.
+Review and replay need no provider credentials:
+
+```bash
+CONFORMANCE_PROFILE=openai-chat CONFORMANCE_CHECK=1 mise run generate-conformance
+mise run gateway-conformance -- --lane inbound
+mise run gateway-conformance -- --row inbound/openai-compatible/recorded/chat-text/openai-chat-completions/openai-node
+```
+
+The full inbound lane runs pinned Go and Node clients. An exact rerun reports
+filtered coverage and cannot satisfy CI. For source pull requests, merge groups,
+and pushes to main, the Gateway conformance worker checks expectation freshness
+and runs the full recorded lane once on the candidate checkout. Required
+`conformance-test` includes that worker's result. Only a confirmed narrative-only
+PR skips the work. Reports include the candidate
+checkout/build and separate SDK and native HTTP evidence. Direct and ProviderWire
+comparisons are unchanged, and the standalone Chat suite remains required under
+`race`.
+
+Add an ordinary case by declaring `config.yaml` in a new directory under
+`testdata/inbound/openai-compatible/recorded/`. Declare a public prompt or text
+history, optional strict JSON schema, and a bounded output budget. The tool
+profile declares one to three functions and two to four streamed exchanges.
+It validates the actual tool arguments, computes a local echo and receipt, and
+returns results in reverse order under the observed call IDs. A dependent
+turn must pass back the preceding receipt. No fixture-specific SDK code is
+needed. Before giving the recorder provider credentials, install the pinned
+local tools with `mise deps install --only test` in a credential-free shell.
+Recording never installs dependencies. With approved credentials and a fresh
+directory, use an explicit profile and exact selector:
+
+```bash
+mise run record-conformance -- --profile openai-chat --scenario openai-compatible/recorded/<new-case>
+CONFORMANCE_PROFILE=openai-chat SCENARIO=openai-compatible/recorded/<new-case> mise run generate-conformance
+```
+
+Replace `<new-case>` with the new case name. Do not rerecord an existing case
+to review it. The recorder admits only the declared bounded HTTPS exchanges.
+It preserves native unary JSON as `input.response.json` and newly acquired
+native HTTP SSE as `input.sse` or `input-<turn>.sse`. It publishes the inputs,
+sanitized `recorded-requests.jsonl`, observed `recorded-sdk.json`, and digest-bound
+`recording.json` together.
+Use only approved public prompts. Local sensitive-content screening runs
+before forwarding and before publication; pattern checks are not a guarantee
+against arbitrary personal data. Offline generation sends the declared
+request through the pinned SDK to
+loopback replay, validates it against those immutable files, and writes only
+`expected-inbound-chat.json`. Mounted replay reads and compares; it does not
+regenerate evidence. `CONFORMANCE_CHECK=1` verifies without writing.
+
+The corpus covers text history in both modes, strict streamed JSON, an
+observed `length` finish, fragmented nested arguments, parallel tool calls with
+reordered results, and dependent tool turns. Existing `.chunks.txt` captures
+are unchanged and replay events, not original SSE framing. New `.sse` captures
+retain the native SSE entity. Neither proves timing, causal disconnect,
+deadline ownership, transport faults, authorization before native I/O,
+catalog credential isolation, or cross-dialect translation. The legacy Chat
+gate remains required.
+
+### Official Anthropic Messages acquisition
+
+The Messages profile calls `POST https://api.anthropic.com/v1/messages`
+with the pinned official Node SDK and explicitly requests `anthropic-version:
+2023-06-01`. It does not test the SDK's newer default. The SDK connects only
+to the local recording proxy, which verifies the actual method, path, version,
+and public payload before forwarding one bounded request.
+
+#### Messages connectivity and recovery runbook
+
+Run dependency setup from the repository root with provider credentials unset.
+The recorder dials the provider with `node:https`. On hosts requiring a proxy,
+invoke the pinned Node binary with `--use-env-proxy` so that native HTTPS uses
+the host's `HTTPS_PROXY` and `NO_PROXY`. Leave those variables inherited; do not
+print proxy settings, headers, or credentials. Keep normal TLS verification and
+do not follow redirects, retry failures, or disable TLS checks.
+
+```bash
+# From the repository root, before any credential grant.
+git diff --quiet HEAD && test -z "$(git status --porcelain)" || exit 1
+env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u OPENAI_API_KEY \
+  -u OPENAI_COMPATIBLE_API_KEY mise deps install --only test || exit 1
+nodebin=$(mise which node) || exit 1
+git rev-parse HEAD
+"$nodebin" --version
+```
+
+Run this single **credential-free** connectivity check only when authorized,
+using `nodebin` from the previous block. Expect HTTP 405. That establishes only
+that the HEAD request reached an HTTP responder; it does not test authentication
+or inference. Stop on any other result and report it without following redirects.
+
+```bash
+sha=$(git rev-parse HEAD) || exit 1
+test -z "$(git status --porcelain)" || exit 1
+printf 'sha=%s\nstarted_utc=%s\n' "$sha" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+"$nodebin" --version
+rc=0
+env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u OPENAI_API_KEY \
+  -u OPENAI_COMPATIBLE_API_KEY -u NODE_OPTIONS -u NODE_USE_ENV_PROXY \
+  -u NODE_DEBUG -u NODE_TLS_REJECT_UNAUTHORIZED \
+  "$nodebin" --use-env-proxy --input-type=module -e '
+    import { request } from "node:https";
+    const req = request("https://api.anthropic.com/v1/messages", {
+      method: "HEAD", rejectUnauthorized: true, signal: AbortSignal.timeout(15_000),
+    }, res => {
+      console.log(`http_status=${res.statusCode ?? "unreported"}`);
+      res.resume();
+      if (res.statusCode !== 405) process.exitCode = 1;
+    });
+    req.on("error", error => {
+      const code = /^[A-Z0-9_]{1,32}$/.test(error.code ?? "") ? ` (${error.code})` : "";
+      console.error(`http_status=unreported; provider connection failed${code}`);
+      process.exitCode = 1;
+    });
+    req.end();
+  ' || rc=$?
+printf 'finished_utc=%s\nexit=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$rc"
+```
+
+A passing HEAD does **not** authorize recording. Wait for new explicit approval
+of the exact clean checkout and named case, in addition to the independent
+pre-live review and dummy-only preflight. Only then use Chat's normal one-use
+approval and the already installed recorder below. Do not run dependency setup
+inside the grant or repeat a request after an approval, connection, or HTTP
+failure. Do not run with shell tracing enabled.
+
+```bash
+# From the repository root, only after the separate live approval.
+(
+  set +x
+  test -z "$(git status --porcelain)" || exit 1
+  sha=$(git rev-parse HEAD) || exit 1
+  nodebin=$(mise which node) || exit 1
+  cd test/conformance/tools || exit 1
+  scenario=anthropic/recorded/messages-text
+  case_dir="../testdata/inbound/$scenario"
+  before=$(LC_ALL=C ls -A "$case_dir") || exit 1
+  test "$before" = config.yaml || { echo 'Case is not config-only; stop.'; exit 1; }
+  printf 'sha=%s\ncase=%s\nfiles_before=%s\n' "$sha" "$scenario" "$before"
+  "$nodebin" --version
+  printf 'started_utc=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  rc=0
+  chat-secret ai-sdk-conformance-anthropic -- env \
+    -u CONFORMANCE_PROFILE -u NODE_OPTIONS -u NODE_USE_ENV_PROXY \
+    -u NODE_DEBUG -u NODE_TLS_REJECT_UNAUTHORIZED -u ANTHROPIC_CUSTOM_HEADERS \
+    -u ANTHROPIC_AUTH_TOKEN -u OPENAI_API_KEY -u OPENAI_COMPATIBLE_API_KEY \
+    "$nodebin" --use-env-proxy --import tsx ./record.mts \
+      --profile anthropic-messages --scenario anthropic/recorded/messages-text || rc=$?
+  printf 'finished_utc=%s\nexit=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$rc"
+  after=$(LC_ALL=C ls -A "$case_dir") || exit 1
+  printf 'files_after:\n%s\nfiles_added:\n' "$after"
+  printf '%s\n' "$after" | awk 'NF && $0 != "config.yaml"'
+  if [ "$rc" -ne 0 ] && [ "$after" = config.yaml ]; then
+    echo 'No acquisition files created.'
+  fi
+  exit "$rc"
+)
+```
+
+Record `provider_http_status` from the recorder whether or not acquisition
+succeeds. It reports the status observed on the native connection, even if a
+200 is followed by failed SDK or post-capture validation. If there is no status
+line or it says `unreported`, record the sanitized connection error, if any;
+do not infer an HTTP or auth failure. Neither the status line nor the file
+listing prints response bodies, headers, or authorization values.
+
+Unset the credential before independent generation:
+
+```bash
+CONFORMANCE_PROFILE=anthropic-messages SCENARIO=anthropic/recorded/messages-text mise run generate-conformance
+```
+
+The profile preserves the native input, sanitized live request, observed SDK
+outcome and provenance separately from `expected-inbound-messages.json`.
+New streams retain the raw HTTP event stream as `input.sse` or numbered
+`input-<turn>.sse` files; replay does not reframe them. Existing `.chunks.txt`
+recordings keep their original payload bytes and replay framing. Unary cases
+retain the complete native JSON entity in `input.response.json`.
+Mounted replay compares the independently generated expectation without
+rewriting the acquisition. `CONFORMANCE_CHECK=1` checks the expectation
+without writing. Required source validation checks the full Chat and Messages
+expectation inventories and runs one unfiltered mounted lane for both. A
+config-only case fails the acquisition audit; it is not a skippable passing
+row. The standalone Chat contract checks remain required.
+
+For text cases, `prompt` constructs explicit text blocks. To exercise the other
+supported form, use `messages` with string content; that string stays intact in
+acquisition and direct replay. The mounted artifact separately reports when
+Gateway's native request converts it to one equivalent text block or combines
+adjacent plain-text turns with the same role. The comparison still requires
+every original text block in order; it does not accept changed text, replaced
+metadata or reordered blocks. `operation: generate` captures a complete native JSON response. Cases may
+provide top-level system text plus ordered user and assistant history.
+Streaming cases declare client tools, fixture-owned mock results, and a
+`stopWhenStepCount` of two to four; each continuation uses the actual official
+SDK's tool call and ID. On the supported Haiku 4.5 and Sonnet 4.6 profiles with
+client function tools, the SDK explicitly requests the same
+`structured-outputs-2025-11-13` beta used by the native provider. The recorder
+checks and preserves the observed beta header; the text-only profile sends no
+beta. The recorded cases cover streamed text, unary history, token-limit and
+stop-sequence finishes, reversed results for parallel tool calls, dependent
+tool arguments, and a declared tool-error recovery. The recovery case is a
+client-managed continuation, not an automatic retry. Parallel calls do not
+establish interleaved SSE blocks. Intentional provider failures, cancellation,
+deployed Grafana and Claude Code support remain separate evidence.
+
+For a new Messages case, `providerOptions.anthropic-messages` can declare a
+bounded native `max_tokens`, `stop_sequences`, and the `stopReason` that must
+actually be observed before the claim qualifies. `toolTurns` describes the
+required call names for each continuation, optionally reversed result delivery
+or a current argument that must equal a named field in the previous tool's
+actual local result. These are evidence requirements, not scripted replies.
+The recorder still takes provider output, argument values and call IDs from
+the real SDK. A different stop reason, missing call or premature text reply
+does not satisfy a declared case.
 
 ## Structure
 
@@ -748,11 +1074,12 @@ model: claude-sonnet-4-5-20250929
 prompt: "Explain quicksort in one sentence"
 ```
 
-### 2. Set API key
+### 2. Install tools before setting an API key
 
-```bash
-export ANTHROPIC_API_KEY=sk-ant-...
-```
+Run `mise deps install --only test` without provider credentials. The recording
+command uses the installed local tools and does not install dependencies.
+After setup, provide the authorized key to the recording command only
+(`ANTHROPIC_API_KEY` for the example below).
 
 ### 3. Run the recording tool
 
@@ -810,7 +1137,8 @@ The OpenAI provider lives at `test/conformance/openai/`. The Go factory appends
 openai-go SDK both target `/v1/responses`. The pinned upstream `createOpenAI` factory does not expose its internal source ID
 generator, so generated and recorded TypeScript expectations normalize source IDs.
 Go replay wires the matching deterministic generator via `openai.WithGenerateID`.
-Recording requires `OPENAI_API_KEY`:
+After the [credential-free setup](#2-install-tools-before-setting-an-api-key),
+recording requires `OPENAI_API_KEY`:
 
 ```bash
 SCENARIO=openai/recorded/<name> mise run record-conformance # record one case

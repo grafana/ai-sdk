@@ -1,9 +1,20 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { NavigationType, useLocation, useNavigate, useNavigationType, useParams } from 'react-router-dom';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { config, PluginPage } from '@grafana/runtime';
-import { Alert, Badge, Button, ConfirmModal, LoadingPlaceholder, Stack, Text, useStyles2 } from '@grafana/ui';
+import {
+  Alert,
+  Badge,
+  Button,
+  ConfirmModal,
+  Field,
+  LoadingPlaceholder,
+  Stack,
+  Switch,
+  Text,
+  useStyles2,
+} from '@grafana/ui';
 import {
   CatalogHealth,
   catalogHealthErrorMessage,
@@ -69,6 +80,9 @@ function CatalogView({ name }: Props) {
   const [stored, setStored] = useState<ModelCatalog>();
   const [error, setError] = useState<string>();
   const [deleting, setDeleting] = useState(false);
+  const [savingOptOut, setSavingOptOut] = useState(false);
+  const [optOutError, setOptOutError] = useState<string>();
+  const optOutID = useId();
   const [health, setHealth] = useState<CatalogHealth>();
   const [healthError, setHealthError] = useState<string>();
   const [checking, setChecking] = useState(false);
@@ -89,6 +103,21 @@ function CatalogView({ name }: Props) {
       setHealth(undefined);
       setHealthError(undefined);
       setChecking(false);
+    }
+  };
+
+  const saveOptOut = async (allowed: boolean) => {
+    if (!stored || !permissions.update || savingOptOut) {
+      return;
+    }
+    setSavingOptOut(true);
+    try {
+      await save({ spec: { ...stored.spec, allowClientObservabilityOptOut: allowed }, secure: {} });
+      setOptOutError(undefined);
+    } catch (err) {
+      setOptOutError(errorMessage(err));
+    } finally {
+      setSavingOptOut(false);
     }
   };
 
@@ -283,6 +312,33 @@ function CatalogView({ name }: Props) {
             <Alert severity="warning" title="Catalog health check failed">
               {healthError}
             </Alert>
+          )}
+          {permissions.read && stored && (
+            <section aria-labelledby="catalog-observability-heading">
+              <Stack direction="column" gap={2}>
+                <Text element="h2" id="catalog-observability-heading" variant="h3">
+                  Observability
+                </Text>
+                {optOutError && (
+                  <Alert severity="error" title="The change wasn't saved" onRemove={() => setOptOutError(undefined)}>
+                    {optOutError}
+                  </Alert>
+                )}
+                <Field
+                  label="Allow clients to opt out of Gateway observability"
+                  htmlFor={optOutID}
+                  description="Let clients record model usage themselves instead of having the Gateway record it."
+                >
+                  <Switch
+                    id={optOutID}
+                    aria-label="Allow clients to opt out of Gateway observability"
+                    value={stored.spec.allowClientObservabilityOptOut ?? true}
+                    disabled={!permissions.update || savingOptOut}
+                    onChange={(event) => void saveOptOut(event.currentTarget.checked)}
+                  />
+                </Field>
+              </Stack>
+            </section>
           )}
           {body()}
         </Stack>

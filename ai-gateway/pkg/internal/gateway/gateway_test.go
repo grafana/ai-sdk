@@ -19,10 +19,13 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/manifestdata"
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
 	"github.com/grafana/grafana-app-sdk/plugin"
+	pluginauth "github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	"github.com/hashicorp/go-hclog"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 func TestPluginID_MatchesPluginMetadata(t *testing.T) {
@@ -111,7 +114,7 @@ func TestNew_ValidatesBeforeSecrets(t *testing.T) {
 		}, message: "must not be empty"},
 		{name: "no signing keys with insecure skip", change: func(env map[string]string) {
 			delete(env, "GRAFANA_JWKS")
-			env[plugin.EnvVarInsecureSkipAuthentication] = "true"
+			env[pluginauth.EnvVarInsecureSkipAuthentication] = "true"
 		}, message: "GF_JWKS_URL or GF_JWKS"},
 		{name: "both signing key sources", change: func(env map[string]string) { env["GRAFANA_JWKS_URL"] = "https://auth.example/jwks" }, message: "only one"},
 		{name: "unparsable scalar", change: func(env map[string]string) {
@@ -241,7 +244,7 @@ func TestNew_StartsIdleWithoutSigningKeys(t *testing.T) {
 			env["GF_PLUGIN_ACCESS_MODE"] = "hybrid"
 			env["GF_PLUGIN_MODEL_CATALOG"] += "unknown: backend-private\n"
 		}},
-		{name: "insecure skip disabled", change: func(env map[string]string) { env[plugin.EnvVarInsecureSkipAuthentication] = "false" }},
+		{name: "insecure skip disabled", change: func(env map[string]string) { env[pluginauth.EnvVarInsecureSkipAuthentication] = "false" }},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -419,17 +422,20 @@ func (p *pluginProcess) url(route string) string {
 }
 
 func TestPluginProcess_ServesThroughThePluginProtocol(t *testing.T) {
-	p := launchPlugin(t, buildPlugin(t), nil)
+	p := launchPlugin(t, buildPlugin(t), map[string]string{plugin.EnvVarTarget: "unrelated-startup-target"})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	status, message, err := p.process.CheckHealth(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, "OK", status)
-	assert.NotEmpty(t, message)
+	assert.Equal(t, "ok", message)
 
 	token, err := p.host.ServiceToken(testInternalService, testNamespace)
 	require.NoError(t, err)
+	checkConfiguredPluginHealth(t, ctx, p.process, token)
+	checkPluginV3TokenRefusals(t, ctx, p.host, p.process, false)
+	assert.Zero(t, p.fake.requests.Load())
 	code, body := do(t, languageRequest(t, ctx, p.url("language-model"), unaryBody, false, accessToken(token)))
 	assert.Equal(t, http.StatusOK, code, body)
 	assert.Contains(t, body, "hello")
@@ -451,6 +457,7 @@ func TestPluginProcess_StartsIdleWithoutSigningKeys(t *testing.T) {
 	process, err := host.LaunchPlugin(platformhost.PluginConfig{
 		Binary:             binary,
 		WithoutSigningKeys: true,
+		Env:                []string{plugin.EnvVarTarget + "=unrelated-startup-target"},
 		Logger:             hclog.New(&hclog.LoggerOptions{Name: "plugin", Level: hclog.Info, Output: logs, JSONFormat: true}),
 	})
 	require.NoError(t, err)
@@ -462,12 +469,21 @@ func TestPluginProcess_StartsIdleWithoutSigningKeys(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	status, _, err := process.CheckHealth(ctx)
+	status, message, err := process.CheckHealth(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, "OK", status)
+	assert.Equal(t, "ok", message)
 
 	token, err := host.ServiceToken(testInternalService, testNamespace)
 	require.NoError(t, err)
+	health, message, err := process.CheckHealthWithToken(ctx, testNamespace, "Bearer "+token)
+	require.Error(t, err)
+	assert.Equal(t, codes.Unauthenticated, grpcstatus.Code(err))
+	assert.ErrorContains(t, err, "plugin has no authenticator configured to verify the access token")
+	assert.NotContains(t, err.Error(), token)
+	assert.Empty(t, health)
+	assert.Empty(t, message)
+	checkPluginV3TokenRefusals(t, ctx, host, process, true)
 	route := server.URL + strings.Replace(RoutePrefix(), "{namespace}", testNamespace, 1) + "/language-model"
 	code, body := do(t, languageRequest(t, ctx, route, unaryBody, false, accessToken(token)))
 	assert.Equal(t, http.StatusInternalServerError, code, body)
@@ -485,7 +501,8 @@ func TestPluginProcess_StartsIdleWithoutSigningKeys(t *testing.T) {
 
 	process.Stop()
 	assert.Contains(t, logs.String(), `"event":"plugin_idle"`)
-	assert.Contains(t, logs.String(), "no authenticator configured")
+	assert.Contains(t, logs.String(), "no platform signing keys configured: serving no requests")
+	assert.NotContains(t, logs.String(), token)
 	assert.NotContains(t, logs.String(), "startup_failure")
 	assert.NotContains(t, logs.String(), catalogKey)
 	assert.NotContains(t, logs.String(), middlewareSentinel)

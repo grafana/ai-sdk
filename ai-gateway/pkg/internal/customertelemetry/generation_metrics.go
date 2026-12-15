@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 
 	"github.com/grafana/agento11y/go/otelgenai"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/clientagent"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -54,9 +55,15 @@ type tokenHistogram struct{ metric.Int64Histogram }
 func (h tokenHistogram) Record(ctx context.Context, n int64, opts ...metric.RecordOption) {
 	attrs := metric.NewRecordConfig(opts).Attributes()
 	v, ok := attrs.Value(tokenType)
-	if ok && (v.AsString() == "input" || v.AsString() == "output") {
-		h.Int64Histogram.Record(ctx, n, opts...)
+	if !ok || (v.AsString() != "input" && v.AsString() != "output") {
+		return
 	}
+	agent, _ := attrs.Value(agentName)
+	opts = append(opts, metric.WithAttributes(
+		attribute.String(tokenSemantics, "inclusive"),
+		attribute.String(agentName, string(clientagent.BaseAgent(agent.AsString()))),
+	))
+	h.Int64Histogram.Record(ctx, n, opts...)
 }
 
 type durationHistogram struct {

@@ -11,12 +11,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	"github.com/grafana/grafana-app-sdk/app"
 	"github.com/grafana/grafana-app-sdk/plugin/appadapter"
 	pluginv3 "github.com/grafana/grafana-app-sdk/plugin/genproto/grafana/plugin/v3"
 	"github.com/grafana/grafana-app-sdk/plugin/grpcplugin"
 	"github.com/grafana/grafana-app-sdk/resource"
+	pluginauth "github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 )
 
 const widgetKey = "sentinel-widget-key"
@@ -115,6 +119,55 @@ func widget(secure string) string {
 		body += `,"secure":` + secure
 	}
 	return body + "}"
+}
+
+func TestHost_AuthenticatesAdmissionBeforeDispatch(t *testing.T) {
+	host, err := New(Config{Topology: TopologyCloud, PluginID: testPluginID, Group: testGroup, Version: testVersion})
+	require.NoError(t, err)
+	admission := &stubAdmission{}
+	served, err := host.ServeInProcess(grpcplugin.ServeOpts{
+		AdmissionServer: admission,
+		Authenticator:   host.Authenticator(),
+		PluginID:        testPluginID,
+	})
+	require.NoError(t, err)
+	t.Cleanup(served.Close)
+	verified, err := host.ServiceToken("svc", testNamespace)
+	require.NoError(t, err)
+	outOfScope, err := host.ServiceToken("svc", "stacks-2")
+	require.NoError(t, err)
+	request := pluginv3.AdmissionReviewRequest_builder{
+		Operation:   new(pluginv3.AdmissionReviewRequest_OPERATION_CREATE),
+		Kind:        pluginv3.GroupVersionKind_builder{Group: new(testGroup), Version: new(testVersion), Kind: new("Widget")}.Build(),
+		ObjectBytes: []byte(`{"metadata":{"name":"w","namespace":"` + testNamespace + `"}}`),
+	}.Build()
+	for _, tc := range []struct {
+		name     string
+		token    string
+		wantCode codes.Code
+	}{
+		{name: "missing", wantCode: codes.Unauthenticated},
+		{name: "unverifiable", token: "invalid-admission-token", wantCode: codes.Unauthenticated},
+		{name: "out of scope", token: outOfScope, wantCode: codes.PermissionDenied},
+		{name: "verified", token: verified, wantCode: codes.OK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			if tc.token != "" {
+				ctx = metadata.AppendToOutgoingContext(ctx, pluginauth.AccessTokenMetadataKey, tc.token)
+			}
+			before := len(admission.recorded())
+			response, err := served.BareRouteClient().AdmissionReview(ctx, request)
+			assert.Equal(t, tc.wantCode, status.Code(err))
+			if tc.wantCode == codes.OK {
+				assert.True(t, response.GetAllowed())
+				assert.Len(t, admission.recorded(), before+1)
+			} else {
+				assert.Nil(t, response)
+				assert.Len(t, admission.recorded(), before)
+			}
+		})
+	}
 }
 
 func TestHost_StoresManifestKinds(t *testing.T) {

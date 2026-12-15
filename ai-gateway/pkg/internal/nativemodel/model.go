@@ -6,6 +6,8 @@ import (
 	anthropicoption "github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/grafana/ai-sdk/provider"
 	anthropicprovider "github.com/grafana/ai-sdk/providers/anthropic"
+	"github.com/grafana/ai-sdk/providers/azure"
+	"github.com/grafana/ai-sdk/providers/azure/foundry"
 	openaiprovider "github.com/grafana/ai-sdk/providers/openai"
 	openaisdk "github.com/openai/openai-go/v3"
 	openaioption "github.com/openai/openai-go/v3/option"
@@ -43,6 +45,13 @@ func NewAnthropic(config Config, modelID string, client *http.Client) provider.L
 	}
 	return anthropicprovider.New(config.APIKey, modelID, anthropicprovider.WithRequestOptions(
 		anthropicoption.WithBaseURL(baseURL),
+		anthropicoption.WithHTTPClient(client),
+		anthropicoption.WithMaxRetries(0),
+	))
+}
+
+func NewFoundry(config Config, modelID, deployment string, client *http.Client) (provider.LanguageModel, error) {
+	return azure.NewAnthropic(foundry.Config{APIKey: config.APIKey, BaseURL: config.BaseURL}, modelID, deployment, anthropicprovider.WithRequestOptions(
 		anthropicoption.WithHTTPClient(client),
 		anthropicoption.WithMaxRetries(0),
 	))

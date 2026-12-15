@@ -55,7 +55,7 @@ type candidateKey struct {
 }
 
 func keyOf(candidate Primary) candidateKey {
-	return candidateKey{provider: candidate.Provider, model: candidate.Model, publisher: candidate.VertexPublisher()}
+	return candidateKey{provider: candidate.Provider, model: candidate.DestinationModel(), publisher: candidate.VertexPublisher()}
 }
 
 func validSkillPolicyText(value string) bool {

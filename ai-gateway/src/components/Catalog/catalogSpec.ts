@@ -106,6 +106,7 @@ export function withProvider(spec: Spec, name: string, provider: Provider): Spec
 /** withoutProvider returns the spec without the named provider and the models whose primary it is. */
 export function withoutProvider(spec: Spec, name: string): Spec {
   return {
+    ...spec,
     providers: without(spec.providers, name),
     models: Object.fromEntries(Object.entries(spec.models).filter(([, model]) => model.primary.provider !== name)),
   };

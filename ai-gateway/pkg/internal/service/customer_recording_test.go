@@ -38,7 +38,8 @@ func TestCustomerObserver_LeaseLifetime(t *testing.T) {
 			defer cancel()
 			var releases atomic.Int32
 			done := make(chan struct{}, 2)
-			acquire := func(_ context.Context, stack customertelemetry.Stack) *customertelemetry.Recording {
+			acquire := func(_ context.Context, stack customertelemetry.Stack, countersOnly bool) *customertelemetry.Recording {
+				assert.False(t, countersOnly)
 				assert.Equal(t, testNamespace, stack.Namespace())
 				return &customertelemetry.Recording{Client: env.Client, Complete: func() { releases.Add(1); done <- struct{}{} }}
 			}

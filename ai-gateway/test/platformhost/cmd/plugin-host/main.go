@@ -22,6 +22,7 @@ import (
 	"github.com/hashicorp/go-hclog"
 
 	"github.com/grafana/grafana-app-sdk/app"
+	"github.com/grafana/grafana-app-sdk/routes"
 
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
 )
@@ -46,17 +47,27 @@ func run() error {
 	serviceAccount := flag.String("service-account-token", "", "service account token to register")
 	logLevel := flag.String("log-level", "info", "level at which plugin log records are relayed")
 	routeDeadline := flag.Duration("route-deadline", 0, "deadline of each forwarded route call, as a platform route deadline; 0 disables it")
-	manifest := flag.String("manifest", "", "app manifest JSON whose kinds the host stores in memory")
+	manifest := flag.String("manifest", "", "app manifest JSON describing served kinds and operations")
+	honorLongRunning := flag.Bool("honor-long-running", false, "skip the simulated route deadline for marked manifest operations")
 	flag.Parse()
 	if *binary == "" {
 		return errors.New("--plugin is required")
 	}
-	kinds, err := manifestKinds(*manifest)
+	if *honorLongRunning && *manifest == "" {
+		return errors.New("--honor-long-running requires --manifest")
+	}
+	served, err := manifestVersion(*manifest)
 	if err != nil {
 		return err
 	}
-
-	host, err := platformhost.New(platformhost.Config{Topology: platformhost.Topology(*topology), PluginID: pluginID, Group: group, Version: version, RouteDeadline: *routeDeadline, Kinds: kinds})
+	config := platformhost.Config{Topology: platformhost.Topology(*topology), PluginID: pluginID, Group: group, Version: version, RouteDeadline: *routeDeadline, Kinds: served.Kinds}
+	if *honorLongRunning {
+		config.IsLongRunning, err = longRunningOperations(served)
+		if err != nil {
+			return err
+		}
+	}
+	host, err := platformhost.New(config)
 	if err != nil {
 		return err
 	}
@@ -134,33 +145,52 @@ func run() error {
 	return server.Shutdown(ctx)
 }
 
-// manifestKinds reads the served version's kinds from an app manifest file,
-// or returns none without one.
-func manifestKinds(path string) ([]app.ManifestVersionKind, error) {
+func manifestVersion(path string) (app.ManifestVersion, error) {
 	if path == "" {
-		return nil, nil
+		return app.ManifestVersion{}, nil
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("reading the manifest: %w", err)
+		return app.ManifestVersion{}, fmt.Errorf("reading the manifest: %w", err)
 	}
 	var manifest struct {
 		Spec struct {
-			Versions []struct {
-				Name  string                    `json:"name"`
-				Kinds []app.ManifestVersionKind `json:"kinds"`
-			} `json:"versions"`
+			Versions []app.ManifestVersion `json:"versions"`
 		} `json:"spec"`
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return nil, fmt.Errorf("decoding the manifest: %w", err)
+		return app.ManifestVersion{}, fmt.Errorf("decoding the manifest: %w", err)
 	}
 	for _, served := range manifest.Spec.Versions {
-		if served.Name == version {
-			return served.Kinds, nil
+		if served.Name == version && served.Served {
+			return served, nil
 		}
 	}
-	return nil, fmt.Errorf("the manifest does not serve %s", version)
+	return app.ManifestVersion{}, fmt.Errorf("the manifest does not serve %s", version)
+}
+
+type longRunningOperation bool
+
+func (longRunningOperation) ServeHTTP(http.ResponseWriter, *http.Request) {}
+
+func longRunningOperations(served app.ManifestVersion) (func(*http.Request) bool, error) {
+	declared, problems := routes.Parse(served, routes.Options{})
+	if len(problems) != 0 {
+		return nil, fmt.Errorf("parsing manifest operations: %w", problems[0])
+	}
+	mux := http.NewServeMux()
+	root := "/apis/" + group + "/" + served.Name + "/"
+	for _, route := range declared {
+		for method, operation := range routes.Operations(&route.Operations) {
+			marked := operation.Extensions["x-grafana-long-running"] == true
+			mux.Handle(method+" "+root+route.Pattern, longRunningOperation(marked))
+		}
+	}
+	return func(r *http.Request) bool {
+		handler, _ := mux.Handler(r)
+		marked, ok := handler.(longRunningOperation)
+		return ok && bool(marked)
+	}, nil
 }
 
 type credentialKind string

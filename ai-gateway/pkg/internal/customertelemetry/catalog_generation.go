@@ -33,14 +33,17 @@ func markCatalogWinner(span trace.Span, outcome execution.CatalogOutcome) {
 	}
 }
 
-func catalogGenerationMetadata(attrs []attribute.KeyValue) attribute.KeyValue {
-	var winner struct {
-		CaptureMode string `json:"agento11y.sdk.content_capture_mode"`
-		Catalog     string `json:"gateway.catalog,omitempty"`
-		Position    int64  `json:"gateway.candidate.position"`
-		Provider    string `json:"gateway.candidate.provider_instance,omitempty"`
-		Model       string `json:"gateway.candidate.model,omitempty"`
-	}
+type generationMetadata struct {
+	CaptureMode string `json:"agento11y.sdk.content_capture_mode"`
+	Catalog     string `json:"gateway.catalog,omitempty"`
+	Position    int64  `json:"gateway.candidate.position,omitempty"`
+	Provider    string `json:"gateway.candidate.provider_instance,omitempty"`
+	Model       string `json:"gateway.candidate.model,omitempty"`
+	Owner       string `json:"agento11y.user.id,omitempty"`
+}
+
+func catalogGenerationMetadata(attrs []attribute.KeyValue) generationMetadata {
+	var winner generationMetadata
 	for _, kv := range attrs {
 		switch kv.Key {
 		case candidatePosition:
@@ -62,9 +65,13 @@ func catalogGenerationMetadata(attrs []attribute.KeyValue) attribute.KeyValue {
 		}
 	}
 	if winner.Position == 0 {
-		return attribute.String("agento11y.generation.metadata", `{"agento11y.sdk.content_capture_mode":"metadata_only"}`)
+		winner = generationMetadata{}
 	}
 	winner.CaptureMode = "metadata_only"
-	encoded, _ := json.Marshal(winner)
+	return winner
+}
+
+func (m generationMetadata) attribute() attribute.KeyValue {
+	encoded, _ := json.Marshal(m)
 	return attribute.String("agento11y.generation.metadata", string(encoded))
 }

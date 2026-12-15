@@ -77,7 +77,7 @@ func convertInput(prompt []provider.Message, systemMode string, popts OpenAIResp
 		}
 	}
 
-	return input, warnings, nil
+	return input, ctx.additionalTools.appendDroppedWarning(warnings), nil
 }
 
 var unstoredReasoningWithoutEncryptedContentWarning = provider.Warning{

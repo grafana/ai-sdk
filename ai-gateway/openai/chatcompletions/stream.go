@@ -216,6 +216,10 @@ func (h *handler) serveStream(ctx context.Context, w http.ResponseWriter, call *
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	if err := controller.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return
+	}
 	write := func(data []byte) bool {
 		frame := append(append([]byte("data: "), data...), []byte("\n\n")...)
 		if ctx.Err() != nil {

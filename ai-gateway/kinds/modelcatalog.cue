@@ -56,8 +56,9 @@ modelCatalogKind: {
 			fallback?: [...#Target]
 		}
 		spec: {
-			providers: [string]: #Provider
-			models: [string]:    #Model
+			providers:                       [string]: #Provider
+			models:                          [string]: #Model
+			allowClientObservabilityOptOut?: bool
 		}
 	}
 }

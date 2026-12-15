@@ -13,6 +13,7 @@ import (
 
 	"github.com/grafana/authlib/authn"
 	"github.com/grafana/authlib/types"
+	pluginauth "github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -306,8 +307,11 @@ func TestHost_RefusesBeforeHandler(t *testing.T) {
 		name      string
 		audience  string
 		namespace string
+		token     string
 		code      codes.Code
 	}{
+		{name: "missing token", namespace: testNamespace, code: codes.Unauthenticated},
+		{name: "unverifiable token", namespace: testNamespace, token: "invalid-v3-token", code: codes.Unauthenticated},
 		{name: "plugin ID audience", audience: testPluginID, namespace: testNamespace, code: codes.OK},
 		{name: "API group audience", audience: testGroup, namespace: testNamespace, code: codes.OK},
 		{name: "foreign audience", audience: "other-app", namespace: testNamespace, code: codes.Unauthenticated},
@@ -317,11 +321,17 @@ func TestHost_RefusesBeforeHandler(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var seen observed
 			host, served, _ := newTestHost(t, TopologyCloud, seen.handler())
-			subject, err := host.ServiceToken("svc-a", testNamespace)
-			require.NoError(t, err)
-			token, err := host.Exchange(ctx, RouterService, authn.TokenExchangeRequest{Namespace: testNamespace, Audiences: []string{tc.audience}, SubjectToken: subject})
-			require.NoError(t, err)
-
+			token := tc.token
+			if tc.audience != "" {
+				subject, err := host.ServiceToken("svc-a", testNamespace)
+				require.NoError(t, err)
+				token, err = host.Exchange(ctx, RouterService, authn.TokenExchangeRequest{Namespace: testNamespace, Audiences: []string{tc.audience}, SubjectToken: subject})
+				require.NoError(t, err)
+			}
+			callCtx := ctx
+			if token != "" {
+				callCtx = metadata.AppendToOutgoingContext(callCtx, pluginauth.AccessTokenMetadataKey, token)
+			}
 			request := &pluginv3.CallRouteRequest{}
 			request.SetMethod(http.MethodGet)
 			request.SetGroup(testGroup)
@@ -329,7 +339,7 @@ func TestHost_RefusesBeforeHandler(t *testing.T) {
 			request.SetNamespace(tc.namespace)
 			request.SetPath("/echo")
 			request.SetUrl("/apis/" + testGroup + "/" + testVersion + "/namespaces/" + tc.namespace + "/echo")
-			stream, err := served.BareRouteClient().CallRoute(metadata.AppendToOutgoingContext(ctx, "x-access-token", token), request)
+			stream, err := served.BareRouteClient().CallRoute(callCtx, request)
 			require.NoError(t, err)
 			_, err = stream.Recv()
 			assert.Equal(t, tc.code, status.Code(err))
