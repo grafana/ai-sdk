@@ -64,7 +64,7 @@ def pack(archive, directory, receipt, revision):
     verify_contents(directory, revision)
     with tarfile.open(archive, "x") as bundle:
         add_data(bundle, "candidate", receipt)
-        bundle.add(directory, "dist", filter=regular_entry)
+        bundle.add(directory, "dist", filter=lambda entry: regular_entry(entry.replace(mode=stat.S_IMODE(entry.mode), deep=False)))
         sums = [f"{digest(directory / entry.name.removeprefix('dist/'))}  {entry.name}\n"
                 for entry in bundle.getmembers() if entry.isfile() and entry.name.startswith("dist/")]
         add_data(bundle, "payload.sha256", "".join(sums).encode())
@@ -79,10 +79,15 @@ def add_data(bundle, name, data):
 
 
 def regular_entry(entry):
-    if (not (entry.isdir() or entry.isfile()) or entry.mode & 0o7000 or entry.sparse
+    if (not (entry.isdir() or entry.isfile()) or not 0 <= entry.mode <= 0o777 or entry.sparse
             or any(c in entry.name for c in ("\\", "\n", "\r"))):
         raise ValueError(f"unsupported candidate archive entry: {entry.name}")
     return entry
+
+
+def extraction_filter(entry, destination):
+    safe = tarfile.data_filter(entry, destination)
+    return safe.replace(mode=entry.mode, deep=False) if entry.isfile() else safe
 
 
 def inventory(bundle, receipt):
@@ -137,7 +142,7 @@ def consume(archive, directory, sha256, mode, receipt, revision):
         if directory.exists() or directory.is_symlink():
             raise ValueError(f"candidate restore destination already exists: {directory}")
         with tempfile.TemporaryDirectory(dir=directory.parent) as work:
-            bundle.extractall(work, members=members.values(), filter="data")
+            bundle.extractall(work, members=members.values(), filter=extraction_filter)
             staged = Path(work) / "dist"
             verify_staging(bundle, members, staged, revision)
             staged.rename(directory)

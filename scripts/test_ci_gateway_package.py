@@ -9,6 +9,8 @@ import tarfile
 import tempfile
 import unittest
 
+from ci_gateway_package import regular_entry
+
 
 SCRIPT = Path(__file__).with_name("ci_gateway_package.py").resolve()
 FILES = [
@@ -44,6 +46,7 @@ class CandidatePackageTest(unittest.TestCase):
             path = cls.dist / name
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_text(f"test payload for {name}\n")
+        (cls.dist / "licenses/frontend/modules/frontend@1/LICENSE").chmod(0o444)
         (cls.dist / "plugin.json").write_text('{"id":"grafana-aigateway-app","executable":"gpx_aigateway"}\n')
         (cls.dist / "SOURCE_REVISION").write_text(revision + "\n")
         for arch in ("amd64", "arm64"):
@@ -168,6 +171,14 @@ await verifyStagedCandidate(target, process.cwd(), new AbortController().signal)
             result = self.command("pack", archive, fixture)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("SOURCE_REVISION does not match", result.stderr)
+
+    def test_rejects_modes_outside_posix_permissions(self):
+        for mode in (-1, 0o1000, 0o100644):
+            with self.subTest(mode=oct(mode)):
+                entry = tarfile.TarInfo("dist/module.js")
+                entry.mode = mode
+                with self.assertRaisesRegex(ValueError, "unsupported candidate archive entry"):
+                    regular_entry(entry)
 
     def test_rejects_ambiguous_or_non_regular_archive_members(self):
         with tempfile.TemporaryDirectory(dir=self.root) as tmp:
