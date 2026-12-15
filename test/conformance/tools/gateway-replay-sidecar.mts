@@ -2,7 +2,7 @@ import { createServer, request } from "node:http";
 import { connect } from "node:net";
 import { existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { checkBedrockRequest, startBedrockProxy, type BedrockReplayCredentials } from "./gateway-native-replay.mts";
+import { checkBedrockRequest, startNativeReplayProxy, type BedrockReplayCredentials } from "./gateway-native-replay.mts";
 import { startReplayServer, type ReplayServer, type ReplaySession } from "./replay.mts";
 
 export type ReplayCommand =
@@ -18,7 +18,7 @@ const controlSocket = "/tmp/gateway-conformance-replay.sock";
 function serve(socketPath: string, host: string) {
   const replays = new Map<string, ReplayServer>();
   const sessions = new Map<string, ReplaySession>();
-  let native: Awaited<ReturnType<typeof startBedrockProxy>> | undefined;
+  let native: Awaited<ReturnType<typeof startNativeReplayProxy>> | undefined;
   let started = false;
 
   const run = async (input: ReplayCommand) => {
@@ -33,9 +33,12 @@ function serve(socketPath: string, host: string) {
           replays.set(provider, replay);
           ports.providers[provider] = Number(new URL(replay.url).port);
         }
-        const bedrock = replays.get("bedrock");
-        if (bedrock) {
-          native = await startBedrockProxy(host, `http://127.0.0.1:${ports.providers.bedrock}`);
+        const { openai, bedrock } = ports.providers;
+        if (openai || bedrock) {
+          native = await startNativeReplayProxy(host, {
+            openai: openai ? `http://127.0.0.1:${openai}` : undefined,
+            bedrock: bedrock ? `http://127.0.0.1:${bedrock}` : undefined,
+          });
           ports.proxy = Number(new URL(native.url).port);
         }
         return ports;

@@ -37,14 +37,17 @@ func NewHTTPClient() *http.Client {
 }
 
 // CloudIssuer locates each stack and exchanges the plugin's own Cloud credential.
-func CloudIssuer(gcomRoot, gcomToken string, exchange authn.TokenExchangeConfig, client *http.Client) Issuer {
-	gcom, err := parseURL(gcomRoot, true)
-	if err != nil || gcomToken == "" {
-		return nil
+func CloudIssuer(gcomRoot, gcomToken string, exchange authn.TokenExchangeConfig, client *http.Client) (Issuer, error) {
+	gcom, err := parseURL(gcomRoot, false)
+	if err != nil {
+		return nil, errors.New("missing or invalid Grafana.com API URL")
+	}
+	if gcomToken == "" {
+		return nil, errors.New("missing Grafana.com API token")
 	}
 	exchanger, err := authn.NewTokenExchangeClient(exchange, authn.WithHTTPClient(client))
 	if err != nil {
-		return nil
+		return nil, errors.New("invalid token exchange configuration")
 	}
 	stackURLs := cache.NewExpiring()
 	return func(ctx context.Context, namespace string) (Grafana, error) {
@@ -71,7 +74,7 @@ func CloudIssuer(gcomRoot, gcomToken string, exchange authn.TokenExchangeConfig,
 			return nil, errGrafanaResponse
 		}
 		return newGrafanaClient(root, client, openapi.APIKeyAuth(accessTokenHeader, "header", access.Token)), nil
-	}
+	}, nil
 }
 
 func lookupStack(ctx context.Context, client *http.Client, root *url.URL, token string, id int64) (*url.URL, error) {

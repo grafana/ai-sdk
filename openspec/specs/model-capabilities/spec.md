@@ -10,7 +10,7 @@ The system SHALL provide unexported `getModelCapabilities(modelID string)` retur
 
 #### Scenario: Known model claude-opus-4-7
 - **WHEN** `getModelCapabilities` is called with model ID `claude-opus-4-7`
-- **THEN** it SHALL return maxOutputTokens=128000, supportsAdaptiveThinking=true, supportsStructuredOutput=true, rejectsSamplingParams=true, supportsXHighEffort=true, isKnownModel=true
+- **THEN** it SHALL return maxOutputTokens=128000, supportsAdaptiveThinking=true, supportsStructuredOutput=true, rejectsSamplingParams=true, supportsXHighEffort=true, rejectsBudgetThinking=true, isKnownModel=true
 
 #### Scenario: Known model claude-sonnet-5-5
 - **WHEN** `getModelCapabilities` is called with `claude-sonnet-5-5`, `anthropic.claude-sonnet-5-5` or `global.anthropic.claude-sonnet-5-5`
@@ -18,7 +18,7 @@ The system SHALL provide unexported `getModelCapabilities(modelID string)` retur
 
 #### Scenario: Claude Sonnet 5 keeps disabled thinking and forced tool use
 - **WHEN** `getModelCapabilities` is called with `claude-sonnet-5`
-- **THEN** rejectsThinkingDisabled, rejectsBudgetThinking, rejectsForcedToolUse and supportsBetweenToolsThinking SHALL be false
+- **THEN** rejectsBudgetThinking SHALL be true, and rejectsThinkingDisabled, rejectsForcedToolUse and supportsBetweenToolsThinking SHALL be false
 
 #### Scenario: Known model claude-sonnet-4-6
 - **WHEN** `getModelCapabilities` is called with model ID `claude-sonnet-4-6`
@@ -65,10 +65,16 @@ The system SHALL provide unexported `getModelCapabilities(modelID string)` retur
 - **WHEN** an ID contains `claude-sonnet-5-5`
 - **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling rejected, xhigh effort supported, disabled thinking rejected above high effort, disabled and budget thinking rejected, forced tool use rejected, `between_tools` thinking supported, known; boolean capabilities not enabled here SHALL be false
 
+#### Scenario: Opus 5.5 does not inherit the Opus 5 budget-thinking rejection
+
+- **WHEN** an ID contains `claude-opus-5-5`
+- **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling rejected, xhigh effort supported, disabled thinking rejected above high effort, known
+- **AND** budget-based thinking and forced tool use SHALL NOT be rejected
+
 #### Scenario: Opus 5 capability classification
 
-- **WHEN** an ID contains `claude-opus-5`
-- **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling rejected, xhigh effort supported, disabled thinking rejected above high effort, known; boolean capabilities not enabled here SHALL be false
+- **WHEN** an ID contains `claude-opus-5` and does not contain `claude-opus-5-5`
+- **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling and budget-based thinking rejected, xhigh effort supported, disabled thinking rejected above high effort, known; boolean capabilities not enabled here SHALL be false
 
 #### Scenario: Haiku 5.5 capability classification
 
@@ -86,7 +92,7 @@ The system SHALL provide unexported `getModelCapabilities(modelID string)` retur
 #### Scenario: General Claude 4.7, 4.8 and Sonnet 5 capability classification
 
 - **WHEN** an ID contains `claude-opus-4-8`, `claude-opus-4-7`, or `claude-sonnet-5` but does not match Sonnet 5.5
-- **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling rejected, xhigh effort supported, known; boolean capabilities not enabled here SHALL be false
+- **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling and budget-based thinking rejected, xhigh effort supported, known; boolean capabilities not enabled here SHALL be false
 
 #### Scenario: Claude 4.6 capability classification
 
@@ -249,8 +255,8 @@ For `rejectsBudgetThinking` models, explicit budget-based thinking SHALL become 
 - **THEN** the request SHALL contain `thinking: {type: "adaptive"}` without `budget_tokens`, and the budget SHALL NOT be added to `max_tokens`
 - **AND** the unsupported warning SHALL say the model always uses adaptive thinking
 
-#### Scenario: Budget-based thinking on Haiku 5.5
-- **WHEN** `claude-haiku-5-5` is called with `thinking: {type: "enabled", budgetTokens: 4000}`
+#### Scenario: Budget-based thinking on Haiku 5.5, Opus 5, Sonnet 5, Opus 4.8, or Opus 4.7
+- **WHEN** `claude-haiku-5-5`, `claude-opus-5`, `claude-sonnet-5`, `claude-opus-4-8`, or `claude-opus-4-7` is called with `thinking: {type: "enabled", budgetTokens: 4000}`
 - **THEN** the request SHALL contain `thinking: {type: "adaptive"}` without `budget_tokens`, and the budget SHALL NOT be added to `max_tokens`
 - **AND** the unsupported warning SHALL NOT say the model always uses adaptive thinking
 
@@ -292,6 +298,11 @@ For direct Anthropic and Vertex without a JSON response tool, the provider SHALL
 - **WHEN** a model accepts forced choices but explicit thinking or portable reasoning resolves to `thinking.type: enabled`
 - **THEN** a required choice SHALL become `auto` with all tools, and a named choice SHALL become `auto` with only the selected tool
 - **AND** one unsupported `toolChoice` warning SHALL be emitted
+
+#### Scenario: Opus 5.5 budget thinking keeps automatic tool choice
+- **WHEN** `claude-opus-5-5` is called with a function tool, tool choice `required`, and `thinking: {type: "enabled", budgetTokens: 1024}`
+- **THEN** the request SHALL keep `thinking` type `enabled` with that budget and `tool_choice` type `auto`
+- **AND** the request SHALL NOT send `tool_choice` type `any`
 
 #### Scenario: Adaptive thinking does not downgrade a forced choice
 - **WHEN** a model accepts forced choices and the effective thinking type is `adaptive`, whether requested explicitly or normalized from budget-based thinking
