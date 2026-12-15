@@ -1,26 +1,27 @@
-name: Gateway CI A/B proof
+name: Gateway package build-cache A/B proof
 
 on:
   push:
     branches:
-      - nrbrd/gateway-ci-ab-9db9c062/p0[1-5]-[ab]
+      - nrbrd/gateway-ci-cache-f930fb5e/p01-[ab]
 
 permissions:
   contents: read
 
 concurrency:
-  group: gateway-ci-ab-9db9c062
+  group: gateway-ci-cache-f930fb5e
   cancel-in-progress: false
 
 env:
-  CANDIDATE: 9db9c062314c9ec5ce77460d62f057cf0094cf24
+  CANDIDATE: f930fb5e8b54de282f6ace228408bc2a208f21de
   MISE_NODE_VERSION: 26.15.0
+  EXPECTED_MODULE_KEY: Linux-X64-go1.27.5-modules-v3-c58d6f61f34c0128c54fdc6377b88fdd3ebac103d6ff7f958b8d9d7a03996a61
 
 jobs:
   changes:
     if: ${{ github.repository == 'grafana/ai-sdk' && github.event.created && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -33,13 +34,13 @@ jobs:
       - name: Require a full run and record trial identity
         run: |
           test '${{ steps.classify.outputs.docs_only }}' = false
-          [[ "$GITHUB_REF" =~ ^refs/heads/nrbrd/gateway-ci-ab-9db9c062/p0[1-5]-[ab]$ ]]
+          [[ "$GITHUB_REF" =~ ^refs/heads/nrbrd/gateway-ci-cache-f930fb5e/p01-[ab]$ ]]
           printf 'Ref: %s\nLaunch: %s\nCandidate: %s\n' "$GITHUB_REF" "$GITHUB_SHA" "$CANDIDATE"
 
   direct:
     needs: changes
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 8
     steps:
       - &candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -64,12 +65,26 @@ jobs:
         run: |
           [[ "$ImageOS" == ubuntu26 ]] || { echo 'Expected Ubuntu 26 runner image.' >&2; exit 1; }
           [[ "$RUNNER_ARCH" == X64 ]] || { echo 'Expected an x64 runner.' >&2; exit 1; }
-          [[ "$(go env GOVERSION)" == go1.27.4 ]] || { echo 'Expected Go 1.27.4.' >&2; exit 1; }
+          [[ "$(go env GOVERSION)" == go1.27.5 ]] || { echo 'Expected Go 1.27.5.' >&2; exit 1; }
           [[ "$(node --version)" == v26.15.0 ]] || { echo 'Expected Node 26.15.0.' >&2; exit 1; }
           [[ "$(pnpm --version)" == 12.28.0 ]] || { echo 'Expected pnpm 12.28.0.' >&2; exit 1; }
           printf 'Runner image: %s\n' "$ImageVersion"
       - &go_cache
         uses: ./.github/actions/cache-go
+        id: go_cache
+      - &verify_native_cache
+        name: Require exact native caches and expire local test results
+        env:
+          MODULE_KEY: ${{ steps.go_cache.outputs.module-key }}
+          MODULE_HIT: ${{ steps.go_cache.outputs.module-hit }}
+          NATIVE_KEY: ${{ steps.go_cache.outputs.build-key }}
+          NATIVE_PATH: ${{ steps.go_cache.outputs.build-path }}
+          NATIVE_HIT: ${{ steps.go_cache.outputs.build-hit }}
+        run: |
+          [[ "$MODULE_KEY" == "$EXPECTED_MODULE_KEY" && "$MODULE_HIT" == true ]] || { echo 'Exact module seed unavailable.' >&2; exit 1; }
+          [[ "$NATIVE_KEY" == "Linux-X64-go1.27.5-ubuntu26-build-v3-native-$(date -u +%G-W%V)" && "$NATIVE_HIT" == true ]] || { echo 'Exact native seed unavailable.' >&2; exit 1; }
+          [[ "$NATIVE_PATH" == "$HOME/.cache/go-build" && "$NATIVE_PATH" == "$(go env GOCACHE)" ]] || { echo 'Unexpected native build cache path.' >&2; exit 1; }
+          go clean -testcache
       - &pnpm_store
         uses: ./.github/actions/restore-pnpm-store
       - name: Conformance tests
@@ -79,7 +94,7 @@ jobs:
           mise run test-conformance > "$RUNNER_TEMP/direct.log" 2>&1 || code=$?
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
       - name: Conformance test summary
-        if: ${{ always() && steps.conformance.outcome != 'skipped' }}
+        if: ${{ !cancelled() }}
         env:
           EXIT_CODE: ${{ steps.conformance.outputs.exit_code }}
         run: |
@@ -91,7 +106,9 @@ jobs:
   packaged:
     needs: changes
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    outputs:
+      plugin_key: ${{ steps.seed_request.outputs.key }}
     steps:
       - &controls
         name: Check out trial verifier
@@ -100,7 +117,9 @@ jobs:
           ref: ${{ github.sha }}
           path: .gateway-ab-controls
           persist-credentials: false
-          sparse-checkout: /scripts/gateway_ci_trial.py
+          sparse-checkout: |
+            /scripts/gateway_ci_trial.py
+            /scripts/gateway_ci_package_cache.py
           sparse-checkout-cone-mode: false
       - &stage_controls
         name: Stage trial verifier outside candidate
@@ -109,24 +128,67 @@ jobs:
           [[ "$(git -C "$controls" rev-parse HEAD)" == "$GITHUB_SHA" ]] || { echo 'Verifier HEAD does not match launch revision.' >&2; exit 1; }
           retained=$(mktemp -d "$RUNNER_TEMP/gateway-ab-controls-XXXXXX")
           mv "$controls" "$retained/checkout"
-          install -m 600 "$retained/checkout/scripts/gateway_ci_trial.py" "$RUNNER_TEMP/gateway_ci_trial.py"
+          install -m 600 "$retained/checkout/scripts/gateway_ci_trial.py" "$retained/checkout/scripts/gateway_ci_package_cache.py" "$RUNNER_TEMP/"
       - *candidate
       - *mise
       - *verify_source
       - *verify_tools
+      - name: Resolve the canonical plugin-writer cache input
+        id: seed_request
+        run: python3 -B "$RUNNER_TEMP/gateway_ci_package_cache.py" resolve
+      - name: Check exact trusted plugin seed availability (no download)
+        id: seed_lookup
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ steps.seed_request.outputs.path }}
+          key: ${{ steps.seed_request.outputs.key }}
+          lookup-only: true
+          fail-on-cache-miss: true
+      - name: Require the exact lookup result before replay
+        env:
+          PRIMARY_KEY: ${{ steps.seed_lookup.outputs.cache-primary-key }}
+          MATCHED_KEY: ${{ steps.seed_lookup.outputs.cache-matched-key }}
+          EXACT_HIT: ${{ steps.seed_lookup.outputs.cache-hit }}
+        run: python3 -B "$RUNNER_TEMP/gateway_ci_package_cache.py" lookup
+      - name: Restore exact plugin build inputs at the writer path
+        id: seed_restore
+        if: ${{ endsWith(github.ref, '-b') }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ steps.seed_request.outputs.path }}
+          key: ${{ steps.seed_request.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Move plugin objects out before native restoration
+        id: seed_stage
+        if: ${{ endsWith(github.ref, '-b') }}
+        env:
+          WRITER_PATH: ${{ steps.seed_request.outputs.path }}
+          PRIMARY_KEY: ${{ steps.seed_restore.outputs.cache-primary-key }}
+          MATCHED_KEY: ${{ steps.seed_restore.outputs.cache-matched-key }}
+          EXACT_HIT: ${{ steps.seed_restore.outputs.cache-hit }}
+        run: python3 -B "$RUNNER_TEMP/gateway_ci_package_cache.py" stage
       - *go_cache
+      - *verify_native_cache
       - *pnpm_store
-      - &deps
-        name: Install Gateway conformance dependencies
-        id: deps
+      - name: Install Gateway conformance dependencies
         run: mise deps install --only test
       - name: Gateway conformance harness tests
+        id: harness
         run: mise run test-conformance-gateway-harness > "$RUNNER_TEMP/harness.log" 2>&1
       - name: Vertex Gateway fixture replay
+        id: vertex
         run: mise run test-conformance-gateway-vertex > "$RUNNER_TEMP/vertex.log" 2>&1
+      - name: Build the fresh dual-architecture candidate package
+        id: package
+        env:
+          STAGED_SEED: ${{ steps.seed_stage.outputs.path }}
+          STAGED_KEY: ${{ steps.seed_stage.outputs.key }}
+        shell: bash
+        run: |
+          python3 -B "$RUNNER_TEMP/gateway_ci_package_cache.py" build 2>&1 |
+            python3 -B "$RUNNER_TEMP/gateway_ci_trial.py" trace build
       - name: Full gateway conformance matrix
         id: wire
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         env:
           AI_GATEWAY_VCS_REF: ${{ env.CANDIDATE }}
           GRAFANA_VERSION: nightly@sha256:5d4bd69f298a7d45b3e14e93d65cd4636cc77619eea120bc1d065662c1b1ceb3
@@ -135,15 +197,17 @@ jobs:
           unset SCENARIO CLIENT AI_GATEWAY_PLUGIN_DIR GRAFANA_PLATFORM
           output="$(mktemp -d "$RUNNER_TEMP/gateway-wire-XXXXXX")"
           echo "raw=$output" >> "$GITHUB_OUTPUT"
-          GITHUB_SHA="$CANDIDATE" GATEWAY_CONFORMANCE_OUTPUT="$output" mise run test-conformance-gateway 2>&1 |
-            python3 "$RUNNER_TEMP/gateway_ci_trial.py" trace packaged
+          GITHUB_SHA="$CANDIDATE" AI_GATEWAY_PLUGIN_DIR="$GITHUB_WORKSPACE/ai-gateway/dist" \
+            GATEWAY_CONFORMANCE_OUTPUT="$output" mise run test-conformance-gateway 2>&1 |
+            python3 -B "$RUNNER_TEMP/gateway_ci_trial.py" trace packaged
       - name: Validate packaged evidence without exporting bodies
         id: wire_evidence
         if: ${{ !cancelled() && steps.wire.outcome == 'success' }}
         env:
           RAW: ${{ steps.wire.outputs.raw }}
-        run: python3 "$RUNNER_TEMP/gateway_ci_trial.py" packaged "$RAW" "$RUNNER_TEMP/packaged.json"
+        run: python3 -B "$RUNNER_TEMP/gateway_ci_trial.py" packaged "$RAW" "$RUNNER_TEMP/packaged.json" --package-proof "$RUNNER_TEMP/package-build.json"
       - name: Upload packaged row index
+        id: wire_index
         if: ${{ !cancelled() && steps.wire_evidence.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -151,10 +215,8 @@ jobs:
           path: ${{ runner.temp }}/packaged.json
           if-no-files-found: error
           retention-days: 14
-      - &recorded_inbound
-        name: Verify and replay the full recorded inbound inventory
+      - name: Verify and replay the full recorded inbound inventory
         id: recorded_inbound
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' && (github.job == 'inbound' || endsWith(github.ref, '-a')) }}
         shell: bash
         run: |
           unset SCENARIO ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY OPENAI_COMPATIBLE_API_KEY
@@ -167,15 +229,14 @@ jobs:
           printf 'raw=%s\n' "$evidence" >> "$GITHUB_OUTPUT"
           mise run gateway-conformance -- --lane inbound --output "$evidence" 2>&1 |
             python3 "$RUNNER_TEMP/gateway_ci_trial.py" trace inbound
-      - &inbound_evidence
-        name: Validate recorded inbound evidence without exporting bodies
+      - name: Validate recorded inbound evidence without exporting bodies
         id: inbound_evidence
         if: ${{ !cancelled() && steps.recorded_inbound.outcome == 'success' }}
         env:
           RAW: ${{ steps.recorded_inbound.outputs.raw }}
         run: python3 "$RUNNER_TEMP/gateway_ci_trial.py" inbound "$RAW" "$RUNNER_TEMP/inbound.json"
-      - &inbound_upload
-        name: Upload recorded inbound row index
+      - name: Upload recorded inbound row index
+        id: inbound_index
         if: ${{ !cancelled() && steps.inbound_evidence.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -184,30 +245,31 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  inbound:
-    if: ${{ endsWith(github.ref, '-b') }}
-    needs: changes
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - *controls
-      - *stage_controls
-      - *candidate
-      - *mise
-      - *verify_source
-      - *verify_tools
-      - *go_cache
-      - *pnpm_store
-      - *deps
-      - *recorded_inbound
-      - *inbound_evidence
-      - *inbound_upload
+      - name: Require every Gateway stage
+        if: ${{ !cancelled() }}
+        env:
+          HARNESS: ${{ steps.harness.outcome }}
+          VERTEX: ${{ steps.vertex.outcome }}
+          PACKAGE: ${{ steps.package.outcome }}
+          WIRE: ${{ steps.wire.outcome }}
+          WIRE_INDEX: ${{ steps.wire_index.outcome }}
+          INBOUND: ${{ steps.recorded_inbound.outcome }}
+          INBOUND_INDEX: ${{ steps.inbound_index.outcome }}
+        run: |
+          for outcome in "$HARNESS" "$VERTEX" "$PACKAGE" "$WIRE" "$WIRE_INDEX" "$INBOUND" "$INBOUND_INDEX"; do
+            [[ "$outcome" == success ]] || { echo 'A required Gateway stage is absent or failed.' >&2; exit 1; }
+          done
+      - name: Remove the invocation-owned plugin seed
+        if: ${{ always() && steps.seed_stage.outputs.path != '' }}
+        env:
+          STAGED_SEED: ${{ steps.seed_stage.outputs.path }}
+        run: python3 -B "$RUNNER_TEMP/gateway_ci_package_cache.py" cleanup
 
   aggregate:
     if: ${{ always() && github.repository == 'grafana/ai-sdk' && github.event.created && github.run_attempt == 1 }}
-    needs: [changes, direct, packaged, inbound]
+    needs: [changes, direct, packaged]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
       - *controls
       - *stage_controls
@@ -223,8 +285,7 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           DIRECT_RESULT: ${{ needs.direct.result }}
           PACKAGED_RESULT: ${{ needs.packaged.result }}
-          INBOUND_RESULT: ${{ needs.inbound.result }}
+          EXPECTED_PLUGIN_KEY: ${{ needs.packaged.outputs.plugin_key }}
         run: |
-          printf 'Classifier: %s; Direct: %s; Packaged: %s; Split inbound: %s\n' \
-            "$CHANGES_RESULT" "$DIRECT_RESULT" "$PACKAGED_RESULT" "$INBOUND_RESULT"
-          python3 "$RUNNER_TEMP/gateway_ci_trial.py" aggregate "$RUNNER_TEMP/gateway-ab-evidence"
+          printf 'Classifier: %s; Direct: %s; Serial Gateway: %s\n' "$CHANGES_RESULT" "$DIRECT_RESULT" "$PACKAGED_RESULT"
+          python3 -B "$RUNNER_TEMP/gateway_ci_trial.py" aggregate "$RUNNER_TEMP/gateway-ab-evidence"

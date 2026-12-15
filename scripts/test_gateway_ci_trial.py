@@ -249,20 +249,12 @@ class TrialTests(unittest.TestCase):
                   "\x1b[0mpassed: private-row", "failed: private-row", "Report: private-path", "hidden error"]
         with redirect_stdout(out):
             trial.trace("packaged", sample)
-        self.assertEqual(out.getvalue().splitlines(), ["packaged: package build started", "packaged: replay CLI started",
-                         "packaged: first row result", "packaged: report written", "packaged: 1 passed, 1 failed, 0 not-executed"])
-
-    def test_package_command_only_sees_candidate_sha(self):
-        workflow = (SOURCE / ".github/workflows/gateway-ci-ab.yml").read_text()
-        command = next(line.strip().removesuffix("|") for line in workflow.splitlines()
-                       if 'mise run test-conformance-gateway 2>&1 |' in line)
-        shell = '''
-          output=proof
-          mise() { printf 'build:%s\\n' "$GITHUB_SHA"; }
-        ''' + command + '\nprintf "launch:%s\\n" "$GITHUB_SHA"'
-        output = subprocess.check_output(["bash", "-e", "-c", shell],
-                                         env={"CANDIDATE": trial.CANDIDATE, "GITHUB_SHA": RUN["launch"]}, text=True)
-        self.assertEqual(output.splitlines(), [f"build:{trial.CANDIDATE}", f"launch:{RUN['launch']}"])
+        self.assertEqual(out.getvalue().splitlines(), ["packaged: replay CLI started", "packaged: first row result",
+                         "packaged: report written", "packaged: 1 passed, 1 failed, 0 not-executed"])
+        out = StringIO()
+        with redirect_stdout(out):
+            trial.trace("build", sample[:2])
+        self.assertEqual(["build: package build started"], out.getvalue().splitlines())
 
     def test_verifier_checkout_cannot_share_the_candidate_path(self):
         workflow = (SOURCE / ".github/workflows/gateway-ci-ab.yml").read_text()
@@ -271,8 +263,9 @@ class TrialTests(unittest.TestCase):
         self.assertIn('git -C "$controls" rev-parse HEAD', verifier)
         self.assertIn('mv "$controls" "$retained/checkout"', verifier)
         self.assertIn('"$retained/checkout/scripts/gateway_ci_trial.py"', verifier)
+        self.assertIn('"$retained/checkout/scripts/gateway_ci_package_cache.py"', verifier)
         expected = "- *controls\n      - *stage_controls\n      - *candidate"
-        self.assertEqual(workflow.count(expected), 2)
+        self.assertEqual(workflow.count(expected), 1)
 
     def test_candidate_source_check_explains_stray_or_wrong_head(self):
         workflow = (SOURCE / ".github/workflows/gateway-ci-ab.yml").read_text()
@@ -299,22 +292,84 @@ class TrialTests(unittest.TestCase):
                 self.assertEqual(reason, result.stderr.strip())
                 self.assertEqual("", result.stdout)
 
-    def test_workflow_isolated_trigger_permissions_and_graph(self):
+    def test_workflow_isolated_serial_cache_trial(self):
         workflow = (SOURCE / ".github/workflows/gateway-ci-ab.yml").read_text()
         trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
-        self.assertEqual(trigger.strip(), "push:\n    branches:\n      - nrbrd/gateway-ci-ab-9db9c062/p0[1-5]-[ab]")
+        self.assertEqual(trigger.strip(), "push:\n    branches:\n      - nrbrd/gateway-ci-cache-f930fb5e/p01-[ab]")
         for disallowed in ("secrets.", "pull_request:", "merge_group:", "workflow_dispatch:", "actions/cache/save",
-                           "continue-on-error:", "write\n", "cache_save: true", "--scenario", "--client", "--row"):
+                           "continue-on-error:", "write\n", "cache_save: true", "--scenario", "--client", "--row", "\n  inbound:"):
             self.assertNotIn(disallowed, workflow)
         self.assertIn("permissions:\n  contents: read\n", workflow)
-        self.assertIn("needs: [changes, direct, packaged, inbound]", workflow)
+        self.assertIn("needs: [changes, direct, packaged]", workflow)
         self.assertIn("github.event.created && github.run_attempt == 1", workflow)
-        for job in ("direct", "packaged", "inbound"):
+        for job in ("direct", "packaged"):
             section = workflow.split(f"\n  {job}:\n", 1)[1].split("\n\n  ", 1)[0]
             self.assertIn("\n    needs: changes\n", "\n" + section)
         self.assertEqual(1, workflow.count("mise run gateway-conformance -- --lane inbound"))
-        self.assertIn("- *recorded_inbound", workflow)
-        self.assertIn("github.job == 'inbound' || endsWith(github.ref, '-a')", workflow)
+        self.assertEqual(2, workflow.count("path: ${{ steps.seed_request.outputs.path }}"))
+        self.assertEqual(2, workflow.count("\n          key: ${{ steps.seed_request.outputs.key }}"))
+        self.assertEqual(2, workflow.count("fail-on-cache-miss: true"))
+        self.assertEqual(1, workflow.count("lookup-only: true"))
+        self.assertIn("- *go_cache\n      - *verify_native_cache\n      - *pnpm_store", workflow)
+        self.assertLess(workflow.index("id: seed_stage"), workflow.index("- *go_cache"))
+        self.assertLess(workflow.index("id: package"), workflow.index("id: wire"))
+        self.assertLess(workflow.index("id: wire"), workflow.index("id: recorded_inbound"))
+        self.assertIn('AI_GATEWAY_PLUGIN_DIR="$GITHUB_WORKSPACE/ai-gateway/dist"', workflow)
+        self.assertIn("go clean -testcache", workflow)
+
+    def test_cache_ref_and_job_status_cannot_omit_required_gate(self):
+        env = {"GITHUB_REF": "refs/heads/nrbrd/gateway-ci-cache-f930fb5e/p01-b", "GITHUB_SHA": RUN["launch"],
+               "GITHUB_RUN_ID": "27", "GITHUB_RUN_ATTEMPT": "1"}
+        context = trial.context(env)
+        self.assertEqual(trial.CACHE_CANDIDATE, context["candidate"])
+        self.assertEqual("b", trial.cache_arm(context["ref"]))
+        trial.arm_jobs(context["ref"], ("success", "success", "success"))
+        for statuses in (("success", "success"), ("success", "success", "skipped"),
+                         ("success", "cancelled", "success"), ("failure", "success", "success")):
+            with self.subTest(statuses=statuses), self.assertRaises(ValueError):
+                trial.arm_jobs(context["ref"], statuses)
+        with self.assertRaises(ValueError):
+            trial.context({**env, "GITHUB_REF": env["GITHUB_REF"].replace("p01", "p02")})
+
+    def test_loaded_package_must_match_the_fresh_build_attribution(self):
+        run = {**RUN, "candidate": trial.CACHE_CANDIDATE, "ref": "refs/heads/nrbrd/gateway-ci-cache-f930fb5e/p01-a"}
+        with patch.object(trial, "CANDIDATE", run["candidate"]):
+            tree = raw_evidence("packaged")
+        path = str(Path.cwd() / "ai-gateway/dist")
+        tree["report.json"]["filter"]["plugin-dir"] = path
+        tree["report.json"]["metadata"]["plugin"]["directory"] = path
+        proof = {**run, "package": {"seed": None, "amd64": DIGEST, "arm64": DIGEST}}
+        def project():
+            return trial.project("packaged", encode(tree), INVENTORY["packaged"], run, "20261129.15.1", package_proof=proof)
+        self.assertEqual(proof["package"], project()["package"])
+        proof["launch"] = "0" * 40
+        with self.assertRaisesRegex(ValueError, "package proof identity"):
+            project()
+        proof["launch"] = run["launch"]
+        tree["report.json"]["metadata"]["plugin"]["directory"] += "-stale"
+        with self.assertRaisesRegex(ValueError, "invocation package"):
+            project()
+
+    def test_cache_aggregate_requires_both_lanes_and_matching_package_witness(self):
+        run = {**RUN, "candidate": trial.CACHE_CANDIDATE, "ref": "refs/heads/nrbrd/gateway-ci-cache-f930fb5e/p01-b"}
+        packed, inbound = "gateway-ab-27-1-packaged", "gateway-ab-27-1-inbound"
+        wire = projection("packaged", run)
+        wire["package"] = {"seed": trial.PLUGIN_SEED_PREFIX + "2026-W51", "amd64": DIGEST, "arm64": DIGEST}
+        good = ("success", "success", "success")
+        body = projection("inbound", run)
+        def artifacts():
+            return {packed: {"packaged.json": json.dumps(wire)}, inbound: {"inbound.json": json.dumps(body)}}
+        key = wire["package"]["seed"]
+        trial.aggregate(MemoryPath(artifacts()), INVENTORY, run, good, expected_seed=key)
+        with self.assertRaisesRegex(ValueError, "seed differs"):
+            trial.aggregate(MemoryPath(artifacts()), INVENTORY, run, good, expected_seed=key.replace("W51", "W50"))
+        incomplete = artifacts()
+        incomplete.pop(inbound)
+        with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected lane evidence"):
+            trial.aggregate(MemoryPath(incomplete), INVENTORY, run, good)
+        wire["package"]["amd64"] = "sha256:" + "0" * 64
+        with self.assertRaisesRegex(ValueError, "dual-arch package identity"):
+            trial.aggregate(MemoryPath(artifacts()), INVENTORY, run, good)
 
 
 if __name__ == "__main__":

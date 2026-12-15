@@ -5,21 +5,26 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 
 
 CANDIDATE = "9db9c062314c9ec5ce77460d62f057cf0094cf24"
+CACHE_CANDIDATE = "f930fb5e8b54de282f6ace228408bc2a208f21de"
+CACHE_GO = "go1.27.5"
+PLUGIN_SEED_PREFIX = f"Linux-X64-{CACHE_GO}-ubuntu26-build-v3-plugin-"
 PROOF_REF = r"refs/heads/nrbrd/gateway-ci-ab-9db9c062/p0[1-5]-([ab])"
+CACHE_REF = r"refs/heads/nrbrd/gateway-ci-cache-f930fb5e/p01-([ab])"
 GRAFANA_IMAGE = "grafana/grafana:nightly@sha256:5d4bd69f298a7d45b3e14e93d65cd4636cc77619eea120bc1d065662c1b1ceb3"
 EXPECTED = {"packaged": (330, 372), "inbound": (30, 48)}
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 LANDMARKS = {
-    "packaged": {
+    "build": {
         "[build-ai-gateway-plugin] $": "package build started",
         'exec: go "build" "-o" "dist/gpx_aigateway_linux_amd64"': "amd64 build started",
         'exec: go "build" "-o" "dist/gpx_aigateway_linux_arm64"': "arm64 build started",
         'exec: bash "scripts/package-licenses.sh"': "license packaging started",
-        "$ tsx gateway.mts ": "replay CLI started",
     },
+    "packaged": {"$ tsx gateway.mts ": "replay CLI started"},
     "inbound": {"$ tsx gateway-conformance.mts --lane inbound ": "replay CLI started"},
 }
 
@@ -39,6 +44,18 @@ def read_json(path):
     require(path.is_file() and not path.is_symlink(), "missing regular evidence file")
     with path.open(encoding="utf-8") as source:
         return json.load(source, object_pairs_hook=unique_keys)
+
+
+def write_json(path, data):
+    output = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    staging = Path(output.name)
+    try:
+        with output:
+            json.dump(data, output, indent=2, allow_nan=False)
+            output.write("\n")
+        os.link(staging, path)
+    finally:
+        staging.unlink()
 
 
 def fixture_requests(case):
@@ -71,10 +88,16 @@ def inventory(source):
     return result
 
 
+def cache_arm(ref):
+    match = re.fullmatch(CACHE_REF, ref)
+    return match[1] if match else None
+
+
 def context(env):
     ref = env["GITHUB_REF"]
-    require(re.fullmatch(PROOF_REF, ref) and env["GITHUB_RUN_ATTEMPT"] == "1", "not a first-attempt proof ref")
-    result = {"candidate": CANDIDATE, "ref": ref, "launch": env["GITHUB_SHA"],
+    arm = cache_arm(ref)
+    require((arm or re.fullmatch(PROOF_REF, ref)) and env["GITHUB_RUN_ATTEMPT"] == "1", "not a first-attempt proof ref")
+    result = {"candidate": CACHE_CANDIDATE if arm else CANDIDATE, "ref": ref, "launch": env["GITHUB_SHA"],
               "run": env["GITHUB_RUN_ID"], "attempt": env["GITHUB_RUN_ATTEMPT"]}
     require(re.fullmatch(r"[0-9a-f]{40}", result["launch"]) and re.fullmatch(r"[1-9][0-9]*", result["run"]),
             "invalid run identity")
@@ -82,10 +105,13 @@ def context(env):
 
 
 def arm_jobs(ref, results):
-    arm = re.fullmatch(PROOF_REF, ref)
-    require(arm is not None, "invalid aggregate proof ref")
-    require(results == ("success", "success", "success", "skipped" if arm[1] == "a" else "success"),
-            "unexpected classifier, direct, packaged, or separate inbound status")
+    if cache_arm(ref):
+        require(results == ("success", "success", "success"), "unexpected cache-trial job status")
+    else:
+        arm = re.fullmatch(PROOF_REF, ref)
+        require(arm is not None, "invalid aggregate proof ref")
+        require(results == ("success", "success", "success", "skipped" if arm[1] == "a" else "success"),
+                "unexpected classifier, direct, packaged, or separate inbound status")
 
 
 def sha(value):
@@ -101,7 +127,7 @@ def passed(row):
             row.get("failedStage") is None)
 
 
-def binary_source(info, race=None):
+def binary_source(info, candidate, *, arch="amd64", race=None):
     settings = {}
     for line in info:
         kind, _, field = line.strip().partition("\t")
@@ -110,7 +136,7 @@ def binary_source(info, race=None):
             require(key not in settings, "contradictory binary metadata")
             settings[key] = value
     require(all(settings.get(key) == expected for key, expected in {
-        "vcs.revision": CANDIDATE, "vcs.modified": "false", "GOOS": "linux", "GOARCH": "amd64",
+        "vcs.revision": candidate, "vcs.modified": "false", "GOOS": "linux", "GOARCH": arch,
     }.items()), "wrong binary provenance")
     if race is not None:
         require(settings.get("-race") == ("true" if race else None), "wrong inbound race build mode")
@@ -133,7 +159,7 @@ def packaged_images(metadata, expected):
             "replay": replay["id"], "platform": grafana["platform"]}
 
 
-def project(lane, raw, expected, run, image):
+def project(lane, raw, expected, run, image, *, package_proof=None):
     report = read_json(raw / "report.json")
     require(report["errors"] == [], "lane report contains errors")
     require(re.fullmatch(r"[0-9.]+", image), "invalid runner image version")
@@ -144,21 +170,27 @@ def project(lane, raw, expected, run, image):
                 filters.get("grafana-image") == GRAFANA_IMAGE and report["scope"] == "full", "filtered packaged report")
         metadata = report["metadata"]
         plugin = metadata["plugin"]
-        require(metadata["sourceRevision"] == plugin["sourceRevision"] == CANDIDATE and
+        require(metadata["sourceRevision"] == plugin["sourceRevision"] == run["candidate"] and
                 metadata["checkoutStatus"] == "" and plugin["revisionVerified"] is True and
                 plugin["backend"] == "gpx_aigateway_linux_amd64" and
                 metadata["runnerHost"] == {"os": "linux", "arch": "x64"}, "wrong packaged candidate or runner")
-        binary_source(plugin["backendModules"].splitlines())
+        binary_source(plugin["backendModules"].splitlines(), run["candidate"])
         projection.update(packaged_images(metadata, expected), backend="sha256:" + plugin["backendSHA256"])
+        if cache_arm(run.get("ref", "")):
+            require(package_proof is not None and set(package_proof) == set(run) | {"package"} and
+                    all(package_proof[key] == value for key, value in run.items()), "missing or wrong package proof identity")
+            require(filters.get("plugin-dir") == plugin["directory"] == str(Path.cwd() / "ai-gateway/dist"),
+                    "matrix did not use the invocation package")
+            projection["package"] = package_proof["package"]
     else:
         require(report["filter"] == {"lane": "inbound"} and report["scope"] == "full-lane", "filtered inbound report")
         exact_ids(report["expectedRows"], expected)
-        require(report["candidate"] == {"revision": CANDIDATE, "checkoutStatus": ""}, "wrong inbound candidate")
+        require(report["candidate"] == {"revision": run["candidate"], "checkoutStatus": ""}, "wrong inbound candidate")
         build = read_json(raw / "inbound-build.json")
         require(build == report["laneEvidence"]["inbound"], "inbound build evidence mismatch")
-        binary_source(build["pluginBuildInfo"], race=True)
-        binary_source(build["hostBuildInfo"], race=True)
-        binary_source(build["goDriverBuildInfo"], race=False)
+        binary_source(build["pluginBuildInfo"], run["candidate"], race=True)
+        binary_source(build["hostBuildInfo"], run["candidate"], race=True)
+        binary_source(build["goDriverBuildInfo"], run["candidate"], race=False)
         projection["buildMs"] = {key: build[key] for key in ("pluginHostBuildMs", "goDriverBuildMs")}
     names = set()
     rows = []
@@ -200,10 +232,26 @@ def exact_ids(ids, expected):
     require(len(ids) == len(expected) and set(ids) == expected.keys(), "missing, duplicate, or unexpected row ID")
 
 
+def package_inputs(package, run, backend):
+    arm = cache_arm(run["ref"])
+    require(set(package) == {"seed", "amd64", "arm64"} and package["amd64"] == backend and
+            sha(package["amd64"]) and sha(package["arm64"]), "missing or mismatched dual-arch package identity")
+    seed = package["seed"]
+    if arm == "a":
+        require(seed is None, "control package unexpectedly used a plugin seed")
+    else:
+        require(arm == "b" and isinstance(seed, str) and
+                re.fullmatch(re.escape(PLUGIN_SEED_PREFIX) + r"[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])", seed),
+                "treatment package has the wrong plugin seed")
+
+
 def validate(report, lane, expected, run):
     scope = "full" if lane == "packaged" else "full-lane"
     digests = {"grafana", "grafanaBoot", "grafanaManifest", "replay", "backend"}
     detail = digests | {"platform"} if lane == "packaged" else {"buildMs"}
+    measured_package = lane == "packaged" and cache_arm(run.get("ref", ""))
+    if measured_package:
+        detail.add("package")
     require(set(report) == set(run) | detail | {"lane", "scope", "rows", "runnerImage"} and
             all(report[key] == value for key, value in run.items()) and
             report["lane"] == lane and report["scope"] == scope, "wrong lane, candidate, scope, or run identity")
@@ -211,6 +259,8 @@ def validate(report, lane, expected, run):
     if lane == "packaged":
         require(report["platform"] == "linux/amd64" and all(sha(report[field]) for field in digests),
                 "missing packaged build/image identity")
+        if measured_package:
+            package_inputs(report["package"], run, report["backend"])
     else:
         times = report["buildMs"]
         require(set(times) == {"pluginHostBuildMs", "goDriverBuildMs"} and all(map(timing, times.values())),
@@ -221,7 +271,7 @@ def validate(report, lane, expected, run):
                 row["requests"] == expected[row["id"]] for row in rows), "incomplete request evidence")
 
 
-def aggregate(path, expected, run, results):
+def aggregate(path, expected, run, results, *, expected_seed=None):
     arm_jobs(run["ref"], results)
     paths = {lane: f"gateway-ab-{run['run']}-{run['attempt']}-{lane}" for lane in EXPECTED}
     require({entry.name for entry in path.iterdir()} == set(paths.values()), "missing, duplicate or unexpected lane evidence")
@@ -233,6 +283,8 @@ def aggregate(path, expected, run, results):
                 "missing or duplicate report in lane artifact")
         reports[lane] = read_json(directory / filename)
         validate(reports[lane], lane, expected[lane], run)
+    if cache_arm(run["ref"]) == "b":
+        require(reports["packaged"]["package"]["seed"] == expected_seed, "package seed differs from the exact lookup")
     require(reports["packaged"]["runnerImage"] == reports["inbound"]["runnerImage"], "runner images differ within arm")
     return reports
 
@@ -253,8 +305,9 @@ def trace(lane, lines):
             counts[outcome] += 1
         elif line.startswith("Report: "):
             print(f"{lane}: report written", flush=True)
-    status = ", ".join(f"{count} {outcome}" for outcome, count in counts.items())
-    print(f"{lane}: {status}", flush=True)
+    if lane != "build":
+        status = ", ".join(f"{count} {outcome}" for outcome, count in counts.items())
+        print(f"{lane}: {status}", flush=True)
 
 
 def main():
@@ -265,13 +318,17 @@ def main():
     parser.add_argument("mode", choices=(*EXPECTED, "aggregate"))
     parser.add_argument("path", type=Path)
     parser.add_argument("output", type=Path, nargs="?")
+    parser.add_argument("--package-proof", type=Path)
     args = parser.parse_args()
     try:
         run = context(os.environ)
         expected = inventory(Path.cwd())
         if args.mode == "aggregate":
-            aggregate(args.path, expected, run, tuple(os.environ[key] for key in (
-                "CHANGES_RESULT", "DIRECT_RESULT", "PACKAGED_RESULT", "INBOUND_RESULT")))
+            status_keys = ("CHANGES_RESULT", "DIRECT_RESULT", "PACKAGED_RESULT")
+            if not cache_arm(run["ref"]):
+                status_keys += ("INBOUND_RESULT",)
+            aggregate(args.path, expected, run, tuple(os.environ[key] for key in status_keys),
+                      expected_seed=os.environ.get("EXPECTED_PLUGIN_KEY"))
             print("Verified exact same-run evidence: 330 packaged and 30 recorded inbound rows")
         else:
             report = args.path
@@ -279,10 +336,9 @@ def main():
                 candidates = list(report.glob("conformance-*/report.json"))
                 require(len(candidates) == 1 and not candidates[0].parent.is_symlink(), "expected one inbound report")
                 report = candidates[0].parent
-            safe = project(args.mode, report, expected[args.mode], run, os.environ["ImageVersion"])
-            with args.output.open("x", encoding="utf-8") as output:
-                json.dump(safe, output, indent=2, allow_nan=False)
-                output.write("\n")
+            package_proof = read_json(args.package_proof) if args.package_proof else None
+            safe = project(args.mode, report, expected[args.mode], run, os.environ["ImageVersion"], package_proof=package_proof)
+            write_json(args.output, safe)
     except (KeyError, TypeError, ValueError, OSError, AttributeError, OverflowError) as error:
         if type(error) is ValueError:
             print(f"Rejected trial evidence: {error}", file=sys.stderr)
