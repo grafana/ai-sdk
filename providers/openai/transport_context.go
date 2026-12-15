@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 )
 
 func captureRequestBody(body *json.RawMessage, diagnostics *hostedToolDiagnostics) option.Middleware {

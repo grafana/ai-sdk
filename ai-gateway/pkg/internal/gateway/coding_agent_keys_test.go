@@ -125,18 +125,38 @@ func TestGateway_CodingAgentKeyManagement(t *testing.T) {
 }
 
 func TestGateway_CodingAgentKeysWithoutIssuer(t *testing.T) {
+	const (
+		rootEnv  = "GF_PLUGIN_GRAFANA_COM_API_URL"
+		tokenEnv = "GF_PLUGIN_GRAFANA_COM_API_TOKEN"
+		proxy    = "http://proxy.example/api"
+		token    = "synthetic-lookup-credential"
+		warning  = "cloud coding-agent key issuance unavailable"
+	)
 	for _, tc := range []struct {
 		name     string
 		topology platformhost.Topology
 		env      map[string]string
+		reason   string
 	}{
-		{name: "cloud without configuration", topology: platformhost.TopologyCloud},
+		{name: "cloud without configuration", topology: platformhost.TopologyCloud, reason: "missing or invalid Grafana.com API URL"},
+		{name: "invalid Cloud lookup URL", topology: platformhost.TopologyCloud, reason: "missing or invalid Grafana.com API URL", env: map[string]string{
+			rootEnv: proxy + "?unexpected", tokenEnv: token,
+		}},
+		{name: "missing Cloud lookup token", topology: platformhost.TopologyCloud, reason: "missing Grafana.com API token", env: map[string]string{
+			rootEnv: proxy,
+		}},
+		{name: "missing Cloud exchange configuration", topology: platformhost.TopologyCloud, reason: "invalid token exchange configuration", env: map[string]string{
+			rootEnv: proxy, tokenEnv: token,
+		}},
 		{name: "OSS even with managed credentials", topology: platformhost.TopologySelfHosted, env: map[string]string{
 			"GF_EDITION": "Open Source", "GF_APP_URL": "http://unused.example", "GF_PLUGIN_APP_CLIENT_SECRET": "synthetic-managed",
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarnessWithOptions(t, tc.topology, harnessOptions{env: tc.env})
+			if tc.reason != "" {
+				assert.Contains(t, h.logs.String(), `"level":"WARN","msg":"`+warning+`","reason":"`+tc.reason+`"`)
+			}
 			name := strings.TrimPrefix(codingAgentKeysPath, "/")
 			user := session(h.host.AddSession(types.TypeUser, "user-uid", testNamespace))
 			account := bearer(h.host.AddServiceAccount("account-uid", testNamespace))
@@ -159,6 +179,14 @@ func TestGateway_CodingAgentKeysWithoutIssuer(t *testing.T) {
 					assert.Contains(t, body, `"code":"`+caller.code+`"`)
 				}
 			}
+			logs := h.logs.String()
+			wantWarnings := 0
+			if tc.reason != "" {
+				wantWarnings = 1
+			}
+			assert.Equal(t, wantWarnings, strings.Count(logs, warning))
+			assert.NotContains(t, logs, proxy)
+			assert.NotContains(t, logs, token)
 		})
 	}
 }

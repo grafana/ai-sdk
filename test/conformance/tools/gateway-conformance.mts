@@ -18,8 +18,8 @@ const backends: Record<string, string> = {
   openai: "openai-responses", "openai-compatible": "openai-chat-completions", anthropic: "anthropic-messages", bedrock: "bedrock-converse",
 };
 
-function pinnedModule(directory: string, module: string) {
-  const line = readFileSync(join(directory, "go.mod"), "utf8").split("\n").find(line => line.trim().startsWith(module + " v"));
+export function pinnedModule(contents: string, module: string) {
+  const line = contents.split("\n").find(line => line.trim().startsWith(module + " v"));
   if (!line) throw new Error(`missing Go version for ${module}`);
   return line.trim().split(/\s+/)[1];
 }
@@ -44,6 +44,15 @@ type WireIdentity = Identity & { lane: "providerwire" };
 type WireRow = Row & { identity: WireIdentity };
 type WirePlan = WireIdentity & { wire: WireRow };
 
+export function wireIdentity(row: Row, goVersion: string, nodeVersion: string): WireIdentity {
+  return {
+    id: `providerwire/${row.id}`, lane: "providerwire", scenario: row.name,
+    client: row.client, clientVersion: row.client === "go" ? `${goVersion} (local checkout replacement)` : nodeVersion,
+    inboundAPI: "providerwire-v4", nativeBackend: backends[row.provider] ?? row.provider,
+    host: "grafana-container", source: row.name.includes("/upstream/") ? "upstream" : "recorded",
+  };
+}
+
 function wireResult(row: WireRow & Execution<string>): Result {
   return rowResult(row.identity, {
     ...row, artifact: row.artifact ? `providerwire/${row.artifact}` : undefined,
@@ -54,27 +63,26 @@ export function discoverGatewayInventory(root: string, gateway: string, deps: Re
   const includesLane = (lane: Identity["lane"]) =>
     (filter.lane === undefined || filter.lane === lane) && (filter.id === undefined || filter.id.startsWith(`${lane}/`));
   const wireRows = includesLane("providerwire") ? discoverMatrix(root).rows : [];
-  const wireVersion = wireRows.length ? pinnedModule(root, "github.com/grafana/ai-sdk/providers/grafana") : undefined;
+  const wireVersion = wireRows.length ? pinnedModule(readFileSync(join(root, "go.mod"), "utf8"), "github.com/grafana/ai-sdk/providers/grafana") : "";
   const wirePlans = wireRows.map((row): WirePlan => {
-    const identity: WireIdentity = {
-      id: `providerwire/${row.id}`, lane: "providerwire", scenario: row.name,
-      client: row.client, clientVersion: row.client === "go" ? `${wireVersion} (local checkout replacement)` : deps["@ai-sdk/gateway"],
-      inboundAPI: "providerwire-v4", nativeBackend: backends[row.provider] ?? row.provider,
-      host: "grafana-container", source: row.name.includes("/upstream/") ? "upstream" : "recorded",
-    };
+    const identity = wireIdentity(row, wireVersion, deps["@ai-sdk/gateway"]);
     return { ...identity, wire: { ...row, identity } };
   });
-  const inbound = includesLane("inbound") ? inboundInventory(officialProfileRoot(root), {
-    "openai-go": pinnedModule(gateway, "github.com/openai/openai-go/v3"),
-    "openai-node": deps.openai,
-    "anthropic-go": pinnedModule(gateway, "github.com/anthropics/anthropic-sdk-go/v2"),
-    "anthropic-node": deps["@anthropic-ai/sdk"],
-  }) : [];
+  const inbound = includesLane("inbound") ? inboundInventory(officialProfileRoot(root), inboundPins(readFileSync(join(gateway, "go.mod"), "utf8"), deps)) : [];
   const rows = selectRows<WirePlan | InboundRow>([...wirePlans, ...inbound], filter);
   return {
     rows,
     wireRows: rows.flatMap(row => row.lane === "providerwire" ? [row.wire] : []),
     inbound: rows.filter(row => row.lane === "inbound"),
+  };
+}
+
+export function inboundPins(goMod: string, deps: Record<string, string>) {
+  return {
+    "openai-go": pinnedModule(goMod, "github.com/openai/openai-go/v3"),
+    "openai-node": deps.openai,
+    "anthropic-go": pinnedModule(goMod, "github.com/anthropics/anthropic-sdk-go/v2"),
+    "anthropic-node": deps["@anthropic-ai/sdk"],
   };
 }
 

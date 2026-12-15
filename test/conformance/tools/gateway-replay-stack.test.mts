@@ -22,7 +22,7 @@ async function connectProxy(port: number, authority: string) {
   return once(req, "connect");
 }
 
-test("bundled sidecar reuses checked-in replay, captures row boundaries, and requires signatures over TLS", { timeout: 15_000 }, async t => {
+test("bundled sidecar replays native OpenAI over TLS and requires Bedrock signatures", { timeout: 15_000 }, async t => {
   const directory = mkdtempSync(join(tmpdir(), "gateway-replay-test-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const entry = await stageReplay(directory);
@@ -32,7 +32,7 @@ test("bundled sidecar reuses checked-in replay, captures row boundaries, and req
   t.after(async () => { child.kill("SIGKILL"); await closed; });
   const send = async <T,>(input: ReplayCommand): Promise<T> => JSON.parse(await command(process.execPath, [entry, "send", socketPath], { input, timeout: 7_000 }));
   const credentials = bedrockReplayCredentials();
-  const { host, providers, proxy } = await send<ReplayPorts>({ operation: "start", providers: ["anthropic", "bedrock"], credentials });
+  const { host, providers, proxy } = await send<ReplayPorts>({ operation: "start", providers: ["anthropic", "bedrock", "openai"], credentials });
   assert.equal(host, local);
   const activate = (provider: string, row: string, dir = join(import.meta.dirname, `../${provider}/recorded/simple-text`)) => {
     const fixture = loadReplayFixture({ provider, dir, name: row });
@@ -88,9 +88,28 @@ test("bundled sidecar reuses checked-in replay, captures row boundaries, and req
   await drained;
 
   assert.ok(proxy);
-  const [denied, deniedSocket] = await connectProxy(proxy, "api.openai.com:443");
+  const [denied, deniedSocket] = await connectProxy(proxy, "api.anthropic.com:443");
   assert.equal(denied.statusCode, 403);
   deniedSocket.destroy();
+
+  await activate("openai", "native-https");
+  const [openAIResponse, openAISocket] = await connectProxy(proxy, "api.openai.com:443");
+  assert.equal(openAIResponse.statusCode, 200);
+  const openAITLS = connectTLS({ socket: openAISocket, servername: "api.openai.com", ca: readFileSync(nativeProxyCertificate) });
+  t.after(() => { openAITLS.destroy(); });
+  await once(openAITLS, "secureConnect");
+  assert.equal(openAITLS.authorized, true);
+  openAITLS.write("POST /v1/responses HTTP/1.1\r\nHost: api.openai.com\r\nContent-Length: 2\r\nAuthorization: Bearer synthetic-key\r\nConnection: close\r\n\r\n{}");
+  const openAIChunks: Buffer[] = [];
+  for await (const chunk of openAITLS) openAIChunks.push(chunk);
+  const openAIReply = Buffer.concat(openAIChunks).toString();
+  assert.match(openAIReply, /^HTTP\/1.1 200/);
+  assert.match(openAIReply, /response\.completed/);
+  const openAI = await send<ReplaySession>({ operation: "deactivate", provider: "openai" });
+  assert.equal(openAI.requestCount, 1);
+  assert.equal(openAI.requests[0].bodyJSON, "{}");
+  assert.deepEqual(replayRequestErrors(openAI), []);
+
   await activate("bedrock", "bad-signature");
   const servername = "bedrock-runtime.us-east-2.amazonaws.com";
   const [accepted, acceptedSocket] = await connectProxy(proxy, `${servername}:443`);

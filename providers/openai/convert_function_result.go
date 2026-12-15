@@ -6,8 +6,8 @@ import (
 	"fmt"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/packages/param"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/packages/param"
+	"github.com/openai/openai-go/v4/responses"
 )
 
 func (c inputConversionContext) scalarResultBreakpoint(part provider.ContentPart) *PromptCacheBreakpoint {

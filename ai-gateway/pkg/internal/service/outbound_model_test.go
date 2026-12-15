@@ -1,11 +1,15 @@
+//go:debug x509usefallbackroots=1
+
 package service
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +20,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMain(m *testing.M) {
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	server.Close()
+	x509.SetFallbackRoots(roots)
+
+	os.Exit(m.Run())
+}
 
 func TestAnthropicModel_HardenedResponseBoundaries(t *testing.T) {
 	validUnary := `{"id":"msg_test","type":"message","role":"assistant","content":[{"type":"text","text":"Hello"}],"model":"backend-private","stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}`
@@ -132,9 +146,27 @@ func TestOpenAICompatibleModel_UsesHardenedClient(t *testing.T) {
 }
 
 func TestOpenAIModel_UsesHardenedClient(t *testing.T) {
+	t.Run("response-header timeout", func(t *testing.T) {
+		arrived := make(chan struct{}, 1)
+		release := make(chan struct{})
+		server := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+			arrived <- struct{}{}
+			select {
+			case <-req.Context().Done():
+			case <-release:
+			}
+		}))
+		t.Cleanup(server.Close)
+		defer close(release)
+		model := hardenedTestModel(t, server, 1024, 100*time.Millisecond, "openai")
+		_, err := model.DoGenerate(t.Context(), modelTestOptions())
+		require.ErrorContains(t, err, "timeout awaiting response headers")
+		assert.Len(t, arrived, 1)
+	})
+
 	t.Run("unary response bound", func(t *testing.T) {
 		body := `{"id":"resp_test","object":"response","created_at":1,"status":"completed","model":"backend-private","output":[{"id":"msg_test","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","annotations":[],"text":"` + strings.Repeat("x", 512) + `"}]}]}`
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprint(w, body)
 		}))
@@ -146,7 +178,7 @@ func TestOpenAIModel_UsesHardenedClient(t *testing.T) {
 	t.Run("stream above the response bound", func(t *testing.T) {
 		initial := "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_test\",\"object\":\"response\",\"created_at\":1,\"status\":\"in_progress\",\"model\":\"backend-private\",\"output\":[]}}\n\n"
 		delta := "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"msg_test\",\"output_index\":0,\"content_index\":0,\"delta\":\"" + strings.Repeat("x", 256) + "\"}\n\n"
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = fmt.Fprint(w, initial)
 			_, _ = fmt.Fprint(w, delta)
@@ -168,9 +200,9 @@ func TestOpenAIModel_UsesHardenedClient(t *testing.T) {
 
 	t.Run("redirect rejection", func(t *testing.T) {
 		redirected := 0
-		target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected++ }))
+		target := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected++ }))
 		defer target.Close()
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Location", target.URL+"/responses")
 			w.WriteHeader(http.StatusTemporaryRedirect)
 		}))
