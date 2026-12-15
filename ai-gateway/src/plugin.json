@@ -75,7 +75,8 @@
       { "action": "aigateway.ext.grafana.app/modelcatalogs/chat-completions:get" },
       { "action": "aigateway.ext.grafana.app/modelcatalogs/config:get" },
       { "action": "aigateway.ext.grafana.app/modelcatalogs/language-model:get" },
-      { "action": "aigateway.ext.grafana.app/modelcatalogs/messages:get" }
+      { "action": "aigateway.ext.grafana.app/modelcatalogs/messages:get" },
+      { "action": "aigateway.ext.grafana.app/modelcatalogs/responses:get" }
     ]
   },
   "roles": [
