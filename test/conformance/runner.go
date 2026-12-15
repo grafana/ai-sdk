@@ -853,11 +853,20 @@ func NewReplayServer(fixtureDir string, providerName string) (*ReplayServer, err
 	return NewReplayServerWithFraming(fixtureDir, providerName, SSEFraming{})
 }
 
+// NewTLSReplayServer creates an SSE replay server with test-only TLS.
+func NewTLSReplayServer(fixtureDir, providerName string) (*ReplayServer, error) {
+	return newReplayServer(fixtureDir, providerName, SSEFraming{}, httptest.NewTLSServer)
+}
+
 // NewReplayServerWithFraming creates a replay server with a pluggable wire
 // framing strategy. Use this for Bedrock fixtures (BedrockFraming) so the
 // response body matches the AWS Smithy event-stream binary format the Go
 // Bedrock provider expects.
 func NewReplayServerWithFraming(fixtureDir string, providerName string, framing Framing) (*ReplayServer, error) {
+	return newReplayServer(fixtureDir, providerName, framing, httptest.NewServer)
+}
+
+func newReplayServer(fixtureDir, providerName string, framing Framing, start func(http.Handler) *httptest.Server) (*ReplayServer, error) {
 	names, err := replayInputFiles(fixtureDir, "")
 	if err != nil {
 		return nil, err
@@ -888,7 +897,7 @@ func NewReplayServerWithFraming(fixtureDir string, providerName string, framing 
 		}
 		rs.fixtures = append(rs.fixtures, writeFixture)
 	}
-	rs.Server = httptest.NewServer(http.HandlerFunc(rs.handler))
+	rs.Server = start(http.HandlerFunc(rs.handler))
 	return rs, nil
 }
 

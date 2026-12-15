@@ -519,7 +519,11 @@ func nativeOptionsRequestWithProviders(t *testing.T, backend, body string, strea
 	t.Helper()
 	var mu sync.Mutex
 	var requests []map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	start := httptest.NewServer
+	if backend == "openai" {
+		start = httptest.NewTLSServer
+	}
+	server := start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request map[string]any
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
 		mu.Lock()
