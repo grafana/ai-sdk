@@ -354,7 +354,7 @@ class TrialTests(unittest.TestCase):
         run = {**RUN, "candidate": trial.CACHE_CANDIDATE, "ref": "refs/heads/nrbrd/gateway-ci-cache-f930fb5e/p01-b"}
         packed, inbound = "gateway-ab-27-1-packaged", "gateway-ab-27-1-inbound"
         wire = projection("packaged", run)
-        wire["package"] = {"seed": trial.PLUGIN_SEED_PREFIX + "2026-W51", "amd64": DIGEST, "arm64": DIGEST}
+        wire["package"] = {"seed": trial.PLUGIN_SEED_KEY, "amd64": DIGEST, "arm64": DIGEST}
         good = ("success", "success", "success")
         body = projection("inbound", run)
         def artifacts():

@@ -82,7 +82,7 @@ jobs:
           NATIVE_HIT: ${{ steps.go_cache.outputs.build-hit }}
         run: |
           [[ "$MODULE_KEY" == "$EXPECTED_MODULE_KEY" && "$MODULE_HIT" == true ]] || { echo 'Exact module seed unavailable.' >&2; exit 1; }
-          [[ "$NATIVE_KEY" == "Linux-X64-go1.27.5-ubuntu26-build-v3-native-$(date -u +%G-W%V)" && "$NATIVE_HIT" == true ]] || { echo 'Exact native seed unavailable.' >&2; exit 1; }
+          [[ "$NATIVE_KEY" == Linux-X64-go1.27.5-ubuntu26-build-v3-native-2026-W51 && "$NATIVE_HIT" == true ]] || { echo 'Exact native seed unavailable.' >&2; exit 1; }
           [[ "$NATIVE_PATH" == "$HOME/.cache/go-build" && "$NATIVE_PATH" == "$(go env GOCACHE)" ]] || { echo 'Unexpected native build cache path.' >&2; exit 1; }
           go clean -testcache
       - &pnpm_store
@@ -100,8 +100,8 @@ jobs:
         run: |
           pass=$(grep -c -e '--- PASS:.*/' "$RUNNER_TEMP/direct.log" || true)
           fail=$(grep -c -e '--- FAIL:.*/' "$RUNNER_TEMP/direct.log" || true)
-          printf 'Direct conformance: %s passed, %s failed\n' "$pass" "$fail" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$EXIT_CODE" = 0
+          printf 'Direct conformance subtest entries: %s passed, %s failed\n' "$pass" "$fail" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$EXIT_CODE" == 0 && "$pass" == 579 && "$fail" == 0 ]] || { echo 'Expected exit 0 and 579 passing direct subtest entries.' >&2; exit 1; }
 
   packaged:
     needs: changes
@@ -150,6 +150,11 @@ jobs:
           MATCHED_KEY: ${{ steps.seed_lookup.outputs.cache-matched-key }}
           EXACT_HIT: ${{ steps.seed_lookup.outputs.cache-hit }}
         run: python3 -B "$RUNNER_TEMP/gateway_ci_package_cache.py" lookup
+      - name: Preserve any initialized writer directory
+        id: seed_bundle
+        env:
+          WRITER_PATH: ${{ steps.seed_request.outputs.path }}
+        run: python3 -B "$RUNNER_TEMP/gateway_ci_package_cache.py" preserve
       - name: Restore exact plugin build inputs at the writer path
         id: seed_restore
         if: ${{ endsWith(github.ref, '-b') }}
@@ -163,10 +168,16 @@ jobs:
         if: ${{ endsWith(github.ref, '-b') }}
         env:
           WRITER_PATH: ${{ steps.seed_request.outputs.path }}
+          CACHE_BUNDLE: ${{ steps.seed_bundle.outputs.path }}
           PRIMARY_KEY: ${{ steps.seed_restore.outputs.cache-primary-key }}
           MATCHED_KEY: ${{ steps.seed_restore.outputs.cache-matched-key }}
           EXACT_HIT: ${{ steps.seed_restore.outputs.cache-hit }}
         run: python3 -B "$RUNNER_TEMP/gateway_ci_package_cache.py" stage
+      - name: Return the initialized writer directory before native restoration
+        env:
+          WRITER_PATH: ${{ steps.seed_request.outputs.path }}
+          CACHE_BUNDLE: ${{ steps.seed_bundle.outputs.path }}
+        run: python3 -B "$RUNNER_TEMP/gateway_ci_package_cache.py" resume
       - *go_cache
       - *verify_native_cache
       - *pnpm_store
@@ -259,10 +270,11 @@ jobs:
           for outcome in "$HARNESS" "$VERTEX" "$PACKAGE" "$WIRE" "$WIRE_INDEX" "$INBOUND" "$INBOUND_INDEX"; do
             [[ "$outcome" == success ]] || { echo 'A required Gateway stage is absent or failed.' >&2; exit 1; }
           done
-      - name: Remove the invocation-owned plugin seed
-        if: ${{ always() && steps.seed_stage.outputs.path != '' }}
+      - name: Clean up the invocation-owned cache bundle
+        if: ${{ always() && steps.seed_bundle.outputs.path != '' }}
         env:
-          STAGED_SEED: ${{ steps.seed_stage.outputs.path }}
+          WRITER_PATH: ${{ steps.seed_request.outputs.path }}
+          CACHE_BUNDLE: ${{ steps.seed_bundle.outputs.path }}
         run: python3 -B "$RUNNER_TEMP/gateway_ci_package_cache.py" cleanup
 
   aggregate:

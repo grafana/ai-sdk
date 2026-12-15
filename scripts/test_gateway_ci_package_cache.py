@@ -14,7 +14,6 @@ import gateway_ci_trial as trial
 SOURCE = Path(__file__).resolve().parent.parent
 NOW = datetime(2026, 12, 15, tzinfo=timezone.utc)
 PLUGIN = "Linux-X64-go1.27.5-ubuntu26-build-v3-plugin-2026-W51"
-NATIVE = "Linux-X64-go1.27.5-ubuntu26-build-v3-native-2026-W51"
 RUN = {"ref": "refs/heads/nrbrd/gateway-ci-cache-f930fb5e/p01-a", "candidate": trial.CACHE_CANDIDATE,
        "launch": "1" * 40, "run": "27", "attempt": "1"}
 
@@ -32,16 +31,28 @@ class PackageCacheTests(unittest.TestCase):
 
     def seed(self):
         self.writer.mkdir()
-        directory = self.writer / "ab"
-        directory.mkdir()
-        entry = directory / ("a" * 64 + "-d")
-        entry.write_text("plugin compile input")
+        body = b"plugin compile input"
+        data_id = hashlib.sha256(body).hexdigest()
+        entry = self.writer / data_id[:2] / (data_id + "-d")
+        entry.parent.mkdir()
+        entry.write_bytes(body)
+        action_id = "a" * 64
+        action = self.writer / "aa" / (action_id + "-a")
+        action.parent.mkdir(exist_ok=True)
+        action.write_text(f"v1 {action_id} {data_id} {len(body):20d} {1:20d}\n")
         return entry
 
+    def bundle(self):
+        announced = []
+        bundle = package.preserve_writer(self.writer, self.temp, announced.append)
+        self.assertEqual([bundle], announced)
+        return bundle
+
     def test_writer_path_matches_save_version_and_rejects_staged_alias(self):
-        self.assertEqual((PLUGIN, NATIVE), package.cache_keys(NOW))
+        self.assertEqual(PLUGIN, package.plugin_key(NOW))
+        with self.assertRaisesRegex(ValueError, "cache week has ended"):
+            package.plugin_key(datetime(2026, 12, 21, tzinfo=timezone.utc))
         self.assertEqual(self.writer, package.writer_path(str(self.writer), self.home, self.temp))
-        package.empty_writer(self.writer)
         with self.assertRaisesRegex(ValueError, "canonical writer path"):
             package.writer_path(str(self.temp / "go-build"), self.home, self.temp)
         def version(path):
@@ -51,12 +62,22 @@ class PackageCacheTests(unittest.TestCase):
         self.assertNotEqual(version(str(self.writer)), version(str(self.temp / "go-build")))
 
     def test_move_plugin_seed_and_keep_later_native_restore_separate(self):
+        self.writer.mkdir()
+        stock = self.writer / "README"
+        stock.write_text("stock cache")
+        (self.writer / "00").mkdir()
+        stock_inode = stock.stat().st_ino
+        bundle = self.bundle()
+        self.assertFalse(self.writer.exists())
         entry = self.seed()
         before = entry.stat().st_ino
-        staged = package.stage_seed(self.writer, self.temp, PLUGIN, PLUGIN, "true", PLUGIN)
+        staged = package.stage_seed(self.writer, bundle, PLUGIN, PLUGIN, "true", PLUGIN)
         self.assertFalse(self.writer.exists())
         self.assertEqual(before, (staged / entry.relative_to(self.writer)).stat().st_ino)
-        new_entry = self.seed()
+        package.resume_writer(self.writer, bundle)
+        self.assertEqual(stock_inode, stock.stat().st_ino)
+        self.assertEqual("stock cache", stock.read_text())
+        new_entry = self.writer / "native-object"
         new_entry.write_text("native compile input")
         base = {"GITHUB_SHA": RUN["launch"], "GOCACHE": str(self.writer)}
         env, key = package.package_environment({**base, "STAGED_SEED": str(staged), "STAGED_KEY": PLUGIN}, "b", self.temp, PLUGIN)
@@ -68,38 +89,53 @@ class PackageCacheTests(unittest.TestCase):
         env, key = package.package_environment(base, "a", self.temp, PLUGIN)
         self.assertEqual(str(self.writer), env["GOCACHE"])
         self.assertIsNone(key)
-        package.remove_seed(str(staged), self.temp)
+        package.cleanup_bundle(self.writer, bundle)
         self.assertFalse(staged.parent.exists())
         self.assertEqual("native compile input", new_entry.read_text())
         with self.assertRaisesRegex(ValueError, "trial-owned"):
-            package.remove_seed(str(self.writer), self.temp)
+            package.owned_bundle(str(self.writer), self.temp)
 
     def test_missing_stale_wrong_or_partial_seed_cannot_be_timed(self):
-        for requested, matched, hit in ((PLUGIN, "", ""), (PLUGIN, NATIVE, "true"),
+        bundle = self.bundle()
+        for requested, matched, hit in ((PLUGIN, "", ""), (PLUGIN, PLUGIN.replace("plugin", "native"), "true"),
                                         (PLUGIN, PLUGIN.replace("W51", "W50"), "false"),
                                         (PLUGIN.replace("W51", "W50"), PLUGIN.replace("W51", "W50"), "true")):
             with self.subTest(matched=matched, hit=hit), self.assertRaisesRegex(ValueError, "trial is ineligible"):
-                package.stage_seed(self.writer, self.temp, requested, matched, hit, PLUGIN)
-        self.writer.mkdir()
-        with self.assertRaisesRegex(ValueError, "no Go cache objects"):
-            package.stage_seed(self.writer, self.temp, PLUGIN, PLUGIN, "true", PLUGIN)
+                package.stage_seed(self.writer, bundle, requested, matched, hit, PLUGIN)
+        entry = self.seed()
+        original = entry.read_bytes()
+        entry.write_bytes(b"x" * len(original))
+        with self.assertRaisesRegex(ValueError, "no intact Go action/data pair"):
+            package.stage_seed(self.writer, bundle, PLUGIN, PLUGIN, "true", PLUGIN)
+        entry.write_bytes(original)
+        (self.writer / "ab").mkdir()
+        action = next((self.writer / "aa").glob("*-a"))
+        wrong_shard = self.writer / "ab" / action.name
+        action.rename(wrong_shard)
+        with self.assertRaisesRegex(ValueError, "no intact Go action/data pair"):
+            package.stage_seed(self.writer, bundle, PLUGIN, PLUGIN, "true", PLUGIN)
+        wrong_shard.rename(action)
+        staged = package.stage_seed(self.writer, bundle, PLUGIN, PLUGIN, "true", PLUGIN)
+        (staged / entry.relative_to(self.writer)).unlink()
+        with self.assertRaisesRegex(ValueError, "no intact Go action/data pair"):
+            package.package_environment({"STAGED_KEY": PLUGIN, "STAGED_SEED": str(staged)}, "b", self.temp, PLUGIN)
         with self.assertRaisesRegex(ValueError, "no exact staged plugin seed"):
             package.package_environment({}, "b", self.temp, PLUGIN)
         with self.assertRaisesRegex(ValueError, "control received"):
             package.package_environment({"STAGED_KEY": PLUGIN}, "a", self.temp, PLUGIN)
-        self.assertEqual([], list(self.temp.iterdir()))
 
     def test_live_cache_and_symlinks_are_not_touched(self):
+        bundle = self.bundle()
         entry = self.seed()
         with self.assertRaisesRegex(ValueError, "clobber"):
-            package.empty_writer(self.writer)
+            package.resume_writer(self.writer, bundle)
         alias = self.root / "alias"
         alias.symlink_to(self.home, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, "unsafe cache path"):
             package.writer_path(str(alias / ".cache/go-build"), alias, self.temp)
         (self.writer / "linked").symlink_to(entry)
         with self.assertRaisesRegex(ValueError, "unsafe file"):
-            package.stage_seed(self.writer, self.temp, PLUGIN, PLUGIN, "true", PLUGIN)
+            package.stage_seed(self.writer, bundle, PLUGIN, PLUGIN, "true", PLUGIN)
         self.assertTrue(entry.exists())
         with (patch.object(package, "checked_path", return_value=self.writer),
               patch.object(Path, "is_dir", return_value=True),
@@ -107,12 +143,38 @@ class PackageCacheTests(unittest.TestCase):
               self.assertRaisesRegex(ValueError, "share a filesystem")):
             package.writer_path(str(self.writer), self.home, self.temp)
 
-    def test_failed_rename_leaves_writer_and_does_not_leak_staging(self):
+    def test_output_failure_leaves_writer_and_does_not_leak_staging(self):
         entry = self.seed()
-        with patch.object(Path, "rename", side_effect=OSError("denied")), self.assertRaises(OSError):
-            package.stage_seed(self.writer, self.temp, PLUGIN, PLUGIN, "true", PLUGIN)
+        def reject(_):
+            raise OSError("output failed")
+        with self.assertRaisesRegex(OSError, "output failed"):
+            package.preserve_writer(self.writer, self.temp, reject)
         self.assertTrue(entry.exists())
         self.assertEqual([], list(self.temp.iterdir()))
+
+    def test_failed_restore_preserves_initial_writer_and_control_resumes_it(self):
+        entry = self.seed()
+        before = entry.stat().st_ino
+        bundle = self.bundle()
+        package.resume_writer(self.writer, bundle)
+        self.assertEqual(before, entry.stat().st_ino)
+        package.cleanup_bundle(self.writer, bundle)
+        bundle = self.bundle()
+        self.writer.mkdir()
+        partial = self.writer / "incomplete"
+        partial.write_text("partial restoration")
+        package.cleanup_bundle(self.writer, bundle)
+        self.assertEqual(before, entry.stat().st_ino)
+        self.assertFalse(partial.exists())
+        self.assertFalse(bundle.exists())
+
+    def test_failed_rename_leaves_writer_for_cleanup(self):
+        bundle = self.bundle()
+        entry = self.seed()
+        with patch.object(Path, "rename", side_effect=OSError("denied")), self.assertRaises(OSError):
+            package.stage_seed(self.writer, bundle, PLUGIN, PLUGIN, "true", PLUGIN)
+        self.assertTrue(entry.exists())
+        self.assertEqual([], list(bundle.iterdir()))
 
     def test_package_must_be_fresh_and_source_clean_even_on_failure(self):
         dist = self.root / "ai-gateway/dist"
@@ -157,6 +219,18 @@ class PackageCacheTests(unittest.TestCase):
         (dist / "SOURCE_REVISION").write_text(RUN["launch"] + "\n")
         with self.assertRaisesRegex(ValueError, "wrong package source"):
             package.package_receipt(self.root, RUN, None)
+
+    def test_direct_summary_rejects_missing_entries_or_failed_exit(self):
+        workflow = (SOURCE / ".github/workflows/gateway-ci-ab.yml").read_text()
+        summary = workflow.split("name: Conformance test summary", 1)[1].split("run: |\n", 1)[1].split("\n  packaged:", 1)[0]
+        for passed, failed, code in ((579, 0, 0), (0, 0, 0), (578, 0, 0), (579, 1, 0), (579, 0, 1)):
+            with self.subTest(passed=passed, failed=failed, code=code):
+                (self.temp / "direct.log").write_text("--- PASS: Example/sub\n" * passed + "--- FAIL: Example/sub\n" * failed)
+                result = subprocess.run(["bash", "-e", "-c", summary],
+                                        env={"RUNNER_TEMP": str(self.temp), "GITHUB_STEP_SUMMARY": str(self.temp / "summary"),
+                                             "EXIT_CODE": str(code)}, text=True, capture_output=True)
+                self.assertEqual((passed, failed, code) == (579, 0, 0), result.returncode == 0)
+                self.assertIn(f"subtest entries: {passed} passed, {failed} failed", result.stdout)
 
     def test_atomic_evidence_neither_clobbers_nor_exposes_partial_json(self):
         out = self.temp / "index.json"

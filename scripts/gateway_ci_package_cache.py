@@ -19,10 +19,9 @@ def checked_path(raw):
     return path
 
 
-def cache_keys(now):
-    week = now.strftime("%G-W%V")
-    plugin = trial.PLUGIN_SEED_PREFIX + week
-    return plugin, plugin.replace("-plugin-", "-native-")
+def plugin_key(now):
+    trial.require(now.strftime("%G-W%V") == trial.CACHE_WEEK, "the pinned plugin cache week has ended")
+    return trial.PLUGIN_SEED_KEY
 
 
 def writer_path(go_cache, home, temp):
@@ -33,42 +32,102 @@ def writer_path(go_cache, home, temp):
     return path
 
 
-def empty_writer(path):
-    trial.require(not path.exists() or (path.is_dir() and not any(path.iterdir())), "would clobber an existing build cache")
+def walk_error(error):
+    raise error
+
+
+def regular_entries(path):
+    trial.require(path.is_dir() and not path.is_symlink(), "unsafe cache directory")
+    for base, dirs, files in path.walk(on_error=walk_error, follow_symlinks=False):
+        for name in dirs:
+            trial.require(not (base / name).is_symlink(), "unsafe symlink in build cache")
+        for name in files:
+            entry = base / name
+            trial.require(stat.S_ISREG(entry.lstat().st_mode), "unsafe file in build cache")
+            yield entry
+
+
+def owned_bundle(raw, temp):
+    path = checked_path(raw)
+    trial.require(path.parent == temp and path.is_dir() and
+                  re.fullmatch(r"gateway-plugin-seed-[a-z0-9_]+", path.name), "not a trial-owned cache bundle")
+    return path
+
+
+def preserve_writer(path, temp, publish):
+    if path.exists():
+        for _ in regular_entries(path):
+            pass
+    bundle = Path(tempfile.mkdtemp(prefix="gateway-plugin-seed-", dir=temp))
+    try:
+        publish(bundle)
+    except OSError:
+        bundle.rmdir()
+        raise
+    if path.exists():
+        path.rename(bundle / "initial")
+    return bundle
+
+
+def resume_writer(path, bundle):
+    trial.require(not os.path.lexists(path), "would clobber the canonical build cache")
+    initial = bundle / "initial"
+    if os.path.lexists(initial):
+        trial.require(initial.is_dir() and not initial.is_symlink(), "unsafe preserved writer directory")
+        initial.rename(path)
+
+
+def cleanup_bundle(path, bundle):
+    if (bundle / "initial").exists():
+        if path.exists():
+            partial = bundle / "failed-restore"
+            trial.require(path.is_dir() and not os.path.lexists(partial), "unsafe partial cache restore")
+            path.rename(partial)
+        resume_writer(path, bundle)
+    shutil.rmtree(bundle)
 
 
 def seed_match(requested, matched, hit, expected):
     trial.require(hit == "true" and requested == matched == expected, "no exact current plugin seed; trial is ineligible")
 
 
-def restored_seed(path, requested, matched, hit, expected):
+def intact_go_object(cache, entry):
+    if (entry.parent.parent != cache or entry.parent.name != entry.name[:2] or
+            not re.fullmatch(r"[a-f0-9]{64}-a", entry.name)):
+        return False
+    with entry.open("rb") as source:
+        record = source.read(176)
+    match = re.fullmatch(rb"v1 ([a-f0-9]{64}) ([a-f0-9]{64}) +([0-9]+) +[0-9]+\n", record)
+    if len(record) != 175 or not match or match[1].decode() != entry.name[:-2]:
+        return False
+    digest = match[2].decode()
+    data = cache / digest[:2] / (digest + "-d")
+    if data.parent.is_symlink() or data.is_symlink() or not data.is_file() or data.stat().st_size != int(match[3]):
+        return False
+    with data.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest() == digest
+
+
+def require_usable_seed(path):
+    usable = False
+    for entry in regular_entries(path):
+        usable = usable or intact_go_object(path, entry)
+    trial.require(usable, "plugin seed contains no intact Go action/data pair")
+
+
+def stage_seed(path, bundle, requested, matched, hit, expected):
     seed_match(requested, matched, hit, expected)
-    trial.require(path.is_dir(), "restored plugin seed directory missing")
-    entries = 0
-    for base, dirs, files in path.walk(follow_symlinks=False):
-        for name in dirs:
-            trial.require(not (base / name).is_symlink(), "unsafe symlink in plugin seed")
-        for name in files:
-            trial.require(stat.S_ISREG((base / name).lstat().st_mode), "unsafe file in plugin seed")
-            entries += bool(re.fullmatch(r"[a-f0-9]{64}-[ad]", name))
-    trial.require(entries, "restored plugin seed contains no Go cache objects")
-
-
-def stage_seed(path, temp, requested, matched, hit, expected):
-    restored_seed(path, requested, matched, hit, expected)
-    staging = Path(tempfile.mkdtemp(prefix="gateway-plugin-seed-", dir=temp))
-    try:
-        path.rename(staging / "go-build")
-    except OSError:
-        staging.rmdir()
-        raise
-    return staging / "go-build"
+    require_usable_seed(path)
+    staged = bundle / "go-build"
+    trial.require(not os.path.lexists(staged), "would clobber a staged plugin seed")
+    path.rename(staged)
+    return staged
 
 
 def owned_seed(raw, temp):
     path = checked_path(raw)
-    trial.require(path.name == "go-build" and path.parent.parent == temp and
-                  re.fullmatch(r"gateway-plugin-seed-[a-z0-9_]+", path.parent.name), "not a trial-owned plugin seed")
+    trial.require(path.name == "go-build", "not a trial-owned plugin seed")
+    owned_bundle(str(path.parent), temp)
     return path
 
 
@@ -76,10 +135,6 @@ def verify_source(root, candidate):
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
     status = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=root)
     trial.require(head == candidate and not status, "package source is not the clean pinned candidate")
-
-
-def remove_seed(raw, temp):
-    shutil.rmtree(owned_seed(raw, temp).parent)
 
 
 def package_environment(env, arm, temp, expected_key):
@@ -90,7 +145,7 @@ def package_environment(env, arm, temp, expected_key):
     else:
         trial.require(key == expected_key and bool(path), "treatment has no exact staged plugin seed")
         location = owned_seed(path, temp)
-        trial.require(location.is_dir() and any(location.iterdir()), "staged plugin seed missing")
+        require_usable_seed(location)
         package_env["GOCACHE"] = path
     return package_env, key or None
 
@@ -137,25 +192,30 @@ def main(mode):
     arm = trial.cache_arm(run["ref"])
     trial.require(arm is not None, "not an active cache proof ref")
     temp = checked_path(env["RUNNER_TEMP"])
-    plugin = cache_keys(datetime.now(timezone.utc))[0]
-    if mode in ("resolve", "stage"):
-        trial.require(mode == "resolve" or arm == "b", "control may not restore a plugin seed")
-        home = checked_path(env["HOME"])
-        go_cache = subprocess.check_output(["go", "env", "GOCACHE"], text=True).strip()
-        path = writer_path(go_cache, home, temp)
-        if mode == "resolve":
-            empty_writer(path)
-            step_output(path=path, key=plugin)
+    if mode in ("cleanup", "resume", "stage", "preserve"):
+        path = writer_path(env["WRITER_PATH"], checked_path(env["HOME"]), temp)
+        if mode == "preserve":
+            preserve_writer(path, temp, lambda bundle: step_output(path=bundle))
+            return
+        bundle = owned_bundle(env["CACHE_BUNDLE"], temp)
+        if mode == "resume":
+            resume_writer(path, bundle)
+        elif mode == "cleanup":
+            cleanup_bundle(path, bundle)
         else:
-            trial.require(str(path) == env["WRITER_PATH"], "Go cache writer path changed during restore")
-            staged = stage_seed(path, temp, env["PRIMARY_KEY"], env["MATCHED_KEY"], env["EXACT_HIT"], plugin)
-            step_output(path=staged, key=plugin)
+            trial.require(arm == "b", "control may not stage a plugin seed")
+            staged = stage_seed(path, bundle, env["PRIMARY_KEY"], env["MATCHED_KEY"], env["EXACT_HIT"], trial.PLUGIN_SEED_KEY)
+            step_output(path=staged, key=trial.PLUGIN_SEED_KEY)
+        return
+    plugin = plugin_key(datetime.now(timezone.utc))
+    if mode == "resolve":
+        go_cache = subprocess.check_output(["go", "env", "GOCACHE"], text=True).strip()
+        path = writer_path(go_cache, checked_path(env["HOME"]), temp)
+        step_output(path=path, key=plugin)
     elif mode == "lookup":
         seed_match(env["PRIMARY_KEY"], env["MATCHED_KEY"], env["EXACT_HIT"], plugin)
     elif mode == "build":
         build(Path.cwd(), temp, run, env, plugin)
-    elif mode == "cleanup":
-        remove_seed(env["STAGED_SEED"], temp)
     else:
         raise ValueError("unknown cache trial mode")
 

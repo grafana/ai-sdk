@@ -11,7 +11,8 @@ import tempfile
 CANDIDATE = "9db9c062314c9ec5ce77460d62f057cf0094cf24"
 CACHE_CANDIDATE = "f930fb5e8b54de282f6ace228408bc2a208f21de"
 CACHE_GO = "go1.27.5"
-PLUGIN_SEED_PREFIX = f"Linux-X64-{CACHE_GO}-ubuntu26-build-v3-plugin-"
+CACHE_WEEK = "2026-W51"
+PLUGIN_SEED_KEY = f"Linux-X64-{CACHE_GO}-ubuntu26-build-v3-plugin-{CACHE_WEEK}"
 PROOF_REF = r"refs/heads/nrbrd/gateway-ci-ab-9db9c062/p0[1-5]-([ab])"
 CACHE_REF = r"refs/heads/nrbrd/gateway-ci-cache-f930fb5e/p01-([ab])"
 GRAFANA_IMAGE = "grafana/grafana:nightly@sha256:5d4bd69f298a7d45b3e14e93d65cd4636cc77619eea120bc1d065662c1b1ceb3"
@@ -240,9 +241,7 @@ def package_inputs(package, run, backend):
     if arm == "a":
         require(seed is None, "control package unexpectedly used a plugin seed")
     else:
-        require(arm == "b" and isinstance(seed, str) and
-                re.fullmatch(re.escape(PLUGIN_SEED_PREFIX) + r"[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])", seed),
-                "treatment package has the wrong plugin seed")
+        require(arm == "b" and seed == PLUGIN_SEED_KEY, "treatment package has the wrong plugin seed")
 
 
 def validate(report, lane, expected, run):
