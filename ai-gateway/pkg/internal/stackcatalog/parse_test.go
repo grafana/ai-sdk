@@ -64,7 +64,7 @@ func TestParse_NativeDefaultCountsAsUnset(t *testing.T) {
 
 func testEndpoints(t *testing.T) outbound.CustomEndpoints {
 	t.Helper()
-	endpoints, err := outbound.ParseCustomEndpoints("https://anthropic-proxy.example.com,https://llm.example.com/v1,http://10.20.0.5:8080")
+	endpoints, err := outbound.ParseCustomEndpoints("https://anthropic-proxy.example.com,https://llm.example.com/v1,http://10.20.0.5:8080,http://127.0.0.1:8080")
 	require.NoError(t, err)
 	return endpoints
 }
@@ -72,8 +72,8 @@ func testEndpoints(t *testing.T) outbound.CustomEndpoints {
 func TestParse_ListedEndpoints(t *testing.T) {
 	spec := testSpec()
 	spec.Providers["anthropic"] = v1alpha1.Provider{Type: "anthropic", BaseURL: pointer("HTTPS://Anthropic-Proxy.example.com/team")}
-	spec.Providers["local"] = v1alpha1.Provider{Type: "openai-compatible", BaseURL: pointer("https://llm.example.com/v1/"), ProviderName: pointer("acme"), SupportsStructuredOutputs: pointer(true), UseMaxCompletionTokens: pointer(true)}
-	spec.Providers["openai"] = v1alpha1.Provider{Type: "openai", BaseURL: pointer("http://10.20.0.5:8080/v1")}
+	spec.Providers["local"] = v1alpha1.Provider{Type: "openai-compatible", BaseURL: pointer("http://10.20.0.5:8080/v1"), ProviderName: pointer("acme"), SupportsStructuredOutputs: pointer(true), UseMaxCompletionTokens: pointer(true)}
+	spec.Providers["openai"] = v1alpha1.Provider{Type: "openai", BaseURL: pointer("https://llm.example.com/v1/")}
 	model := spec.Models["balanced"]
 	model.Fallback = append(model.Fallback, v1alpha1.Target{Provider: "local", Model: "llama"})
 	spec.Models["balanced"] = model
@@ -81,15 +81,16 @@ func TestParse_ListedEndpoints(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]config.Provider{
 		"anthropic": {Type: "anthropic", BaseURL: "https://Anthropic-Proxy.example.com/team"},
-		"local":     {Type: "openai-compatible", BaseURL: "https://llm.example.com/v1/", ProviderName: "acme", SupportsStructuredOutputs: true, UseMaxCompletionTokens: true},
-		"openai":    {Type: "openai", BaseURL: "http://10.20.0.5:8080/v1"},
+		"local":     {Type: "openai-compatible", BaseURL: "http://10.20.0.5:8080/v1", ProviderName: "acme", SupportsStructuredOutputs: true, UseMaxCompletionTokens: true},
+		"openai":    {Type: "openai", BaseURL: "https://llm.example.com/v1/"},
 	}, file.Providers)
 }
 
 func TestParse_RefusesEndpoints(t *testing.T) {
 	const (
-		form     = "modelcatalog: providers.openai.baseURL must be an absolute URL without userinfo, query, fragment, dot segments or encoded separators"
-		unlisted = "modelcatalog: providers.openai.baseURL is not a listed custom endpoint"
+		form      = "modelcatalog: providers.openai.baseURL must be an absolute URL without userinfo, query, fragment, dot segments or encoded separators"
+		unlisted  = "modelcatalog: providers.openai.baseURL is not a listed custom endpoint"
+		httpsOnly = "modelcatalog: providers.openai.baseURL must use HTTPS for native OpenAI"
 	)
 	for raw, want := range map[string]string{
 		"ftp://llm.example.com":                       form,
@@ -104,6 +105,8 @@ func TestParse_RefusesEndpoints(t *testing.T) {
 		"https://private-llm.example.com/v1":          unlisted,
 		"https://llm.example.com/v10":                 unlisted,
 		"http://llm.example.com/v1":                   unlisted,
+		"http://10.20.0.5:8080/v1":                    httpsOnly,
+		"http://127.0.0.1:8080/v1":                    httpsOnly,
 		"https://llm.example.com:443/v1":              unlisted,
 		"https://10.20.0.5:8080":                      unlisted,
 		"https://api.openai.com/v2":                   unlisted,

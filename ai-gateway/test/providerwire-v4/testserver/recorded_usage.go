@@ -23,8 +23,8 @@ import (
 	anthropicprovider "github.com/grafana/ai-sdk/providers/anthropic"
 	bedrockprovider "github.com/grafana/ai-sdk/providers/bedrock"
 	openaiprovider "github.com/grafana/ai-sdk/providers/openai"
-	openaisdk "github.com/openai/openai-go/v3"
-	openaioption "github.com/openai/openai-go/v3/option"
+	openaisdk "github.com/openai/openai-go/v4"
+	openaioption "github.com/openai/openai-go/v4/option"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -125,7 +125,11 @@ func registerRecordedUsage(mux *http.ServeMux, root string) (func(), error) {
 		}
 		var mu sync.Mutex
 		var requests []recordedNativeRequest
-		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := httptest.NewServer
+		if fixture.family != familyAnthropic && fixture.family != familyBedrock {
+			start = httptest.NewTLSServer
+		}
+		backend := start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, err := io.ReadAll(io.LimitReader(r.Body, (4<<20)+1))
 			if err != nil || len(body) > 4<<20 {
 				http.Error(w, "invalid native request", http.StatusBadRequest)
@@ -162,7 +166,7 @@ func registerRecordedUsage(mux *http.ServeMux, root string) (func(), error) {
 				bedrockprovider.WithCredentials(credentials.NewStaticCredentialsProvider("AKID-test", "secret-test", "")),
 			)
 		default:
-			model = openaiprovider.NewResponsesWithClient(openaisdk.NewClient(openaioption.WithAPIKey("test-api-key"), openaioption.WithBaseURL(backend.URL+"/v1"), openaioption.WithMaxRetries(0)), config.Model)
+			model = openaiprovider.NewResponsesWithClient(openaisdk.NewClient(openaioption.WithAPIKey("test-api-key"), openaioption.WithBaseURL(backend.URL+"/v1"), openaioption.WithHTTPClient(backend.Client()), openaioption.WithMaxRetries(0)), config.Model)
 		}
 		entries = append(entries, catalog.StaticEntry{Info: catalog.ModelInfo{ID: fixture.name}, Model: model})
 		mux.HandleFunc("GET /recorded-usage/"+fixture.name+"/requests", func(w http.ResponseWriter, _ *http.Request) {

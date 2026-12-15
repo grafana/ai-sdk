@@ -491,12 +491,13 @@ returns no key and revoking does nothing. Where issuance is unavailable, use
 a manually provisioned Grafana service account instead.
 
 In Cloud, the Gateway deployment must configure `grafana_com_api_url`
-(`GF_PLUGIN_GRAFANA_COM_API_URL`, HTTPS base URL including `/api`) and
-`grafana_com_api_token` (`GF_PLUGIN_GRAFANA_COM_API_TOKEN`, read-only instance
-lookup credential). The lookup must return an HTTPS stack URL. The Gateway
-also needs `GF_API_ACCESS_TOKEN_EXCHANGE_URL` and
-`GF_API_ACCESS_CAP_TOKEN` with exchange audience `grafana`. Without this
-configuration, key management returns `501 unsupported`.
+(`GF_PLUGIN_GRAFANA_COM_API_URL`, an HTTPS base URL or an in-cluster HTTP proxy
+URL, including `/api`) and `grafana_com_api_token`
+(`GF_PLUGIN_GRAFANA_COM_API_TOKEN`, read-only instance lookup credential).
+The lookup must return an HTTPS stack URL. The Gateway also needs
+`GF_API_ACCESS_TOKEN_EXCHANGE_URL` and `GF_API_ACCESS_CAP_TOKEN` with exchange
+audience `grafana`. Without this configuration, key management returns
+`501 unsupported`.
 
 The issuer needs unscoped `serviceaccounts:create`, plus
 `serviceaccounts:read` and `serviceaccounts:write` scoped to `serviceaccounts:*`, `users.roles:read` on
