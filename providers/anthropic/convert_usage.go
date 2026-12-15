@@ -108,10 +108,11 @@ var usageIterationFields = map[string]struct{}{
 	"output_tokens":               {},
 	"cache_creation_input_tokens": {},
 	"cache_read_input_tokens":     {},
+	"cache_creation":              {},
 }
 
 // filterUsageIterations keeps the iteration fields upstream's response schema
-// declares and drops the rest, such as the nested cache_creation breakdown.
+// declares and drops the rest.
 func filterUsageIterations(raw json.RawMessage) (json.RawMessage, error) {
 	var iterations []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &iterations); err != nil {
