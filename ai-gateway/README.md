@@ -401,6 +401,12 @@ endpoints the operator lists:
 custom_endpoints = https://llm.corp.example/v1, https://eu.anthropic-proxy.example
 ```
 
+Native OpenAI (`type: openai`) requires HTTPS, even if an HTTP URL matches
+the list or points to loopback. Before upgrading, migrate native OpenAI endpoints
+in the operator catalog, saved catalogs and BYOK requests to HTTPS with a
+certificate trusted by the Gateway. Update the allowlist for saved catalogs and
+BYOK. Other providers retain their existing endpoint rules.
+
 - An endpoint matches an entry with the same scheme, host and port, and the
   same path or one below it: `https://llm.corp.example/v1/team` matches the
   first entry; `.../v10`, `http://...` and `...:8443/v1` don't. There are no

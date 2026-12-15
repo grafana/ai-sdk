@@ -2,7 +2,7 @@ package openai
 
 import (
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 )
 
 // convertUsage maps Responses usage to provider.Usage. Input tokens are split
