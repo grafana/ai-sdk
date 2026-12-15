@@ -9,7 +9,7 @@ import (
 
 	"github.com/grafana/ai-sdk/internal/streamerror"
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 )
 
 func lateOpenAIStreamEventError(event responses.ResponseStreamEventUnion, requestBody responses.ResponseNewParams, response *http.Response) (*provider.APICallError, bool) {

@@ -14,7 +14,7 @@ import (
 
 	"github.com/grafana/ai-sdk/internal/streamrecover"
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -91,7 +91,7 @@ func panicStreamModel(body io.ReadCloser, opts ...Option) provider.LanguageModel
 	client := &http.Client{Transport: panicRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: body, Request: req}, nil
 	})}
-	opts = append(opts, WithRequestOptions(option.WithBaseURL("http://provider.invalid/v1/"), option.WithHTTPClient(client), option.WithMaxRetries(0)))
+	opts = append(opts, WithRequestOptions(option.WithBaseURL("https://provider.invalid/v1/"), option.WithHTTPClient(client), option.WithMaxRetries(0)))
 	return NewResponses("key", "gpt-4o", opts...)
 }
 

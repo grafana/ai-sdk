@@ -174,9 +174,22 @@ When usage contains one or more `message` or `compaction` iterations and no `fal
 
 ### Requirement: Unary raw usage iterations keep declared fields
 
-Unary `Usage.Raw` and `ProviderMetadata.anthropic.usage` SHALL retain only `type`, `model`, `input_tokens`, `output_tokens`, `cache_creation_input_tokens` and `cache_read_input_tokens` for each usage iteration. They SHALL preserve iteration order, absent and null fields, and all top-level usage fields. The projection SHALL NOT change the raw response body or normalized token counts.
+Unary `Usage.Raw` and `ProviderMetadata.anthropic.usage` SHALL retain only `type`, `model`, `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` and `cache_creation` for each usage iteration. They SHALL preserve iteration order, absent and null fields, the provider's `cache_creation` value and all top-level usage fields. The projection SHALL NOT change the raw response body or normalized token counts.
 
 #### Scenario: Nested cache creation breakdown
 - **WHEN** a unary response includes `cache_creation` both at the top level of usage and within an iteration
-- **THEN** both raw usage views SHALL keep the top-level breakdown and omit the per-iteration breakdown
+- **THEN** both raw usage views SHALL keep the top-level and per-iteration breakdowns
 - **AND** the original response body SHALL keep both breakdowns
+
+### Requirement: Iteration cache-write split in provider metadata
+
+For each usage iteration in generate and stream results, `ProviderMetadata.anthropic.iterations` SHALL include `cacheCreation` with `ephemeral5mInputTokens` and `ephemeral1hInputTokens` from the iteration's `cache_creation` object when at least one counter is nonzero. A counter SHALL be included only when present and non-null. The provider SHALL omit `cacheCreation` when the breakdown is missing, null, not an object, all zero, or has a counter that is not a non-negative safe integer. The split SHALL NOT change `cacheCreationInputTokens` or normalized token counts.
+
+#### Scenario: Advisor one-hour cache write
+- **WHEN** an `advisor_message` iteration reports `cache_creation` with `ephemeral_5m_input_tokens` 0 and `ephemeral_1h_input_tokens` 11802
+- **THEN** its metadata iteration SHALL contain `cacheCreation` with `ephemeral5mInputTokens` 0 and `ephemeral1hInputTokens` 11802
+- **AND** the normalized executor usage SHALL be unchanged
+
+#### Scenario: Unusable breakdown
+- **WHEN** an iteration's `cache_creation` is all zero, null, or contains a string, negative or fractional counter
+- **THEN** its metadata iteration SHALL NOT contain `cacheCreation`

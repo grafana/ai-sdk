@@ -20,7 +20,7 @@ import (
 
 const codingAgentKeysPath = "/coding-agent-keys"
 
-func newCodingAgentIssuer(mode gatewayauth.AccessMode, env config.LookupEnv) codingagentkeys.Issuer {
+func newCodingAgentIssuer(mode gatewayauth.AccessMode, env config.LookupEnv, logger *slog.Logger) codingagentkeys.Issuer {
 	client := codingagentkeys.NewHTTPClient()
 	switch mode {
 	case gatewayauth.AccessModeSelfHosted:
@@ -32,10 +32,14 @@ func newCodingAgentIssuer(mode gatewayauth.AccessMode, env config.LookupEnv) cod
 	case gatewayauth.AccessModeCloud:
 		root, _ := env(config.SettingName("grafana_com_api_url"))
 		token, _ := env(config.SettingName("grafana_com_api_token"))
-		return codingagentkeys.CloudIssuer(root, token, authn.TokenExchangeConfig{
+		issuer, err := codingagentkeys.CloudIssuer(root, token, authn.TokenExchangeConfig{
 			TokenExchangeURL: apiAccessEnv(env, pluginauth.EnvVarAPIAccessTokenExchangeURL),
 			Token:            apiAccessEnv(env, pluginauth.EnvVarAPIAccessCAPToken),
 		}, client)
+		if err != nil {
+			logger.Warn("cloud coding-agent key issuance unavailable", "reason", err.Error())
+		}
+		return issuer
 	}
 	return nil
 }
