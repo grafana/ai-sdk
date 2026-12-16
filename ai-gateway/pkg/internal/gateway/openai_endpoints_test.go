@@ -183,7 +183,9 @@ data: {"type":"response.output_item.done","sequence_number":2,"output_index":0,"
 			verify: func(t *testing.T, body string) {
 				t.Helper()
 				assert.Contains(t, body, `"delta":"hello"`)
-				assert.NotContains(t, body, "event: response.incomplete")
+				assert.NotContains(t, body, "event: response.incomplete\n")
+				assert.NotContains(t, body, "event: response.completed\n")
+				assert.Equal(t, 1, strings.Count(body, "event: response.failed\n"))
 				frames := strings.Split(strings.TrimSpace(body), "\n\n")
 				last := frames[len(frames)-1]
 				prefix := "event: response.failed\ndata: "
@@ -209,9 +211,27 @@ data: {"type":"response.output_item.done","sequence_number":2,"output_index":0,"
 			verify: func(t *testing.T, body string) {
 				t.Helper()
 				assert.Contains(t, body, `"delta":"hello"`)
-				assert.Contains(t, body, `"code":"provider_error"`)
-				assert.NotContains(t, body, `"nativeError"`)
-				assert.NotContains(t, body, `"429"`)
+				var failures []map[string]json.RawMessage
+				for _, frame := range strings.Split(strings.TrimSpace(body), "\n\n") {
+					data, found := strings.CutPrefix(frame, "data: ")
+					if !found || data == "[DONE]" {
+						continue
+					}
+					var event struct {
+						Type  string
+						Error map[string]json.RawMessage
+					}
+					require.NoError(t, json.Unmarshal([]byte(data), &event))
+					if event.Type == "error" {
+						failures = append(failures, event.Error)
+					}
+				}
+				require.Len(t, failures, 1)
+				err := failures[0]
+				assert.JSONEq(t, `"provider_error"`, string(err["code"]))
+				assert.JSONEq(t, `false`, string(err["retryable"]))
+				assert.NotContains(t, err, "statusCode")
+				assert.NotContains(t, string(err["data"]), `"nativeError"`)
 			},
 		},
 	} {
