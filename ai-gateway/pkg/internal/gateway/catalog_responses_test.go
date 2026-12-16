@@ -38,7 +38,7 @@ func TestCatalogResponses_ParentAccessAndErrors(t *testing.T) {
 		}, status: 500, envelope: true, unread: true},
 		{name: "refused catalog caller", caller: bodyRefusedCaller, parent: parent, status: 403, envelope: true, unread: true},
 		{name: "refused namespace caller", caller: bodyRefusedCaller, path: "/v1/responses", status: 403, envelope: true, unread: true},
-		{name: "namespace cloud user requires BYOK", caller: bodyBYOKCaller, path: "/v1/responses", status: 400, envelope: true},
+		{name: "cloud namespace rejects unqualified selector", caller: bodyBYOKCaller, path: "/v1/responses", status: 400, envelope: true},
 		{name: "missing decrypted key", caller: bodyBYOKCaller, parent: func() *resource.RouteRequestInfo {
 			info := parent()
 			info.DecryptedSecureValues = nil

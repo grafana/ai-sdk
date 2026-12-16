@@ -65,6 +65,15 @@ func TestMapRequest_Accepted(t *testing.T) {
 				{Role: provider.RoleTool, Content: []provider.ContentPart{provider.ToolResultPart("c1", "weather", &provider.ToolResultOutput{Type: provider.ToolOutputText, Text: "ab"})}},
 			}, r.options.Prompt)
 		}},
+		{"minimum token limit", body(`,"max_output_tokens":1`), func(t *testing.T, r mappedRequest) {
+			assert.Equal(t, ptr(1), r.options.MaxOutputTokens)
+		}},
+		{"maximum token limit", body(`,"max_output_tokens":2147483647`), func(t *testing.T, r mappedRequest) {
+			assert.Equal(t, ptr(2147483647), r.options.MaxOutputTokens)
+		}},
+		{"null token limit", body(`,"max_output_tokens":null`), func(t *testing.T, r mappedRequest) {
+			assert.Nil(t, r.options.MaxOutputTokens)
+		}},
 		{"sampling and token limit", body(`,"max_output_tokens":256,"temperature":0.5,"top_p":0.9`), func(t *testing.T, r mappedRequest) {
 			assert.Equal(t, 256, *r.options.MaxOutputTokens)
 			assert.Equal(t, 0.5, *r.options.Temperature)
@@ -115,6 +124,8 @@ func TestMapRequest_Refused(t *testing.T) {
 		`{"model":"alias","store":false,"input":[{"type":"item_reference","id":"item_1"}]}`,
 		body(`,"store":true`),
 		body(`,"max_output_tokens":0`),
+		body(`,"max_output_tokens":2147483648`),
+		body(`,"max_output_tokens":0.5`),
 		body(`,"temperature":3`),
 		body(`,"top_p":-0.1`),
 		`{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://a/b.png","detail":"sharp"}]}]}`,

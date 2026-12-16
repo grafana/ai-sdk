@@ -13,6 +13,7 @@ The codec SHALL accept a `POST /v1/responses` JSON body with only these fields: 
 - **THEN** the codec SHALL respond `400` with the fixed `invalid_request` document and SHALL NOT call a provider
 
 #### Scenario: Output token limit
-- **WHEN** a request specifies `max_output_tokens`
-- **THEN** the codec SHALL pass an integer between 1 and 2147483647 inclusive in the provider call options
-- **AND** an out-of-range integer SHALL receive the fixed `400` error document with a null `param`, without a provider call
+- **WHEN** a request supplies `max_output_tokens` as an integer between 1 and 2147483647 inclusive
+- **THEN** the codec SHALL pass the same limit in the provider call options
+- **AND** the codec SHALL leave the override unset when the field is omitted or `null`
+- **AND** an out-of-range integer or a non-integer value other than `null` SHALL receive the fixed `400` error document with a null `param`, without a provider call

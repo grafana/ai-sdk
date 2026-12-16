@@ -50,12 +50,17 @@ func TestResponses_OfficialGoClientThroughTheHost(t *testing.T) {
 			}
 
 			before, otherBefore := route.provider.requests.Load(), route.otherProvider.requests.Load()
+			observations := func() int {
+				return strings.Count(h.logs.String(), `"msg":"http request completed","route":"`+route.label+`"`)
+			}
+			observed := observations()
 			got, err := client.Responses.New(t.Context(), params)
 			require.NoError(t, err)
 			assert.Equal(t, "completed", string(got.Status))
 			assert.Equal(t, "hello", got.OutputText())
 			require.Equal(t, before+1, route.provider.requests.Load())
 			assert.Equal(t, otherBefore, route.otherProvider.requests.Load())
+			assert.Equal(t, observed+1, observations())
 
 			stream := client.Responses.NewStreaming(t.Context(), params)
 			var text string
@@ -91,7 +96,7 @@ func TestResponses_OfficialGoClientThroughTheHost(t *testing.T) {
 				assert.NotContains(t, value, token)
 				assert.NotContains(t, value, headerSentinel)
 			}
-			assert.Contains(t, h.logs.String(), `"route":"`+route.label+`"`)
+			assert.Equal(t, observed+2, observations())
 
 			_, err = client.Responses.New(t.Context(), responses.ResponseNewParams{Model: route.model, Input: params.Input})
 			var apiErr *openai.Error
@@ -178,6 +183,13 @@ func checkResponsesRefusals(t *testing.T, h *harness, url, model, otherModel str
 			assert.Equal(t, http.StatusMethodNotAllowed, response.StatusCode)
 			assert.Equal(t, http.MethodPost, response.Header.Get("Allow"))
 			assert.NotContains(t, response.Header.Get("Content-Type"), "application/json")
+			body, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
+			if method == http.MethodHead {
+				assert.Empty(t, body)
+			} else {
+				assert.Equal(t, "Method Not Allowed\n", string(body))
+			}
 			assert.Equal(t, decisions, accessDecisions(), "wrong method must not invoke access policy")
 			checkNoAttempts(t)
 		})
@@ -258,7 +270,9 @@ func TestResponses_ToolCallAndContinuation(t *testing.T) {
 	stream := client.Responses.NewStreaming(t.Context(), first)
 	var arguments string
 	var call responses.ResponseFunctionToolCall
+	var events []string
 	for stream.Next() {
+		events = append(events, stream.Current().Type)
 		switch event := stream.Current().AsAny().(type) {
 		case responses.ResponseFunctionCallArgumentsDeltaEvent:
 			arguments += event.Delta
@@ -271,10 +285,11 @@ func TestResponses_ToolCallAndContinuation(t *testing.T) {
 		}
 	}
 	require.NoError(t, stream.Err())
+	assertResponsesCompleted(t, events)
 	assert.JSONEq(t, `{"city":"Oslo"}`, arguments)
 	assert.Equal(t, "lookup", call.Name)
 	assert.JSONEq(t, `{"city":"Oslo"}`, call.Arguments)
-	require.NotEmpty(t, call.CallID)
+	require.Equal(t, "toolu_1", call.CallID)
 
 	callOutput := responses.ResponseInputItemParamOfFunctionCallOutput("sunny, 21C")
 	callOutput.OfFunctionCallOutput.CallID = openai.String(call.CallID)
@@ -292,7 +307,9 @@ func TestResponses_ToolCallAndContinuation(t *testing.T) {
 	var text string
 	var completed *responses.Response
 	continued := client.Responses.NewStreaming(t.Context(), second)
+	events = events[:0]
 	for continued.Next() {
+		events = append(events, continued.Current().Type)
 		switch event := continued.Current().AsAny().(type) {
 		case responses.ResponseTextDeltaEvent:
 			text += event.Delta
@@ -301,6 +318,7 @@ func TestResponses_ToolCallAndContinuation(t *testing.T) {
 		}
 	}
 	require.NoError(t, continued.Err())
+	assertResponsesCompleted(t, events)
 	require.NotNil(t, completed)
 	assert.Equal(t, "firstsecond", text)
 	assert.Equal(t, text, completed.OutputText())
@@ -323,6 +341,15 @@ func TestResponses_ToolCallAndContinuation(t *testing.T) {
 	require.Len(t, followup.Messages[2].Content, 1)
 	assert.JSONEq(t, fmt.Sprintf(`{"type":"tool_use","id":%q,"name":"lookup","input":{"city":"Oslo"}}`, call.CallID), string(followup.Messages[1].Content[0]))
 	assert.JSONEq(t, fmt.Sprintf(`{"type":"tool_result","tool_use_id":%q,"content":[{"type":"text","text":"sunny, 21C"}]}`, call.CallID), string(followup.Messages[2].Content[0]))
+}
+
+func assertResponsesCompleted(t *testing.T, events []string) {
+	t.Helper()
+	require.NotEmpty(t, events)
+	assert.Equal(t, "response.completed", events[len(events)-1])
+	for _, event := range events[:len(events)-1] {
+		assert.NotContains(t, []string{"response.completed", "response.failed", "response.incomplete"}, event)
+	}
 }
 
 func TestResponses_RouteDeadlineEndsTheModelCall(t *testing.T) {
