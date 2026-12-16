@@ -463,6 +463,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 	// rather than the caller's, so emit has to watch it to release a run those
 	// timeouts abort.
 	r.ctxDone = ctx.Done()
+	cancelOnSourceTimeout := opCancel
 	var transforms *streamTransforms
 	if len(cfg.transforms) > 0 {
 		streamCtx := ctx
@@ -471,12 +472,22 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		defer cancelSource()
 		transforms = newStreamTransforms(streamCtx, cancelSource, r, cfg)
 		r.transforms = transforms
+		cancelOnSourceTimeout = func() { transforms.sourceGate.Do(opCancel) }
+		defer transforms.cancelHooks()
 		defer func() {
+			if r.transforms != nil && transforms.stopped && !transforms.flushed {
+				r.endBeforeStep(ctx, cfg)
+			}
 			r.transforms = nil
-			if transforms.err != nil && streamCtx.Err() == nil {
+			if streamCtx.Err() != nil {
+				return
+			}
+			if transforms.err != nil {
 				r.totalUsage = aggregateUsage(r.steps)
 				r.emitStreamError(transforms.err, cfg.onError)
 				r.callOnChunk(cfg, StreamError{Error: transforms.err})
+			} else if len(r.steps) == 0 {
+				r.recordStreamError(ErrNoOutputGenerated)
 			}
 		}()
 	}
@@ -494,7 +505,9 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 	}
 
 	if cfg.toolCallConcurrency != nil && *cfg.toolCallConcurrency < 1 {
-		r.emitError(fmt.Errorf("aisdk: toolCallConcurrency must be >= 1, got %d", *cfg.toolCallConcurrency), cfg.onError)
+		err := fmt.Errorf("aisdk: toolCallConcurrency must be >= 1, got %d", *cfg.toolCallConcurrency)
+		r.recordStreamError(err)
+		r.emitError(err, cfg.onError)
 		return
 	}
 	if err := validateToolRoutes(cfg.tools, cfg.toolRoutes); err != nil {
@@ -739,7 +752,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		// this budget, matching upstream's shared AbortController semantics.
 		var stepTimer *time.Timer
 		if cfg.timeout.Step > 0 {
-			stepTimer = time.AfterFunc(cfg.timeout.Step, opCancel)
+			stepTimer = time.AfterFunc(cfg.timeout.Step, cancelOnSourceTimeout)
 		}
 
 		streamResult, err := retryWithExponentialBackoff(ctx, retryCfg, func() (*provider.StreamResult, error) {
@@ -767,7 +780,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		if transforms != nil {
 			transforms.projection = newTransformedStep()
 		}
-		step, outcome, err := r.processStep(ctx, stepNum, stepModel, streamResult, &stepCfg, providerResultTools, stepContext, currentMsgs, opCancel)
+		step, outcome, err := r.processStep(ctx, stepNum, stepModel, streamResult, &stepCfg, providerResultTools, stepContext, currentMsgs, cancelOnSourceTimeout)
 		if stepTimer != nil {
 			stepTimer.Stop()
 		}
@@ -865,13 +878,14 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 				r.mu.Unlock()
 			}
 
-			r.totalUsage = aggregateUsage(r.steps)
-
-			usage := r.totalUsage
-			finish := StreamFinish{FinishReason: recorded.FinishReason, TotalUsage: &usage}
-			if transforms != nil {
+			var finish StreamFinish
+			if transforms == nil {
+				r.totalUsage = aggregateUsage(r.steps)
+				usage := r.totalUsage
+				finish = StreamFinish{FinishReason: recorded.FinishReason, TotalUsage: &usage}
+			} else {
 				sourceUsage := transforms.sourceUsage
-				finish = StreamFinish{FinishReason: step.FinishReason, TotalUsage: &sourceUsage}
+				finish := StreamFinish{FinishReason: step.FinishReason, TotalUsage: &sourceUsage}
 				r.transformedFinish = transforms.finish(finish)
 				if r.transformedFinish == nil {
 					if transforms.ctx.Err() != nil {
@@ -1529,14 +1543,6 @@ loop:
 	}
 	if terminated && !completed {
 		step.FinishReason = provider.FinishReason{Unified: provider.FinishReasonError}
-		step.Content = buildContent(step.StepResult, step.toolOutcomes)
-		step.Response.Messages = ToResponseMessages(buildResponseContent(step.StepResult, step.toolOutcomes))
-		r.emit(StreamFinishStep{
-			Response:         &responseMeta,
-			Usage:            &step.Usage,
-			FinishReason:     step.FinishReason,
-			ProviderMetadata: step.ProviderMetadata,
-		})
 	}
 	var choiceViolation error
 	if completed && !providerFailed && ctx.Err() == nil {
@@ -1561,15 +1567,15 @@ loop:
 				return step, stepStreamOutcome{hasOutput: hasOutput}, err
 			}
 		}
-		if len(step.toolOutcomes) > 1 {
-			sortToolResultsByCall(step.ToolCalls, step.toolOutcomes, step.ToolResults)
+	}
+	if terminated || partialCompleted {
+		if r.transforms == nil {
+			if (completed || partialCompleted) && len(step.toolOutcomes) > 1 {
+				sortToolResultsByCall(step.ToolCalls, step.toolOutcomes, step.ToolResults)
+			}
+			step.Content = buildContent(step.StepResult, step.toolOutcomes)
+			step.Response.Messages = ToResponseMessages(buildResponseContent(step.StepResult, step.toolOutcomes))
 		}
-		step.Content = buildContent(step.StepResult, step.toolOutcomes)
-		// Populate Response.Messages with the next-call message tail
-		// (mirrors upstream result.response.messages). The same ordering
-		// is used by appendToolResults, so the orchestration loop and the
-		// surfaced field stay in lockstep.
-		step.Response.Messages = ToResponseMessages(buildResponseContent(step.StepResult, step.toolOutcomes))
 		r.emit(StreamFinishStep{
 			Response:         &responseMeta,
 			Usage:            &step.Usage,

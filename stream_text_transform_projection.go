@@ -12,8 +12,9 @@ import (
 
 type transformedStep struct {
 	stepDraft
-	started  bool
-	finished bool
+	started     bool
+	finished    bool
+	hasResponse bool
 
 	texts          map[string]*transformedBlock
 	reasoning      map[string]*transformedBlock
@@ -66,6 +67,7 @@ func (s *transformedStep) record(r *StreamTextResult, output Output, part TextSt
 		}
 		if p.Response != nil {
 			s.Response.ResponseMetadata = *p.Response
+			s.hasResponse = true
 		}
 	case StreamTextStart:
 		if output != nil && !s.outputStarted {
@@ -241,7 +243,7 @@ func (s *transformedStep) addToolOutcome(result ToolResult) {
 func (s *transformedStep) result(ctx context.Context, raw stepDraft, tools ToolSet) (StepResult, error) {
 	s.StepNumber, s.StepType, s.Model = raw.StepNumber, raw.StepType, raw.Model
 	s.Response.Headers = raw.Response.Headers
-	if s.Response.ResponseMetadata == (provider.ResponseMetadata{}) {
+	if !s.hasResponse {
 		s.Response.ResponseMetadata = raw.Response.ResponseMetadata
 	}
 	var text, reasoning strings.Builder

@@ -492,6 +492,13 @@ knownGaps:
       reasons, signatures and false flags, but never required denied or text
       content or presence-based metadata selection. Optional empty Go strings
       normalize absence where the domain API cannot distinguish it.
+  - id: transform-stop-before-model-step
+    surface: core-streamtext
+    status: intentional-deviation
+    description: Go does not record a synthetic model step when a transform
+      stops on the run-wide start before the first model call. The registered
+      reference can record emitted step parts but then errors when it tries
+      to attach the provider stream to the closed source.
   - id: ui-stream-defaults
     surface: core-streamtext
     status: documented-deviation

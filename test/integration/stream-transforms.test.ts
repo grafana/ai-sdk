@@ -55,6 +55,14 @@ describe("post-orchestration stream transforms", () => {
     expect(parts).toEqual([{ type: "step-start" }, { type: "text", state: "done", text: "checking " }]);
   });
 
+  it("retains a bare-stop prefix without manufacturing terminal events", async () => {
+    const response = await fetchScenario("stream-transform-bare-stop");
+    expect(response.status).toBe(200);
+    const { chunks, parts } = await assemble(response.body!);
+    expect(chunks.map(c => c.type)).toEqual(["start", "start-step", "text-start", "text-delta", "text-delta"]);
+    expect(parts).toEqual([{ type: "step-start" }, { type: "text", state: "streaming", text: "checking " }]);
+  });
+
   it("assembles the same content with the registered TypeScript SDK", async () => {
     const tools = {
       lookup: tool({ inputSchema: jsonSchema({ type: "object" }), execute: () => ({ status: "secret" }) }),

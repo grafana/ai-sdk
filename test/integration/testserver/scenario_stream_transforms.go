@@ -12,7 +12,8 @@ import (
 
 func init() {
 	registerScenario("stream-transforms", handleStreamTransforms)
-	registerScenario("stream-transform-stop", handleStreamTransformStop)
+	registerScenario("stream-transform-stop", handleStreamTransformStop(true))
+	registerScenario("stream-transform-bare-stop", handleStreamTransformStop(false))
 }
 
 type streamTransformModel struct{ localPreliminaryModel }
@@ -36,26 +37,30 @@ func (streamTransformModel) DoStream(context.Context, provider.CallOptions) (*pr
 	return &provider.StreamResult{Stream: stream}, nil
 }
 
-func handleStreamTransformStop(w http.ResponseWriter, r *http.Request) {
+func handleStreamTransformStop(sendFinish bool) http.HandlerFunc {
 	stop := func(opts aisdk.StreamTextTransformOptions) aisdk.StreamTextTransformer {
 		return aisdk.StreamTextTransformer{Transform: func(_ context.Context, part aisdk.TextStreamPart, emit func(aisdk.TextStreamPart)) error {
 			if delta, ok := part.(aisdk.StreamTextDelta); ok && delta.Text == "secret" {
 				opts.StopStream()
-				emit(aisdk.StreamTextEnd{ID: delta.ID})
-				reason := provider.FinishReason{Unified: provider.FinishReasonStop}
-				emit(aisdk.StreamFinishStep{FinishReason: reason})
-				emit(aisdk.StreamFinish{FinishReason: reason})
+				if sendFinish {
+					emit(aisdk.StreamTextEnd{ID: delta.ID})
+					reason := provider.FinishReason{Unified: provider.FinishReasonStop}
+					emit(aisdk.StreamFinishStep{FinishReason: reason})
+					emit(aisdk.StreamFinish{FinishReason: reason})
+				}
 				return nil
 			}
 			emit(part)
 			return nil
 		}}
 	}
-	result := aisdk.StreamText(r.Context(), streamTransformModel{},
-		aisdk.WithModelMessages(provider.UserText("Look up data.")), aisdk.WithStreamTransforms(stop),
-	)
-	if err := aisdk.WriteUIMessageStream(w, result); err != nil && r.Context().Err() == nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	return func(w http.ResponseWriter, r *http.Request) {
+		result := aisdk.StreamText(r.Context(), streamTransformModel{},
+			aisdk.WithModelMessages(provider.UserText("Look up data.")), aisdk.WithStreamTransforms(stop),
+		)
+		if err := aisdk.WriteUIMessageStream(w, result); err != nil && r.Context().Err() == nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	}
 }
 

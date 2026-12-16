@@ -57,8 +57,12 @@ A transform's stop request SHALL close source intake and cancel producers withou
 
 #### Scenario: The stopping transform supplies terminal parts
 
-- **WHEN** a transform stops the source and emits matching content and step boundaries and a final finish
+- **WHEN** a transform stops the source during an open model step and emits matching content and step boundaries and a final finish
 - **THEN** the stream and collected result reflect those boundaries and the finish without a second execution or synthetic finish
+#### Scenario: A transform stops before the first model call
+
+- **WHEN** a transform stops on the run-wide start before a model step opens
+- **THEN** no model step is recorded even if the transform emits step boundaries
 
 ### Requirement: Error and cancellation do not flush or replay
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 
 	"github.com/grafana/ai-sdk/provider"
 )
@@ -47,7 +48,10 @@ func WithStreamTransforms(transforms ...StreamTextTransform) StreamOption {
 
 type streamTransforms struct {
 	ctx          context.Context
+	hookCtx      context.Context
+	cancelHooks  context.CancelFunc
 	cancelSource context.CancelFunc
+	sourceGate   sync.Once
 	result       *StreamTextResult
 	output       Output
 	stages       []StreamTextTransformer
@@ -61,7 +65,8 @@ type streamTransforms struct {
 }
 
 func newStreamTransforms(ctx context.Context, cancelSource context.CancelFunc, r *StreamTextResult, cfg *streamConfig) *streamTransforms {
-	p := &streamTransforms{ctx: ctx, cancelSource: cancelSource, result: r, output: cfg.output}
+	hookCtx, cancelHooks := context.WithCancel(ctx)
+	p := &streamTransforms{ctx: ctx, hookCtx: hookCtx, cancelHooks: cancelHooks, cancelSource: cancelSource, result: r, output: cfg.output}
 	p.publish = func(part TextStreamPart) {
 		r.publish(part)
 		if cfg.onChunk != nil {
@@ -77,8 +82,10 @@ func newStreamTransforms(ctx context.Context, cancelSource context.CancelFunc, r
 	tools := make(ToolSet, len(cfg.tools))
 	maps.Copy(tools, cfg.tools)
 	options := StreamTextTransformOptions{Tools: tools, StopStream: func() {
-		p.stopped = true
-		cancelSource()
+		p.sourceGate.Do(func() {
+			p.stopped = true
+			cancelSource()
+		})
 	}}
 	for _, factory := range cfg.transforms {
 		if factory != nil {
@@ -100,7 +107,7 @@ func (p *streamTransforms) apply(index int, part TextStreamPart) {
 	}
 	for ; index < len(p.stages); index++ {
 		if apply := p.stages[index].Transform; apply != nil {
-			if err := apply(p.ctx, part, func(next TextStreamPart) { p.apply(index+1, next) }); err != nil {
+			if err := apply(p.hookCtx, part, func(next TextStreamPart) { p.apply(index+1, next) }); err != nil {
 				p.fail(fmt.Errorf("aisdk: stream transform %d: %w", index+1, err))
 			}
 			return
@@ -112,7 +119,8 @@ func (p *streamTransforms) apply(index int, part TextStreamPart) {
 func (p *streamTransforms) fail(err error) {
 	if p.err == nil {
 		p.err = err
-		p.cancelSource()
+		p.sourceGate.Do(p.cancelSource)
+		p.cancelHooks()
 	}
 }
 
@@ -126,7 +134,7 @@ func (p *streamTransforms) flush() {
 			return
 		}
 		if stage.Flush != nil {
-			if err := stage.Flush(p.ctx, func(part TextStreamPart) { p.apply(i+1, part) }); err != nil {
+			if err := stage.Flush(p.hookCtx, func(part TextStreamPart) { p.apply(i+1, part) }); err != nil {
 				p.fail(fmt.Errorf("aisdk: flushing stream transform %d: %w", i+1, err))
 			}
 		}
@@ -169,7 +177,7 @@ func (p *streamTransforms) endStep(raw stepDraft, outcome stepStreamOutcome, too
 	}
 	if step.finished {
 		result, err := step.result(p.ctx, raw, tools)
-		return result, true, err
+		return result, err == nil, err
 	}
 	if !p.stopped && p.ctx.Err() == nil && (outcome.completed || outcome.terminated || outcome.hasOutput) {
 		return StepResult{}, false, fmt.Errorf("%w: stream transform ended without a recorded step", ErrNoOutputGenerated)
