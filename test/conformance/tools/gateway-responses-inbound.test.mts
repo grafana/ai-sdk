@@ -11,7 +11,7 @@ import { discoverGatewayInventory, inboundPins, pinnedModule } from "./gateway-c
 import { inboundInventory } from "./gateway-inbound.mts";
 import { discoverMatrix } from "./gateway-matrix.mts";
 import { officialProfileRoot } from "./official-profile.mts";
-import { checkResponsesReplayRequest, checkResponsesRequestBody, continueResponses, recordedStructuredValidator, redactResponsesEvidence, redactResponsesReplay, responsesAPI, responsesNativeRequests, responsesRows } from "./gateway-responses-inbound.mts";
+import { checkResponsesReplayRequest, checkResponsesRequestBody, continueResponses, recordedStructuredValidator, redactResponsesEvidence, redactResponsesReplay, responsesAPI, responsesNativeRequests, responsesRows, responsesStrayErrors } from "./gateway-responses-inbound.mts";
 import { compareResponses, observeResponses, type ResponsesCapture } from "./gateway-responses-observation.mts";
 import { prepareResponsesReplayTLS, responsesTLSAgent } from "./gateway-responses-tls.mts";
 import { captureResponsesWire, responsesWireLimit } from "./gateway-responses-wire.mts";
@@ -269,6 +269,26 @@ test("structured replay requires the configured native format and synchronous va
 test("the independent Responses wire capture has a byte limit", async () => {
   const response = new Response(Buffer.alloc(responsesWireLimit + 1));
   await assert.rejects(captureResponsesWire(response), /exceeded the capture limit/);
+});
+
+test("stray Responses requests report counts without recording the URL", async t => {
+  const { tls } = await testTLS(t);
+  const replay = await startReplayServer("openai", undefined, undefined, tls);
+  const dispatcher = responsesTLSAgent(tls.cert);
+  const opaque = "stray-opaque-marker";
+  try {
+    const options = { method: "POST", dispatcher };
+    const response = await fetch(replay.url + `/v1/responses?opaque=${opaque}`, options);
+    assert.equal(response.status, 409);
+    await response.text();
+    assert.ok(replay.stray[0].includes(opaque));
+    const report = JSON.stringify({ rows: [{ errors: responsesStrayErrors(replay) }] });
+    assert.deepEqual(JSON.parse(report).rows[0].errors, ["unexpected native Responses requests outside replay turn: 1"]);
+    assert.ok(!report.includes(opaque), "stray diagnostics exposed the native URL");
+  } finally {
+    await dispatcher.destroy();
+    await replay.close();
+  }
 });
 
 test("native request rejects the caller role and a changed recorded body", async t => {

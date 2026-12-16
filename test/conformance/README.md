@@ -647,7 +647,8 @@ deployment, a Codex run, or live Responses access. Imported upstream fixtures
 and codec-level checks (including the length-named successful input) remain
 separate evidence.
 
-CI matches the exact registered IDs and per-row turn counts, and uploads
+CI matches the exact registered IDs, per-row turn counts, and recorded event
+order and fragments, and uploads
 `gateway-recorded-responses-<candidate-sha>-<attempt>`. Its `evidence.json`
 identifies the tested checkout, event, run and attempt, recorded-input digests,
 and the per-leg SDK invocation, sent-request, native, and refusal checks.

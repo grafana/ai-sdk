@@ -11,7 +11,7 @@ import { parseRequestSnapshots } from "./common.mts";
 import { discoverGatewayInventory, pinnedModule } from "./gateway-conformance.mts";
 import { readInventory, requiredFilter, verifyResponsesEvidence } from "./gateway-responses-ci.mts";
 import { redactResponsesEvidence, responsesNativeRequests } from "./gateway-responses-inbound.mts";
-import type { ResponsesCapture, ResponsesDriver, ResponsesLeg } from "./gateway-responses-observation.mts";
+import { compareResponses, observeResponses, type ResponsesCapture, type ResponsesDriver, type ResponsesLeg } from "./gateway-responses-observation.mts";
 import { replayInputFiles } from "./replay.mts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -159,6 +159,25 @@ test("required Responses evidence rejects partial, contradictory or incorrect re
       row.direct.captures = text.direct.captures;
       row.mounted.captures = text.mounted.captures;
     }, /differs from the recorded input/],
+    ["both SDK legs coalesce recorded argument fragments", ({ artifacts }) => {
+      const row = artifacts.find(row => row.result.scenario === "multi-tool-chain" && row.result.client === "openai-go")!;
+      const mutated = (["direct", "mounted"] as const).map(leg => {
+        const capture = row[leg].captures[0];
+        const index = capture.events.findIndex(event => event.type === "response.function_call_arguments.delta");
+        const [first, next] = capture.events.slice(index, index + 2);
+        assert.equal(first.type, "response.function_call_arguments.delta");
+        assert.equal(next.type, "response.function_call_arguments.delta");
+        assert.equal(first.item_id, next.item_id);
+        const delta = first.delta + next.delta;
+        capture.events = capture.events.toSpliced(index, 2, { ...first, delta })
+          .map((event, sequence_number) => ({ ...event, sequence_number }));
+        const [interim] = capture.interim;
+        capture.interim = capture.interim.toSpliced(0, 2, { ...interim, value: delta })
+          .map(event => ({ ...event, sequence: event.sequence > first.sequence_number ? event.sequence - 1 : event.sequence }));
+        return observeResponses(capture, "openai-go", leg);
+      });
+      compareResponses([mutated[1]], [mutated[0]]);
+    }, /SDK stream evidence differs from the recorded input/],
     ["different valid usage between legs", ({ artifacts }) => {
       const usage = artifacts[0].direct.captures[0].final.usage!;
       usage.input_tokens++;

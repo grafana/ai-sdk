@@ -191,16 +191,20 @@ export function checkResponsesReplayRequest(
   request: Pick<IncomingMessage, "method" | "url" | "headers">, body: Buffer, expectedBody: Body,
   { host, credential, caller }: { host: string; credential: string; caller: string },
 ) {
-  assert.equal(request.method, "POST");
-  assert.equal(request.url, nativePath);
-  assert.equal(request.headers.host, host);
+  assert.ok(request.method === "POST", "unexpected native Responses method");
+  assert.ok(request.url === nativePath, "unexpected native Responses path");
+  assert.ok(request.headers.host === host, "unexpected native Responses host");
   assert.equal(request.headers.authorization === `Bearer ${credential}`, true, "wrong replay credential role");
   assert.ok(!Object.values(request.headers).some(value => String(value).includes(caller)), "caller token reached native backend");
-  assert.equal(request.headers["content-type"]?.split(";", 1)[0], "application/json");
+  assert.ok(request.headers["content-type"]?.split(";", 1)[0] === "application/json", "unexpected native Responses content type");
   let actual: unknown;
   try { actual = JSON.parse(body.toString("utf8")); }
   catch { assert.fail("invalid native Responses JSON request"); }
   checkResponsesRequestBody(actual, expectedBody, "native Responses request body differs from the recorded snapshot");
+}
+
+export function responsesStrayErrors(replay: Pick<ReplayServer, "stray">) {
+  return replay.stray.length ? [`unexpected native Responses requests outside replay turn: ${replay.stray.length}`] : [];
 }
 
 type Refusal = { method: string; authenticated: boolean; status: number; allow?: string; parameter?: unknown };
@@ -396,7 +400,7 @@ export async function attemptResponses(
       if (!replay) continue;
       try { await replay.close(); }
       catch (error) { addRowErrors(execution, "cleanup", [safeError(error)]); }
-      addRowErrors(execution, "native-request", replay.stray);
+      addRowErrors(execution, "native-request", responsesStrayErrors(replay));
     }
   }
   return (finished: Execution<Stage>) => save(artifact, redactResponsesEvidence({ result: rowResult(row, finished), ...evidence }, opaqueReasoning));

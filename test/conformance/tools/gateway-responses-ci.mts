@@ -8,7 +8,7 @@ import type { ResponseStreamEvent } from "openai/resources/responses/responses";
 import { parseRequestSnapshots } from "./common.mts";
 import { pinnedModule, runGatewayConformance } from "./gateway-conformance.mts";
 import { redactResponsesEvidence, responsesNativeRequests } from "./gateway-responses-inbound.mts";
-import { observeResponses, recordedResponsesOutcome, type ResponsesCapture, type ResponsesLeg } from "./gateway-responses-observation.mts";
+import { observeResponses, recordedResponsesOutcome, recordedResponsesTrace, type ResponsesCapture, type ResponsesLeg } from "./gateway-responses-observation.mts";
 import { replayInputFiles } from "./replay.mts";
 
 const tools = import.meta.dirname;
@@ -71,9 +71,10 @@ function fixtureWitness(row: Inventory[number]) {
   const tapes = names.map(name => readFileSync(join(dir, name)));
   const inputs = names.map((name, i) => ({ name, sha256: createHash("sha256").update(tapes[i]).digest("hex") }));
   const outcomes = tapes.map(tape => {
-    const frame: ResponseStreamEvent = JSON.parse(tape.toString("utf8").trimEnd().split("\n").at(-1)!);
-    check(frame.type === "response.completed", `${row.id}: recorded stream did not complete`);
-    return recordedResponsesOutcome(frame.response, "direct");
+    const events: ResponseStreamEvent[] = tape.toString("utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+    const frame = events.at(-1);
+    check(frame?.type === "response.completed", `${row.id}: recorded stream did not complete`);
+    return { ...recordedResponsesOutcome(frame.response, "direct"), trace: recordedResponsesTrace(events) };
   });
   const snapshots = parseRequestSnapshots(readFileSync(join(dir, "expected-requests.jsonl"), "utf8"));
   check(snapshots.length === row.turns && snapshots.every(req => req.method === "POST" && req.path === "/v1/responses"), `${row.id}: unexpected recorded requests`);
@@ -179,8 +180,8 @@ export function verifyResponsesEvidence({ report: rawReport, readRow, expected, 
     const direct = leg("direct");
     const mounted = leg("mounted");
     check(isDeepStrictEqual(direct.sdk, mounted.sdk), `${id}: mounted SDK stream differs from direct SDK stream`);
-    for (const [turn, { trace, ...outcome }] of direct.sdk.entries()) {
-      check(isDeepStrictEqual(outcome, outcomes[turn]), `${id}: SDK terminal evidence differs from the recorded input`);
+    for (const [turn, outcome] of direct.sdk.entries()) {
+      check(isDeepStrictEqual(outcome, outcomes[turn]), `${id}: SDK stream evidence differs from the recorded input`);
     }
     return { id, client, clientVersion, outcome: "passed", invoked: true, fixtureSource: "vercel-adapter-native-jsonl", inputs, publicTransport: "https",
       direct: direct.proof, mounted: mounted.proof, refusals, refusalNativeRequestCount: 0 };

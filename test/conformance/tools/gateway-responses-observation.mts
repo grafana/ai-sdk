@@ -83,6 +83,20 @@ export function observeResponses(capture: ResponsesCapture, driver: ResponsesDri
   return observed;
 }
 
+function outputPartIndex(event: ResponseStreamEvent) {
+  return "content_index" in event ? event.content_index : "summary_index" in event ? event.summary_index : undefined;
+}
+
+export function recordedResponsesTrace(events: ResponseStreamEvent[]) {
+  assert.equal(events[0]?.type, "response.created");
+  assert.equal(events[1]?.type, "response.in_progress");
+  assert.equal(events.at(-1)?.type, "response.completed");
+  return events.slice(2, -1).map(event => {
+    assert.ok("output_index" in event, "expected an output event");
+    return { type: event.type, outputIndex: event.output_index, partIndex: outputPartIndex(event), delta: "delta" in event ? event.delta : undefined };
+  });
+}
+
 function observeTurn(capture: ResponsesCapture, events: ResponseStreamEvent[], driver: ResponsesDriver, leg: ResponsesLeg) {
   const { interim, final } = capture;
   const [created, inProgress] = events;
@@ -104,13 +118,13 @@ function observeTurn(capture: ResponsesCapture, events: ResponseStreamEvent[], d
   const expectedInterim: ResponsesCapture["interim"] = [];
   function delta(event: DeltaEvent, value: string) {
     assert.ok(event.delta.length, "empty interim delta");
-    const partIndex = "content_index" in event ? event.content_index : "summary_index" in event ? event.summary_index : undefined;
+    const partIndex = outputPartIndex(event);
     expectedInterim.push({
       type: event.type, sequence: event.sequence_number, outputIndex: event.output_index, itemID: event.item_id,
       ...(partIndex !== undefined && { partIndex }), value,
     });
   }
-  const trace = events.slice(2, -1).map(event => {
+  for (const event of events.slice(2, -1)) {
     assert.ok("output_index" in event, `unexpected event: ${event.type}`);
     const index = event.output_index;
     if (event.type === "response.output_item.added") {
@@ -132,7 +146,7 @@ function observeTurn(capture: ResponsesCapture, events: ResponseStreamEvent[], d
         assert.deepEqual(item.summary, []);
       }
       items.push({ added: item, parts: [], args: "", argsDone: false });
-      return [event.type, index];
+      continue;
     }
 
     const state = items[index];
@@ -160,7 +174,7 @@ function observeTurn(capture: ResponsesCapture, events: ResponseStreamEvent[], d
         assert.ok(!state.argsDone, "arguments delta after done");
         state.args += event.delta;
         delta(event, driver === "openai-node" ? state.args : event.delta);
-        return [event.type, index, event.delta];
+        break;
       case "response.function_call_arguments.done":
         assert.equal(state.added.type, "function_call");
         assert.ok(!state.argsDone && state.args.length, "missing arguments deltas or duplicate done");
@@ -179,7 +193,7 @@ function observeTurn(capture: ResponsesCapture, events: ResponseStreamEvent[], d
         assert.ok("text" in event.part);
         assert.equal(event.part.text, "");
         state.parts.push({ value: "", phase: "open" });
-        return [event.type, index, partIndex];
+        break;
       }
       case "response.output_text.delta":
       case "response.reasoning_summary_text.delta": {
@@ -190,7 +204,7 @@ function observeTurn(capture: ResponsesCapture, events: ResponseStreamEvent[], d
         assert.equal(part?.phase, "open", "delta outside its open part");
         part.value += event.delta;
         delta(event, driver === "openai-node" && !summary ? part.value : event.delta);
-        return [event.type, index, partIndex, event.delta];
+        break;
       }
       case "response.output_text.done":
       case "response.reasoning_summary_text.done": {
@@ -202,7 +216,7 @@ function observeTurn(capture: ResponsesCapture, events: ResponseStreamEvent[], d
         assert.ok(part.value.length);
         assert.equal(event.text, part.value);
         part.phase = "text-done";
-        return [event.type, index, partIndex];
+        break;
       }
       case "response.content_part.done":
       case "response.reasoning_summary_part.done": {
@@ -216,13 +230,12 @@ function observeTurn(capture: ResponsesCapture, events: ResponseStreamEvent[], d
         assert.ok("text" in event.part);
         assert.equal(event.part.text, part.value);
         part.phase = "part-done";
-        return [event.type, index, partIndex];
+        break;
       }
       default:
         assert.fail(`unexpected output event: ${event.type}`);
     }
-    return [event.type, index];
-  });
+  }
   assert.equal(interim.length, expectedInterim.length, "SDK did not observe every interim event");
   for (const [i, expected] of expectedInterim.entries()) {
     assert.deepEqual(interim[i], expected, "SDK interim event differs in identity, order or value");
@@ -244,7 +257,7 @@ function observeTurn(capture: ResponsesCapture, events: ResponseStreamEvent[], d
     assert.deepEqual(response.output.map(item => item.id), items.map(item => item.added.id));
     assert.deepEqual(terminalOutcome, { outcomes, usage: terminalUsage });
   }
-  return { outcomes, trace, usage: terminalUsage };
+  return { outcomes, trace: recordedResponsesTrace(events), usage: terminalUsage };
 }
 
 export function compareResponses(mounted: ReturnType<typeof observeResponses>[], direct: ReturnType<typeof observeResponses>[]) {
