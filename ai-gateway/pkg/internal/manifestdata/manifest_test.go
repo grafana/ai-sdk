@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/grafana/grafana-app-sdk/app"
@@ -46,6 +47,8 @@ func TestManifest_DeclaresGatewayRoutesAndKinds(t *testing.T) {
 		"/namespaces/{namespace}/modelcatalogs/{name}/health":              {http.MethodPost},
 		"/namespaces/{namespace}/modelcatalogs/{name}/available-models":    {http.MethodPost},
 		"/namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions": {http.MethodPost},
+		"/namespaces/{namespace}/v1/responses":                             {http.MethodPost},
+		"/namespaces/{namespace}/modelcatalogs/{name}/v1/responses":        {http.MethodPost},
 	}, operations(version.OpenAPI.Paths))
 	require.Len(t, version.Kinds, 2)
 	for _, tc := range []struct {
@@ -96,9 +99,11 @@ func TestManifest_LongRunningInferenceOperations(t *testing.T) {
 		"POST /namespaces/{namespace}/language-model",
 		"POST /namespaces/{namespace}/v1/chat/completions",
 		"POST /namespaces/{namespace}/v1/messages",
+		"POST /namespaces/{namespace}/v1/responses",
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/language-model",
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions",
 		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/messages",
+		"POST /namespaces/{namespace}/modelcatalogs/{name}/v1/responses",
 	}
 	assertOperations := func(t *testing.T, version app.ManifestVersion) {
 		t.Helper()
@@ -354,6 +359,7 @@ func TestManifest_DeclaredAccessChecks(t *testing.T) {
 		{path: "/namespaces/{namespace}/modelcatalogs/{name}/health", operation: func(p spec3.PathProps) *spec3.Operation { return p.Post }, subresource: "health"},
 		{path: "/namespaces/{namespace}/modelcatalogs/{name}/available-models", operation: func(p spec3.PathProps) *spec3.Operation { return p.Post }, subresource: "available-models"},
 		{path: "/namespaces/{namespace}/modelcatalogs/{name}/v1/chat/completions", operation: func(p spec3.PathProps) *spec3.Operation { return p.Post }, subresource: "chat-completions"},
+		{path: "/namespaces/{namespace}/modelcatalogs/{name}/v1/responses", operation: func(p spec3.PathProps) *spec3.Operation { return p.Post }, subresource: "responses"},
 	} {
 		t.Run(tc.subresource, func(t *testing.T) {
 			operation := tc.operation(paths[tc.path])
@@ -406,6 +412,35 @@ func TestManifest_CatalogModelsKindRoute(t *testing.T) {
 	require.Fail(t, "catalog models route was not parsed")
 }
 
+func TestManifest_PluginGrantsEveryModelInvokerAction(t *testing.T) {
+	raw, err := os.ReadFile("../../../src/plugin.json")
+	require.NoError(t, err)
+	var metadata struct {
+		IAM struct {
+			Permissions []struct {
+				Action string `json:"action"`
+			} `json:"permissions"`
+		} `json:"iam"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &metadata))
+	granted := map[string]bool{}
+	for _, permission := range metadata.IAM.Permissions {
+		granted[permission.Action] = true
+	}
+	data := LocalManifest().ManifestData
+	for _, kind := range data.Roles["aigateway:modelinvoker"].Kinds {
+		resource, subresource, _ := strings.Cut(kind.Kind, "/")
+		resource = strings.ToLower(resource) + "s"
+		if subresource != "" {
+			resource += "/" + subresource
+		}
+		for _, verb := range kind.Verbs {
+			action := data.Group + "/" + resource + ":" + verb
+			assert.True(t, granted[action], "plugin.json iam.permissions must grant %s, because the plugin can delegate only roles whose permissions it holds", action)
+		}
+	}
+}
+
 func TestManifest_Roles(t *testing.T) {
 	data := LocalManifest().ManifestData
 	rolePattern := regexp.MustCompile(`^` + data.AppName + `:[a-z0-9]+$`)
@@ -428,6 +463,7 @@ func TestManifest_Roles(t *testing.T) {
 			{Kind: "ModelCatalog/messages", Verbs: []string{"get"}},
 			{Kind: "ModelCatalog/config", Verbs: []string{"get"}},
 			{Kind: "ModelCatalog/chat-completions", Verbs: []string{"get"}},
+			{Kind: "ModelCatalog/responses", Verbs: []string{"get"}},
 		}, Routes: []string{}},
 	}, data.Roles)
 	fixedIDs := []string{}
