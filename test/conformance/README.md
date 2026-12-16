@@ -410,10 +410,21 @@ archive `17016555049` with SHA-256
 checks the published **body-free summary** against the tested candidate's
 [committed inventory](https://github.com/grafana/ai-sdk/blob/753e22911a3706674fc7d111368a19b4d17dcaa7/test/conformance/tools/gateway-responses-ci-inventory.json),
 SDK pins and recorded tape hashes. The raw SDK and native observations were
-checked in CI and are not available for the reporter to reexamine. The Direct
-result can be reported before the overall workflow finishes; v1 inbound is not
-evaluated until then. A pending Direct replay or upload is not a pass. The
-pre-enrollment [main run 49813785865, attempt
+checked in CI and are not available for the reporter to reexamine.
+
+Admission follows the reviewed producer, not a run ID. The reporter uses the
+public Actions attempt, Direct job and upload window to identify the archive,
+verifies its published digest, and checks the tested Git tree against a
+fingerprint of the reviewed workflow, runner and verifier inputs, SDK pins,
+manifest and selected fixtures. New runs or reruns with the same reviewed
+producer do not need separate registration. A PR checkout must be a same-tree
+synthetic merge of the same-repository candidate; a fork or unreviewed producer
+cannot establish a pass. This is an assertion from the repository's CI, not an
+attestation against arbitrary code run by a trusted repository writer.
+
+The Direct result can be reported before the overall workflow finishes; v1
+inbound is not evaluated until then. A canceled attempt or pending Direct replay
+or upload is not a pass. The pre-enrollment [main run 49813785865, attempt
 1](https://github.com/grafana/ai-sdk/actions/runs/49813785865/attempts/1) has no
 Responses replay step and does not pass for that surface.
 
@@ -421,8 +432,7 @@ This admission covers six completed recorded-stream rows and native-zero
 refusal probes on the platform test host's namespace route with a run-owned
 CA, not catalog paths, production TLS, incomplete or failed terminals, imported
 or synthetic fixtures, real agents, or live execution. Expanded evidence needs
-its own audit; a later run, missing archive, or expired artifact cannot inherit
-a pass.
+its own producer audit, and missing or expired artifacts cannot inherit a pass.
 
 ## Prepare a trusted Claude Code canary (offline only)
 

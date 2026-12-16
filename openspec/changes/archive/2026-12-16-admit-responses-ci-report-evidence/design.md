@@ -5,7 +5,8 @@ The 16 December Gateway compatibility plan permits admission of the published #1
 ## Decisions
 
 - Use opt-in v2 with separate results for the existing inbound recheck and the Responses CI summary. The completed Direct job can stand on its own while the overall workflow is still running; that does not confer a workflow or inbound pass.
-- Pin the first audited source, checkout, public attempt, job and artifact digest. Reuse public evidence discovery and same-tree attribution, but do not dynamically trust an arbitrary candidate's summary. Check the strict completed-stream schema against the tested candidate's Git tree and compare per-case tapes, client pins, legs and refusal checks.
+- Identify the reviewed body-free producer contract with a fingerprint of proof-relevant Git paths, including workflow, harness, setup, SDK pins, inventory and selected recorded fixtures. Bind checkout, steps, artifact ID and digest using Actions metadata for the selected attempt, not a run allowlist. Same-repository reruns and new candidates using the reviewed producer are eligible; forks, canceled attempts, changed producers and missing proof cannot pass.
+- Reuse same-tree attribution for PR checkouts. Check the strict completed-stream schema against the tested candidate's Git tree and compare per-case tapes, client pins, legs and refusal checks. This trusts GitHub and the canonical repository's CI execution, not an independent sandbox or cryptographic job attestation.
 - Use separate future admission review for broader successful inventory and a distinct contract for terminal evidence. Do not reuse a prior pass for expiration, another attempt or a changed candidate.
 
 ## Risks / Trade-offs

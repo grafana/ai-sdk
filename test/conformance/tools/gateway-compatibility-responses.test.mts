@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { z } from "zod";
 import { hash, publicAttempt } from "./gateway-compatibility-ci.mts";
 import { generateReportV2, markdownV2, reportSchemaV2 } from "./gateway-compatibility-report.mts";
-import { verifyResponsesSummary } from "./gateway-compatibility-responses.mts";
+import { responsesProducerFingerprint, responsesReport, verifyResponsesSummary } from "./gateway-compatibility-responses.mts";
 
 const source = "753e22911a3706674fc7d111368a19b4d17dcaa7";
 const checkout = "bb1a277155915081840a84f8aaf6bb08bd0d5c2c";
@@ -18,7 +18,7 @@ const at = (second: string) => `2026-12-16T15:20:${second}Z`;
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
 
 function summaryFixture() {
-  const expected = [["text", 1], ["tools", 2]].flatMap(([scenario, turns]) => ["openai-go", "openai-node"].map(client => ({
+  const expected = [["text", 1], ["tools", 2], ["schema", 1]].flatMap(([scenario, turns]) => ["openai-go", "openai-node"].map(client => ({
     id: `inbound/${scenario}/openai-responses/${client}`, turns: Number(turns),
   })));
   const rows = expected.map(({ id, turns }) => {
@@ -37,7 +37,7 @@ function summaryFixture() {
       pluginHostBuildMs: 1, goDriverBuildMs: 1 } } };
 }
 
-test("summary must match eligible Git inventory and must be body-free at every level", t => {
+function gitFixture(t: TestContext) {
   const repo = mkdtempSync(join(tmpdir(), "responses-ci-summary-test-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -49,7 +49,10 @@ test("summary must match eligible Git inventory and must be body-free at every l
   const { expected, payload } = summaryFixture();
   const tools = "test/conformance/tools";
   file(`${tools}/gateway-responses-ci-inventory.json`, json(expected));
-  file(`${tools}/package.json`, json({ dependencies: { openai: "7.65.0" } }));
+  file(`${tools}/package.json`, json({ scripts: { typecheck: "tsc --noEmit" }, dependencies: { openai: "7.65.0" } }));
+  file(`${tools}/gateway-responses-ci.mts`, 'export const producer = "reviewed mock";');
+  file(`${tools}/gateway-responses-inbound.mts`, 'export const sdkOracle = "reviewed mock";');
+  file(".github/workflows/ci.yml", "name: deterministic Actions input\n");
   file("ai-gateway/go.mod", "require (\n\tgithub.com/openai/openai-go/v4 v4.3.0\n)\n");
   for (const row of payload.rows) {
     const dir = `test/conformance/openai/recorded/${row.id.split("/")[1]}`;
@@ -57,11 +60,17 @@ test("summary must match eligible Git inventory and must be body-free at every l
     file(`${dir}/expected-requests.jsonl`, row.inputs.map(() => JSON.stringify({ method: "POST", path: "/v1/responses", body: { model: "test-model" } })).join("\n"));
   }
   git("init", "-q", "-b", "test");
-  git("add", ".");
-  git("-c", "user.name=Report Test", "-c", "user.email=report-test@example.invalid", "-c", "commit.gpgSign=false", "commit", "-qm", "test inventory");
-  const summaryTree = git("rev-parse", "HEAD^{tree}");
-  const revision = git("rev-parse", "HEAD");
-  file(`${tools}/gateway-responses-ci-inventory.json`, "[]");
+  const commit = (message: string) => {
+    git("add", ".");
+    git("-c", "user.name=Report Test", "-c", "user.email=report-test@example.invalid", "-c", "commit.gpgSign=false", "commit", "-qm", message);
+    return { revision: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}") };
+  };
+  return { repo, file, commit, initial: commit("test inventory"), expected, payload };
+}
+
+test("summary must match eligible Git inventory and must be body-free at every level", t => {
+  const { repo, file, initial: { revision, tree: summaryTree }, expected, payload } = gitFixture(t);
+  file("test/conformance/tools/gateway-responses-ci-inventory.json", "[]");
   const verify = (value: unknown) => verifyResponsesSummary(repo, revision, summaryTree, candidate, value);
   assert.deepEqual(verify(payload).map(row => [row.id, row.direct.nativeRequests, row.nativeRequestModel]),
     expected.map(row => [row.id, row.turns, "test-model"]));
@@ -103,27 +112,56 @@ const steps: { name: string; conclusion: string | null; started_at: string | nul
   { name: "Verify and replay the required recorded Responses inventory", conclusion: "success", started_at: at("01"), completed_at: at("10") },
   { name: "Upload required recorded Responses evidence", conclusion: "success", started_at: at("10"), completed_at: at("12") },
 ];
-const digest = "50a4833e1f36195f1d2a0d7c586e54a934991042c925ff22c5d1a584c5e53b02";
-const run = { id: 49830017363, run_attempt: 1, workflow_id: 322535548, path: ".github/workflows/ci.yml", head_sha: source, event: "pull_request",
-  repository: { id: 1315458055, full_name: "grafana/ai-sdk", private: false }, run_started_at: at("00"), status: "in_progress", conclusion: null as string | null };
-const job = { id: 153535337734, name: "direct-conformance-test", run_id: run.id, run_attempt: 1, head_sha: source, conclusion: "success" as string | null, steps };
-const artifact = { id: 17016555049, name: `gateway-recorded-responses-${checkout}-1`, digest: `sha256:${digest}`, size_in_bytes: 1246,
-  created_at: at("11"), expired: false, workflow_run: { id: run.id, repository_id: 1315458055, head_sha: source } };
+const trustedRepo = { id: 1315458055, full_name: "grafana/ai-sdk", private: false };
+const run = { id: 42, run_attempt: 1, workflow_id: 322535548, path: ".github/workflows/ci.yml", head_sha: source, event: "pull_request",
+  repository: trustedRepo, head_repository: trustedRepo as typeof trustedRepo | null, head_branch: "test", run_started_at: at("00"),
+  status: "in_progress", conclusion: null as string | null };
+const job = { id: 43, name: "direct-conformance-test", run_id: run.id, run_attempt: 1, head_sha: source, conclusion: "success" as string | null, steps };
 
-function apiFixture({ runData = run, jobData = job, artifacts = [artifact], sameTree = true } = {}) {
+function artifactFixture(runData: typeof run, revision: string, archive: Buffer, id: number) {
+  return { id, name: `gateway-recorded-responses-${revision}-${runData.run_attempt}`, digest: `sha256:${hash(archive)}`,
+    size_in_bytes: archive.length, created_at: at("11"), expired: false,
+    workflow_run: { id: runData.id, repository_id: trustedRepo.id, head_repository_id: trustedRepo.id, head_sha: runData.head_sha } };
+}
+
+function apiFixture({ runData = run, jobData = job, artifacts = [], archive = Buffer.alloc(0),
+  artifactId = 44, tree = source, checkoutRevision = checkout, checkoutTree = tree, secondParent = runData.head_sha }: {
+  runData?: typeof run; jobData?: typeof job; artifacts?: ReturnType<typeof artifactFixture>[]; archive?: Buffer; artifactId?: number;
+  tree?: string; checkoutRevision?: string; checkoutTree?: string; secondParent?: string;
+} = {}) {
   const requests: string[] = [];
   const api = (path: string) => {
     requests.push(path);
     assert.ok(path.startsWith("repos/grafana/ai-sdk/"));
     if (path.endsWith("/jobs?per_page=100")) return json([{ jobs: [jobData] }]);
-    if (path.endsWith("/artifacts?per_page=100")) return json([{ artifacts }]);
-    if (path.endsWith(`/git/commits/${source}`)) return json({ sha: source, tree: { sha: source }, parents: [] });
-    if (path.endsWith(`/git/commits/${checkout}`)) return json({ sha: checkout, tree: { sha: sameTree ? source : checkout }, parents: [{ sha: checkout }, { sha: source }] });
-    if (path.endsWith("/zip")) return Buffer.alloc(1246);
+    if (path.endsWith(`/runs/${runData.id}/artifacts?per_page=100`)) return json([{ artifacts }]);
+    if (path.endsWith(`/git/commits/${runData.head_sha}`)) return json({ sha: runData.head_sha, tree: { sha: tree }, parents: [] });
+    if (path.endsWith(`/git/commits/${checkoutRevision}`)) return json({ sha: checkoutRevision, tree: { sha: checkoutTree }, parents: [{ sha: "0".repeat(40) }, { sha: secondParent }] });
+    if (path.endsWith(`/artifacts/${artifactId}/zip`)) return archive;
     if (/\/attempts\/\d+$/.test(path)) return json(runData);
     throw new Error(`unexpected API request: ${path}`);
   };
-  return { requests, make: (attempt = 1) => generateReportV2("unused", publicAttempt(run.id, attempt, api)) };
+  return { requests, attempt: (attempt = runData.run_attempt) => publicAttempt(runData.id, attempt, api),
+    make: (attempt = runData.run_attempt) => generateReportV2("unused", publicAttempt(runData.id, attempt, api)) };
+}
+
+function zipSummary(t: TestContext, payload: unknown, extra = false) {
+  const path = mkdtempSync(join(tmpdir(), "responses-ci-archive-test-"));
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  writeFileSync(join(path, "evidence.json"), json(payload));
+  if (extra) writeFileSync(join(path, "unpublished.json"), "{}");
+  execFileSync("zip", ["-q", "archive.zip", "evidence.json", ...(extra ? ["unpublished.json"] : [])], { cwd: path });
+  return readFileSync(join(path, "archive.zip"));
+}
+
+function replayAttempt(t: TestContext, fixture: ReturnType<typeof gitFixture>, commit = fixture.initial, runData = run, checkoutRevision = checkout, extra = false) {
+  runData = { ...runData, head_sha: commit.revision };
+  const receipt = { ...fixture.payload, candidate: { revision: checkoutRevision, runID: String(runData.id), attempt: String(runData.run_attempt), event: runData.event },
+    build: { ...fixture.payload.build, revision: checkoutRevision } };
+  const archive = zipSummary(t, receipt, extra);
+  const artifact = artifactFixture(runData, checkoutRevision, archive, runData.id + 2);
+  return { artifact, archive, artifactId: artifact.id, artifacts: [artifact], tree: commit.tree, checkoutRevision, runData,
+    jobData: { ...job, id: runData.id + 1, run_id: runData.id, head_sha: runData.head_sha, run_attempt: runData.run_attempt } };
 }
 
 test("v2 selects Direct evidence without reusing an earlier attempt or requiring the rest of the workflow", () => {
@@ -141,9 +179,6 @@ test("v2 selects Direct evidence without reusing an earlier attempt or requiring
   assert.doesNotMatch(text, /published CI-verified summary|CI checked raw/);
   assert.deepEqual(z.toJSONSchema(reportSchemaV2).properties?.schemaVersion, { type: "number", const: 2 });
 
-  const anotherAttempt = apiFixture({ runData: { ...run, run_attempt: 2 }, jobData: { ...job, run_attempt: 2 } });
-  assert.equal(anotherAttempt.make(2).responses.limitation, "attempt-not-audited");
-  assert.ok(!anotherAttempt.requests.some(req => req.includes("artifacts")));
   assert.throws(() => apiFixture().make(2), /attempt mismatch/);
   assert.throws(() => apiFixture({ jobData: { ...job, run_attempt: 2 } }).make(), /job mismatch/);
   assert.throws(() => apiFixture({ runData: { ...run, workflow_id: 1 } }).make());
@@ -190,21 +225,74 @@ test("pending replay, upload or Direct job is not an absent replay or failed arc
   assert.doesNotMatch(markdownV2(skipped), /replay finished/);
 });
 
-test("Responses artifact provenance fails closed before projection", () => {
-  for (const artifacts of [[], [artifact, artifact], [{ ...artifact, id: 1 }], [{ ...artifact, expired: true }],
-    [{ ...artifact, created_at: at("09") }], [{ ...artifact, digest: `sha256:${"a".repeat(64)}` }],
-    [{ ...artifact, workflow_run: { ...artifact.workflow_run, id: 1 } }]]) {
-    const ci = apiFixture({ artifacts });
-    assert.equal(ci.make().responses.status, "evidence-unavailable");
+test("the reviewed producer admits independent attempts and candidate commits", t => {
+  const fixture = gitFixture(t);
+  const trusted = responsesProducerFingerprint(fixture.repo, fixture.initial.revision);
+  const first = replayAttempt(t, fixture);
+  fixture.file("README.md", "A change outside the producer contract.\n");
+  fixture.file("test/conformance/tools/gateway-compatibility-report.mts", "export {};\n");
+  const second = replayAttempt(t, fixture, fixture.commit("unrelated changes"), { ...run, id: 84, run_attempt: 2 }, "c".repeat(40));
+  assert.notEqual(first.runData.head_sha, second.runData.head_sha);
+  assert.notEqual(first.artifact.digest, second.artifact.digest);
+  for (const input of [first, { ...second, artifacts: [first.artifact, second.artifact] }]) {
+    const api = apiFixture(input);
+    const result = responsesReport(fixture.repo, api.attempt(), trusted);
+    assert.equal(result.status, "passed");
+    assert.equal(result.evidenceKind, "ci-verified-recorded-summary");
+    assert.equal(result.jobId, input.jobData.id);
+    assert.equal(result.checkoutRevision, input.checkoutRevision);
+    assert.deepEqual(result.artifact, { id: input.artifact.id, sha256: hash(input.archive) });
+    assert.equal(result.expectedRows, 6);
+    assert.equal(result.rows.reduce((total, row) => total + row.direct.nativeRequests, 0), 8);
+    assert.equal(result.rows.reduce((total, row) => total + row.mounted.nativeRequests, 0), 8);
+    assert.deepEqual(api.requests.filter(req => req.endsWith("/zip")), [`repos/grafana/ai-sdk/actions/artifacts/${input.artifact.id}/zip`]);
+  }
+});
+
+test("changed producer inputs, fork, non-main push and cancellation do not query the archive", t => {
+  const fixture = gitFixture(t);
+  const trusted = responsesProducerFingerprint(fixture.repo, fixture.initial.revision);
+  const first = replayAttempt(t, fixture);
+  const verify = (input: Parameters<typeof apiFixture>[0], reason: string) => {
+    const api = apiFixture(input);
+    const result = responsesReport(fixture.repo, api.attempt(), trusted);
+    assert.equal(result.limitation, reason);
+    assert.equal(result.evidenceKind, null);
+    assert.ok(!api.requests.some(req => req.includes("artifacts")));
+  };
+  verify({ ...first, runData: { ...first.runData, head_repository: { ...trustedRepo, id: 1, full_name: "fork/ai-sdk" } } }, "untrusted-head-repository");
+  verify({ ...first, runData: { ...first.runData, head_repository: null } }, "untrusted-head-repository");
+  verify({ ...first, runData: { ...first.runData, event: "push" } }, "ineligible-push-ref");
+  verify({ ...first, runData: { ...first.runData, status: "completed", conclusion: "cancelled" } }, "workflow-cancelled");
+  fixture.file("test/conformance/tools/gateway-responses-inbound.mts", 'export const sdkOracle = "materially changed";');
+  verify(replayAttempt(t, fixture, fixture.commit("alter observer")), "unreviewed-producer");
+  fixture.file("test/conformance/tools/gateway-responses-inbound.mts", 'export const sdkOracle = "reviewed mock";');
+  fixture.file(".github/workflows/ci.yml", "name: different command provenance\n");
+  verify(replayAttempt(t, fixture, fixture.commit("alter workflow")), "unreviewed-producer");
+});
+
+test("Responses artifact provenance fails closed before projection", t => {
+  const fixture = gitFixture(t);
+  const trusted = responsesProducerFingerprint(fixture.repo, fixture.initial.revision);
+  const input = replayAttempt(t, fixture);
+  const { artifact } = input;
+  for (const options of [
+    { artifacts: [] }, { artifacts: [artifact, artifact] }, { artifacts: [{ ...artifact, expired: true }] },
+    { artifacts: [{ ...artifact, created_at: at("09") }] }, { artifacts: [{ ...artifact, name: artifact.name.replace(/-1$/, "-2") }] },
+    { artifacts: [{ ...artifact, workflow_run: { ...artifact.workflow_run, id: 1 } }] },
+    { artifacts: [{ ...artifact, workflow_run: { ...artifact.workflow_run, head_repository_id: 1 } }] },
+    { checkoutTree: checkout }, { secondParent: checkout },
+  ]) {
+    const ci = apiFixture({ ...input, ...options });
+    const result = responsesReport(fixture.repo, ci.attempt(), trusted);
+    assert.equal(result.status, "evidence-unavailable");
     assert.ok(!ci.requests.some(req => req.endsWith("/zip")));
   }
-  const wrongCheckout = apiFixture({ sameTree: false });
-  assert.equal(wrongCheckout.make().responses.status, "evidence-unavailable");
-  assert.ok(!wrongCheckout.requests.some(req => req.endsWith("/zip")));
-  const wrongBytes = apiFixture();
-  const report = wrongBytes.make();
-  assert.equal(report.responses.status, "evidence-unavailable");
-  assert.equal(report.responses.evidenceKind, null);
-  assert.doesNotMatch(markdownV2(report), /published CI-verified summary|CI checked raw/);
-  assert.ok(wrongBytes.requests.some(req => req.endsWith("/actions/artifacts/17016555049/zip")));
+  for (const options of [{ ...input, archive: Buffer.alloc(input.archive.length) }, replayAttempt(t, fixture, fixture.initial, run, checkout, true)]) {
+    const ci = apiFixture(options);
+    const result = responsesReport(fixture.repo, ci.attempt(), trusted);
+    assert.equal(result.status, "evidence-unavailable");
+    assert.equal(result.evidenceKind, null);
+    assert.ok(ci.requests.some(req => req.endsWith("/zip")));
+  }
 });

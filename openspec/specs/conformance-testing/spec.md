@@ -1491,7 +1491,8 @@ The reporting tool SHALL produce matching human-readable and versioned machine-r
 
 #### Scenario: An audited Responses CI summary can be admitted
 
-- **WHEN** the caller selects the newer view and the audited public Direct job, successful replay and upload steps, archive digest and clean candidate agree for the exact attempt
+- **WHEN** the caller selects the newer view and the same-repository public attempt binds its successful Direct job, replay and upload steps, published archive digest and clean candidate
+- **AND** the tested candidate uses a reviewed producer contract, independent of the specific run and attempt identifiers
 - **AND** the body-free summary accounts for every eligible completed-stream row, matching the candidate's recorded fixture hashes and SDK pins, direct and mounted counts and credential-role checks
 - **THEN** the report identifies these passes as namespace HTTPS replay verified by CI, separate from locally rechecked Chat and Messages witnesses and the overall workflow conclusion
 - **AND** it identifies native-zero refusal checks as rejection evidence only
@@ -1501,6 +1502,7 @@ The reporting tool SHALL produce matching human-readable and versioned machine-r
 
 - **WHEN** an attempt failed, is still pending, was blocked or not selected, or cannot be corroborated against its evidence
 - **THEN** the report distinguishes these outcomes and does not inherit any earlier pass
+- **AND** a fork, canceled attempt, or unreviewed producer cannot establish a Responses pass
 - **AND** missing proof is not an unsupported-by-contract determination and an expected refusal is not feature support
 
 #### Scenario: A different profile or host has not been admitted

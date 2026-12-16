@@ -5,7 +5,7 @@ The versioned Gateway report can recheck recorded Chat and Messages witnesses, b
 ## What Changes
 
 - Offer an opt-in v2 view of the same public attempt, retaining the default v1 schema, CLI, and recorded inbound checks.
-- Admit the audited completed Responses replay from the Direct job only when the attempt, step, archive, candidate and eligible Git inventory agree.
+- Admit a completed Responses replay from the Direct job when it used the reviewed producer and the selected attempt, steps, archive, candidate and eligible Git inventory agree.
 - Make absent, partial and unreviewed evidence non-passing. Keep namespace replay and refusal evidence separate from support, terminal-failure, catalog, agent and live claims.
 
 ## Capabilities

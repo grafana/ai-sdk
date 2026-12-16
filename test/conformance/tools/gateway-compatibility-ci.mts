@@ -19,6 +19,8 @@ export const eventName = z.enum(["push", "pull_request", "merge_group"]);
 export const workflowStatus = z.enum(["completed", "in_progress", "queued", "requested", "pending", "waiting"]);
 const runShape = z.object({ id: positive, run_attempt: positive, workflow_id: z.literal(322535548), path: z.literal(".github/workflows/ci.yml"),
   head_sha: revision, repository: z.object({ id: z.literal(repositoryId), full_name: z.literal(repository), private: z.literal(false) }),
+  head_repository: z.object({ id: positive, full_name: z.string(), private: z.boolean() }).nullish().catch(undefined),
+  head_branch: z.string().nullish().catch(undefined),
   event: eventName, status: workflowStatus, conclusion: workflowConclusion.nullable(), run_started_at: date });
 export const stepConclusion = z.enum(["success", "failure", "cancelled", "skipped", "absent"]);
 const stepShape = z.object({ name: z.string(), conclusion: stepConclusion.exclude(["absent"]).nullable(),
@@ -27,7 +29,7 @@ const jobShape = z.object({ name: z.string(), id: positive, run_id: positive, ru
   conclusion: z.string().nullable(), steps: z.array(stepShape) });
 export const artifactShape = z.object({ name: z.string(), id: positive, digest: z.string().regex(/^sha256:[a-f0-9]{64}$/).nullish(),
   created_at: date, size_in_bytes: positive, expired: z.boolean(), workflow_run: z.object({ id: positive,
-    repository_id: z.literal(repositoryId), head_sha: revision }) });
+    repository_id: z.literal(repositoryId), head_repository_id: positive.nullish().catch(undefined), head_sha: revision }) });
 
 export function hash(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex");
