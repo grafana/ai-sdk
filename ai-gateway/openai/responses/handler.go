@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -91,7 +92,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if h.unsupported != nil {
 		defer func() {
-			if r.served.wasDropped() {
+			if r.served.wasDropped() && !slices.Contains(r.unsupported, featureReasoningDropped) {
 				h.unsupported(req.Context(), featureReasoningDropped)
 			}
 		}()

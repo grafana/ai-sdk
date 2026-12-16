@@ -309,9 +309,6 @@ func (r *mappedRequest) mapInput() ([]provider.Message, error) {
 		if json.Unmarshal(rawItem, &head) != nil {
 			return nil, errRequest
 		}
-		if head.Type != itemReasoning && head.Type != itemFunctionCall {
-			pending = nil
-		}
 		switch head.Type {
 		case "", itemMessage:
 			var m messageItem
@@ -328,6 +325,7 @@ func (r *mappedRequest) mapInput() ([]provider.Message, error) {
 				}
 				continue
 			}
+			pending = nil
 			prompt = append(prompt, message)
 		case itemAdditionalTools:
 			return nil, errClientMode
@@ -368,6 +366,7 @@ func (r *mappedRequest) mapInput() ([]provider.Message, error) {
 				return nil, errRequest
 			}
 			answered[o.CallID] = true
+			pending = nil
 			result := provider.ToolResultPart(o.CallID, calls[o.CallID], &provider.ToolResultOutput{Type: provider.ToolOutputText, Text: output})
 			if n := len(prompt); n > 0 && prompt[n-1].Role == provider.RoleTool {
 				prompt[n-1].Content = append(prompt[n-1].Content, result)

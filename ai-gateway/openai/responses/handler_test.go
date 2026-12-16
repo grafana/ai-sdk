@@ -627,6 +627,51 @@ func TestReasoningEnvelope(t *testing.T) {
 		assert.Equal(t, []string{featureReasoningDropped}, dropped)
 	})
 
+	t.Run("reasoning survives an assistant message before the call", func(t *testing.T) {
+		value := issue(t)
+		var seen provider.CallOptions
+		var dropped []string
+		f := &fakeModel{generate: func(_ context.Context, o provider.CallOptions) (*provider.GenerateResult, error) {
+			seen = o
+			return &provider.GenerateResult{Content: []provider.GenerateContentPart{{Type: provider.ContentText, Text: "ok"}}, FinishReason: provider.FinishReason{Unified: provider.FinishReasonStop}}, nil
+		}}
+		raw := `{"model":"alias","store":false,"tools":[` + weatherTool + `],"input":[{"role":"user","content":"go"},{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":` + strconv.Quote(value) + `},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"checking"}]},{"type":"function_call","call_id":"call_1","name":"weather","arguments":"{\"city\":\"x\"}"},{"type":"function_call_output","call_id":"call_1","output":"sunny"}]}`
+		w := serveTarget(t, f, anthropic, raw, WithUnsupportedFeature(func(_ context.Context, feature string) { dropped = append(dropped, feature) }))
+		require.Equal(t, 200, w.Code, w.Body.String())
+		parts := assistant(seen)
+		require.Len(t, parts, 4)
+		assert.Equal(t, provider.ContentPartTypeReasoning, parts[0].Type)
+		assert.Equal(t, provider.ContentPartTypeReasoning, parts[1].Type)
+		assert.Equal(t, provider.ContentPartTypeText, parts[2].Type)
+		assert.Equal(t, provider.ContentPartTypeToolCall, parts[3].Type)
+		assert.Empty(t, dropped)
+	})
+
+	t.Run("one request counts a feature once", func(t *testing.T) {
+		valid := issue(t)
+		var dropped []string
+		f := &fakeModel{generate: func(context.Context, provider.CallOptions) (*provider.GenerateResult, error) {
+			return &provider.GenerateResult{Content: []provider.GenerateContentPart{{Type: provider.ContentText, Text: "ok"}}, FinishReason: provider.FinishReason{Unified: provider.FinishReasonStop}}, nil
+		}}
+		call := func(id string) string {
+			return `{"type":"function_call","call_id":"` + id + `","name":"weather","arguments":"{\"city\":\"x\"}"},{"type":"function_call_output","call_id":"` + id + `","output":"sunny"}`
+		}
+		raw := `{"model":"alias","store":false,"tools":[` + weatherTool + `],"input":[{"role":"user","content":"go"},{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque"},` + call("call_1") + `,{"type":"reasoning","id":"rs_2","summary":[],"encrypted_content":` + strconv.Quote(valid) + `},` + call("call_2") + `]}`
+		w := serveTarget(t, f, execution.Target{Type: execution.TargetAnthropic, ModelID: "model-b"}, raw, WithUnsupportedFeature(func(_ context.Context, feature string) { dropped = append(dropped, feature) }))
+		require.Equal(t, 200, w.Code, w.Body.String())
+		assert.Equal(t, []string{featureReasoningDropped}, dropped)
+	})
+
+	t.Run("a fallback that restores the reasoning is not counted as a drop", func(t *testing.T) {
+		value := issue(t)
+		r, err := mapRequest([]byte(`{"model":"alias","store":false,"tools":[` + weatherTool + `],"input":[{"role":"user","content":"go"},{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":` + strconv.Quote(value) + `},{"type":"function_call","call_id":"call_1","name":"weather","arguments":"{\"city\":\"x\"}"},{"type":"function_call_output","call_id":"call_1","output":"sunny"}]}`))
+		require.NoError(t, err)
+		restoreReplays(r, execution.Target{Type: execution.TargetAnthropic, ModelID: "model-b"}, r.options)
+		assert.True(t, r.served.wasDropped())
+		restoreReplays(r, anthropic, r.options)
+		assert.False(t, r.served.wasDropped())
+	})
+
 	t.Run("a bad value is dropped without refusing the request", func(t *testing.T) {
 		valid := issue(t)
 		oversized := envelopePrefix + strings.Repeat("A", maxEnvelopeSize)

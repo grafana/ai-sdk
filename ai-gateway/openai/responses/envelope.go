@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 
@@ -83,12 +84,13 @@ func (s *servedTarget) get() (execution.Target, bool) {
 	return s.target, s.set
 }
 
-func (s *servedTarget) drop() {
+// setDropped records whether the latest attempt dropped a replayed envelope.
+func (s *servedTarget) setDropped(dropped bool) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
-	s.dropped = true
+	s.dropped = dropped
 	s.mu.Unlock()
 }
 
@@ -156,36 +158,32 @@ func (e envelope) restore() []provider.ContentPart {
 	return parts
 }
 
-// restoreReplays inserts each replayed envelope ahead of the tool call that
-// followed it, for the target it was produced by, and drops every other one.
+// restoreReplays puts each replayed envelope at the start of the assistant turn
+// that holds the tool call it preceded, for the target it was produced by, and
+// drops every other one. The drop flag describes the latest attempt only.
 func restoreReplays(r mappedRequest, target execution.Target, options provider.CallOptions) provider.CallOptions {
 	if len(r.replays) == 0 {
 		return options
 	}
 	prompt := make([]provider.Message, len(options.Prompt))
 	copy(prompt, options.Prompt)
+	dropped := false
+	defer func() { r.served.setDropped(dropped) }()
 	for callID, env := range r.replays {
 		if env.Provider != string(target.Type) || env.Model != target.ModelID {
-			r.served.drop()
+			dropped = true
 			continue
 		}
 		for i, m := range prompt {
 			if m.Role != provider.RoleAssistant {
 				continue
 			}
-			at := -1
-			for j, part := range m.Content {
-				if part.Type == provider.ContentPartTypeToolCall && part.ToolCallID == callID {
-					at = j
-				}
-			}
-			if at < 0 {
+			if !slices.ContainsFunc(m.Content, func(part provider.ContentPart) bool {
+				return part.Type == provider.ContentPartTypeToolCall && part.ToolCallID == callID
+			}) {
 				continue
 			}
-			content := append([]provider.ContentPart{}, m.Content[:at]...)
-			content = append(content, env.restore()...)
-			content = append(content, m.Content[at:]...)
-			prompt[i].Content = content
+			prompt[i].Content = append(env.restore(), m.Content...)
 			break
 		}
 	}
