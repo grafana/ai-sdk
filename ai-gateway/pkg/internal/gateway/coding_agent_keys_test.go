@@ -16,6 +16,13 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
 )
 
+const (
+	testCodingAgentRolePath = "/api/access-control/roles"
+	testCodingAgentInvoker  = `{"name":"fixed:aigateway.ext.grafana.app:aigateway:modelinvoker","uid":"95dc7d75-e971-4fdf-a827-7fa3f1234650","global":true}`
+	testCodingAgentAccess   = `{"name":"plugins:grafana-aigateway-app:coding-agent-access","uid":"synthetic-plugin-uid","hidden":true}`
+	testCodingAgentRoleList = `[` + testCodingAgentAccess + `,` + testCodingAgentInvoker + `]`
+)
+
 func TestGateway_CodingAgentKeyManagement(t *testing.T) {
 	const (
 		search         = "/api/serviceaccounts/search"
@@ -38,8 +45,9 @@ func TestGateway_CodingAgentKeyManagement(t *testing.T) {
 		{request: "GET " + search, response: noAccount},
 		{request: "POST /api/serviceaccounts", response: account, body: `{"name":"coding-agent-alice","role":"None"}`, status: 201},
 		{request: "GET " + roles, response: `[]`},
-		{request: "POST " + roles, response: `{}`, body: `{"roleUid":"fixed_o0IJLvLYnNCPsE4VEuV2oFTJDQg"}`},
-		{request: "POST " + roles, response: `{}`, body: `{"roleUid":"plugins_j_fwdfE6hOBNgLvVGLUC2kEvR40"}`},
+		{request: "GET " + testCodingAgentRolePath, response: testCodingAgentRoleList},
+		{request: "POST " + roles, response: `{}`, body: `{"roleUid":"95dc7d75-e971-4fdf-a827-7fa3f1234650"}`},
+		{request: "POST " + roles, response: `{}`, body: `{"roleUid":"synthetic-plugin-uid"}`},
 		{request: "GET " + tokens, response: `[]`},
 		{request: "POST " + tokens, response: `{"id":9,"key":"synthetic-new-key"}`},
 		{request: "GET " + search, response: found},
@@ -71,7 +79,7 @@ func TestGateway_CodingAgentKeyManagement(t *testing.T) {
 		if r.URL.Path == search {
 			assert.Equal(t, "coding-agent-alice", r.URL.Query().Get("query"))
 		}
-		if r.URL.Path == roles && r.Method == http.MethodGet {
+		if (r.URL.Path == roles || r.URL.Path == testCodingAgentRolePath) && r.Method == http.MethodGet {
 			assert.Equal(t, "true", r.URL.Query().Get("includeHidden"))
 		}
 		if step.body != "" {
@@ -159,6 +167,9 @@ func TestGateway_CodingAgentKeyFailureLogs(t *testing.T) {
 		{step: "list_roles", operation: "view", method: "GET", upstreamRequest: "GET " + roles, upstreamStatus: 404, responseStatus: 501, code: "unsupported"},
 		{step: "list_roles", operation: "view", method: "GET", upstreamRequest: "GET " + roles, upstreamStatus: 403, responseStatus: 501, responseBody: `{"message":"Unlicensed","traceID":"` + canary + `"}`, code: "unsupported"},
 		{step: "validate_roles", operation: "revoke", method: "DELETE", upstreamRequest: "GET " + roles, responseStatus: 409, responseBody: `[{"name":"custom:unexpected"}]`, code: "account_unusable"},
+		{step: "resolve_role_uids", operation: "create", method: "POST", upstreamRequest: "GET " + testCodingAgentRolePath, upstreamStatus: 403},
+		{step: "resolve_role_uids", operation: "create", method: "POST", upstreamRequest: "GET " + testCodingAgentRolePath,
+			responseBody: `[` + testCodingAgentInvoker + `,{"name":"plugins:grafana-aigateway-app:coding-agent-access-extra","uid":"wrong"}]`},
 		{step: "add_model_invoker_role", operation: "create", method: "POST", upstreamRequest: "POST " + roles, upstreamStatus: 403},
 		{step: "add_app_access_role", operation: "create", method: "POST", upstreamRequest: "POST " + roles, upstreamStatus: 403, occurrence: 2},
 		{step: "list_tokens", operation: "view", method: "GET", upstreamRequest: "GET " + tokens, upstreamStatus: 500},
@@ -170,6 +181,9 @@ func TestGateway_CodingAgentKeyFailureLogs(t *testing.T) {
 			grafana := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				request := r.Method + " " + r.URL.Path
+				if tc.step == "resolve_role_uids" && (r.Method != http.MethodGet || r.URL.Path == tokens) {
+					t.Errorf("unexpected request while role UIDs cannot be resolved: %s", request)
+				}
 				if request == tc.upstreamRequest && hits.Add(1) >= max(1, int32(tc.occurrence)) {
 					if tc.upstreamStatus != 0 {
 						w.WriteHeader(tc.upstreamStatus)
@@ -196,6 +210,8 @@ func TestGateway_CodingAgentKeyFailureLogs(t *testing.T) {
 					status, body = http.StatusCreated, account
 				case "GET " + roles:
 					body = `[]`
+				case "GET " + testCodingAgentRolePath:
+					body = testCodingAgentRoleList
 				case "POST " + roles, "DELETE " + tokens + "/9":
 				case "GET " + tokens:
 					body = `[{"id":9,"created":"2026-10-01T12:04:00Z"}]`
