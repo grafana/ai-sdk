@@ -72,20 +72,10 @@ func parseURL(raw string, httpsOnly bool) (*url.URL, error) {
 
 func newGrafanaClient(root *url.URL, client *http.Client, auth runtime.ClientAuthInfoWriter) *grafanaClient {
 	base := url.URL{Path: path.Join(root.EscapedPath(), "api")}
-	transport := openapi.NewWithClient(root.Host, base.EscapedPath(), []string{root.Scheme}, statusClient(client))
+	transport := openapi.NewWithClient(root.Host, base.EscapedPath(), []string{root.Scheme}, client)
 	transport.Debug = false
 	transport.DefaultAuthentication = auth
-	return &grafanaClient{api: gclient.New(grafanaStatusTransport{transport}, nil, nil)}
-}
-
-type grafanaStatusTransport struct{ runtime.ClientTransport }
-
-func (t grafanaStatusTransport) Submit(op *runtime.ClientOperation) (any, error) {
-	ctx, status := observeStatus(op.Context)
-	copy := *op
-	copy.Context = ctx
-	result, err := t.ClientTransport.Submit(&copy)
-	return result, withStatus(err, *status)
+	return &grafanaClient{api: gclient.New(transport, nil, nil)}
 }
 
 func (g *grafanaClient) GetAccount(ctx context.Context, id int64) (Account, error) {
@@ -193,7 +183,7 @@ func (g *grafanaClient) CreateToken(ctx context.Context, id int64, name string) 
 	}
 	token := resp.GetPayload().Key
 	if token == "" {
-		return "", withStatus(errGrafanaResponse, resp.Code())
+		return "", errGrafanaResponse
 	}
 	return token, nil
 }

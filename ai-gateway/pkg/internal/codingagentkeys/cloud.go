@@ -13,7 +13,6 @@ import (
 	openapi "github.com/go-openapi/runtime/client"
 	"github.com/grafana/authlib/authn"
 	"github.com/grafana/authlib/types"
-	"golang.org/x/sync/singleflight"
 	"k8s.io/apimachinery/pkg/util/cache"
 )
 
@@ -45,12 +44,11 @@ func CloudIssuer(gcomRoot, gcomToken string, exchange authn.TokenExchangeConfig,
 	if gcomToken == "" {
 		return nil, errors.New("missing Grafana.com API token")
 	}
-	exchanger, err := authn.NewTokenExchangeClient(exchange, authn.WithHTTPClient(statusClient(client)))
+	exchanger, err := authn.NewTokenExchangeClient(exchange, authn.WithHTTPClient(client))
 	if err != nil {
 		return nil, errors.New("invalid token exchange configuration")
 	}
 	stackURLs := cache.NewExpiring()
-	var exchanges singleflight.Group
 	return func(ctx context.Context, namespace string) (Grafana, error) {
 		ns, err := types.ParseNamespace(namespace)
 		if err != nil || ns.StackID < 1 {
@@ -67,18 +65,14 @@ func CloudIssuer(gcomRoot, gcomToken string, exchange authn.TokenExchangeConfig,
 			}
 			stackURLs.Set(ns.StackID, root, stackURLTTL)
 		}
-		result, err, _ := exchanges.Do(namespace, func() (any, error) {
-			ctx, status := observeStatus(ctx)
-			access, err := exchanger.Exchange(ctx, authn.TokenExchangeRequest{Namespace: namespace, Audiences: []string{"grafana"}})
-			if err == nil && access.Token == "" {
-				err = errGrafanaResponse
-			}
-			return access, withStatus(err, *status)
-		})
+		access, err := exchanger.Exchange(ctx, authn.TokenExchangeRequest{Namespace: namespace, Audiences: []string{"grafana"}})
 		if err != nil {
 			return nil, atStep("exchange_token", err)
 		}
-		return newGrafanaClient(root, client, openapi.APIKeyAuth(accessTokenHeader, "header", result.(*authn.TokenExchangeResponse).Token)), nil
+		if access.Token == "" {
+			return nil, atStep("exchange_token", errGrafanaResponse)
+		}
+		return newGrafanaClient(root, client, openapi.APIKeyAuth(accessTokenHeader, "header", access.Token)), nil
 	}, nil
 }
 
@@ -102,8 +96,7 @@ func lookupStack(ctx context.Context, client *http.Client, root *url.URL, token 
 		URL string `json:"url"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&instance); err != nil {
-		return nil, withStatus(err, resp.StatusCode)
+		return nil, err
 	}
-	stack, err := parseURL(instance.URL, true)
-	return stack, withStatus(err, resp.StatusCode)
+	return parseURL(instance.URL, true)
 }

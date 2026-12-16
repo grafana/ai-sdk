@@ -4,4 +4,4 @@ The Gateway deliberately maps issuer failures to a small set of public errors. C
 
 ## Decision
 
-Attach fixed step names and numeric upstream statuses to failures, preserving the existing error classification. Log once after the HTTP handler maps the error. Use typed status extraction for generated Grafana errors and capture the response code where a client would otherwise drop it. Keep credentials and upstream text out of the log, even on unexpected success statuses.
+Attach fixed step names and numeric upstream statuses to failures, preserving the existing error classification. Log once after the HTTP handler maps the error. Use typed status extraction for generated Grafana errors and the direct response code for non-200 Grafana.com lookup responses. Where no typed status is exposed, including token exchange errors, log the step alone. Leave HTTP transport and token exchange caching and retries unchanged. Keep credentials and upstream text out of the log, even on unexpected success statuses.

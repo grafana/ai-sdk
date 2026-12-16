@@ -22,5 +22,6 @@ Self-hosted issuance SHALL use the plugin's managed service account and refuse o
 #### Scenario: A key operation fails
 
 - **WHEN** a verified user's view, create or revoke operation fails
-- **THEN** the Gateway SHALL emit one warning with the operation, a fixed failure step, the verified user actor, the namespace, the returned HTTP status and the upstream HTTP status when available
+- **THEN** the Gateway SHALL emit one warning with the operation, a fixed failure step, the verified user actor, the namespace, the returned HTTP status
+- **AND** it SHALL include the numeric upstream status for a Grafana API error that exposes a status or a non-200 Grafana.com lookup response
 - **AND** the warning SHALL NOT include upstream error text, response bodies or credentials

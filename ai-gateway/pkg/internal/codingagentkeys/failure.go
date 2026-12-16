@@ -1,9 +1,7 @@
 package codingagentkeys
 
 import (
-	"context"
 	"errors"
-	"net/http"
 
 	"github.com/go-openapi/runtime"
 )
@@ -49,38 +47,5 @@ func upstreamStatus(err error) int {
 }
 
 func withStatus(err error, status int) error {
-	if err == nil || status == 0 || upstreamStatus(err) != 0 {
-		return err
-	}
 	return &failure{status: status, cause: err}
-}
-
-type responseStatusKey struct{}
-
-func observeStatus(ctx context.Context) (context.Context, *int) {
-	status := new(int)
-	return context.WithValue(ctx, responseStatusKey{}, status), status
-}
-
-type statusTransport struct{ http.RoundTripper }
-
-func (t statusTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.RoundTripper.RoundTrip(req)
-	if status, ok := req.Context().Value(responseStatusKey{}).(*int); ok && resp != nil {
-		*status = resp.StatusCode
-	}
-	return resp, err
-}
-
-func statusClient(client *http.Client) *http.Client {
-	if client == nil {
-		client = http.DefaultClient
-	}
-	copy := *client
-	transport := copy.Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	copy.Transport = statusTransport{transport}
-	return &copy
 }

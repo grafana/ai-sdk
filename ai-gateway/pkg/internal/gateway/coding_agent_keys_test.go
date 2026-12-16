@@ -141,7 +141,7 @@ func TestGateway_CodingAgentKeyFailureLogs(t *testing.T) {
 		account   = `{"id":7,"name":"coding-agent-alice","role":"None"}`
 		canary    = "synthetic-must-not-log"
 		payload   = "diagnostic-body-must-not-log"
-		errorBody = `{"message":"` + payload + `","error":"` + payload + `","traceID":"` + canary + `"}`
+		errorBody = `{"message":"` + payload + `","error":"` + payload + ` ` + canary + `","traceID":"` + canary + `"}`
 	)
 	for _, tc := range []struct {
 		step, operation, method, upstreamRequest   string
@@ -150,7 +150,6 @@ func TestGateway_CodingAgentKeyFailureLogs(t *testing.T) {
 	}{
 		{step: "lookup_stack", operation: "view", method: "GET", upstreamRequest: lookup, upstreamStatus: 403},
 		{step: "exchange_token", operation: "create", method: "POST", upstreamRequest: exchange, upstreamStatus: 401},
-		{step: "exchange_token", operation: "revoke", method: "DELETE", upstreamRequest: exchange, upstreamStatus: 503},
 		{step: "get_issuer_org", operation: "view", method: "GET", upstreamRequest: profile, upstreamStatus: 500},
 		{step: "resolve_issuer", operation: "create", method: "POST", upstreamRequest: profile, responseStatus: 403, responseBody: `{"orgId":2}`, code: "permission_denied"},
 		{step: "find_account", operation: "view", method: "GET", upstreamRequest: search, upstreamStatus: 401},
@@ -162,8 +161,7 @@ func TestGateway_CodingAgentKeyFailureLogs(t *testing.T) {
 		{step: "validate_roles", operation: "revoke", method: "DELETE", upstreamRequest: "GET " + roles, responseStatus: 409, responseBody: `[{"name":"custom:unexpected"}]`, code: "account_unusable"},
 		{step: "add_model_invoker_role", operation: "create", method: "POST", upstreamRequest: "POST " + roles, upstreamStatus: 403},
 		{step: "add_app_access_role", operation: "create", method: "POST", upstreamRequest: "POST " + roles, upstreamStatus: 403, occurrence: 2},
-		{step: "list_tokens", operation: "view", method: "GET", upstreamRequest: "GET " + tokens, upstreamStatus: 500, responseBody: payload},
-		{step: "list_tokens", operation: "create", method: "POST", upstreamRequest: "GET " + tokens, upstreamStatus: 503},
+		{step: "list_tokens", operation: "view", method: "GET", upstreamRequest: "GET " + tokens, upstreamStatus: 500},
 		{step: "delete_token", operation: "revoke", method: "DELETE", upstreamRequest: "DELETE " + tokens + "/9", upstreamStatus: 403},
 		{step: "create_token", operation: "create", method: "POST", upstreamRequest: "POST " + tokens, upstreamStatus: 201, responseBody: `{"id":10,"key":"` + canary + `","message":"` + payload + `"}`},
 	} {
@@ -251,7 +249,7 @@ func TestGateway_CodingAgentKeyFailureLogs(t *testing.T) {
 				"level": "WARN", "msg": "coding agent key operation failed", "actor": "user:alice",
 				"namespace": ns, "operation": tc.operation, "step": tc.step, "response_status": float64(wantStatus),
 			}
-			if tc.upstreamStatus != 0 {
+			if tc.upstreamStatus != 0 && tc.upstreamRequest != exchange {
 				want["upstream_status"] = float64(tc.upstreamStatus)
 			}
 			assert.Equal(t, []map[string]any{want}, warnings)
