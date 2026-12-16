@@ -99,14 +99,14 @@ test("summary must match eligible Git inventory and must be body-free at every l
   }
 });
 
-const steps = [
+const steps: { name: string; conclusion: string | null; started_at: string | null; completed_at: string | null }[] = [
   { name: "Verify and replay the required recorded Responses inventory", conclusion: "success", started_at: at("01"), completed_at: at("10") },
   { name: "Upload required recorded Responses evidence", conclusion: "success", started_at: at("10"), completed_at: at("12") },
 ];
 const digest = "50a4833e1f36195f1d2a0d7c586e54a934991042c925ff22c5d1a584c5e53b02";
 const run = { id: 49830017363, run_attempt: 1, workflow_id: 322535548, path: ".github/workflows/ci.yml", head_sha: source, event: "pull_request",
-  repository: { id: 1315458055, full_name: "grafana/ai-sdk", private: false }, run_started_at: at("00"), status: "in_progress", conclusion: null };
-const job = { id: 153535337734, name: "direct-conformance-test", run_id: run.id, run_attempt: 1, head_sha: source, conclusion: "success", steps };
+  repository: { id: 1315458055, full_name: "grafana/ai-sdk", private: false }, run_started_at: at("00"), status: "in_progress", conclusion: null as string | null };
+const job = { id: 153535337734, name: "direct-conformance-test", run_id: run.id, run_attempt: 1, head_sha: source, conclusion: "success" as string | null, steps };
 const artifact = { id: 17016555049, name: `gateway-recorded-responses-${checkout}-1`, digest: `sha256:${digest}`, size_in_bytes: 1246,
   created_at: at("11"), expired: false, workflow_run: { id: run.id, repository_id: 1315458055, head_sha: source } };
 
@@ -132,9 +132,13 @@ test("v2 selects Direct evidence without reusing an earlier attempt or requiring
   assert.equal(report.workflowStatus, "in_progress");
   assert.equal(report.recordedInbound, null);
   assert.equal(report.responses.status, "not-run");
+  assert.equal(report.responses.evidenceKind, null);
   assert.deepEqual(report.responses.rows, []);
   assert.ok(!preEnrollment.requests.some(req => req.includes("artifacts")));
-  assert.match(markdownV2(report), /Not evaluated: the workflow attempt has not completed/);
+  const text = markdownV2(report);
+  assert.match(text, /Not evaluated: the workflow attempt has not completed/);
+  assert.match(text, /Responses — no admitted evidence/);
+  assert.doesNotMatch(text, /published CI-verified summary|CI checked raw/);
   assert.deepEqual(z.toJSONSchema(reportSchemaV2).properties?.schemaVersion, { type: "number", const: 2 });
 
   const anotherAttempt = apiFixture({ runData: { ...run, run_attempt: 2 }, jobData: { ...job, run_attempt: 2 } });
@@ -146,6 +150,29 @@ test("v2 selects Direct evidence without reusing an earlier attempt or requiring
   assert.equal(apiFixture({ jobData: { ...job, name: "Gateway conformance" } }).make().responses.status, "not-run");
   assert.equal(apiFixture({ jobData: { ...job, steps: [{ ...steps[0], conclusion: "failure" }, steps[1]] } }).make().responses.status, "failed");
   assert.equal(apiFixture({ jobData: { ...job, steps: [steps[0], { ...steps[1], conclusion: "skipped" }] } }).make().responses.status, "evidence-unavailable");
+});
+
+test("pending replay, upload or Direct job is not an absent replay or failed archive", () => {
+  for (const [jobData, replay, upload] of [
+    [{ ...job, conclusion: null, steps: [{ ...steps[0], conclusion: null, completed_at: null },
+      { ...steps[1], conclusion: null, started_at: null, completed_at: null }] }, "pending", "pending"],
+    [{ ...job, conclusion: null, steps: [steps[0], { ...steps[1], conclusion: null, completed_at: null }] }, "success", "pending"],
+    [{ ...job, conclusion: null }, "success", "success"],
+  ] satisfies [typeof job, string, string][]) {
+    const ci = apiFixture({ jobData });
+    const report = ci.make();
+    assert.equal(report.responses.status, "pending");
+    assert.equal(report.responses.stepConclusion, replay);
+    assert.equal(report.responses.uploadConclusion, upload);
+    assert.equal(report.responses.evidenceKind, null);
+    assert.match(markdownV2(report), /Evidence status: \*\*pending\*\*/);
+    assert.ok(!ci.requests.some(req => req.includes("artifacts")));
+  }
+  const skipped = apiFixture({ jobData: { ...job, steps: steps.map(step => ({ ...step, conclusion: "skipped" })) } }).make();
+  assert.equal(skipped.responses.status, "not-run");
+  assert.equal(skipped.responses.stepConclusion, "skipped");
+  assert.equal(skipped.responses.replayCompletedAt, null);
+  assert.doesNotMatch(markdownV2(skipped), /replay finished/);
 });
 
 test("Responses artifact provenance fails closed before projection", () => {
@@ -160,6 +187,9 @@ test("Responses artifact provenance fails closed before projection", () => {
   assert.equal(wrongCheckout.make().responses.status, "evidence-unavailable");
   assert.ok(!wrongCheckout.requests.some(req => req.endsWith("/zip")));
   const wrongBytes = apiFixture();
-  assert.equal(wrongBytes.make().responses.status, "evidence-unavailable");
+  const report = wrongBytes.make();
+  assert.equal(report.responses.status, "evidence-unavailable");
+  assert.equal(report.responses.evidenceKind, null);
+  assert.doesNotMatch(markdownV2(report), /published CI-verified summary|CI checked raw/);
   assert.ok(wrongBytes.requests.some(req => req.endsWith("/actions/artifacts/17016555049/zip")));
 });

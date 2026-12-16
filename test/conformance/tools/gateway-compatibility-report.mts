@@ -83,7 +83,7 @@ export function markdown(value: Report, section = false) {
   const { runId, attempt, jobId, event, sourceRevision, checkoutRevision, checkoutTree, artifact, verifiedAt, rows } = value;
   const run = `${repo}/actions/runs/${runId}/attempts/${attempt}`;
   return [
-    ...(section ? ["## Chat Completions and Messages — row witnesses rechecked", ""] : [
+    ...(section ? ["## Chat Completions and Messages — recorded inbound", ""] : [
       `# Gateway compatibility report (v${value.schemaVersion})`, "", "This report is evidence for one CI attempt, not a product support matrix.", "",
     ]),
     `- [Build & Test run ${runId}, attempt ${attempt}](${run}) (${event}), started ${value.startedAt}: **${value.workflowConclusion}**. ${jobId === null ? "No matching Gateway job" : `[Gateway job ${jobId}](${repo}/actions/runs/${runId}/job/${jobId})`}.`,
@@ -117,13 +117,13 @@ export function markdownV2(value: ReportV2) {
   return ["# Gateway compatibility report (v2)", "", "This report is evidence for one CI attempt, not a product support matrix.", "",
     `- [Build & Test run ${runId}, attempt ${attempt}](${run}/attempts/${attempt}) (${event}), started ${value.startedAt}: **${value.workflowConclusion ?? value.workflowStatus}**.`,
     `- Candidate: [\`${sourceRevision}\`](${repo}/commit/${sourceRevision}).`, "",
-    "## Responses — published CI-verified summary", "",
-    `- ${result.jobId ? `[Direct conformance job ${result.jobId}](${run}/job/${result.jobId})` : "No matching Direct conformance job"}. Replay: **${result.stepConclusion}**. Upload: **${result.uploadConclusion}**. Evidence status: **${result.status}**${result.verifiedAt ? ` (replay finished ${result.verifiedAt})` : ""}.`,
+    result.evidenceKind ? "## Responses — published CI-verified summary" : "## Responses — no admitted evidence", "",
+    `- ${result.jobId ? `[Direct conformance job ${result.jobId}](${run}/job/${result.jobId})` : "No matching Direct conformance job"}. Replay: **${result.stepConclusion}**. Upload: **${result.uploadConclusion}**. Evidence status: **${result.status}**${result.replayCompletedAt ? ` (replay finished ${result.replayCompletedAt})` : ""}.`,
     `- Checkout: ${result.checkoutRevision ? `[\`${result.checkoutRevision}\`](${repo}/commit/${result.checkoutRevision}) (tree \`${result.checkoutTree}\`)` : "not verified"}.`,
     `- ${result.rows.length} reconciled / ${result.expectedRows ?? "unknown"} selected rows. Archive: ${archive ? `ID ${archive.id}, SHA-256 \`${archive.sha256}\`` : "unavailable"}.`,
     ...(result.limitation ? [`- Limitation: ${result.limitation}.`] : []), "",
-    "The reporter verifies the body-free summary against the tested Git tree. CI checked raw SDK and native observations; those were not exported or reexamined here. The original inputs are recorded Vercel-adapter native event tapes, not imported or synthetic fixtures, original HTTP captures, or official-client live acquisitions.", "",
-    ...(result.rows.length ? [
+    ...(result.evidenceKind ? [
+      "The reporter verifies the body-free summary against the tested Git tree. CI checked raw SDK and native observations; those were not exported or reexamined here. The original inputs are recorded Vercel-adapter native event tapes, not imported or synthetic fixtures, original HTTP captures, or official-client live acquisitions.", "",
       `Recorded streaming replay used the platform test host namespace over HTTPS with a run-owned test CA. The caller used a test-host bearer; the direct replay and mounted native backend had separate replay bearers. The [selected inventory](${source}/tools/gateway-responses-ci-inventory.json) covers completed streams only.`, "",
       "| Recorded case | SDK | Native request model | Direct SDK / native requests | Mounted SDK / native requests | Result |",
       "| --- | --- | --- | --- | --- | --- |",

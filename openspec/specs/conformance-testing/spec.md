@@ -1499,7 +1499,7 @@ The reporting tool SHALL produce matching human-readable and versioned machine-r
 
 #### Scenario: Evidence does not establish a pass
 
-- **WHEN** an attempt failed, was blocked or not selected, or cannot be corroborated against its evidence
+- **WHEN** an attempt failed, is still pending, was blocked or not selected, or cannot be corroborated against its evidence
 - **THEN** the report distinguishes these outcomes and does not inherit any earlier pass
 - **AND** missing proof is not an unsupported-by-contract determination and an expected refusal is not feature support
 

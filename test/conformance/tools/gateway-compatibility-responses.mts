@@ -38,16 +38,18 @@ const summary = z.strictObject({ version: z.literal(1), candidate: z.strictObjec
     host: z.literal("platform-test-host"), pluginRace: z.literal(true), hostRace: z.literal(true),
     pluginTestTrust: z.literal("gatewaytest"), pluginHostBuildMs: count, goDriverBuildMs: count }), rows: z.array(summaryRow) });
 const reportedRow = summaryRow.extend({ scenario: z.string().regex(/^[a-z0-9-]+$/), nativeRequestModel: model });
-const target = { evidenceKind: "ci-verified-recorded-summary", fixtureOrigin: "recorded", host: "platform-test-host",
-  api: backend, mode: "stream", routeScope: "namespace", tlsTrust: "run-owned-test-ca", directCredentialRole: "direct-replay-bearer",
-  inboundCredentialRole: "test-host-bearer", mountedNativeCredentialRole: "provider-replay-bearer" } as const;
-export const responsesReportSchema = z.strictObject({ target: z.strictObject({ evidenceKind: z.literal(target.evidenceKind),
+const target = { fixtureOrigin: "recorded", host: "platform-test-host", api: backend, mode: "stream", routeScope: "namespace",
+  tlsTrust: "run-owned-test-ca", directCredentialRole: "direct-replay-bearer", inboundCredentialRole: "test-host-bearer",
+  mountedNativeCredentialRole: "provider-replay-bearer" } as const;
+const evidenceKind = "ci-verified-recorded-summary";
+const responsesStep = z.enum([...stepConclusion.options, "pending"]);
+export const responsesReportSchema = z.strictObject({ evidenceKind: z.literal(evidenceKind).nullable(), target: z.strictObject({
   fixtureOrigin: z.literal(target.fixtureOrigin), host: z.literal(target.host), api: z.literal(target.api), mode: z.literal(target.mode),
   routeScope: z.literal(target.routeScope), tlsTrust: z.literal(target.tlsTrust), directCredentialRole: z.literal(target.directCredentialRole),
   inboundCredentialRole: z.literal(target.inboundCredentialRole), mountedNativeCredentialRole: z.literal(target.mountedNativeCredentialRole) }),
-  jobId: positive.nullable(), stepConclusion, uploadConclusion: stepConclusion, verifiedAt: z.iso.datetime().nullable(),
-  status: z.enum(["passed", "failed", "blocked", "not-run", "evidence-unavailable"]), limitation: z.enum([
-    "replay-step-not-run", "replay-step-did-not-pass", "attempt-not-audited", "archive-or-candidate-verification-failed",
+  jobId: positive.nullable(), stepConclusion: responsesStep, uploadConclusion: responsesStep, replayCompletedAt: z.iso.datetime().nullable(),
+  status: z.enum(["passed", "failed", "blocked", "not-run", "pending", "evidence-unavailable"]), limitation: z.enum([
+    "replay-step-not-run", "replay-step-did-not-pass", "direct-evidence-pending", "attempt-not-audited", "archive-or-candidate-verification-failed",
   ]).nullable(), checkoutRevision: revision.nullable(), checkoutTree: revision.nullable(),
   artifact: z.strictObject({ id: positive, sha256 }).nullable(), expectedRows: positive.nullable(), rows: z.array(reportedRow),
 });
@@ -105,13 +107,16 @@ export function responsesReport(repository: string, ci: ReturnType<typeof public
   const job = ci.job(jobName);
   const replay = namedStep(job, replayName);
   const upload = namedStep(job, uploadName);
-  const at = replay?.started_at ? replay.completed_at : null;
-  const base = { target, jobId: job?.id ?? null, stepConclusion: replay?.conclusion ?? "absent",
-    uploadConclusion: upload?.conclusion ?? "absent", verifiedAt: at } as const;
+  const at = replay?.started_at && replay.conclusion && replay.conclusion !== "skipped" ? replay.completed_at : null;
+  const outcome = (step: ReturnType<typeof namedStep>) => step ? step.conclusion ?? "pending" : "absent";
+  const base = { target, jobId: job?.id ?? null, stepConclusion: outcome(replay), uploadConclusion: outcome(upload), replayCompletedAt: at } as const;
   const missing = (status: ResponsesReport["status"], limitation: ResponsesReport["limitation"]): ResponsesReport =>
-    responsesReportSchema.parse({ ...base, status, limitation, checkoutRevision: null, checkoutTree: null,
+    responsesReportSchema.parse({ ...base, status, limitation, evidenceKind: null, checkoutRevision: null, checkoutTree: null,
       artifact: null, expectedRows: null, rows: [] });
   if (replay?.conclusion === "failure") return missing("failed", "replay-step-did-not-pass");
+  if (base.stepConclusion === "pending" || (base.stepConclusion === "success" && (base.uploadConclusion === "pending" || job?.conclusion === null))) {
+    return run.status === "completed" ? missing("evidence-unavailable", "archive-or-candidate-verification-failed") : missing("pending", "direct-evidence-pending");
+  }
   if (replay?.conclusion !== "success") {
     const blocked = replay?.conclusion === "cancelled" || ["failure", "cancelled"].includes(job?.conclusion ?? run.conclusion ?? "");
     return missing(blocked ? "blocked" : "not-run", "replay-step-not-run");
@@ -133,7 +138,7 @@ export function responsesReport(repository: string, ci: ReturnType<typeof public
       return verifyResponsesSummary(repository, run.head_sha, checkoutTree, { revision: pin.checkoutRevision,
         runID: String(run.id), attempt: String(run.run_attempt), event: run.event }, JSON.parse(file("evidence.json").toString("utf8")));
     });
-    return responsesReportSchema.parse({ ...base, status: "passed", limitation: null, checkoutRevision: pin.checkoutRevision, checkoutTree,
+    return responsesReportSchema.parse({ ...base, status: "passed", limitation: null, evidenceKind, checkoutRevision: pin.checkoutRevision, checkoutTree,
       artifact: { id: pin.artifactId, sha256: pin.sha256 }, expectedRows: rows.length, rows });
   } catch {
     return missing("evidence-unavailable", "archive-or-candidate-verification-failed");

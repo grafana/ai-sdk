@@ -412,7 +412,8 @@ checks the published **body-free summary** against the tested candidate's
 SDK pins and recorded tape hashes. The raw SDK and native observations were
 checked in CI and are not available for the reporter to reexamine. The Direct
 result can be reported before the overall workflow finishes; v1 inbound is not
-evaluated until then. The pre-enrollment [main run 49813785865, attempt
+evaluated until then. A pending Direct replay or upload is not a pass. The
+pre-enrollment [main run 49813785865, attempt
 1](https://github.com/grafana/ai-sdk/actions/runs/49813785865/attempts/1) has no
 Responses replay step and does not pass for that surface.
 
