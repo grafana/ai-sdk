@@ -15,14 +15,17 @@ const repositoryId = 1315458055;
 const path = `repos/${repository}`;
 const artifactName = "gateway-inbound-platform-host";
 const sizeLimit = 16 * 1024 * 1024;
+export const eventName = z.enum(["push", "pull_request", "merge_group"]);
+export const workflowStatus = z.enum(["completed", "in_progress", "queued", "requested", "pending", "waiting"]);
 const runShape = z.object({ id: positive, run_attempt: positive, workflow_id: z.literal(322535548), path: z.literal(".github/workflows/ci.yml"),
   head_sha: revision, repository: z.object({ id: z.literal(repositoryId), full_name: z.literal(repository), private: z.literal(false) }),
-  event: z.enum(["push", "pull_request", "merge_group"]), status: z.literal("completed"), conclusion: workflowConclusion, run_started_at: date });
-const stepShape = z.object({ name: z.string(), conclusion: z.enum(["success", "failure", "cancelled", "skipped"]),
+  event: eventName, status: workflowStatus, conclusion: workflowConclusion.nullable(), run_started_at: date });
+export const stepConclusion = z.enum(["success", "failure", "cancelled", "skipped", "absent"]);
+const stepShape = z.object({ name: z.string(), conclusion: stepConclusion.exclude(["absent"]).nullable(),
   started_at: date.nullable(), completed_at: date.nullable() });
 const jobShape = z.object({ name: z.string(), id: positive, run_id: positive, run_attempt: positive, head_sha: revision,
-  conclusion: z.string(), steps: z.array(stepShape) });
-const artifactShape = z.object({ name: z.string(), id: positive, digest: z.string().regex(/^sha256:[a-f0-9]{64}$/).nullish(),
+  conclusion: z.string().nullable(), steps: z.array(stepShape) });
+export const artifactShape = z.object({ name: z.string(), id: positive, digest: z.string().regex(/^sha256:[a-f0-9]{64}$/).nullish(),
   created_at: date, size_in_bytes: positive, expired: z.boolean(), workflow_run: z.object({ id: positive,
     repository_id: z.literal(repositoryId), head_sha: revision }) });
 
@@ -30,7 +33,7 @@ export function hash(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function command(binary: string, args: string[], maxBuffer = sizeLimit) {
+export function command(binary: string, args: string[], maxBuffer = sizeLimit) {
   const env = binary === "gh" ? { ...process.env, GH_DEBUG: "" } : { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT };
   const result = spawnSync(binary, args, { maxBuffer, timeout: 45_000, env });
   if (result.status !== 0) throw new Error("could not read public CI evidence");
@@ -40,25 +43,66 @@ function command(binary: string, args: string[], maxBuffer = sizeLimit) {
 type API = (endpoint: string, pages?: boolean) => Buffer;
 const github: API = (endpoint, pages) => command("gh", ["api", "--hostname", "github.com", ...(pages ? ["--paginate", "--slurp"] : []), endpoint]);
 
-export function attemptEvidence(runId: number, attempt: number, api = github) {
+export function publicAttempt(runId: number, attempt: number, api = github) {
   positive.parse(runId);
   positive.parse(attempt);
   const runPath = `${path}/actions/runs/${runId}`;
   const attemptPath = `${runPath}/attempts/${attempt}`;
   const run = runShape.parse(JSON.parse(api(attemptPath).toString("utf8")));
-  if (run.id !== runId || run.run_attempt !== attempt) throw new Error("CI attempt mismatch");
-  const jobs = z.array(z.object({ jobs: z.array(jobShape) })).parse(JSON.parse(api(`${attemptPath}/jobs?per_page=100`, true).toString("utf8")));
-  const matching = jobs.flatMap(page => page.jobs).filter(job => job.name === "Gateway conformance");
-  if (matching.length > 1) throw new Error("ambiguous Gateway conformance job");
-  const job = matching[0];
-  if (job && (job.run_id !== runId || job.run_attempt !== attempt || job.head_sha !== run.head_sha)) throw new Error("CI job mismatch");
-  const step = (name: string) => {
-    const steps = job?.steps.filter(value => value.name === name) ?? [];
-    if (steps.length > 1) throw new Error("ambiguous Gateway conformance step");
-    return steps[0];
-  };
-  const replay = step("Verify and replay the full recorded inbound inventory");
-  const upload = step("Upload recorded inbound reports");
+  if (run.id !== runId || run.run_attempt !== attempt || (run.status === "completed") !== (run.conclusion !== null)) {
+    throw new Error("CI attempt mismatch");
+  }
+  const pages = z.array(z.object({ jobs: z.array(jobShape) })).parse(JSON.parse(api(`${attemptPath}/jobs?per_page=100`, true).toString("utf8")));
+  return { run, job: (name: string) => {
+    const matching = pages.flatMap(page => page.jobs).filter(job => job.name === name);
+    const [job] = matching;
+    if (matching.length > 1 || job && (job.run_id !== runId || job.run_attempt !== attempt || job.head_sha !== run.head_sha)) {
+      throw new Error("CI job mismatch");
+    }
+    return job;
+  }, artifacts: () => z.array(z.object({ artifacts: z.array(z.unknown()) }))
+    .parse(JSON.parse(api(`${runPath}/artifacts?per_page=100`, true).toString("utf8"))).flatMap(page => page.artifacts),
+  checkoutTree: (checkoutRevision: string) => {
+    const readCommit = (sha: string) => {
+      const commit = z.object({ sha: revision, tree: z.object({ sha: revision }), parents: z.array(z.object({ sha: revision })) })
+        .parse(JSON.parse(api(`${path}/git/commits/${revision.parse(sha)}`).toString("utf8")));
+      if (commit.sha !== sha) throw new Error("checkout commit mismatch");
+      return commit;
+    };
+    const checkoutTree = readCommit(run.head_sha).tree.sha;
+    if (checkoutRevision !== run.head_sha) {
+      if (run.event !== "pull_request") throw new Error("checkout revision differs from CI candidate");
+      const merge = readCommit(checkoutRevision);
+      if (merge.tree.sha !== checkoutTree || merge.parents.length !== 2 || merge.parents[1].sha !== run.head_sha) {
+        throw new Error("checkout is not a same-tree merge of the CI candidate");
+      }
+    }
+    return checkoutTree;
+  }, download: (artifact: z.infer<typeof artifactShape>) => {
+    if (artifact.expired || !artifact.digest || artifact.size_in_bytes > sizeLimit) throw new Error("CI archive unavailable");
+    const bytes = api(`${path}/actions/artifacts/${artifact.id}/zip`);
+    if (bytes.length !== artifact.size_in_bytes || hash(bytes) !== artifact.digest.slice(7)) throw new Error("CI archive digest mismatch");
+    return bytes;
+  } };
+}
+
+export function namedStep(job: z.infer<typeof jobShape> | undefined, name: string) {
+  const steps = job?.steps.filter(value => value.name === name) ?? [];
+  if (steps.length > 1) throw new Error("ambiguous CI step");
+  return steps[0];
+}
+
+export function attemptEvidence(runId: number, attempt: number, api = github) {
+  return inboundAttemptEvidence(publicAttempt(runId, attempt, api));
+}
+
+export function inboundAttemptEvidence(ci: ReturnType<typeof publicAttempt>) {
+  const { run } = ci;
+  if (!run.conclusion) throw new Error("CI attempt is not completed");
+  const { id: runId, run_attempt: attempt } = run;
+  const job = ci.job("Gateway conformance");
+  const replay = namedStep(job, "Verify and replay the full recorded inbound inventory");
+  const upload = namedStep(job, "Upload recorded inbound reports");
   const runOutcome = replay?.conclusion ?? "absent";
   const missingStatus = runOutcome === "failure" ? "failed" : runOutcome === "success" ? "evidence-unavailable" :
     runOutcome === "cancelled" || ["failure", "cancelled"].includes(job?.conclusion ?? run.conclusion) ? "blocked" : "not-run";
@@ -74,8 +118,7 @@ export function attemptEvidence(runId: number, attempt: number, api = github) {
 
   let artifacts: z.infer<typeof artifactShape>[];
   try {
-    const pages = z.array(z.object({ artifacts: z.array(z.unknown()) })).parse(JSON.parse(api(`${runPath}/artifacts?per_page=100`, true).toString("utf8")));
-    artifacts = pages.flatMap(page => page.artifacts).flatMap(raw => {
+    artifacts = ci.artifacts().flatMap(raw => {
       if ((raw as { name?: unknown } | null)?.name !== artifactName) return [];
       const artifact = artifactShape.parse(raw);
       const created = Date.parse(artifact.created_at);
@@ -90,48 +133,34 @@ export function attemptEvidence(runId: number, attempt: number, api = github) {
   if (artifact.expired || !artifact.digest) return absent("archive-expired-or-digest-unavailable");
   const digest = artifact.digest.slice(7);
   return { ...context, artifact: { id: artifact.id, sha256: digest },
-    projection: (checkoutRevision: string, bytes: Buffer) => {
-      const readCommit = (sha: string) => {
-        const commit = z.object({ sha: revision, tree: z.object({ sha: revision }), parents: z.array(z.object({ sha: revision })) })
-          .parse(JSON.parse(api(`${path}/git/commits/${revision.parse(sha)}`).toString("utf8")));
-        if (commit.sha !== sha) throw new Error("checkout commit mismatch");
-        return commit;
-      };
-      const checkoutTree = readCommit(run.head_sha).tree.sha;
-      if (checkoutRevision !== run.head_sha) {
-        if (run.event !== "pull_request") throw new Error("checkout revision differs from CI candidate");
-        const merge = readCommit(checkoutRevision);
-        if (merge.tree.sha !== checkoutTree || merge.parents.length !== 2 || merge.parents[1].sha !== run.head_sha) {
-          throw new Error("checkout is not a same-tree merge of the CI candidate");
-        }
-      }
-      return { sourceRevision: run.head_sha, checkoutRevision, checkoutTree, reportSha256: hash(bytes),
-        runId, jobId: job.id, attempt, artifactId: artifact.id, verifiedAt, stepConclusion: runOutcome };
-    },
-    read: <T,>(read: (file: (name: string) => Buffer | undefined) => T) => {
-      if (artifact.size_in_bytes > sizeLimit) throw new Error("CI archive exceeded the size limit");
-      const bytes = api(`${path}/actions/artifacts/${artifact.id}/zip`);
-      if (bytes.length !== artifact.size_in_bytes || hash(bytes) !== digest) throw new Error("CI archive digest mismatch");
-      return readArchive(bytes, read);
-    },
+    projection: (checkoutRevision: string, bytes: Buffer) => ({ sourceRevision: run.head_sha, checkoutRevision,
+      checkoutTree: ci.checkoutTree(checkoutRevision), reportSha256: hash(bytes), runId, jobId: job.id, attempt,
+      artifactId: artifact.id, verifiedAt, stepConclusion: runOutcome }),
+    read: <T,>(read: (file: (name: string) => Buffer | undefined) => T) => readInboundArchive(ci.download(artifact), read),
   };
 }
 
-function readArchive<T>(bytes: Buffer, read: (file: (name: string) => Buffer | undefined) => T) {
+export function withZip<T>(bytes: Buffer, read: (entries: string[], file: (name: string) => Buffer) => T) {
   const directory = mkdtempSync(join(tmpdir(), "gateway-compatibility-"));
   try {
     const zip = join(directory, "evidence.zip");
     writeFileSync(zip, bytes, { mode: 0o600 });
     const entries = command("unzip", ["-Z1", zip], 128 * 1024).toString("utf8").trimEnd().split("\n");
+    return read(entries, name => command("unzip", ["-p", zip, name], 2 * 1024 * 1024));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+function readInboundArchive<T>(bytes: Buffer, read: (file: (name: string) => Buffer | undefined) => T) {
+  return withZip(bytes, (entries, file) => {
     const reports = entries.filter(name => /^conformance-[A-Za-z0-9]+\/report\.json$/.test(name));
     if (reports.length !== 1 || entries.length !== new Set(entries).size) throw new Error("expected one unambiguous inbound report");
     const prefix = reports[0].split("/")[0];
     const names = new Set(entries);
     return read(name => {
       if (!/^(report|inbound-[0-9]+)\.json$/.test(name) || !names.has(`${prefix}/${name}`)) return;
-      return command("unzip", ["-p", zip, `${prefix}/${name}`], 2 * 1024 * 1024);
+      return file(`${prefix}/${name}`);
     });
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  });
 }

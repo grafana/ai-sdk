@@ -1,8 +1,9 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
-import { attemptEvidence, positive, revision, sha256, workflowConclusion } from "./gateway-compatibility-ci.mts";
+import { attemptEvidence, eventName, inboundAttemptEvidence, positive, publicAttempt, revision, sha256, workflowConclusion, workflowStatus } from "./gateway-compatibility-ci.mts";
 import { preview } from "./gateway-compatibility-preview.mts";
+import { responsesReport, responsesReportSchema } from "./gateway-compatibility-responses.mts";
 
 const status = z.enum(["passed", "failed", "blocked", "not-run", "evidence-unavailable"]);
 const version = z.string().regex(/^v?\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/);
@@ -29,6 +30,20 @@ export const reportSchema = z.strictObject({ schemaVersion: z.literal(1),
 });
 
 type Report = z.infer<typeof reportSchema>;
+const repo = "https://github.com/grafana/ai-sdk";
+
+export const reportSchemaV2 = z.strictObject({ schemaVersion: z.literal(2), runId: positive, attempt: positive,
+  event: eventName, startedAt: z.iso.datetime(), sourceRevision: revision, workflowStatus, workflowConclusion: workflowConclusion.nullable(),
+  recordedInbound: reportSchema.nullable(), responses: responsesReportSchema });
+type ReportV2 = z.infer<typeof reportSchemaV2>;
+
+export function generateReportV2(repository: string, ci: ReturnType<typeof publicAttempt>): ReportV2 {
+  const { run } = ci;
+  return reportSchemaV2.parse({ schemaVersion: 2, runId: run.id, attempt: run.run_attempt, event: run.event,
+    startedAt: run.run_started_at, sourceRevision: run.head_sha, workflowStatus: run.status, workflowConclusion: run.conclusion,
+    recordedInbound: run.status === "completed" ? generateReport(repository, inboundAttemptEvidence(ci)) : null,
+    responses: responsesReport(repository, ci) });
+}
 
 export function generateReport(repository: string, evidence: ReturnType<typeof attemptEvidence>): Report {
   const { runId, attempt, jobId, event, sourceRevision, startedAt, workflowConclusion, verifiedAt, stepConclusion, artifact } = evidence;
@@ -64,13 +79,13 @@ export function generateReport(repository: string, evidence: ReturnType<typeof a
   }
 }
 
-export function markdown(value: Report) {
+export function markdown(value: Report, section = false) {
   const { runId, attempt, jobId, event, sourceRevision, checkoutRevision, checkoutTree, artifact, verifiedAt, rows } = value;
-  const repo = "https://github.com/grafana/ai-sdk";
   const run = `${repo}/actions/runs/${runId}/attempts/${attempt}`;
   return [
-    `# Gateway compatibility report (v${value.schemaVersion})`, "",
-    "This report is evidence for one CI attempt, not a product support matrix.", "",
+    ...(section ? ["## Chat Completions and Messages — row witnesses rechecked", ""] : [
+      `# Gateway compatibility report (v${value.schemaVersion})`, "", "This report is evidence for one CI attempt, not a product support matrix.", "",
+    ]),
     `- [Build & Test run ${runId}, attempt ${attempt}](${run}) (${event}), started ${value.startedAt}: **${value.workflowConclusion}**. ${jobId === null ? "No matching Gateway job" : `[Gateway job ${jobId}](${repo}/actions/runs/${runId}/job/${jobId})`}.`,
     `- Candidate: [\`${sourceRevision}\`](${repo}/commit/${sourceRevision}). Checkout: ${checkoutRevision ? `\`${checkoutRevision}\` (tree \`${checkoutTree}\`)` : "not verified"}.`,
     `- Report target: recorded replay on the isolated platform test host, namespace route, with a test-host bearer. Evidence selection: ${value.selection ?? "not verified"}.`,
@@ -86,26 +101,63 @@ export function markdown(value: Report) {
       const acquisition = observed ? `${observed.acquisitionClient} ${observed.acquisitionVersion}, [\`${observed.acquisitionSha256}\`](${fixture}/recording.json)` : "unverified";
       return `| [${row.scenario}](${fixture}) | ${row.client} ${row.clientVersion ?? "unverified"} | ${row.api} / ${row.nativeProvider} | ${observed ? `${observed.mode} / ${observed.model}` : "unverified"} | ${observed?.nativeCredentialRole ?? "unverified"} / ${row.nativeRequests ?? "unverified"} | ${acquisition} | ${row.status} (runner: ${row.runnerOutcome}${row.failedStage ? `, ${row.failedStage}` : ""}; invoked: ${row.invoked ? "yes" : "no"}) |`;
     }), "",
+    ...(section ? [] : ["## Outside this evidence", "",
+      "- Unlisted combinations are untested by this report, not unsupported. A refusal check would demonstrate rejection only; no refusal rows are admitted here.",
+      "- Responses needs its own verified evidence. A namespace replay with a run-owned CA would not establish catalog-route, production TLS, or deployed behavior.",
+      "- No synthetic controls, imported fixtures, real-agent execution, manual demos, packaged deployment, or live-provider runs are reported as passes.", "",
+    ]),
+  ].join("\n");
+}
+
+export function markdownV2(value: ReportV2) {
+  const { runId, attempt, event, sourceRevision, responses: result } = value;
+  const run = `${repo}/actions/runs/${runId}`;
+  const source = `${repo}/tree/${sourceRevision}/test/conformance`;
+  const archive = result.artifact;
+  return ["# Gateway compatibility report (v2)", "", "This report is evidence for one CI attempt, not a product support matrix.", "",
+    `- [Build & Test run ${runId}, attempt ${attempt}](${run}/attempts/${attempt}) (${event}), started ${value.startedAt}: **${value.workflowConclusion ?? value.workflowStatus}**.`,
+    `- Candidate: [\`${sourceRevision}\`](${repo}/commit/${sourceRevision}).`, "",
+    "## Responses — published CI-verified summary", "",
+    `- ${result.jobId ? `[Direct conformance job ${result.jobId}](${run}/job/${result.jobId})` : "No matching Direct conformance job"}. Replay: **${result.stepConclusion}**. Upload: **${result.uploadConclusion}**. Evidence status: **${result.status}**${result.verifiedAt ? ` (replay finished ${result.verifiedAt})` : ""}.`,
+    `- Checkout: ${result.checkoutRevision ? `[\`${result.checkoutRevision}\`](${repo}/commit/${result.checkoutRevision}) (tree \`${result.checkoutTree}\`)` : "not verified"}.`,
+    `- ${result.rows.length} reconciled / ${result.expectedRows ?? "unknown"} selected rows. Archive: ${archive ? `ID ${archive.id}, SHA-256 \`${archive.sha256}\`` : "unavailable"}.`,
+    ...(result.limitation ? [`- Limitation: ${result.limitation}.`] : []), "",
+    "The reporter verifies the body-free summary against the tested Git tree. CI checked raw SDK and native observations; those were not exported or reexamined here. The original inputs are recorded Vercel-adapter native event tapes, not imported or synthetic fixtures, original HTTP captures, or official-client live acquisitions.", "",
+    ...(result.rows.length ? [
+      `Recorded streaming replay used the platform test host namespace over HTTPS with a run-owned test CA. The caller used a test-host bearer; the direct replay and mounted native backend had separate replay bearers. The [selected inventory](${source}/tools/gateway-responses-ci-inventory.json) covers completed streams only.`, "",
+      "| Recorded case | SDK | Native request model | Direct SDK / native requests | Mounted SDK / native requests | Result |",
+      "| --- | --- | --- | --- | --- | --- |",
+      ...result.rows.map(row => `| [${row.scenario}](${source}/openai/recorded/${row.scenario}) | ${row.client} ${row.clientVersion} | ${row.nativeRequestModel} | ${row.direct.sdkInvocations} / ${row.direct.nativeRequests} | ${row.mounted.sdkInvocations} / ${row.mounted.nativeRequests} | passed (CI verified) |`),
+      "", "Each accepted row also records three refusal probes (401 unauthenticated, 405 wrong method with `Allow: POST`, 400 rejected `store`) with zero native requests. These checks demonstrate rejection only.", "",
+    ] : []),
+    value.recordedInbound ? markdown(value.recordedInbound, true) : "## Chat Completions and Messages\n\nNot evaluated: the workflow attempt has not completed.\n",
     "## Outside this evidence", "",
-    "- Unlisted combinations are untested by this report, not unsupported. A refusal check would demonstrate rejection only; no refusal rows are admitted here.",
-    "- Responses needs its own verified evidence. A namespace replay with a run-owned CA would not establish catalog-route, production TLS, or deployed behavior.",
-    "- No synthetic controls, imported fixtures, real-agent execution, manual demos, packaged deployment, or live-provider runs are reported as passes.", "",
+    "- Unlisted combinations are untested by this report, not unsupported. Responses catalog routes, production TLS, incomplete or other terminal failure behavior, deployed workloads, real agents and live inference are not established.", "",
   ].join("\n");
 }
 
 function main() {
   try {
-    const { values } = parseArgs({ options: { run: { type: "string" }, attempt: { type: "string" }, format: { type: "string" } } });
+    const { values } = parseArgs({ options: { run: { type: "string" }, attempt: { type: "string" }, format: { type: "string" }, version: { type: "string" } } });
     const format = z.enum(["json", "markdown", "schema"]).parse(values.format ?? "markdown");
+    const v2 = z.enum(["1", "2"]).parse(values.version ?? "1") === "2";
     if (format === "schema" && !values.run && !values.attempt) {
-      process.stdout.write(`${JSON.stringify(z.toJSONSchema(reportSchema), null, 2)}\n`);
+      process.stdout.write(`${JSON.stringify(z.toJSONSchema(v2 ? reportSchemaV2 : reportSchema), null, 2)}\n`);
       return;
     }
     if (format === "schema" || !/^\d+$/.test(values.run ?? "") || !/^\d+$/.test(values.attempt ?? "")) throw new Error();
-    const report = generateReport(resolve(import.meta.dirname, "../../.."), attemptEvidence(Number(values.run), Number(values.attempt)));
-    process.stdout.write(format === "json" ? `${JSON.stringify(report, null, 2)}\n` : markdown(report));
+    const repository = resolve(import.meta.dirname, "../../..");
+    const run = Number(values.run);
+    const attempt = Number(values.attempt);
+    if (v2) {
+      const report = generateReportV2(repository, publicAttempt(run, attempt));
+      process.stdout.write(format === "json" ? `${JSON.stringify(report, null, 2)}\n` : markdownV2(report));
+    } else {
+      const report = generateReport(repository, attemptEvidence(run, attempt));
+      process.stdout.write(format === "json" ? `${JSON.stringify(report, null, 2)}\n` : markdown(report));
+    }
   } catch {
-    console.error("Cannot report Gateway compatibility: use --run ID --attempt NUMBER for a completed public Build & Test attempt, or --format schema.");
+    console.error("Cannot report Gateway compatibility: use --run ID --attempt NUMBER for a public Build & Test attempt (completed for v1), or --format schema; optionally select --version 1 or 2.");
     process.exitCode = 1;
   }
 }

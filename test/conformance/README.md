@@ -379,7 +379,7 @@ Use `--format json` for the same evidence as structured data or `--format schema
 GitHub requests; it does not run conformance, contact providers, add a CI job, or
 publish either report. A successful render is not a passing result.
 
-The generator uses one completed public Build & Test attempt. It checks which
+The default v1 view uses one completed public Build & Test attempt. It checks which
 Gateway step ran, restricts the source archive to the matching upload window,
 verifies the downloaded archive's digest, and binds the replay checkout and
 fixture bytes to the candidate. A PR's synthetic checkout must merge the
@@ -399,12 +399,29 @@ It does not fill in any unselected protocol or transfer a previous pass to new
 pins. A reported runner pass with missing or contradictory evidence does not
 become a report pass. Failed, blocked, not-run, and evidence-unavailable attempts
 remain distinct. An untested combination is not unsupported by contract; a
-successful negative test would demonstrate refusal only. For example, the
-[Responses route contract](../../openspec/specs/gateway-openai-responses-route/spec.md)
-requires `store: false`; this generator does not claim to have observed that
-refusal. Responses replay over the namespace with a controlled CA, Responses
-catalog paths, and real-agent, manual, synthetic, and live-provider evidence
-are not admitted by this report.
+successful negative test demonstrates refusal only.
+
+Add `--version 2` (also with `--format schema`) for a separate Responses result
+alongside the v1 inbound view. The audited example is [run 49830017363, attempt
+1](https://github.com/grafana/ai-sdk/actions/runs/49830017363/attempts/1), [Direct
+conformance job](https://github.com/grafana/ai-sdk/actions/runs/49830017363/job/153535337734),
+archive `17016555049` with SHA-256
+`50a4833e1f36195f1d2a0d7c586e54a934991042c925ff22c5d1a584c5e53b02`. The report
+checks the published **body-free summary** against the tested candidate's
+[committed inventory](https://github.com/grafana/ai-sdk/blob/753e22911a3706674fc7d111368a19b4d17dcaa7/test/conformance/tools/gateway-responses-ci-inventory.json),
+SDK pins and recorded tape hashes. The raw SDK and native observations were
+checked in CI and are not available for the reporter to reexamine. The Direct
+result can be reported before the overall workflow finishes; v1 inbound is not
+evaluated until then. The pre-enrollment [main run 49813785865, attempt
+1](https://github.com/grafana/ai-sdk/actions/runs/49813785865/attempts/1) has no
+Responses replay step and does not pass for that surface.
+
+This admission covers six completed recorded-stream rows and native-zero
+refusal probes on the platform test host's namespace route with a run-owned
+CA, not catalog paths, production TLS, incomplete or failed terminals, imported
+or synthetic fixtures, real agents, or live execution. Expanded evidence needs
+its own audit; a later run, missing archive, or expired artifact cannot inherit
+a pass.
 
 ## Prepare a trusted Claude Code canary (offline only)
 

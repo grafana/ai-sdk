@@ -1489,6 +1489,14 @@ The reporting tool SHALL produce matching human-readable and versioned machine-r
 - **THEN** the generator reports the verified replay passes, with a reference to the CI attempt and immutable fixture setup
 - **AND** it distinguishes the earlier official SDK acquisition from the current offline replay
 
+#### Scenario: An audited Responses CI summary can be admitted
+
+- **WHEN** the caller selects the newer view and the audited public Direct job, successful replay and upload steps, archive digest and clean candidate agree for the exact attempt
+- **AND** the body-free summary accounts for every eligible completed-stream row, matching the candidate's recorded fixture hashes and SDK pins, direct and mounted counts and credential-role checks
+- **THEN** the report identifies these passes as namespace HTTPS replay verified by CI, separate from locally rechecked Chat and Messages witnesses and the overall workflow conclusion
+- **AND** it identifies native-zero refusal checks as rejection evidence only
+- **AND** it does not imply that the reporter reexamined raw CI inputs or that the earlier recordings were official-client acquisitions
+
 #### Scenario: Evidence does not establish a pass
 
 - **WHEN** an attempt failed, was blocked or not selected, or cannot be corroborated against its evidence
@@ -1498,8 +1506,8 @@ The reporting tool SHALL produce matching human-readable and versioned machine-r
 #### Scenario: A different profile or host has not been admitted
 
 - **WHEN** another protocol, route, SDK version, agent, or execution environment lacks a verified artifact contract for this report
-- **THEN** the report does not treat it as covered, including the unadmitted Responses namespace test with a run-owned CA, product catalog paths, and deployments
-- **AND** the report is separate from the existing conformance gates
+- **THEN** the report does not treat it as covered, including unreviewed Responses inventory, terminal or incomplete behavior, product catalog paths, and deployments
+- **AND** the existing report version remains available and reporting is separate from the existing conformance gates
 
 ### Requirement: Trusted live Claude canary preparation
 
