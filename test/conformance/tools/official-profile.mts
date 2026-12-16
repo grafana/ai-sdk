@@ -80,6 +80,28 @@ export function digest(bytes: Buffer) {
 
 export const officialResponseLimit = 128 * 1024;
 
+const jsonTokens = /("(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*")([ \t\r\n]*:)?|[{}\[\]]/g;
+
+export function* jsonStringValues(raw: string) {
+  for (const [, quoted] of raw.matchAll(jsonTokens)) {
+    if (quoted) yield JSON.parse(quoted) as string;
+  }
+}
+
+function checkUniqueJSONMembers(raw: string) {
+  const containers: (Set<string> | undefined)[] = [];
+  for (const [token, quoted, member] of raw.matchAll(jsonTokens)) {
+    if (member) {
+      const keys = containers.at(-1);
+      const key = JSON.parse(quoted) as string;
+      assert.ok(keys && !keys.has(key), "duplicate member in completed Responses SSE payload");
+      keys.add(key);
+    } else if (token === "{") containers.push(new Set());
+    else if (token === "[") containers.push(undefined);
+    else if (token === "}" || token === "]") containers.pop();
+  }
+}
+
 export function officialStreamValues(body: Buffer, terminal: OfficialProtocol["terminal"] = "done"): unknown[] {
   if (body.length > officialResponseLimit) throw new Error("official SSE response exceeded the capture limit");
   const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body);
@@ -115,6 +137,7 @@ export function officialStreamValues(body: Buffer, terminal: OfficialProtocol["t
   }
   const values: unknown[] = data.map((line, index) => {
     const value: unknown = JSON.parse(line);
+    if (terminal === "response.completed") checkUniqueJSONMembers(line);
     if (!value || typeof value !== "object" || !("type" in value) || value.type !== namedEvents[index]) {
       throw new Error(`${dialect} SSE event name differs from its payload type`);
     }

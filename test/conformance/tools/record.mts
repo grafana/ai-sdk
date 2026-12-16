@@ -31,7 +31,7 @@ import { convertToModelMessages, streamText, stepCountIs } from "ai";
 import { captureBedrockFixture } from "./bedrock-framing.mts";
 import { replayInputFiles } from "./replay.mts";
 import { acquisitionFiles, acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile, anthropicMessages, digest,
-  isResponsesSelector, officialClientPin, officialProfile, officialProfileRoot, officialResponseLimit, officialStreamValues, officialUnaryValue,
+  isResponsesSelector, jsonStringValues, officialClientPin, officialProfile, officialProfileRoot, officialResponseLimit, officialStreamValues, officialUnaryValue,
   openAIChat, openAICompletedResponses, openAIResponses, type OfficialProtocol } from "./official-profile.mts";
 import { checkCompletedResponsesAcquisition, checkCompletedResponsesNative, completedResponsesCase, completedResponsesFileLimits,
   completedResponsesOutputBudget, completedResponsesRequest, isCompletedResponsesSelector, responsesRequestLimit, runCompletedResponses,
@@ -888,11 +888,9 @@ function assertPublicRecordingContent(content: unknown, secrets: readonly string
 }
 
 function assertPublicJSONStrings(raw: string, secrets: readonly string[]) {
-  const jsonStrings = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/g;
-  for (const [token] of raw.matchAll(jsonStrings)) {
-    const decoded = JSON.parse(token) as string;
+  for (const decoded of jsonStringValues(raw)) {
     assertPublicRecordingContent(decoded, secrets);
-    if (/^\s*[\[{]/.test(decoded)) assertPublicJSONStrings(decoded, secrets);
+    if (decoded.includes('"')) assertPublicJSONStrings(decoded, secrets);
   }
 }
 

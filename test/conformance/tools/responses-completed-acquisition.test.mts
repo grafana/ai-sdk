@@ -66,6 +66,20 @@ function hiddenDuplicateMember() {
   return Buffer.from(sse(mockEvents(json)).toString("utf8").replace('data: {', `data: {"opaque":"${escapedKey}","opaque":"public",`));
 }
 
+function hiddenJSONLiteral() {
+  const hidden = JSON.stringify('"\\u0074' + nativeKey.slice(1) + '"');
+  return Buffer.from(sse(mockEvents(tool)).toString("utf8").replace('data: {', `data: {"opaque":${hidden},`));
+}
+
+function reportedOutputText(output_text: string) {
+  return sse(mockEvents(text).map(event => event.type === "response.completed" && "response" in event ?
+    { ...event, response: { ...event.response, output_text } } : event));
+}
+
+function duplicateTerminalOutputText() {
+  return Buffer.from(reportedOutputText("BLUE").toString("utf8").replace('"output_text":"BLUE"', '"output_\\u0074ext":"RED","output_text":"BLUE"'));
+}
+
 function sandbox(t: TestContext, selector: CompletedResponsesSelector) {
   const root = fs.mkdtempSync(join(tmpdir(), "responses-completed-test-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -202,13 +216,16 @@ test("completed Responses records exact byte intent and replays independent offi
     assert.throws(() => loadCompletedResponsesCase(root, selector, pin), /did not match their provenance/);
     written.set(inputFiles[0], payloads[0]);
     if (selector === text) {
-      const contradictory = sse(mockEvents(text).map(event => event.type === "response.completed" && "response" in event ?
-        { ...event, response: { ...event.response, output_text: "RED" } } : event));
       const originalMeta = written.get(acquisitionMetadataFile)!;
-      written.set(inputFiles[0], contradictory);
-      written.set(acquisitionMetadataFile, Buffer.from(JSON.stringify({ ...metadata, inputs: { ...metadata.inputs, [inputFiles[0]]: digest(contradictory) } })));
-      assert.throws(() => loadCompletedResponsesCase(root, selector, pin), /terminal output_text differs/);
-      assert.equal(checkFixtureEvidence(root, pin).directResponsesCount, 0);
+      for (const [contradictory, error] of [
+        [reportedOutputText("RED"), /terminal output_text differs/],
+        [duplicateTerminalOutputText(), /invalid completed Responses native SSE envelope/],
+      ] as const) {
+        written.set(inputFiles[0], contradictory);
+        written.set(acquisitionMetadataFile, Buffer.from(JSON.stringify({ ...metadata, inputs: { ...metadata.inputs, [inputFiles[0]]: digest(contradictory) } })));
+        assert.throws(() => loadCompletedResponsesCase(root, selector, pin), error);
+        assert.equal(checkFixtureEvidence(root, pin).directResponsesCount, 0);
+      }
       written.set(inputFiles[0], payloads[0]);
       written.set(acquisitionMetadataFile, originalMeta);
     }
@@ -245,6 +262,8 @@ test("completed Responses rejects incomplete or unsafe turns before relaying or 
     { name: "ambiguous strict JSON", selector: json, responses: [{ body: sse(mockEvents(json, 0, '{"color":"red","color":"blue","count":2}')) }] },
     { name: "commentary is not structured final output", selector: json, responses: [{ body: sse(mockEvents(json, 0, undefined, { fields: { phase: "commentary" } })) }] },
     { name: "escaped sensitive value in a duplicate native member", selector: json, responses: [{ body: hiddenDuplicateMember() }] },
+    { name: "escaped sensitive value in a nested JSON string", responses: [{ body: hiddenJSONLiteral() }] },
+    { name: "duplicate terminal output_text with a matching last value", selector: text, responses: [{ body: duplicateTerminalOutputText() }] },
     { name: "completed text with an unclosed content part", selector: text, responses: [{ body: sse(mockEvents(text).filter(e => e.type !== "response.content_part.done")) }] },
     { name: "sensitive assembled JSON value", selector: json, key: '{"color":"blue","count":2}', responses: [{ body: sse(mockEvents(json)) }] },
     { name: "sensitive deterministic receipt is not forwarded", key: "blue-echo-ok", responses: [{ body: sse(toolEvents) }] },
@@ -285,16 +304,17 @@ test("completed Responses proxy refuses oversized, altered, or unauthorized loca
 });
 
 test("completed Responses screens values before the SDK can see the native body", async t => {
-  for (const [name, apiKey, body] of [
-    ["assembled value", '{"color":"blue","count":2}', sse(mockEvents(json))],
-    ["escaped value lost at JSON decoding", nativeKey, hiddenDuplicateMember()],
+  for (const [name, selector, apiKey, body] of [
+    ["assembled value", json, '{"color":"blue","count":2}', sse(mockEvents(json))],
+    ["escaped value in a duplicate member", json, nativeKey, hiddenDuplicateMember()],
+    ["escaped value in a nested string literal", tool, nativeKey, hiddenJSONLiteral()],
   ] as const) await t.test(name, async t => {
     const { mock } = interceptHTTPS(t, { body });
     assert.ok(!body.includes(apiKey));
-    const request = completedResponsesRequest(json, 0);
+    const request = completedResponsesRequest(selector, 0);
     const onResponse = t.mock.fn();
     const proxy = await startRecordingProxy({ provider: "openai", onRequest() {}, onResponse,
-      official: { protocol: openAICompletedResponses, apiKey, proxyToken: localToken, requests: [request], completedSelector: json } });
+      official: { protocol: openAICompletedResponses, apiKey, proxyToken: localToken, requests: [request], completedSelector: selector } });
     try {
       await assert.rejects(fetch(`http://127.0.0.1:${proxy.port}/v1/responses`, { method: "POST", body: JSON.stringify(request),
         headers: { authorization: `Bearer ${localToken}`, "content-type": "application/json" } }));

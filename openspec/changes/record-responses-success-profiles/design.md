@@ -24,8 +24,9 @@ official SDK acquisitions. See the 16 Dec Gateway compatibility delivery plan.
   response separately: the SDK can reconstruct a final value even after
   incremental evidence is lost. Compare the SDK's parsed function arguments
   or schema result with native JSON validated independently against the strict
-  declaration. For these fixed public values, reject ambiguous member syntax
-  rather than keeping only the last duplicate.
+  declaration. Reject duplicate JSON members in completed native events and
+  in function arguments and structured output rather than keeping only the last
+  value. Screen decoded string tokens, including nested strings, before relay.
 - Use the existing acquisition metadata and direct replay server. Validate
   saved observations against raw bytes, then exercise the pinned SDK
   again and verify its exact replay requests. Publication and audit share the
