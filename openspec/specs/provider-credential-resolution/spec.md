@@ -16,7 +16,8 @@ OpenAI Responses, OpenAI-compatible Chat Completions, Bedrock Converse, and dire
 
 #### Scenario: Configured headers include a different Authorization value
 - **WHEN** a model uses a credential callback and receives a configured or per-call Authorization header
-- **THEN** the selected callback's value SHALL own authorization; ordinary header precedence SHALL remain unchanged
+- **THEN** the selected callback's value SHALL own authorization in the request built from configured and per-call header options; ordinary header precedence SHALL remain unchanged
+- **AND** caller-supplied raw SDK middleware and HTTP clients MAY still modify that request as part of their own transport behavior
 
 #### Scenario: Bedrock SigV4-only mode
 - **WHEN** the caller configures both SigV4-only mode and a bearer callback
@@ -24,12 +25,16 @@ OpenAI Responses, OpenAI-compatible Chat Completions, Bedrock Converse, and dire
 
 #### Scenario: Explicit direct Anthropic bearer authentication
 - **WHEN** the caller chooses the direct Anthropic bearer constructor
-- **THEN** the effective request SHALL send the resolved bearer token without an API-key header, ambient configuration fallback, or an automatically added OAuth beta
+- **THEN** the provider SHALL prepare a request with the resolved bearer token and without an API-key header, ambient configuration fallback, or an automatically added OAuth beta, before any caller-owned transport changes
 
 ### Requirement: Reject unavailable credentials before provider I/O
 
-A selected source that fails or returns an empty or whitespace-only credential SHALL fail before invoking provider transport for that attempt. The resolution error itself SHALL be non-retryable and neither print nor serialize a credential or callback error text. It SHALL wrap the original callback error for in-process inspection. This requirement does not change diagnostics retained from a response to an earlier, sent attempt.
+A selected source that fails or returns an empty or whitespace-only credential SHALL fail before invoking provider transport for that attempt. The resolution error itself SHALL be non-retryable and neither print nor serialize a credential or callback error text. The provider adapter SHALL wrap the original callback error for in-process inspection. This requirement does not change diagnostics retained from a response to an earlier, sent attempt.
 
 #### Scenario: Failure after a retryable response
 - **WHEN** an attempt gets a retryable response and the credential source fails on the next attempt
 - **THEN** the failure ends the call without a second provider request, further credential resolution, or fallback authentication
+
+#### Scenario: Caller cancels during credential resolution
+- **WHEN** the caller's context is canceled during an attempt and the credential callback fails
+- **THEN** the adapter SHALL still preserve the callback error on its direct return; core orchestration SHALL retain its existing precedence for caller cancellation

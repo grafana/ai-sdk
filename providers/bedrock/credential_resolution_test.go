@@ -44,6 +44,7 @@ func TestCredentialResolution(t *testing.T) {
 				requests++
 				assert.Equal(t, requests, resolutions)
 				assert.Equal(t, fmt.Sprintf("Bearer token-%d", requests), r.Header.Get("Authorization"))
+				assert.Equal(t, "per-call", r.Header.Get("X-Credential-Test"))
 				payload := []byte(`{"output":{"message":{"role":"assistant","content":[{"text":"hello"}]}},"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":1}}`)
 				status, contentType := http.StatusOK, "application/json"
 				if requests == 2 {
@@ -58,7 +59,7 @@ func TestCredentialResolution(t *testing.T) {
 					Request:    r,
 				}, nil
 			})}
-			m := New("anthropic.claude-sonnet-4-5-20250929-v1:0", WithBaseURL("https://example.test"), WithHTTPClient(client), WithHeaders(map[string]string{"Authorization": "Bearer configured-key"}),
+			m := New("anthropic.claude-sonnet-4-5-20250929-v1:0", WithBaseURL("https://example.test"), WithHTTPClient(client), WithHeaders(map[string]string{"Authorization": "Bearer configured-key", "X-Credential-Test": "configured"}),
 				WithBearerTokenFunc(func(ctx context.Context) (string, error) {
 					resolutions++
 					assert.Equal(t, "request context", ctx.Value(markerKey{}))
@@ -75,10 +76,10 @@ func TestCredentialResolution(t *testing.T) {
 				}))
 			assert.Zero(t, resolutions)
 			prompt := provider.UserText("hi")
-			_, err := m.DoGenerate(ctx, provider.CallOptions{Prompt: []provider.Message{prompt}, Headers: map[string]string{"Authorization": "Bearer supplied-key"}})
+			_, err := m.DoGenerate(ctx, provider.CallOptions{Prompt: []provider.Message{prompt}, Headers: map[string]string{"Authorization": "Bearer supplied-key", "X-Credential-Test": "per-call"}})
 			if tc.failOn != 1 {
 				require.NoError(t, err)
-				result := aisdk.StreamText(ctx, m, aisdk.WithModelMessages(prompt), aisdk.WithMaxRetries(2), aisdk.WithHeaders(map[string]string{"Authorization": "Bearer supplied-key"}))
+				result := aisdk.StreamText(ctx, m, aisdk.WithModelMessages(prompt), aisdk.WithMaxRetries(2), aisdk.WithHeaders(map[string]string{"Authorization": "Bearer supplied-key", "X-Credential-Test": "per-call"}))
 				for range result.FullStream() {
 				}
 				err = result.Err()

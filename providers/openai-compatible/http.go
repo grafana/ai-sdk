@@ -21,20 +21,9 @@ func (m *model) doGenerate(ctx context.Context, params provider.CallOptions) (*p
 	metadataKey := resolveMetadataKey(params.ProviderOptions, m.providerName)
 	preserveChat := m.preserveChatCompletionMetadata
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	resp, err := m.sendRequest(ctx, endpoint, bodyBytes, params.Headers, false)
 	if err != nil {
-		return nil, fmt.Errorf("openai: building request: %w", err)
-	}
-	if err := m.setHeaders(req, params.Headers, false); err != nil {
 		return nil, err
-	}
-
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, transportError(endpoint, bodyBytes, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -71,20 +60,9 @@ func (m *model) doStream(ctx context.Context, params provider.CallOptions) (*pro
 	metadataKey := resolveMetadataKey(params.ProviderOptions, m.providerName)
 	preserveChat := m.preserveChatCompletionMetadata
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	resp, err := m.sendRequest(ctx, endpoint, bodyBytes, params.Headers, true)
 	if err != nil {
-		return nil, fmt.Errorf("openai: building request: %w", err)
-	}
-	if err := m.setHeaders(req, params.Headers, true); err != nil {
 		return nil, err
-	}
-
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, transportError(endpoint, bodyBytes, err)
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
@@ -106,6 +84,24 @@ func (m *model) doStream(ctx context.Context, params provider.CallOptions) (*pro
 		Request:  &provider.RequestMetadata{Body: json.RawMessage(bodyBytes)},
 		Response: &provider.ResponseHeaders{Headers: flattenHeaders(resp.Header)},
 	}, nil
+}
+
+func (m *model) sendRequest(ctx context.Context, endpoint string, bodyBytes []byte, headers map[string]string, streaming bool) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("openai: building request: %w", err)
+	}
+	if err := m.setHeaders(req, headers, streaming); err != nil {
+		return nil, err
+	}
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, transportError(endpoint, bodyBytes, err)
+	}
+	return resp, nil
 }
 
 func (m *model) prepareRequest(params provider.CallOptions, streaming bool) ([]provider.Warning, []byte, string, error) {

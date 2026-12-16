@@ -33,6 +33,7 @@ func TestCredentialResolution(t *testing.T) {
 		{name: "fails while caller cancels", cancelLookup: true, failOn: 1, err: cause, resolutions: 1},
 		{name: "empty token on core retry", failOn: 3, requests: 2, resolutions: 3},
 		{name: "source error on core retry", failOn: 3, err: cause, requests: 2, resolutions: 3},
+		{name: "caller cancellation wins on core retry", cancelLookup: true, failOn: 3, err: cause, requests: 2, resolutions: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests, resolutions int
@@ -44,6 +45,7 @@ func TestCredentialResolution(t *testing.T) {
 				requests++
 				assert.Equal(t, requests, resolutions)
 				assert.Equal(t, fmt.Sprintf("Bearer token-%d", requests), r.Header.Get("Authorization"))
+				assert.Equal(t, "per-call", r.Header.Get("X-Credential-Test"))
 				payload := []byte(`{"id":"chatcmpl_1","choices":[{"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}`)
 				status, contentType := http.StatusOK, "application/json"
 				if requests == 2 {
@@ -58,7 +60,7 @@ func TestCredentialResolution(t *testing.T) {
 					Request:    r,
 				}, nil
 			})}
-			m := New("test-model", WithBaseURL("https://example.test"), WithHTTPClient(client), WithHeaders(map[string]string{"Authorization": "Bearer configured-key"}),
+			m := New("test-model", WithBaseURL("https://example.test"), WithHTTPClient(client), WithHeaders(map[string]string{"Authorization": "Bearer configured-key", "X-Credential-Test": "configured"}),
 				WithAPIKeyFunc(func(ctx context.Context) (string, error) {
 					resolutions++
 					assert.Equal(t, "request context", ctx.Value(markerKey{}))
@@ -75,17 +77,17 @@ func TestCredentialResolution(t *testing.T) {
 				}))
 			assert.Zero(t, resolutions)
 			prompt := provider.UserText("hi")
-			_, err := m.DoGenerate(ctx, provider.CallOptions{Prompt: []provider.Message{prompt}, Headers: map[string]string{"Authorization": "Bearer supplied-key"}})
+			_, err := m.DoGenerate(ctx, provider.CallOptions{Prompt: []provider.Message{prompt}, Headers: map[string]string{"Authorization": "Bearer supplied-key", "X-Credential-Test": "per-call"}})
 			if tc.failOn != 1 {
 				require.NoError(t, err)
-				result := aisdk.StreamText(ctx, m, aisdk.WithModelMessages(prompt), aisdk.WithMaxRetries(2), aisdk.WithHeaders(map[string]string{"Authorization": "Bearer supplied-key"}))
-				for range result.FullStream() {
-				}
-				err = result.Err()
+				_, err = aisdk.GenerateText(ctx, m, aisdk.WithModelMessages(prompt), aisdk.WithMaxRetries(2), aisdk.WithHeaders(map[string]string{"Authorization": "Bearer supplied-key", "X-Credential-Test": "per-call"}))
 			}
-			if tc.failOn == 0 {
+			switch {
+			case tc.failOn == 0:
 				require.NoError(t, err)
-			} else {
+			case tc.cancelLookup && tc.failOn > 1:
+				assert.ErrorIs(t, err, context.Canceled)
+			default:
 				var apiErr *provider.APICallError
 				require.ErrorAs(t, err, &apiErr)
 				assert.False(t, apiErr.IsRetryable)

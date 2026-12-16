@@ -61,7 +61,8 @@ its per-call OpenAI-first, Azure-fallback option resolution.
 
 Set request-scoped headers with `aisdk.WithHeaders`. Headers configured through
 `openai.WithRequestOptions` apply to every request; a per-call header overrides
-a configured header with the same name.
+a configured header with the same name. When a credential callback is configured,
+it supplies `Authorization` instead of either header value.
 
 Ordinary native calls retain final outbound JSON and HTTP response headers for
 diagnostics. Raw streaming events are opt-in and precede their normalized

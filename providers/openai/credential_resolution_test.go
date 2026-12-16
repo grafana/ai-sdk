@@ -46,6 +46,7 @@ func TestCredentialResolution(t *testing.T) {
 					requests++
 					assert.Equal(t, requests, resolutions)
 					assert.Equal(t, fmt.Sprintf("Bearer token-%d", requests), r.Header.Get("Authorization"))
+					assert.Equal(t, "per-call", r.Header.Get("X-Credential-Test"))
 					resp := transportResponse(r, streaming)
 					if tc.retry && requests == 1 {
 						_ = resp.Body.Close()
@@ -69,17 +70,21 @@ func TestCredentialResolution(t *testing.T) {
 						return "  ", nil
 					}
 					return fmt.Sprintf("token-%d", resolutions), nil
-				}, WithRequestOptions(option.WithHTTPClient(client), option.WithMaxRetries(2), option.WithHeader("Authorization", "Bearer configured-key")))
+				}, WithRequestOptions(option.WithHTTPClient(client), option.WithMaxRetries(2), option.WithHeader("Authorization", "Bearer configured-key"), option.WithHeader("X-Credential-Test", "configured")))
 				require.NoError(t, err)
 				assert.Zero(t, resolutions)
-				call := provider.CallOptions{Prompt: []provider.Message{provider.UserText("hi")}, Headers: map[string]string{"Authorization": "Bearer supplied-key"}}
+				call := provider.CallOptions{Prompt: []provider.Message{provider.UserText("hi")}, Headers: map[string]string{"X-Credential-Test": "per-call", "Authorization": "Bearer supplied-key"}}
 				for range tc.calls {
 					if streaming {
 						var result *provider.StreamResult
 						result, err = m.DoStream(ctx, call)
 						if err == nil {
-							for range result.Stream {
+							var finished bool
+							for part := range result.Stream {
+								assert.NotEqual(t, provider.PartError, part.Type)
+								finished = finished || part.Type == provider.PartFinish
 							}
+							assert.True(t, finished, "stream should finish")
 						}
 					} else {
 						_, err = m.DoGenerate(ctx, call)
