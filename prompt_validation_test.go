@@ -218,33 +218,58 @@ func TestPromptSystemMessages_SourceSnapshots(t *testing.T) {
 }
 
 func TestPromptSystemMessages_ToolSnapshots(t *testing.T) {
-	want := provider.UserText("Hello")
-	var prompts [][]provider.Message
-	model := &mockModel{streamFunc: func(_ context.Context, opts provider.CallOptions) (*provider.StreamResult, error) {
-		prompts = append(prompts, opts.Prompt)
-		if len(prompts) == 1 {
-			return &provider.StreamResult{Stream: toolCallStreamParts("lookup", `{}`)}, nil
-		}
-		return &provider.StreamResult{Stream: finishStreamParts()}, nil
-	}}
-	_, err := GenerateText(t.Context(), model,
-		WithModelMessages(want), WithToolCallConcurrency(1), WithStopWhen(StepCountIs(2)),
-		WithToolApproval(ToolApprovalFunc(func(o ToolApprovalOptions) (ToolApprovalDecision, error) {
-			o.Messages[0] = provider.UserText("Approval edit")
-			return ToolApprovalDecision{Status: ToolApprovalApproved}, nil
-		})),
-		WithTools(ToolSet{"lookup": {
-			InputSchema: testMustSchema(t, `{"type":"object"}`),
-			Execute: func(_ context.Context, _ json.RawMessage, o ToolExecutionOptions) (json.RawMessage, error) {
-				assert.Equal(t, want, o.Messages[0])
-				o.Messages[0] = provider.UserText("Tool edit")
-				return json.RawMessage(`"ok"`), nil
-			},
-		}}),
-	)
-	require.NoError(t, err)
-	require.Len(t, prompts, 2)
-	assert.Equal(t, want, prompts[1][0])
+	for _, name := range []string{"generic policy", "named policy", "tool approval"} {
+		t.Run(name, func(t *testing.T) {
+			want := provider.UserText("Hello")
+			var prompts [][]provider.Message
+			model := &mockModel{streamFunc: func(_ context.Context, opts provider.CallOptions) (*provider.StreamResult, error) {
+				prompts = append(prompts, opts.Prompt)
+				if len(prompts) == 1 {
+					return &provider.StreamResult{Stream: toolCallStreamParts("lookup", `{}`)}, nil
+				}
+				return &provider.StreamResult{Stream: finishStreamParts()}, nil
+			}}
+			tool := Tool{
+				InputSchema: testMustSchema(t, `{"type":"object"}`),
+				Execute: func(_ context.Context, _ json.RawMessage, o ToolExecutionOptions) (json.RawMessage, error) {
+					assert.Equal(t, want, o.Messages[0])
+					o.Messages[0] = provider.UserText("Tool edit")
+					return json.RawMessage(`"ok"`), nil
+				},
+			}
+			var policy ToolApprovalPolicyConfig
+			var checks int
+			editHistory := func(messages []provider.Message) {
+				checks++
+				messages[0] = provider.UserText("Approval edit")
+			}
+			switch name {
+			case "generic policy":
+				policy = ToolApprovalFunc(func(o ToolApprovalOptions) (ToolApprovalDecision, error) {
+					editHistory(o.Messages)
+					return ToolApprovalDecision{Status: ToolApprovalApproved}, nil
+				})
+			case "named policy":
+				policy = ToolApprovalMap{"lookup": ApprovalPolicyFunc(func(_ json.RawMessage, o ToolExecutionOptions) (ToolApprovalDecision, error) {
+					editHistory(o.Messages)
+					return ToolApprovalDecision{Status: ToolApprovalApproved}, nil
+				})}
+			case "tool approval":
+				tool.NeedsApproval = ApprovalIf(func(_ json.RawMessage, o ToolExecutionOptions) (bool, error) {
+					editHistory(o.Messages)
+					return false, nil
+				})
+			}
+			_, err := GenerateText(t.Context(), model,
+				WithModelMessages(want), WithToolCallConcurrency(1), WithStopWhen(StepCountIs(2)),
+				WithToolApproval(policy), WithTools(ToolSet{"lookup": tool}),
+			)
+			require.NoError(t, err)
+			assert.Equal(t, 1, checks)
+			require.Len(t, prompts, 2)
+			assert.Equal(t, want, prompts[1][0])
+		})
+	}
 }
 
 func TestPromptSystemMessages_StartupLifecycle(t *testing.T) {
