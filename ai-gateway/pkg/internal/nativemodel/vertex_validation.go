@@ -17,14 +17,20 @@ func NewVertex(ctx context.Context, account config.ResolvedVertex, publisher con
 		return nil, err
 	}
 	options := []anthropic.Option{anthropic.WithHTTPClient(client), anthropic.WithRequestOptions(option.WithMaxRetries(0))}
+	var model provider.LanguageModel
+	var err error
 	switch account.Auth {
 	case config.VertexServiceAccount:
-		return anthropic.NewVertexWithCredentials(ctx, account.Location, account.Project, modelID, []byte(account.ServiceAccountKey), options...)
+		model, err = anthropic.NewVertexWithCredentials(ctx, account.Location, account.Project, modelID, []byte(account.ServiceAccountKey), options...)
 	case config.VertexDeploymentIdentity:
-		return anthropic.NewVertex(ctx, account.Location, account.Project, modelID, options...)
+		model, err = anthropic.NewVertex(ctx, account.Location, account.Project, modelID, options...)
 	default:
 		return nil, fmt.Errorf("gateway vertex: unsupported credential source")
 	}
+	if err != nil {
+		return nil, err
+	}
+	return anthropicModel{LanguageModel: model}, nil
 }
 
 // ValidateVertexKey uses the SDK's local key validation without invoking a model.
