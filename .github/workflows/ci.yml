@@ -682,6 +682,26 @@ jobs:
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         run: mise run test-conformance-gateway-vertex
 
+      - name: Verify and replay the required recorded Responses inventory
+        id: recorded-responses
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.gateway-test-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        working-directory: test/conformance/tools
+        shell: bash
+        run: |
+          evidence="$(mktemp -d "$RUNNER_TEMP/recorded-responses-XXXXXX")/evidence.json"
+          printf 'evidence=%s\n' "$evidence" >> "$GITHUB_OUTPUT"
+          exec node --import tsx gateway-responses-ci.mts "$evidence"
+
+      - name: Upload required recorded Responses evidence
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.recorded-responses.outputs.evidence != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-recorded-responses-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ steps.recorded-responses.outputs.evidence }}
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Full gateway conformance matrix
         if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (!cancelled()) }}
         env:

@@ -411,6 +411,28 @@ describe("candidate-source workflow gates", () => {
     assert.match(upload?.if ?? "", /!cancelled\(\) && steps\.recorded-inbound\.outputs\.evidence != ''/);
   });
 
+  it("requires the separate Responses replay and evidence publication on ordinary candidates", () => {
+    const job = steps("gateway-conformance-test");
+    const replay = job.find(step => step.id === "recorded-responses");
+    assert.ok(replay);
+    assert.equal(replay.if, job.find(step => step.id === "recorded-inbound")?.if);
+    assert.ok(job.findIndex(step => step.id === "gateway-test-deps") < job.indexOf(replay));
+    assert.equal(replay["continue-on-error"], undefined);
+    assert.ok((replay["timeout-minutes"] ?? 0) > 0);
+    assert.match(replay.run!, /^evidence=.*mktemp -d "\$RUNNER_TEMP\/recorded-responses-XXXXXX".*\/evidence\.json"\nprintf .*\$GITHUB_OUTPUT.*\nexec node --import tsx gateway-responses-ci\.mts "\$evidence"\n$/);
+    const upload = job[job.indexOf(replay) + 1];
+    assert.ok(upload?.uses?.startsWith("actions/upload-artifact@"));
+    assert.equal(upload.if, "${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.recorded-responses.outputs.evidence != '' }}");
+    assert.equal(upload["continue-on-error"], undefined);
+    assert.deepEqual(upload.with, {
+      name: "gateway-recorded-responses-${{ github.sha }}-${{ github.run_attempt }}",
+      path: "${{ steps.recorded-responses.outputs.evidence }}",
+      "if-no-files-found": "error",
+      "retention-days": 14,
+    });
+    assert.equal(Object.values(jobs).flatMap(job => job.steps ?? []).filter(step => step.run?.includes("gateway-responses-ci.mts")).length, 1);
+  });
+
   it("propagates check and replay failures and rejects missing or multiple reports", () => {
     const script = steps("gateway-conformance-test").find(step => step.id === "recorded-inbound")!.run!;
     const stubs = `pnpm() {
