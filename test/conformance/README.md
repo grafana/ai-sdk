@@ -419,9 +419,13 @@ logs in the report. The Git fingerprint covers the Direct execution tree,
 including its workflow, setup, verifier, and candidate code that runs before
 replay. Known narrative paths and exact report-only files are excluded.
 Changes to executable inputs need review; new runs or reruns with the same
-reviewed producer do not need separate registration. A PR checkout must be a
-same-tree synthetic merge of the same-repository candidate. Forks, unreviewed
-producers and missing job receipts cannot establish a pass.
+reviewed producer do not need separate registration. Forks, unreviewed
+producers and missing job receipts cannot establish a pass. Version 1 still
+requires a same-tree PR checkout. For the reviewed terminal producer, v2 can
+admit a different-tree checkout only when the job's PR checkout receipt and
+GitHub-verified merge graph bind the signed head and canonical base from the
+selected attempt. Keep that tested merge object locally. The report attributes
+those rows to the tested merge, not the standalone head.
 
 The Direct result can be reported before the overall workflow finishes; v1
 inbound is not evaluated until then. A canceled attempt or pending Direct replay
@@ -429,11 +433,16 @@ or upload is not a pass. The pre-enrollment [main run 49813785865, attempt
 1](https://github.com/grafana/ai-sdk/actions/runs/49813785865/attempts/1) has no
 Responses replay step and does not pass for that surface.
 
-This admission covers six completed recorded-stream rows and native-zero
-refusal probes on the platform test host's namespace route with a run-owned
-CA, not catalog paths, production TLS, incomplete or failed terminals, imported
-or synthetic fixtures, real agents, or live execution. Expanded evidence needs
-its own producer audit, and missing or expired artifacts cannot inherit a pass.
+Reviewed shapes include the original six recorded streams, [22 expanded
+recorded rows](https://github.com/grafana/ai-sdk/actions/runs/49833850640/attempts/1)
+and that expanded inventory with [16 terminal
+rows](https://github.com/grafana/ai-sdk/actions/runs/49839675589/attempts/1).
+The separate terminal section distinguishes imported quota from synthetic
+failure, incomplete and interruption checks, not a genuine provider incomplete
+acquisition. Native-zero refusals remain separate rejection evidence. All of
+this is namespace test-host evidence with a run-owned CA, not catalog paths,
+production TLS, real agents, or live execution. Missing or expired archives
+cannot inherit a pass.
 
 ## Prepare a trusted Claude Code canary (offline only)
 

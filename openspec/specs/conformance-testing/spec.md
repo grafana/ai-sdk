@@ -1498,6 +1498,12 @@ The reporting tool SHALL produce matching human-readable and versioned machine-r
 - **AND** it identifies native-zero refusal checks as rejection evidence only
 - **AND** it does not imply that the reporter reexamined raw CI inputs or that the earlier recordings were official-client acquisitions
 
+#### Scenario: The reviewed terminal producer proves a separate boundary
+
+- **WHEN** the reviewed terminal summary proves every required imported and synthetic SDK exchange with matching origin, HTTP, SDK, wire and interruption outcomes
+- **THEN** the newer view identifies those checks separately from recorded success and refusal probes, without claiming a genuine provider incomplete acquisition
+- **AND** a different-tree PR result is attributed only to the trusted checkout receipt and reviewed tested tree when the GitHub-verified merge graph binds the signed head and canonical base from the selected attempt; same-tree requirements for the original view are unchanged
+
 #### Scenario: Evidence does not establish a pass
 
 - **WHEN** an attempt failed, is still pending, was blocked or not selected, or cannot be corroborated against its evidence
@@ -1508,7 +1514,7 @@ The reporting tool SHALL produce matching human-readable and versioned machine-r
 #### Scenario: A different profile or host has not been admitted
 
 - **WHEN** another protocol, route, SDK version, agent, or execution environment lacks a verified artifact contract for this report
-- **THEN** the report does not treat it as covered, including unreviewed Responses inventory, terminal or incomplete behavior, product catalog paths, and deployments
+- **THEN** the report does not treat it as covered, including unreviewed Responses inventory, genuine provider incomplete acquisition without its own evidence, product catalog paths, and deployments
 - **AND** the existing report version remains available and reporting is separate from the existing conformance gates
 
 ### Requirement: Trusted live Claude canary preparation

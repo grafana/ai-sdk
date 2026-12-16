@@ -112,7 +112,7 @@ export function markdown(value: Report, section = false) {
 export function markdownV2(value: ReportV2) {
   const { runId, attempt, event, sourceRevision, responses: result } = value;
   const run = `${repo}/actions/runs/${runId}`;
-  const source = `${repo}/tree/${sourceRevision}/test/conformance`;
+  const source = `${repo}/tree/${result.testedMerge ? result.checkoutRevision : sourceRevision}/test/conformance`;
   const archive = result.artifact;
   return ["# Gateway compatibility report (v2)", "", "This report is evidence for one CI attempt, not a product support matrix.", "",
     `- [Build & Test run ${runId}, attempt ${attempt}](${run}/attempts/${attempt}) (${event}), started ${value.startedAt}: **${value.workflowConclusion ?? value.workflowStatus}**.`,
@@ -120,19 +120,28 @@ export function markdownV2(value: ReportV2) {
     result.evidenceKind ? "## Responses — published CI-verified summary" : "## Responses — no admitted evidence", "",
     `- ${result.jobId ? `[Direct conformance job ${result.jobId}](${run}/job/${result.jobId})` : "No matching Direct conformance job"}. Replay: **${result.stepConclusion}**. Upload: **${result.uploadConclusion}**. Evidence status: **${result.status}**${result.replayCompletedAt ? ` (replay finished ${result.replayCompletedAt})` : ""}.`,
     `- Checkout: ${result.checkoutRevision ? `[\`${result.checkoutRevision}\`](${repo}/commit/${result.checkoutRevision}) (tree \`${result.checkoutTree}\`)` : "not verified"}.`,
+    ...(result.testedMerge ? [`- Responses evidence applies to the tested GitHub merge of [PR #${result.testedMerge.pullRequest}](${repo}/pull/${result.testedMerge.pullRequest}), not the standalone head. The checkout merged the head into verified base \`${result.testedMerge.baseRevision}\`.`] : []),
     `- ${result.rows.length} reconciled / ${result.expectedRows ?? "unknown"} selected rows. Archive: ${archive ? `ID ${archive.id}, SHA-256 \`${archive.sha256}\`` : "unavailable"}.`,
     ...(result.limitation ? [`- Limitation: ${result.limitation}.`] : []), "",
     ...(result.evidenceKind ? [
-      "The reporter verifies the body-free summary against the tested Git tree. CI checked raw SDK and native observations; those were not exported or reexamined here. The original inputs are recorded Vercel-adapter native event tapes, not imported or synthetic fixtures, original HTTP captures, or official-client live acquisitions.", "",
+      "The reporter verifies the body-free summary against the tested Git tree. CI checked raw SDK and native observations; those were not exported or reexamined here. The completed-stream inputs are recorded Vercel-adapter native event tapes, not imported or synthetic fixtures, original HTTP captures, or official-client live acquisitions.", "",
       `Recorded streaming replay used the platform test host namespace over HTTPS with a run-owned test CA. The caller used a test-host bearer; the direct replay and mounted native backend had separate replay bearers. The [selected inventory](${source}/tools/gateway-responses-ci-inventory.json) covers completed streams only.`, "",
       "| Recorded case | SDK | Native request model | Direct SDK / native requests | Mounted SDK / native requests | Result |",
       "| --- | --- | --- | --- | --- | --- |",
       ...result.rows.map(row => `| [${row.scenario}](${source}/openai/recorded/${row.scenario}) | ${row.client} ${row.clientVersion} | ${row.nativeRequestModel} | ${row.direct.sdkInvocations} / ${row.direct.nativeRequests} | ${row.mounted.sdkInvocations} / ${row.mounted.nativeRequests} | passed (CI verified) |`),
       "", "Each accepted row also records three refusal probes (401 unauthenticated, 405 wrong method with `Allow: POST`, 400 rejected `store`) with zero native requests. These checks demonstrate rejection only.", "",
     ] : []),
+    ...(result.terminals ? [
+      "## Responses terminal boundaries — published CI-verified summary", "",
+      `These namespace test-host checks are separate from recorded successes and native-zero refusals. Quota uses the pinned [upstream import](${source}/openai/upstream/error); all other cases are synthetic. CI verified the SDK outcome, the wire outcome, and backend disconnect where reported. These cases do not establish a genuine provider incomplete acquisition.`, "",
+      "| Case | Origin | SDK | Leg / HTTP | SDK outcome | Wire end / terminal events | Backend disconnected | Native requests |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- |",
+      ...result.terminals.rows.flatMap(row => row.exchanges.map(exchange =>
+        `| ${row.scenario} | ${row.source === "upstream" ? "imported" : "synthetic"} | ${row.driver} ${row.sdkVersion} | ${exchange.side} / ${exchange.status} | ${exchange.sdk} | ${exchange.wireEnd} / ${exchange.wireTerminals.join(", ") || "none"} | ${exchange.backendDisconnected ? "yes" : "not asserted"} | ${exchange.nativeRequests} |`)), "",
+    ] : []),
     value.recordedInbound ? markdown(value.recordedInbound, true) : "## Chat Completions and Messages\n\nNot evaluated: the workflow attempt has not completed.\n",
     "## Outside this evidence", "",
-    "- Unlisted combinations are untested by this report, not unsupported. Responses catalog routes, production TLS, incomplete or other terminal failure behavior, deployed workloads, real agents and live inference are not established.", "",
+    `- Unlisted combinations are untested by this report, not unsupported. Responses catalog routes, production TLS, ${result.terminals ? "genuine provider incomplete acquisition" : "incomplete or other terminal failure behavior"}, deployed workloads, real agents and live inference are not established.`, "",
   ].join("\n");
 }
 

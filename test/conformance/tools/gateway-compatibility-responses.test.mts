@@ -13,19 +13,23 @@ const source = "753e22911a3706674fc7d111368a19b4d17dcaa7";
 const checkout = "bb1a277155915081840a84f8aaf6bb08bd0d5c2c";
 const candidate = { revision: checkout, runID: "49830017363", attempt: "1", event: "pull_request" } as const;
 const tape = '{"type":"response.completed","response":{"status":"completed"}}\n';
-const tapeId = hash(Buffer.from(tape));
+const expandedTape = '{"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call"}]}}\n';
+const quotaTape = '{"type":"response.failed","response":{"status":"failed"}}\n';
 const at = (second: string) => `2026-12-16T15:20:${second}Z`;
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
 
-function summaryFixture() {
-  const expected = [["text", 1], ["tools", 2], ["schema", 1]].flatMap(([scenario, turns]) => ["openai-go", "openai-node"].map(client => ({
+function summaryFixture(expanded: boolean) {
+  const tapeId = hash(Buffer.from(expanded ? expandedTape : tape));
+  const cases = [["text", 1], ["tools", 2], ["schema", 1], ...(expanded ? Array.from({ length: 8 }, (_, i) => [`case-${i}`, 1]) : [])];
+  const expected = cases.flatMap(([scenario, turns]) => ["openai-go", "openai-node"].map(client => ({
     id: `inbound/${scenario}/openai-responses/${client}`, turns: Number(turns),
   })));
   const rows = expected.map(({ id, turns }) => {
     const client = id.split("/").at(-1);
     const inputs = Array.from({ length: turns }, (_, i) => ({ name: turns === 1 ? "input.chunks.txt" : `input-${i + 1}.chunks.txt`, sha256: tapeId }));
     const leg = () => ({ transport: "https", sdkInvocations: turns, nativeRequests: turns, credentialMatched: true,
-      observations: inputs.map((_, i) => ({ events: 14, interim: 6, terminalStatus: "completed", toolContinuation: i > 0 })) });
+      observations: inputs.map((_, i) => ({ events: 14, interim: 6, terminalStatus: "completed", toolContinuation: i > 0,
+        ...(expanded && { functionCalls: 1, sdkRequestMatched: true }) })) });
     return { id, client, clientVersion: client === "openai-go" ? "v4.3.0" : "7.65.0", outcome: "passed", invoked: true,
       fixtureSource: "vercel-adapter-native-jsonl", inputs, publicTransport: "https", direct: leg(), mounted: leg(),
       refusals: [{ method: "POST", authenticated: false, status: 401 }, { method: "GET", authenticated: true, status: 405, allow: "POST" },
@@ -37,7 +41,7 @@ function summaryFixture() {
       pluginHostBuildMs: 1, goDriverBuildMs: 1 } } };
 }
 
-function gitFixture(t: TestContext) {
+function gitFixture(t: TestContext, expanded = false) {
   const repo = mkdtempSync(join(tmpdir(), "responses-ci-summary-test-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -46,7 +50,7 @@ function gitFixture(t: TestContext) {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, content);
   };
-  const { expected, payload } = summaryFixture();
+  const { expected, payload } = summaryFixture(expanded);
   const tools = "test/conformance/tools";
   file(`${tools}/gateway-responses-ci-inventory.json`, json(expected));
   file(`${tools}/package.json`, json({ scripts: { typecheck: "tsc --noEmit" }, dependencies: { openai: "7.65.0" } }));
@@ -56,8 +60,13 @@ function gitFixture(t: TestContext) {
   file("ai-gateway/go.mod", "require (\n\tgithub.com/openai/openai-go/v4 v4.3.0\n)\n");
   for (const row of payload.rows) {
     const dir = `test/conformance/openai/recorded/${row.id.split("/")[1]}`;
-    for (const input of row.inputs) file(`${dir}/${input.name}`, tape);
+    for (const input of row.inputs) file(`${dir}/${input.name}`, expanded ? expandedTape : tape);
     file(`${dir}/expected-requests.jsonl`, row.inputs.map(() => JSON.stringify({ method: "POST", path: "/v1/responses", body: { model: "test-model" } })).join("\n"));
+  }
+  if (expanded) {
+    file("test/conformance/openai/upstream/INDEX.yaml", "openai-error.1: error\n");
+    file("test/conformance/openai/upstream/error/input.chunks.txt", quotaTape);
+    file("test/conformance/upstream.yaml", `upstream:\n  commit: '${source}'\npackages:\n  '@ai-sdk/openai': 4.0.133\n`);
   }
   git("init", "-q", "-b", "test");
   const commit = (message: string) => {
@@ -114,7 +123,7 @@ const steps: { name: string; conclusion: string | null; started_at: string | nul
 ];
 const trustedRepo = { id: 1315458055, full_name: "grafana/ai-sdk", private: false };
 const run = { id: 42, run_attempt: 1, workflow_id: 322535548, path: ".github/workflows/ci.yml", head_sha: source, event: "pull_request",
-  repository: trustedRepo, head_repository: trustedRepo as typeof trustedRepo | null, head_branch: "test", run_started_at: at("00"),
+  repository: trustedRepo, head_repository: trustedRepo as typeof trustedRepo | null, head_branch: "test", pull_requests: [] as unknown[], run_started_at: at("00"),
   status: "in_progress", conclusion: null as string | null };
 const job = { id: 43, name: "direct-conformance-test", run_id: run.id, run_attempt: 1, head_sha: source, conclusion: "success" as string | null, steps };
 
@@ -125,9 +134,9 @@ function artifactFixture(runData: typeof run, revision: string, archive: Buffer,
 }
 
 function apiFixture({ runData = run, jobData = job, artifacts = [], archive = Buffer.alloc(0), log = "",
-  artifactId = 44, tree = source, checkoutRevision = checkout, checkoutTree = tree, secondParent = runData.head_sha }: {
+  artifactId = 44, tree = source, checkoutRevision = checkout, checkoutTree = tree, secondParent = runData.head_sha, gitRecords = {} }: {
   runData?: typeof run; jobData?: typeof job; artifacts?: ReturnType<typeof artifactFixture>[]; archive?: Buffer; artifactId?: number; log?: string;
-  tree?: string; checkoutRevision?: string; checkoutTree?: string; secondParent?: string;
+  tree?: string; checkoutRevision?: string; checkoutTree?: string; secondParent?: string; gitRecords?: Record<string, unknown>;
 } = {}) {
   const requests: string[] = [];
   const api = (path: string) => {
@@ -138,6 +147,8 @@ function apiFixture({ runData = run, jobData = job, artifacts = [], archive = Bu
     if (path.endsWith(`/jobs/${jobData.id}/logs`)) return Buffer.from(log);
     const selected = artifacts.find(artifact => path.endsWith(`/artifacts/${artifact.id}`));
     if (selected) return json(selected);
+    const relative = path.replace(/^repos\/grafana\/ai-sdk\//, "");
+    if (Object.hasOwn(gitRecords, relative)) return json(gitRecords[relative]);
     if (path.endsWith(`/git/commits/${runData.head_sha}`)) return json({ sha: runData.head_sha, tree: { sha: tree }, parents: [] });
     if (path.endsWith(`/git/commits/${checkoutRevision}`)) return json({ sha: checkoutRevision, tree: { sha: checkoutTree }, parents: [{ sha: "0".repeat(40) }, { sha: secondParent }] });
     if (path.endsWith(`/artifacts/${artifactId}/zip`)) return archive;
@@ -157,9 +168,10 @@ function zipSummary(t: TestContext, payload: unknown, extra = false) {
   return readFileSync(join(path, "archive.zip"));
 }
 
-function replayAttempt(t: TestContext, fixture: ReturnType<typeof gitFixture>, commit = fixture.initial, runData = run, checkoutRevision = checkout, extra = false) {
+function replayAttempt(t: TestContext, fixture: ReturnType<typeof gitFixture>, commit = fixture.initial, runData = run,
+  checkoutRevision = checkout, extra = false, patch: Record<string, unknown> = {}) {
   runData = { ...runData, head_sha: commit.revision };
-  const receipt = { ...fixture.payload, candidate: { revision: checkoutRevision, runID: String(runData.id), attempt: String(runData.run_attempt), event: runData.event },
+  const receipt = { ...fixture.payload, ...patch, candidate: { revision: checkoutRevision, runID: String(runData.id), attempt: String(runData.run_attempt), event: runData.event },
     build: { ...fixture.payload.build, revision: checkoutRevision } };
   const archive = zipSummary(t, receipt, extra);
   const attemptOffset = 1000 * (runData.run_attempt - 1);
@@ -243,7 +255,7 @@ test("pending replay, upload or Direct job is not an absent replay or failed arc
 
 test("the reviewed producer admits independent attempts and candidate commits", t => {
   const fixture = gitFixture(t);
-  const trusted = responsesProducerFingerprint(fixture.repo, fixture.initial.revision);
+  const trusted = { [responsesProducerFingerprint(fixture.repo, fixture.initial.revision)]: "initial" as const };
   const first = replayAttempt(t, fixture);
   fixture.file("README.md", "A change outside the producer contract.\n");
   fixture.file("test/conformance/tools/gateway-compatibility-report.mts", "export {};\n");
@@ -273,14 +285,14 @@ test("the reviewed producer admits independent attempts and candidate commits", 
 
 test("changed producer inputs, fork, non-main push and cancellation do not query the archive", t => {
   const fixture = gitFixture(t);
-  const trusted = responsesProducerFingerprint(fixture.repo, fixture.initial.revision);
+  const trusted = { [responsesProducerFingerprint(fixture.repo, fixture.initial.revision)]: "initial" as const };
   const first = replayAttempt(t, fixture);
   const verify = (input: Parameters<typeof apiFixture>[0], reason: string) => {
     const api = apiFixture(input);
     const result = responsesReport(fixture.repo, api.attempt(), trusted);
     assert.equal(result.limitation, reason);
     assert.equal(result.evidenceKind, null);
-    assert.ok(!api.requests.some(req => req.includes("artifacts") || req.endsWith("/logs")));
+    assert.ok(!api.requests.some(req => req.includes("artifacts") || (reason !== "unreviewed-producer" && req.endsWith("/logs"))));
   };
   verify({ ...first, runData: { ...first.runData, head_repository: { ...trustedRepo, id: 1, full_name: "fork/ai-sdk" } } }, "untrusted-head-repository");
   verify({ ...first, runData: { ...first.runData, head_repository: null } }, "untrusted-head-repository");
@@ -308,7 +320,7 @@ test("changed producer inputs, fork, non-main push and cancellation do not query
 
 test("Responses artifact provenance fails closed before projection", t => {
   const fixture = gitFixture(t);
-  const trusted = responsesProducerFingerprint(fixture.repo, fixture.initial.revision);
+  const trusted = { [responsesProducerFingerprint(fixture.repo, fixture.initial.revision)]: "initial" as const };
   const input = replayAttempt(t, fixture);
   const { artifact } = input;
   for (const options of [
@@ -335,4 +347,149 @@ test("Responses artifact provenance fails closed before projection", t => {
     assert.equal(result.evidenceKind, null);
     assert.ok(ci.requests.some(req => req.endsWith("/zip")));
   }
+});
+
+
+function terminalFixture() {
+  const scenarios = ["imported-quota", "late-failure", "native-failure-omitted", "incomplete-length", "incomplete-content-filter",
+    "transport-truncated", "caller-canceled", "route-deadline"];
+  return { status: "passed", groupErrorCount: 0, publicPath: "/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/test/v1/responses",
+    input: { fixture: "openai-error.1", input: "input.chunks.txt", sha256: hash(Buffer.from(quotaTape)), commit: source, version: "4.0.133" },
+    rows: scenarios.flatMap(scenario => ["openai-go", "openai-node"].map(driver => {
+      const sdk = driver === "openai-go" ? "eof" : "resolved";
+      const leg = (observation: Record<string, unknown>) => ({ side: "mounted", stage: "complete", invoked: true, nativeRequests: 1,
+        status: 200, sdk, wireEnd: "eof", wireTerminals: [] as string[], passed: true, ...observation });
+      const exchanges = scenario === "imported-quota" ? [
+        leg({ side: "direct", sdk: "stream-error", wireTerminals: ["response.failed"], errorCode: "insufficient_quota" }),
+        leg({ status: 429, sdk: "http-error", errorCode: "rate_limit_exceeded" }),
+      ] : scenario === "transport-truncated" ? [
+        leg({ side: "direct", sdk: "transport-error", wireEnd: "interrupted" }),
+        leg({ wireTerminals: ["response.failed"], errorCode: "upstream_error" }),
+      ] : [leg(scenario === "caller-canceled" ? { sdk: "aborted", wireEnd: "interrupted", backendDisconnected: true }
+        : scenario === "route-deadline" ? { backendDisconnected: true }
+        : scenario.startsWith("incomplete-") ? { wireTerminals: ["response.incomplete"],
+          incompleteReason: scenario === "incomplete-length" ? "max_output_tokens" : "content_filter" }
+        : { wireTerminals: ["response.failed"], errorCode: scenario === "late-failure" ? "unavailable" : "upstream_error" })];
+      return { id: `responses-terminal/${scenario}/${driver}`, scenario, source: scenario === "imported-quota" ? "upstream" : "synthetic",
+        driver, sdkVersion: driver === "openai-go" ? "v4.3.0" : "7.65.0", passed: true, exchanges };
+    })) };
+}
+
+test("expanded success is a separate strict contract; it cannot admit terminal claims", t => {
+  const fixture = gitFixture(t, true);
+  const fingerprint = responsesProducerFingerprint(fixture.repo, fixture.initial.revision);
+  const input = replayAttempt(t, fixture);
+  const report = (attempt: ReturnType<typeof replayAttempt>, flavor: "initial" | "recorded-breadth") =>
+    responsesReport(fixture.repo, apiFixture(attempt).attempt(), { [fingerprint]: flavor });
+  assert.equal(report(input, "recorded-breadth").rows.length, 22);
+  assert.equal(report(input, "recorded-breadth").terminals, undefined);
+  assert.equal(report(input, "initial").status, "evidence-unavailable");
+  assert.equal(report(replayAttempt(t, fixture, fixture.initial, run, checkout, false, { terminals: terminalFixture() }), "recorded-breadth").status,
+    "evidence-unavailable");
+  const rows = structuredClone(fixture.payload.rows);
+  for (const leg of [rows[0].direct, rows[0].mounted]) leg.observations[0].functionCalls = 0;
+  assert.equal(report(replayAttempt(t, fixture, fixture.initial, run, checkout, false, { rows }), "recorded-breadth").status, "evidence-unavailable");
+  for (const leg of [rows[0].direct, rows[0].mounted]) {
+    leg.observations[0].functionCalls = 1;
+    delete leg.observations[0].sdkRequestMatched;
+  }
+  assert.equal(report(replayAttempt(t, fixture, fixture.initial, run, checkout, false, { rows }), "recorded-breadth").status, "evidence-unavailable");
+});
+
+test("terminal evidence must match the import and every HTTP, SDK, raw and interrupted leg", t => {
+  const fixture = gitFixture(t, true);
+  const producers = { [responsesProducerFingerprint(fixture.repo, fixture.initial.revision)]: "terminals" as const };
+  const report = (patch: Record<string, unknown>) => responsesReport(fixture.repo,
+    apiFixture(replayAttempt(t, fixture, fixture.initial, run, checkout, false, patch)).attempt(), producers);
+  const value = terminalFixture();
+  const accepted = report({ terminals: value });
+  assert.equal(accepted.rows.length, 22);
+  assert.equal(accepted.terminals?.rows.length, 16);
+  assert.equal(accepted.terminals.rows.filter(row => row.source === "upstream").length, 2);
+  assert.equal(accepted.terminals.rows.flatMap(row => row.exchanges).length, 20);
+  const unread = structuredClone(value);
+  Object.assign(unread.rows[0].exchanges[0], { wireEnd: "unread", wireTerminals: [] });
+  assert.deepEqual(report({ terminals: unread }).terminals?.rows[0].exchanges[0].wireTerminals, []);
+  assert.equal(report({}).status, "evidence-unavailable");
+  for (const [label, mutate] of Object.entries({
+    "lost row": value => { value.rows.pop(); },
+    "mixed row": value => { value.rows[1] = value.rows[0]; },
+    "lost terminal event": value => { value.rows[2].exchanges[0].wireTerminals = []; },
+    "mixed driver": value => { value.rows[0].driver = "openai-node"; },
+    "wrong SDK pin": value => { value.rows[0].sdkVersion = "v3.111.0"; },
+    "wrong side": value => { value.rows[0].exchanges.reverse(); },
+    "wrong route": value => { value.publicPath = "/catalog/v1/responses"; },
+    "quota status concealed": value => { value.rows[0].exchanges[1].status = 200; },
+    "cancellation without backend disconnect": value => { delete (value.rows.find(row => row.scenario === "caller-canceled")!.exchanges[0] as Record<string, unknown>).backendDisconnected; },
+    "synthetic incomplete presented as an import": value => { value.rows.find(row => row.scenario === "incomplete-length")!.source = "upstream"; },
+    "wrong import tape": value => { value.input.sha256 = "a".repeat(64); },
+    "unknown producer claim": value => { Object.assign(value, { raw: "do not report" }); },
+  } satisfies Record<string, (data: typeof value) => void>)) {
+    const broken = structuredClone(value);
+    mutate(broken);
+    const result = report({ terminals: broken });
+    assert.equal(result.status, "evidence-unavailable", label);
+    assert.equal(result.terminals, undefined, label);
+    assert.deepEqual(result.rows, [], label);
+  }
+});
+
+test("a different-tree terminal checkout requires exact signed GitHub and canonical PR graph evidence", t => {
+  const fixture = gitFixture(t, true);
+  fixture.file("mise.local.toml", "other reviewed execution inputs");
+  const tested = fixture.commit("different checkout tree");
+  const producers = { [responsesProducerFingerprint(fixture.repo, tested.revision)]: "terminals" as const };
+  const base = "a".repeat(40);
+  const baseMerge = "b".repeat(40);
+  const baseParent = "c".repeat(40);
+  const pr = { number: 57, base: { ref: "base", sha: base, repo: trustedRepo },
+    head: { ref: run.head_branch, sha: fixture.initial.revision, repo: trustedRepo } };
+  const input = replayAttempt(t, fixture, fixture.initial, { ...run, pull_requests: [pr] }, tested.revision, false, { terminals: terminalFixture() });
+  const receipt = input.log.replace(`${at("00")} [command]/usr/bin/git log`,
+    `${at("00")} [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +${tested.revision}:refs/remotes/pull/57/merge\n${at("00")} [command]/usr/bin/git log`);
+  const commit = (sha: string, tree: string, parents: string[]) => ({ sha, tree: { sha: tree },
+    parents: parents.map(sha => ({ sha })), committer: { name: "GitHub", email: "noreply@github.com" },
+    verification: { verified: true, reason: "valid" } });
+  const signedSource = commit(fixture.initial.revision, fixture.initial.tree, []);
+  const outer = commit(tested.revision, tested.tree, [baseMerge, fixture.initial.revision]);
+  const inner = commit(baseMerge, "d".repeat(40), [baseParent, base]);
+  const associated = (value: typeof outer) => ({ sha: value.sha, committer: { login: "web-flow" },
+    commit: { tree: value.tree, verification: value.verification }, parents: value.parents });
+  const graph = (outerCommit = outer, innerCommit = inner) => ({
+    [`git/commits/${signedSource.sha}`]: signedSource,
+    [`git/commits/${outerCommit.sha}`]: outerCommit, [`commits/${outerCommit.sha}`]: associated(outerCommit),
+    [`git/commits/${innerCommit.sha}`]: innerCommit, [`commits/${innerCommit.sha}`]: associated(innerCommit),
+  });
+  const ci = apiFixture({ ...input, log: receipt, gitRecords: graph() });
+  const good = responsesReport(fixture.repo, ci.attempt(), producers);
+  assert.equal(good.status, "passed");
+  assert.equal(good.checkoutRevision, tested.revision);
+  assert.equal(good.checkoutTree, tested.tree);
+  assert.deepEqual(good.testedMerge, { pullRequest: 57, baseRevision: baseMerge, baseSourceRevision: base });
+  const text = markdownV2({ ...apiFixture().make(), sourceRevision: fixture.initial.revision, responses: good });
+  assert.match(text, /not the standalone head/);
+  assert.match(text, /Responses terminal boundaries/);
+  assert.ok(text.includes(`/tree/${tested.revision}/test/conformance/openai/recorded/`));
+  assert.throws(() => ci.attempt().checkoutTree(tested.revision), /same-tree/, "legacy proof is never relaxed");
+  const graphCases = [
+    graph({ ...outer, parents: [{ sha: baseMerge }, { sha: baseParent }] }),
+    graph({ ...outer, parents: [{ sha: baseParent }, { sha: fixture.initial.revision }] }),
+    graph(outer, { ...inner, parents: [{ sha: baseParent }, { sha: baseParent }] }),
+    graph({ ...outer, tree: { sha: "e".repeat(40) } }),
+    { ...graph(), [`commits/${outer.sha}`]: { ...associated(outer), committer: { login: "contributor" } } },
+    { ...graph(), [`git/commits/${signedSource.sha}`]: { ...signedSource, verification: { verified: false, reason: "unsigned" } } },
+  ];
+  for (const inputControl of [
+    ...graphCases.map(gitRecords => ({ ...input, log: receipt, gitRecords })),
+    { ...input, log: receipt.replace("pull/57/merge", "pull/58/merge"), gitRecords: graph() },
+    { ...input, log: receipt, gitRecords: graph(), runData: { ...input.runData, pull_requests: [{ ...pr, base: { ...pr.base, repo: { id: 1 } } }] } },
+  ]) {
+    const ci = apiFixture(inputControl);
+    const rejected = responsesReport(fixture.repo, ci.attempt(), producers);
+    assert.equal(rejected.limitation, "checkout-attribution-unverified");
+    assert.equal(rejected.testedMerge, undefined);
+    assert.equal(rejected.terminals, undefined);
+    assert.ok(!ci.requests.some(request => request.endsWith("/zip")));
+  }
+  assert.equal(responsesReport(fixture.repo, ci.attempt(), {}).limitation, "unreviewed-producer");
 });

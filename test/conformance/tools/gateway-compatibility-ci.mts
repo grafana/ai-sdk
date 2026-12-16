@@ -20,7 +20,7 @@ export const workflowStatus = z.enum(["completed", "in_progress", "queued", "req
 const runShape = z.object({ id: positive, run_attempt: positive, workflow_id: z.literal(322535548), path: z.literal(".github/workflows/ci.yml"),
   head_sha: revision, repository: z.object({ id: z.literal(repositoryId), full_name: z.literal(repository), private: z.literal(false) }),
   head_repository: z.object({ id: positive, full_name: z.string(), private: z.boolean() }).nullish().catch(undefined),
-  head_branch: z.string().nullish().catch(undefined),
+  head_branch: z.string().nullish().catch(undefined), pull_requests: z.unknown().optional(),
   event: eventName, status: workflowStatus, conclusion: workflowConclusion.nullable(), run_started_at: date });
 export const stepConclusion = z.enum(["success", "failure", "cancelled", "skipped", "absent"]);
 const stepShape = z.object({ name: z.string(), conclusion: stepConclusion.exclude(["absent"]).nullable(),
@@ -56,6 +56,24 @@ export function publicAttempt(runId: number, attempt: number, api = github) {
     throw new Error("CI attempt mismatch");
   }
   const pages = z.array(z.object({ jobs: z.array(jobShape) })).parse(JSON.parse(api(`${attemptPath}/jobs?per_page=100`, true).toString("utf8")));
+  const readCommit = (sha: string) => {
+    const commit = z.object({ sha: revision, tree: z.object({ sha: revision }), parents: z.array(z.object({ sha: revision })),
+      committer: z.object({ name: z.string(), email: z.string() }).nullish().catch(undefined),
+      verification: z.object({ verified: z.boolean(), reason: z.string() }).nullish().catch(undefined) })
+      .parse(JSON.parse(api(`${path}/git/commits/${revision.parse(sha)}`).toString("utf8")));
+    if (commit.sha !== sha) throw new Error("checkout commit mismatch");
+    return commit;
+  };
+  const isVerified = (commit: ReturnType<typeof readCommit>) => commit.verification?.verified === true && commit.verification.reason === "valid";
+  const isGitHubMerge = (commit: ReturnType<typeof readCommit>) => {
+    if (!isVerified(commit) || commit.parents.length !== 2 || commit.committer?.name !== "GitHub" || commit.committer.email !== "noreply@github.com") return false;
+    const attribution = z.object({ sha: revision, committer: z.object({ login: z.literal("web-flow") }),
+      commit: z.object({ tree: z.object({ sha: revision }), verification: z.object({ verified: z.literal(true), reason: z.literal("valid") }) }),
+      parents: z.tuple([z.object({ sha: revision }), z.object({ sha: revision })]) })
+      .parse(JSON.parse(api(`${path}/commits/${commit.sha}`).toString("utf8")));
+    return attribution.sha === commit.sha && attribution.commit.tree.sha === commit.tree.sha &&
+      attribution.parents.every((parent, index) => parent.sha === commit.parents[index].sha);
+  };
   return { run, job: (name: string) => {
     const matching = pages.flatMap(page => page.jobs).filter(job => job.name === name);
     const [job] = matching;
@@ -68,12 +86,6 @@ export function publicAttempt(runId: number, attempt: number, api = github) {
   jobLog: (jobId: number) => api(`${path}/actions/jobs/${positive.parse(jobId)}/logs`),
   artifact: (artifactId: number) => artifactShape.parse(JSON.parse(api(`${path}/actions/artifacts/${positive.parse(artifactId)}`).toString("utf8"))),
   checkoutTree: (checkoutRevision: string) => {
-    const readCommit = (sha: string) => {
-      const commit = z.object({ sha: revision, tree: z.object({ sha: revision }), parents: z.array(z.object({ sha: revision })) })
-        .parse(JSON.parse(api(`${path}/git/commits/${revision.parse(sha)}`).toString("utf8")));
-      if (commit.sha !== sha) throw new Error("checkout commit mismatch");
-      return commit;
-    };
     const checkoutTree = readCommit(run.head_sha).tree.sha;
     if (checkoutRevision !== run.head_sha) {
       if (run.event !== "pull_request") throw new Error("checkout revision differs from CI candidate");
@@ -83,6 +95,26 @@ export function publicAttempt(runId: number, attempt: number, api = github) {
       }
     }
     return checkoutTree;
+  }, responsesCheckout: (checkoutRevision: string, pullRequestNumber?: number) => {
+    const source = readCommit(run.head_sha);
+    if (checkoutRevision === source.sha && run.event !== "pull_request") return { tree: source.tree.sha, inputRevision: source.sha };
+    if (run.event !== "pull_request") throw new Error("checkout revision differs from CI candidate");
+    const merge = readCommit(checkoutRevision);
+    if (merge.parents.length !== 2 || merge.parents[1].sha !== source.sha) throw new Error("checkout is not a merge of the CI candidate");
+    if (merge.tree.sha === source.tree.sha) return { tree: source.tree.sha, inputRevision: source.sha };
+
+    const canonicalRef = z.object({ sha: revision, ref: z.string().min(1), repo: z.object({ id: z.literal(repositoryId) }) });
+    const [pr] = z.tuple([z.object({ number: positive, head: canonicalRef, base: canonicalRef })]).parse(run.pull_requests);
+    if (pr.number !== pullRequestNumber || pr.head.sha !== source.sha || pr.head.ref !== run.head_branch || !isVerified(source) || !isGitHubMerge(merge)) {
+      throw new Error("different-tree checkout lacks verified pull request attribution");
+    }
+    const baseRevision = merge.parents[0].sha;
+    if (baseRevision !== pr.base.sha) {
+      const baseMerge = readCommit(baseRevision);
+      if (!isGitHubMerge(baseMerge) || baseMerge.parents[1].sha !== pr.base.sha) throw new Error("checkout does not merge the canonical base");
+    }
+    return { tree: merge.tree.sha, inputRevision: merge.sha,
+      testedMerge: { pullRequest: pr.number, baseRevision, baseSourceRevision: pr.base.sha } };
   }, download: (artifact: z.infer<typeof artifactShape>) => {
     if (artifact.expired || !artifact.digest || artifact.size_in_bytes > sizeLimit) throw new Error("CI archive unavailable");
     const bytes = api(`${path}/actions/artifacts/${artifact.id}/zip`);
