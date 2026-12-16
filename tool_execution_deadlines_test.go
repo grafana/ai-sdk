@@ -104,15 +104,15 @@ func TestStreamText_ModelChunkTimerRearmsAfterBoundary(t *testing.T) {
 
 				stream <- provider.StreamPart{Type: provider.PartTextDelta, ID: "resumed", Delta: "new output"}
 				synctest.Wait()
-				time.Sleep(firstBudget + time.Millisecond)
+				time.Sleep(chunkBudget - time.Millisecond)
 				synctest.Wait()
 				select {
 				case <-result.done:
-					require.FailNow(t, "resumed output must not rearm the first-output timer", "abort: %v", result.abortError())
+					require.FailNow(t, "resumed output must not time out before the chunk budget", "abort: %v", result.abortError())
 				default:
 				}
 
-				time.Sleep(chunkBudget - firstBudget)
+				time.Sleep(2 * time.Millisecond)
 				synctest.Wait()
 				select {
 				case <-result.done:
