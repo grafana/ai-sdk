@@ -19,9 +19,9 @@ const outputBudget = 16;
 const inputFile = "input.sse";
 export const responsesClient = "openai-node";
 
-export function responsesDirectory(root: string) {
+export function responsesDirectory(root: string, selector = responsesSelector) {
   const inbound = officialProfileRoot(root);
-  const dir = join(inbound, responsesSelector);
+  const dir = join(inbound, selector);
   const paths = [join(root, "testdata"), inbound, join(inbound, "openai"), join(inbound, "openai", "recorded"), dir];
   for (const path of paths) assert.ok(lstatSync(path).isDirectory(), "Responses acquisition path must use regular directories");
   return dir;

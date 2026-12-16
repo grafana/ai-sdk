@@ -650,6 +650,66 @@ explicitly; `responses-*` case names are reserved and not sent to the legacy
 substring selector. Replay is not part of the required mounted Chat/Messages
 matrix.
 
+### Successful direct Responses cases
+
+These selectors use the same opt-in `openai-responses` profile. They require
+`response.completed` on every turn. The tooling does not supply live captures.
+
+| Exact selector | Max POSTs | Max output tokens per case | Exact `prompt` |
+|---|---:|---:|---|
+| `openai/recorded/responses-completed-text` | 1 | 64 | `Reply with exactly the word BLUE.` |
+| `openai/recorded/responses-sequential-function` | 2 | 128 | `Call echo_marker with marker blue. Then reply with exactly the receipt from its result.` |
+| `openai/recorded/responses-strict-json` | 1 | 64 | `Return a JSON object with color blue and count 2.` |
+
+For each case, create a fresh `test/conformance/testdata/inbound/<selector>/`
+with only a regular `config.yaml`. Use `model: gpt-4.1-mini`, the exact quoted
+`prompt` above, and `maxRetries: 0`. For example, with test dependencies already
+installed and no key:
+
+```bash
+selector=openai/recorded/responses-sequential-function
+mise run record-conformance -- --profile openai-responses --scenario "$selector" --preflight
+```
+
+Preflight neither opens a connection nor writes files. Remove the temporary
+config if not recording; do not commit a config-only directory as evidence.
+Only after separate acquisition and egress approval, use the same protected
+`OPENAI_API_KEY` path as the output-limited case and omit `--preflight`. The
+SDK uses a throwaway loopback bearer, not the provider key. Each native POST is
+limited to 4 KiB of JSON and 64 output tokens, with `store: false`; each native
+SSE body is limited to 128 KiB. No redirect, retry or second origin is allowed.
+
+The function case forces one strict `echo_marker` call. Its second request
+carries the original function call and a deterministic local result under the
+same SDK-observed `call_id`; no tools execute outside the recorder and no
+server-side response ID is used for continuation. The strict JSON case uses
+`text.format.type: json_schema` with `strict: true` and validates the assembled
+output against that exact schema. An incomplete exchange, invalid lifecycle,
+sensitive value, or disagreement with SDK events, delta snapshots or final
+response prevents publication of the whole case.
+
+After a real capture, validate the exact case without credentials:
+
+```bash
+pnpm --filter @ai-sdk/conformance-tools replay:responses --scenario "$selector"
+```
+
+Keep `input.sse` (one turn) or `input-1.sse` and `input-2.sse`, the redacted
+`recorded-requests.jsonl`, `recorded-sdk.json`, `recording.json` and `config.yaml`
+together. Replay checks the file hashes and SDK pin, sends the unchanged SSE
+through loopback, and compares the SDK's observations and every native request.
+The fixture inventory audits the case when present. No generator repairs an
+out-of-date capture.
+
+For a later mounted check, pass the reviewed capture's ordered raw inputs to
+native replay unchanged and use its sanitized requests and direct SDK
+observations as references. Run the mounted client separately through the
+public Gateway route, checking caller vs. provider credentials, the actual
+follow-up call ID, request parity and SDK event/final parity. Do not substitute
+SDK observations for native response bytes or run a real provider behind the
+mounted CI row. No mounted enrollment or live support claim follows from this
+direct tooling.
+
 ## Structure
 
 ```text

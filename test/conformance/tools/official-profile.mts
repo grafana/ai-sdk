@@ -10,7 +10,7 @@ export interface OfficialProtocol {
   origin: string;
   path: string;
   credential: "authorization" | "x-api-key";
-  terminal: "done" | "message_stop" | "response.incomplete";
+  terminal: "done" | "message_stop" | "response.incomplete" | "response.completed";
   sdkBasePath?: string;
   requestHeaders?: Readonly<Record<string, string>>;
 }
@@ -42,6 +42,11 @@ export const openAIResponses = Object.freeze({
   path: "/v1/responses",
   credential: "authorization",
   terminal: "response.incomplete",
+} satisfies OfficialProtocol);
+
+export const openAICompletedResponses = Object.freeze({
+  ...openAIResponses,
+  terminal: "response.completed",
 } satisfies OfficialProtocol);
 
 export function isResponsesSelector(value: string | null | undefined) {
@@ -87,7 +92,7 @@ export function officialStreamValues(body: Buffer, terminal: OfficialProtocol["t
     const fields = lines.filter(line => line === "data" || line.startsWith("data:"));
     const names = lines.filter(line => line === "event" || line.startsWith("event:"));
     if (!fields.length) {
-      if (terminal === "response.incomplete" && names.length) throw new Error("Responses SSE event has no data");
+      if (dialect === "Responses" && names.length) throw new Error("Responses SSE event has no data");
       return [];
     }
     if (fields.length !== 1 || !fields[0].startsWith("data: ")) throw new Error(`unsupported ${dialect} SSE data event`);
@@ -123,7 +128,7 @@ export function officialStreamValues(body: Buffer, terminal: OfficialProtocol["t
 }
 
 export function officialUnaryValue(body: Buffer, terminal: OfficialProtocol["terminal"] = "done"): unknown {
-  if (terminal === "response.incomplete") throw new Error("official Responses acquisition is stream-only");
+  if (terminal === "response.incomplete" || terminal === "response.completed") throw new Error("official Responses acquisition is stream-only");
   if (body.length > officialResponseLimit) throw new Error("official unary response exceeded the capture limit");
   const value = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body));
   if (terminal === "message_stop") {
@@ -141,11 +146,15 @@ export function officialUnaryValue(body: Buffer, terminal: OfficialProtocol["ter
 }
 
 export function readAcquisition(dir: string, version: string, inputFiles: readonly string[],
-  identity: { protocol: OfficialProtocol; client: string; headersForConfig?: (bytes: Buffer) => OfficialProtocol["requestHeaders"] } =
+  identity: { protocol: OfficialProtocol; client: string; headersForConfig?: (bytes: Buffer) => OfficialProtocol["requestHeaders"];
+    fileLimits?: Readonly<Record<string, number>> } =
     { protocol: openAIChat, client: "openai-node" }) {
   const read = (name: string) => {
     const path = join(dir, name);
-    assert.ok(lstatSync(path).isFile(), `not a regular acquisition file: ${name}`);
+    const stat = lstatSync(path);
+    assert.ok(stat.isFile(), `not a regular acquisition file: ${name}`);
+    const limit = identity.fileLimits?.[name];
+    assert.ok(limit === undefined || stat.size <= limit, `acquisition file exceeded its byte limit: ${name}`);
     return readFileSync(path);
   };
   const parse = (bytes: Buffer, name: string) => {

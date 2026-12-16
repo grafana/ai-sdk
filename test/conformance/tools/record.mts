@@ -32,8 +32,13 @@ import { captureBedrockFixture } from "./bedrock-framing.mts";
 import { replayInputFiles } from "./replay.mts";
 import { acquisitionFiles, acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile, anthropicMessages, digest,
   isResponsesSelector, officialClientPin, officialProfile, officialProfileRoot, officialResponseLimit, officialStreamValues, officialUnaryValue,
-  openAIChat, openAIResponses, type OfficialProtocol } from "./official-profile.mts";
-import { captureIncompleteResponse, verifyResponsesReferenceVersion } from "./responses-incomplete.mts";
+  openAIChat, openAICompletedResponses, openAIResponses, type OfficialProtocol } from "./official-profile.mts";
+import { checkCompletedResponsesAcquisition, checkCompletedResponsesNative, completedResponsesCase, completedResponsesOutputBudget,
+  completedResponsesRequest, isCompletedResponsesSelector, responsesRequestLimit, runCompletedResponses,
+  type CompletedResponsesSelector } from "./responses-completed-case.mts";
+import { captureCompletedResponse, type CompletedResponseCapture } from "./responses-completed.mts";
+import { captureIncompleteResponse } from "./responses-incomplete.mts";
+import { verifyResponsesReferenceVersion } from "./responses-sdk.mts";
 import { checkResponsesAcquisition, checkResponsesNativeCase, responsesClient, responsesConfig, responsesDirectory,
   responsesRequest, responsesSelector } from "./responses-output-limit-case.mts";
 import {
@@ -115,7 +120,8 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
   onResponse: (index: number, body: Buffer) => void;
   onRequest: (index: number, request: RequestSnapshot) => void;
   target?: string;
-  official?: { protocol: OfficialProtocol; proxyToken: string; apiKey: string; requests: readonly Record<string, unknown>[] };
+  official?: { protocol: OfficialProtocol; proxyToken: string; apiKey: string; requests: readonly Record<string, unknown>[];
+    completedSelector?: CompletedResponsesSelector };
 }) {
   let callIndex = 0;
   let providerStatus: number | undefined;
@@ -125,7 +131,11 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
   if (targetURL.protocol !== "https:" && targetURL.protocol !== "http:") throw new Error("recording requires an HTTP(S) provider endpoint");
   const unary = operation === "generate";
   const responses = official?.protocol.name === openAIResponses.name;
-  if (responses && (unary || !isDeepStrictEqual(official.protocol, openAIResponses))) {
+  const completed = official?.completedSelector;
+  const secrets = official ? [official.apiKey, official.proxyToken] : [];
+  let previous: CompletedResponseCapture | undefined;
+  if ((completed && (!responses || !isCompletedResponsesSelector(completed))) ||
+      (responses && (unary || !isDeepStrictEqual(official.protocol, completed ? openAICompletedResponses : openAIResponses)))) {
     throw new Error("Responses acquisition requires its fixed streaming HTTPS profile");
   }
   if (unary && (!official || (provider !== "openai-compatible" && provider !== anthropicMessages.provider))) {
@@ -136,7 +146,7 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
       throw new Error("official recording requires the approved provider HTTPS endpoint");
     }
     if (responses) responsesNativeTransport();
-    assertPublicRecordingContent(official.requests, [official.apiKey, official.proxyToken]);
+    assertPublicRecordingContent(official.requests, secrets);
   }
   const protocolHeaders = Object.entries(official?.protocol.requestHeaders ?? {}).map(([name, value]) => [name.toLowerCase(), value] as const);
   if (protocolHeaders.some(([name]) => proxyOwnedHeaders.has(name)) || new Set(protocolHeaders.map(([name]) => name)).size !== protocolHeaders.length) {
@@ -147,10 +157,20 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
     (clientReq: IncomingMessage, clientRes: ServerResponse) => {
       const currentIndex = callIndex++;
       const requestChunks: Buffer[] = [];
+      let length = 0;
 
       clientReq.on("error", () => { errors.push(`recording request ${currentIndex + 1} was interrupted`); clientRes.destroy(); });
-      clientReq.on("data", (chunk: Buffer) => requestChunks.push(chunk));
+      clientReq.on("data", (chunk: Buffer) => {
+        length += chunk.length;
+        if (responses && length > responsesRequestLimit) {
+          errors.push("official Responses request exceeded the byte limit");
+          clientReq.destroy();
+          return;
+        }
+        requestChunks.push(chunk);
+      });
       clientReq.on("end", () => {
+        if (responses && length > responsesRequestLimit) return;
         const sdkBody = Buffer.concat(requestChunks);
         const approved = official?.requests[currentIndex];
         const requestBody = approved ? Buffer.from(JSON.stringify(approved)) : sdkBody;
@@ -163,14 +183,18 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
         headers.host = targetURL.host;
         try {
           if (official) {
-            const received = JSON.parse(sdkBody.toString("utf8"));
-            assertPublicRecordingContent(received, [official.apiKey, official.proxyToken]);
+            const raw = responses ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(sdkBody) : sdkBody.toString("utf8");
+            if (responses) assertPublicRecordingContent(raw, secrets);
+            const received = JSON.parse(raw);
+            assertPublicRecordingContent(received, secrets);
             if (!approved || clientReq.method !== "POST" || clientReq.url !== official.protocol.path ||
                 clientReq.headers.authorization !== `Bearer ${official.proxyToken}` || !isDeepStrictEqual(received, approved)) {
               throw new Error("official SDK request did not match the authorized request");
             }
             if (responses) {
-              if (currentIndex !== 0 || !isDeepStrictEqual(received, responsesRequest()) ||
+              const expected = completed ? completedResponsesRequest(completed, currentIndex, previous)
+                : currentIndex === 0 ? responsesRequest() : undefined;
+              if (!expected || errors.length || !isDeepStrictEqual(received, expected) || requestBody.length > responsesRequestLimit ||
                   clientReq.headers["x-api-key"] !== undefined || clientReq.headers["content-type"] !== "application/json") {
                 throw new Error("Responses request did not match the public streaming profile");
               }
@@ -230,7 +254,16 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
 
             if (official && !unary) {
               relayOfficialStream(proxyRes, clientRes, body => onResponse(currentIndex, body), error => errors.push(error), official.protocol.terminal,
-                responses ? [official.apiKey, official.proxyToken] : undefined);
+                responses ? (body, values) => {
+                  assertPublicRecordingContent(body.toString("utf8"), secrets);
+                  assertPublicRecordingContent(values, secrets);
+                  if (completed) {
+                    const native = checkCompletedResponsesNative(completed, currentIndex, values);
+                    assertPublicRecordingContent(native, secrets);
+                    if (native.response.id === previous?.response.id) throw new Error("completed Responses continuation reused a response ID");
+                    previous = native;
+                  } else assertPublicRecordingContent(checkResponsesNativeCase(values), secrets);
+                } : undefined);
               return;
             }
             let received = 0;
@@ -300,8 +333,8 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
 }
 
 export function relayOfficialStream(upstream: IncomingMessage, sdk: ServerResponse, capture: (body: Buffer) => void, fail: (error: string) => void,
-  terminal: OfficialProtocol["terminal"] = "done", secrets?: readonly string[]) {
-  const dialect = terminal === openAIResponses.terminal ? "Responses" : "Chat";
+  terminal: OfficialProtocol["terminal"] = "done", beforeRelay?: (body: Buffer, values: unknown[]) => void) {
+  const dialect = terminal.startsWith("response.") ? "Responses" : "Chat";
   const chunks: Buffer[] = [];
   let length = 0;
   upstream.on("data", (chunk: Buffer) => {
@@ -319,10 +352,8 @@ export function relayOfficialStream(upstream: IncomingMessage, sdk: ServerRespon
     try {
       if (!upstream.complete) throw new Error("incomplete HTTP response");
       const values = officialStreamValues(body, terminal);
-      if (secrets) {
-        assertPublicRecordingContent(body.toString("utf8"), secrets);
-        assertPublicRecordingContent(values, secrets);
-        assertPublicRecordingContent(checkResponsesNativeCase(values), secrets);
+      if (beforeRelay) {
+        beforeRelay(body, values);
         sdk.writeHead(200, { "content-type": "text/event-stream" });
       }
       capture(body);
@@ -937,12 +968,14 @@ async function recordOfficialMessages(selector: string | null, preflight: boolea
 }
 
 export async function recordOfficialResponses(root: string, selector: string | null, preflight: boolean, apiKey: string | undefined) {
-  if (selector !== responsesSelector) throw new AcquisitionError(`official Responses recording requires one exact --scenario ${responsesSelector}`);
+  const completed = isCompletedResponsesSelector(selector) ? selector : undefined;
+  if (!completed && selector !== responsesSelector) throw new AcquisitionError(`official Responses recording requires one exact --scenario (such as ${responsesSelector})`);
+  const scenario = completed ? completedResponsesCase(completed) : { config: responsesConfig, count: 1 };
   const destination = () => {
     try {
-      const dir = responsesDirectory(root);
+      const dir = responsesDirectory(root, completed);
       const config = lstatSync(join(dir, "config.yaml"));
-      if (!config.isFile() || !hasOnlyConfig(dir)) throw new Error("not a fresh regular config");
+      if (!config.isFile() || config.size > responsesRequestLimit || !hasOnlyConfig(dir)) throw new Error("not a fresh regular config");
       const { dev, ino } = lstatSync(dir);
       return { dir, dev, ino, configDev: config.dev, configIno: config.ino };
     } catch {
@@ -952,20 +985,24 @@ export async function recordOfficialResponses(root: string, selector: string | n
   const admitted = destination();
   const { dir } = admitted;
   const { configBytes, config } = readOfficialConfig(join(dir, "config.yaml"), preflight ? "" : apiKey ?? "");
-  if (!isDeepStrictEqual(config, responsesConfig)) throw new AcquisitionError("expected the approved Responses config");
+  if (!isDeepStrictEqual(config, scenario.config)) throw new AcquisitionError("expected the approved Responses config");
   const version = officialClientPin("openai");
   verifyResponsesReferenceVersion(version);
-  const request = responsesRequest();
+  const request = completed ? completedResponsesRequest(completed, 0) : responsesRequest();
+  assertPublicRecordingContent(request, [preflight ? "" : apiKey ?? ""]);
   const transport = responsesNativeTransport();
   if (preflight) {
     console.log(`Official Responses recording preflight passed: ${selector}; Node OpenAI ${version}; config sha256=${digest(configBytes)}; no request sent`);
     console.log(`Native transport configuration: ${transport}; egress policy and connectivity not verified by preflight`);
+    if (completed) console.log(`Maximum ${scenario.count} POST(s), ${completedResponsesOutputBudget} output tokens per POST; no retries`);
     return;
   }
   if (!apiKey?.trim()) throw new AcquisitionError("OPENAI_API_KEY is absent or empty");
-  await acquireOfficialCase({ tc: { dir, name: selector, provider: openAIResponses.provider }, configBytes, protocol: openAIResponses,
-    model: responsesConfig.model, apiKey, client: { name: responsesClient, version }, operation: "stream", count: 1,
-    execute: invoke => invoke(request, captureIncompleteResponse),
+  await acquireOfficialCase({ tc: { dir, name: completed ?? responsesSelector, provider: openAIResponses.provider }, configBytes,
+    protocol: completed ? openAICompletedResponses : openAIResponses, completedSelector: completed,
+    model: scenario.config.model, apiKey, client: { name: responsesClient, version }, operation: "stream", count: scenario.count,
+    execute: invoke => completed ? runCompletedResponses(completed, req => invoke(req, captureCompletedResponse))
+      : invoke(request, captureIncompleteResponse),
     verifyDestination: () => {
       if (!isDeepStrictEqual(destination(), admitted)) throw new AcquisitionError("Responses recording destination changed during acquisition");
     },
@@ -975,8 +1012,9 @@ export async function recordOfficialResponses(root: string, selector: string | n
 type OfficialDriver<T> = (input: { baseURL: string; token: string; request: Record<string, unknown> }, signal: AbortSignal) => Promise<T>;
 type OfficialInvoke = <T extends { completed: boolean }>(request: Record<string, unknown>, driver: OfficialDriver<T>) => Promise<T>;
 
-export async function acquireOfficialCase({ tc, configBytes, protocol, model, apiKey, client, operation, count, execute, verifyDestination }: {
+export async function acquireOfficialCase({ tc, configBytes, protocol, model, apiKey, client, operation, count, execute, verifyDestination, completedSelector }: {
   tc: TestCase; configBytes: Buffer; protocol: OfficialProtocol; model: string; apiKey: string;
+  completedSelector?: CompletedResponsesSelector;
   client: { name: string; version: string }; operation: "stream" | "generate"; count: number;
   execute: (invoke: OfficialInvoke) => Promise<unknown>;
   verifyDestination?: () => void;
@@ -996,7 +1034,7 @@ export async function acquireOfficialCase({ tc, configBytes, protocol, model, ap
   const requests = new Map<number, RequestSnapshot>();
   const approved: Record<string, unknown>[] = [];
   const proxy = await startRecordingProxy({ provider: tc.provider, operation, target: protocol.origin,
-    official: { protocol, apiKey, proxyToken, requests: approved },
+    official: { protocol, apiKey, proxyToken, requests: approved, completedSelector },
     onResponse: (index, body) => { responses.set(index, body); },
     onRequest: (index, request) => { requests.set(index, request); },
   });
@@ -1026,9 +1064,10 @@ export async function acquireOfficialCase({ tc, configBytes, protocol, model, ap
     assertPublicRecordingContent(result, secrets);
     if (protocol.name === openAIResponses.name) {
       try {
-        checkResponsesAcquisition(response, result);
+        if (completedSelector) checkCompletedResponsesAcquisition(completedSelector, approved.length - 1, response, result);
+        else checkResponsesAcquisition(response, result);
       } catch {
-        throw new AcquisitionError("official Responses SDK and native incomplete stream failed semantic validation; no evidence published");
+        throw new AcquisitionError("official Responses SDK and native stream failed semantic validation; no evidence published");
       }
     }
     return result;

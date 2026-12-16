@@ -10,6 +10,7 @@ import { listProviderInputFiles } from "./fixture-inventory.mts";
 import { loadChatCase, loadChatExpectation } from "./gateway-inbound-scenarios.mts";
 import { loadMessagesCase, loadMessagesExpectation } from "./gateway-messages-fixtures.mts";
 import { officialProfileRoot } from "./official-profile.mts";
+import { isCompletedResponsesSelector, loadCompletedResponsesCase } from "./responses-completed-case.mts";
 import { loadResponsesCase, responsesCase } from "./responses-output-limit-case.mts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -303,7 +304,7 @@ export function checkFixtureEvidence(root: string, version: string, messagesVers
   const inboundRoot = officialProfileRoot(root);
   const chatCases = join(inboundRoot, "openai-compatible", "recorded");
   const messagesCases = join(inboundRoot, "anthropic", "recorded");
-  const responsesCaseDir = join(inboundRoot, "openai", "recorded", responsesCase);
+  const responsesCases = join(inboundRoot, "openai", "recorded");
   let expectedObjects = 0;
   let inboundCount = 0;
   let messagesInboundCount = 0;
@@ -322,8 +323,11 @@ export function checkFixtureEvidence(root: string, version: string, messagesVers
           if (!messagesVersion) throw new Error("missing official Messages SDK audit pin");
           const recording = loadMessagesCase({ name: `anthropic/recorded/${basename(dir)}`, dir, provider: "anthropic" }, messagesVersion);
           loadMessagesExpectation(recording, messagesVersion);
-        } else if (dir === responsesCaseDir) {
-          loadResponsesCase(root, version);
+        } else if (dirname(dir) === responsesCases) {
+          const selector = `openai/recorded/${basename(dir)}`;
+          if (basename(dir) === responsesCase) loadResponsesCase(root, version);
+          else if (isCompletedResponsesSelector(selector)) loadCompletedResponsesCase(root, selector, version);
+          else throw new Error("no recognized Responses acquisition profile");
           directResponsesCount++;
         } else errors.push(`${rel} has no recognized inbound acquisition profile`);
       } catch (error) {
