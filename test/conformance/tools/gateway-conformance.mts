@@ -137,8 +137,10 @@ export async function runGatewayConformance(args: string[], signal: AbortSignal)
     save("report.json", { ...report, errors: [...report.errors, "runner did not complete"] });
   };
   try {
-    report.candidate.revision = (await command("git", ["rev-parse", "HEAD"], { cwd: repository })).trim();
-    report.candidate.checkoutStatus = (await command("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: repository })).trim();
+    signal.throwIfAborted();
+    report.candidate.revision = (await command("git", ["rev-parse", "HEAD"], { cwd: repository, signal })).trim();
+    signal.throwIfAborted();
+    report.candidate.checkoutStatus = (await command("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: repository, signal })).trim();
     if (inbound.length) {
       const evidence = await runInbound(inbound, gateway, tools, signal, save, record, protect);
       report.rows = evidence.rows.map(row => rowResult(row, row));

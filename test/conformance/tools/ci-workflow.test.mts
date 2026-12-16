@@ -419,14 +419,14 @@ describe("candidate-source workflow gates", () => {
     assert.ok(job.findIndex(step => step.id === "gateway-test-deps") < job.indexOf(replay));
     assert.equal(replay["continue-on-error"], undefined);
     assert.ok((replay["timeout-minutes"] ?? 0) > 0);
-    assert.match(replay.run!, /^evidence=.*mktemp -d "\$RUNNER_TEMP\/recorded-responses-XXXXXX".*\/evidence\.json"\nprintf .*\$GITHUB_OUTPUT.*\nexec node --import tsx gateway-responses-ci\.mts "\$evidence"\n$/);
+    assert.equal(replay.run, 'evidence="$RUNNER_TEMP/recorded-responses-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"\nmkdir "$evidence"\nexec node --import tsx gateway-responses-ci.mts "$evidence/evidence.json"\n');
     const upload = job[job.indexOf(replay) + 1];
     assert.ok(upload?.uses?.startsWith("actions/upload-artifact@"));
-    assert.equal(upload.if, "${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.recorded-responses.outputs.evidence != '' }}");
+    assert.equal(upload.if, replay.if);
     assert.equal(upload["continue-on-error"], undefined);
     assert.deepEqual(upload.with, {
       name: "gateway-recorded-responses-${{ github.sha }}-${{ github.run_attempt }}",
-      path: "${{ steps.recorded-responses.outputs.evidence }}",
+      path: "${{ runner.temp }}/recorded-responses-${{ github.run_id }}-${{ github.run_attempt }}/evidence.json",
       "if-no-files-found": "error",
       "retention-days": 14,
     });

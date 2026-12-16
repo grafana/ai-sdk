@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parseRequestSnapshots } from "./common.mts";
 import { pinnedModule, runGatewayConformance } from "./gateway-conformance.mts";
+import { observeResponses } from "./gateway-responses-inbound.mts";
 import { replayInputFiles } from "./replay.mts";
 
 const tools = import.meta.dirname;
@@ -42,6 +43,10 @@ function readJSON(path: string): unknown {
 
 function empty(value: unknown) {
   return Array.isArray(value) && value.length === 0;
+}
+
+function buildValues(info: unknown[], name: string) {
+  return info.filter(line => typeof line === "string" && line.startsWith(`\tbuild\t${name}=`));
 }
 
 export function readInventory(value: unknown = readJSON(join(tools, "gateway-responses-ci-inventory.json"))) {
@@ -87,9 +92,14 @@ export function verifyResponsesEvidence({ report: rawReport, readRow, expected, 
   const plugin = list(build.pluginBuildInfo, "missing plugin build info");
   const host = list(build.hostBuildInfo, "missing host build info");
   const driver = list(build.goDriverBuildInfo, "missing Go SDK driver build info");
-  check(plugin.includes("\tbuild\t-race=true") && plugin.includes("\tbuild\t-tags=gatewaytest") && host.includes("\tbuild\t-race=true"), "missing race/TLS build evidence");
-  check([plugin, host, driver].every(info => info.includes(`\tbuild\tvcs.revision=${revision}`) && info.includes("\tbuild\tvcs.modified=false")), "binaries do not identify the clean candidate revision");
-  check(driver.some(line => typeof line === "string" && line.startsWith(`\tdep\t${goModule}\t${pins["openai-go"]}\t`)), "missing pinned Go SDK build evidence");
+  check([plugin, host].every(info => isDeepStrictEqual(buildValues(info, "-race"), ["\tbuild\t-race=true"])) &&
+    isDeepStrictEqual(buildValues(plugin, "-tags"), ["\tbuild\t-tags=gatewaytest"]), "missing or contradictory race/TLS build evidence");
+  check([plugin, host, driver].every(info => isDeepStrictEqual(buildValues(info, "vcs.revision"), [`\tbuild\tvcs.revision=${revision}`]) &&
+    isDeepStrictEqual(buildValues(info, "vcs.modified"), ["\tbuild\tvcs.modified=false"])), "binaries do not identify the clean candidate revision");
+  const entries = driver.flatMap((line, index) => typeof line === "string" && line.startsWith(`\tdep\t${goModule}\t`) ? [index] : []);
+  const [index] = entries;
+  check(entries.length === 1 && String(driver[index]).startsWith(`\tdep\t${goModule}\t${pins["openai-go"]}\th1:`) &&
+    !String(driver[index + 1]).startsWith("\t=>\t"), "missing or contradictory pinned Go SDK build evidence");
   const rawResults = list(report.rows, "missing row results");
   const results = new Map(rawResults.map(value => {
     const result = object(value, "invalid row result");
@@ -124,12 +134,16 @@ export function verifyResponsesEvidence({ report: rawReport, readRow, expected, 
       const requests = list(native.requests, `${label} requests missing`);
       check(side.transport === "https" && side.credentialMatched === true && side.sdkInvocations === turns && captures.length === turns &&
         native.requestCount === turns && empty(native.errors) && requests.length === turns, `${label} invocation, HTTPS, credential or request counts do not match`);
-      const observations = captures.map(({ final: value, events, interim, wire }, turn) => {
-        const final = object(value, `${label} terminal response missing`);
-        check(final.status === "completed" && Array.isArray(final.output) && final.output.length > 0 && final.usage &&
-          Array.isArray(events) && events.length > 0 && Array.isArray(interim) && interim.length > 0 &&
-          (client === "openai-go" || (Array.isArray(wire) && wire.length === events.length)), `${label} SDK stream evidence incomplete`);
-        if (name === "mounted") check(final.model === "public/conformance", `${label} missing public model`);
+      const sdk = captures.map(value => {
+        const capture = value as unknown as Parameters<typeof observeResponses>[0];
+        try { return observeResponses(capture, client); }
+        catch { throw new InvalidEvidence(`${label} invalid SDK stream evidence`); }
+      });
+      const observations = sdk.map((observation, turn) => {
+        if (name === "mounted") {
+          const final = object(captures[turn].final, `${label} terminal response missing`);
+          check(final.model === "public/conformance", `${label} missing public model`);
+        }
         const expectedRequest = snapshots[turn];
         const request = object(requests[turn], `${label} request missing`);
         const body = object(request.body, `${label} request body missing`);
@@ -145,12 +159,15 @@ export function verifyResponsesEvidence({ report: rawReport, readRow, expected, 
           check(callIDs.length > 0 && callIDs.every(callID => typeof callID === "string" && callID.length > 0 && outputs.some(item =>
             object(item, `${label} tool output invalid`).call_id === callID)), `${label} tool result does not correlate with preceding SDK calls`);
         }
-        return { events: events.length, interim: interim.length, terminalStatus: "completed", toolContinuation: turn > 0 };
+        return { events: observation.events.length, interim: observation.interim.length, terminalStatus: "completed", toolContinuation: turn > 0 };
       });
-      return { transport: "https", sdkInvocations: turns, nativeRequests: turns, credentialMatched: true, observations };
+      return { sdk, proof: { transport: "https", sdkInvocations: turns, nativeRequests: turns, credentialMatched: true, observations } };
     }
+    const direct = leg("direct");
+    const mounted = leg("mounted");
+    check(isDeepStrictEqual(direct.sdk, mounted.sdk), `${id}: mounted SDK stream differs from direct SDK stream`);
     return { id, client, clientVersion, outcome: "passed", invoked: true, fixtureSource: "vercel-adapter-native-jsonl", inputs, publicTransport: "https",
-      direct: leg("direct"), mounted: leg("mounted"), refusals, refusalNativeRequestCount: 0 };
+      direct: direct.proof, mounted: mounted.proof, refusals, refusalNativeRequestCount: 0 };
   });
   const { pluginHostBuildMs, goDriverBuildMs } = build;
   check(typeof pluginHostBuildMs === "number" && Number.isFinite(pluginHostBuildMs) && pluginHostBuildMs >= 0 &&
@@ -192,12 +209,16 @@ async function main(output: string, signal: AbortSignal) {
 }
 
 if (import.meta.main) {
-  const controller = new AbortController();
-  for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => controller.abort());
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12 * 60_000)]);
   assert.ok(process.argv.length === 3, "expected a new output file");
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const interrupts = ["SIGINT", "SIGTERM"] as const;
+  for (const interrupt of interrupts) process.on(interrupt, abort);
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12 * 60_000)]);
   main(process.argv[2], signal).catch(error => {
     console.error(error instanceof InvalidEvidence ? error.message : "could not create or publish required Responses evidence");
     process.exitCode = 1;
+  }).finally(() => {
+    for (const interrupt of interrupts) process.off(interrupt, abort);
   });
 }
