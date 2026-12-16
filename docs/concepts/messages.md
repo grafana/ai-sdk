@@ -77,17 +77,18 @@ conversion: a system UI message with neither text nor provider metadata is
 already omitted by conversion.
 
 - Move application-owned instruction text to `WithInstructions` (or
-  `WithSystem` / `WithSystemMessages`). To change only a step's instructions,
-  set `PrepareStepResult.System` and leave `Messages` unset. A non-nil
-  `PrepareStepResult.Messages` replaces the whole step prompt, including any
+  `WithSystem` / `WithSystemMessages`). With `PrepareStepResult.Messages` unset,
+  `PrepareStepResult.System` replaces all system-role messages in the step's
+  prompt, including any allowed history entries. A non-nil
+  `PrepareStepResult.Messages` replaces the whole prompt, including any
   configured instructions or `System` override.
 - If trusted history or a full step replacement needs to contain system
   messages, pass `WithAllowSystemInMessages(true)` on the call. For an Agent,
   pass it through `WithToolLoopAgentOptions` for reusable settings or
   `WithAgentOptions` for a single call. Do not enable it for untrusted client
   history.
-- Direct provider calls and the Gateway's native Chat Completions and
-  Anthropic Messages routes keep their existing system-message behavior.
+- Direct provider calls and the Gateway's native Chat Completions, Responses,
+  and Anthropic Messages routes keep their existing system-message behavior.
 
 ## Persist conversations
 

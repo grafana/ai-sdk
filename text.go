@@ -285,8 +285,8 @@ type PrepareStepState struct {
 	Steps      []StepResult
 	StepNumber int
 	Model      provider.LanguageModel
-	// Messages contains the provider messages for the current step.
-	// To change the prompt, return a Messages override. Overrides carry
+	// Messages is a shallow copy of the current provider message slice.
+	// To change message entries, return a Messages override. Overrides carry
 	// forward to later steps.
 	Messages []provider.Message
 	// InitialMessages contains the original input messages before configured

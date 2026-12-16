@@ -186,6 +186,91 @@ func TestPromptSystemMessages_PrepareStepSnapshot(t *testing.T) {
 	assert.Equal(t, want, messages)
 }
 
+func TestPromptSystemMessages_SourceSnapshots(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		replacement bool
+	}{
+		{name: "initial history"},
+		{name: "step replacement", replacement: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := provider.UserText("Accepted history")
+			messages := []provider.Message{want}
+			var prompt []provider.Message
+			model := &mockModel{streamFunc: func(_ context.Context, opts provider.CallOptions) (*provider.StreamResult, error) {
+				prompt = opts.Prompt
+				return &provider.StreamResult{Stream: finishStreamParts()}, nil
+			}}
+			opts := []GenerateOption{OnStepStart(func(OnStepStartState) { messages[0] = provider.UserText("Later edit") })}
+			if tc.replacement {
+				opts = append(opts, WithModelMessages(provider.UserText("Initial history")), WithPrepareStep(func(PrepareStepState) (*PrepareStepResult, error) {
+					return &PrepareStepResult{Messages: messages}, nil
+				}))
+			} else {
+				opts = append(opts, WithModelMessages(messages...))
+			}
+			_, err := GenerateText(t.Context(), model, opts...)
+			require.NoError(t, err)
+			assert.Equal(t, []provider.Message{want}, prompt)
+		})
+	}
+}
+
+func TestPromptSystemMessages_ToolSnapshots(t *testing.T) {
+	want := provider.UserText("Hello")
+	var prompts [][]provider.Message
+	model := &mockModel{streamFunc: func(_ context.Context, opts provider.CallOptions) (*provider.StreamResult, error) {
+		prompts = append(prompts, opts.Prompt)
+		if len(prompts) == 1 {
+			return &provider.StreamResult{Stream: toolCallStreamParts("lookup", `{}`)}, nil
+		}
+		return &provider.StreamResult{Stream: finishStreamParts()}, nil
+	}}
+	_, err := GenerateText(t.Context(), model,
+		WithModelMessages(want), WithToolCallConcurrency(1), WithStopWhen(StepCountIs(2)),
+		WithToolApproval(ToolApprovalFunc(func(o ToolApprovalOptions) (ToolApprovalDecision, error) {
+			o.Messages[0] = provider.UserText("Approval edit")
+			return ToolApprovalDecision{Status: ToolApprovalApproved}, nil
+		})),
+		WithTools(ToolSet{"lookup": {
+			InputSchema: testMustSchema(t, `{"type":"object"}`),
+			Execute: func(_ context.Context, _ json.RawMessage, o ToolExecutionOptions) (json.RawMessage, error) {
+				assert.Equal(t, want, o.Messages[0])
+				o.Messages[0] = provider.UserText("Tool edit")
+				return json.RawMessage(`"ok"`), nil
+			},
+		}}),
+	)
+	require.NoError(t, err)
+	require.Len(t, prompts, 2)
+	assert.Equal(t, want, prompts[1][0])
+}
+
+func TestPromptSystemMessages_StartupLifecycle(t *testing.T) {
+	model, messages, _ := toolConcurrencyModel(true, "a")
+	var events []string
+	var streamErr error
+	result := StreamText(t.Context(), model,
+		WithModelMessages(append([]provider.Message{provider.NewSystemMessage("Be brief.")}, messages...)...),
+		WithTools(ToolSet{"tool": {Execute: func(context.Context, json.RawMessage, ToolExecutionOptions) (json.RawMessage, error) {
+			events = append(events, "tool")
+			return json.RawMessage(`"ok"`), nil
+		}}}),
+		OnStart(func(OnStartState) { events = append(events, "start") }),
+		OnError(func(err error) { events = append(events, "error"); streamErr = err }),
+		OnStepStart(func(OnStepStartState) { events = append(events, "step start") }),
+		OnStepFinish(func(OnStepFinishState) { events = append(events, "step finish") }),
+		OnFinish(func(OnFinishState) { events = append(events, "finish") }),
+		OnAbort(func(OnAbortState) { events = append(events, "abort") }),
+	)
+	for range result.FullStream() {
+	}
+	assert.ErrorContains(t, streamErr, systemMessageRejection)
+	assert.Equal(t, []string{"start", "error"}, events)
+	assert.Zero(t, model.callCount)
+}
+
 func TestPromptSystemMessages_Instructions(t *testing.T) {
 	for _, tc := range []struct {
 		name string

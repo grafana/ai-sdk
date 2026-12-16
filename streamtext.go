@@ -492,7 +492,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 	// Convert messages
 	var msgs []provider.Message
 	if cfg.modelMessages != nil {
-		msgs = cfg.modelMessages
+		msgs = slices.Clone(cfg.modelMessages)
 	} else if cfg.messages != nil {
 		var err error
 		msgs, err = ConvertToModelMessages(cfg.messages, WithTools(cfg.tools))
@@ -586,7 +586,13 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 				if result.Model != nil {
 					currentModel = result.Model
 				}
-				if result.System != nil {
+				if result.Messages != nil {
+					currentMsgs = slices.Clone(result.Messages)
+					if err := cfg.validateConversationMessages(currentMsgs); err != nil {
+						r.emitError(err, cfg.onError)
+						return
+					}
+				} else if result.System != nil {
 					sysMsgs := systemToMessages(result.System)
 					var nonSys []provider.Message
 					for _, m := range currentMsgs {
@@ -602,13 +608,6 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 				if result.ActiveTools != nil {
 					activeTools = result.ActiveTools
 					activeToolsSet = true
-				}
-				if result.Messages != nil {
-					if err := cfg.validateConversationMessages(result.Messages); err != nil {
-						r.emitError(err, cfg.onError)
-						return
-					}
-					currentMsgs = result.Messages
 				}
 				if result.ProviderOptions != nil {
 					providerOpts, err = provideroptions.MergeRaw(providerOpts, result.ProviderOptions)
@@ -2006,7 +2005,7 @@ func (r *StreamTextResult) executeSingleTool(
 	}
 
 	start := time.Now()
-	opts := ToolExecutionOptions{ToolCallID: tc.ToolCallID, Messages: currentMsgs, Context: stepContext}
+	opts := ToolExecutionOptions{ToolCallID: tc.ToolCallID, Messages: slices.Clone(currentMsgs), Context: stepContext}
 	var output json.RawMessage
 	var err error
 	if tool.ExecuteStream != nil {
@@ -2978,6 +2977,7 @@ func isApprovalNeeded(tool Tool, input json.RawMessage, opts ToolExecutionOption
 		return false, nil
 	}
 	if tool.NeedsApproval.Check != nil {
+		opts.Messages = slices.Clone(opts.Messages)
 		return tool.NeedsApproval.Check(input, opts)
 	}
 	return tool.NeedsApproval.Required, nil
@@ -2986,12 +2986,13 @@ func isApprovalNeeded(tool Tool, input json.RawMessage, opts ToolExecutionOption
 func resolveToolApprovalDecision(cfg *streamConfig, tool Tool, tc ToolCall, opts ToolExecutionOptions) (ToolApprovalDecision, error) {
 	if cfg != nil {
 		if cfg.toolApproval.generic != nil {
-			decision, err := cfg.toolApproval.generic(ToolApprovalOptions{ToolCall: tc, Tools: cfg.tools, Messages: opts.Messages, Context: opts.Context})
+			decision, err := cfg.toolApproval.generic(ToolApprovalOptions{ToolCall: tc, Tools: cfg.tools, Messages: slices.Clone(opts.Messages), Context: opts.Context})
 			return normalizeToolApprovalDecision(decision), err
 		}
 		if cfg.toolApproval.tools != nil {
 			if policy, ok := cfg.toolApproval.tools[tc.ToolName]; ok {
 				if policy.Check != nil {
+					opts.Messages = slices.Clone(opts.Messages)
 					decision, err := policy.Check(tc.Input, opts)
 					return normalizeToolApprovalDecision(decision), err
 				}
