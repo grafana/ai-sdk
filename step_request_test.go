@@ -23,12 +23,10 @@ func TestStepRequest_DefaultDoesNotRetainProviderBody(t *testing.T) {
 		)
 		return &provider.StreamResult{Stream: parts, Request: request}, nil
 	}}
-	var middlewareRequest *provider.RequestMetadata
+	var middlewareResult *provider.StreamResult
 	wrapped := middleware.WrapLanguageModel(model, middleware.Middleware{WrapStream: func(ctx context.Context, params middleware.WrapStreamParams) (*provider.StreamResult, error) {
 		result, err := params.DoStream(ctx)
-		if err == nil {
-			middlewareRequest = result.Request
-		}
+		middlewareResult = result
 		return result, err
 	}})
 
@@ -41,8 +39,9 @@ func TestStepRequest_DefaultDoesNotRetainProviderBody(t *testing.T) {
 	assert.Equal(t, StreamRaw{RawValue: raw}, parts[2])
 	require.Len(t, result.Steps(), 1)
 	assert.Nil(t, result.Steps()[0].Request.Body)
-	require.Same(t, request, middlewareRequest)
-	assert.JSONEq(t, body, string(middlewareRequest.Body))
+	require.NotNil(t, middlewareResult)
+	require.Same(t, request, middlewareResult.Request)
+	assert.JSONEq(t, body, string(middlewareResult.Request.Body))
 
 	retained := StreamText(t.Context(), wrapped, WithModelMessages(provider.UserText("hello")), WithIncludeRawChunks(), WithInclude(Include{RequestBody: true, RequestMessages: true}))
 	retainedParts := collectLifecycleParts(retained)
@@ -137,6 +136,37 @@ func TestStepRequest_Include(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestStepRequest_BodyAvailableAtStepStart(t *testing.T) {
+	body := json.RawMessage(`{"payload":"outbound"}`)
+	model := &mockModel{streamFunc: func(ctx context.Context, _ provider.CallOptions) (*provider.StreamResult, error) {
+		request := &provider.RequestMetadata{}
+		stream := make(chan provider.StreamPart)
+		go func() {
+			defer close(stream)
+			select {
+			case stream <- provider.StreamPart{Type: provider.PartStreamStart}:
+			case <-ctx.Done():
+				return
+			}
+			request.Body = body
+			select {
+			case stream <- provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}}:
+			case <-ctx.Done():
+			}
+		}()
+		return &provider.StreamResult{Stream: stream, Request: request}, nil
+	}}
+	result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("hello")), WithInclude(Include{RequestBody: true}))
+	parts := collectLifecycleParts(result)
+	require.NoError(t, result.Err())
+	require.Len(t, parts, 4)
+	start, ok := parts[1].(StreamStartStep)
+	require.True(t, ok)
+	require.Len(t, result.Steps(), 1)
+	assert.Equal(t, &RequestMetadata{Body: body}, start.Request)
+	assert.Equal(t, body, result.Steps()[0].Request.Body)
 }
 
 func TestStepRequest_UnavailableBody(t *testing.T) {

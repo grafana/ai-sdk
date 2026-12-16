@@ -196,21 +196,23 @@ func TestFinalStep_Completion(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			model := &mockModel{}
+			body := json.RawMessage(`{"providerRequest":true}`)
 			model.streamFunc = func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+				request := &provider.RequestMetadata{Body: body}
 				if tc.completed && model.callCount == 1 {
-					return &provider.StreamResult{Stream: projectionToolStepParts()}, nil
+					return &provider.StreamResult{Stream: projectionToolStepParts(), Request: request}, nil
 				}
 				switch tc.mode {
 				case "error":
 					return nil, boom
 				case "empty EOF":
-					return &provider.StreamResult{Stream: projectionParts(provider.StreamPart{Type: provider.PartStreamStart})}, nil
+					return &provider.StreamResult{Stream: projectionParts(provider.StreamPart{Type: provider.PartStreamStart}), Request: request}, nil
 				case "terminal error":
 					return &provider.StreamResult{Stream: projectionParts(
 						provider.StreamPart{Type: provider.PartTextStart, ID: "failed"},
 						provider.StreamPart{Type: provider.PartTextDelta, ID: "failed", Delta: "partial"},
 						provider.StreamPart{Type: provider.PartError, APICallError: terminalError},
-					)}, nil
+					), Request: request}, nil
 				}
 				pending := make(chan provider.StreamPart, 2)
 				pending <- provider.StreamPart{Type: provider.PartTextStart, ID: "unfinished"}
@@ -218,24 +220,37 @@ func TestFinalStep_Completion(t *testing.T) {
 				if tc.mode == "partial EOF" {
 					close(pending)
 				}
-				return &provider.StreamResult{Stream: pending}, nil
+				return &provider.StreamResult{Stream: pending, Request: request}, nil
 			}
 			result := StreamText(ctx, model, WithModelMessages(provider.UserText("hi")), WithTools(projectionTools(t)),
-				WithStopWhen(StepCountIs(3)), WithMaxRetries(0), OnChunk(func(state OnChunkState) {
+				WithStopWhen(StepCountIs(3)), WithMaxRetries(0), WithInclude(Include{RequestBody: true}), OnChunk(func(state OnChunkState) {
 					if delta, ok := state.Chunk.(StreamTextDelta); ok && delta.ID == "unfinished" && tc.mode == "cancel" {
 						cancel()
 					}
 				}))
 			var aborted bool
+			var started int
 			for part := range result.FullStream() {
-				if _, ok := part.(StreamAbort); ok {
+				switch part := part.(type) {
+				case StreamAbort:
 					aborted = true
+				case StreamStartStep:
+					started++
+					assert.Equal(t, &RequestMetadata{Body: body}, part.Request)
 				}
 			}
 			assert.ErrorIs(t, result.Err(), tc.wantErr)
 			assert.Equal(t, tc.mode == "cancel", aborted)
 			final, ok := result.FinalStep()
 			steps := result.Steps()
+			wantStarted := len(steps)
+			if tc.mode == "cancel" {
+				wantStarted++
+			}
+			assert.Equal(t, wantStarted, started)
+			for _, step := range steps {
+				assert.Equal(t, body, step.Request.Body)
+			}
 			switch {
 			case tc.mode == "partial EOF":
 				require.Len(t, steps, 2)

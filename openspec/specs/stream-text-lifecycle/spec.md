@@ -406,7 +406,7 @@ StreamTextResult and GenerateTextResult SHALL expose `FinalStep() (StepResult, b
 
 ### Requirement: Step request retention is opt-in
 
-StreamText, GenerateText and ToolLoopAgent SHALL omit request bodies and request messages from step results and step-start events unless explicitly requested. The two opt-ins SHALL be independent. Retention SHALL NOT alter the provider request, provider middleware capture, raw-chunk handling, or UI chunks.
+StreamText, GenerateText and ToolLoopAgent SHALL omit request bodies and request messages from step results and step-start events unless explicitly requested. The two opt-ins SHALL be independent. Retention SHALL NOT alter the provider request, provider middleware capture, raw-chunk handling, or the built-in UI projection. Application metadata callbacks can still use retained step-start data.
 
 #### Scenario: Default retention omits request evidence
 

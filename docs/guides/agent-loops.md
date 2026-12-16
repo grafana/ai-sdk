@@ -60,10 +60,11 @@ start without retained request data has no request metadata. Treat retained
 request data as read-only; the event and step result share it.
 
 Only enable retention for diagnostics that need it: the request can contain
-sensitive content and large inline files. The option does not change provider
-middleware capture or expose request data in the UI stream. `GenerateText` and
-`Agent.Generate` still use the streaming provider call, so no unary response body
-is available to retain.
+sensitive content and large inline files. Provider middleware capture is
+unchanged. The SDK does not automatically include request data in UI chunks;
+if you use `WithUIMessageStreamMessageMetadata`, avoid forwarding request data
+from step-start events. `GenerateText` and `Agent.Generate` still use the
+streaming provider call, so no unary response body is available to retain.
 
 ## Create a reusable agent
 
