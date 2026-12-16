@@ -95,6 +95,8 @@ func TestCompareScenario_GatewayFixedProviderError(t *testing.T) {
 		{name: "wrong message", gateway: true, change: func(_, fields map[string]any) { fields["message"] = "private" }},
 		{name: "wrong type", gateway: true, change: func(_, fields map[string]any) { fields["type"] = "rate_limit_exceeded" }},
 		{name: "extra error field", gateway: true, change: func(_, fields map[string]any) { fields["statusCode"] = 500 }},
+		{name: "structured oracle must not hide added Gateway status", gateway: true, direct: `{"type":"internal_server_error","message":"provider stream error","code":"provider_error"}`, change: func(_, fields map[string]any) { fields["statusCode"] = 500 }},
+		{name: "structured oracle must not hide added Gateway retryability", gateway: true, direct: `{"type":"internal_server_error","message":"provider stream error","code":"provider_error"}`, change: func(_, fields map[string]any) { fields["isRetryable"] = true }},
 		{name: "extra part field", gateway: true, change: func(part, _ map[string]any) { part["metadata"] = true }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

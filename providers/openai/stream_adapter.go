@@ -275,7 +275,7 @@ func (a *streamAdapter) handleEvent(event responses.ResponseStreamEventUnion, ch
 		a.recordFinish(e.Response)
 
 	case responses.ResponseFailedEvent:
-		apiErr, valid := lateOpenAIStreamEventError(event, a.requestBody, a.response)
+		apiErr, valid := lateOpenAIStreamEventError(event, "", a.requestBody, a.response)
 		if !valid {
 			a.recordStreamError("")
 			ch <- provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
@@ -288,13 +288,8 @@ func (a *streamAdapter) handleEvent(event responses.ResponseStreamEventUnion, ch
 		a.recordFailedFinish(e.Response)
 
 	case responses.ResponseErrorEvent:
-		apiErr, valid := lateOpenAIStreamEventError(event, a.requestBody, a.response)
-		if valid {
-			a.recordStreamError("error")
-		} else {
-			a.recordStreamError("")
-		}
-		ch <- provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
+		apiErr, _ := lateOpenAIStreamEventError(event, e.Message, a.requestBody, a.response)
+		a.emitErrorEvent(apiErr, ch)
 
 	default:
 		a.handleRawEvent(event.RawJSON(), ch)
@@ -821,6 +816,15 @@ func (a *streamAdapter) recordFailedFinish(resp responses.Response) {
 		a.finishReason = mapFinishReason(resp.IncompleteDetails.Reason, a.hasFunctionCall, a.hasRefusal)
 	}
 	a.finishResponse = &resp
+}
+
+func (a *streamAdapter) emitErrorEvent(apiErr *provider.APICallError, ch chan<- provider.StreamPart) {
+	if apiErr.Stream.Origin == provider.StreamErrorDecode {
+		a.recordStreamError("")
+	} else {
+		a.recordStreamError("error")
+	}
+	ch <- provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
 }
 
 func (a *streamAdapter) recordStreamError(raw string) {

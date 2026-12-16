@@ -69,11 +69,16 @@ A streaming response SHALL be SSE whose events follow the OpenAI API order: `res
 - **AND** the item SHALL carry no `encrypted_content`
 
 ### Requirement: Responses terminal events
-A stream SHALL end in `response.completed` for a stop or tool-calls finish, `response.incomplete` with `incomplete_details.reason` of `max_output_tokens` for a length finish or `content_filter` for a content-filter finish, and `response.failed` for any failure while the request context is live. The terminal response SHALL carry the complete output and, when known, its `usage`.
+A stream SHALL end in `response.completed` for stop or tool-calls, `response.incomplete` with reason `max_output_tokens` for length or `content_filter` for content filter, and `response.failed` for a failure while the request context is live. A provider error part SHALL terminate the response without consuming a later finish. A response finalized from a provider finish SHALL carry complete output and its reported usage.
 
 #### Scenario: Length finish
 - **WHEN** the provider finishes with a length reason
 - **THEN** the last event SHALL be `response.incomplete` with `incomplete_details.reason: "max_output_tokens"`
+
+#### Scenario: Stream error precedes a length finish
+- **WHEN** the provider emits a recognized native error part after output, even when its message is empty, and a later finish reports length and usage
+- **THEN** the stream SHALL end with a single `response.failed` using the existing public classification and SHALL NOT emit `response.incomplete`
+- **AND** no usage from the later finish SHALL be projected
 
 #### Scenario: Failure after a finish
 - **WHEN** the provider finishes and then fails before it closes the stream

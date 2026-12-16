@@ -12,29 +12,27 @@ import (
 	"github.com/openai/openai-go/v4/responses"
 )
 
-func lateOpenAIStreamEventError(event responses.ResponseStreamEventUnion, requestBody responses.ResponseNewParams, response *http.Response) (*provider.APICallError, bool) {
+func lateOpenAIStreamEventError(event responses.ResponseStreamEventUnion, fallbackMessage string, requestBody responses.ResponseNewParams, response *http.Response) (*provider.APICallError, bool) {
 	raw := json.RawMessage(event.RawJSON())
-	opts, _ := openAIStreamErrorOptions(raw, event.Type, requestBody, response)
+	opts, ok := openAIStreamErrorOptions(raw, event.Type, requestBody, response)
+	if !ok {
+		opts.Message = fallbackMessage
+	}
 	return classifyLateOpenAIStreamError(raw, event.Type, opts)
 }
 
 func classifyLateOpenAIStreamError(raw json.RawMessage, eventType string, opts provider.APICallErrorOptions) (*provider.APICallError, bool) {
 	details, err := normalizedOpenAIStreamError(raw, eventType)
 	if err != nil {
-		if opts.Message == "" {
-			opts.Message = "openai: malformed stream error event"
-		}
 		opts.Stream = &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode}
+		if opts.Cause != nil {
+			err = errors.Join(opts.Cause, err)
+		}
 		opts.Cause = err
 		return provider.NewAPICallError(opts), false
 	}
 	if details == nil {
 		return nil, true
-	}
-	if opts.Message == "" {
-		opts.Message = details.Message
-		opts.Data = raw
-		opts.ResponseBody = string(raw)
 	}
 	opts.Stream = details
 	return provider.NewAPICallError(opts), true

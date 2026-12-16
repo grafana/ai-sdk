@@ -940,7 +940,6 @@ func (r *StreamTextResult) processStep(
 	}
 	activeReasoning := make(map[string]*activeReasoningBlock)
 	var completed bool
-	var terminated bool
 	var hasOutput bool
 	var pendingError, nativeFailure, fatalError error
 	withholdToolParts := cfg.toolChoice.Type == provider.ToolChoiceNone
@@ -1311,7 +1310,6 @@ loop:
 
 		case provider.PartFinish:
 			completed = true
-			terminated = true
 			if part.Usage != nil {
 				step.Usage = *part.Usage
 			}
@@ -1382,7 +1380,6 @@ loop:
 			r.callOnChunk(cfg, tsp)
 
 		case provider.PartError:
-			terminated = true
 			step.FinishReason.Unified = provider.FinishReasonError
 			// Synthesize a non-retryable APICallError when a producer emits
 			// a PartError without a populated APICallError. Wire boundaries
@@ -1414,6 +1411,7 @@ loop:
 		}
 	}
 
+	terminated := completed || pendingError != nil
 	partialCompleted := !terminated && ctx.Err() == nil && hasOutput
 	if cfg.output != nil && outputTextChunk.Len() > 0 && (completed || partialCompleted) {
 		tsp := StreamTextDelta{ID: outputTextChunkID, Text: outputTextChunk.String(), ProviderMetadata: outputTextMeta}

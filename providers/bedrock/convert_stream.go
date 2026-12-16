@@ -188,31 +188,27 @@ func (c *streamConsumer) handleFrame(hdr frameHeader, payload []byte) error {
 	if hdr.MessageType == "exception" {
 		var fields map[string]json.RawMessage
 		err := json.Unmarshal(payload, &fields)
-		if err != nil || fields == nil {
-			if err == nil {
-				err = errors.New("bedrock: stream exception is not an object")
-			}
-			apiErr := bedrockExceptionToAPIError(hdr.ExceptionType, "", payload, err)
+		if err == nil && fields == nil {
+			err = errors.New("bedrock: stream exception is not an object")
+		}
+		var legacy converseError
+		_ = json.Unmarshal(payload, &legacy)
+		apiErr := bedrockExceptionToAPIError(hdr.ExceptionType, legacy.Message, payload, err)
+		if err != nil {
 			apiErr.Stream = &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode}
-			if c.streamException != nil {
-				apiErr, _ = c.streamException(c.ctx, hdr.ExceptionType, apiErr, nil)
+			if len(raw) > 0 && !json.Valid(raw) {
+				raw = nil
 			}
-			_ = sendStreamPart(c.ctx, c.out, provider.StreamPart{Type: provider.PartError, APICallError: apiErr})
-			c.finish = provider.FinishReason{Unified: provider.FinishReasonError}
-			c.finishKnown = true
-			return nil
-		}
-		var message *string
-		var legacyMessage string
-		nativeMessage := "Amazon Bedrock stream failed with " + hdr.ExceptionType
-		if json.Unmarshal(fields["message"], &message) == nil && message != nil {
-			legacyMessage = *message
-			nativeMessage = *message
-		}
-		apiErr := bedrockExceptionToAPIError(hdr.ExceptionType, legacyMessage, payload, nil)
-		apiErr.Stream = &provider.StreamErrorDetails{
-			Origin: provider.StreamErrorProvider, Message: nativeMessage, Type: new(hdr.ExceptionType),
-			StatusCode: apiErr.StatusCode, IsRetryable: apiErr.IsRetryable, Data: rawFrameValue(hdr, payload),
+		} else {
+			var message *string
+			nativeMessage := "Amazon Bedrock stream failed with " + hdr.ExceptionType
+			if json.Unmarshal(fields["message"], &message) == nil && message != nil {
+				nativeMessage = *message
+			}
+			apiErr.Stream = &provider.StreamErrorDetails{
+				Origin: provider.StreamErrorProvider, Message: nativeMessage, Type: new(hdr.ExceptionType),
+				StatusCode: apiErr.StatusCode, IsRetryable: apiErr.IsRetryable, Data: rawFrameValue(hdr, payload),
+			}
 		}
 		if c.streamException != nil {
 			apiErr, raw = c.streamException(c.ctx, hdr.ExceptionType, apiErr, raw)
@@ -230,6 +226,9 @@ func (c *streamConsumer) handleFrame(hdr frameHeader, payload []byte) error {
 		// The terminal finish event is still emitted by runStream.
 		c.finish = provider.FinishReason{Unified: provider.FinishReasonError}
 		c.finishKnown = true
+		if err != nil {
+			return nil
+		}
 		// Bedrock closes the stream after an exception; stop consuming via
 		// our sentinel so runStream knows this is graceful termination
 		// (not a transport failure).

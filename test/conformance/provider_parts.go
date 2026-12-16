@@ -253,14 +253,22 @@ func providerPartForComparison(want, got map[string]any, gateway bool) map[strin
 		gotError["code"] == "provider_error" && gotError["type"] == "internal_server_error" && gotError["message"] == "provider stream error" {
 		return want
 	}
-	if wantError == nil || gotError == nil {
+	if gateway || wantError == nil || gotError == nil {
 		return got
 	}
-	comparable := maps.Clone(gotError)
+	var comparable map[string]any
 	for _, key := range []string{"statusCode", "isRetryable"} {
-		if _, exists := wantError[key]; !exists {
+		_, actual := gotError[key]
+		_, expected := wantError[key]
+		if actual && !expected {
+			if comparable == nil {
+				comparable = maps.Clone(gotError)
+			}
 			delete(comparable, key)
 		}
+	}
+	if comparable == nil {
+		return got
 	}
 	out := maps.Clone(got)
 	out["error"] = comparable

@@ -45,6 +45,57 @@ func TestDoStream_TaggedMalformedErrorBeforeAndAfterHandoff(t *testing.T) {
 	assert.Empty(t, failure.Disposition)
 }
 
+func TestDoStream_EmptyErrorMessageKeepsLegacyProjection(t *testing.T) {
+	for _, tc := range []struct {
+		name, frame string
+		continues   bool
+		sseError    bool
+	}{
+		{"flat", `{"type":"error","sequence_number":2,"message":"","code":"429"}`, true, false},
+		{"tagged nested", `{"type":"error","sequence_number":2,"error":{"type":"rate_limit","message":"","code":"429"}}`, true, true},
+		{"untagged nested", `{"error":{"message":"","code":429}}`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := responseErrorTestModel(responseErrorTestOutput + "data: " + tc.frame + "\n\n" + responseErrorTestOutput)
+			result, err := model.DoStream(t.Context(), provider.CallOptions{})
+			require.NoError(t, err)
+			var failures []provider.StreamPart
+			deltas := 0
+			for part := range result.Stream {
+				switch part.Type {
+				case provider.PartTextDelta:
+					deltas++
+				case provider.PartError:
+					failures = append(failures, part)
+				}
+			}
+			if tc.continues {
+				assert.Equal(t, 2, deltas)
+			} else {
+				assert.Equal(t, 1, deltas)
+			}
+			require.Len(t, failures, 1)
+			assert.Empty(t, failures[0].Disposition)
+			api := failures[0].APICallError
+			require.NotNil(t, api)
+			assert.Zero(t, api.StatusCode)
+			assert.Equal(t, tc.sseError, api.IsRetryable)
+			assert.Empty(t, api.Data)
+			assert.Empty(t, api.ResponseBody)
+			if tc.sseError {
+				assert.ErrorContains(t, api.Unwrap(), "received error while streaming")
+			} else {
+				assert.Empty(t, api.Message)
+				assert.NoError(t, api.Unwrap())
+			}
+			require.NotNil(t, api.Stream)
+			assert.Equal(t, provider.StreamErrorProvider, api.Stream.Origin)
+			assert.Equal(t, 429, api.Stream.StatusCode)
+			assert.NotEmpty(t, api.Stream.Data)
+		})
+	}
+}
+
 func TestDoStream_NativeFailedFinishEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, errorJSON string
@@ -107,6 +158,9 @@ func TestDoStream_NativeFailedFinishEvidence(t *testing.T) {
 				if tc.origin == provider.StreamErrorDecode {
 					assert.Error(t, failures[0].Unwrap())
 					assert.Empty(t, failures[0].Stream.Data)
+					require.NotNil(t, finish.Usage)
+					assert.Nil(t, finish.Usage.InputTokens.Total)
+					assert.Nil(t, finish.Usage.OutputTokens.Total)
 				} else {
 					assert.Equal(t, new("response.failed"), failures[0].Stream.Type)
 					assert.NotContains(t, string(failures[0].Stream.Data), "secret-id")

@@ -217,7 +217,7 @@ func drainResponseStream(items <-chan responseStreamItem) {
 	}()
 }
 
-func wrapStreamTransportError(err error, requestBody responses.ResponseNewParams, response *http.Response, handedOff bool) error {
+func wrapStreamTransportError(err error, requestBody responses.ResponseNewParams, response *http.Response, handedOff bool) *provider.APICallError {
 	var streamErr *ssestream.StreamError
 	if errors.As(err, &streamErr) {
 		if opts, ok := openAIStreamErrorOptions(streamErr.Event.Data, "error", requestBody, response); ok {
@@ -250,10 +250,8 @@ func wrapStreamTransportError(err error, requestBody responses.ResponseNewParams
 		Cause:             err,
 	}
 	if handedOff && streamErr != nil {
-		if _, decodeErr := normalizedOpenAIStreamError(streamErr.Event.Data, "error"); decodeErr != nil {
-			opts.Cause = errors.Join(err, decodeErr)
-			opts.Stream = &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode}
-		}
+		apiErr, _ := classifyLateOpenAIStreamError(streamErr.Event.Data, "error", opts)
+		return apiErr
 	}
 	return provider.NewAPICallError(opts)
 }

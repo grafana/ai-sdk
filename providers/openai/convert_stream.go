@@ -74,11 +74,7 @@ func consumeStreamParts(items <-chan responseStreamItem, buffered []responseStre
 				ch <- streamrecover.Part()
 				return false
 			}
-			wrapped := wrapStreamTransportError(item.err, requestBody, response, true)
-			apiErr, ok := wrapped.(*provider.APICallError)
-			if !ok {
-				apiErr = provider.NewAPICallError(provider.APICallErrorOptions{Message: wrapped.Error(), Cause: wrapped})
-			}
+			apiErr := wrapStreamTransportError(item.err, requestBody, response, true)
 			adapter.recordStreamError("error")
 			part := provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
 			if apiErr.Stream == nil {
@@ -90,7 +86,9 @@ func consumeStreamParts(items <-chan responseStreamItem, buffered []responseStre
 			ch <- part
 			return true
 		}
-		if item.event != nil {
+		if item.startupErr != nil {
+			adapter.emitErrorEvent(wrapStreamTransportError(item.startupErr, requestBody, response, true), ch)
+		} else if item.event != nil {
 			adapter.handleEvent(*item.event, ch)
 		}
 		return true

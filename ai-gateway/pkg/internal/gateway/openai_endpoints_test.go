@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -153,6 +154,86 @@ func TestNativeOpenAI_CustomEndpointPolicy(t *testing.T) {
 	assert.Zero(t, plainCalls.Load())
 	assert.Empty(t, keys)
 	assert.Zero(t, h.anthropic.requests.Load())
+}
+
+func TestOpenAIStreamErrors_ThroughMountedRoutes(t *testing.T) {
+	const prelude = `data: {"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"msg_test","type":"message","role":"assistant","status":"in_progress","content":[]}}
+
+data: {"type":"response.output_text.delta","sequence_number":1,"output_index":0,"item_id":"msg_test","delta":"hello"}
+
+data: {"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"id":"msg_test","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hello","annotations":[]}]}}
+
+`
+	for _, tc := range []struct {
+		name, frame string
+		respond     func(t *testing.T, h *harness, auth credential) (int, string)
+		verify      func(t *testing.T, body string)
+	}{
+		{
+			name:  "Responses gives the native error precedence over the incomplete finish",
+			frame: `{"type":"response.failed","sequence_number":3,"response":{"error":{"message":"","code":"429"},"incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":7,"output_tokens":2}}}`,
+			respond: func(t *testing.T, h *harness, auth credential) (int, string) {
+				t.Helper()
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.url("v1/responses"), strings.NewReader(`{"model":"public","input":"hi","store":false,"stream":true}`))
+				require.NoError(t, err)
+				req.Header.Set("Content-Type", "application/json")
+				auth(req)
+				return do(t, req)
+			},
+			verify: func(t *testing.T, body string) {
+				t.Helper()
+				assert.Contains(t, body, `"delta":"hello"`)
+				assert.NotContains(t, body, "event: response.incomplete")
+				frames := strings.Split(strings.TrimSpace(body), "\n\n")
+				last := frames[len(frames)-1]
+				prefix := "event: response.failed\ndata: "
+				require.True(t, strings.HasPrefix(last, prefix), last)
+				var event struct {
+					Response struct {
+						Error struct{ Code string }
+						Usage json.RawMessage
+					}
+				}
+				require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(last, prefix)), &event))
+				assert.Equal(t, "upstream_error", event.Response.Error.Code)
+				assert.JSONEq(t, `null`, string(event.Response.Usage))
+			},
+		},
+		{
+			name:  "ProviderWire does not expose native evidence from an empty flat error",
+			frame: `{"type":"error","sequence_number":3,"message":"","code":"429"}`,
+			respond: func(t *testing.T, h *harness, auth credential) (int, string) {
+				t.Helper()
+				return do(t, catalogLanguageRequest(t, h.url("language-model"), "public", unaryBody, true, auth))
+			},
+			verify: func(t *testing.T, body string) {
+				t.Helper()
+				assert.Contains(t, body, `"delta":"hello"`)
+				assert.Contains(t, body, `"code":"provider_error"`)
+				assert.NotContains(t, body, `"nativeError"`)
+				assert.NotContains(t, body, `"429"`)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			native := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				assert.Equal(t, "/v1/responses", req.URL.Path)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, prelude+"data: "+tc.frame+"\n\n")
+			}))
+			native.TLS = &tls.Config{Certificates: []tls.Certificate{endpointCertificate}}
+			native.StartTLS()
+			t.Cleanup(native.Close)
+			h := newHarnessWithOptions(t, platformhost.TopologySelfHosted, harnessOptions{env: map[string]string{
+				"GF_PLUGIN_MODEL_CATALOG": fmt.Sprintf(openAIEndpointCatalog, native.URL+"/v1"),
+				"OPENAI_SECRET":           endpointCatalogKey,
+			}})
+			auth := bearer(h.host.AddServiceAccount("openai-error-witness", testNamespace))
+			status, body := tc.respond(t, h, auth)
+			require.Equal(t, http.StatusOK, status, body)
+			tc.verify(t, body)
+		})
+	}
 }
 
 func writeOpenAIEndpointResponse(w http.ResponseWriter) {

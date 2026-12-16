@@ -310,6 +310,34 @@ func TestRunStream_MalformedExceptionKeepsReading(t *testing.T) {
 	}
 }
 
+func TestRunStream_MalformedExceptionRetainsTransformedRawPart(t *testing.T) {
+	hdr := frameHeader{MessageType: "exception", ExceptionType: "throttlingException"}
+	body := append(encodeFrame(hdr, []byte(`[]`)), encodeFixture(t, `{"messageStop":{"stopReason":"end_turn"}}`)...)
+	var evidence json.RawMessage
+	m := &model{streamException: func(_ context.Context, _ string, err *provider.APICallError, raw json.RawMessage) (*provider.APICallError, json.RawMessage) {
+		evidence = raw
+		return err, json.RawMessage(`["sanitized"]`)
+	}}
+	out := make(chan provider.StreamPart, streamBufferSize)
+	m.runStream(t.Context(), bytes.NewReader(body), nil, requestMeta{}, nil, true, out)
+	close(out)
+	var parts []provider.StreamPart
+	for part := range out {
+		parts = append(parts, part)
+	}
+	assert.JSONEq(t, `[]`, string(evidence))
+	failures := findParts(parts, provider.PartError)
+	require.Len(t, failures, 1)
+	i := failures[0]
+	require.Positive(t, i)
+	assert.Equal(t, provider.PartRaw, parts[i-1].Type)
+	assert.JSONEq(t, `["sanitized"]`, string(parts[i-1].RawValue))
+	assert.Equal(t, provider.StreamErrorDecode, parts[i].APICallError.Stream.Origin)
+	last := parts[len(parts)-1]
+	assert.Equal(t, provider.PartFinish, last.Type)
+	assert.Equal(t, provider.FinishReasonStop, last.FinishReason.Unified)
+}
+
 func TestBedrockException_StatusAndRetryability(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

@@ -3600,14 +3600,7 @@ func TestStreamText_TerminalPartOrder(t *testing.T) {
 				{Type: provider.PartTextDelta, ID: "t1", Delta: "done"},
 				{Type: provider.PartTextEnd, ID: "t1"},
 			}, tc.parts...)
-			model := &mockModel{streamFunc: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
-				ch := make(chan provider.StreamPart, len(parts))
-				for _, part := range parts {
-					ch <- part
-				}
-				close(ch)
-				return &provider.StreamResult{Stream: ch}, nil
-			}}
+			model := streamErrorModel(parts...)
 
 			var callbackErrors, streamErrors []error
 			result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("hi")), OnError(func(err error) {
