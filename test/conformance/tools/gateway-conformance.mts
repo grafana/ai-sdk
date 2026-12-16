@@ -8,6 +8,7 @@ import { discoverMatrix, type Execution, type Row } from "./gateway-matrix.mts";
 import { command } from "./gateway-runtime.mts";
 import { anthropicMessages, officialProfileRoot, openAIChat } from "./official-profile.mts";
 import { inboundInventory, runInbound, type InboundRow } from "./gateway-inbound.mts";
+import { agentInventory, runAgents, type AgentRow } from "./gateway-agent.mts";
 import { checkResults, rowResult, scope, selectRows, type Identity, type Result, type Selection } from "./gateway-conformance-report.mts";
 
 const tools = import.meta.dirname;
@@ -31,7 +32,7 @@ function cli() {
     "plugin-dir": { type: "string" }, "grafana-image": { type: "string" }, "grafana-platform": { type: "string" },
   } });
   const { lane, scenario, client, backend, row } = values;
-  if (lane !== undefined && lane !== "inbound" && lane !== "providerwire") throw new Error("lane must be inbound or providerwire");
+  if (lane !== undefined && lane !== "inbound" && lane !== "providerwire" && lane !== "agent") throw new Error("lane must be inbound, providerwire, or agent");
   const filter: Selection = {
     ...(lane !== undefined ? { lane } : {}), ...(scenario !== undefined ? { scenario } : {}),
     ...(client !== undefined ? { client } : {}), ...(backend !== undefined ? { nativeBackend: backend } : {}),
@@ -69,11 +70,13 @@ export function discoverGatewayInventory(root: string, gateway: string, deps: Re
     return { ...identity, wire: { ...row, identity } };
   });
   const inbound = includesLane("inbound") ? inboundInventory(officialProfileRoot(root), inboundPins(readFileSync(join(gateway, "go.mod"), "utf8"), deps)) : [];
-  const rows = selectRows<WirePlan | InboundRow>([...wirePlans, ...inbound], filter);
+  const agent = includesLane("agent") && (filter.lane === "agent" || filter.id?.startsWith("agent/")) ? agentInventory() : [];
+  const rows = selectRows<WirePlan | InboundRow | AgentRow>([...wirePlans, ...inbound, ...agent], filter);
   return {
     rows,
     wireRows: rows.flatMap(row => row.lane === "providerwire" ? [row.wire] : []),
     inbound: rows.filter(row => row.lane === "inbound"),
+    agent: rows.filter(row => row.lane === "agent"),
   };
 }
 
@@ -90,7 +93,7 @@ async function main() {
   const { values, filter } = cli();
   const baseline = parse(readFileSync(join(root, "upstream.yaml"), "utf8"));
   const deps = JSON.parse(readFileSync(join(tools, "package.json"), "utf8")).dependencies;
-  const { rows, wireRows, inbound } = discoverGatewayInventory(root, gateway, deps, filter);
+  const { rows, wireRows, inbound, agent } = discoverGatewayInventory(root, gateway, deps, filter);
   const controller = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => controller.abort(new Error(signal)));
   const caller = process.env.MISE_ORIGINAL_CWD ?? process.env.INIT_CWD ?? process.cwd();
@@ -137,6 +140,11 @@ async function main() {
       report.rows = evidence.rows.map(row => rowResult(row, row));
       report.laneEvidence.inbound = evidence.metadata;
       report.errors.push(...evidence.errors.map(error => `inbound ${evidence.stage}: ${error}`));
+    }
+    if (agent.length) {
+      const evidence = await runAgents(agent, controller.signal, record);
+      report.rows = [...report.rows.filter(row => row.lane !== "agent"), ...evidence.rows.map(row => rowResult(row, row))];
+      report.errors.push(...evidence.errors.map(error => `agent: ${error}`));
     }
     if (wireRows.length) {
       try {

@@ -7,13 +7,14 @@ interface Ready {
 }
 
 export async function startPlatformHost({
-  binaries, gateway, catalog, token, key, signal,
+  binaries, gateway, catalog, customEndpoint, token, key, signal,
 }: {
   binaries: string;
   gateway: string;
-  catalog: string;
+  catalog?: string;
+  customEndpoint?: string;
   token: string;
-  key: string;
+  key?: string;
   signal: AbortSignal;
 }) {
   signal.throwIfAborted();
@@ -23,6 +24,7 @@ export async function startPlatformHost({
     TMPDIR: process.env.TMPDIR,
     GF_PLUGIN_ACCESS_MODE: "self-hosted",
     GF_PLUGIN_MODEL_CATALOG: catalog,
+    GF_PLUGIN_CUSTOM_ENDPOINTS: customEndpoint,
     GATEWAY_CONFORMANCE_BACKEND_KEY: key,
     GORACE: "halt_on_error=1",
   };

@@ -427,6 +427,38 @@ deadline ownership, transport faults, authorization before native I/O,
 catalog credential isolation, or cross-dialect translation. The legacy Chat
 gate remains required.
 
+### Opt-in Pi Read preparation
+
+```bash
+mise run gateway-conformance -- --row agent/chat-read-marker/pi
+```
+
+The Pi row is excluded from the default Gateway inventory. The selector
+currently exits nonzero with a fresh `not-executed` row, `invoked: false`,
+and no client artifact. No stock Pi launcher is admitted yet.
+
+The profile targets the official [Pi 1.8.0 npm package][pi-package] and
+its `dist/bundle/cli.js` entry point. It uses Pi's `openai-completions`
+configuration on the mounted catalog Chat route, with a disposable home
+and only `read` enabled. Pi's startup flags and temporary directories
+aren't a sandbox. Before enabling execution, independently verify the
+stock artifact, installed dependency closure and Node runtime, and
+verify OS isolation with no host checkout, credentials, or egress
+beyond the fixture's mounted route. Do not substitute a PATH-installed
+client or reuse a personal Pi home.
+
+The following offline probes build the Gateway and send synthetic HTTP
+requests through that mounted route to the scripted native backend. They
+check that the original tool ID and file-only marker survive the two
+turns, and that marker and ID corruption fail at the expected boundary.
+They do not invoke Pi or establish compatibility evidence:
+
+```bash
+mise exec -- node --test test/conformance/tools/agent-chat-read-mounted.test.mts
+```
+
+[pi-package]: https://registry.npmjs.org/@earendil-works%2Fpi-coding-agent/1.8.0
+
 ### Official Anthropic Messages acquisition
 
 The Messages profile calls `POST https://api.anthropic.com/v1/messages`

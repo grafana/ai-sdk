@@ -2,7 +2,7 @@ import { reconcile, type Execution } from "./gateway-matrix.mts";
 
 export interface Identity {
   id: string;
-  lane: "providerwire" | "inbound";
+  lane: "providerwire" | "inbound" | "agent";
   scenario: string;
   client: string;
   clientVersion: string;
