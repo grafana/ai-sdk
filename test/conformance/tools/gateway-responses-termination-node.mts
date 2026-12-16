@@ -41,18 +41,32 @@ async function readWire(response: Response) {
   }
 }
 
-function captureBeforeDelivery(response: Response) {
+function captureBeforeDelivery(response: Response, watchdog: AbortSignal) {
   assert.ok(response.body, "Responses body missing");
   const wire = wireBuffer(response);
-  let end: "eof" | "interrupted" = "interrupted";
-  const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+  const tap = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       wire.append(chunk);
       controller.enqueue(chunk);
     },
-    flush() { end = "eof"; },
-  }));
-  return { response: new Response(body, response), snapshot: () => wire.snapshot(end) };
+  });
+  const ended = response.body.pipeTo(tap.writable).then(() => "eof" as const, () => "interrupted" as const);
+  return {
+    response: new Response(tap.readable, response),
+    async snapshot() {
+      watchdog.throwIfAborted();
+      const stop = Promise.withResolvers<never>();
+      const onAbort = () => stop.reject(watchdog.reason);
+      watchdog.addEventListener("abort", onAbort, { once: true });
+      try {
+        const end = await Promise.race([ended, stop.promise]);
+        watchdog.throwIfAborted();
+        return wire.snapshot(end);
+      } finally {
+        watchdog.removeEventListener("abort", onAbort);
+      }
+    },
+  };
 }
 
 export async function captureResponsesTermination({ baseURL, token, request }: DriverInput, dispatcher: Agent, mode: TerminationMode, watchdog = AbortSignal.timeout(15_000)) {
@@ -66,8 +80,8 @@ export async function captureResponsesTermination({ baseURL, token, request }: D
       const response = await fetch(input, options);
       assert.equal(wire, undefined, "unexpected second Responses HTTP exchange");
       if (mode === "cancel" && response.ok) {
-        const tapped = captureBeforeDelivery(response);
-        wire = async () => tapped.snapshot();
+        const tapped = captureBeforeDelivery(response, watchdog);
+        wire = tapped.snapshot;
         return tapped.response;
       }
       const clone = readWire(response.clone());

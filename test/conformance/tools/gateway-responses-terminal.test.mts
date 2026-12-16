@@ -15,7 +15,7 @@ import { officialClientPin } from "./official-profile.mts";
 
 const root = dirname(import.meta.dirname);
 
-function splitCancellationStream(t: TestContext) {
+function splitCancellationStream(t: TestContext, holdSourceCancellation = false) {
   const text = "visible partial output";
   const delta = { type: "response.output_text.delta", item_id: "msg_split", output_index: 0, content_index: 0, delta: text };
   const response = { id: "resp_split", object: "response", status: "in_progress", output: [] };
@@ -30,6 +30,9 @@ function splitCancellationStream(t: TestContext) {
   const tail = Buffer.from("\n\n");
   const releaseTail = Promise.withResolvers<void>();
   const waitingForTail = Promise.withResolvers<AbortSignal>();
+  const sourceCancellation = Promise.withResolvers<void>();
+  const releaseCancellation = Promise.withResolvers<void>();
+  t.after(() => releaseCancellation.resolve());
   const watchdog = new AbortController();
   const dispatcher = new Agent();
   t.after(() => dispatcher.destroy());
@@ -41,7 +44,7 @@ function splitCancellationStream(t: TestContext) {
     const original = new Response(new ReadableStream<Uint8Array>({
       start(controller) {
         signal.addEventListener("abort", () => {
-          controller.error(signal.reason);
+          if (!holdSourceCancellation) controller.error(signal.reason);
           releaseTail.resolve();
         }, { once: true });
       },
@@ -52,6 +55,10 @@ function splitCancellationStream(t: TestContext) {
           await releaseTail.promise;
           if (!signal.aborted) controller.enqueue(tail);
         }
+      },
+      async cancel() {
+        sourceCancellation.resolve();
+        if (holdSourceCancellation) await releaseCancellation.promise;
       },
     }, { highWaterMark: 0 }), { headers });
     t.mock.method(original, "clone", () => new Response(new ReadableStream<Uint8Array>({
@@ -64,7 +71,7 @@ function splitCancellationStream(t: TestContext) {
   });
   const capture = captureResponsesTermination({ baseURL: "https://127.0.0.1:1/v1/", token: "fixture", request: { stream: true } }, dispatcher,
     "cancel", AbortSignal.any([watchdog.signal, t.signal])) as Promise<TerminalCapture>;
-  return { capture, text, wire, releaseTail, waitingForTail, watchdog };
+  return { capture, text, wire, releaseTail, waitingForTail, watchdog, sourceCancellation, releaseCancellation };
 }
 
 test("Node abort after a split delta retains the exact wire despite a lagging clone", { timeout: 5_000 }, async t => {
@@ -86,6 +93,25 @@ test("Node watchdog on an unfinished delta is not classified as caller abort", {
   assert.equal(signal.aborted, false);
   watchdog.abort();
   await assert.rejects(capture, OpenAI.APIUserAbortError);
+});
+
+test("Node observes source cancellation after abort under the watchdog", { timeout: 5_000 }, async t => {
+  for (const acknowledged of [true, false]) await t.test(acknowledged ? "delayed acknowledgment" : "pending at watchdog", async t => {
+    const { capture, text, waitingForTail, sourceCancellation, releaseTail, watchdog, releaseCancellation } = splitCancellationStream(t, true);
+    const signal = await waitingForTail.promise;
+    releaseTail.resolve();
+    await sourceCancellation.promise;
+    assert.equal(signal.aborted, true, "SDK should abort before waiting for source cancellation");
+    if (acknowledged) {
+      releaseCancellation.resolve();
+      assertInterrupted(await capture, "openai-node", "cancel", text);
+      assert.equal(watchdog.signal.aborted, false);
+    } else {
+      const reason = new Error("source cancellation did not settle before the watchdog");
+      watchdog.abort(reason);
+      await assert.rejects(capture, error => error === reason);
+    }
+  });
 });
 
 test("pinned Node SDK quota, interruption and explicit abort controls", { timeout: 12_000 }, async t => {
