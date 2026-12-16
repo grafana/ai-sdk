@@ -8,7 +8,7 @@ ignore (
 )
 
 require (
-	github.com/anthropics/anthropic-sdk-go/v2 v2.19.0
+	github.com/anthropics/anthropic-sdk-go/v2 v2.21.0
 	github.com/aws/aws-sdk-go-v2 v1.49.1
 	github.com/aws/aws-sdk-go-v2/config v1.33.30
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.11
@@ -27,8 +27,8 @@ require (
 	github.com/grafana/ai-sdk/providers/openai-compatible v0.1.0-alpha.2
 	github.com/grafana/authlib v0.0.0-20261207032310-3013ee7e3f94
 	github.com/grafana/authlib/types v0.0.0-20261207032310-3013ee7e3f94
-	github.com/grafana/grafana-app-sdk v0.64.2
-	github.com/grafana/grafana-app-sdk/logging v0.64.2
+	github.com/grafana/grafana-app-sdk v0.65.0
+	github.com/grafana/grafana-app-sdk/logging v0.65.0
 	github.com/grafana/grafana-openapi-client-go v0.0.0-20261204140603-79c6cf8e22bd
 	github.com/grafana/grafana-plugin-sdk-go v0.303.3
 	github.com/hashicorp/go-hclog v1.6.3
@@ -48,9 +48,9 @@ require (
 	go.opentelemetry.io/otel/sdk v1.48.0
 	go.opentelemetry.io/otel/sdk/metric v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
-	go.opentelemetry.io/proto/otlp v1.11.1
+	go.opentelemetry.io/proto/otlp v1.12.0
 	go.yaml.in/yaml/v4 v4.0.0
-	golang.org/x/net v0.64.0
+	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/grpc v1.85.1
 	google.golang.org/protobuf v1.36.12
@@ -89,7 +89,7 @@ require (
 	github.com/fatih/color v1.19.0 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/fxamacker/cbor/v2 v2.10.0 // indirect
-	github.com/getkin/kin-openapi v0.153.0 // indirect
+	github.com/getkin/kin-openapi v0.154.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-openapi/analysis v1.0.2 // indirect
@@ -178,19 +178,19 @@ require (
 	go.opentelemetry.io/otel/log v1.48.0 // indirect
 	go.opentelemetry.io/otel/log/global v1.48.0 // indirect
 	go.opentelemetry.io/otel/sdk/trace/x v0.1.1 // indirect
-	go.opentelemetry.io/proto/slim/otlp v1.11.1 // indirect
+	go.opentelemetry.io/proto/slim/otlp v1.12.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
-	golang.org/x/term v0.48.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/term v0.49.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	gomodules.xyz/jsonpatch/v3 v3.0.1 // indirect
 	gomodules.xyz/orderedmap v0.1.0 // indirect
-	google.golang.org/api v0.317.0 // indirect
+	google.golang.org/api v0.318.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261208174415-ec42e8b014cb // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb // indirect
 	gopkg.in/fsnotify/fsnotify.v1 v1.4.7 // indirect
