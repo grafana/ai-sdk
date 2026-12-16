@@ -417,7 +417,7 @@ checkout SHA and upload ID and digest from the selected Direct job's Actions
 log, then checks the matching archive metadata and bytes. It does not include
 logs in the report. The Git fingerprint covers the Direct execution tree,
 including its workflow, setup, verifier, and candidate code that runs before
-replay. Inert documentation and report-only changes do not affect admission.
+replay. Known narrative paths and exact report-only files are excluded.
 Changes to executable inputs need review; new runs or reruns with the same
 reviewed producer do not need separate registration. A PR checkout must be a
 same-tree synthetic merge of the same-repository candidate. Forks, unreviewed

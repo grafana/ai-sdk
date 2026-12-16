@@ -5,7 +5,7 @@ import { isStreamingInput } from "./fixture-inventory.mts";
 import { command, eventName, hash, namedStep, positive, publicAttempt, revision, sha256, stepConclusion, withZip } from "./gateway-compatibility-ci.mts";
 import { pinnedModule } from "./gateway-conformance.mts";
 
-const recordedSummaryV1Producer = "c5ec294f193e2e0a6bff18f418bb36dd5dcfcd4894396ee1456bd31f582c5e80";
+const recordedSummaryV1Producer = "2507636131edb182e8062d94d34a125555e563584fc09b471e08f69f21dbc0f1";
 const checkoutAction = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
 const uploadAction = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9";
 const backend = "openai-responses";
@@ -70,11 +70,16 @@ function candidateGit(repository: string, sourceRevision: string) {
 
 export function responsesProducerFingerprint(repository: string, sourceRevision: string) {
   const { git, json } = candidateGit(repository, sourceRevision);
-  const narrative = new Set(["README.md", "CHANGELOG.md", "CONTRIBUTING.md", "test/conformance/README.md", "test/conformance/gateway-responses-coverage.md"]);
+  const nonProducerFiles = new Set([
+    "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "test/conformance/README.md", "test/conformance/gateway-responses-coverage.md",
+    ...["package.json", "gateway-compatibility-ci.mts", "gateway-compatibility-report.mts", "gateway-compatibility-report.test.mts",
+      "gateway-compatibility-responses.mts", "gateway-compatibility-responses.test.mts",
+      "gateway-claude-canary-preflight.mts", "gateway-claude-canary-preflight.test.mts"].map(name => `${tools}/${name}`),
+  ]);
   const entries = git("ls-tree", "-rz", "--full-tree", sourceRevision).toString("latin1").split("\0").filter(entry => {
     const path = entry.slice(entry.indexOf("\t") + 1);
-    return !narrative.has(path) && !path.startsWith("docs/") && !path.startsWith("openspec/") && path !== `${tools}/package.json` &&
-      !path.startsWith(`${tools}/gateway-compatibility-`) && !path.startsWith(`${tools}/gateway-claude-canary-`);
+    return !path.startsWith("docs/") && !path.startsWith("openspec/") &&
+      !(entry.startsWith("100644 blob ") && nonProducerFiles.has(path));
   });
   const manifest = z.looseObject({ scripts: z.record(z.string(), z.string()).optional() }).parse(json(`${tools}/package.json`));
   delete manifest.scripts?.["gateway:compatibility-report"];

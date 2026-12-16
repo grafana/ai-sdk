@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -297,6 +297,13 @@ test("changed producer inputs, fork, non-main push and cancellation do not query
   rmSync(join(fixture.repo, "test/conformance/config_test.go"));
   fixture.file("mise.local.toml", "[env]\nPROOF_TEST = 'different'\n");
   verify(replayAttempt(t, fixture, fixture.commit("change setup configuration")), "unreviewed-producer");
+  rmSync(join(fixture.repo, "mise.local.toml"));
+  const impostor = "test/conformance/tools/gateway-compatibility-side-effect/preflight_test.go";
+  fixture.file(impostor, 'package preflight\nimport "testing"\nfunc TestEarlierStep(t *testing.T) {}\n');
+  verify(replayAttempt(t, fixture, fixture.commit("add code under a reporter-prefixed path")), "unreviewed-producer");
+  rmSync(join(fixture.repo, impostor));
+  symlinkSync("package.json", join(fixture.repo, "test/conformance/tools/gateway-compatibility-report.mts"));
+  verify(replayAttempt(t, fixture, fixture.commit("replace an exempt path with a symlink")), "unreviewed-producer");
 });
 
 test("Responses artifact provenance fails closed before projection", t => {
