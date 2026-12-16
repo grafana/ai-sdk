@@ -613,19 +613,25 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pnpm-
 
+      - name: Install direct conformance dependencies
+        id: direct-test-deps
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        run: mise deps install --only test
+
       - name: Conformance tests
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         id: conformance
         run: |
           set +e
-          mise run test-conformance 2>&1 | tee conformance-output.txt
+          mise run test-conformance 2>&1 | tee "$RUNNER_TEMP/conformance-output.txt"
           echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
 
       - name: Conformance test summary
         if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (always() && steps.conformance.outcome != 'skipped') }}
         run: |
-          PASS=$(grep -c -e "--- PASS:.*/" conformance-output.txt 2>/dev/null || true)
-          FAIL=$(grep -c -e "--- FAIL:.*/" conformance-output.txt 2>/dev/null || true)
+          log="$RUNNER_TEMP/conformance-output.txt"
+          PASS=$(grep -c -e "--- PASS:.*/" "$log" 2>/dev/null || true)
+          FAIL=$(grep -c -e "--- FAIL:.*/" "$log" 2>/dev/null || true)
           PASS=${PASS:-0}
           FAIL=${FAIL:-0}
           echo "## Conformance Tests" >> "$GITHUB_STEP_SUMMARY"
@@ -634,10 +640,30 @@ jobs:
           if [ "$FAIL" -gt 0 ]; then
             echo "" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            grep -e "--- FAIL:.*/" conformance-output.txt >> "$GITHUB_STEP_SUMMARY" || true
+            grep -e "--- FAIL:.*/" "$log" >> "$GITHUB_STEP_SUMMARY" || true
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "${{ steps.conformance.outputs.exit_code }}"
+
+      - name: Verify and replay the required recorded Responses inventory
+        id: recorded-responses
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.direct-test-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        working-directory: test/conformance/tools
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/recorded-responses-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir "$evidence"
+          exec node --import tsx gateway-responses-ci.mts "$evidence/evidence.json"
+
+      - name: Upload required recorded Responses evidence
+        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.direct-test-deps.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-recorded-responses-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/recorded-responses-${{ github.run_id }}-${{ github.run_attempt }}/evidence.json
+          if-no-files-found: error
+          retention-days: 14
 
   gateway-conformance-test:
     name: Gateway conformance
@@ -681,26 +707,6 @@ jobs:
       - name: Vertex Gateway fixture replay
         if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         run: mise run test-conformance-gateway-vertex
-
-      - name: Verify and replay the required recorded Responses inventory
-        id: recorded-responses
-        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.gateway-test-deps.outcome == 'success' }}
-        timeout-minutes: 15
-        working-directory: test/conformance/tools
-        shell: bash
-        run: |
-          evidence="$RUNNER_TEMP/recorded-responses-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          mkdir "$evidence"
-          exec node --import tsx gateway-responses-ci.mts "$evidence/evidence.json"
-
-      - name: Upload required recorded Responses evidence
-        if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.gateway-test-deps.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: gateway-recorded-responses-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/recorded-responses-${{ github.run_id }}-${{ github.run_attempt }}/evidence.json
-          if-no-files-found: error
-          retention-days: 14
 
       - name: Full gateway conformance matrix
         if: ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && (!cancelled()) }}

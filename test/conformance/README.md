@@ -587,11 +587,13 @@ does not satisfy a declared case.
 
 ## Mounted OpenAI Responses replay
 
-The required Gateway conformance job separately replays the [registered six
+The required conformance workflow separately replays the [registered six
 Responses rows](tools/gateway-responses-ci-inventory.json): pinned official Go
 and Node SDKs against native OpenAI fixtures directly and through the
-Gateway's authenticated public **namespace** route. It runs on candidate-source
-PR, main, and merge-group CI, except positively classified docs-only PRs. The
+Gateway's authenticated public **namespace** route. This runs in the existing
+direct conformance job, in parallel with the Gateway conformance job. It runs
+on candidate-source PR, main, and merge-group CI, except positively classified
+docs-only PRs. The
 existing packaged ProviderWire and Chat/Messages inbound selections are
 unchanged. To select these rows locally:
 

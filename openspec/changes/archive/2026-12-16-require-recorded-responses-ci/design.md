@@ -4,7 +4,7 @@
 
 ## Decisions
 
-- Add a sibling step to the existing Gateway conformance job, guarded like the recorded inbound replay. Reuse its installed dependencies and Go cache, not an existing binary: ordinary Chat, Messages, packaged Gateway, and codec route checks do not build the plugin with Responses-only test trust.
+- Add a sibling step after the direct conformance summary, guarded for the same candidate events as recorded inbound replay. The existing direct conformance job historically finishes earlier than Gateway conformance, leaving room for the new step without serializing behind packaged and inbound replay. Reuse the runner's installed dependencies and Go cache, not an existing binary: ordinary Chat, Messages, packaged Gateway, and codec route checks do not build the plugin with Responses-only test trust.
 - Keep the expected IDs and native turn counts in a small committed manifest independent of runner discovery. Require exact equality among the manifest, runner selection, results, and per-row evidence. Reuse the replay runner and existing checks.
 - Publish only a versioned allowlist projection bound to candidate SHA, workflow run and attempt. Show bounded stage diagnostics rather than uploading raw replay files. The gate fails closed on missing, failed, partial, or contradictory evidence and evidence publication failure. Execution cancellation flows through runner cleanup rather than skipping required validation on a completed run.
 

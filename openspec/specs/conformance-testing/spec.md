@@ -1498,7 +1498,7 @@ The conformance runner SHALL support explicitly selected current official Go and
 #### Scenario: Require the registered Responses inventory on candidate source
 
 - **WHEN** CI tests a pull request, a main push, or a merge-group candidate, except a pull request positively classified as documentation-only
-- **THEN** the existing required Gateway conformance job SHALL separately run the registered recorded Responses inventory through a race-built platform test host and plugin with scoped loopback TLS trust
+- **THEN** required conformance CI SHALL separately run the registered recorded Responses inventory through a race-built platform test host and plugin with scoped loopback TLS trust
 - **AND** it SHALL require the exact nonempty set of unique registered row IDs, successful direct and mounted SDK invocations, valid corresponding native requests, and zero native calls for the refusals
 - **AND** it SHALL publish sanitized evidence attributable to the tested candidate, run and attempt, including row IDs, fixture digests, and per-leg evidence
 - **AND** it SHALL NOT change the separately required packaged ProviderWire or recorded inbound Chat and Messages checks or give their plugin builds the Responses test trust

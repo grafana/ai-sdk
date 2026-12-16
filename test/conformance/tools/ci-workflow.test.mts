@@ -412,11 +412,18 @@ describe("candidate-source workflow gates", () => {
   });
 
   it("requires the separate Responses replay and evidence publication on ordinary candidates", () => {
-    const job = steps("gateway-conformance-test");
+    const job = steps("direct-conformance-test");
     const replay = job.find(step => step.id === "recorded-responses");
-    assert.ok(replay);
-    assert.equal(replay.if, job.find(step => step.id === "recorded-inbound")?.if);
-    assert.ok(job.findIndex(step => step.id === "gateway-test-deps") < job.indexOf(replay));
+    const deps = job.find(step => step.id === "direct-test-deps");
+    const direct = job.find(step => step.id === "conformance");
+    const summary = job.find(step => step.name === "Conformance test summary");
+    assert.ok(replay && deps && direct && summary);
+    assert.equal(deps.run, "mise deps install --only test");
+    assert.equal(deps.if, direct.if);
+    assert.match(direct.run!, /tee "\$RUNNER_TEMP\/conformance-output\.txt"/);
+    assert.match(summary.run!, /log="\$RUNNER_TEMP\/conformance-output\.txt"/);
+    assert.equal(replay.if, "${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') && !cancelled() && steps.direct-test-deps.outcome == 'success' }}");
+    assert.ok(job.indexOf(deps) < job.indexOf(direct) && job.indexOf(direct) < job.indexOf(summary) && job.indexOf(summary) < job.indexOf(replay));
     assert.equal(replay["continue-on-error"], undefined);
     assert.ok((replay["timeout-minutes"] ?? 0) > 0);
     assert.equal(replay.run, 'evidence="$RUNNER_TEMP/recorded-responses-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"\nmkdir "$evidence"\nexec node --import tsx gateway-responses-ci.mts "$evidence/evidence.json"\n');

@@ -140,7 +140,7 @@ export async function runGatewayConformance(args: string[], signal: AbortSignal)
     signal.throwIfAborted();
     report.candidate.revision = (await command("git", ["rev-parse", "HEAD"], { cwd: repository, signal })).trim();
     signal.throwIfAborted();
-    report.candidate.checkoutStatus = (await command("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: repository, signal })).trim();
+    report.candidate.checkoutStatus = (await command("git", ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"], { cwd: repository, signal })).trim();
     if (inbound.length) {
       const evidence = await runInbound(inbound, gateway, tools, signal, save, record, protect);
       report.rows = evidence.rows.map(row => rowResult(row, row));

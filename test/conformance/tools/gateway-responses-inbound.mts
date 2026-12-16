@@ -100,6 +100,14 @@ function completedItem(item: ResponseOutputItem) {
   }
 }
 
+export function recordedResponsesOutcome(response: Response) {
+  assert.equal(response.status, "completed");
+  assert.equal(response.error, null, "completed response contains an error");
+  assert.equal(response.incomplete_details, null, "completed response contains an incomplete reason");
+  assert.ok(Array.isArray(response.output) && response.output.length === 1, "completed response is missing the recorded item");
+  return { ...completedItem(response.output[0]), usage: usage(response) };
+}
+
 export function observeResponses(capture: Capture, driver: Driver) {
   const observed = observeRecordedTurn(capture, capture.events, driver);
   if (driver === "openai-node") {
@@ -189,13 +197,8 @@ function observeRecordedTurn(capture: Capture, events: ResponseStreamEvent[], dr
   for (const response of [terminal.response, final]) {
     assert.equal(response.id, created.response.id);
     assert.equal(response.model, created.response.model);
-    assert.equal(response.status, "completed");
-    assert.equal(response.error, null, "completed response contains an error");
-    assert.equal(response.incomplete_details, null, "completed response contains an incomplete reason");
-    assert.ok(Array.isArray(response.output) && response.output.length === 1, "completed response is missing the recorded item");
+    assert.deepEqual(recordedResponsesOutcome(response), { ...outcome, usage: terminalUsage });
     assert.equal(response.output[0].id, item.id);
-    assert.deepEqual(completedItem(response.output[0]), outcome);
-    assert.deepEqual(usage(response), terminalUsage);
   }
   assert.deepEqual(events.map(event => event.sequence_number), events.map((_, i) => i), "event sequence is not contiguous");
   return { ...outcome, events: events.map(event => event.type), interim, usage: terminalUsage };

@@ -4,7 +4,7 @@ The first mounted Responses increment (#1246) compares six authentic offline cas
 
 ## What Changes
 
-- Require a separate six-row Responses replay in the existing Gateway conformance job for eligible PR, main, and merge-group candidates.
+- Require a separate six-row Responses replay in the existing direct conformance job for eligible PR, main, and merge-group candidates.
 - Verify results against a committed expected inventory, and publish separate sanitized, candidate-attributable evidence.
 - Keep the loopback TLS test build scoped to this replay; do not change recordings, client pins, or runtime routes.
 

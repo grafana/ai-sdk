@@ -63,8 +63,10 @@ function sample() {
   const vcs = [`\tbuild\tvcs.revision=${revision}`, "\tbuild\tvcs.modified=false"];
   const report = { candidate: { revision, checkoutStatus: "" }, scope: "filtered", filter: { ...requiredFilter, scenario: undefined as string | undefined },
     profiles: ["openai-responses"], expectedRows: expected.map(row => row.id), rows: artifacts.map(row => structuredClone(row.result)), errors: [] as string[],
-    laneEvidence: { inbound: { pluginBuildInfo: [...vcs, "\tbuild\t-race=true", "\tbuild\t-tags=gatewaytest"], hostBuildInfo: [...vcs, "\tbuild\t-race=true"],
-      goDriverBuildInfo: [...vcs, `\tdep\tgithub.com/openai/openai-go/v4\t${version}\th1:sample`], pluginHostBuildMs: 123, goDriverBuildMs: 45 } },
+    laneEvidence: { inbound: { pluginBuildInfo: [...vcs, "\tpath\tgithub.com/grafana/ai-sdk/ai-gateway/pkg", "\tbuild\t-race=true", "\tbuild\t-tags=gatewaytest"],
+      hostBuildInfo: [...vcs, "\tpath\tgithub.com/grafana/ai-sdk/ai-gateway/test/platformhost/cmd/plugin-host", "\tbuild\t-race=true"],
+      goDriverBuildInfo: [...vcs, "\tpath\tgithub.com/grafana/ai-sdk/ai-gateway/test/conformance-driver", `\tdep\tgithub.com/openai/openai-go/v4\t${version}\th1:sample`],
+      pluginHostBuildMs: 123, goDriverBuildMs: 45 } },
   };
   delete report.filter.scenario;
   return { report, artifacts, readRow: (name: string) => artifacts.find(row => row.result.artifact === name) };
@@ -103,6 +105,7 @@ test("required Responses evidence rejects partial, contradictory or incorrect re
     ["duplicate row", ({ report }) => { report.rows[1] = report.rows[0]; }, /duplicate row/],
     ["runner canceled or cleanup failed", ({ report }) => { report.errors = ["anything"]; }, /did not complete/],
     ["no race TLS build", ({ report }) => { report.laneEvidence.inbound.pluginBuildInfo.pop(); }, /race\/TLS build/],
+    ["wrong binary receipt", ({ report }) => { report.laneEvidence.inbound.hostBuildInfo = report.laneEvidence.inbound.pluginBuildInfo; }, /binary package evidence/],
     ["contradictory binary revision", ({ report }) => { report.laneEvidence.inbound.hostBuildInfo.push("\tbuild\tvcs.revision=stale"); }, /binaries do not identify/],
     ["contradictory clean receipt", ({ report }) => { report.laneEvidence.inbound.hostBuildInfo.push("\tbuild\tvcs.modified=true"); }, /binaries do not identify/],
     ["replaced SDK module", ({ report }) => { report.laneEvidence.inbound.goDriverBuildInfo.push("\t=>\tlocal\t(devel)"); }, /pinned Go SDK/],
@@ -120,6 +123,12 @@ test("required Responses evidence rejects partial, contradictory or incorrect re
     ["dropped event with valid final response", ({ artifacts }) => { artifacts[0].direct.captures[0].events.splice(3, 1); }, /SDK stream evidence/],
     ["invalid terminal usage", ({ artifacts }) => { artifacts[0].direct.captures[0].final.usage!.total_tokens++; }, /SDK stream evidence/],
     ["wrong SDK capture despite valid row ID", ({ artifacts }) => { artifacts[0].direct.captures[0] = artifacts[1].direct.captures[0]; }, /SDK stream evidence/],
+    ["both valid SDK captures come from the wrong tape", ({ artifacts }) => {
+      const row = artifacts.find(row => row.result.scenario === "structured-json-output" && row.result.client === "openai-go")!;
+      const text = artifacts.find(row => row.result.scenario === "simple-text" && row.result.client === "openai-go")!;
+      row.direct.captures = text.direct.captures;
+      row.mounted.captures = text.mounted.captures;
+    }, /differs from the recorded input/],
     ["different valid usage between legs", ({ artifacts }) => {
       const usage = artifacts[0].direct.captures[0].final.usage!;
       usage.input_tokens++;

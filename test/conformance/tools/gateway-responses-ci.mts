@@ -4,9 +4,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import type { ResponseStreamEvent } from "openai/resources/responses/responses";
 import { parseRequestSnapshots } from "./common.mts";
 import { pinnedModule, runGatewayConformance } from "./gateway-conformance.mts";
-import { observeResponses } from "./gateway-responses-inbound.mts";
+import { observeResponses, recordedResponsesOutcome } from "./gateway-responses-inbound.mts";
 import { replayInputFiles } from "./replay.mts";
 
 const tools = import.meta.dirname;
@@ -66,10 +67,16 @@ function fixtureWitness(row: Inventory[number]) {
   const dir = join(fixtureRoot, row.scenario);
   const names = replayInputFiles(dir);
   check(names.length === row.turns && names.every(name => name.endsWith(".chunks.txt")), `${row.id}: unexpected recorded inputs`);
-  const inputs = names.map(name => ({ name, sha256: createHash("sha256").update(readFileSync(join(dir, name))).digest("hex") }));
+  const tapes = names.map(name => readFileSync(join(dir, name)));
+  const inputs = names.map((name, i) => ({ name, sha256: createHash("sha256").update(tapes[i]).digest("hex") }));
+  const outcomes = tapes.map(tape => {
+    const frame: ResponseStreamEvent = JSON.parse(tape.toString("utf8").trimEnd().split("\n").at(-1)!);
+    check(frame.type === "response.completed", `${row.id}: recorded stream did not complete`);
+    return recordedResponsesOutcome(frame.response);
+  });
   const snapshots = parseRequestSnapshots(readFileSync(join(dir, "expected-requests.jsonl"), "utf8"));
   check(snapshots.length === row.turns && snapshots.every(req => req.method === "POST" && req.path === "/v1/responses"), `${row.id}: unexpected recorded requests`);
-  return { inputs, snapshots };
+  return { inputs, snapshots, outcomes };
 }
 
 export function verifyResponsesEvidence({ report: rawReport, readRow, expected, revision }: {
@@ -92,6 +99,9 @@ export function verifyResponsesEvidence({ report: rawReport, readRow, expected, 
   const plugin = list(build.pluginBuildInfo, "missing plugin build info");
   const host = list(build.hostBuildInfo, "missing host build info");
   const driver = list(build.goDriverBuildInfo, "missing Go SDK driver build info");
+  const packagePaths = ["pkg", "test/platformhost/cmd/plugin-host", "test/conformance-driver"];
+  check([plugin, host, driver].every((info, i) => isDeepStrictEqual(info.filter(line => typeof line === "string" && line.startsWith("\tpath\t")),
+    [`\tpath\tgithub.com/grafana/ai-sdk/ai-gateway/${packagePaths[i]}`])), "missing or contradictory binary package evidence");
   check([plugin, host].every(info => isDeepStrictEqual(buildValues(info, "-race"), ["\tbuild\t-race=true"])) &&
     isDeepStrictEqual(buildValues(plugin, "-tags"), ["\tbuild\t-tags=gatewaytest"]), "missing or contradictory race/TLS build evidence");
   check([plugin, host, driver].every(info => isDeepStrictEqual(buildValues(info, "vcs.revision"), [`\tbuild\tvcs.revision=${revision}`]) &&
@@ -120,7 +130,7 @@ export function verifyResponsesEvidence({ report: rawReport, readRow, expected, 
     seenArtifacts.add(name);
     const evidence = object(readRow(name), `${id}: invalid row artifact`);
     check(isDeepStrictEqual(evidence.result, result), `${id}: row artifact does not match report`);
-    const { inputs, snapshots } = fixtureWitness(row);
+    const { inputs, snapshots, outcomes } = fixtureWitness(row);
     check(isDeepStrictEqual(evidence.inputs, inputs), `${id}: recorded inputs do not match`);
     check(evidence.publicTransport === "https" && typeof evidence.publicPath === "string" &&
       /^\/apis\/aigateway\.ext\.grafana\.app\/v1alpha1\/namespaces\/[a-z0-9-]+\/v1\/responses$/.test(evidence.publicPath), `${id}: missing authenticated namespace HTTPS route evidence`);
@@ -166,6 +176,9 @@ export function verifyResponsesEvidence({ report: rawReport, readRow, expected, 
     const direct = leg("direct");
     const mounted = leg("mounted");
     check(isDeepStrictEqual(direct.sdk, mounted.sdk), `${id}: mounted SDK stream differs from direct SDK stream`);
+    for (const [turn, { events, interim, ...outcome }] of direct.sdk.entries()) {
+      check(isDeepStrictEqual(outcome, outcomes[turn]), `${id}: SDK terminal evidence differs from the recorded input`);
+    }
     return { id, client, clientVersion, outcome: "passed", invoked: true, fixtureSource: "vercel-adapter-native-jsonl", inputs, publicTransport: "https",
       direct: direct.proof, mounted: mounted.proof, refusals, refusalNativeRequestCount: 0 };
   });
