@@ -83,11 +83,12 @@ func pumpResponseStream(ctx context.Context, response *http.Response, requestErr
 				continue
 			}
 			item := responseStreamItem{hasRaw: includeRaw, frameBytes: len(frame.Data)}
-			if includeRaw && json.Valid(frame.Data) {
+			var event responses.ResponseStreamEventUnion
+			err = json.Unmarshal(frame.Data, &event)
+			if includeRaw && (err == nil || json.Valid(frame.Data)) {
 				item.rawValue = json.RawMessage(frame.Data)
 			}
-			var event responses.ResponseStreamEventUnion
-			if err := json.Unmarshal(frame.Data, &event); err != nil {
+			if err != nil {
 				item.err = fmt.Errorf("openai: decoding stream event: %w", err)
 				item.recoverable = true
 				if !send(item) {
@@ -130,14 +131,7 @@ func preflightResponseStream(ctx context.Context, items <-chan responseStreamIte
 		select {
 		case item, ok = <-items:
 		case <-grace:
-			if err := ctx.Err(); err != nil {
-				drainResponseStream(items)
-				return nil, err
-			}
-			return buffered, nil
 		case <-ctx.Done():
-			drainResponseStream(items)
-			return nil, ctx.Err()
 		}
 
 		if err := ctx.Err(); err != nil {

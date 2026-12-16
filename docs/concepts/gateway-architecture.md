@@ -571,10 +571,12 @@ deadline can only shorten the execution budget. Bedrock Converse and Mantle
 unary and error responses keep the body limit even if they claim a streaming
 media type. Successful ConverseStream responses are decoded incrementally and
 bounded by frame size and the call lifecycle. Successful Mantle streams use
-Responses SSE and share the request's execution budget. The OpenAI-compatible
-provider decoder bounds each upstream SSE event independently of the transport;
-streams have no cumulative size cap. No inbound API adapter rejects or truncates
-output because of its size. See the
+Responses SSE and share the request's execution budget. Native Responses
+(OpenAI and Mantle) bounds each received SSE event at 512 Mi UTF-16 code units.
+Anthropic Messages (including Vertex and Foundry) and OpenAI-compatible use
+64 Mi units per event. These limits apply after the Gateway's outbound HTTP
+body policy. They do not cap total stream size or process memory. No inbound
+API adapter rejects or truncates output because of its size. See the
 [limits](../../ai-gateway/README.md#limits) for the full list.
 
 ## What the observations tell you

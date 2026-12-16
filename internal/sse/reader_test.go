@@ -148,6 +148,14 @@ func TestReader_InitialTransportError(t *testing.T) {
 	require.ErrorIs(t, err, iotest.ErrTimeout)
 }
 
+func TestReader_NamedEventLimitTakesPrecedenceOverTransportError(t *testing.T) {
+	src := io.MultiReader(strings.NewReader("data: x\nd"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	reader := NewBoundedReader(iotest.OneByteReader(src), 1)
+	event, err := reader.NextEvent()
+	require.ErrorIs(t, err, ErrEventTooLarge)
+	require.Zero(t, event)
+}
+
 func TestReader_NamedEvents(t *testing.T) {
 	const wire = "event: first\revent: second\r\ndata: a\rdata: b\r\r" +
 		"event: no-data\n\nevent: empty\ndata:\n\n" +
@@ -182,6 +190,7 @@ func TestReader_NamedEventLimits(t *testing.T) {
 		{name: "replaced exact-limit name releases its budget", wire: "event: abcd\nevent: b\ndata: abc\n\n", limit: 4, want: Event{Type: "b", Data: []byte("abc")}},
 		{name: "bare reset releases exact-limit name", wire: "event: abcd\nevent\ndata: abcd\n\n", limit: 4, want: Event{Data: []byte("abcd")}},
 		{name: "unknown line still shares the budget", wire: "event: abcd\neventually: ignored\n\n", limit: 4, tooLarge: true},
+		{name: "empty first data does not exceed a full name budget", wire: "event: abcd\ndata:\n\n", limit: 4, want: Event{Type: "abcd", Data: []byte{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reader := NewBoundedReader(iotest.OneByteReader(strings.NewReader(tc.wire)), tc.limit)

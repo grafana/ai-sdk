@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/grafana/ai-sdk/internal/sse"
 	"github.com/grafana/ai-sdk/internal/streamrecover"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/openai/openai-go/v4/responses"
@@ -74,7 +75,7 @@ func consumeStreamParts(items <-chan responseStreamItem, buffered []responseStre
 			}
 			adapter.recordStreamError("error")
 			ch <- provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
-			return !errors.Is(item.err, streamrecover.ErrPanic)
+			return !errors.Is(item.err, streamrecover.ErrPanic) && !errors.Is(item.err, sse.ErrEventTooLarge)
 		}
 		if item.event != nil {
 			adapter.handleEvent(*item.event, ch)
