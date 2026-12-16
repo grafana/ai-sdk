@@ -33,7 +33,6 @@ test("mounted Responses failure and termination with pinned OpenAI clients", asy
   const protect = (secret: string) => secrets.add(secret);
   const report = await runResponsesTerminals({ binaries, gateway, tools, driverFile, tls, signal, pins, protect });
   assert.deepEqual(report.rows.map(row => row.id), terminalRows.map(row => row.id));
-  assert.deepEqual(report.errors, []);
   for (const row of report.rows) {
     await t.test(row.id, () => {
       const scrubbed = row.errors.map(message => {
@@ -44,5 +43,6 @@ test("mounted Responses failure and termination with pinned OpenAI clients", asy
       t.diagnostic(JSON.stringify({ id: row.id, source: row.source, sdkVersion: row.sdkVersion, exchanges: row.exchanges }));
     });
   }
+  assert.deepEqual(report.errors, []);
   t.diagnostic(JSON.stringify({ publicPath: report.publicPath, upstreamInput: report.input }));
 });

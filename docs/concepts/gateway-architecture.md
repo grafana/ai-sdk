@@ -487,6 +487,9 @@ one category for the chain: the call's own cancellation or deadline first,
 otherwise the newest candidate failure that is not a refusal; the chain is an
 invalid request only when every candidate refused before native I/O.
 
+ProviderWire uses the stream flow below. The Responses cancellation boundary
+is described separately afterward.
+
 ```mermaid
 flowchart TD
   request[Validate request and select model] --> setup[Call DoStream]

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Mounted Responses failure and interruption evidence
-Credential-free Gateway conformance SHALL test the mounted namespace `POST /v1/responses` route through the registered official OpenAI Go and Node clients. It SHALL distinguish the HTTP response, wire events and SDK interpretation and keep imported or synthetic evidence out of the recorded-success inventory.
+Credential-free Gateway conformance SHALL test the mounted namespace `POST /v1/responses` route through the registered official OpenAI Go and Node clients. It SHALL distinguish the HTTP response, wire events and SDK interpretation. The required Responses invocation SHALL reuse its tagged build for an isolated terminal test host and require separate terminal evidence, without changing the recorded-success inventory.
 
 #### Scenario: An imported early error is not a mounted failed event
 - **WHEN** the registered upstream quota tape is replayed directly and through the mounted route
@@ -11,6 +11,7 @@ Credential-free Gateway conformance SHALL test the mounted namespace `POST /v1/r
 #### Scenario: An active stream fails
 - **WHEN** a synthetic backend fails after emitting output with a live caller
 - **THEN** the mounted stream SHALL emit exactly one redacted `response.failed` after that output and SHALL NOT report completion or an incomplete result
+- **AND** a control that omits the native failure SHALL NOT produce the explicit native error's mapped category
 
 #### Scenario: Transport interrupts the stream
 - **WHEN** a transport is truncated, a mounted caller aborts after receiving output, or the test host route deadline expires during a mounted response

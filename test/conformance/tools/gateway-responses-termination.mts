@@ -24,7 +24,10 @@ export interface TerminalCapture {
 export const terminalTypes = ["response.completed", "response.incomplete", "response.failed"] as const;
 export const quotaCode = "insufficient_quota";
 const publicRateLimit = { code: "rate_limit_exceeded", message: "rate limit exceeded" };
-const publicUpstreamError = { code: "upstream_error", message: "upstream failure" };
+const failedErrors = {
+  overload: { code: "unavailable", message: "service unavailable" },
+  premature: { code: "upstream_error", message: "upstream failure" },
+} as const;
 
 export function terminalEvents(wire: string, allowPartial = false): ResponseStreamEvent[] {
   const frames = wire.split(/\r?\n\r?\n/);
@@ -65,8 +68,14 @@ function stream(capture: TerminalCapture, terminal?: typeof terminalTypes[number
   return events;
 }
 
-export function assertDirectQuota(capture: TerminalCapture, driver: ResponsesDriver) {
-  const [created, progress, failure, terminal] = stream(capture, "response.failed", driver === "openai-go");
+export function assertDirectQuota(capture: TerminalCapture, driver: ResponsesDriver, nativeWire: string) {
+  // Go stops reading at the nested error. The independent Node capture witnesses the full fixed tape.
+  if (driver === "openai-node") assert.ok(capture.wire === nativeWire, "direct Node wire differs from the pinned quota tape");
+  else {
+    assert.ok(nativeWire.startsWith(capture.wire), "direct Go wire differs from the pinned quota tape prefix");
+    assert.equal(terminalEvents(capture.wire, true)[2]?.type, "error", "Go did not read the quota error frame");
+  }
+  const [created, progress, failure, terminal] = stream({ ...capture, wire: nativeWire }, "response.failed");
   assert.equal(created?.type, "response.created");
   assert.equal(progress?.type, "response.in_progress");
   assert.equal(failure?.type, "error");
@@ -74,7 +83,11 @@ export function assertDirectQuota(capture: TerminalCapture, driver: ResponsesDri
   assert.deepEqual(capture.events.map(e => e.type), [created.type, progress.type]);
   assert.equal(capture.sdkTerminal, undefined);
   assert.deepEqual(capture.sdk, { kind: "stream-error", code: quotaCode });
-  assert.deepEqual(failure && "error" in failure && (failure.error as { code: string }).code, quotaCode);
+  assert.ok("error" in failure, "missing nested native quota error");
+  const error = failure.error as { code: string; type: string; message: string; param: unknown };
+  assert.equal(error.code, quotaCode);
+  assert.equal(error.type, quotaCode);
+  assert.equal(error.param, null);
   for (const response of [created.response, progress.response, terminal.response]) {
     assert.equal(response.id, "resp_05500b38c2cd9bfc00691c7c9d222481a3b595421266dab424");
     assert.equal(response.created_at, 1763474589);
@@ -85,7 +98,8 @@ export function assertDirectQuota(capture: TerminalCapture, driver: ResponsesDri
   }
   assert.equal(terminal.response.status, "failed");
   assert.equal(terminal.response.error?.code, quotaCode);
-  assert.match(terminal.response.error?.message ?? "", /^You exceeded your current quota/);
+  assert.equal(error.message, terminal.response.error?.message);
+  assert.match(error.message, /^You exceeded your current quota/);
 }
 
 export function assertMountedQuota(capture: TerminalCapture, redacted: string) {
@@ -137,11 +151,40 @@ function assertOutput(capture: TerminalCapture, events: ResponseStreamEvent[], e
   assert.deepEqual(deltas(capture.events), deltas(events), "SDK deltas differ from the raw wire");
 }
 
+export function assertClosedTextItems(events: ResponseStreamEvent[], response: Response) {
+  const itemEvents = events.filter(event => "output_index" in event);
+  assert.ok(itemEvents.every(event => event.output_index >= 0 && event.output_index < response.output.length), "unexpected output index");
+  for (const [index, item] of response.output.entries()) {
+    assert.equal(item.type, "message");
+    assert.equal(item.role, "assistant");
+    assert.equal(item.status, "completed");
+    assert.equal(item.content.length, 1);
+    const output = item.content[0];
+    assert.equal(output.type, "output_text");
+    const [added, part, ...rest] = itemEvents.filter(event => event.output_index === index);
+    assert.equal(added?.type, "response.output_item.added");
+    assert.equal(added.item.id, item.id);
+    assert.equal(part?.type, "response.content_part.added");
+    const [textDone, partDone, itemDone] = rest.splice(-3);
+    assert.equal(textDone?.type, "response.output_text.done");
+    assert.equal(partDone?.type, "response.content_part.done");
+    assert.equal(itemDone?.type, "response.output_item.done");
+    assert.ok(rest.every(event => event.type === "response.output_text.delta"), "unexpected text lifecycle event");
+    for (const event of [part, ...rest, textDone, partDone]) {
+      assert.ok("item_id" in event && "content_index" in event && event.item_id === item.id && event.content_index === 0, "misassociated text event");
+    }
+    assert.equal(deltas(rest).join(""), output.text);
+    assert.equal(textDone.text, output.text);
+    assert.deepEqual(partDone.part, output);
+    assert.deepEqual(itemDone.item, item, "item-done differs from terminal output");
+  }
+}
+
 function assertRedacted(capture: TerminalCapture, redacted: string) {
   assert.ok(redacted && !JSON.stringify(capture).includes(redacted), "provider diagnostic reached the public client");
 }
 
-export function assertMountedFailed(capture: TerminalCapture, driver: ResponsesDriver, identity: MountedIdentity, expectedText: string, redacted: string) {
+export function assertMountedFailed(capture: TerminalCapture, driver: ResponsesDriver, identity: MountedIdentity, expectedText: string, redacted: string, cause: keyof typeof failedErrors, closed: boolean) {
   assertRedacted(capture, redacted);
   const events = stream(capture, "response.failed");
   assert.equal(capture.wireEnd, "eof");
@@ -153,9 +196,11 @@ export function assertMountedFailed(capture: TerminalCapture, driver: ResponsesD
   assert.equal(terminal.response.status, "failed");
   assert.equal(textOf(terminal.response), expectedText);
   assert.equal(terminal.response.incomplete_details, null);
-  assert.deepEqual(terminal.response.error, publicUpstreamError);
+  const error = failedErrors[cause];
+  assert.deepEqual(terminal.response.error, error, "wrong normalized failure category");
+  if (closed) assertClosedTextItems(events, terminal.response);
   assert.deepEqual(capture.sdk, driver === "openai-node"
-    ? { kind: "resolved", status: "failed", text: expectedText, error: publicUpstreamError, incomplete: null }
+    ? { kind: "resolved", status: "failed", text: expectedText, error, incomplete: null }
     : { kind: "eof" });
 }
 
@@ -178,6 +223,7 @@ export function assertMountedIncomplete(capture: TerminalCapture, driver: Respon
   assert.equal(terminal.response.error, null);
   assert.deepEqual(terminal.response.incomplete_details, { reason: expected.reason });
   assert.equal(textOf(terminal.response), expected.text);
+  assertClosedTextItems(events, terminal.response);
   const usage = terminal.response.usage;
   assert.ok(usage, "incomplete terminal did not report usage");
   assert.deepEqual([usage.input_tokens, usage.input_tokens_details.cached_tokens, usage.output_tokens, usage.output_tokens_details.reasoning_tokens, usage.total_tokens],

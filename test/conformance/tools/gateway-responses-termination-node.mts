@@ -31,12 +31,12 @@ async function readWire(response: Response) {
   };
 }
 
-export async function captureResponsesTermination({ baseURL, token, request }: DriverInput, dispatcher: Agent, mode: TerminationMode) {
+export async function captureResponsesTermination({ baseURL, token, request }: DriverInput, dispatcher: Agent, mode: TerminationMode, watchdog = AbortSignal.timeout(15_000)) {
   assert.ok(mode === "observe" || mode === "cancel", "unknown Responses termination mode");
   const controller = new AbortController();
   let wire: ReturnType<typeof readWire> | undefined;
   const client = new OpenAI({
-    baseURL, apiKey: token, maxRetries: 0, timeout: 15_000,
+    baseURL, apiKey: token, organization: null, project: null, maxRetries: 0, timeout: 15_000,
     fetch: async (input, init) => {
       const options = { ...init, dispatcher, redirect: "error" as const };
       const response = await fetch(input, options);
@@ -46,7 +46,8 @@ export async function captureResponsesTermination({ baseURL, token, request }: D
       return response;
     },
   });
-  const stream = client.responses.stream(request as unknown as Parameters<typeof client.responses.stream>[0], { signal: controller.signal });
+  const signal = AbortSignal.any([controller.signal, watchdog]);
+  const stream = client.responses.stream(request as unknown as Parameters<typeof client.responses.stream>[0], { signal });
   const events: unknown[] = [];
   let abortTriggered = false;
   stream.on("event", event => events.push(event));

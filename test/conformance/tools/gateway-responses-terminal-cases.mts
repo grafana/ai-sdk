@@ -30,6 +30,7 @@ const quotaTapeHash = "9046a4b9521a02eec098359b70bf8cc89ef1e5338375f91618c73cb65
 const cases = {
   "imported-quota": "upstream",
   "late-failure": "synthetic",
+  "native-failure-omitted": "synthetic",
   "incomplete-length": "synthetic",
   "incomplete-content-filter": "synthetic",
   "transport-truncated": "synthetic",
@@ -40,6 +41,8 @@ type Case = keyof typeof cases;
 type Body = Record<string, unknown>;
 type Side = "direct" | "mounted";
 type NativeReply = (response: ServerResponse) => void;
+export const nativeFaults = ["retry", "method", "path", "host", "credential-role", "media-type", "body-or-reply"] as const;
+type NativeFault = typeof nativeFaults[number];
 
 export const terminalRows = Object.entries(cases).flatMap(([scenario, source]) => responsesDrivers.map(driver => ({
   id: `responses-terminal/${scenario}/${driver}`, scenario: scenario as Case, source, driver,
@@ -61,18 +64,21 @@ export interface TerminalOptions {
 interface Exchange {
   side: Side;
   nativeRequests: number;
+  nativeFault?: NativeFault;
   invoked: boolean;
   stage: "invocation" | "sdk-wire" | "native" | "complete";
   status?: number;
   sdk?: TerminalCapture["sdk"]["kind"];
   wireEnd?: TerminalCapture["wireEnd"];
   wireTerminals?: string[];
+  errorCode?: string;
+  incompleteReason?: string;
   backendDisconnected?: boolean;
 }
 export interface TerminalResult {
   id: string;
   scenario: string;
-  source: Row["source"] | "recorded";
+  source: Row["source"] | "unclassified";
   driver: ResponsesDriver;
   sdkVersion: string;
   exchanges: Exchange[];
@@ -148,9 +154,10 @@ export function replyNative(res: ServerResponse, scenario: Case, tape: Buffer) {
   res.writeHead(200, { "content-type": typeSSE });
   if (scenario === "caller-canceled" || scenario === "route-deadline") {
     res.write(prefix);
-  } else if (scenario === "late-failure") {
-    res.end(prefix + done() + frame("response.failed", {
-      response: { ...nativeResponse, status: "failed", output: [doneItem], error: { code: "server_error", message: privateDiagnostic } },
+  } else if (scenario === "late-failure" || scenario === "native-failure-omitted") {
+    const closed = prefix + done();
+    res.end(scenario === "native-failure-omitted" ? closed : closed + frame("response.failed", {
+      response: { ...nativeResponse, status: "failed", output: [doneItem], error: { code: "overloaded_error", message: privateDiagnostic } },
     }));
   } else {
     const reason = scenario === "incomplete-length" ? "max_output_tokens" : "content_filter";
@@ -162,7 +169,7 @@ export function replyNative(res: ServerResponse, scenario: Case, tape: Buffer) {
 
 export async function startTerminalBackend(tls: TLS, caller: string) {
   type Attempt = {
-    reply: NativeReply; nativeBody: Body; key: string; requests: number; started: number;
+    reply: NativeReply; nativeBody: Body; key: string; requests: number; started: number; label: string; fault?: NativeFault;
     listenerClosed: Promise<{ elapsed: number; ended: boolean }>; closed: (value: { elapsed: number; ended: boolean }) => void;
   };
   let active: Attempt | undefined;
@@ -170,7 +177,8 @@ export async function startTerminalBackend(tls: TLS, caller: string) {
   const server = createServer(tls, async (req, res) => {
     const attempt = active;
     if (!attempt || ++attempt.requests !== 1) {
-      errors.push("unexpected native attempt");
+      if (attempt) attempt.fault = "retry";
+      errors.push(attempt ? `${attempt.label}: unexpected native retry` : "unexpected native attempt outside a terminal exchange");
       req.resume();
       res.writeHead(409).end();
       return;
@@ -182,8 +190,12 @@ export async function startTerminalBackend(tls: TLS, caller: string) {
       for await (const chunk of req) chunks.push(Buffer.from(chunk));
       checkResponsesReplayRequest(req, Buffer.concat(chunks), attempt.nativeBody, { host: address, credential: attempt.key, caller });
       attempt.reply(res);
-    } catch {
-      errors.push("native request did not match the test contract");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      attempt.fault = req.method !== "POST" ? "method" : req.url !== "/v1/responses" ? "path" : req.headers.host !== address ? "host"
+        : message.startsWith("wrong replay credential role") || message.startsWith("caller token reached") ? "credential-role"
+        : req.headers["content-type"]?.split(";", 1)[0] !== "application/json" ? "media-type" : "body-or-reply";
+      errors.push(`${attempt.label}: native ${attempt.fault} check failed`);
       res.writeHead(400).end();
     }
   });
@@ -193,10 +205,10 @@ export async function startTerminalBackend(tls: TLS, caller: string) {
   const address = `127.0.0.1:${bound.port}`;
   return {
     url: `https://${address}/v1/`, errors,
-    start(nativeBody: Body, key: string, reply: NativeReply) {
+    start(nativeBody: Body, key: string, reply: NativeReply, label = "direct control") {
       assert.equal(active, undefined, "overlapping native terminal attempts");
       const { promise, resolve } = Promise.withResolvers<{ elapsed: number; ended: boolean }>();
-      active = { reply, nativeBody, key, requests: 0, started: 0, listenerClosed: promise, closed: resolve };
+      active = { reply, nativeBody, key, requests: 0, started: 0, listenerClosed: promise, closed: resolve, label };
       return active;
     },
     stop() { active = undefined; },
@@ -213,9 +225,12 @@ function summarize(capture: TerminalCapture, exchange: Exchange) {
   exchange.status = capture.status;
   exchange.sdk = capture.sdk.kind;
   exchange.wireEnd = capture.wireEnd;
-  exchange.wireTerminals = capture.media === typeSSE
-    ? terminalEvents(capture.wire, true).flatMap(event => terminalTypes.some(type => type === event.type) ? [event.type] : [])
-    : [];
+  const events = capture.media?.split(";", 1)[0] === typeSSE ? terminalEvents(capture.wire, true) : [];
+  exchange.wireTerminals = events.flatMap(event => terminalTypes.some(type => type === event.type) ? [event.type] : []);
+  const last = events.at(-1);
+  if (capture.sdk.kind === "http-error" || capture.sdk.kind === "stream-error") exchange.errorCode = capture.sdk.code;
+  else if (last?.type === "response.failed") exchange.errorCode = last.response.error?.code;
+  if (last?.type === "response.incomplete") exchange.incompleteReason = last.response.incomplete_details?.reason;
 }
 
 async function runTerminalGroup(options: TerminalOptions, backendModel: string, rows: () => Iterable<TerminalWorkload>) {
@@ -239,10 +254,11 @@ async function runTerminalGroup(options: TerminalOptions, backendModel: string, 
       const row: TerminalResult = { id, scenario, driver, source, sdkVersion: pins[driver], exchanges: [], errors: [] };
       report.rows.push(row);
       for (const side of sides) {
+        signal.throwIfAborted();
         const exchange: Exchange = { side, nativeRequests: 0, invoked: false, stage: "invocation" };
         row.exchanges.push(exchange);
         const isDirect = side === "direct";
-        const native = backend.start(body, isDirect ? directKey : key, reply);
+        const native = backend.start(body, isDirect ? directKey : key, reply, `${id}/${side}`);
         try {
           const started = Math.floor(Date.now() / 1000);
           const mode: TerminationMode = interruption === "cancel" ? "cancel" : "observe";
@@ -275,6 +291,7 @@ async function runTerminalGroup(options: TerminalOptions, backendModel: string, 
           row.errors.push(`${side}/${exchange.stage}: ${String(error)}`);
         } finally {
           exchange.nativeRequests = native.requests;
+          exchange.nativeFault = native.fault;
           backend.stop();
         }
       }
@@ -310,7 +327,7 @@ export async function runResponsesTerminals(options: TerminalOptions) {
       yield { ...row, body, interruption, reply: res => replyNative(res, scenario, quota.response), verify(capture, identity, side) {
         switch (scenario) {
           case "imported-quota":
-            return side === "direct" ? assertDirectQuota(capture, driver) : assertMountedQuota(capture, "You exceeded your current quota");
+            return side === "direct" ? assertDirectQuota(capture, driver, quota.response.toString("utf8")) : assertMountedQuota(capture, "You exceeded your current quota");
           case "incomplete-length":
           case "incomplete-content-filter":
             return assertMountedIncomplete(capture, driver, identity, { reason: scenario === "incomplete-length" ? "max_output_tokens" : "content_filter", text: partialText, usage });
@@ -320,9 +337,12 @@ export async function runResponsesTerminals(options: TerminalOptions) {
             return assertInterrupted(capture, driver, "deadline", partialText, identity);
           case "transport-truncated":
             if (side === "direct") return assertInterrupted(capture, driver, "transport", partialText);
-            return assertMountedFailed(capture, driver, identity, partialText, privateDiagnostic);
+            return assertMountedFailed(capture, driver, identity, partialText, privateDiagnostic, "premature", false);
+          case "native-failure-omitted":
+            assertMountedFailed(capture, driver, identity, partialText, privateDiagnostic, "premature", true);
+            return assert.throws(() => assertMountedFailed(capture, driver, identity, partialText, privateDiagnostic, "overload", true), /wrong normalized failure category/);
           case "late-failure":
-            return assertMountedFailed(capture, driver, identity, partialText, privateDiagnostic);
+            return assertMountedFailed(capture, driver, identity, partialText, privateDiagnostic, "overload", true);
         }
       } };
     }
@@ -341,7 +361,7 @@ export async function replayMountedIncomplete(options: TerminalOptions, audited:
     "expected the audited length-limited Responses request");
   const scenario = "responses-max-output-tokens";
   const result = await runTerminalGroup(options, request.model, () => responsesDrivers.map(driver => ({
-    id: `responses-terminal/${scenario}/${driver}`, scenario, driver, source: "recorded",
+    id: `responses-terminal/${scenario}/${driver}`, scenario, driver, source: "unclassified",
     body: request, sides: ["mounted"], reply: res => { res.writeHead(200, { "content-type": typeSSE }).end(fixture.responses[0]); },
     verify: (capture, identity) => assertMountedIncomplete(capture, driver, identity, expected),
   })));
