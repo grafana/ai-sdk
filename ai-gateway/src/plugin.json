@@ -68,6 +68,7 @@
       { "action": "serviceaccounts:create" },
       { "action": "serviceaccounts:read", "scope": "serviceaccounts:*" },
       { "action": "serviceaccounts:write", "scope": "serviceaccounts:*" },
+      { "action": "roles:read", "scope": "roles:*" },
       { "action": "users.roles:read", "scope": "users:*" },
       { "action": "users.roles:add", "scope": "permissions:type:delegate" },
       { "action": "plugins.app:access", "scope": "plugins:id:%PLUGIN_ID%" },

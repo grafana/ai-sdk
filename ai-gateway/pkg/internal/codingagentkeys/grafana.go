@@ -2,8 +2,6 @@ package codingagentkeys
 
 import (
 	"context"
-	"crypto/sha1"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/url"
@@ -150,6 +148,21 @@ func (g *grafanaClient) Roles(ctx context.Context, id int64) ([]string, error) {
 	return roles, nil
 }
 
+func (g *grafanaClient) ListRoleUIDs(ctx context.Context) (map[string]string, error) {
+	resp, err := g.api.AccessControl.ListRoles(access_control.NewListRolesParamsWithContext(ctx).
+		WithIncludeHidden(new(true)))
+	if err != nil {
+		return nil, err
+	}
+	uids := make(map[string]string, len(resp.GetPayload()))
+	for _, role := range resp.GetPayload() {
+		if role != nil && role.Name != nil && role.UID != nil {
+			uids[*role.Name] = *role.UID
+		}
+	}
+	return uids, nil
+}
+
 func (g *grafanaClient) AddRole(ctx context.Context, id int64, uid string) error {
 	_, err := g.api.AccessControl.AddUserRoleWithParams(access_control.NewAddUserRoleParamsWithContext(ctx).
 		WithUserID(id).WithBody(&models.AddUserRoleCommand{RoleUID: uid}))
@@ -197,10 +210,4 @@ func (g *grafanaClient) DeleteToken(ctx context.Context, id, tokenID int64) erro
 func isStatus(err error, code int) bool {
 	var status interface{ IsCode(int) bool }
 	return errors.As(err, &status) && status.IsCode(code)
-}
-
-func roleUID(role string) string {
-	digest := sha1.Sum([]byte(role))
-	prefix, _, _ := strings.Cut(role, ":")
-	return prefix + "_" + base64.RawURLEncoding.EncodeToString(digest[:])
 }

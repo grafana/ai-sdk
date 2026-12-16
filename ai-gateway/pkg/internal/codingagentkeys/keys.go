@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -32,6 +33,7 @@ type Grafana interface {
 	FindAccount(context.Context, string) (Account, error)
 	CreateAccount(context.Context, string) (Account, error)
 	Roles(context.Context, int64) ([]string, error)
+	ListRoleUIDs(context.Context) (map[string]string, error)
 	AddRole(context.Context, int64, string) error
 	Tokens(context.Context, int64) ([]Token, error)
 	CreateToken(context.Context, int64, string) (string, error)
@@ -108,15 +110,41 @@ func (s *Service) account(ctx context.Context, namespace, uid string, create boo
 		}
 	}
 	if create {
-		for i, role := range s.roles {
-			if !slices.Contains(roles, role) {
-				if err := api.AddRole(ctx, account.ID, roleUID(role)); err != nil {
-					return nil, Account{}, atStep([2]string{"add_model_invoker_role", "add_app_access_role"}[i], err)
-				}
-			}
+		if err := s.addMissingRoles(ctx, api, account.ID, roles); err != nil {
+			return nil, Account{}, err
 		}
 	}
 	return api, account, nil
+}
+
+func (s *Service) addMissingRoles(ctx context.Context, api Grafana, accountID int64, assigned []string) error {
+	var available map[string]string
+	var missingUIDs [len(s.roles)]string
+	for i, role := range s.roles {
+		if slices.Contains(assigned, role) {
+			continue
+		}
+		if available == nil {
+			var err error
+			available, err = api.ListRoleUIDs(ctx)
+			if err != nil {
+				return atStep("resolve_role_uids", err)
+			}
+		}
+		uid := available[role]
+		if uid == "" {
+			return atStep("resolve_role_uids", fmt.Errorf("%w: no UID for required role %q", errGrafanaResponse, role))
+		}
+		missingUIDs[i] = uid
+	}
+	for i, uid := range missingUIDs {
+		if uid != "" {
+			if err := api.AddRole(ctx, accountID, uid); err != nil {
+				return atStep([2]string{"add_model_invoker_role", "add_app_access_role"}[i], err)
+			}
+		}
+	}
+	return nil
 }
 
 // View returns the newest unexpired, unrevoked key, or nil if none exists.
