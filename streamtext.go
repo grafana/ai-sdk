@@ -475,8 +475,12 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		cancelOnSourceTimeout = func() { transforms.sourceGate.Do(opCancel) }
 		defer transforms.cancelHooks()
 		defer func() {
-			if r.transforms != nil && transforms.stopped && !transforms.flushed {
-				r.endBeforeStep(ctx, cfg)
+			if r.transforms != nil {
+				if streamCtx.Err() != nil {
+					r.abort(ctx, cfg, nil)
+				} else if transforms.stopped && !transforms.flushed {
+					r.endBeforeStep(ctx, cfg)
+				}
 			}
 			r.transforms = nil
 			if streamCtx.Err() != nil {
@@ -684,7 +688,9 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		}
 
 		if maxOutputTokens != nil && *maxOutputTokens < 1 {
-			r.emitError(errors.New("aisdk: maxOutputTokens must be >= 1"), cfg.onError)
+			err := errors.New("aisdk: maxOutputTokens must be >= 1")
+			r.recordStreamError(err)
+			r.emitError(err, cfg.onError)
 			return
 		}
 
@@ -798,7 +804,6 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 			return
 		}
 		if transformStopped && !completed && len(r.steps) == 0 {
-			r.recordStreamError(ErrNoOutputGenerated)
 			return
 		}
 
@@ -860,62 +865,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 
 		interrupted := step.FinishReason.Unified == provider.FinishReasonInterrupted
 		if transformStopped || interrupted || outcome.toolChoiceViolated || !hasClientToolCalls || stopped || hasUnresolvedClientToolCalls {
-			if cfg.output != nil && (cfg.parseOutputOnAllFinishes || recorded.FinishReason.Unified == provider.FinishReasonStop ||
-				(recorded.FinishReason.Unified != provider.FinishReasonToolCalls && recorded.Text != "")) {
-				outputVal, outputErr := cfg.output.ParseComplete(recorded.Text)
-				if outputErr != nil && cfg.repairText != nil && errors.Is(outputErr, ErrNoObjectGenerated) && errors.Is(outputErr, ErrInvalidOutputText) {
-					repaired, accepted, repairErr := cfg.repairText(recorded.Text, outputErr)
-					switch {
-					case repairErr != nil:
-						outputErr = repairErr
-					case accepted:
-						outputVal, outputErr = cfg.output.ParseComplete(repaired)
-					}
-				}
-				r.mu.Lock()
-				r.outputValue = outputVal
-				r.outputErr = outputErr
-				r.mu.Unlock()
-			}
-
-			var finish StreamFinish
-			if transforms == nil {
-				r.totalUsage = aggregateUsage(r.steps)
-				usage := r.totalUsage
-				finish = StreamFinish{FinishReason: recorded.FinishReason, TotalUsage: &usage}
-			} else {
-				sourceUsage := transforms.sourceUsage
-				finish := StreamFinish{FinishReason: step.FinishReason, TotalUsage: &sourceUsage}
-				r.transformedFinish = transforms.finish(finish)
-				if r.transformedFinish == nil {
-					if transforms.ctx.Err() != nil {
-						r.abort(ctx, cfg, nil)
-						return
-					}
-					if transforms.err != nil {
-						return
-					}
-					usage := aggregateUsage(nil)
-					r.transformedFinish = &StreamFinish{FinishReason: provider.FinishReason{Unified: provider.FinishReasonOther}, TotalUsage: &usage}
-				}
-				r.totalUsage = *r.transformedFinish.TotalUsage
-				if transforms.finishPart != nil && cfg.onChunk != nil {
-					cfg.onChunk(OnChunkState{Chunk: *transforms.finishPart})
-					if transforms.ctx.Err() != nil {
-						r.transformedFinish = nil
-						r.abort(ctx, cfg, nil)
-						return
-					}
-				}
-			}
-			if cfg.onFinish != nil {
-				cfg.onFinish(r.finishState())
-			}
-			if transforms == nil {
-				r.emit(finish)
-			} else if transforms.finishPart != nil {
-				r.publish(*transforms.finishPart)
-			}
+			r.finishRun(ctx, cfg, recorded, step.FinishReason)
 			return
 		}
 
@@ -932,13 +882,70 @@ func (r *StreamTextResult) endBeforeStep(ctx context.Context, cfg *streamConfig)
 	if p.stopped && p.ctx.Err() == nil {
 		p.flush()
 		if p.ctx.Err() == nil {
-			if p.err == nil {
-				r.recordStreamError(ErrNoOutputGenerated)
+			if p.err == nil && r.lastStep != nil {
+				r.finishRun(ctx, cfg, *r.lastStep, provider.FinishReason{})
 			}
 			return
 		}
 	}
 	r.abort(ctx, cfg, nil)
+}
+
+func (r *StreamTextResult) finishRun(ctx context.Context, cfg *streamConfig, recorded StepResult, sourceReason provider.FinishReason) {
+	if cfg.output != nil && (cfg.parseOutputOnAllFinishes || recorded.FinishReason.Unified == provider.FinishReasonStop ||
+		(recorded.FinishReason.Unified != provider.FinishReasonToolCalls && recorded.Text != "")) {
+		outputVal, outputErr := cfg.output.ParseComplete(recorded.Text)
+		if outputErr != nil && cfg.repairText != nil && errors.Is(outputErr, ErrNoObjectGenerated) && errors.Is(outputErr, ErrInvalidOutputText) {
+			repaired, accepted, repairErr := cfg.repairText(recorded.Text, outputErr)
+			switch {
+			case repairErr != nil:
+				outputErr = repairErr
+			case accepted:
+				outputVal, outputErr = cfg.output.ParseComplete(repaired)
+			}
+		}
+		r.mu.Lock()
+		r.outputValue = outputVal
+		r.outputErr = outputErr
+		r.mu.Unlock()
+	}
+
+	var finish *StreamFinish
+	if p := r.transforms; p != nil {
+		sourceUsage := p.sourceUsage
+		finish = p.finish(StreamFinish{FinishReason: sourceReason, TotalUsage: &sourceUsage})
+		if p.ctx.Err() != nil {
+			r.abort(ctx, cfg, nil)
+			return
+		}
+		if p.err != nil {
+			return
+		}
+		if finish != nil && cfg.onChunk != nil {
+			cfg.onChunk(OnChunkState{Chunk: *finish})
+			if p.ctx.Err() != nil {
+				r.abort(ctx, cfg, nil)
+				return
+			}
+		}
+		r.transformedFinish = finish
+		if finish == nil {
+			usage := aggregateUsage(nil)
+			r.transformedFinish = &StreamFinish{FinishReason: provider.FinishReason{Unified: provider.FinishReasonOther}, TotalUsage: &usage}
+		}
+		r.totalUsage = *r.transformedFinish.TotalUsage
+		r.transforms = nil
+	} else {
+		r.totalUsage = aggregateUsage(r.steps)
+		usage := r.totalUsage
+		finish = &StreamFinish{FinishReason: recorded.FinishReason, TotalUsage: &usage}
+	}
+	if cfg.onFinish != nil {
+		cfg.onFinish(r.finishState())
+	}
+	if finish != nil {
+		r.publish(*finish)
+	}
 }
 
 func (r *StreamTextResult) recordStep(cfg *streamConfig, step StepResult) {
