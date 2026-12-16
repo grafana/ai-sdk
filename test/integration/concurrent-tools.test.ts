@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, it, expect } from "vitest";
 import { parseJsonEventStream, type ParseResult } from "@ai-sdk/provider-utils";
-import { uiMessageChunkSchema, type UIMessageChunk } from "ai";
+import { readUIMessageStream, simulateReadableStream, uiMessageChunkSchema, type UIMessage, type UIMessageChunk } from "ai";
 import { fetchScenario } from "./helpers.js";
 
 // Long enough that a result emitted on completion always arrives, and short
@@ -26,6 +26,37 @@ function outputFor(chunks: UIMessageChunk[], toolCallId: string): UIMessageChunk
 }
 
 describe("concurrent tool execution", () => {
+  it("streams and assembles sequential tool outputs in model-call order", async () => {
+    const gate = randomUUID();
+    const controller = new AbortController();
+    try {
+      const response = await fetchScenario(`concurrent-tools?gate=${gate}&sequential=true`, { signal: controller.signal });
+      expect(response.status).toBe(200);
+      const chunks: UIMessageChunk[] = [];
+      for await (const parsed of parseJsonEventStream({ stream: response.body!, schema: uiMessageChunkSchema })) {
+        if (!parsed.success) throw parsed.error;
+        chunks.push(parsed.value);
+        if (parsed.value.type === "tool-input-available" && parsed.value.toolCallId === "fast-1") {
+          expect((await fetchScenario(`concurrent-tools-release?gate=${gate}`)).status).toBe(204);
+        }
+      }
+      expect(chunks.filter(chunk => chunk.type === "tool-output-available")).toEqual([
+        { type: "tool-output-available", toolCallId: "slow-1", output: { tool: "slow" } },
+        { type: "tool-output-available", toolCallId: "fast-1", output: { tool: "fast" } },
+      ]);
+      let message: UIMessage | undefined;
+      for await (const next of readUIMessageStream({ stream: simulateReadableStream({ chunks }), terminateOnError: true })) {
+        message = next;
+      }
+      expect(message?.parts.filter(part => part.type === "tool-slow" || part.type === "tool-fast")).toMatchObject([
+        { type: "tool-slow", toolCallId: "slow-1", state: "output-available", output: { tool: "slow" } },
+        { type: "tool-fast", toolCallId: "fast-1", state: "output-available", output: { tool: "fast" } },
+      ]);
+    } finally {
+      controller.abort();
+    }
+  });
+
   it("delivers a fast tool's output while a slow tool in the same step is still running", async () => {
     const gate = randomUUID();
     const res = await fetchScenario(`concurrent-tools?gate=${gate}`);

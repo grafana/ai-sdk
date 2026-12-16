@@ -267,4 +267,4 @@ platform's own format.
 
 ---
 
-[Prev: Use official OpenAI clients](openai-chat-completions.md) · [Docs index](../README.md) · [Next: Gateway architecture](../concepts/gateway-architecture.md)
+[Prev: Use the OpenAI Responses API](openai-responses.md) · [Docs index](../README.md) · [Next: Gateway architecture](../concepts/gateway-architecture.md)
