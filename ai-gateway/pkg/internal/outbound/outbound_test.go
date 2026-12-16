@@ -219,6 +219,65 @@ func TestBoundedTransport_DecompressedResponseBoundaries(t *testing.T) {
 	}
 }
 
+func TestBoundedTransport_TracksCurrentErrorResponseRead(t *testing.T) {
+	ctx, readError := TrackErrorResponseRead(t.Context())
+	otherCtx, otherReadError := TrackErrorResponseRead(t.Context())
+	const limit = 4
+	var body *trackedResponseBody
+	transport := &boundedTransport{limit: limit, base: responseTransport(func(r *http.Request) (*http.Response, error) {
+		status := http.StatusBadGateway
+		payload := "12345"
+		if r.URL.Path == "/exact" {
+			payload = "1234"
+		}
+		if r.URL.Path == "/success" {
+			status = http.StatusOK
+		}
+		body = &trackedResponseBody{Reader: strings.NewReader(payload)}
+		return &http.Response{StatusCode: status, Body: body}, nil
+	})}
+	read := func(ctx context.Context, path string) (string, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://fixture.invalid"+path, nil)
+		require.NoError(t, err)
+		res, err := transport.RoundTrip(req)
+		require.NoError(t, err)
+		assert.False(t, body.closed)
+		raw, err := io.ReadAll(res.Body)
+		assert.Equal(t, errors.Is(err, ErrResponseTooLarge), body.closed)
+		require.NoError(t, res.Body.Close())
+		return string(raw), err
+	}
+
+	raw, err := read(ctx, "/overflow")
+	require.ErrorIs(t, err, ErrResponseTooLarge)
+	assert.Equal(t, "1234", raw)
+	require.ErrorIs(t, readError(), ErrResponseTooLarge)
+	require.NoError(t, otherReadError())
+
+	raw, err = read(ctx, "/exact")
+	require.NoError(t, err)
+	assert.Equal(t, "1234", raw)
+	require.NoError(t, readError())
+
+	_, err = read(otherCtx, "/success")
+	require.ErrorIs(t, err, ErrResponseTooLarge)
+	require.NoError(t, otherReadError())
+}
+
+type responseTransport func(*http.Request) (*http.Response, error)
+
+func (rt responseTransport) RoundTrip(req *http.Request) (*http.Response, error) { return rt(req) }
+
+type trackedResponseBody struct {
+	*strings.Reader
+	closed bool
+}
+
+func (body *trackedResponseBody) Close() error {
+	body.closed = true
+	return nil
+}
+
 func TestBoundedTransport_CountsDecompressedBytes(t *testing.T) {
 	const limit = 64 << 10
 	payload := strings.Repeat("a", limit+1)
