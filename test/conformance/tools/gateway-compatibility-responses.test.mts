@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -444,7 +444,7 @@ test("a different-tree terminal checkout requires exact signed GitHub and canoni
   const fixture = gitFixture(t, true);
   const sourceOnly = mkdtempSync(join(tmpdir(), "responses-ci-source-only-"));
   t.after(() => rmSync(sourceOnly, { recursive: true, force: true }));
-  execFileSync("git", ["clone", "--quiet", "--no-local", "--no-checkout", fixture.repo, sourceOnly]);
+  cpSync(fixture.repo, sourceOnly, { recursive: true });
   fixture.file("mise.local.toml", "other reviewed execution inputs");
   const tested = fixture.commit("different checkout tree");
   const producers = { [responsesProducerFingerprint(fixture.repo, tested.revision)]: "terminals" as const };
