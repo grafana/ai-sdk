@@ -1,23 +1,29 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { startMountedChatRead } from "./gateway-agent-chat-read-host.mts";
 import { chatReadDone, chatReadPassed, chatReadPrompt, createChatReadWorkspace } from "./gateway-agent-chat-read.mts";
+import { openCodeReadModel, openCodeReadTool, openCodeWrongMarkerControl } from "./gateway-agent-opencode.mts";
 import { piReadModel, piReadTool } from "./gateway-agent-pi.mts";
 import { command } from "./gateway-command.mts";
 
 const gateway = resolve(import.meta.dirname, "../../../ai-gateway");
 
-test("scripted HTTP controls on the mounted catalog (no Pi invocation)", { timeout: 360_000 }, async t => {
+test("scripted HTTP controls on the mounted catalog (no coding-agent invocation)", { timeout: 360_000 }, async t => {
   const binaries = mkdtempSync(join(tmpdir(), "gateway-agent-host-"));
   t.after(() => rmSync(binaries, { recursive: true, force: true }));
   await command("env", ["GOPROXY=off", "GOSUMDB=off", "bash", "scripts/build-command-contract.sh", binaries], { cwd: gateway, timeout: 300_000 });
-  for (const control of ["success", "marker-mismatch", "call-id-mismatch", "orphan-id"] as const) await t.test(control, async t => {
+  for (const control of ["success", "marker-mismatch", "call-id-mismatch", "orphan-id", "controlled-marker-mismatch"] as const) await t.test(control, async t => {
     const workspace = createChatReadWorkspace();
-    const tool = piReadTool(workspace.file);
-    const mounted = await startMountedChatRead({ binaries, gateway, publicModel: piReadModel, marker: workspace.marker, tool, signal: AbortSignal.timeout(30_000) })
+    const controlled = control === "controlled-marker-mismatch";
+    const tool = controlled ? openCodeReadTool : piReadTool(workspace.file);
+    const publicModel = controlled ? openCodeReadModel : piReadModel;
+    const marker = controlled ? `gateway_marker_${randomUUID().replaceAll("-", "")}` : workspace.marker;
+    const wrongMarker = controlled ? openCodeWrongMarkerControl(workspace.marker) : undefined;
+    const mounted = await startMountedChatRead({ binaries, gateway, publicModel, marker, tool, wrongMarker, signal: AbortSignal.timeout(30_000) })
       .catch(error => { workspace.close(); throw error; });
     let closing: Promise<void> | undefined;
     const close = () => closing ??= mounted.close();
@@ -27,7 +33,7 @@ test("scripted HTTP controls on the mounted catalog (no Pi invocation)", { timeo
     const post = (messages: unknown[]) => fetch(mounted.baseURL + "/chat/completions", {
       method: "POST", signal: AbortSignal.timeout(15_000), redirect: "error",
       headers: { authorization: `Bearer ${mounted.token}`, "content-type": "application/json" },
-      body: JSON.stringify({ model: piReadModel, stream: true, tools, messages }),
+      body: JSON.stringify({ model: publicModel, stream: true, tools, messages }),
     });
     const offered = await post([user]);
     const firstBody = await offered.text();
@@ -44,7 +50,9 @@ test("scripted HTTP controls on the mounted catalog (no Pi invocation)", { timeo
 
     const assistantID = control === "call-id-mismatch" ? "another_call" : ids[0];
     const resultID = control === "orphan-id" ? "orphan" : assistantID;
-    const content = control === "marker-mismatch" ? "incorrect_marker" : readFileSync(workspace.file, "utf8");
+    const fileContents = readFileSync(workspace.file, "utf8");
+    const content = controlled ? openCodeWrongMarkerControl(fileContents.trimEnd()).content :
+      control === "marker-mismatch" ? "incorrect_marker" : fileContents;
     const continuation = await post([user,
       { role: "assistant", content: null, tool_calls: [{ type: "function", id: assistantID, function: { name: tool.name, arguments: args } }] },
       { role: "tool", tool_call_id: resultID, content },

@@ -37,7 +37,9 @@ provider, SDK parity, or frontend wire behavior is changing.
   positive reply depends on seeing the marker from the file in the native
   tool result under the original call ID. A fresh wrong-marker control retains
   the original call ID but the native oracle rejects it before streaming. The
-  mounted HTTP rejection and CLI exit 1 must be observed independently.
+  control only qualifies when the seeded decoy arrives in the exact OpenCode Read
+  output, not when the expected marker is merely absent or echoed in metadata.
+  The mounted HTTP rejection and CLI exit 1 must be observed independently.
   OpenCode v2.5.1 can reconcile missed tool and text observations after
   emitting step finishes, so check those parts by their assistant message IDs.
   CLI JSONL and actual exit status complement native proof; they cannot replace it.

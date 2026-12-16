@@ -17,10 +17,11 @@ const nativePath = `/v1${chatPath}`;
 const catalogPath = /^\/apis\/aigateway\.ext\.grafana\.app\/v1alpha1\/namespaces\/[a-z0-9-]+\/modelcatalogs\/[a-z0-9-]+\/v1$/;
 
 export type ReadTool = { name: string; arguments: Record<string, string> };
-type ReadTurn = { marker: string; callID: string; tool: ReadTool };
+export type ChatReadMarkerControl = { marker: string; content: string };
+type ReadTurn = { marker: string; callID: string; tool: ReadTool; wrongMarker?: ChatReadMarkerControl };
 type JsonObject = Record<string, unknown>;
 type Issue = "route" | "credential" | "request-body" | "unexpected-turn" | "model-or-stream" | "task-history" |
-  "tool-advertisement" | "assistant-call" | "call-id-mismatch" | "marker-mismatch" | "mounted-transport";
+  "tool-advertisement" | "assistant-call" | "call-id-mismatch" | "marker-mismatch" | "controlled-marker-mismatch" | "mounted-transport";
 interface Evidence {
   requestCount: number;
   statuses: number[];
@@ -85,7 +86,7 @@ function toolAdvertised(body: JsonObject, tool: ReadTool) {
   return parameters?.type === "object" && Object.keys(tool.arguments).every(name => object(properties?.[name])?.type === "string");
 }
 
-export function verifyChatReadContinuation(body: JsonObject, { marker, callID, tool }: ReadTurn): Issue | undefined {
+export function verifyChatReadContinuation(body: JsonObject, { marker, callID, tool, wrongMarker }: ReadTurn): Issue | undefined {
   const [user, assistant, result, ...extra] = messages(body);
   if (!matchesPrompt(user) || assistant?.role !== "assistant" || result?.role !== "tool" || extra.length) return "task-history";
   const calls = assistant.tool_calls;
@@ -98,13 +99,21 @@ export function verifyChatReadContinuation(body: JsonObject, { marker, callID, t
     if (!isDeepStrictEqual(JSON.parse(fn.arguments), tool.arguments)) return "assistant-call";
   } catch { return "assistant-call"; }
   const all = body.messages as JsonObject[];
+  if (wrongMarker) {
+    const { content, ...metadata } = result;
+    const outside = JSON.stringify({ ...body, messages: all.map(message => message === result ? metadata : message) });
+    if (outside.includes(marker) || outside.includes(wrongMarker.marker)) return "task-history";
+    return content === wrongMarker.content ? "controlled-marker-mismatch" : "marker-mismatch";
+  }
   if (JSON.stringify(all.filter(message => message !== result)).includes(marker)) return "task-history";
   if (!textContent(result.content)?.match(/[a-zA-Z0-9_-]+/g)?.includes(marker)) return "marker-mismatch";
 }
 
-function initialIssue(body: JsonObject, marker: string, tool: ReadTool): Issue | undefined {
+function initialIssue(body: JsonObject, marker: string, tool: ReadTool, wrongMarker?: string): Issue | undefined {
   const initial = messages(body);
-  if (initial.length !== 1 || !matchesPrompt(initial[0]) || JSON.stringify(body).includes(marker)) return "task-history";
+  const encoded = JSON.stringify(body);
+  if (initial.length !== 1 || !matchesPrompt(initial[0]) || encoded.includes(marker) ||
+      (wrongMarker !== undefined && encoded.includes(wrongMarker))) return "task-history";
   if (!toolAdvertised(body, tool)) return "tool-advertisement";
 }
 
@@ -168,9 +177,15 @@ function stream(response: ServerResponse, model: string, turn: number, tool: Rea
     .map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n");
 }
 
-export async function startChatReadBackend({ key, model, marker, tool }: { key: string; model: string; marker: string; tool: ReadTool }) {
-  if (!/^gateway_marker_[a-f0-9]{32}$/.test(marker) || JSON.stringify({ model, tool }).includes(marker)) {
-    throw new Error("invalid or disclosed read marker");
+export async function startChatReadBackend({ key, model, marker, tool, wrongMarker }: {
+  key: string; model: string; marker: string; tool: ReadTool; wrongMarker?: ChatReadMarkerControl;
+}) {
+  const markerToken = /^gateway_marker_[a-f0-9]{32}$/;
+  const plan = JSON.stringify({ model, tool });
+  if (!markerToken.test(marker) || plan.includes(marker)) throw new Error("invalid or disclosed read marker");
+  if (wrongMarker && (!markerToken.test(wrongMarker.marker) || wrongMarker.marker === marker || plan.includes(wrongMarker.marker) ||
+      wrongMarker.content.includes(marker) || !wrongMarker.content.match(/[a-zA-Z0-9_-]+/g)?.includes(wrongMarker.marker))) {
+    throw new Error("invalid controlled read marker");
   }
   const callID = `call_read_${randomUUID().replaceAll("-", "")}`;
   const statuses: number[] = [];
@@ -193,11 +208,11 @@ export async function startChatReadBackend({ key, model, marker, tool }: { key: 
     if (!body) return refuse("request-body");
     if (body.model !== model || body.stream !== true) return refuse("model-or-stream");
     if (turn === 1) {
-      const issue = initialIssue(body, marker, tool);
+      const issue = initialIssue(body, marker, tool, wrongMarker?.marker);
       if (issue) return refuse(issue);
       offered = true;
     } else {
-      const issue = verifyChatReadContinuation(body, { marker, callID, tool });
+      const issue = verifyChatReadContinuation(body, { marker, callID, tool, wrongMarker });
       if (issue) return refuse(issue);
     }
     statuses.push(200);

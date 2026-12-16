@@ -479,10 +479,10 @@ not acquire or distribute the client.
 
 A qualifying run must see the original call ID and fresh file marker on the
 native tool result and a normal CLI exit. An independent wrong-marker run
-must reach the native checkpoint under its original call ID, receive a
-pre-stream rejection through Gateway, and fail at the CLI as expected. Offline
-profile tests and the shared mounted controls above cannot satisfy the stock
-client requirement.
+must send its seeded decoy as the stock Read output under its original call
+ID, receive a pre-stream rejection through Gateway, and fail at the CLI as
+expected. Offline profile tests and the shared mounted controls above cannot
+satisfy the stock client requirement.
 
 [opencode-release]: https://github.com/anomalyco/opencode/releases/tag/v2.5.1
 

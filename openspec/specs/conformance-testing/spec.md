@@ -1547,7 +1547,7 @@ a completed read.
 
 #### Scenario: Deliberate mismatch is rejected
 
-- **WHEN** a fresh negative attempt reads a different marker and continues under the original call ID
+- **WHEN** a fresh negative attempt reads a seeded decoy instead of the expected marker and continues under the original call ID
 - **THEN** the native checkpoint SHALL reject the continuation before opening a response stream and SHALL NOT produce a normal terminal reply
-- **AND** only independently observed rejection, not an arbitrary client failure or timeout, SHALL satisfy the negative control
+- **AND** the negative control SHALL qualify only if the native tool result contains the seeded decoy in the pinned OpenCode Read output, with neither marker present elsewhere in the request
 - **AND** the report SHALL retain no raw client output, credentials, workspace contents or session data

@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { chatReadCatalogURL, chatReadDone, chatReadFile, chatReadPassed, chatReadPrompt, type createChatReadWorkspace } from "./gateway-agent-chat-read.mts";
+import { chatReadCatalogURL, chatReadDone, chatReadFile, chatReadPassed, chatReadPrompt, type ChatReadMarkerControl, type createChatReadWorkspace } from "./gateway-agent-chat-read.mts";
 import type { Identity } from "./gateway-conformance-report.mts";
 
 export const openCodeRelease = {
@@ -25,6 +25,10 @@ export const openCodeReadModel = "opencode-read";
 export const openCodeReadTool = { name: "read", arguments: { path: chatReadFile } };
 const provider = "grafana-ai-gateway";
 const tokenEnv = "GRAFANA_AI_GATEWAY_TOKEN";
+
+export function openCodeWrongMarkerControl(marker: string): ChatReadMarkerControl {
+  return { marker, content: `Read file ${chatReadFile}, lines 1-1\n1: ${marker}` };
+}
 
 export function prepareOpenCodeRead(workspace: ReturnType<typeof createChatReadWorkspace>, baseURL: string, token: string) {
   chatReadCatalogURL(baseURL);
@@ -95,7 +99,8 @@ export function inspectOpenCodeResult(result: CLIResult, callID: string) {
     let event: Record<string, unknown> | undefined;
     try { event = record(JSON.parse(line)); }
     catch { return observation("invalid"); }
-    if (!event || typeof event.sessionID !== "string" || !event.sessionID || httpError) return observation("invalid");
+    if (!event || typeof event.timestamp !== "number" || !Number.isFinite(event.timestamp) ||
+        typeof event.sessionID !== "string" || !event.sessionID || httpError) return observation("invalid");
     sessionID ??= event.sessionID;
     if (event.sessionID !== sessionID) return observation("invalid");
     if (event.type === "error") {
@@ -152,6 +157,6 @@ export function openCodeReadEvidenceMatches(read: OpenCodeAttempt, wrongMarker: 
   return read.callID !== wrongMarker.callID &&
     chatReadPassed(read.ingress, read.native) && inspectOpenCodeResult(read.cli, read.callID).outcome === "completed" &&
     isDeepStrictEqual(wrongMarker.ingress, { requestCount: 2, statuses: [200, markerRejection], issues: [] }) &&
-    isDeepStrictEqual(wrongMarker.native, { requestCount: 2, statuses: [200, 400], issues: ["marker-mismatch"] }) &&
+    isDeepStrictEqual(wrongMarker.native, { requestCount: 2, statuses: [200, 400], issues: ["controlled-marker-mismatch"] }) &&
     inspectOpenCodeResult(wrongMarker.cli, wrongMarker.callID).outcome === "rejected";
 }

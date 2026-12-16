@@ -2,19 +2,19 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { request, type IncomingMessage } from "node:http";
 import { finished } from "node:stream/promises";
-import { startChatReadBackend, startChatReadIngress, type ReadTool } from "./gateway-agent-chat-read.mts";
+import { startChatReadBackend, startChatReadIngress, type ChatReadMarkerControl, type ReadTool } from "./gateway-agent-chat-read.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
 
 const catalogName = "agent-read";
 const nativeModel = "scripted-read";
 
-export async function startMountedChatRead({ binaries, gateway, publicModel, marker, tool, signal }: {
-  binaries: string; gateway: string; publicModel: string; marker: string; tool: ReadTool; signal: AbortSignal;
+export async function startMountedChatRead({ binaries, gateway, publicModel, marker, tool, signal, wrongMarker }: {
+  binaries: string; gateway: string; publicModel: string; marker: string; tool: ReadTool; signal: AbortSignal; wrongMarker?: ChatReadMarkerControl;
 }) {
   signal.throwIfAborted();
   const key = `scripted-${randomUUID()}`;
   const token = `glsa_${randomUUID()}`;
-  const native = await startChatReadBackend({ key, model: nativeModel, marker, tool });
+  const native = await startChatReadBackend({ key, model: nativeModel, marker, tool, wrongMarker });
   let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
   let ingress: Awaited<ReturnType<typeof startChatReadIngress>> | undefined;
   let mountStatus: number | undefined;

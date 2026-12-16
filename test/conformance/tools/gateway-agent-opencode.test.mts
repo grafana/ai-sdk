@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { chatReadDone, chatReadFile, chatReadPrompt, createChatReadWorkspace } from "./gateway-agent-chat-read.mts";
-import { inspectOpenCodeResult, openCodeReadEvidenceMatches, openCodeReadModel, openCodeReadRow, openCodeReadTool, openCodeRelease, prepareOpenCodeRead } from "./gateway-agent-opencode.mts";
+import { chatReadDone, chatReadFile, chatReadPrompt, createChatReadWorkspace, verifyChatReadContinuation } from "./gateway-agent-chat-read.mts";
+import { inspectOpenCodeResult, openCodeReadEvidenceMatches, openCodeReadModel, openCodeReadRow, openCodeReadTool, openCodeRelease, openCodeWrongMarkerControl, prepareOpenCodeRead } from "./gateway-agent-opencode.mts";
 
 const baseURL = "http://127.0.0.1:13001/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/default/modelcatalogs/agent-proof/v1";
 const token = "glsa_ephemeral-test-token";
@@ -94,11 +94,12 @@ test("OpenCode declines non-catalog endpoints and missing scoped tokens before s
 
 const callID = "call_read_marker";
 const sessionID = "ses_test";
+const timestamp = 1_700_000_000_000;
 const first = "msg_read";
 const second = "msg_reply";
 const partTypes = { step_start: "step-start", step_finish: "step-finish", tool_use: "tool", text: "text" };
 const event = (type: keyof typeof partTypes, messageID: string, fields: object = {}) => ({
-  type, sessionID, part: { type: partTypes[type], sessionID, messageID, ...fields },
+  type, sessionID, timestamp, part: { type: partTypes[type], sessionID, messageID, ...fields },
 });
 const begin = event("step_start", first);
 const read = event("tool_use", first, {
@@ -109,7 +110,7 @@ const continuation = event("step_start", second);
 const text = event("text", second, { text: "Read " });
 const tail = event("text", second, { text: "complete." });
 const done = event("step_finish", second, { reason: "stop" });
-const markerRejected = { type: "error", sessionID, error: { type: "provider.invalid-request", status: 424, message: "payload-not-in-report" } };
+const markerRejected = { type: "error", sessionID, timestamp, error: { type: "provider.invalid-request", status: 424, message: "payload-not-in-report" } };
 const attempt = [begin, read, toolFinish, continuation];
 const complete = [...attempt, text, tail, done];
 const denied = [...attempt, markerRejected];
@@ -143,6 +144,10 @@ test("OpenCode observations reject incomplete or contradictory CLI evidence", as
     "missing stop": run(complete.slice(0, -1)),
     "duplicate finish": run([...complete, done]),
     "contradictory part type": run([{ ...begin, part: { ...begin.part, type: "step-finish" } }, ...complete.slice(1)]),
+    "success with missing timestamp": run([...complete.slice(0, -1), { ...done, timestamp: undefined }]),
+    "success with string timestamp": run([...complete.slice(0, -1), { ...done, timestamp: "1700000000000" }]),
+    "error with missing timestamp": run([...attempt, { ...markerRejected, timestamp: undefined }], 1),
+    "error with string timestamp": run([...attempt, { ...markerRejected, timestamp: "1700000000000" }], 1),
     "wrong finish reason": run([...complete.slice(0, -1), event("step_finish", second, { reason: "length" })]),
     "wrong final text": run([...attempt, text, event("text", second, { text: "bogus." }), done]),
     "signal": { ...run(complete), signal: "SIGTERM" as const },
@@ -166,6 +171,29 @@ test("OpenCode observations reject incomplete or contradictory CLI evidence", as
   }
 });
 
+test("OpenCode negative requires the seeded decoy in the pinned native Read result", () => {
+  const marker = "gateway_marker_" + "1".repeat(32);
+  const decoy = "gateway_marker_" + "2".repeat(32);
+  const wrongMarker = openCodeWrongMarkerControl(decoy);
+  assert.equal(wrongMarker.content, `Read file note.txt, lines 1-1\n1: ${decoy}`);
+  const expected = { marker, callID, tool: openCodeReadTool, wrongMarker };
+  const user = { role: "user", content: chatReadPrompt };
+  const assistant = { role: "assistant", tool_calls: [{ type: "function", id: callID,
+    function: { name: openCodeReadTool.name, arguments: JSON.stringify(openCodeReadTool.arguments) },
+  }] };
+  const result = { role: "tool", tool_call_id: callID, content: wrongMarker.content };
+  const classify = (body: Record<string, unknown>) => verifyChatReadContinuation(body, expected);
+  assert.equal(classify({ messages: [user, assistant, result] }), "controlled-marker-mismatch");
+  for (const content of ["unrelated same-ID text", decoy, marker, wrongMarker.content + "\n" + marker]) {
+    assert.equal(classify({ messages: [user, assistant, { ...result, content }] }), "marker-mismatch");
+  }
+  assert.equal(classify({ messages: [user, assistant, { ...result, content: "unrelated", metadata: { decoy } }] }), "task-history");
+  assert.equal(classify({ messages: [{ ...user, content: chatReadPrompt + decoy }, assistant, result] }), "task-history");
+  assert.equal(classify({ messages: [{ role: "system", content: decoy }, user, assistant, result] }), "task-history");
+  const wrongCall = { ...assistant.tool_calls[0], id: "call_wrong" };
+  assert.equal(classify({ messages: [user, { ...assistant, tool_calls: [wrongCall] }, { ...result, tool_call_id: "call_wrong" }] }), "call-id-mismatch");
+});
+
 test("OpenCode evidence requires independent successful and wrong-marker Chat observations", async t => {
   type Attempt = Parameters<typeof openCodeReadEvidenceMatches>[0];
   const passes = { requestCount: 2, statuses: [200, 200], issues: [] };
@@ -175,12 +203,12 @@ test("OpenCode evidence requires independent successful and wrong-marker Chat ob
     callID: controlID,
     cli: run([begin, { ...read, part: { ...read.part, id: controlID } }, toolFinish, continuation, markerRejected], 1),
     ingress: { requestCount: 2, statuses: [200, 424], issues: [] },
-    native: { requestCount: 2, statuses: [200, 400], issues: ["marker-mismatch"] },
+    native: { requestCount: 2, statuses: [200, 400], issues: ["controlled-marker-mismatch"] },
   };
   assert.ok(openCodeReadEvidenceMatches(positive, control));
   const controls = {
     "local success without a native continuation": [{ ...positive, native: { ...passes, requestCount: 1 } }, control],
-    "local rejection without a native marker mismatch": [positive, { ...control, native: { ...control.native, issues: [] } }],
+    "unrelated text under the right ID cannot substitute for the decoy": [positive, { ...control, native: { ...control.native, issues: ["marker-mismatch"] } }],
     "orphan ID refused at ingress only": [positive, { ...control, ingress: { ...control.ingress, statuses: [200, 400] }, native: { requestCount: 1, statuses: [200], issues: [] } }],
     "native rejection with an unrelated CLI exit": [positive, { ...control, cli: run([], 1) }],
     "attempts reuse the same ID": [positive, { ...control, callID, cli: run(denied, 1) }],
