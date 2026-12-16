@@ -385,11 +385,12 @@ verifies the downloaded archive's digest, and binds the replay checkout and
 fixture bytes to the candidate. A PR's synthetic checkout must merge the
 candidate and have its tree. The report compares mounted SDK observations and
 native requests with the pinned expectations and shows the workflow conclusion
-separately from the replay result. The public-safe outputs contain the run and
-fixture links and the archive ID/digest, not diagnostic links, bodies,
-credentials, or logs. The
-source archive follows CI's retention policy; after expiration, generation may
-no longer be possible. Do not distribute downloaded diagnostics as the report.
+separately from the replay result. Markdown links to the run and fixture setup;
+JSON supplies the corresponding attempt, revision, and scenario identifiers.
+Both formats include the archive ID and digest when available, not diagnostic
+links, bodies, credentials, or logs. The source archive follows CI's retention
+policy; after expiration, generation may no longer be possible. Do not
+distribute downloaded diagnostics as the report.
 
 Version 1 admits recorded Chat Completions and Messages replay for the exact
 SDK pins, namespace routes, models and platform test host shown. This differs
