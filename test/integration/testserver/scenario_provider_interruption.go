@@ -20,7 +20,7 @@ func handleProviderInterruption(w http.ResponseWriter, r *http.Request) {
 		for _, event := range []string{
 			`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":""}}`,
 			`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_1","delta":"{\"city\":\"Paris\"}"}`,
-			`{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":"{\"city\":\"Paris\"}"}}`,
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","status":"completed","arguments":"{\"city\":\"Paris\"}"}}`,
 			`{"type":"response.output_item.added","output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}`,
 			`{"type":"response.output_text.delta","output_index":1,"content_index":0,"item_id":"msg_1","delta":"Partial answer"}`,
 		} {

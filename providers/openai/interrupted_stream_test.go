@@ -22,7 +22,7 @@ func TestDoStream_FinishOnClose(t *testing.T) {
 		`{"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"{\"city\":\"Paris\"}"}`,
 	}
 	const created = `{"type":"response.created","response":{"id":"resp_1","model":"gpt-4o","created_at":1,"status":"in_progress"}}`
-	const toolDone = `{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"weather","arguments":"{\"city\":\"Paris\"}"}}`
+	const toolDone = `{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"weather","status":"completed","arguments":"{\"city\":\"Paris\"}"}}`
 	for _, tc := range []struct {
 		name     string
 		output   []string
