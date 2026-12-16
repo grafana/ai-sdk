@@ -92,8 +92,8 @@ github.com/invopop/jsonschema v0.14.0 h1:MHQqLhvpNUZfw+hM3AZDYK7jxO8FZoQeQM77g8i
 github.com/invopop/jsonschema v0.14.0/go.mod h1:ygm6C2EaVNMBDPpaPlnOA2pFAxBnxGjFlMZABxm9n2I=
 github.com/modelcontextprotocol/go-sdk v1.3.1 h1:TfqtNKOIWN4Z1oqmPAiWDC2Jq7K9OdJaooe0teoXASI=
 github.com/modelcontextprotocol/go-sdk v1.3.1/go.mod h1:DgVX498dMD8UJlseK1S5i1T4tFz2fkBk4xogC3D15nw=
-github.com/openai/openai-go/v3 v3.111.0 h1:RIMqCxOABWIq2ht4QxVELHA/W3YfRGNtJYaRNdStwGI=
-github.com/openai/openai-go/v3 v3.111.0/go.mod h1:KCeYk1MPEj+nMO1zwjdhg04u7OUbBcsTXBKlbF45oHI=
+github.com/openai/openai-go/v4 v4.3.0 h1:h7Cs1FJBUuVFG6kchSZVfaxYVGsuWAZdWOyG+JApiFU=
+github.com/openai/openai-go/v4 v4.3.0/go.mod h1:ZsFaNUt6BnqZfy7eHg8j+PejAiWDRjWpNcJdUHmuEEw=
 github.com/patrickmn/go-cache v2.1.0+incompatible h1:HRMgzkcYKYpi3C8ajMPV8OFXaaRUnok+kx1WdO15EQc=
 github.com/patrickmn/go-cache v2.1.0+incompatible/go.mod h1:3Qf8kWWT7OJRJbdiICTKqZju1ZixQ/KpMGzzAfe6+WQ=
 github.com/pb33f/go-yaml v0.2.0 h1:t9fYMVk2BGlBIu6L07gryB+gOWt8rjEJO7e/jdBSqCo=

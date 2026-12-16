@@ -104,11 +104,15 @@ func handleConcurrentTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result := aisdk.StreamText(r.Context(), &concurrentToolsModel{},
+	opts := []aisdk.StreamOption{
 		aisdk.WithModelMessages(provider.UserText("Run both tools.")),
 		aisdk.WithTools(aisdk.ToolSet{"fast": fast, "slow": slow}),
 		aisdk.WithStopWhen(aisdk.StepCountIs(2)),
-	)
+	}
+	if r.URL.Query().Get("sequential") == "true" {
+		opts = append(opts, aisdk.WithToolCallConcurrency(1))
+	}
+	result := aisdk.StreamText(r.Context(), &concurrentToolsModel{}, opts...)
 	if err := aisdk.WriteUIMessageStream(w, result); err != nil && r.Context().Err() == nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}

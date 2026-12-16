@@ -1,19 +1,19 @@
 upstream:
   repository: https://github.com/vercel/ai
-  commit: 768cd3ac4d4940cfe989a32d48dd3701d2ab835e
+  commit: 5d87b5fc94f9fb35bb86dd8889ae6727b85759d8
   packageSource: npm
-  verifiedAt: 2026-12-08
+  verifiedAt: 2026-12-14
 packages:
-  ai: 7.1.1
-  "@ai-sdk/anthropic": 4.0.115
-  "@ai-sdk/amazon-bedrock": 5.0.155
-  "@ai-sdk/gateway": 4.0.163
-  "@ai-sdk/google-vertex": 5.0.155
-  "@ai-sdk/openai": 4.0.130
-  "@ai-sdk/openai-compatible": 3.0.100
+  ai: 7.1.4
+  "@ai-sdk/anthropic": 4.0.119
+  "@ai-sdk/amazon-bedrock": 5.0.160
+  "@ai-sdk/gateway": 4.0.166
+  "@ai-sdk/google-vertex": 5.0.160
+  "@ai-sdk/openai": 4.0.133
+  "@ai-sdk/openai-compatible": 3.0.104
   "@ai-sdk/provider": 4.0.40
-  "@ai-sdk/provider-utils": 5.0.88
-  "@ai-sdk/react": 4.0.196
+  "@ai-sdk/provider-utils": 5.0.91
+  "@ai-sdk/react": 4.0.200
 verification:
   status: enforced
   conformanceScope: full
@@ -316,6 +316,14 @@ knownGaps:
       validation. Completed tool-choice violations therefore bypass new local
       approvals and execution; already streamed provider events and prior-message
       approvals keep their existing handling.
+  - id: local-approval-revalidation-order
+    surface: core-streamtext
+    status: gap
+    description: For resumed local approvals, upstream sorts approved responses
+      into model-call order before revalidating them. Go revalidates in response
+      order so a stateful approval policy cannot change which tools it authorizes
+      when adopting the scheduler. Only executable calls that pass revalidation
+      are sorted into model-call order.
   - id: mantle-luna-reasoning-summary
     surface: provider-openai
     status: intentional-deviation

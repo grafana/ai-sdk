@@ -24,6 +24,7 @@ import (
 	anthropicmessages "github.com/grafana/ai-sdk/ai-gateway/anthropic/messages"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/ai-gateway/openai/chatcompletions"
+	"github.com/grafana/ai-sdk/ai-gateway/openai/responses"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension/tenanttype"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
@@ -34,6 +35,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/extensionhost"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/manifestdata"
 	modelcatalogv1alpha1 "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/modelcatalog/v1alpha1"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/nativemodel"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/service"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/stackcatalog"
@@ -137,7 +139,7 @@ func New(options Options) (*Gateway, error) {
 	if err := plan.ResolveSecrets(lookupEnv); err != nil {
 		return nil, err
 	}
-	keyIssuer := newCodingAgentIssuer(settings.Access.Mode, lookupEnv)
+	keyIssuer := newCodingAgentIssuer(settings.Access.Mode, lookupEnv, options.Logger)
 	sinks, err := newSinks(settings, options, agentSecret, plan, keyIssuer)
 	if err != nil {
 		return nil, err
@@ -186,7 +188,11 @@ func validateProviderEndpoints(file config.File) error {
 		if err != nil {
 			return fmt.Errorf("gateway: validating provider %q endpoint: %w", name, err)
 		}
-		provider.BaseURL = parsed.String()
+		endpoint := parsed.String()
+		if err := nativemodel.ValidateEndpointScheme(provider.Type, endpoint); err != nil {
+			return fmt.Errorf("gateway: providers.%s.baseURL %w", name, err)
+		}
+		provider.BaseURL = endpoint
 		file.Providers[name] = provider
 	}
 	return nil
@@ -295,6 +301,10 @@ func newRouteHandler(providerLifetime context.Context, settings config.Settings,
 	if err != nil {
 		return nil, err
 	}
+	openAIResponses, err := responses.New(runtime)
+	if err != nil {
+		return nil, err
+	}
 	messages, err := anthropicmessages.New(runtime)
 	if err != nil {
 		return nil, err
@@ -307,7 +317,7 @@ func newRouteHandler(providerLifetime context.Context, settings config.Settings,
 	if err != nil {
 		return nil, err
 	}
-	routes := productionRoutes(discoveryHandler, language, chat, messages, catalogHealth(listings), catalogAvailableModels(listings), anthropicModels)
+	routes := productionRoutes(discoveryHandler, language, chat, messages, openAIResponses, catalogHealth(listings), catalogAvailableModels(listings), anthropicModels)
 	return newHandler(settings.Access, sinks.telemetry, append(routes, codingAgentKeyRoutes(keysHandler)...))
 }
 

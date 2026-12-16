@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 )
 
 const (

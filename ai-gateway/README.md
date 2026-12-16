@@ -401,6 +401,12 @@ endpoints the operator lists:
 custom_endpoints = https://llm.corp.example/v1, https://eu.anthropic-proxy.example
 ```
 
+Native OpenAI (`type: openai`) requires HTTPS, even if an HTTP URL matches
+the list or points to loopback. Before upgrading, migrate native OpenAI endpoints
+in the operator catalog, saved catalogs and BYOK requests to HTTPS with a
+certificate trusted by the Gateway. Update the allowlist for saved catalogs and
+BYOK. Other providers retain their existing endpoint rules.
+
 - An endpoint matches an entry with the same scheme, host and port, and the
   same path or one below it: `https://llm.corp.example/v1/team` matches the
   first entry; `.../v10`, `http://...` and `...:8443/v1` don't. There are no
@@ -433,6 +439,9 @@ for example
 - For an [OpenAI client](../docs/guides/openai-chat-completions.md), append
   `/v1` to the catalog base URL so the SDK calls
   `POST .../modelcatalogs/{name}/v1/chat/completions`.
+- For a [Responses API client](../docs/guides/openai-responses.md), append `/v1`
+  to the catalog base URL so the SDK calls
+  `POST .../modelcatalogs/{name}/v1/responses`, and send `store: false`.
 - For an [Anthropic client or Claude Code](../docs/guides/anthropic-messages.md),
   use the catalog URL as the base URL. The client calls
   `POST .../modelcatalogs/{name}/v1/messages`, and lists the catalog's models
@@ -524,9 +533,10 @@ user and gets the Gateway's `403 forbidden` error instead of Grafana's `401`.
 
 ### Request duration
 
-Grafana 13.4+ lets unary and streaming requests run past 60 seconds on six
-inference operations: `POST /language-model`, `POST /v1/chat/completions`, and
-`POST /v1/messages`, at namespace level and under `/modelcatalogs/{name}`.
+Grafana 13.4+ lets unary and streaming requests run past 60 seconds on eight
+inference operations: `POST /language-model`, `POST /v1/chat/completions`,
+`POST /v1/messages`, and `POST /v1/responses`, at namespace level and under
+`/modelcatalogs/{name}`.
 Older Grafana versions keep the 60-second route timeout for these operations.
 Other routes keep their existing host limits.
 

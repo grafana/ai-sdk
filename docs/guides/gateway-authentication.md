@@ -491,12 +491,13 @@ returns no key and revoking does nothing. Where issuance is unavailable, use
 a manually provisioned Grafana service account instead.
 
 In Cloud, the Gateway deployment must configure `grafana_com_api_url`
-(`GF_PLUGIN_GRAFANA_COM_API_URL`, HTTPS base URL including `/api`) and
-`grafana_com_api_token` (`GF_PLUGIN_GRAFANA_COM_API_TOKEN`, read-only instance
-lookup credential). The lookup must return an HTTPS stack URL. The Gateway
-also needs `GF_API_ACCESS_TOKEN_EXCHANGE_URL` and
-`GF_API_ACCESS_CAP_TOKEN` with exchange audience `grafana`. Without this
-configuration, key management returns `501 unsupported`.
+(`GF_PLUGIN_GRAFANA_COM_API_URL`, an HTTPS base URL or an in-cluster HTTP proxy
+URL, including `/api`) and `grafana_com_api_token`
+(`GF_PLUGIN_GRAFANA_COM_API_TOKEN`, read-only instance lookup credential).
+The lookup must return an HTTPS stack URL. The Gateway also needs
+`GF_API_ACCESS_TOKEN_EXCHANGE_URL` and `GF_API_ACCESS_CAP_TOKEN` with exchange
+audience `grafana`. Without this configuration, key management returns
+`501 unsupported`.
 
 The issuer needs unscoped `serviceaccounts:create`, plus
 `serviceaccounts:read` and `serviceaccounts:write` scoped to `serviceaccounts:*`, `users.roles:read` on
@@ -539,7 +540,7 @@ that discovery is unsupported with your own key.
 | `403` Gateway permission error on a self-hosted namespace route | A service or app calls without a user or service account. Call on behalf of a user instead. |
 | `400` unsupported gateway control | You sent your own provider key in `providerOptions.gateway.byok` to a Gateway that uses its configured provider accounts, such as a self-hosted Gateway or a stored model catalog, or you sent a control other than `models`, `order` and `only`. The message lists `byok` as supported, but only Gateways that accept request credentials take it. |
 | `429 Too Many Requests` from Grafana with `received message larger than max` | The request body is over Grafana's 16 MiB limit. Retrying sends the same body, so make it smaller. |
-| Request ends after 60 seconds | Older Grafana versions apply a 60-second route timeout even to streams. On Grafana 13.4+, the [six inference operations](../../ai-gateway/README.md#request-duration) can run longer in either mode, up to the Gateway's `inference_request_budget`. Check for shorter client or proxy limits; a Grafana or proxy restart can also interrupt the request. |
+| Request ends after 60 seconds | Older Grafana versions apply a 60-second route timeout even to streams. On Grafana 13.4+, the [eight inference operations](../../ai-gateway/README.md#request-duration) can run longer in either mode, up to the Gateway's `inference_request_budget`. Check for shorter client or proxy limits; a Grafana or proxy restart can also interrupt the request. |
 
 Grafana answers some of these before the request reaches the Gateway, in its own
 error format rather than a Gateway error. The Go client reports them as
