@@ -63,6 +63,28 @@ describe("post-orchestration stream transforms", () => {
     expect(parts).toEqual([{ type: "step-start" }, { type: "text", state: "streaming", text: "checking " }]);
   });
 
+  it("emits only an abort after a setup error hook cancels the caller", async () => {
+    const response = await fetchScenario("stream-transform-setup-abort");
+    expect(response.status).toBe(200);
+    const { chunks, parts } = await assemble(response.body!);
+    expect(chunks).toEqual([
+      expect.objectContaining({ type: "start" }),
+      { type: "abort", reason: "setup canceled by transform" },
+    ]);
+    expect(parts ?? []).toEqual([]);
+  });
+
+  it("assembles the prior tool step when a continuation stops during setup", async () => {
+    const response = await fetchScenario("stream-transform-continuation-stop");
+    expect(response.status).toBe(200);
+    const { chunks, parts } = await assemble(response.body!);
+    expect(chunks.map(c => c.type)).toEqual(["start", "start-step", "tool-input-available", "tool-output-available", "finish-step"]);
+    expect(parts).toEqual([
+      { type: "step-start" },
+      expect.objectContaining({ type: "tool-lookup", toolCallId: "local-1", state: "output-available", output: { status: "done" } }),
+    ]);
+  });
+
   it("assembles the same content with the registered TypeScript SDK", async () => {
     const tools = {
       lookup: tool({ inputSchema: jsonSchema({ type: "object" }), execute: () => ({ status: "secret" }) }),

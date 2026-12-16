@@ -97,7 +97,7 @@ result := aisdk.StreamText(r.Context(), model,
 Custom transforms run in order. Keep text and step boundaries intact, and emit
 buffered step content before its finish-step part. To end a stream early, request
 stop from the hook: pending source work is canceled and buffered output can still
-flush. To return a completed step, the hook must emit its remaining boundaries;
+flush. To finish an open step, the hook must emit its remaining boundaries;
 stop alone ends intake, not the step. Caller cancellation and transform errors do
 not flush. Hooks run inline; respect their context and keep the emitter local to
 the hook.

@@ -179,46 +179,63 @@ func TestStreamText_TransformEarlyTermination(t *testing.T) {
 }
 
 func TestStreamText_TransformStopsOnContinuationSetupFailure(t *testing.T) {
-	model := &mockModel{}
-	model.streamFunc = func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
-		if model.callCount == 1 {
-			return &provider.StreamResult{Stream: toolCallStreamParts("echo", `{}`)}, nil
-		}
-		return nil, errors.New("continuation setup failed")
-	}
-	tools := ToolSet{"echo": {Execute: func(context.Context, json.RawMessage, ToolExecutionOptions) (json.RawMessage, error) {
-		return json.RawMessage(`"done"`), nil
-	}}}
-	var finishes int
-	var flushed bool
-	result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("hi")),
-		WithMaxRetries(0), WithStopWhen(StepCountIs(2)), WithTools(tools),
-		OnFinish(func(s OnFinishState) {
-			finishes++
-			assert.Equal(t, provider.FinishReasonToolCalls, s.FinishReason.Unified)
-		}),
-		WithStreamTransforms(func(opts StreamTextTransformOptions) StreamTextTransformer {
-			return StreamTextTransformer{
-				Transform: func(_ context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
-					if _, ok := part.(StreamError); ok {
-						opts.StopStream()
-					} else {
-						emit(part)
-					}
-					return nil
-				},
-				Flush: func(context.Context, func(TextStreamPart)) error { flushed = true; return nil },
+	for _, tc := range []struct {
+		name         string
+		invalidLimit bool
+		modelCalls   int
+	}{
+		{name: "provider setup", modelCalls: 2},
+		{name: "prepare step output limit", invalidLimit: true, modelCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := &mockModel{}
+			model.streamFunc = func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+				if model.callCount == 1 {
+					return &provider.StreamResult{Stream: toolCallStreamParts("echo", `{}`)}, nil
+				}
+				return nil, errors.New("continuation setup failed")
 			}
-		}),
-	)
-	parts := collectLifecycleParts(result)
-	assert.Equal(t, 2, model.callCount)
-	assert.True(t, flushed)
-	assert.Equal(t, 1, finishes)
-	assert.NoError(t, result.Err())
-	assert.Len(t, result.Steps(), 1)
-	assert.Equal(t, provider.FinishReasonOther, result.FinishReason().Unified)
-	assert.IsType(t, StreamFinishStep{}, parts[len(parts)-1])
+			tools := ToolSet{"echo": {Execute: func(context.Context, json.RawMessage, ToolExecutionOptions) (json.RawMessage, error) {
+				return json.RawMessage(`"done"`), nil
+			}}}
+			var finishes int
+			var flushed bool
+			result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("hi")),
+				WithMaxRetries(0), WithStopWhen(StepCountIs(2)), WithTools(tools),
+				WithPrepareStep(func(s PrepareStepState) (*PrepareStepResult, error) {
+					if s.StepNumber == 1 && tc.invalidLimit {
+						return &PrepareStepResult{MaxOutputTokens: new(0)}, nil
+					}
+					return nil, nil
+				}),
+				OnFinish(func(s OnFinishState) {
+					finishes++
+					assert.Equal(t, provider.FinishReasonToolCalls, s.FinishReason.Unified)
+				}),
+				WithStreamTransforms(func(opts StreamTextTransformOptions) StreamTextTransformer {
+					return StreamTextTransformer{
+						Transform: func(_ context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
+							if _, ok := part.(StreamError); ok {
+								opts.StopStream()
+							} else {
+								emit(part)
+							}
+							return nil
+						},
+						Flush: func(context.Context, func(TextStreamPart)) error { flushed = true; return nil },
+					}
+				}),
+			)
+			parts := collectLifecycleParts(result)
+			assert.Equal(t, tc.modelCalls, model.callCount)
+			assert.True(t, flushed)
+			assert.Equal(t, 1, finishes)
+			assert.NoError(t, result.Err())
+			assert.Len(t, result.Steps(), 1)
+			assert.Equal(t, provider.FinishReasonOther, result.FinishReason().Unified)
+			assert.IsType(t, StreamFinishStep{}, parts[len(parts)-1])
+		})
+	}
 }
 
 func TestStreamText_TransformStopBeforeModelDoesNotRecordSyntheticStep(t *testing.T) {

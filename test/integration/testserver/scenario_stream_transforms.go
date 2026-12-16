@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -14,6 +15,8 @@ func init() {
 	registerScenario("stream-transforms", handleStreamTransforms)
 	registerScenario("stream-transform-stop", handleStreamTransformStop(true))
 	registerScenario("stream-transform-bare-stop", handleStreamTransformStop(false))
+	registerScenario("stream-transform-setup-abort", handleStreamTransformSetupFailure(false))
+	registerScenario("stream-transform-continuation-stop", handleStreamTransformSetupFailure(true))
 }
 
 type streamTransformModel struct{ localPreliminaryModel }
@@ -57,6 +60,49 @@ func handleStreamTransformStop(sendFinish bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		result := aisdk.StreamText(r.Context(), streamTransformModel{},
 			aisdk.WithModelMessages(provider.UserText("Look up data.")), aisdk.WithStreamTransforms(stop),
+		)
+		if err := aisdk.WriteUIMessageStream(w, result); err != nil && r.Context().Err() == nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+	}
+}
+
+type streamTransformSetupModel struct {
+	localPreliminaryModel
+	firstStep bool
+}
+
+func (m *streamTransformSetupModel) DoStream(ctx context.Context, options provider.CallOptions) (*provider.StreamResult, error) {
+	if m.firstStep {
+		m.firstStep = false
+		return m.localPreliminaryModel.DoStream(ctx, options)
+	}
+	return nil, errors.New("test model setup failed")
+}
+
+func handleStreamTransformSetupFailure(completeFirstStep bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancelCause(r.Context())
+		defer cancel(nil)
+		transform := func(opts aisdk.StreamTextTransformOptions) aisdk.StreamTextTransformer {
+			return aisdk.StreamTextTransformer{Transform: func(ctx context.Context, part aisdk.TextStreamPart, emit func(aisdk.TextStreamPart)) error {
+				if _, ok := part.(aisdk.StreamError); !ok {
+					emit(part)
+				} else if completeFirstStep {
+					opts.StopStream()
+				} else {
+					cancel(errors.New("setup canceled by transform"))
+					return ctx.Err()
+				}
+				return nil
+			}}
+		}
+		result := aisdk.StreamText(ctx, &streamTransformSetupModel{firstStep: completeFirstStep},
+			aisdk.WithModelMessages(provider.UserText("Look up data.")), aisdk.WithStreamTransforms(transform),
+			aisdk.WithMaxRetries(0), aisdk.WithStopWhen(aisdk.StepCountIs(2)),
+			aisdk.WithTools(aisdk.ToolSet{"lookup": {Execute: func(context.Context, json.RawMessage, aisdk.ToolExecutionOptions) (json.RawMessage, error) {
+				return json.RawMessage(`{"status":"done"}`), nil
+			}}}),
 		)
 		if err := aisdk.WriteUIMessageStream(w, result); err != nil && r.Context().Err() == nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)

@@ -586,6 +586,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		activeToolsSet := cfg.activeToolsSet
 		providerOpts := cfg.providerOptions
 		maxOutputTokens := cfg.maxOutputTokens
+		var maxOutputTokensFromStep bool
 		temperature := cfg.temperature
 		topP := cfg.topP
 		topK := cfg.topK
@@ -655,6 +656,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 				}
 				if result.MaxOutputTokens != nil {
 					maxOutputTokens = result.MaxOutputTokens
+					maxOutputTokensFromStep = true
 				}
 				if result.Temperature != nil {
 					temperature = result.Temperature
@@ -689,7 +691,9 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 
 		if maxOutputTokens != nil && *maxOutputTokens < 1 {
 			err := errors.New("aisdk: maxOutputTokens must be >= 1")
-			r.recordStreamError(err)
+			if !maxOutputTokensFromStep {
+				r.recordStreamError(err)
+			}
 			r.emitError(err, cfg.onError)
 			return
 		}
