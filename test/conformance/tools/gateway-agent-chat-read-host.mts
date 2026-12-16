@@ -46,7 +46,7 @@ export async function startMountedChatRead({ binaries, gateway, publicModel, mar
     await finished(reply, { cleanup: true, signal });
     mountStatus = reply.statusCode;
     if (mountStatus !== 201) throw new Error("catalog not created");
-    const mounted = await startChatReadIngress(`${host.namespaceURL}/modelcatalogs/${catalogName}/v1`, { token, model: publicModel, marker, tool });
+    const mounted = await startChatReadIngress(`${host.namespaceURL}/modelcatalogs/${catalogName}/v1`, { token, model: publicModel, marker, tool, signal });
     ingress = mounted;
     return {
       baseURL: mounted.url, token, callID: native.callID, close,

@@ -125,7 +125,16 @@ async function readBody(req: IncomingMessage) {
 }
 
 async function serveLoopback(handle: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>) {
-  const server = createServer({ headersTimeout: requestTimeout, requestTimeout }, (req, res) => { void handle(req, res); });
+  const pending = new Set<Promise<void>>();
+  let handlerFailed = false;
+  const server = createServer({ headersTimeout: requestTimeout, requestTimeout }, (req, res) => {
+    const task = Promise.resolve().then(() => handle(req, res)).catch(() => {
+      handlerFailed = true;
+      res.destroy();
+    });
+    pending.add(task);
+    void task.then(() => pending.delete(task));
+  });
   server.setTimeout(requestTimeout, socket => socket.destroy());
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -133,10 +142,14 @@ async function serveLoopback(handle: (req: IncomingMessage, res: ServerResponse)
   if (!address || typeof address === "string") throw new Error("missing loopback address");
   return {
     origin: `http://127.0.0.1:${address.port}`,
-    close: () => new Promise<void>((resolve, reject) => {
-      server.close(error => error ? reject(error) : resolve());
-      server.closeAllConnections();
-    }),
+    async close() {
+      await new Promise<void>((resolve, reject) => {
+        server.close(error => error ? reject(error) : resolve());
+        server.closeAllConnections();
+      });
+      await Promise.all(pending);
+      if (handlerFailed) throw new Error("loopback request handler failed");
+    },
   };
 }
 
@@ -193,9 +206,10 @@ export async function startChatReadBackend({ key, model, marker, tool }: { key: 
   return { url: server.origin + "/v1", callID, close: server.close, evidence: (): Evidence => ({ requestCount, statuses: [...statuses], issues: [...issues] }) };
 }
 
-export async function startChatReadIngress(mountedBaseURL: string, { token, model, marker, tool }: {
-  token: string; model: string; marker: string; tool: ReadTool;
+export async function startChatReadIngress(mountedBaseURL: string, { token, model, marker, tool, signal }: {
+  token: string; model: string; marker: string; tool: ReadTool; signal: AbortSignal;
 }) {
+  signal.throwIfAborted();
   const { hostname, port, pathname } = chatReadCatalogURL(mountedBaseURL);
   const path = pathname + chatPath;
   const statuses: number[] = [];
@@ -223,9 +237,11 @@ export async function startChatReadIngress(mountedBaseURL: string, { token, mode
       if (issue) return refuse(issue);
     }
     try {
-      const forward = request({ hostname, port, path, method: "POST", agent: false, signal: AbortSignal.timeout(requestTimeout), headers: {
-        authorization: req.headers.authorization, "content-type": "application/json", "content-length": body.length,
-      } });
+      const forward = request({ hostname, port, path, method: "POST", agent: false,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(requestTimeout)]), headers: {
+          authorization: req.headers.authorization, "content-type": "application/json", "content-length": body.length,
+        },
+      });
       const disconnect = () => { if (!res.writableFinished) forward.destroy(); };
       res.once("close", disconnect);
       forward.end(body);

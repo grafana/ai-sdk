@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { chatReadCatalogURL, chatReadDone, chatReadPassed, chatReadPrompt, createChatReadWorkspace, startChatReadBackend, startChatReadIngress, verifyChatReadContinuation } from "./gateway-agent-chat-read.mts";
@@ -159,7 +161,7 @@ test("native script refuses an initial HTTP request without the read tool", asyn
 test("ingress requires the exact mounted route and initial read advertisement", async () => {
   const marker = "gateway_marker_example";
   const tool = { name: "read", arguments: { path: "note.txt" } };
-  const ingress = await startChatReadIngress(catalog, { token: "localhost-token", model: "public", marker, tool });
+  const ingress = await startChatReadIngress(catalog, { token: "localhost-token", model: "public", marker, tool, signal: AbortSignal.timeout(5000) });
   try {
     const request = { method: "POST", headers: { authorization: "Bearer localhost-token" }, signal: AbortSignal.timeout(3000),
       body: JSON.stringify({ stream: true, model: "public", messages: [{ role: "user", content: chatReadPrompt }] }) };
@@ -171,6 +173,41 @@ test("ingress requires the exact mounted route and initial read advertisement", 
     await wrongRoute.text();
     assert.deepEqual(ingress.evidence(), { requestCount: 2, statuses: [], issues: ["tool-advertisement", "route"] });
   } finally { await ingress.close(); }
+});
+
+test("canceling a stalled mounted stream after headers closes the upstream response", { timeout: 5000 }, async t => {
+  const upstream = createServer((_req, res) => {
+    res.once("close", () => upstream.emit("response-closed"));
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write("data: partial\n\n");
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  t.after(() => new Promise<void>(resolve => {
+    upstream.close(() => resolve());
+    upstream.closeAllConnections();
+  }));
+  const address = upstream.address();
+  assert.ok(address && typeof address !== "string");
+  const controller = new AbortController();
+  const tool = { name: "read", arguments: { path: "note.txt" } };
+  const ingress = await startChatReadIngress(catalog.replace(":8000", `:${address.port}`), {
+    token: "localhost-token", model: "public", marker: "gateway_marker_example", tool, signal: controller.signal,
+  });
+  try {
+    const response = await fetch(ingress.url + "/chat/completions", {
+      method: "POST", headers: { authorization: "Bearer localhost-token" }, signal: AbortSignal.timeout(3000),
+      body: JSON.stringify({ model: "public", stream: true, messages: [{ role: "user", content: chatReadPrompt }], tools: [{ type: "function",
+        function: { name: "read", parameters: { type: "object", properties: { path: { type: "string" } } } },
+      }] }),
+    });
+    assert.equal(response.status, 200);
+    const stream = response.text();
+    const closed = once(upstream, "response-closed", { signal: AbortSignal.timeout(3000) });
+    controller.abort();
+    await Promise.all([assert.rejects(stream, { name: "TypeError" }), closed]);
+  } finally { await ingress.close(); }
+  assert.deepEqual(ingress.evidence(), { requestCount: 1, statuses: [], issues: ["mounted-transport"] });
 });
 
 test("an incomplete or extra HTTP exchange cannot satisfy the Chat checkpoint", () => {

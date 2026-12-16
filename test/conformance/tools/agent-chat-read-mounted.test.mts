@@ -19,7 +19,9 @@ test("scripted HTTP controls on the mounted catalog (no Pi invocation)", { timeo
     const tool = piReadTool(workspace.file);
     const mounted = await startMountedChatRead({ binaries, gateway, publicModel: piReadModel, marker: workspace.marker, tool, signal: AbortSignal.timeout(30_000) })
       .catch(error => { workspace.close(); throw error; });
-    t.after(async () => { try { await mounted.close(); } finally { workspace.close(); } });
+    let closing: Promise<void> | undefined;
+    const close = () => closing ??= mounted.close();
+    t.after(async () => { try { await close(); } finally { workspace.close(); } });
     const user = { role: "user", content: chatReadPrompt };
     const tools = [{ type: "function", function: { name: "read", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } }];
     const post = (messages: unknown[]) => fetch(mounted.baseURL + "/chat/completions", {
@@ -49,6 +51,7 @@ test("scripted HTTP controls on the mounted catalog (no Pi invocation)", { timeo
     ]);
     const finalBody = await continuation.text();
     assert.doesNotMatch(finalBody, /gateway_marker_/);
+    await close();
     const { ingress, native } = mounted.evidence();
     assert.equal(ingress.requestCount, 2);
     assert.deepEqual(ingress.issues, []);
