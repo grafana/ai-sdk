@@ -46,11 +46,11 @@ func ManagedIssuer(root, token string, client *http.Client) Issuer {
 		if org == 0 {
 			response, err := api.api.SignedInUser.GetSignedInUserWithParams(signed_in_user.NewGetSignedInUserParamsWithContext(ctx))
 			if err != nil {
-				return nil, err
+				return nil, atStep("get_issuer_org", err)
 			}
 			org = response.GetPayload().OrgID
 			if org < 1 {
-				return nil, errGrafanaResponse
+				return nil, atStep("get_issuer_org", errGrafanaResponse)
 			}
 			cachedOrg.Store(org)
 		}
@@ -72,10 +72,20 @@ func parseURL(raw string, httpsOnly bool) (*url.URL, error) {
 
 func newGrafanaClient(root *url.URL, client *http.Client, auth runtime.ClientAuthInfoWriter) *grafanaClient {
 	base := url.URL{Path: path.Join(root.EscapedPath(), "api")}
-	transport := openapi.NewWithClient(root.Host, base.EscapedPath(), []string{root.Scheme}, client)
+	transport := openapi.NewWithClient(root.Host, base.EscapedPath(), []string{root.Scheme}, statusClient(client))
 	transport.Debug = false
 	transport.DefaultAuthentication = auth
-	return &grafanaClient{api: gclient.New(transport, nil, nil)}
+	return &grafanaClient{api: gclient.New(grafanaStatusTransport{transport}, nil, nil)}
+}
+
+type grafanaStatusTransport struct{ runtime.ClientTransport }
+
+func (t grafanaStatusTransport) Submit(op *runtime.ClientOperation) (any, error) {
+	ctx, status := observeStatus(op.Context)
+	copy := *op
+	copy.Context = ctx
+	result, err := t.ClientTransport.Submit(&copy)
+	return result, withStatus(err, *status)
 }
 
 func (g *grafanaClient) GetAccount(ctx context.Context, id int64) (Account, error) {
@@ -130,11 +140,11 @@ func (g *grafanaClient) Roles(ctx context.Context, id int64) ([]string, error) {
 	resp, err := g.api.AccessControl.ListUserRoles(access_control.NewListUserRolesParamsWithContext(ctx).
 		WithUserID(id).WithIncludeHidden(new(true)))
 	if isStatus(err, http.StatusNotFound) {
-		return nil, ErrUnsupported
+		return nil, withStatus(ErrUnsupported, http.StatusNotFound)
 	}
 	if forbidden, ok := errors.AsType[*access_control.ListUserRolesForbidden](err); ok {
 		if payload := forbidden.GetPayload(); payload != nil && payload.Message != nil && *payload.Message == "Unlicensed" {
-			return nil, ErrUnsupported
+			return nil, withStatus(ErrUnsupported, http.StatusForbidden)
 		}
 	}
 	if err != nil {
@@ -183,7 +193,7 @@ func (g *grafanaClient) CreateToken(ctx context.Context, id int64, name string) 
 	}
 	token := resp.GetPayload().Key
 	if token == "" {
-		return "", errGrafanaResponse
+		return "", withStatus(errGrafanaResponse, resp.Code())
 	}
 	return token, nil
 }
