@@ -20,8 +20,12 @@ import (
 )
 
 type responsesDelta struct {
-	Sequence int64  `json:"sequence"`
-	Value    string `json:"value"`
+	Type        string `json:"type"`
+	Sequence    int64  `json:"sequence"`
+	OutputIndex int64  `json:"outputIndex"`
+	ItemID      string `json:"itemID"`
+	PartIndex   *int64 `json:"partIndex,omitempty"`
+	Value       string `json:"value"`
 }
 
 type responsesCall struct {
@@ -31,7 +35,7 @@ type responsesCall struct {
 }
 
 type responsesCapture struct {
-	Call    *responsesCall    `json:"call,omitempty"`
+	Calls   []responsesCall   `json:"calls"`
 	Events  []json.RawMessage `json:"events"`
 	Interim []responsesDelta  `json:"interim"`
 	Final   json.RawMessage   `json:"final"`
@@ -62,21 +66,23 @@ func runResponses() error {
 	defer cancel()
 	client := openai.NewClient(option.WithBaseURL(in.BaseURL), option.WithAPIKey(in.Token), option.WithMaxRetries(0), option.WithHTTPClient(httpClient))
 	stream := client.Responses.NewStreaming(ctx, responses.ResponseNewParams{}, option.WithRequestBody("application/json", []byte(in.Request)))
-	out := responsesCapture{Events: []json.RawMessage{}, Interim: []responsesDelta{}}
+	out := responsesCapture{Events: []json.RawMessage{}, Interim: []responsesDelta{}, Calls: []responsesCall{}}
 	for stream.Next() {
 		chunk := stream.Current()
 		out.Events = append(out.Events, json.RawMessage(chunk.RawJSON()))
 		switch event := chunk.AsAny().(type) {
 		case responses.ResponseTextDeltaEvent:
-			out.Interim = append(out.Interim, responsesDelta{event.SequenceNumber, event.Delta})
+			out.Interim = append(out.Interim, responsesDelta{string(event.Type), event.SequenceNumber, event.OutputIndex, event.ItemID, &event.ContentIndex, event.Delta})
 		case responses.ResponseFunctionCallArgumentsDeltaEvent:
-			out.Interim = append(out.Interim, responsesDelta{event.SequenceNumber, event.Delta})
+			out.Interim = append(out.Interim, responsesDelta{string(event.Type), event.SequenceNumber, event.OutputIndex, event.ItemID, nil, event.Delta})
+		case responses.ResponseReasoningSummaryTextDeltaEvent:
+			out.Interim = append(out.Interim, responsesDelta{string(event.Type), event.SequenceNumber, event.OutputIndex, event.ItemID, &event.SummaryIndex, event.Delta})
 		case responses.ResponseCompletedEvent:
 			out.Final = json.RawMessage(event.Response.RawJSON())
 			out.Text = event.Response.OutputText()
 			for _, output := range event.Response.Output {
 				if call, ok := output.AsAny().(responses.ResponseFunctionToolCall); ok {
-					out.Call = &responsesCall{CallID: call.CallID, Name: call.Name, Arguments: call.Arguments}
+					out.Calls = append(out.Calls, responsesCall{CallID: call.CallID, Name: call.Name, Arguments: call.Arguments})
 				}
 			}
 		}
