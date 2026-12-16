@@ -194,6 +194,51 @@ func TestModel_IncludePings(t *testing.T) {
 	}
 }
 
+func TestDoStream_PingOptInPreservesStartupBoundary(t *testing.T) {
+	const ping = `{"type":"ping"}`
+	busy := transportSSE([]string{`{"type":"error","error":{"type":"overloaded_error","message":"busy"}}`})
+	for _, tc := range []struct {
+		sseType string
+		startup bool
+	}{
+		{sseType: "message"},
+		{sseType: "ping", startup: true},
+	} {
+		for _, includePings := range []bool{false, true} {
+			t.Run(fmt.Sprintf("event=%s/includePings=%t", tc.sseType, includePings), func(t *testing.T) {
+				payload := fmt.Sprintf("event: %s\ndata: %s\n\n", tc.sseType, ping) + busy
+				client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+					response := transportResponse(r, true)
+					response.Body = io.NopCloser(strings.NewReader(payload))
+					return response, nil
+				})}
+				model := New("test-key", "claude-sonnet-4-6", WithRequestOptions(option.WithMaxRetries(0), option.WithHTTPClient(client)))
+				result, err := model.DoStream(t.Context(), provider.CallOptions{
+					ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{IncludePings: &includePings}),
+				})
+				if tc.startup {
+					var apiErr *provider.APICallError
+					require.ErrorAs(t, err, &apiErr)
+					assert.Equal(t, 529, apiErr.StatusCode)
+					assert.Nil(t, result)
+					return
+				}
+				require.NoError(t, err)
+				want := []provider.StreamPartType{provider.PartStreamStart}
+				if includePings {
+					want = append(want, provider.PartPing)
+				}
+				want = append(want, provider.PartError)
+				var got []provider.StreamPartType
+				for part := range result.Stream {
+					got = append(got, part.Type)
+				}
+				assert.Equal(t, want, got)
+			})
+		}
+	}
+}
+
 func TestDoStream_RawTransportEvents(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
