@@ -587,8 +587,10 @@ does not satisfy a declared case.
 ## Direct OpenAI Responses acquisition
 
 `openai-responses` is an opt-in, direct-only profile. It does not mount or test
-an inbound Gateway route. It observes one output-limited `gpt-4.1-mini`
-stream with the pinned OpenAI Node SDK and preserves the original SSE bytes.
+an inbound Gateway route. The recorder can observe one output-limited
+`gpt-4.1-mini` stream with the pinned OpenAI Node SDK and preserve the original
+SSE bytes. The tooling and its offline guard tests do not supply a native
+recording of this case.
 A complete HTTP response must carry a final `response.incomplete` event with
 `incomplete_details.reason: max_output_tokens`; a truncated HTTP response or
 stream without that event is not evidence. The recorded SDK observation includes
@@ -598,9 +600,9 @@ contiguous native event sequence from zero. It can observe empty output or an
 open text item marked incomplete when the observed text agrees with the terminal.
 Those are evidence requirements for this case, not general limits of Responses.
 
-For an approved acquisition, install test dependencies without credentials.
-In a fresh `test/conformance/testdata/inbound/openai/recorded/responses-max-output-tokens/`
-case directory, the only entry must be a regular `config.yaml` with this content:
+Install test dependencies without credentials. For preflight or an approved
+acquisition, use a fresh `test/conformance/testdata/inbound/openai/recorded/responses-max-output-tokens/`
+case directory. Its only entry must be a regular `config.yaml` with this content:
 
 ```yaml
 model: gpt-4.1-mini
@@ -615,11 +617,14 @@ mise run record-conformance -- --profile openai-responses \
   --scenario openai/recorded/responses-max-output-tokens --preflight
 ```
 
-Only for an authorized acquisition, provide `OPENAI_API_KEY` to that same command
-with `--preflight` removed. It admits one HTTPS POST to `api.openai.com/v1/responses`,
+If running preflight only, remove the temporary config and do not commit it as
+fixture evidence. Only for an authorized acquisition, provide `OPENAI_API_KEY`
+to that same command with `--preflight` removed. It admits one HTTPS POST to `api.openai.com/v1/responses`,
 sets `store: false` and `max_output_tokens: 16`, and does not retry or follow
 redirects. The recorder writes nothing on rejection and refuses to overwrite
-an acquisition. The native request snapshot redacts the Authorization header.
+an acquisition. The SDK uses a separate throwaway bearer token on loopback;
+only the native HTTPS POST uses the provider credential. The native request
+snapshot redacts the Authorization header.
 
 Payload preflight does not verify host egress policy or connectivity. The
 native request uses standard `node:https` with certificate verification and

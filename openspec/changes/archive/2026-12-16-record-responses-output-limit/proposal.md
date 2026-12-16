@@ -6,10 +6,11 @@ behavior for a genuinely incomplete model response.
 
 ## What Changes
 
-- Add one opt-in OpenAI Responses acquisition and independent offline replay
-  for a model response that reaches its output budget.
+- Add the opt-in OpenAI Responses recorder and independent offline replay for
+  a model response that reaches its output budget.
 - Preserve byte-exact native SSE, a redacted request, an official SDK
-  observation, and provenance. Audit these separately from mounted evidence.
+  observation, and provenance when an operator runs the recorder. Audit these
+  separately from mounted evidence. This change does not include a recording.
 
 ## Capabilities
 

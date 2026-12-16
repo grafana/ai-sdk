@@ -13,7 +13,7 @@ SDK matrix.
 
 - **WHEN** the operator selects the exact profile and fresh case
 - **THEN** preflight validates the request scope and installed pin without contacting the provider or attesting host transport readiness
-- **AND** the actual acquisition sends only the approved public request over the standard TLS-verifying HTTPS transport, with the native credential confined to that request
+- **AND** the SDK uses only a separate local bearer token on loopback, and the recorder sends the native credential only with the approved public request over the standard TLS-verifying HTTPS transport
 - **AND** the recorder does not override inherited host egress policy and refuses ambiguous proxy or agent configuration
 - **AND** a rejected, redirected, or incomplete HTTP exchange does not write evidence
 
@@ -29,4 +29,5 @@ SDK matrix.
 - **WHEN** the acquired case is audited or checked by direct replay
 - **THEN** stale pins, invalid evidence and content or digest mismatches fail validation
 - **AND** explicit direct replay requires the fixture and confirms the native request and SDK observation without contacting the provider
+- **AND** the inventory validates any acquisition present without treating absence as a recorded result
 - **AND** successful direct replay is not evidence of a public Gateway route

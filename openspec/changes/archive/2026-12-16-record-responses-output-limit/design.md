@@ -6,10 +6,11 @@ after missing an event, so `finalResponse()` alone cannot establish validity.
 
 ## Goals / Non-Goals
 
-Prove one exact output-budget-limited model exchange and replay it without
-credentials. Do not add a route, a new required SDK matrix, or synthetic corpus
-inputs. A later mounted test can use the same capture with a different base URL
-and credential and apply its own route-specific comparison.
+Provide tooling to acquire one exact output-budget-limited model exchange and
+replay it without provider credentials. Do not add a route, a new required SDK
+matrix, or corpus inputs. The first real exchange and its verification are
+separate; no live evidence ships with the tooling. A later mounted test can use
+the same capture and apply its own route-specific comparison.
 
 ## Decisions
 
@@ -20,8 +21,10 @@ and credential and apply its own route-specific comparison.
   before handing it to the loopback SDK.
   The native dial follows the host's standard HTTPS policy and does not fall
   back to another route; payload preflight is not a connectivity test. The
-  acquisition record binds the version, request, SDK observation and exact
-  native bytes by digest.
+  SDK talks only to loopback and receives a separate local-only bearer token.
+  The recorder, not the SDK, holds the provider credential and uses it only on
+  the validated native HTTPS request. The acquisition record binds the version,
+  request, SDK observation and exact native bytes by digest.
 - Compare an independently projected native SSE lifecycle with SDK iterator
   events, text snapshot callbacks and its final typed response. An application
   response can be `incomplete` while its HTTP exchange is complete. Zero
