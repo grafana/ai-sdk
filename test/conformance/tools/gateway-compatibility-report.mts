@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
-import { attemptEvidence, positive, revision, sha256 } from "./gateway-compatibility-ci.mts";
+import { attemptEvidence, positive, revision, sha256, workflowConclusion } from "./gateway-compatibility-ci.mts";
 import { preview } from "./gateway-compatibility-preview.mts";
 
 const status = z.enum(["passed", "failed", "blocked", "not-run", "evidence-unavailable"]);
@@ -18,10 +18,10 @@ const rowShape = z.strictObject({ id, scenario: id, client: z.enum(["openai-go",
   nativeRequests: count.nullable(), recording: recording.nullable() });
 
 export const reportSchema = z.strictObject({ schemaVersion: z.literal(1),
-  evidenceKind: z.literal("recorded-replay"), host: z.literal("platform-test-host"), routeScope: z.literal("namespace"),
-  inboundCredentialRole: z.literal("test-host-bearer"),
+  target: z.strictObject({ evidenceKind: z.literal("recorded-replay"), host: z.literal("platform-test-host"), routeScope: z.literal("namespace"),
+    inboundCredentialRole: z.literal("test-host-bearer") }),
   runId: positive, attempt: positive, jobId: positive.nullable(), event: z.enum(["push", "pull_request", "merge_group"]),
-  sourceRevision: revision, checkoutRevision: revision.nullable(), checkoutTree: revision.nullable(),
+  startedAt: z.iso.datetime(), workflowConclusion, sourceRevision: revision, checkoutRevision: revision.nullable(), checkoutTree: revision.nullable(),
   verifiedAt: z.iso.datetime().nullable(), stepConclusion: z.enum(["success", "failure", "cancelled", "skipped", "absent"]),
   artifact: z.strictObject({ id: positive, sha256 }).nullable(),
   status, selection: z.enum(["full-lane", "filtered"]).nullable(), expectedRows: count.nullable(),
@@ -31,12 +31,13 @@ export const reportSchema = z.strictObject({ schemaVersion: z.literal(1),
 type Report = z.infer<typeof reportSchema>;
 
 export function generateReport(repository: string, evidence: ReturnType<typeof attemptEvidence>): Report {
-  const { runId, attempt, jobId, event, sourceRevision, verifiedAt, stepConclusion, artifact } = evidence;
-  const base = { schemaVersion: 1, evidenceKind: "recorded-replay", host: "platform-test-host", routeScope: "namespace",
-    inboundCredentialRole: "test-host-bearer", runId, attempt, jobId, event, sourceRevision, verifiedAt, stepConclusion, artifact } as const;
+  const { runId, attempt, jobId, event, sourceRevision, startedAt, workflowConclusion, verifiedAt, stepConclusion, artifact } = evidence;
+  const base = { schemaVersion: 1, target: { evidenceKind: "recorded-replay", host: "platform-test-host", routeScope: "namespace",
+    inboundCredentialRole: "test-host-bearer" }, runId, attempt, jobId, event, sourceRevision, startedAt, workflowConclusion,
+    verifiedAt, stepConclusion, artifact } as const;
   const withoutRows = (reason: string): Report => reportSchema.parse({ ...base, status: evidence.missingStatus, selection: null,
     checkoutRevision: null, checkoutTree: null, expectedRows: null, limitations: [reason], rows: [] });
-  if (!evidence.artifact) return withoutRows("no-verified-archive-for-attempt");
+  if (!evidence.artifact) return withoutRows(evidence.missingReason);
 
   try {
     return evidence.read(file => {
@@ -70,19 +71,20 @@ export function markdown(value: Report) {
   return [
     `# Gateway compatibility report (v${value.schemaVersion})`, "",
     "This report is evidence for one CI attempt, not a product support matrix.", "",
-    `- [Build & Test run ${runId}, attempt ${attempt}](${run}) (${event}); ${jobId === null ? "no Gateway job" : `[Gateway job ${jobId}](${repo}/actions/runs/${runId}/job/${jobId})`}.`,
+    `- [Build & Test run ${runId}, attempt ${attempt}](${run}) (${event}), started ${value.startedAt}: **${value.workflowConclusion}**. ${jobId === null ? "No matching Gateway job" : `[Gateway job ${jobId}](${repo}/actions/runs/${runId}/job/${jobId})`}.`,
     `- Candidate: [\`${sourceRevision}\`](${repo}/commit/${sourceRevision}). Checkout: ${checkoutRevision ? `\`${checkoutRevision}\` (tree \`${checkoutTree}\`)` : "not verified"}.`,
-    `- Scope: ${value.selection ?? "not verified"}; recorded replay, namespace route, isolated platform test host. Inbound role: test-host bearer.`,
-    `- Replay step: **${value.stepConclusion}**, finished ${verifiedAt ?? "at an unverified time"}. Report status: **${value.status}**.`,
+    `- Report target: recorded replay on the isolated platform test host, namespace route, with a test-host bearer. Evidence selection: ${value.selection ?? "not verified"}.`,
+    `- Replay step: **${value.stepConclusion}**${verifiedAt ? `, finished ${verifiedAt}` : ""}. Replay report status: **${value.status}**.`,
     `- Row evidence: ${rows.length} reconciled / ${value.expectedRows ?? "unknown"} selected. Archive: ${artifact ? `ID ${artifact.id}, SHA-256 \`${artifact.sha256}\`` : "unavailable"}.`,
     ...value.limitations.map(reason => `- Limitation: ${reason}.`), "",
     "Recorded replay is offline. The acquisition SDK and digest describe the earlier official recording, not live inference in this attempt.", "",
-    "| Workflow and setup | Client/pin | Inbound API / native provider | Mode / model | Native credential / requests | Result |",
-    "| --- | --- | --- | --- | --- | --- |",
+    "| Workflow and setup | Replay client/pin | Inbound API / native provider | Mode / model | Native credential / requests | Official acquisition (earlier) | Result |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
     ...rows.map(row => {
       const fixture = `${repo}/tree/${sourceRevision}/test/conformance/testdata/inbound/${row.scenario}`;
       const observed = row.recording;
-      return `| [${row.scenario}](${fixture}) | ${row.client} ${row.clientVersion ?? "unverified"} | ${row.api} / ${row.nativeProvider} | ${observed ? `${observed.mode} / ${observed.model}` : "unverified"} | ${observed?.nativeCredentialRole ?? "unverified"} / ${row.nativeRequests ?? "unverified"} | ${row.status} (runner: ${row.runnerOutcome}${row.failedStage ? `, ${row.failedStage}` : ""}; invoked: ${row.invoked ? "yes" : "no"}) |`;
+      const acquisition = observed ? `${observed.acquisitionClient} ${observed.acquisitionVersion}, [\`${observed.acquisitionSha256}\`](${fixture}/recording.json)` : "unverified";
+      return `| [${row.scenario}](${fixture}) | ${row.client} ${row.clientVersion ?? "unverified"} | ${row.api} / ${row.nativeProvider} | ${observed ? `${observed.mode} / ${observed.model}` : "unverified"} | ${observed?.nativeCredentialRole ?? "unverified"} / ${row.nativeRequests ?? "unverified"} | ${acquisition} | ${row.status} (runner: ${row.runnerOutcome}${row.failedStage ? `, ${row.failedStage}` : ""}; invoked: ${row.invoked ? "yes" : "no"}) |`;
     }), "",
     "## Outside this evidence", "",
     "- Unlisted combinations are untested by this report, not unsupported. A refusal check would demonstrate rejection only; no refusal rows are admitted here.",

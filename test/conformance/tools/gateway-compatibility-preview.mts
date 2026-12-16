@@ -2,14 +2,14 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { devNull } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { z } from "zod";
 import { inboundPins, pinnedModule, wireIdentity } from "./gateway-conformance.mts";
 import { identityOnly, scope, selectRows, selector, type Identity, type Result } from "./gateway-conformance-report.mts";
-import { loadChatCase } from "./gateway-inbound-scenarios.mts";
+import { loadChatCase, loadChatExpectation } from "./gateway-inbound-scenarios.mts";
 import { inboundInventory, type InboundRow } from "./gateway-inbound.mts";
-import { checkMountedMessagesRequests, loadMessagesCase } from "./gateway-messages-fixtures.mts";
+import { checkMountedMessagesExchanges, checkMountedMessagesRequests, loadMessagesCase, loadMessagesExpectation } from "./gateway-messages-fixtures.mts";
 import { discoverMatrix, reconcile } from "./gateway-matrix.mts";
 import { officialProfileRoot } from "./official-profile.mts";
 import { replayInputFiles } from "./replay.mts";
@@ -122,6 +122,22 @@ function fixtureInventoryMatches(repository: string, source: string, lane: Ident
     git(repository, "ls-files", "--others", "--", ...paths) === "";
 }
 
+function fixtureBytesMatch(repository: string, source: string, directory: string) {
+  try {
+    if (realpathSync(directory) !== directory) return false;
+    const path = relative(repository, directory);
+    const entries = git(repository, "ls-tree", "-rz", source, "--", path)?.split("\0").filter(Boolean);
+    return !!entries?.length && entries.every(entry => {
+      const match = /^100(?:644|755) blob ([a-f0-9]{40})\t(.+)$/.exec(entry);
+      if (!match || !match[2].startsWith(`${path}/`)) return false;
+      const file = join(repository, match[2]);
+      if (realpathSync(file) !== file || !lstatSync(file).isFile()) return false;
+      const bytes = readFileSync(file);
+      return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") === match[1];
+    });
+  } catch { return false; }
+}
+
 function checkoutBuild(info: string[] | undefined, revision: string | undefined) {
   return !!revision && info?.filter(line => line.startsWith("\tbuild\tvcs.revision=")).join() === `\tbuild\tvcs.revision=${revision}` &&
     info?.filter(line => line.startsWith("\tbuild\tvcs.modified=")).join() === "\tbuild\tvcs.modified=false";
@@ -161,14 +177,26 @@ function driverModuleVersion(info: string[] | undefined, module: string) {
   if (checksum?.startsWith("h1:") && !info[index + 1]?.startsWith("\t=>\t")) return release;
 }
 
-function checkedRecording(row: InboundRow, requests: z.infer<typeof nativeRequest>[]) {
+const messagesRoute = z.object({ requests: z.array(z.object({ path: z.string() })).nonempty() });
+
+function checkedRecording(row: InboundRow, requests: z.infer<typeof nativeRequest>[], capture: unknown) {
   try {
     const messages = row.inboundAPI === "anthropic-messages";
     const recording = messages ? loadMessagesCase(row.tc, row.referenceVersion) : loadChatCase(row.tc, row.referenceVersion);
+    if ("protocol" in recording) {
+      const expected = loadMessagesExpectation(recording, row.referenceVersion);
+      const first = messagesRoute.parse(Array.isArray(capture) ? capture[0] : capture);
+      const prefix = first.requests[0].path.match(/^(\/apis\/aigateway\.ext\.grafana\.app\/v1alpha1\/namespaces\/[a-z0-9-]+)\/v1\/messages$/)?.[1];
+      if (!prefix) return;
+      checkMountedMessagesRequests(requests, recording.nativeRequest);
+      checkMountedMessagesExchanges(recording.config, capture, expected.capture, prefix, "public/conformance");
+    } else {
+      const expected = loadChatExpectation(recording, row.referenceVersion);
+      if (!isDeepStrictEqual(requests, Array.isArray(expected.nativeRequest) ? expected.nativeRequest : [expected.nativeRequest]) ||
+          !isDeepStrictEqual(capture, expected.capture)) return;
+    }
     const { model, config, inputs } = recording;
     if (typeof model !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9.-]{0,99}$/.test(model)) return;
-    if (messages) checkMountedMessagesRequests(requests, recording.nativeRequest);
-    else if (!isDeepStrictEqual(requests, Array.isArray(recording.nativeRequest) ? recording.nativeRequest : [recording.nativeRequest])) return;
     return { model, mode: config.operation === "generate" ? "unary" as const : "stream" as const,
       acquisitionClient: messages ? "anthropic-node" as const : "openai-node" as const, acquisitionVersion: row.referenceVersion,
       acquisitionSha256: inputs["recording.json"], nativeCredentialRole: messages ? "api-key" as const : "bearer" as const };
@@ -212,7 +240,8 @@ function matchesPassingWitness(row: Identity, reportId: string, expectedExchange
 }
 
 function projectRows<T extends z.infer<typeof execution>>(
-  planned: { identity: Identity; reportId: string; fixture: string; recording?: InboundRow }[], actual: T[], readRow: RowReader, prefix: "row" | "inbound",
+  planned: { identity: Identity; reportId: string; fixture: string; checkRecording?: (observed: z.infer<typeof witnessEvidence>) => ReturnType<typeof checkedRecording> }[],
+  actual: T[], readRow: RowReader, prefix: "row" | "inbound",
   resultSchema: z.ZodType<T>, stage: (row: T) => Result["failedStage"], matchesPin: (row: T, identity: Identity) => PreviewRow["pinMatched"],
   matchesIdentity: (row: T, identity: Identity) => boolean,
 ) {
@@ -228,7 +257,7 @@ function projectRows<T extends z.infer<typeof execution>>(
   }
   const inventoryErrors = reconcile(planned.map(row => ({ id: row.reportId })), actual);
   let invalidRows = 0;
-  const rows = planned.flatMap(({ identity, reportId, fixture, recording }): PreviewRow[] => {
+  const rows = planned.flatMap(({ identity, reportId, fixture, checkRecording }): PreviewRow[] => {
     const entries = byId.get(reportId);
     if (entries?.length !== 1) return [];
     const row = entries[0];
@@ -244,8 +273,8 @@ function projectRows<T extends z.infer<typeof execution>>(
       const observed = readEvidence(readRow, artifact, witness(resultSchema));
       if (observed && isDeepStrictEqual(observed.result, row) && observed.requestCount === observed.requests.length) {
         const expectedExchanges = row.outcome === "passed" ? replayInputFiles(fixture).length : null;
-        const acquisition = expectedExchanges !== null && recording ? checkedRecording(recording, observed.requests) : undefined;
-        if (expectedExchanges === null || ((!recording || acquisition) && matchesPassingWitness(identity, reportId, expectedExchanges, observed))) {
+        const acquisition = expectedExchanges !== null ? checkRecording?.(observed) : undefined;
+        if (expectedExchanges === null || ((!checkRecording || acquisition) && matchesPassingWitness(identity, reportId, expectedExchanges, observed))) {
           evidence = { path: `./${artifact}`, nativeRequests: observed.requestCount, ...(acquisition && { recording: acquisition }) };
         }
       }
@@ -290,8 +319,14 @@ export function preview(checkout: string, path: string, reportBytes: Buffer, env
     const build = laneEvidence.inbound;
     buildMatched = checkoutBuild(build?.pluginBuildInfo, revision) && checkoutBuild(build?.hostBuildInfo, revision) &&
       (!planned.some(row => row.client.endsWith("-go")) || checkoutBuild(build?.goDriverBuildInfo, revision));
+    const checkedFixtures = new Map<string, boolean>();
+    const checkRecording = (identity: InboundRow, observed: z.infer<typeof witnessEvidence>) => {
+      const dir = identity.tc.dir;
+      if (!checkedFixtures.has(dir)) checkedFixtures.set(dir, !!ci && fixtureBytesMatch(repository, source, dir));
+      if (checkedFixtures.get(dir)) return checkedRecording(identity, observed.requests, observed.capture);
+    };
     projected = projectRows(planned.map(identity => ({ identity, reportId: identity.id, fixture: identity.tc.dir,
-      recording: options?.verifyRecording ? identity : undefined })), rows, readRow, "inbound", inboundResult,
+      checkRecording: options?.verifyRecording ? (observed: z.infer<typeof witnessEvidence>) => checkRecording(identity, observed) : undefined })), rows, readRow, "inbound", inboundResult,
       row => row.failedStage, (row, identity) => {
         const reportedPin = comparePin(identity.clientVersion, row.clientVersion);
         if (reportedPin !== true) return reportedPin;

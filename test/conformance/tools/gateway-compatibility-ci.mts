@@ -9,6 +9,7 @@ export const revision = z.string().regex(/^[a-f0-9]{40}$/);
 export const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 export const positive = z.number().int().positive();
 const date = z.iso.datetime();
+export const workflowConclusion = z.enum(["success", "failure", "cancelled", "skipped", "neutral", "action_required", "timed_out", "startup_failure", "stale"]);
 const repository = "grafana/ai-sdk";
 const repositoryId = 1315458055;
 const path = `repos/${repository}`;
@@ -16,7 +17,7 @@ const artifactName = "gateway-inbound-platform-host";
 const sizeLimit = 16 * 1024 * 1024;
 const runShape = z.object({ id: positive, run_attempt: positive, workflow_id: z.literal(322535548), path: z.literal(".github/workflows/ci.yml"),
   head_sha: revision, repository: z.object({ id: z.literal(repositoryId), full_name: z.literal(repository), private: z.literal(false) }),
-  event: z.enum(["push", "pull_request", "merge_group"]), status: z.literal("completed"), conclusion: z.string() });
+  event: z.enum(["push", "pull_request", "merge_group"]), status: z.literal("completed"), conclusion: workflowConclusion, run_started_at: date });
 const stepShape = z.object({ name: z.string(), conclusion: z.enum(["success", "failure", "cancelled", "skipped"]),
   started_at: date.nullable(), completed_at: date.nullable() });
 const jobShape = z.object({ name: z.string(), id: positive, run_id: positive, run_attempt: positive, head_sha: revision,
@@ -61,37 +62,49 @@ export function attemptEvidence(runId: number, attempt: number, api = github) {
   const runOutcome = replay?.conclusion ?? "absent";
   const missingStatus = runOutcome === "failure" ? "failed" : runOutcome === "success" ? "evidence-unavailable" :
     runOutcome === "cancelled" || ["failure", "cancelled"].includes(job?.conclusion ?? run.conclusion) ? "blocked" : "not-run";
-  const verifiedAt = replay?.started_at ? replay.completed_at : null;
+  const verifiedAt = runOutcome !== "skipped" && replay?.started_at ? replay.completed_at : null;
   const context = { runId, attempt, jobId: job?.id ?? null, event: run.event, sourceRevision: run.head_sha,
-    verifiedAt, stepConclusion: runOutcome, missingStatus } as const;
+    startedAt: run.run_started_at, workflowConclusion: run.conclusion, verifiedAt, stepConclusion: runOutcome, missingStatus } as const;
+  const absent = (missingReason: string) => ({ ...context, artifact: null, missingReason });
   if (!job || !verifiedAt || (runOutcome !== "success" && runOutcome !== "failure") ||
       upload?.conclusion !== "success" || !upload.started_at || !upload.completed_at ||
-      Date.parse(upload.started_at) < Date.parse(verifiedAt)) return { ...context, artifact: null };
+      Date.parse(upload.started_at) < Date.parse(verifiedAt)) return absent("no-verified-archive-for-attempt");
   const uploadStart = Date.parse(upload.started_at);
   const uploadEnd = Date.parse(upload.completed_at);
 
-  const pages = z.array(z.object({ artifacts: z.array(z.unknown()) })).parse(JSON.parse(api(`${runPath}/artifacts?per_page=100`, true).toString("utf8")));
-  const artifacts = pages.flatMap(page => page.artifacts).flatMap(raw => {
-    if ((raw as { name?: unknown } | null)?.name !== artifactName) return [];
-    const artifact = artifactShape.parse(raw);
-    const created = Date.parse(artifact.created_at);
-    return created >= uploadStart && created <= uploadEnd ? [artifact] : [];
-  });
-  if (!artifacts.length) return { ...context, artifact: null };
-  if (artifacts.length !== 1) throw new Error("ambiguous archive for CI attempt");
+  let artifacts: z.infer<typeof artifactShape>[];
+  try {
+    const pages = z.array(z.object({ artifacts: z.array(z.unknown()) })).parse(JSON.parse(api(`${runPath}/artifacts?per_page=100`, true).toString("utf8")));
+    artifacts = pages.flatMap(page => page.artifacts).flatMap(raw => {
+      if ((raw as { name?: unknown } | null)?.name !== artifactName) return [];
+      const artifact = artifactShape.parse(raw);
+      const created = Date.parse(artifact.created_at);
+      return created >= uploadStart && created <= uploadEnd ? [artifact] : [];
+    });
+  } catch { return absent("archive-metadata-unavailable"); }
+  if (!artifacts.length) return absent("no-verified-archive-for-attempt");
   const [artifact] = artifacts;
-  if (artifact.workflow_run.id !== runId || artifact.workflow_run.head_sha !== run.head_sha) throw new Error("artifact workflow mismatch");
-  if (artifact.expired || !artifact.digest) return { ...context, artifact: null };
+  if (artifacts.length !== 1 || artifact.workflow_run.id !== runId || artifact.workflow_run.head_sha !== run.head_sha) {
+    return absent("archive-attempt-mismatch");
+  }
+  if (artifact.expired || !artifact.digest) return absent("archive-expired-or-digest-unavailable");
   const digest = artifact.digest.slice(7);
   return { ...context, artifact: { id: artifact.id, sha256: digest },
     projection: (checkoutRevision: string, bytes: Buffer) => {
-      const commitTree = (sha: string) => {
-        const commit = z.object({ sha: revision, tree: z.object({ sha: revision }) }).parse(JSON.parse(api(`${path}/git/commits/${revision.parse(sha)}`).toString("utf8")));
+      const readCommit = (sha: string) => {
+        const commit = z.object({ sha: revision, tree: z.object({ sha: revision }), parents: z.array(z.object({ sha: revision })) })
+          .parse(JSON.parse(api(`${path}/git/commits/${revision.parse(sha)}`).toString("utf8")));
         if (commit.sha !== sha) throw new Error("checkout commit mismatch");
-        return commit.tree.sha;
+        return commit;
       };
-      const checkoutTree = commitTree(run.head_sha);
-      if (checkoutRevision !== run.head_sha && commitTree(checkoutRevision) !== checkoutTree) throw new Error("checkout tree differs from CI candidate");
+      const checkoutTree = readCommit(run.head_sha).tree.sha;
+      if (checkoutRevision !== run.head_sha) {
+        if (run.event !== "pull_request") throw new Error("checkout revision differs from CI candidate");
+        const merge = readCommit(checkoutRevision);
+        if (merge.tree.sha !== checkoutTree || merge.parents.length !== 2 || merge.parents[1].sha !== run.head_sha) {
+          throw new Error("checkout is not a same-tree merge of the CI candidate");
+        }
+      }
       return { sourceRevision: run.head_sha, checkoutRevision, checkoutTree, reportSha256: hash(bytes),
         runId, jobId: job.id, attempt, artifactId: artifact.id, verifiedAt, stepConclusion: runOutcome };
     },

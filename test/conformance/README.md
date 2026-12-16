@@ -381,10 +381,13 @@ publish either report. A successful render is not a passing result.
 
 The generator uses one completed public Build & Test attempt. It checks which
 Gateway step ran, restricts the source archive to the matching upload window,
-verifies the downloaded archive's digest, and binds the replay checkout and its
-fixture inventory to the candidate. A PR's synthetic checkout must have the
-candidate's tree. The public-safe outputs contain the run and fixture links and
-the archive ID/digest, not diagnostic links, bodies, credentials, or logs. The
+verifies the downloaded archive's digest, and binds the replay checkout and
+fixture bytes to the candidate. A PR's synthetic checkout must merge the
+candidate and have its tree. The report compares mounted SDK observations and
+native requests with the pinned expectations and shows the workflow conclusion
+separately from the replay result. The public-safe outputs contain the run and
+fixture links and the archive ID/digest, not diagnostic links, bodies,
+credentials, or logs. The
 source archive follows CI's retention policy; after expiration, generation may
 no longer be possible. Do not distribute downloaded diagnostics as the report.
 
