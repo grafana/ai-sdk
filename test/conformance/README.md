@@ -684,9 +684,10 @@ carries the original function call and a deterministic local result under the
 same SDK-observed `call_id`; no tools execute outside the recorder and no
 server-side response ID is used for continuation. The strict JSON case uses
 `text.format.type: json_schema` with `strict: true` and validates the assembled
-output against that exact schema. An incomplete exchange, invalid lifecycle,
-sensitive value, or disagreement with SDK events, delta snapshots or final
-response prevents publication of the whole case.
+output against that exact schema and the SDK's parsed result. The function
+arguments also have to match the SDK's parsed arguments. An incomplete
+exchange, invalid lifecycle, ambiguous JSON, sensitive value or disagreement
+with the SDK prevents publication of the whole case.
 
 After a real capture, validate the exact case without credentials:
 

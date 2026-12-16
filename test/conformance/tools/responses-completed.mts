@@ -9,8 +9,9 @@ const value = z.string().max(1024);
 const part = z.object({ type: z.literal("output_text"), text: value, annotations: z.tuple([]) });
 const status = z.enum(["in_progress", "completed"]);
 const item = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("message"), id, status, role: z.literal("assistant"), content: z.array(part) }),
-  z.object({ type: z.literal("function_call"), id, status, call_id: id, name: id, arguments: value }),
+  z.object({ type: z.literal("message"), id, status, role: z.literal("assistant"), content: z.array(part), phase: z.literal("final_answer").nullish() }),
+  z.object({ type: z.literal("function_call"), id, status, call_id: id, name: id, arguments: value,
+    namespace: z.null().optional(), async: z.literal(false).nullish(), caller: z.strictObject({ type: z.literal("direct") }).nullish() }),
 ]);
 const responseIdentity = z.object({ id, object: z.literal("response"), model: z.string().min(1).max(128),
   error: z.null().optional(), incomplete_details: z.null().optional() });
@@ -40,13 +41,18 @@ const event = z.discriminatedUnion("type", [
   z.object({ ...target, type: z.literal("response.function_call_arguments.done"), arguments: value }),
 ]);
 const snapshot = z.object({ ...target, kind: z.enum(["text", "arguments"]), value });
+const terminalText = z.object({ response: z.object({ output_text: value.nullish() }) });
 type Event = z.infer<typeof event>;
-export interface CompletedResponseCapture {
+interface CompletedResponseObservation {
   completed: true;
   events: Event[];
   snapshots: z.infer<typeof snapshot>[];
   response: z.infer<typeof completedResponse>;
   outputText: string;
+}
+
+export interface CompletedResponseCapture extends CompletedResponseObservation {
+  parsed: unknown;
 }
 
 function projectEvent(input: unknown): Event {
@@ -67,7 +73,7 @@ function observeDeltas(body: Event[], kind: "text" | "arguments"): CompletedResp
   });
 }
 
-export function nativeCompletedResponse(values: readonly unknown[]): CompletedResponseCapture {
+export function nativeCompletedResponse(values: readonly unknown[]): CompletedResponseObservation {
   assert.ok(values.length <= 256, "too many completed Responses events");
   const events = values.map(projectEvent);
   assert.ok(events.every((event, i) => event.sequence_number === i), "completed Responses sequence is not contiguous from zero");
@@ -108,6 +114,9 @@ export function nativeCompletedResponse(values: readonly unknown[]): CompletedRe
     assert.ok(snapshots.at(-1)?.value === done.item.arguments && argsDone.arguments === done.item.arguments,
       "completed Responses function arguments differ from assembled deltas");
   }
+  const reported = terminalText.safeParse(values.at(-1));
+  assert.ok(reported.success && (reported.data.response.output_text == null || reported.data.response.output_text === outputText),
+    "completed Responses terminal output_text differs from assembled output");
   return { completed: true, events, snapshots, response, outputText };
 }
 
@@ -120,6 +129,9 @@ export function captureCompletedResponse(input: ResponsesDriverInput, signal: Ab
     for await (const event of stream) events.push(projectEvent(event));
     const result = await stream.finalResponse();
     signal.throwIfAborted();
-    return { completed: true, events, snapshots, response: completedResponse.parse(result), outputText: value.parse(result.output_text) } satisfies CompletedResponseCapture;
+    const output = result.output[0];
+    const parsed: unknown = output?.type === "function_call" ? output.parsed_arguments : result.output_parsed;
+    return { completed: true, events, snapshots, response: completedResponse.parse(result),
+      outputText: value.parse(result.output_text), parsed } satisfies CompletedResponseCapture;
   });
 }

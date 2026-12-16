@@ -23,14 +23,15 @@ const callID = "call_observed_in_turn_one";
 const args = '{ "marker": "blue" }';
 const pin = officialClientPin("openai");
 
-function mockEvents(selector: CompletedResponsesSelector, index = 0, output?: string) {
+function mockEvents(selector: CompletedResponsesSelector, index = 0, output?: string,
+  { forceFunction = false, fields = {} }: { forceFunction?: boolean; fields?: Record<string, unknown> } = {}) {
   const response = { id: `resp_mock_${index}`, object: "response", model: "gpt-4.1-mini-2025-04-14", error: null, incomplete_details: null };
   const start = { ...response, status: "in_progress", output: [] };
-  const functionTurn = selector === tool && index === 0;
+  const functionTurn = forceFunction || (selector === tool && index === 0);
   const value = output ?? (functionTurn ? args : selector === json ? '{"color":"blue","count":2}' : selector === tool ? "blue-echo-ok" : "BLUE");
   const part = { type: "output_text", annotations: [], text: value };
-  const item = functionTurn ? { type: "function_call", id: "fc_mock", call_id: callID, name: "echo_marker", arguments: value }
-    : { type: "message", id: "msg_mock", role: "assistant", content: [part] };
+  const item = functionTurn ? { type: "function_call", id: "fc_mock", call_id: callID, name: "echo_marker", arguments: value, ...fields }
+    : { type: "message", id: "msg_mock", role: "assistant", content: [part], ...fields };
   const added = { ...item, ...(functionTurn ? { arguments: "" } : { content: [] }), status: "in_progress" };
   const closed = { ...item, status: "completed" };
   const usage = { input_tokens: 35, output_tokens: 12, total_tokens: 47,
@@ -58,6 +59,11 @@ function mockEvents(selector: CompletedResponsesSelector, index = 0, output?: st
 
 function sse(events: readonly { type: string }[]) {
   return Buffer.from(": test-double transport\r\n\r\n" + events.map(event => `event: ${event.type}\r\ndata: ${JSON.stringify(event)}\r\n\r\n`).join(""));
+}
+
+function hiddenDuplicateMember() {
+  const escapedKey = "\\u0074" + nativeKey.slice(1);
+  return Buffer.from(sse(mockEvents(json)).toString("utf8").replace('data: {', `data: {"opaque":"${escapedKey}","opaque":"public",`));
 }
 
 function sandbox(t: TestContext, selector: CompletedResponsesSelector) {
@@ -175,6 +181,8 @@ test("completed Responses records exact byte intent and replays independent offi
     const observedSDK = JSON.parse(readText(acquisitionSDKFile));
     assert.equal(observedSDK.length, count);
     assert.ok(observedSDK.every((capture: { snapshots: unknown[] }) => capture.snapshots.length === 2));
+    assert.deepEqual(observedSDK.map((capture: { parsed: unknown }) => capture.parsed),
+      selector === tool ? [{ marker: "blue" }, null] : selector === json ? [{ color: "blue", count: 2 }] : [null]);
     assert.throws(() => loadCompletedResponsesCase(root, selector, pin), /complete successful Responses acquisition/);
 
     for (const name of written.keys()) if (name !== "config.yaml") fs.writeFileSync(join(dir, name), "test placeholder; no recording persisted\n");
@@ -193,6 +201,17 @@ test("completed Responses records exact byte intent and replays independent offi
     written.set(inputFiles[0], Buffer.concat([payloads[0], Buffer.from("\n")]));
     assert.throws(() => loadCompletedResponsesCase(root, selector, pin), /did not match their provenance/);
     written.set(inputFiles[0], payloads[0]);
+    if (selector === text) {
+      const contradictory = sse(mockEvents(text).map(event => event.type === "response.completed" && "response" in event ?
+        { ...event, response: { ...event.response, output_text: "RED" } } : event));
+      const originalMeta = written.get(acquisitionMetadataFile)!;
+      written.set(inputFiles[0], contradictory);
+      written.set(acquisitionMetadataFile, Buffer.from(JSON.stringify({ ...metadata, inputs: { ...metadata.inputs, [inputFiles[0]]: digest(contradictory) } })));
+      assert.throws(() => loadCompletedResponsesCase(root, selector, pin), /terminal output_text differs/);
+      assert.equal(checkFixtureEvidence(root, pin).directResponsesCount, 0);
+      written.set(inputFiles[0], payloads[0]);
+      written.set(acquisitionMetadataFile, originalMeta);
+    }
     fs.rmSync(join(dir, inputFiles.at(-1)!));
     assert.throws(() => loadCompletedResponsesCase(root, selector, pin), /complete successful Responses acquisition/);
     fs.writeFileSync(join(dir, inputFiles.at(-1)!), "test placeholder; no recording persisted\n");
@@ -215,12 +234,17 @@ test("completed Responses rejects incomplete or unsafe turns before relaying or 
     { name: "missing terminal", responses: [{ body: sse(toolEvents.slice(0, -1)) }] },
     { name: "dropped argument delta", responses: [{ body: sse(toolEvents.filter(event => event.sequence_number !== 3)) }] },
     { name: "wrong strict arguments", responses: [{ body: sse(mockEvents(tool, 0, '{"marker":"red"}')) }] },
+    { name: "duplicate marker argument", responses: [{ body: sse(mockEvents(tool, 0, '{"marker":"red","marker":"blue"}')) }] },
+    { name: "namespaced function is not the declared direct function", responses: [{ body: sse(mockEvents(tool, 0, args, { fields: { namespace: "other" } })) }] },
     { name: "incomplete transport with valid terminal", responses: [{ body: sse(toolEvents), complete: false }] },
-    { name: "unexpected second tool", responses: [{ body: sse(toolEvents) }, { body: sse(toolEvents) }], calls: count },
+    { name: "unexpected second tool", responses: [{ body: sse(toolEvents) }, { body: sse(mockEvents(tool, 1, args, { forceFunction: true })) }], calls: count },
     { name: "redirect", responses: [{ body: sse(toolEvents), statusCode: 307, headers: { location: "https://invalid.example" } }] },
     { name: "rate limit cannot retry", responses: [{ body: sse(toolEvents), statusCode: 429 }] },
     { name: "oversized response", responses: [{ body: Buffer.alloc(officialResponseLimit + 1) }] },
     { name: "strict JSON requires a schema match", selector: json, responses: [{ body: sse(mockEvents(json, 0, '{"color":"blue","count":"2"}')) }] },
+    { name: "ambiguous strict JSON", selector: json, responses: [{ body: sse(mockEvents(json, 0, '{"color":"red","color":"blue","count":2}')) }] },
+    { name: "commentary is not structured final output", selector: json, responses: [{ body: sse(mockEvents(json, 0, undefined, { fields: { phase: "commentary" } })) }] },
+    { name: "escaped sensitive value in a duplicate native member", selector: json, responses: [{ body: hiddenDuplicateMember() }] },
     { name: "completed text with an unclosed content part", selector: text, responses: [{ body: sse(mockEvents(text).filter(e => e.type !== "response.content_part.done")) }] },
     { name: "sensitive assembled JSON value", selector: json, key: '{"color":"blue","count":2}', responses: [{ body: sse(mockEvents(json)) }] },
     { name: "sensitive deterministic receipt is not forwarded", key: "blue-echo-ok", responses: [{ body: sse(toolEvents) }] },
@@ -245,7 +269,8 @@ test("completed Responses proxy refuses oversized, altered, or unauthorized loca
     { body: JSON.stringify(request), headers: { authorization: "Bearer unintended-token" } },
     { body: JSON.stringify(request), path: "/v1/responses?extra=yes" },
   ]) {
-    const proxy = await startRecordingProxy({ provider: "openai", onRequest() { assert.fail("unexpected native snapshot"); }, onResponse() {},
+    const onRequest = t.mock.fn();
+    const proxy = await startRecordingProxy({ provider: "openai", onRequest, onResponse() {},
       official: { protocol: openAICompletedResponses, apiKey: nativeKey, proxyToken: localToken, requests: [request], completedSelector: tool } });
     try {
       const response = await fetch(`http://127.0.0.1:${proxy.port}${tc.path ?? "/v1/responses"}`, { method: "POST", body: tc.body,
@@ -253,22 +278,54 @@ test("completed Responses proxy refuses oversized, altered, or unauthorized loca
       assert.ok(!response || response.status === 400);
       assert.equal(proxy.requestCount, 1);
       assert.ok(proxy.errors.length > 0);
+      assert.equal(onRequest.mock.callCount(), 0);
     } finally { await proxy.close(); }
   }
   assert.equal(mock.mock.callCount(), 0);
 });
 
-test("completed Responses screens an assembled value before the SDK can see the native body", async t => {
-  const { mock } = interceptHTTPS(t, { body: sse(mockEvents(json)) });
-  const request = completedResponsesRequest(json, 0);
-  const proxy = await startRecordingProxy({ provider: "openai", onRequest() {}, onResponse() { assert.fail("unexpected native capture"); },
-    official: { protocol: openAICompletedResponses, apiKey: '{"color":"blue","count":2}', proxyToken: localToken, requests: [request], completedSelector: json } });
+test("completed Responses screens values before the SDK can see the native body", async t => {
+  for (const [name, apiKey, body] of [
+    ["assembled value", '{"color":"blue","count":2}', sse(mockEvents(json))],
+    ["escaped value lost at JSON decoding", nativeKey, hiddenDuplicateMember()],
+  ] as const) await t.test(name, async t => {
+    const { mock } = interceptHTTPS(t, { body });
+    assert.ok(!body.includes(apiKey));
+    const request = completedResponsesRequest(json, 0);
+    const onResponse = t.mock.fn();
+    const proxy = await startRecordingProxy({ provider: "openai", onRequest() {}, onResponse,
+      official: { protocol: openAICompletedResponses, apiKey, proxyToken: localToken, requests: [request], completedSelector: json } });
+    try {
+      await assert.rejects(fetch(`http://127.0.0.1:${proxy.port}/v1/responses`, { method: "POST", body: JSON.stringify(request),
+        headers: { authorization: `Bearer ${localToken}`, "content-type": "application/json" } }));
+      assert.equal(mock.mock.callCount(), 1);
+      assert.equal(onResponse.mock.callCount(), 0);
+      assert.deepEqual(proxy.errors, ["official Responses stream did not complete native SSE capture"]);
+    } finally { await proxy.close(); }
+  });
+});
+
+test("completed Responses refuses an oversized SDK observation before any evidence staging", async t => {
+  const { root, dir } = sandbox(t, tool);
+  const turns = [args, "blue-echo-ok"].map((value, index) => {
+    const deltas = ["\n".repeat(730), ...Array<string>(232).fill(" "), value];
+    const events = mockEvents(tool, index, deltas.join(""));
+    const firstDelta = events.findIndex(event => "delta" in event);
+    const template = events[firstDelta];
+    events.splice(firstDelta, 2, ...deltas.map(delta => ({ ...template, delta })));
+    const body = sse(events.map((event, sequence_number) => ({ ...event, sequence_number })));
+    assert.ok(body.length <= officialResponseLimit);
+    return { body };
+  });
+  const { mock } = interceptHTTPS(t, ...turns);
+  const stage = t.mock.method(fs, "mkdtempSync", () => { throw new Error("unexpected staging for oversized evidence"); });
+  syncBuiltinESMExports();
   try {
-    await assert.rejects(fetch(`http://127.0.0.1:${proxy.port}/v1/responses`, { method: "POST", body: JSON.stringify(request),
-      headers: { authorization: `Bearer ${localToken}`, "content-type": "application/json" } }));
-    assert.equal(mock.mock.callCount(), 1);
-    assert.deepEqual(proxy.errors, ["official Responses stream did not complete native SSE capture"]);
-  } finally { await proxy.close(); }
+    await assert.rejects(recordOfficialResponses(root, tool, false, nativeKey), /evidence exceeds its file limit: recorded-sdk.json/);
+    assert.equal(mock.mock.callCount(), 2);
+    assert.equal(stage.mock.callCount(), 0);
+    assert.deepEqual(fs.readdirSync(dir), ["config.yaml"]);
+  } finally { stage.mock.restore(); syncBuiltinESMExports(); }
 });
 
 test("completed Responses does not infer SDK deltas or accept a native delta omission from a matching terminal", () => {
@@ -276,6 +333,7 @@ test("completed Responses does not infer SDK deltas or accept a native delta omi
   const bytes = sse(events);
   const native = checkCompletedResponsesNative(tool, 0, events);
   assert.throws(() => checkCompletedResponsesAcquisition(tool, 0, bytes, { ...native, snapshots: native.snapshots.slice(1) }), /SDK observation differs/);
+  assert.throws(() => checkCompletedResponsesAcquisition(tool, 0, bytes, { ...native, parsed: null }), /SDK observation differs/);
   const dropped = events.filter(event => event.sequence_number !== 3).map((event, sequence_number) => ({ ...event, sequence_number }));
   assert.throws(() => checkCompletedResponsesAcquisition(tool, 0, sse(dropped), native), /arguments differ from assembled deltas/);
 });

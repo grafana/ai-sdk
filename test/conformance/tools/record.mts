@@ -33,8 +33,8 @@ import { replayInputFiles } from "./replay.mts";
 import { acquisitionFiles, acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile, anthropicMessages, digest,
   isResponsesSelector, officialClientPin, officialProfile, officialProfileRoot, officialResponseLimit, officialStreamValues, officialUnaryValue,
   openAIChat, openAICompletedResponses, openAIResponses, type OfficialProtocol } from "./official-profile.mts";
-import { checkCompletedResponsesAcquisition, checkCompletedResponsesNative, completedResponsesCase, completedResponsesOutputBudget,
-  completedResponsesRequest, isCompletedResponsesSelector, responsesRequestLimit, runCompletedResponses,
+import { checkCompletedResponsesAcquisition, checkCompletedResponsesNative, completedResponsesCase, completedResponsesFileLimits,
+  completedResponsesOutputBudget, completedResponsesRequest, isCompletedResponsesSelector, responsesRequestLimit, runCompletedResponses,
   type CompletedResponsesSelector } from "./responses-completed-case.mts";
 import { captureCompletedResponse, type CompletedResponseCapture } from "./responses-completed.mts";
 import { captureIncompleteResponse } from "./responses-incomplete.mts";
@@ -184,7 +184,10 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
         try {
           if (official) {
             const raw = responses ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(sdkBody) : sdkBody.toString("utf8");
-            if (responses) assertPublicRecordingContent(raw, secrets);
+            if (responses) {
+              assertPublicRecordingContent(raw, secrets);
+              assertPublicJSONStrings(raw, secrets);
+            }
             const received = JSON.parse(raw);
             assertPublicRecordingContent(received, secrets);
             if (!approved || clientReq.method !== "POST" || clientReq.url !== official.protocol.path ||
@@ -255,7 +258,11 @@ export async function startRecordingProxy({ provider, operation = "stream", onRe
             if (official && !unary) {
               relayOfficialStream(proxyRes, clientRes, body => onResponse(currentIndex, body), error => errors.push(error), official.protocol.terminal,
                 responses ? (body, values) => {
-                  assertPublicRecordingContent(body.toString("utf8"), secrets);
+                  const raw = body.toString("utf8");
+                  assertPublicRecordingContent(raw, secrets);
+                  for (const line of raw.split("\n")) {
+                    if (line.startsWith("data: ")) assertPublicJSONStrings(line.slice(6), secrets);
+                  }
                   assertPublicRecordingContent(values, secrets);
                   if (completed) {
                     const native = checkCompletedResponsesNative(completed, currentIndex, values);
@@ -880,6 +887,15 @@ function assertPublicRecordingContent(content: unknown, secrets: readonly string
   }
 }
 
+function assertPublicJSONStrings(raw: string, secrets: readonly string[]) {
+  const jsonStrings = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/g;
+  for (const [token] of raw.matchAll(jsonStrings)) {
+    const decoded = JSON.parse(token) as string;
+    assertPublicRecordingContent(decoded, secrets);
+    if (/^\s*[\[{]/.test(decoded)) assertPublicJSONStrings(decoded, secrets);
+  }
+}
+
 function hasOnlyConfig(dir: string) {
   return readdirSync(dir).every(name => name === "config.yaml");
 }
@@ -1094,16 +1110,23 @@ export async function acquireOfficialCase({ tc, configBytes, protocol, model, ap
     [acquisitionRequestFile]: Buffer.from(Array.from({ length: count }, (_, index) => JSON.stringify(requests.get(index))).join("\n") + "\n"),
     [acquisitionSDKFile]: Buffer.from(JSON.stringify(capture, null, 2) + "\n"),
   };
-  for (const bytes of Object.values(files)) assertPublicRecordingContent(bytes.toString("utf8"), secrets);
+  const digests = Object.fromEntries(Object.entries({ "config.yaml": configBytes, ...files }).map(([name, value]) => [name, digest(value)]));
+  const metadata = Buffer.from(JSON.stringify({ profile: protocol.name, source: "live", origin: protocol.origin,
+    client, model, ...(protocol.requestHeaders ? { protocolHeaders: Object.fromEntries(Object.keys(protocol.requestHeaders).map(name =>
+      [name, requests.get(0)?.headers[name]])) } : {}), inputs: digests }, null, 2) + "\n");
+  const staged = { ...files, [acquisitionMetadataFile]: metadata };
+  const limits = completedSelector ? completedResponsesFileLimits(completedSelector) : undefined;
+  for (const [name, bytes] of Object.entries(staged)) {
+    if (limits && (limits[name] === undefined || bytes.length > limits[name])) {
+      throw new AcquisitionError(`completed Responses evidence exceeds its file limit: ${name}`);
+    }
+    assertPublicRecordingContent(bytes.toString("utf8"), secrets);
+  }
   assertPublicRecordingContent([capture, [...requests.values()]], secrets);
   verifyDestination?.();
   if (!readFileSync(configPath).equals(configBytes)) throw new AcquisitionError("recording config changed during acquisition");
   commitRecording(tc.dir, stage => {
-    for (const [name, bytes] of Object.entries(files)) writeFileSync(join(stage, name), bytes);
-    const inputs = Object.fromEntries(Object.entries({ "config.yaml": configBytes, ...files }).map(([name, value]) => [name, digest(value)]));
-    writeFileSync(join(stage, acquisitionMetadataFile), JSON.stringify({ profile: protocol.name, source: "live", origin: protocol.origin,
-      client, model, ...(protocol.requestHeaders ? { protocolHeaders: Object.fromEntries(Object.keys(protocol.requestHeaders).map(name =>
-        [name, requests.get(0)?.headers[name]])) } : {}), inputs }, null, 2) + "\n");
+    for (const [name, bytes] of Object.entries(staged)) writeFileSync(join(stage, name), bytes);
   }, "acquisition");
   console.log(`Recorded ${count} completed ${protocol.name} exchange${count > 1 ? "s" : ""} and observed SDK and native request evidence`);
 }

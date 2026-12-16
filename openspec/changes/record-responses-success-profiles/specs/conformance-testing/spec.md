@@ -32,7 +32,7 @@ snapshots and final observations to its public config and SDK pin by digest.
 
 - **WHEN** the tool validates a complete recording
 - **THEN** it checks native lifecycle, ordered deltas and IDs, completed items, usage and the SDK observations against the native SSE
-- **AND** it verifies the function arguments and result correlation or parses and checks the output against the declared strict schema, as applicable
+- **AND** it verifies the function arguments and result correlation or checks the output against the declared strict schema, comparing the independently validated JSON with the SDK's parsed value
 - **AND** a valid final object does not compensate for missing incremental evidence
 
 #### Scenario: Audit and replay offline

@@ -22,11 +22,14 @@ official SDK acquisitions. See the 16 Dec Gateway compatibility delivery plan.
   exchange has one output item, reconstructed from its ordered deltas, and
   one completed terminal. Observe SDK delta snapshots and the final SDK
   response separately: the SDK can reconstruct a final value even after
-  incremental evidence is lost. The JSON case checks the declared schema,
-  not just successful parsing.
+  incremental evidence is lost. Compare the SDK's parsed function arguments
+  or schema result with native JSON validated independently against the strict
+  declaration. For these fixed public values, reject ambiguous member syntax
+  rather than keeping only the last duplicate.
 - Use the existing acquisition metadata and direct replay server. Validate
   saved observations against raw bytes, then exercise the pinned SDK
-  again and verify its exact replay requests. A future mounted row can
+  again and verify its exact replay requests. Publication and audit share the
+  same file limits, including cumulative SDK snapshots. A future mounted row can
   consume the same tapes and requests, but needs its own mounted proof.
 
 ## Risks / Trade-offs

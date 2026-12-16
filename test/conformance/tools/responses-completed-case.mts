@@ -41,14 +41,21 @@ export function completedResponsesCase(selector: CompletedResponsesSelector) {
   return { count, config: { model, prompt, maxRetries: 0 }, inputFiles: count === 1 ? ["input.sse"] : ["input-1.sse", "input-2.sse"] };
 }
 
+export function completedResponsesFileLimits(selector: CompletedResponsesSelector): Readonly<Record<string, number>> {
+  const { count, inputFiles } = completedResponsesCase(selector);
+  return { "config.yaml": responsesRequestLimit, [acquisitionMetadataFile]: responsesRequestLimit,
+    [acquisitionRequestFile]: count * (responsesRequestLimit + 512), [acquisitionSDKFile]: 512 * 1024,
+    ...Object.fromEntries(inputFiles.map(name => [name, officialResponseLimit])) };
+}
+
 export function completedResponsesRequest(selector: CompletedResponsesSelector, index: number, previous?: CompletedResponseCapture) {
   const { count, config } = completedResponsesCase(selector);
   assert.ok(index === 0 || (index === 1 && count === 2 && previous), "completed Responses request is not an allowed turn");
   const input: OpenAI.Responses.ResponseInput = [{ role: "user", content: [{ type: "input_text", text: config.prompt }] }];
   if (index === 1) {
     const call = previous?.response.output[0];
-    assert.ok(call?.type === "function_call" && call.name === functionName && validateFunction(parseJSON(call.arguments)),
-      "completed Responses continuation requires the observed function call");
+    assert.ok(call?.type === "function_call" && call.name === functionName, "completed Responses continuation requires the observed function call");
+    parsePublicJSON(call.arguments, validateFunction, "completed Responses continuation requires unambiguous public function arguments");
     input.push({ type: "function_call", call_id: call.call_id, name: call.name, arguments: call.arguments },
       { type: "function_call_output", call_id: call.call_id, output: JSON.stringify({ receipt }) });
   }
@@ -71,7 +78,13 @@ function parseJSON(text: string): unknown {
   catch { throw new Error("invalid JSON in completed Responses observation"); }
 }
 
-export function checkCompletedResponsesNative(selector: CompletedResponsesSelector, index: number, values: readonly unknown[]) {
+function parsePublicJSON(text: string, validate: (value: unknown) => boolean, message: string): unknown {
+  const parsed = parseJSON(text);
+  assert.ok(validate(parsed) && text.replace(/[ \t\r\n]/g, "") === JSON.stringify(parsed), message);
+  return parsed;
+}
+
+export function checkCompletedResponsesNative(selector: CompletedResponsesSelector, index: number, values: readonly unknown[]): CompletedResponseCapture {
   const native = nativeCompletedResponse(values);
   const response = native.response;
   assert.ok(response.model === model || /^gpt-4\.1-mini-\d{4}-\d{2}-\d{2}$/.test(response.model), "unexpected completed Responses model");
@@ -79,15 +92,16 @@ export function checkCompletedResponsesNative(selector: CompletedResponsesSelect
   const output = response.output[0];
   const { kind, count } = cases[selector];
   assert.ok(index >= 0 && index < count, "unexpected completed Responses turn");
+  let parsed: unknown = null;
   if (kind === "function" && index === 0) {
-    assert.ok(output.type === "function_call" && output.name === functionName && validateFunction(parseJSON(output.arguments)),
-      "completed Responses function call did not match the strict declaration");
+    assert.ok(output.type === "function_call" && output.name === functionName, "completed Responses function call did not match the strict declaration");
+    parsed = parsePublicJSON(output.arguments, validateFunction, "completed Responses function arguments did not match the strict declaration");
   } else {
     assert.ok(output.type === "message", "completed Responses final turn requires a text item");
-    if (kind === "json") assert.ok(validateJSON(parseJSON(native.outputText)), "completed Responses output does not match the strict JSON schema");
+    if (kind === "json") parsed = parsePublicJSON(native.outputText, validateJSON, "completed Responses output does not match the strict JSON schema");
     else assert.ok(native.outputText.trim() === (kind === "text" ? "BLUE" : receipt), "completed Responses final text did not match the public marker");
   }
-  return native;
+  return { ...native, parsed };
 }
 
 function completedResponsesNative(selector: CompletedResponsesSelector, index: number, bytes: Buffer) {
@@ -125,10 +139,7 @@ export function loadCompletedResponsesCase(root: string, selector: CompletedResp
   const dir = responsesDirectory(root, selector);
   assert.deepEqual(readdirSync(dir).sort(), ["config.yaml", ...inputFiles, ...acquisitionFiles].sort(), "expected one complete successful Responses acquisition");
   const { bytes, inputs, model, observedSDK } = readAcquisition(dir, version, inputFiles, {
-    protocol: openAICompletedResponses, client: responsesClient,
-    fileLimits: { "config.yaml": responsesRequestLimit, [acquisitionMetadataFile]: responsesRequestLimit,
-      [acquisitionRequestFile]: count * (responsesRequestLimit + 512), [acquisitionSDKFile]: 512 * 1024,
-      ...Object.fromEntries(inputFiles.map(name => [name, officialResponseLimit])) },
+    protocol: openAICompletedResponses, client: responsesClient, fileLimits: completedResponsesFileLimits(selector),
   });
   let recordedConfig: ReturnType<typeof parseConfig>;
   let requests: RequestSnapshot[];
