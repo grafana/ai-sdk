@@ -49,7 +49,8 @@ export const responsesReportSchema = z.strictObject({ evidenceKind: z.literal(ev
   inboundCredentialRole: z.literal(target.inboundCredentialRole), mountedNativeCredentialRole: z.literal(target.mountedNativeCredentialRole) }),
   jobId: positive.nullable(), stepConclusion: responsesStep, uploadConclusion: responsesStep, replayCompletedAt: z.iso.datetime().nullable(),
   status: z.enum(["passed", "failed", "blocked", "not-run", "pending", "evidence-unavailable"]), limitation: z.enum([
-    "replay-step-not-run", "replay-step-did-not-pass", "direct-evidence-pending", "attempt-not-audited", "archive-or-candidate-verification-failed",
+    "replay-step-not-run", "replay-step-did-not-pass", "upload-step-did-not-pass", "direct-evidence-pending",
+    "attempt-not-audited", "archive-or-candidate-verification-failed",
   ]).nullable(), checkoutRevision: revision.nullable(), checkoutTree: revision.nullable(),
   artifact: z.strictObject({ id: positive, sha256 }).nullable(), expectedRows: positive.nullable(), rows: z.array(reportedRow),
 });
@@ -113,14 +114,17 @@ export function responsesReport(repository: string, ci: ReturnType<typeof public
   const missing = (status: ResponsesReport["status"], limitation: ResponsesReport["limitation"]): ResponsesReport =>
     responsesReportSchema.parse({ ...base, status, limitation, evidenceKind: null, checkoutRevision: null, checkoutTree: null,
       artifact: null, expectedRows: null, rows: [] });
-  if (replay?.conclusion === "failure") return missing("failed", "replay-step-did-not-pass");
-  if (base.stepConclusion === "pending" || (base.stepConclusion === "success" && (base.uploadConclusion === "pending" || job?.conclusion === null))) {
-    return run.status === "completed" ? missing("evidence-unavailable", "archive-or-candidate-verification-failed") : missing("pending", "direct-evidence-pending");
+  if (base.stepConclusion === "failure") return missing("failed", "replay-step-did-not-pass");
+  if (base.stepConclusion === "success" && ["failure", "cancelled", "skipped"].includes(base.uploadConclusion)) {
+    return missing("evidence-unavailable", "upload-step-did-not-pass");
   }
-  if (replay?.conclusion !== "success") {
-    const blocked = replay?.conclusion === "cancelled" || ["failure", "cancelled"].includes(job?.conclusion ?? run.conclusion ?? "");
-    return missing(blocked ? "blocked" : "not-run", "replay-step-not-run");
+  if (base.stepConclusion === "cancelled" || (base.stepConclusion !== "success" &&
+      ["failure", "cancelled"].includes(job?.conclusion ?? run.conclusion ?? ""))) return missing("blocked", "replay-step-not-run");
+  const jobPending = job?.conclusion === null;
+  if (base.stepConclusion === "pending" || (jobPending && ["absent", "success"].includes(base.stepConclusion))) {
+    return jobPending && run.status !== "completed" ? missing("pending", "direct-evidence-pending") : missing("evidence-unavailable", "archive-or-candidate-verification-failed");
   }
+  if (replay?.conclusion !== "success") return missing("not-run", "replay-step-not-run");
   const pin = audited.find(entry => entry.runId === run.id && entry.attempt === run.run_attempt &&
     entry.jobId === job?.id && entry.sourceRevision === run.head_sha);
   if (!pin) return missing("evidence-unavailable", "attempt-not-audited");

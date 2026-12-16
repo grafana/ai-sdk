@@ -168,6 +168,21 @@ test("pending replay, upload or Direct job is not an absent replay or failed arc
     assert.match(markdownV2(report), /Evidence status: \*\*pending\*\*/);
     assert.ok(!ci.requests.some(req => req.includes("artifacts")));
   }
+  const queued = apiFixture({ runData: { ...run, status: "queued" }, jobData: { ...job, conclusion: null, steps: [] } });
+  const queuedReport = queued.make().responses;
+  assert.equal(queuedReport.status, "pending");
+  assert.equal(queuedReport.stepConclusion, "absent");
+  assert.equal(queuedReport.uploadConclusion, "absent");
+  assert.ok(!queued.requests.some(req => req.includes("artifacts")));
+
+  for (const conclusion of ["failure", "cancelled", "skipped"]) {
+    const terminalUpload = apiFixture({ jobData: { ...job, conclusion: null, steps: [steps[0], { ...steps[1], conclusion }] } });
+    const { responses } = terminalUpload.make();
+    assert.equal(responses.status, "evidence-unavailable");
+    assert.equal(responses.uploadConclusion, conclusion);
+    assert.equal(responses.limitation, "upload-step-did-not-pass");
+    assert.ok(!terminalUpload.requests.some(req => req.includes("artifacts")));
+  }
   const skipped = apiFixture({ jobData: { ...job, steps: steps.map(step => ({ ...step, conclusion: "skipped" })) } }).make();
   assert.equal(skipped.responses.status, "not-run");
   assert.equal(skipped.responses.stepConclusion, "skipped");
