@@ -69,6 +69,13 @@ Self-hosted issuance SHALL use the plugin's managed service account and refuse o
 - **WHEN** the Cloud Gateway cannot initialize the issuer at startup because of its configuration
 - **THEN** it SHALL log one warning with a reason category and no configuration values
 
+#### Scenario: A key operation fails
+
+- **WHEN** a verified user's view, create or revoke operation fails
+- **THEN** the Gateway SHALL emit one warning with the operation, a fixed failure step, the verified user actor, the namespace, the returned HTTP status
+- **AND** it SHALL include the numeric upstream status for a Grafana API error that exposes a status or a non-200 Grafana.com lookup response
+- **AND** the warning SHALL NOT include upstream error text, response bodies or credentials
+
 ### Requirement: Coding-agent account-name attribution boundary
 
 Customer usage attribution from the `coding-agent-<uid>` name SHALL be best-effort account-name attribution, not an authentication, issuance or human-identity claim. It SHALL NOT change access checks or key management.

@@ -46,11 +46,11 @@ func ManagedIssuer(root, token string, client *http.Client) Issuer {
 		if org == 0 {
 			response, err := api.api.SignedInUser.GetSignedInUserWithParams(signed_in_user.NewGetSignedInUserParamsWithContext(ctx))
 			if err != nil {
-				return nil, err
+				return nil, atStep("get_issuer_org", err)
 			}
 			org = response.GetPayload().OrgID
 			if org < 1 {
-				return nil, errGrafanaResponse
+				return nil, atStep("get_issuer_org", errGrafanaResponse)
 			}
 			cachedOrg.Store(org)
 		}
@@ -130,11 +130,11 @@ func (g *grafanaClient) Roles(ctx context.Context, id int64) ([]string, error) {
 	resp, err := g.api.AccessControl.ListUserRoles(access_control.NewListUserRolesParamsWithContext(ctx).
 		WithUserID(id).WithIncludeHidden(new(true)))
 	if isStatus(err, http.StatusNotFound) {
-		return nil, ErrUnsupported
+		return nil, withStatus(ErrUnsupported, http.StatusNotFound)
 	}
 	if forbidden, ok := errors.AsType[*access_control.ListUserRolesForbidden](err); ok {
 		if payload := forbidden.GetPayload(); payload != nil && payload.Message != nil && *payload.Message == "Unlicensed" {
-			return nil, ErrUnsupported
+			return nil, withStatus(ErrUnsupported, http.StatusForbidden)
 		}
 	}
 	if err != nil {
