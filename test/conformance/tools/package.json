@@ -14,6 +14,7 @@
     "gateway": "tsx gateway.mts",
     "gateway:conformance": "tsx gateway-conformance.mts",
     "gateway:compatibility-preview": "tsx gateway-compatibility-preview.mts",
+    "gateway:compatibility-report": "tsx gateway-compatibility-report.mts",
     "generate": "tsx generate.mts",
     "record": "tsx record.mts"
   },

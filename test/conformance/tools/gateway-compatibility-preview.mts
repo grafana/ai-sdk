@@ -7,7 +7,9 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { z } from "zod";
 import { inboundPins, pinnedModule, wireIdentity } from "./gateway-conformance.mts";
 import { identityOnly, scope, selectRows, selector, type Identity, type Result } from "./gateway-conformance-report.mts";
-import { inboundInventory } from "./gateway-inbound.mts";
+import { loadChatCase } from "./gateway-inbound-scenarios.mts";
+import { inboundInventory, type InboundRow } from "./gateway-inbound.mts";
+import { checkMountedMessagesRequests, loadMessagesCase } from "./gateway-messages-fixtures.mts";
 import { discoverMatrix, reconcile } from "./gateway-matrix.mts";
 import { officialProfileRoot } from "./official-profile.mts";
 import { replayInputFiles } from "./replay.mts";
@@ -125,11 +127,20 @@ function checkoutBuild(info: string[] | undefined, revision: string | undefined)
     info?.filter(line => line.startsWith("\tbuild\tvcs.modified=")).join() === "\tbuild\tvcs.modified=false";
 }
 
-function readEvidence<T extends z.ZodType>(directory: string, name: string, schema: T): z.output<T> | undefined {
+type RowReader = (name: string) => Buffer | undefined;
+
+function readEvidence<T extends z.ZodType>(readRow: RowReader, name: string, schema: T): z.output<T> | undefined {
+  try {
+    const bytes = readRow(name);
+    return bytes && schema.safeParse(JSON.parse(bytes.toString("utf8"))).data;
+  } catch { return undefined; }
+}
+
+function readSibling(directory: string, name: string) {
   try {
     const file = join(directory, name);
     if (!lstatSync(file).isFile()) return;
-    return schema.safeParse(JSON.parse(readFileSync(file, "utf8"))).data;
+    return readFileSync(file);
   } catch { return undefined; }
 }
 
@@ -150,10 +161,24 @@ function driverModuleVersion(info: string[] | undefined, module: string) {
   if (checksum?.startsWith("h1:") && !info[index + 1]?.startsWith("\t=>\t")) return release;
 }
 
+function checkedRecording(row: InboundRow, requests: z.infer<typeof nativeRequest>[]) {
+  try {
+    const messages = row.inboundAPI === "anthropic-messages";
+    const recording = messages ? loadMessagesCase(row.tc, row.referenceVersion) : loadChatCase(row.tc, row.referenceVersion);
+    const { model, config, inputs } = recording;
+    if (typeof model !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9.-]{0,99}$/.test(model)) return;
+    if (messages) checkMountedMessagesRequests(requests, recording.nativeRequest);
+    else if (!isDeepStrictEqual(requests, Array.isArray(recording.nativeRequest) ? recording.nativeRequest : [recording.nativeRequest])) return;
+    return { model, mode: config.operation === "generate" ? "unary" as const : "stream" as const,
+      acquisitionClient: messages ? "anthropic-node" as const : "openai-node" as const, acquisitionVersion: row.referenceVersion,
+      acquisitionSha256: inputs["recording.json"], nativeCredentialRole: messages ? "api-key" as const : "bearer" as const };
+  } catch { return undefined; }
+}
+
 type PreviewRow = Omit<Result, "errors" | "artifact" | "clientVersion"> & {
   clientVersion: string | null;
   pinMatched: boolean | null;
-  evidence: { path: string; nativeRequests: number } | null;
+  evidence: { path: string; nativeRequests: number; recording?: NonNullable<ReturnType<typeof checkedRecording>> } | null;
 };
 
 const nativeRequest = z.object({ method: z.literal("POST"), path: z.string().startsWith("/"),
@@ -187,7 +212,7 @@ function matchesPassingWitness(row: Identity, reportId: string, expectedExchange
 }
 
 function projectRows<T extends z.infer<typeof execution>>(
-  planned: { identity: Identity; reportId: string; fixture: string }[], actual: T[], directory: string, prefix: "row" | "inbound",
+  planned: { identity: Identity; reportId: string; fixture: string; recording?: InboundRow }[], actual: T[], readRow: RowReader, prefix: "row" | "inbound",
   resultSchema: z.ZodType<T>, stage: (row: T) => Result["failedStage"], matchesPin: (row: T, identity: Identity) => PreviewRow["pinMatched"],
   matchesIdentity: (row: T, identity: Identity) => boolean,
 ) {
@@ -203,7 +228,7 @@ function projectRows<T extends z.infer<typeof execution>>(
   }
   const inventoryErrors = reconcile(planned.map(row => ({ id: row.reportId })), actual);
   let invalidRows = 0;
-  const rows = planned.flatMap(({ identity, reportId, fixture }): PreviewRow[] => {
+  const rows = planned.flatMap(({ identity, reportId, fixture, recording }): PreviewRow[] => {
     const entries = byId.get(reportId);
     if (entries?.length !== 1) return [];
     const row = entries[0];
@@ -216,11 +241,12 @@ function projectRows<T extends z.infer<typeof execution>>(
     const pinMatched = matchesPin(row, identity);
     let evidence: PreviewRow["evidence"] = null;
     if (artifact && !duplicateLinks.has(artifact) && new RegExp(`^${prefix}-[0-9]+\\.json$`).test(artifact)) {
-      const observed = readEvidence(directory, artifact, witness(resultSchema));
+      const observed = readEvidence(readRow, artifact, witness(resultSchema));
       if (observed && isDeepStrictEqual(observed.result, row) && observed.requestCount === observed.requests.length) {
         const expectedExchanges = row.outcome === "passed" ? replayInputFiles(fixture).length : null;
-        if (expectedExchanges === null || matchesPassingWitness(identity, reportId, expectedExchanges, observed)) {
-          evidence = { path: `./${artifact}`, nativeRequests: observed.requestCount };
+        const acquisition = expectedExchanges !== null && recording ? checkedRecording(recording, observed.requests) : undefined;
+        if (expectedExchanges === null || ((!recording || acquisition) && matchesPassingWitness(identity, reportId, expectedExchanges, observed))) {
+          evidence = { path: `./${artifact}`, nativeRequests: observed.requestCount, ...(acquisition && { recording: acquisition }) };
         }
       }
     }
@@ -231,7 +257,8 @@ function projectRows<T extends z.infer<typeof execution>>(
   return { rows, inventoryErrors: inventoryErrors.length + invalidRows };
 }
 
-export function preview(checkout: string, path: string, reportBytes: Buffer, envelopeBytes?: Buffer) {
+export function preview(checkout: string, path: string, reportBytes: Buffer, envelopeBytes?: Buffer,
+  options?: { readRow: RowReader; verifyRecording: boolean }) {
   const raw = json(reportBytes, "invalid report JSON");
   const envelope = envelopeBytes && parse(envelopeShape, json(envelopeBytes, "invalid provenance JSON"), "unsupported provenance envelope");
   const inbound = inboundReport.safeParse(raw);
@@ -239,7 +266,7 @@ export function preview(checkout: string, path: string, reportBytes: Buffer, env
   if (inbound.success === wire.success) throw new Error("expected one recorded inbound or standalone ProviderWire report");
   const repository = verifiedCheckout(checkout);
   const lane = inbound.success ? "inbound" : "providerwire";
-  const directory = dirname(path);
+  const readRow = options?.readRow ?? (name => readSibling(dirname(path), name));
   const report = inbound.data ?? wire.data!;
   const revision = inbound.success ? inbound.data.candidate.revision : wire.data!.metadata.sourceRevision;
   const checkoutStatus = inbound.success ? inbound.data.candidate.checkoutStatus : wire.data!.metadata.checkoutStatus;
@@ -263,7 +290,8 @@ export function preview(checkout: string, path: string, reportBytes: Buffer, env
     const build = laneEvidence.inbound;
     buildMatched = checkoutBuild(build?.pluginBuildInfo, revision) && checkoutBuild(build?.hostBuildInfo, revision) &&
       (!planned.some(row => row.client.endsWith("-go")) || checkoutBuild(build?.goDriverBuildInfo, revision));
-    projected = projectRows(planned.map(identity => ({ identity, reportId: identity.id, fixture: identity.tc.dir })), rows, directory, "inbound", inboundResult,
+    projected = projectRows(planned.map(identity => ({ identity, reportId: identity.id, fixture: identity.tc.dir,
+      recording: options?.verifyRecording ? identity : undefined })), rows, readRow, "inbound", inboundResult,
       row => row.failedStage, (row, identity) => {
         const reportedPin = comparePin(identity.clientVersion, row.clientVersion);
         if (reportedPin !== true) return reportedPin;
@@ -285,7 +313,7 @@ export function preview(checkout: string, path: string, reportBytes: Buffer, env
     const node = deps["@ai-sdk/gateway"];
     buildMatched = !!revision && metadata.plugin?.sourceRevision === revision && metadata.plugin.revisionVerified &&
       checkoutBuild(metadata.plugin.backendModules?.split("\n"), revision);
-    projected = projectRows(matrix.rows.map(row => ({ identity: wireIdentity(row, go, node), reportId: row.id, fixture: row.dir })), rows, directory, "row", wireResult,
+    projected = projectRows(matrix.rows.map(row => ({ identity: wireIdentity(row, go, node), reportId: row.id, fixture: row.dir })), rows, readRow, "row", wireResult,
       row => row.outcome === "passed" ? null : row.stage,
       row => {
         if (row.client === "go") return ci && version.safeParse(go).success ? true : null;

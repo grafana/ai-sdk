@@ -364,6 +364,44 @@ could not be established. An absent workflow is not a recorded outcome and a
 failed or uninvoked row is not evidence of an expected refusal. No agent or
 live-provider support claim is generated.
 
+## Generate a shareable Gateway compatibility report
+
+From the repository root, use `gh` with access to public Actions artifacts and
+`unzip`. Keep the candidate commit and its fixture inventory available locally:
+
+```bash
+pnpm --silent --filter @ai-sdk/conformance-tools gateway:compatibility-report \
+  --run "$RUN_ID" --attempt "$ATTEMPT"
+```
+
+Use `--format json` for the same evidence as structured data or `--format schema`
+(without run arguments) for its versioned JSON Schema. The command makes read-only
+GitHub requests; it does not run conformance, contact providers, add a CI job, or
+publish either report. A successful render is not a passing result.
+
+The generator uses one completed public Build & Test attempt. It checks which
+Gateway step ran, restricts the source archive to the matching upload window,
+verifies the downloaded archive's digest, and binds the replay checkout and its
+fixture inventory to the candidate. A PR's synthetic checkout must have the
+candidate's tree. The public-safe outputs contain the run and fixture links and
+the archive ID/digest, not diagnostic links, bodies, credentials, or logs. The
+source archive follows CI's retention policy; after expiration, generation may
+no longer be possible. Do not distribute downloaded diagnostics as the report.
+
+Version 1 admits recorded Chat Completions and Messages replay for the exact
+SDK pins, namespace routes, models and platform test host shown. This differs
+from the earlier official SDK acquisition and from a packaged or live execution.
+It does not fill in any unselected protocol or transfer a previous pass to new
+pins. A reported runner pass with missing or contradictory evidence does not
+become a report pass. Failed, blocked, not-run, and evidence-unavailable attempts
+remain distinct. An untested combination is not unsupported by contract; a
+successful negative test would demonstrate refusal only. For example, the
+[Responses route contract](../../openspec/specs/gateway-openai-responses-route/spec.md)
+requires `store: false`; this generator does not claim to have observed that
+refusal. Responses replay over the namespace with a controlled CA, Responses
+catalog paths, and real-agent, manual, synthetic, and live-provider evidence
+are not admitted by this report.
+
 ## Recorded mounted Chat conformance
 
 The `openai-chat` profile checks unary, streaming, and multi-turn Chat through a
