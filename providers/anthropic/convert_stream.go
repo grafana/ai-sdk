@@ -273,13 +273,7 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 				a.blocks[idx] = &blockState{blockType: "json_response"}
 				ch <- provider.StreamPart{Type: provider.PartTextStart, ID: blockID(idx)}
 			} else {
-				initialInput := serializePrePopulatedInput(cb.Input)
-				bs := &blockState{
-					blockType:        "tool_use",
-					toolCallID:       cb.ID,
-					toolName:         cb.Name,
-					accumulatedInput: initialInput,
-				}
+				bs := &blockState{blockType: "tool_use", toolCallID: cb.ID, toolName: cb.Name}
 				if cb.JSON.ToolsetName.Valid() {
 					name, err := a.mapping.resolveComputerToolsetMember(cb.ToolsetName, cb.Name)
 					if err != nil {
@@ -291,6 +285,9 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 					if raw != "" && (json.Unmarshal([]byte(raw), &input) != nil || input == nil || len(input) != 0) {
 						bs.accumulatedInput = raw
 					}
+				}
+				if bs.accumulatedInput == "" {
+					bs.accumulatedInput = serializePrePopulatedInput(cb.Input)
 				}
 				if cb.Caller.Type != "" {
 					bs.callerType = cb.Caller.Type

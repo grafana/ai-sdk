@@ -173,6 +173,10 @@ tool's `ValidateInput` hook for action-specific argument checks before
 execution. Toolset acceptance on Vertex and Foundry has not been verified.
 The Bedrock Converse adapter does not support this toolset.
 
+When using `aisdk.CloseUnresolvedToolCalls` to continue a turn, keep the toolset
+declaration on the next request. If you remove it, pass the call's Anthropic
+`toolsetName` metadata in the generated tool result's provider options.
+
 ### Other request controls
 
 Anthropic-specific options also cover prompt caching, inference speed and

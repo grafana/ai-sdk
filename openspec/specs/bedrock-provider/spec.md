@@ -910,7 +910,7 @@ The provider's `Provider()` method SHALL return `"amazon-bedrock"`. Its `ModelID
 
 ### Requirement: Converse Claude models that reject forced tool use
 
-For Anthropic Bedrock IDs for Claude Sonnet 5.5, Opus 5.5, Fable 5.1 and Fable 5.2, required choice SHALL become auto; named choice SHALL become auto with only the named tool; each SHALL warn unsupported `toolChoice`. JSON schema responses SHALL use native output in `auto` when the schema is representable, and otherwise the system JSON instruction instead of the forced JSON tool, including in `jsonTool` mode.
+For Anthropic Bedrock IDs for Claude Sonnet 5.5, Opus 5.5, Fable 5.1 and Fable 5.2, required choice SHALL become auto; named choice SHALL become auto with only the named tool; each SHALL warn unsupported `toolChoice`. JSON schema responses SHALL use native output in `auto` when the model supports native output and the schema is representable. Otherwise, including in `jsonTool` mode, the provider SHALL use the system JSON instruction instead of the forced JSON tool.
 
 #### Scenario: Required tool choice on Sonnet 5.5
 
@@ -1051,11 +1051,6 @@ Portable `none` and explicit disabled config SHALL send `thinking: {type: "disab
 - **THEN** the request SHALL use adaptive thinking
 - **AND** for portable `none`, it SHALL preserve explicit provider effort or pass-through `output_config.effort` if present, preferring provider effort; otherwise it SHALL default to `low`
 - **AND** for explicit disabled thinking, it SHALL NOT invent a default effort
-
-#### Scenario: Fable 5.1, Fable 5.2 and Opus 5.5 disabled thinking
-
-- **WHEN** Claude Fable 5.1, Fable 5.2 or Opus 5.5 is called with portable `none` or explicit `reasoningConfig.type = disabled`
-- **THEN** Converse SHALL omit the disabled form and send adaptive thinking, with the effort precedence and warnings described above
 
 #### Scenario: Incompatible effort is capped at high
 
