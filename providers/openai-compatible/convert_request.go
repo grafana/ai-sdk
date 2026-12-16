@@ -891,7 +891,7 @@ func convertMultipartToolContent(parts []provider.ToolResultContentValue, provid
 		switch part.Type {
 		case provider.ToolContentText:
 			converted = chatContentPart{Type: "text", Text: new(part.Text)}
-		case provider.ToolContentFile:
+		case provider.ToolContentFile, provider.ToolContentFileData, provider.ToolContentFileURL, provider.ToolContentFileReference:
 			file := provider.ContentPart{Data: part.Data, MediaType: part.MediaType, Filename: part.Filename}
 			var err error
 			converted, err = convertFileContent(file, providerName, provider.RoleTool)
