@@ -16,6 +16,8 @@ const (
 	Messages Protocol = "messages"
 	// ChatCompletions is the OpenAI Chat Completions protocol.
 	ChatCompletions Protocol = "chat-completions"
+	// Responses is the OpenAI Responses protocol.
+	Responses Protocol = "responses"
 	// ProviderWire is the Gateway's ProviderWire protocol.
 	ProviderWire Protocol = "providerwire"
 )

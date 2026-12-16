@@ -121,6 +121,12 @@ Compatible servers must end each SSE event with a blank line. A final
 or usage it carries. If the stream otherwise ends cleanly without a finish
 reason or a prior terminal error, it reports a missing-finish error.
 
+The provider limits each SSE event to 64 × 1024 × 1024 UTF-16 code units.
+This counts the joined data, including newlines between `data:` lines. An
+oversized event or pending line ends the stream with a non-retryable error
+that reports `sse: event exceeds size limit`. There is no limit on the total size of a stream. If necessary, split a large
+payload across complete events supported by the provider protocol.
+
 ## Recognize refusals
 
 A refusal the server returns instead of content arrives as text, and a `stop`
