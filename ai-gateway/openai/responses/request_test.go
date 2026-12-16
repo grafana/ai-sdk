@@ -125,7 +125,7 @@ func TestMapRequest_Refused(t *testing.T) {
 		body(`,"store":true`),
 		body(`,"max_output_tokens":0`),
 		body(`,"max_output_tokens":2147483648`),
-		body(`,"max_output_tokens":0.5`),
+		body(`,"max_output_tokens":1.5`),
 		body(`,"temperature":3`),
 		body(`,"top_p":-0.1`),
 		`{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://a/b.png","detail":"sharp"}]}]}`,
