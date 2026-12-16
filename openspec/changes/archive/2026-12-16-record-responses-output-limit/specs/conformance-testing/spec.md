@@ -3,10 +3,11 @@
 ### Requirement: Direct output-limited Responses acquisition
 
 The conformance tools SHALL offer a separately invoked `openai-responses`
-acquisition for one fixed public text case. It SHALL use the pinned OpenAI
-Node SDK to make one streaming request to `https://api.openai.com/v1/responses`
-for `gpt-4.1-mini`, with `store: false` and `max_output_tokens: 16`, without
-retrying or following redirects. The profile SHALL NOT enroll in the mounted
+acquisition for one fixed public text case. The pinned OpenAI Node SDK SHALL
+initiate one streaming request on loopback. The recorder SHALL send the
+corresponding HTTPS POST to `https://api.openai.com/v1/responses` for
+`gpt-4.1-mini`, with `store: false` and `max_output_tokens: 16`. Neither hop
+SHALL retry or follow redirects. The profile SHALL NOT enroll in the mounted
 SDK matrix.
 
 #### Scenario: Fresh and explicit acquisition
