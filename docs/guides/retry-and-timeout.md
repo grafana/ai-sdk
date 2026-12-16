@@ -87,7 +87,12 @@ aisdk.WithTimeout(aisdk.TimeoutConfig{
 Each local call gets its own deadline after it leaves the execution queue, even
 when resuming an approved call. A tool that returns a deadline error produces a
 normal tool error. Other tools and the model loop can continue. The caller's
-context and any total or step budget can still cancel the operation first.
+context and total or active step budget can still cancel the operation first.
+Calls resumed from approved history run before the first step, so no step
+budget applies yet.
+
+`TimeoutConfig` contains a map and is no longer comparable with `==` or usable
+as a map key. Use keyed struct literals and compare fields when needed.
 
 Tool cancellation is cooperative. Pass the supplied context to blocking calls
 and return its error when canceled. A tool that ignores the context can keep

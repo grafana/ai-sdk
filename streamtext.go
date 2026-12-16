@@ -997,10 +997,11 @@ loop:
 			outputTimer.stop()
 		}
 		if isSemanticOutputStreamPart(part) {
-			if cfg.timeout.Chunk > 0 {
+			if cfg.timeout.Chunk > 0 || (!hasOutput && cfg.timeout.FirstChunk > 0) {
 				outputTimer.reset(cfg.timeout.Chunk)
-			} else if !hasOutput && cfg.timeout.FirstChunk > 0 {
-				outputTimer.stop()
+				if ctx.Err() != nil {
+					break loop
+				}
 			}
 			hasOutput = true
 		}

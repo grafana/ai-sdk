@@ -16,7 +16,15 @@ type modelOutputTimer struct {
 func (t *modelOutputTimer) reset(timeout time.Duration) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.deadline = time.Now().Add(timeout)
+	now := time.Now()
+	if t.expireIfDueLocked(now) {
+		return
+	}
+	if timeout <= 0 {
+		t.disarmLocked()
+		return
+	}
+	t.deadline = now.Add(timeout)
 	if t.timer == nil {
 		t.timer = time.AfterFunc(timeout, t.expire)
 	} else {
@@ -27,6 +35,10 @@ func (t *modelOutputTimer) reset(timeout time.Duration) {
 func (t *modelOutputTimer) stop() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.disarmLocked()
+}
+
+func (t *modelOutputTimer) disarmLocked() {
 	t.deadline = time.Time{}
 	if t.timer != nil {
 		t.timer.Stop()
@@ -36,8 +48,14 @@ func (t *modelOutputTimer) stop() {
 func (t *modelOutputTimer) expire() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.deadline.IsZero() && !time.Now().Before(t.deadline) {
-		t.deadline = time.Time{}
-		t.cancel()
+	t.expireIfDueLocked(time.Now())
+}
+
+func (t *modelOutputTimer) expireIfDueLocked(now time.Time) bool {
+	if t.deadline.IsZero() || now.Before(t.deadline) {
+		return false
 	}
+	t.disarmLocked()
+	t.cancel()
+	return true
 }

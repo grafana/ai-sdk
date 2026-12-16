@@ -86,13 +86,23 @@ func TestStreamText_ModelChunkTimerRearmsAfterBoundary(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				stream := make(chan provider.StreamPart, 2)
+				stream <- provider.StreamPart{Type: provider.PartTextDelta, ID: "initial", Delta: "first output"}
 				stream <- tc.part
-				stream <- provider.StreamPart{Type: provider.PartTextDelta, ID: "resumed", Delta: "new output"}
 				model := &mockModel{streamFunc: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
 					return &provider.StreamResult{Stream: stream}, nil
 				}}
 				const budget = time.Second
-				result := StreamText(ctx, model, WithModelMessages(provider.UserText("test")), WithTimeout(TimeoutConfig{Chunk: budget}))
+				result := StreamText(ctx, model, WithModelMessages(provider.UserText("test")), WithTimeout(TimeoutConfig{FirstChunk: budget, Chunk: budget}))
+				synctest.Wait()
+				time.Sleep(2 * budget)
+				synctest.Wait()
+				select {
+				case <-result.done:
+					require.FailNow(t, "model output timer ran between the boundary and resumed output", "abort: %v", result.abortError())
+				default:
+				}
+
+				stream <- provider.StreamPart{Type: provider.PartTextDelta, ID: "resumed", Delta: "new output"}
 				synctest.Wait()
 				time.Sleep(budget + time.Millisecond)
 				synctest.Wait()
@@ -126,6 +136,31 @@ func TestModelOutputTimer_DelayedExpiration(t *testing.T) {
 		<-ctx.Done()
 		assert.ErrorIs(t, ctx.Err(), context.Canceled)
 	})
+}
+
+func TestModelOutputTimer_LateOutputCannotClearExpiredDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		nextBudget time.Duration
+	}{
+		{name: "clear first-output timer"},
+		{name: "rearm inter-output timer", nextBudget: time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				watchdog := modelOutputTimer{cancel: cancel}
+				defer watchdog.stop()
+				watchdog.reset(time.Second)
+				require.True(t, watchdog.timer.Stop())
+				time.Sleep(time.Second)
+
+				watchdog.reset(tc.nextBudget)
+				assert.ErrorIs(t, ctx.Err(), context.Canceled)
+			})
+		})
+	}
 }
 
 func TestStreamText_ToolDeadlinesAreIndependent(t *testing.T) {

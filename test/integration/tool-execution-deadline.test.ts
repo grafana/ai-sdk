@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { parseJsonEventStream } from "@ai-sdk/provider-utils";
-import { jsonSchema, readUIMessageStream, streamText, tool, uiMessageChunkSchema, type UIMessage, type UIMessageChunk } from "ai";
+import { jsonSchema, streamText, tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { fetchScenario } from "./helpers.js";
+import { readToolStateStream } from "./ui-tool-state-helpers.js";
 
 const callId = "local-1";
 const timeoutMs = 250;
@@ -55,17 +55,8 @@ describe("local tool execution deadline", () => {
   ] as const)("%s preserves preliminary output then emits a tool error, not an abort", async (_, respond, timeoutError) => {
     const response = await respond();
     expect(response.status).toBe(200);
-    const parsed = parseJsonEventStream({ stream: response.body!, schema: uiMessageChunkSchema });
-    const chunks: UIMessageChunk[] = [];
-    const stream = parsed.pipeThrough(new TransformStream({
-      transform(result, controller) {
-        if (!result.success) throw result.error;
-        chunks.push(result.value);
-        controller.enqueue(result.value);
-      },
-    }));
-    let message: UIMessage | undefined;
-    for await (const next of readUIMessageStream({ stream, terminateOnError: true })) message = next;
+    const { chunks, snapshots } = await readToolStateStream(response);
+    const message = snapshots.at(-1);
 
     const outputs = chunks.filter(chunk => chunk.type === "tool-output-available" || chunk.type === "tool-output-error");
     expect(outputs).toEqual([
