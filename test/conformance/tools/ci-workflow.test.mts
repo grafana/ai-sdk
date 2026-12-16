@@ -497,10 +497,10 @@ mise() {
   it("builds command contracts with test-only trust only when explicitly selected", async (t) => {
     const gateway = resolve(root, "ai-gateway");
     const builder = join(gateway, "scripts/build-command-contract.sh");
-    for (const { name, flags, tag, status } of [
-      { name: "default", flags: [], tag: [], status: 0 },
-      { name: "loopback TLS", flags: ["--replay-tls"], tag: ["-tags=gatewaytest"], status: 0 },
-      { name: "unknown flag", flags: ["--unexpected"], tag: [], status: 2 },
+    for (const { name, flags, tag, status, env } of [
+      { name: "default", flags: [], tag: [], status: 0, env: {} },
+      { name: "loopback TLS", flags: ["--replay-tls"], tag: ["-tags=gatewaytest"], status: 0, env: { GOWORK: "auto" } },
+      { name: "unknown flag", flags: ["--unexpected"], tag: [], status: 2, env: {} },
     ]) {
       await t.test(name, () => {
         const dir = mkdtempSync(join(tmpdir(), "gateway-command-build-"));
@@ -508,9 +508,9 @@ mise() {
           const output = join(dir, "invocation output");
           const trace = join(dir, "go-argv");
           mkdirSync(output);
-          writeFileSync(join(dir, "go"), '#!/bin/sh\nprintf \'%s\\0\' "$GOWORK" "$PWD" "$@" \'\' >> "$GO_ARGV_TRACE"\n', { mode: 0o700 });
+          writeFileSync(join(dir, "go"), '#!/bin/sh\nprintf \'%s\\0\' "GOWORK=$GOWORK" "GOFLAGS=$GOFLAGS" "$PWD" "$@" \'\' >> "$GO_ARGV_TRACE"\n', { mode: 0o700 });
           const result = spawnSync("bash", [builder, output, ...flags], {
-            cwd: root, encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, GO_ARGV_TRACE: trace, GOWORK: "auto" },
+            cwd: root, encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, GO_ARGV_TRACE: trace, ...env },
           });
           assert.ifError(result.error);
           assert.equal(result.status, status, result.stderr);
@@ -519,8 +519,8 @@ mise() {
             return;
           }
           assert.deepEqual(readFileSync(trace, "utf8").split("\0"), [
-            "off", gateway, "build", "-race", "-mod=readonly", ...tag, "-o", join(output, "gateway"), "./pkg", "",
-            "off", gateway, "build", "-race", "-mod=readonly", "-o", join(output, "plugin-host"), "./test/platformhost/cmd/plugin-host", "", "",
+            "GOWORK=off", "GOFLAGS=", gateway, "build", "-race", "-mod=readonly", ...tag, "-o", join(output, "gateway"), "./pkg", "",
+            "GOWORK=off", "GOFLAGS=", gateway, "build", "-race", "-mod=readonly", "-o", join(output, "plugin-host"), "./test/platformhost/cmd/plugin-host", "", "",
           ]);
         } finally {
           rmSync(dir, { recursive: true, force: true });
