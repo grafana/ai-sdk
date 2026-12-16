@@ -52,6 +52,8 @@ type baseConfig struct {
 	toolApproval       toolApprovalConfig
 	toolApprovalSecret []byte
 
+	toolCallConcurrency *int
+
 	maxRetries     *int
 	timeout        TimeoutConfig
 	timeoutSet     bool
@@ -313,6 +315,13 @@ func WithToolApprovalSecretBytes(secret []byte) Option {
 			c.toolApprovalSecret = append([]byte(nil), secret...)
 		}
 	}}
+}
+
+// WithToolCallConcurrency limits concurrent local tool calls in a model step
+// or an approval resumption. Set it to 1 for sequential execution in model-call
+// order. The limit must be positive; omitting the option leaves it unlimited.
+func WithToolCallConcurrency(limit int) Option {
+	return sharedOption{fn: func(c *baseConfig) { c.toolCallConcurrency = &limit }}
 }
 
 // WithToolChoice sets the tool choice strategy.

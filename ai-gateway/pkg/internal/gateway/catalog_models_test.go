@@ -164,7 +164,7 @@ func TestCatalogAnthropicModels_ParentAndConfiguration(t *testing.T) {
 	models, err := anthropicmessages.NewModels(service.NewStackCatalogLister(transport, outbound.CustomEndpoints{}))
 	require.NoError(t, err)
 	notFound := http.NotFoundHandler()
-	handler, err := newHandler(gatewayauth.AccessPolicy{}, newTestTelemetry(t), productionRoutes(notFound, notFound, notFound, notFound, notFound, notFound, models))
+	handler, err := newHandler(gatewayauth.AccessPolicy{}, newTestTelemetry(t), productionRoutes(notFound, notFound, notFound, notFound, notFound, notFound, notFound, models))
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		name   string
@@ -210,7 +210,7 @@ func TestCatalogAnthropicModels_AnswersWithinClaudeCodesTimeout(t *testing.T) {
 		models, err := anthropicmessages.NewModels(service.NewStackCatalogLister(transport, outbound.CustomEndpoints{}))
 		require.NoError(t, err)
 		notFound := http.NotFoundHandler()
-		handler, err := newHandler(gatewayauth.AccessPolicy{}, newTestTelemetry(t), productionRoutes(notFound, notFound, notFound, notFound, notFound, notFound, models))
+		handler, err := newHandler(gatewayauth.AccessPolicy{}, newTestTelemetry(t), productionRoutes(notFound, notFound, notFound, notFound, notFound, notFound, notFound, models))
 		require.NoError(t, err)
 		parent := testCatalogParent(t, func(object map[string]any) {
 			object["spec"].(map[string]any)["providers"].(map[string]any)["claude"].(map[string]any)["serveAllModels"] = true

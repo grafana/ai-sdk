@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test command.test.ts"
+    "test": "tsx --test command.test.ts route.test.ts"
   },
   "dependencies": {
     "openai": "6.49.0"
