@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -403,6 +404,42 @@ func TestToolCallPreparation_ProviderExecutedRepair(t *testing.T) {
 	}
 }
 
+func TestToolCallPreparation_RepairCannotChangeOriginalKind(t *testing.T) {
+	dynamic := true
+	model := &mockModel{streamFunc: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+		stream := make(chan provider.StreamPart, 3)
+		stream <- provider.StreamPart{Type: provider.PartToolInputStart, ID: "c1", ToolName: "hosted", ProviderExecuted: true, Dynamic: &dynamic}
+		stream <- provider.StreamPart{Type: provider.PartToolCall, ToolCallID: "c1", ToolName: "hosted", ProviderExecuted: true, Dynamic: &dynamic, Input: "invalid"}
+		stream <- provider.StreamPart{Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonStop}}
+		close(stream)
+		return &provider.StreamResult{Stream: stream}, nil
+	}}
+	result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("test")), WithTools(ToolSet{}),
+		WithRepairToolCall(func(_ context.Context, opts ToolCallRepairOptions) (*ToolCallRepairResult, error) {
+			if opts.ToolCall.Dynamic != nil {
+				*opts.ToolCall.Dynamic = false
+			}
+			return &ToolCallRepairResult{Input: json.RawMessage(`{}`)}, nil
+		}),
+	)
+	var inputChunks []UIMessageChunk
+	for chunk := range result.ToUIMessageStream() {
+		if chunk.Type == ChunkToolInputStart || chunk.Type == ChunkToolInputAvailable {
+			inputChunks = append(inputChunks, chunk)
+		}
+	}
+	require.NoError(t, result.Err())
+	require.Len(t, inputChunks, 2)
+	for _, chunk := range inputChunks {
+		require.NotNil(t, chunk.Dynamic)
+		assert.True(t, *chunk.Dynamic)
+	}
+	assert.True(t, dynamic)
+	require.Len(t, result.ToolCalls(), 1)
+	require.NotNil(t, result.ToolCalls()[0].Dynamic)
+	assert.True(t, *result.ToolCalls()[0].Dynamic)
+}
+
 func TestToolCallPreparation_WithheldCalls(t *testing.T) {
 	for _, input := range []string{`{}`, `invalid JSON`} {
 		t.Run(input, func(t *testing.T) {
@@ -468,6 +505,60 @@ func TestToolCallPreparation_CancelRepair(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("canceled stream did not close while repair was pending")
+	}
+}
+
+func TestToolCallPreparation_CancelRefinement(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		total time.Duration
+	}{
+		{name: "caller cancellation"},
+		{name: "total timeout", total: time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				started := make(chan struct{})
+				unblock := make(chan struct{})
+				defer close(unblock)
+				model := &mockModel{streamFunc: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+					return &provider.StreamResult{Stream: toolCallStreamParts("lookup", `{}`)}, nil
+				}}
+				result := StreamText(ctx, model, WithModelMessages(provider.UserText("test")), WithTimeout(TimeoutConfig{Total: tc.total}),
+					WithTools(ToolSet{"lookup": {}}), WithRefineToolInput(map[string]RefineToolInputFunc{
+						"lookup": func(context.Context, json.RawMessage) (json.RawMessage, error) {
+							close(started)
+							<-unblock
+							return json.RawMessage(`{"late":true}`), nil
+						},
+					}),
+				)
+				stream := result.FullStream()
+				<-started
+				if tc.total == 0 {
+					cancel()
+				} else {
+					time.Sleep(tc.total)
+				}
+				synctest.Wait()
+				var last TextStreamPart
+				for {
+					select {
+					case part, ok := <-stream:
+						if !ok {
+							assert.IsType(t, StreamAbort{}, last)
+							return
+						}
+						assert.IsNotType(t, StreamToolCall{}, part)
+						last = part
+					default:
+						require.FailNow(t, "stream did not close while refinement was pending")
+					}
+				}
+			})
+		})
 	}
 }
 

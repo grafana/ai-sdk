@@ -62,11 +62,15 @@ replacement keeps the call invalid. Then use
 for per-tool normalization, such as trimming a search query. The refined
 input is what the SDK publishes, executes, and adds to response history.
 Earlier input deltas still reflect the raw model output. Provider-level
-middleware also sees the unmodified provider stream.
+middleware also sees the unmodified provider stream. A provider continuation
+that references a stored item, such as an OpenAI Responses custom tool call,
+does not rewrite the provider's stored arguments.
 
-The SDK validates changed arguments against the tool's schema and custom
-validators before publishing them. Approval binds to the finalized input;
-a resumed approval validates that input without re-running either hook.
+The SDK validates changed arguments against the execution tool's schema and
+custom validators before publishing them. For Agent UI continuations, keep the
+input valid against the agent's registered schema too, even if the bound tool
+accepts more values. Approval binds to the finalized input; a resumed approval
+validates that input without re-running either hook.
 
 ## Decide where execution happens
 

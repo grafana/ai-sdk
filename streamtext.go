@@ -1236,16 +1236,16 @@ loop:
 			if ctx.Err() != nil {
 				break loop
 			}
+			var tc ToolCall
 			if err != nil {
-				r.rejectToolCall(part, input, &step, cfg, toolTitleByID, err)
+				tc = r.rejectToolCall(part, input, &step, cfg, toolTitleByID, err)
 			} else {
 				title := toolTitleByID[part.ToolCallID]
 				if prepared.ToolName != part.ToolName {
 					title = ""
 				}
-				r.handleToolCall(prepared, input, &step, cfg, title, stepContext)
+				tc = r.handleToolCall(prepared, input, &step, cfg, title, stepContext)
 			}
-			tc := step.ToolCalls[len(step.ToolCalls)-1]
 			input = tc.Input
 			if tc.Invalid && !isJSONObject(input) {
 				input = json.RawMessage(`{}`)
@@ -1568,7 +1568,7 @@ func (r *StreamTextResult) handleToolCall(
 	cfg *streamConfig,
 	title string,
 	stepContext any,
-) {
+) ToolCall {
 	t := cfg.tools[part.ToolName]
 	if part.Title != "" {
 		title = part.Title
@@ -1598,6 +1598,7 @@ func (r *StreamTextResult) handleToolCall(
 	if t.OnInputAvailable != nil {
 		t.OnInputAvailable(parsedInput, ToolExecutionOptions{ToolCallID: part.ToolCallID, Context: stepContext})
 	}
+	return tc
 }
 
 func (r *StreamTextResult) handleToolResult(
@@ -1710,7 +1711,7 @@ func (r *StreamTextResult) rejectToolCall(
 	cfg *streamConfig,
 	toolTitleByID map[string]string,
 	err error,
-) {
+) ToolCall {
 	title := part.Title
 	if title == "" {
 		title = toolTitleByID[part.ToolCallID]
@@ -1743,7 +1744,7 @@ func (r *StreamTextResult) rejectToolCall(
 	r.emit(toolCallPart)
 	r.callOnChunk(cfg, toolCallPart)
 	if part.ProviderExecuted {
-		return
+		return tc
 	}
 
 	step.toolOutcomes = append(step.toolOutcomes, ToolResult{
@@ -1770,6 +1771,7 @@ func (r *StreamTextResult) rejectToolCall(
 	}
 	r.emit(toolErrorPart)
 	r.callOnChunk(cfg, toolErrorPart)
+	return tc
 }
 
 // executeTools runs after PartFinish and processes every tool call recorded

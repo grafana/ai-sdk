@@ -37,6 +37,9 @@ type ToolCallRepairResult struct {
 
 // RefineToolInputFunc transforms a validated input before it is published or
 // executed. Return valid JSON that still satisfies the tool's input constraints.
+// For agent UI continuations, keep it valid against the registered tool schema
+// even if the execution binding uses a different schema. The SDK stops waiting
+// on cancellation; the callback must honor ctx to stop its own work.
 type RefineToolInputFunc func(ctx context.Context, input json.RawMessage) (json.RawMessage, error)
 
 func prepareToolCall(ctx context.Context, part provider.StreamPart, cfg *streamConfig, repairTools ToolSet, messages []provider.Message, stepContext any) (provider.StreamPart, json.RawMessage, error) {
@@ -44,20 +47,27 @@ func prepareToolCall(ctx context.Context, part provider.StreamPart, cfg *streamC
 	originalInput := input
 	prepared := part
 	if err != nil && repairTools != nil {
-		repair, repairErr := awaitToolCallRepair(ctx, cfg.repairToolCall, ToolCallRepairOptions{
+		var dynamic *bool
+		if part.Dynamic != nil {
+			dynamic = new(*part.Dynamic)
+		}
+		opts := ToolCallRepairOptions{
 			ToolCall: ToolCall{
 				ToolCallID:       part.ToolCallID,
 				ToolName:         part.ToolName,
 				Input:            json.RawMessage(part.Input),
 				ProviderExecuted: part.ProviderExecuted,
 				ProviderMetadata: cloneProviderMetadata(part.ProviderMetadata),
-				Dynamic:          part.Dynamic,
+				Dynamic:          dynamic,
 				Title:            part.Title,
 			},
 			Tools:    cloneToolSet(repairTools),
 			Messages: cloneProviderMessages(messages),
 			Error:    err,
 			Context:  stepContext,
+		}
+		repair, repairErr := awaitToolPreparation(ctx, func() (*ToolCallRepairResult, error) {
+			return cfg.repairToolCall(ctx, opts)
 		})
 		if repairErr != nil {
 			return part, originalInput, fmt.Errorf("repairing tool call %q: %w", part.ToolCallID, repairErr)
@@ -81,7 +91,10 @@ func prepareToolCall(ctx context.Context, part provider.StreamPart, cfg *streamC
 		return part, originalInput, err
 	}
 	if refine := cfg.refineToolInput[prepared.ToolName]; refine != nil && ctx.Err() == nil {
-		refined, refineErr := refine(ctx, bytes.Clone(input))
+		refineInput := bytes.Clone(input)
+		refined, refineErr := awaitToolPreparation(ctx, func() (json.RawMessage, error) {
+			return refine(ctx, refineInput)
+		})
 		if refineErr == nil && ctx.Err() == nil && !bytes.Equal(input, refined) {
 			if !json.Valid(refined) {
 				refineErr = errors.New("invalid JSON")
@@ -139,23 +152,24 @@ func validateParsedToolInput(name string, input json.RawMessage, tool Tool) erro
 	return nil
 }
 
-func awaitToolCallRepair(ctx context.Context, fn ToolCallRepairFunc, opts ToolCallRepairOptions) (*ToolCallRepairResult, error) {
+func awaitToolPreparation[T any](ctx context.Context, fn func() (T, error)) (T, error) {
+	var zero T
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return zero, err
 	}
 	type outcome struct {
-		result *ToolCallRepairResult
+		result T
 		err    error
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		result, err := fn(ctx, opts)
+		result, err := fn()
 		done <- outcome{result: result, err: err}
 	}()
 	select {
 	case result := <-done:
 		return result.result, result.err
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return zero, ctx.Err()
 	}
 }
