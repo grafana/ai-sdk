@@ -407,16 +407,30 @@ type ThinkingConfig struct {
 	BlockBinding *ThinkingBlockBinding `json:"blockBinding,omitempty"`
 }
 
-// UnmarshalJSON decodes binding only for thinking modes that support it.
+// UnmarshalJSON decodes fields according to the thinking mode.
 func (t *ThinkingConfig) UnmarshalJSON(data []byte) error {
 	type fields ThinkingConfig
 	result := fields(*t)
 	wire := struct {
 		*fields
+		BudgetTokens json.RawMessage `json:"budgetTokens"`
+		Display      json.RawMessage `json:"display"`
 		BlockBinding json.RawMessage `json:"blockBinding"`
 	}{fields: &result}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
+	}
+	if result.Type != "" {
+		if len(wire.BudgetTokens) > 0 {
+			if err := json.Unmarshal(wire.BudgetTokens, &result.BudgetTokens); err != nil {
+				return fmt.Errorf("decoding thinking.budgetTokens: %w", err)
+			}
+		}
+		if len(wire.Display) > 0 {
+			if err := json.Unmarshal(wire.Display, &result.Display); err != nil {
+				return fmt.Errorf("decoding thinking.display: %w", err)
+			}
+		}
 	}
 	if len(wire.BlockBinding) > 0 && (result.Type == "" || result.Type == ThinkingAdaptive) {
 		if err := json.Unmarshal(wire.BlockBinding, &result.BlockBinding); err != nil {

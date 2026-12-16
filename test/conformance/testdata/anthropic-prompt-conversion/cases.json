@@ -829,9 +829,9 @@
   },
   {
     "name": "request-controls-binding-only",
-    "description": "SYNTHETIC: binding-only requests omit thinking mode and replay only authenticated reasoning by default.",
+    "description": "SYNTHETIC: binding-only requests ignore fields for other thinking modes and replay only authenticated reasoning by default.",
     "providerOptions": {
-      "anthropic": { "thinking": { "blockBinding": { "prefixMismatchBehavior": "error" } } }
+      "anthropic": { "thinking": { "blockBinding": { "prefixMismatchBehavior": "error" }, "display": false, "budgetTokens": "ignored" } }
     },
     "prompt": [
       { "role": "user", "content": [{ "type": "text", "text": "Hello" }] },

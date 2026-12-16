@@ -94,6 +94,12 @@ func TestModel_RequestControls(t *testing.T) {
 			betas: []string{"thinking-binding-controls-2026-08-01"},
 		},
 		{
+			name:  "binding-only ignores fields for other thinking modes",
+			opts:  makeProviderOpts(`{"thinking":{"blockBinding":{"prefixMismatchBehavior":"error"},"display":false,"budgetTokens":"ignored"}}`),
+			want:  map[string]string{"thinking": `{"block_binding":{"prefix_mismatch_behavior":"error"}}`},
+			betas: []string{"thinking-binding-controls-2026-08-01"},
+		},
+		{
 			name: "disabled thinking ignores inactive binding",
 			opts: makeProviderOpts(`{"thinking":{"type":"disabled","blockBinding":"ignored"}}`),
 			want: map[string]string{"thinking": `{"type":"disabled"}`},
@@ -115,6 +121,7 @@ func TestModel_RequestControls(t *testing.T) {
 		{name: "null user ID", opts: makeProviderOpts(`{"metadata":{"userId":null}}`), err: "metadata.userId"},
 		{name: "invalid reasoning replay", opts: makeProviderOpts(`{"sendReasoning":"false"}`), err: "sendReasoning"},
 		{name: "null reasoning replay", opts: makeProviderOpts(`{"sendReasoning":null}`), err: "sendReasoning"},
+		{name: "non-string adaptive display", opts: makeProviderOpts(`{"thinking":{"type":"adaptive","display":false}}`), err: "thinking.display"},
 		{name: "invalid thinking display", opts: makeProviderOpts(`{"thinking":{"type":"adaptive","display":"full"}}`), err: "thinking.display"},
 		{name: "empty thinking display", opts: makeProviderOpts(`{"thinking":{"type":"adaptive","display":""}}`), err: "thinking.display"},
 		{name: "null thinking display", opts: makeProviderOpts(`{"thinking":{"type":"adaptive","display":null}}`), err: "thinking.display"},
@@ -272,6 +279,60 @@ func TestBuildParams_RequestControlsWithExistingSettings(t *testing.T) {
 				} else {
 					assert.Len(t, prefill, 1)
 				}
+			})
+		}
+	})
+
+	t.Run("replay preserves tool order and cache ownership across sources", func(t *testing.T) {
+		thinking := provider.ReasoningPart("thinking")
+		thinking.ProviderOptions = makeProviderOpts(`{"signature":"opaque"}`)
+		first := provider.NewAssistantMessage(provider.ToolCallPart("a", "lookup", json.RawMessage(`{}`)), provider.TextPart("first"))
+		first.ProviderOptions = makeProviderOpts(`{"cacheControl":{"type":"ephemeral","ttl":"1h"}}`)
+		second := provider.NewAssistantMessage(thinking, provider.ToolCallPart("b", "lookup", json.RawMessage(`{}`)), provider.TextPart("second"))
+		second.ProviderOptions = makeProviderOpts(`{"cacheControl":{"type":"ephemeral","ttl":"5m"}}`)
+		prompt := []provider.Message{
+			provider.UserText("look up two results"), first, second,
+			provider.NewToolMessage(
+				provider.ToolResultPart("a", "lookup", &provider.ToolResultOutput{Type: provider.ToolOutputText, Text: "first result"}),
+				provider.ToolResultPart("b", "lookup", &provider.ToolResultOutput{Type: provider.ToolOutputErrorText, Text: "second result unavailable"}),
+			),
+		}
+		for _, tc := range []struct {
+			name string
+			send bool
+			want []string
+		}{
+			{name: "replayed", send: true, want: []string{"first:1h", "a", "opaque", "second:5m", "b"}},
+			{name: "suppressed", want: []string{"first:1h", "second:5m", "a", "b"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				p, _, _, _, err := buildParams("claude-sonnet-4-6", provider.CallOptions{
+					Prompt:          prompt,
+					ProviderOptions: provider.BuildProviderOptions(AnthropicOptions{SendReasoning: new(tc.send)}),
+				}, false)
+				require.NoError(t, err)
+				require.Len(t, p.Messages, 3)
+				var got []string
+				for _, block := range requestMessageContent(t, p.Messages[1]) {
+					switch {
+					case block.OfText != nil:
+						got = append(got, block.OfText.Text+":"+string(block.OfText.CacheControl.TTL))
+					case block.OfThinking != nil:
+						got = append(got, block.OfThinking.Signature)
+					case block.OfToolUse != nil:
+						got = append(got, block.OfToolUse.ID)
+					default:
+						t.Errorf("unexpected assistant block: %+v", block)
+					}
+				}
+				assert.Equal(t, tc.want, got)
+				results := requestMessageContent(t, p.Messages[2])
+				require.Len(t, results, 2)
+				require.NotNil(t, results[0].OfToolResult)
+				require.NotNil(t, results[1].OfToolResult)
+				assert.Equal(t, "a", results[0].OfToolResult.ToolUseID)
+				assert.Equal(t, "b", results[1].OfToolResult.ToolUseID)
+				assert.True(t, results[1].OfToolResult.IsError.Value)
 			})
 		}
 	})

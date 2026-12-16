@@ -200,7 +200,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 	if err := rejectRawSafeguardNulls(opts.ProviderOptions); err != nil {
 		return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, fmt.Errorf("anthropic: invalid provider options: %w", err)
 	}
-	anthropicOpts, hasAnthropicOpts, err := provider.ResolveOption[AnthropicOptions](opts.ProviderOptions, "anthropic")
+	anthropicOpts, _, err := provider.ResolveOption[AnthropicOptions](opts.ProviderOptions, "anthropic")
 	if err != nil {
 		return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, fmt.Errorf("anthropic: invalid provider options: %w", err)
 	}
@@ -256,7 +256,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 	// Default eager_input_streaming on function tools when the request is
 	// streaming and the caller has not disabled tool streaming. Mirrors
 	// upstream's `defaultEagerInputStreaming = stream && (toolStreaming ?? true)`.
-	defaultEagerInputStreaming := stream && resolveAnthropicToolStreaming(opts.ProviderOptions)
+	defaultEagerInputStreaming := stream && (anthropicOpts.ToolStreaming == nil || *anthropicOpts.ToolStreaming)
 
 	var jsonTool *anthropic.BetaToolParam
 	var formatWarnings []provider.Warning
@@ -488,7 +488,6 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 			// The effort caps below read anthropicOpts.Effort, so the derived
 			// effort has to go through them as well.
 			if anthropicOpts.Thinking == nil || anthropicOpts.Thinking.Type != ThinkingDisabled {
-				p.OutputConfig.Effort = anthropic.BetaOutputConfigEffort(rc.effort)
 				anthropicOpts.Effort = rc.effort
 			}
 		}
@@ -594,7 +593,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 	}
 
 	applyFallbacks(&p, anthropicOpts.Fallbacks, providerCaps, &br, &warnings)
-	applyProviderOptions(&p, anthropicOpts, hasAnthropicOpts, opts.Tools, &warnings)
+	applyProviderOptions(&p, anthropicOpts, opts.Tools, &warnings)
 	applyRequestControls(&p, anthropicOpts)
 	// When a fallback widens a restricted choice, disable connectors on this
 	// request so they cannot reintroduce unselected tools. Leave caller
@@ -2940,11 +2939,7 @@ func hasCodeExecutionTool(tools []provider.Tool) bool {
 	return false
 }
 
-func applyProviderOptions(p *anthropic.BetaMessageNewParams, ao AnthropicOptions, ok bool, tools []provider.Tool, warnings *[]provider.Warning) {
-	if !ok {
-		return
-	}
-
+func applyProviderOptions(p *anthropic.BetaMessageNewParams, ao AnthropicOptions, tools []provider.Tool, warnings *[]provider.Warning) {
 	if ao.Effort != "" {
 		p.OutputConfig.Effort = anthropic.BetaOutputConfigEffort(ao.Effort)
 	}
@@ -3202,18 +3197,6 @@ func hasDynamicFilteringWebToolWithoutCodeExecution(tools []anthropic.BetaToolUn
 		}
 	}
 	return hasDynamicWebTool
-}
-
-// resolveAnthropicToolStreaming reads AnthropicOptions.ToolStreaming and
-// returns its effective boolean value. Missing AnthropicOptions, malformed
-// options, or a nil ToolStreaming pointer all resolve to true (matching
-// upstream's `?? true` semantics).
-func resolveAnthropicToolStreaming(opts provider.ProviderOptions) bool {
-	ao, ok, err := provider.ResolveOption[AnthropicOptions](opts, "anthropic")
-	if err != nil || !ok || ao.ToolStreaming == nil {
-		return true
-	}
-	return *ao.ToolStreaming
 }
 
 func appendBetaUnique(betas []anthropic.AnthropicBeta, beta anthropic.AnthropicBeta) []anthropic.AnthropicBeta {
