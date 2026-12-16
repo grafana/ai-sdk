@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { TLSSocket } from "node:tls";
+import { isDeepStrictEqual } from "node:util";
 import Ajv, { type AnySchema } from "ajv";
 import type { Agent } from "undici";
 import { stringify } from "yaml";
@@ -97,7 +98,7 @@ function history(body: Body) {
 export function continueResponses(request: Body, capture: ResponsesCapture, before: Body, after: Body): Body {
   const previous = history(before);
   const next = history(after);
-  assert.deepEqual(next.slice(0, previous.length), previous, "recorded continuation rewrites prior history");
+  checkResponsesRequestBody(next.slice(0, previous.length), previous, "recorded continuation rewrites prior history");
   const added = next.slice(previous.length);
   const recordedCalls = added.filter(item => item.type === "function_call");
   assert.deepEqual(capture.calls.map(call => ({ type: "function_call", ...call })), recordedCalls,
@@ -124,10 +125,32 @@ export function continueResponses(request: Body, capture: ResponsesCapture, befo
   return { ...request, input: [...history(request), ...observedItems, ...outputs] };
 }
 
-function protectReasoning(value: unknown, protect: (opaque: string) => void) {
+function collectOpaqueReasoning(value: unknown, values: Set<string>) {
   if (!value || typeof value !== "object") return;
-  if ("encrypted_content" in value && typeof value.encrypted_content === "string" && value.encrypted_content) protect(value.encrypted_content);
-  for (const child of Object.values(value)) protectReasoning(child, protect);
+  if ("encrypted_content" in value && typeof value.encrypted_content === "string" && value.encrypted_content) values.add(value.encrypted_content);
+  for (const child of Object.values(value)) collectOpaqueReasoning(child, values);
+}
+
+export function redactResponsesEvidence(value: unknown): unknown {
+  return JSON.parse(JSON.stringify(value, (key, value: unknown) =>
+    key === "encrypted_content" && value != null ? "<redacted>" : value));
+}
+
+export function redactResponsesReplay(session: ReplaySession) {
+  return {
+    ...session,
+    requests: session.requests.map(({ bodyJSON, ...request }) => ({
+      ...request, body: redactResponsesEvidence(request.body),
+      bodyJSON: JSON.stringify(redactResponsesEvidence(JSON.parse(bodyJSON))),
+    })),
+  };
+}
+
+export function checkResponsesRequestBody(actual: unknown, expected: unknown, message: string) {
+  if (isDeepStrictEqual(actual, expected)) return;
+  if (actual === undefined || expected === undefined) assert.fail(message);
+  assert.deepEqual(redactResponsesEvidence(actual), redactResponsesEvidence(expected), message);
+  assert.fail(`${message}: opaque reasoning payload differs`);
 }
 
 function directNativeRequest(body: Body, precedingTape?: Buffer): Body {
@@ -170,7 +193,10 @@ export function checkResponsesReplayRequest(
   assert.equal(request.headers.authorization === `Bearer ${credential}`, true, "wrong replay credential role");
   assert.ok(!Object.values(request.headers).some(value => String(value).includes(caller)), "caller token reached native backend");
   assert.equal(request.headers["content-type"]?.split(";", 1)[0], "application/json");
-  assert.deepEqual(JSON.parse(body.toString("utf8")), expectedBody, "native Responses request body differs from the recorded snapshot");
+  let actual: unknown;
+  try { actual = JSON.parse(body.toString("utf8")); }
+  catch { assert.fail("invalid native Responses JSON request"); }
+  checkResponsesRequestBody(actual, expectedBody, "native Responses request body differs from the recorded snapshot");
 }
 
 type Refusal = { method: string; authenticated: boolean; status: number; allow?: string; parameter?: unknown };
@@ -219,6 +245,12 @@ export async function attemptResponses(
   let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
   let directReplay: ReplayServer | undefined;
   let nativeReplay: ReplayServer | undefined;
+  const opaqueReasoning = new Set<string>();
+  const safeError = (error: unknown) => {
+    let message = String(error);
+    for (const value of opaqueReasoning) message = message.replaceAll(value, "<redacted>");
+    return message;
+  };
   try {
     const config = loadConfig(row.tc.dir);
     const fixture = loadReplayFixture(row.tc);
@@ -228,7 +260,7 @@ export async function attemptResponses(
     assert.ok(!fixture.unary && inputs.every(input => input.endsWith(".chunks.txt")));
     const tapes = inputs.map(name => readFileSync(join(row.tc.dir, name)));
     for (const tape of tapes) {
-      for (const line of tape.toString("utf8").trimEnd().split("\n")) protectReasoning(JSON.parse(line), protect);
+      for (const line of tape.toString("utf8").trimEnd().split("\n")) collectOpaqueReasoning(JSON.parse(line), opaqueReasoning);
     }
     evidence.inputs = inputs.map((name, i) => ({ name, sha256: createHash("sha256").update(tapes[i]).digest("hex") }));
     evidence.provenance = "Vercel adapter OpenAI provider recording (native JSONL events, not original SSE or an official SDK acquisition)";
@@ -286,7 +318,6 @@ export async function attemptResponses(
       const replay = await startReplayServer("openai", "127.0.0.1", (request, body) => {
         assert.ok(expectation, "unexpected native request outside a selected turn");
         assert.ok(request.socket instanceof TLSSocket && request.socket.encrypted, "expected HTTPS replay transport");
-        protectReasoning(JSON.parse(body.toString("utf8")), protect);
         checkResponsesReplayRequest(request, body, expectation.body, { host: new URL(replay.url).host, credential: expectation.credential, caller: token });
       }, tls);
       return replay;
@@ -300,7 +331,11 @@ export async function attemptResponses(
       }
       const expectedBodies = nativeRequests[mode];
       const session = replay.activate(`${row.id}/${mode}`, fixture);
-      const side = { transport: new URL(replay.url).protocol.slice(0, -1), sdkInvocations: 0, captures: [] as ResponsesCapture[], native: session, credentialMatched: false };
+      const side = {
+        transport: new URL(replay.url).protocol.slice(0, -1), sdkInvocations: 0, captures: [] as ResponsesCapture[],
+        sdkRequestChecks: [] as boolean[], credentialMatched: false,
+        get native() { return redactResponsesReplay(session); },
+      };
       evidence[mode] = side;
       const observations = [];
       try {
@@ -322,14 +357,15 @@ export async function attemptResponses(
                 if (mode === "mounted") execution.invoked = true;
               }
             });
-          const capture = JSON.parse(stdout) as ResponsesCapture;
-          protectReasoning(capture, protect);
+          const { sentRequest, ...capture } = JSON.parse(stdout) as ResponsesCapture & { sentRequest: unknown };
           side.captures.push(capture);
           execution.stage = "native-request";
           assert.deepEqual(replayRequestErrors(session), []);
           assert.equal(session.requestCount, turn + 1);
           expectation = undefined;
           execution.stage = "sdk-outcome";
+          checkResponsesRequestBody(sentRequest, request, "SDK did not send the requested Responses body");
+          side.sdkRequestChecks.push(true);
           const observation = observeResponses(capture, row.driver, mode);
           observations.push(observation);
           if (mode === "mounted") assert.equal(capture.final.model, publicModel);
@@ -352,7 +388,7 @@ export async function attemptResponses(
       return observations;
     }
   } catch (error) {
-    addRowErrors(execution, execution.stage, [String(error)]);
+    addRowErrors(execution, execution.stage, [safeError(error)]);
   } finally {
     try { await host?.close(); }
     catch (error) { addRowErrors(execution, "cleanup", [String(error)]); }
@@ -363,5 +399,5 @@ export async function attemptResponses(
       addRowErrors(execution, "native-request", replay.stray);
     }
   }
-  return (finished: Execution<Stage>) => save(artifact, { result: rowResult(row, finished), ...evidence });
+  return (finished: Execution<Stage>) => save(artifact, redactResponsesEvidence({ result: rowResult(row, finished), ...evidence }));
 }

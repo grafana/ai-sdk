@@ -4,8 +4,8 @@ The reference for the legacy recordings is `@ai-sdk/openai` 4.0.133 at the regis
 
 ## Decisions
 
-- Exercise multiple calls in one recorded turn and a four-turn chain. Pair each continuation result with its observed call ID, using the recorded result as the application input. Require the expected native history independently of the SDK comparison.
-- Check the SDK delta feed and the Node raw SSE copy against the item lifecycle, then compare the normalized direct and mounted event order, fragments, items and usage. Generated response and item IDs are path-local; tool call IDs are not interchangeable. The codec omits encrypted reasoning data in public output and drops reasoning items in provider prompt history.
+- Exercise multiple calls in one recorded turn and a four-turn chain. Pair each continuation result with its observed call ID, using the recorded result as the application input. Check the request at the SDK HTTP send boundary and the expected native history separately. Record the request check rather than another persisted copy of the outbound body.
+- Check the SDK delta feed and the Node raw SSE copy against the item lifecycle, then compare the normalized direct and mounted event order, fragments, items and usage. Generated response and item IDs are path-local; tool call IDs are not interchangeable. The codec omits encrypted reasoning data in public output and drops reasoning items in provider prompt history. Keep opaque values only for exact runtime checks and redact them structurally from exported evidence.
 - Validate each structured output with the exact recorded native format. Bind array/choice schemas to their registered declarations, and treat unrestricted JSON objects separately from strict schemas.
 
 ## Limits

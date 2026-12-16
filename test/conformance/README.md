@@ -620,13 +620,14 @@ existing `gatewaytest` trust hook for its native TLS connection; there is no
 production, global trust, or proxy change.
 
 Every continuation uses the calls observed by that SDK in the preceding turn
-and supplies one recorded application result per call ID. The native request
-check separately verifies the entire history. IDs must correlate within each
+and supplies one recorded application result per call ID. The harness checks
+the JSON at the SDK's HTTP send boundary against that request, then separately
+verifies the full native history. IDs must correlate within each
 stream; generated response and item IDs may differ between legs, but call IDs
 must match. The report records event order, Go typed deltas, Node text and
 argument snapshots, and completed usage (including cached, cache-write,
 reasoning, and total tokens). An independently bounded raw SSE capture checks
-that Node SDK recovery did not hide missing events or fields.
+the lifecycle and fields asserted here independently of Node SDK recovery.
 
 | Legacy families | Successful mounted SDK evidence or boundary |
 | --- | --- |
@@ -635,7 +636,7 @@ that Node SDK recovery did not hide missing events or fields.
 | `multi-tool-chain` | Three dependent calls with fragmented arguments, then text; the complete four-turn history binds every result to its originating call. |
 | `reasoning-text`, `reasoning-tool-use` | Summaries and text, plus an empty reasoning item before a tool call and subsequent reasoning and text. Mounted Responses omit encrypted reasoning and drop prior reasoning items from the backend input. Stateless OpenAI reasoning requests include `reasoning.encrypted_content` at the backend, even if the legacy snapshot omitted it. For the direct continuation, the tape's completed response rotates the opaque payload from the earlier `output_item.done` that the legacy snapshot used. The direct expectation verifies that rotation from the unchanged tape; artifacts redact the opaque payloads. |
 | `structured-json-output`, `structured-array-output`, `structured-choice-output` | Strict object, array wrapper (`elements`) and choice wrapper (`result`), checked against the native schemas. These are Responses payloads, not the Vercel API's unwrapped values. |
-| `structured-json-property-names`, `structured-json-raw-output` | Mounted schema with root and nested `propertyNames` projects to the pinned native schema without those keywords. Also checks schema-less `json_object` separately. |
+| `structured-json-property-names`, `structured-json-raw-output` | Mounted schema with root and nested `propertyNames` projects to the pinned native schema without those keywords. The fixed keys already satisfy the regex; the tape does not independently prove regex enforcement. Also checks schema-less `json_object` separately. |
 | `structured-json-output-length` | Not selected: same strict object schema, no native output-token limit in the snapshot, and `response.completed` on the tape. It is not evidence of an incomplete stream. |
 | `code-interpreter`, `computer-call`, `web-search` | Refused by the codec contract: hosted tool types and their request options. Not executed as success cases. |
 | `prompt-cache-breakpoint`, `tool-result-inline-multipart` | Refused by the codec contract: the explicit cache setting and the result containing image and PDF parts. A string or a text-only list is a different result shape. |
@@ -644,7 +645,8 @@ The existing anonymous, wrong-method and disallowed-storage probes must still
 reach no native backend. This comparison does not prove original HTTP timing,
 other terminal states, unary behavior, the model-catalog route, a packaged
 deployment, a Codex run, or live Responses access. Imported upstream fixtures
-and synthetic codec tests remain separate evidence.
+and codec-level checks (including the length-named successful input) remain
+separate evidence.
 
 CI matches the exact registered IDs and per-row turn counts, and uploads
 `gateway-recorded-responses-<candidate-sha>-<attempt>`. Its `evidence.json`

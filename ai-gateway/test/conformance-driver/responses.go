@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -35,11 +36,12 @@ type responsesCall struct {
 }
 
 type responsesCapture struct {
-	Calls   []responsesCall   `json:"calls"`
-	Events  []json.RawMessage `json:"events"`
-	Interim []responsesDelta  `json:"interim"`
-	Final   json.RawMessage   `json:"final"`
-	Text    string            `json:"text"`
+	Calls       []responsesCall   `json:"calls"`
+	Events      []json.RawMessage `json:"events"`
+	Interim     []responsesDelta  `json:"interim"`
+	Final       json.RawMessage   `json:"final"`
+	Text        string            `json:"text"`
+	SentRequest json.RawMessage   `json:"sentRequest"`
 }
 
 func runResponses() error {
@@ -64,9 +66,24 @@ func runResponses() error {
 	httpClient := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	client := openai.NewClient(option.WithBaseURL(in.BaseURL), option.WithAPIKey(in.Token), option.WithMaxRetries(0), option.WithHTTPClient(httpClient))
-	stream := client.Responses.NewStreaming(ctx, responses.ResponseNewParams{}, option.WithRequestBody("application/json", []byte(in.Request)))
 	out := responsesCapture{Events: []json.RawMessage{}, Interim: []responsesDelta{}, Calls: []responsesCall{}}
+	client := openai.NewClient(option.WithBaseURL(in.BaseURL), option.WithAPIKey(in.Token), option.WithMaxRetries(0), option.WithHTTPClient(httpClient),
+		option.WithMiddleware(func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+			if req.GetBody == nil || out.SentRequest != nil {
+				return nil, errors.New("responses driver requires one outbound JSON request")
+			}
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, err
+			}
+			out.SentRequest, err = io.ReadAll(body)
+			if err := errors.Join(err, body.Close()); err != nil {
+				return nil, err
+			}
+			return next(req)
+		}),
+	)
+	stream := client.Responses.NewStreaming(ctx, responses.ResponseNewParams{}, option.WithRequestBody("application/json", []byte(in.Request)))
 	for stream.Next() {
 		chunk := stream.Current()
 		out.Events = append(out.Events, json.RawMessage(chunk.RawJSON()))

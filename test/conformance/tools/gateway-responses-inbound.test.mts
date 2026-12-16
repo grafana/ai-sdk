@@ -11,7 +11,7 @@ import { discoverGatewayInventory, inboundPins, pinnedModule } from "./gateway-c
 import { inboundInventory } from "./gateway-inbound.mts";
 import { discoverMatrix } from "./gateway-matrix.mts";
 import { officialProfileRoot } from "./official-profile.mts";
-import { checkResponsesReplayRequest, continueResponses, recordedStructuredValidator, responsesAPI, responsesRows } from "./gateway-responses-inbound.mts";
+import { checkResponsesReplayRequest, checkResponsesRequestBody, continueResponses, recordedStructuredValidator, redactResponsesEvidence, redactResponsesReplay, responsesAPI, responsesNativeRequests, responsesRows } from "./gateway-responses-inbound.mts";
 import { compareResponses, observeResponses, type ResponsesCapture } from "./gateway-responses-observation.mts";
 import { prepareResponsesReplayTLS, responsesTLSAgent } from "./gateway-responses-tls.mts";
 import { captureResponsesWire, responsesWireLimit } from "./gateway-responses-wire.mts";
@@ -99,9 +99,14 @@ test("a real SDK final response is not sufficient if interim or lifecycle eviden
     assert.ok(usage);
     const withoutOutput = structuredClone(terminal);
     Reflect.deleteProperty(withoutOutput.response, "output");
+    const withoutAnnotations = structuredClone(terminal);
+    const message = withoutAnnotations.response.output[0];
+    assert.equal(message.type, "message");
+    Reflect.deleteProperty(message.content[0], "annotations");
     const withoutCacheWrite = { ...terminal, response: { ...terminal.response, usage: structuredClone(usage) } };
     Reflect.deleteProperty(withoutCacheWrite.response.usage.input_tokens_details, "cache_write_tokens");
     assert.throws(() => observeResponses({ ...capture, wire: [...wire.slice(0, -1), withoutOutput] }, "openai-node", "direct"), /missing the recorded item/);
+    assert.throws(() => observeResponses({ ...capture, wire: [...wire.slice(0, -1), withoutAnnotations] }, "openai-node", "direct"), /empty output text annotations/);
     assert.throws(() => observeResponses({ ...capture, wire: [...wire.slice(0, -1), withoutCacheWrite] }, "openai-node", "direct"), /invalid terminal usage/);
     const invalidTerminal: [Partial<typeof terminal.response>, RegExp][] = [
       [{ incomplete_details: { reason: "max_output_tokens" } }, /incomplete reason/],
@@ -191,6 +196,59 @@ test("recorded tool continuation controls reject swapped sibling IDs, reordered 
     });
   }
   assert.deepEqual(replay.stray, []);
+});
+
+test("a recorded reasoning continuation proves the outgoing SDK body and rejects incomplete reasoning", async t => {
+  const { tls } = await testTLS(t);
+  const tc = { name: "reasoning-tool-use", provider: "openai", dir: join(root, "openai", "recorded", "reasoning-tool-use") };
+  const tapes = [1, 2].map(turn => readFileSync(join(tc.dir, `input-${turn}.chunks.txt`)));
+  const bodies = parseRequestSnapshots(readFileSync(join(tc.dir, "expected-requests.jsonl"), "utf8")).map(
+    ({ body }) => ({ ...(body as Record<string, unknown>), store: false }),
+  );
+  const expected = responsesNativeRequests(bodies, tapes).direct;
+  const replay = await startReplayServer("openai", undefined, undefined, tls);
+  const session = replay.activate(tc.name, loadReplayFixture(tc));
+  const send = async (request: unknown) => JSON.parse(await nodeTurn(replay.url + "/v1/", "direct-control", request, tls.certificate)) as
+    ResponsesCapture & { sentRequest: { input: { type?: string }[] } };
+  try {
+    const first = await send(bodies[0]);
+    observeResponses(first, "openai-node", "direct");
+    const wire = structuredClone(first.wire);
+    assert.ok(wire);
+    for (const event of wire) {
+      if (event.type === "response.output_item.done" && event.item.type === "reasoning") event.item.status = "incomplete";
+    }
+    assert.throws(() => observeResponses({ ...first, wire }, "openai-node", "direct"), /output item must be completed/);
+
+    const second = await send(continueResponses(bodies[0], first, bodies[0], bodies[1]));
+    observeResponses(second, "openai-node", "direct");
+    checkResponsesRequestBody(second.sentRequest, expected[1], "SDK request differs");
+    const omitted = { ...second.sentRequest, input: second.sentRequest.input.filter(item => item.type !== "reasoning") };
+    assert.equal(omitted.input.length, second.sentRequest.input.length - 1);
+    assert.throws(() => checkResponsesRequestBody(omitted, expected[1], "SDK request differs"), /SDK request differs/);
+  } finally {
+    await replay.close();
+  }
+  assert.deepEqual(replayRequestErrors(session), []);
+  assert.equal(session.requestCount, 2);
+});
+
+test("opaque reasoning redaction preserves artifact structure without relaxing request equality", () => {
+  for (const opaque of ['"', "bad\\payload\nline"]) {
+    const failedCapture = { final: { output: [{ type: "reasoning", encrypted_content: opaque }] } };
+    const request = { input: [{ type: "reasoning", encrypted_content: opaque }] };
+    const snapshot = { body: request, bodyJSON: JSON.stringify(request), method: "POST", path: "/v1/responses", headers: {} };
+    const native = redactResponsesReplay({ requestCount: 1, requests: [snapshot], errors: [] });
+    const artifact = redactResponsesEvidence({ failedCapture, native });
+    const redacted = { input: [{ type: "reasoning", encrypted_content: "<redacted>" }] };
+    assert.deepEqual(JSON.parse(JSON.stringify(artifact)), {
+      failedCapture: { final: { output: [{ type: "reasoning", encrypted_content: "<redacted>" }] } },
+      native: { requestCount: 1, requests: [{ ...snapshot, body: redacted, bodyJSON: JSON.stringify(redacted) }], errors: [] },
+    });
+    assert.throws(() => checkResponsesRequestBody(request, redacted, "SDK request differs"), {
+      message: "SDK request differs: opaque reasoning payload differs",
+    });
+  }
 });
 
 test("structured replay requires the configured native format and synchronous validation", async () => {

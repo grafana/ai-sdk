@@ -38,13 +38,14 @@ function supportedItem(item: ResponseOutputItem, leg: ResponsesLeg): asserts ite
 
 function completedItem(item: ResponseOutputItem, leg: ResponsesLeg) {
   supportedItem(item, leg);
-  if (item.type !== "reasoning") assert.equal(item.status, "completed");
+  if (item.type !== "reasoning" || item.status !== undefined) assert.equal(item.status, "completed", "output item must be completed");
   switch (item.type) {
     case "message": {
       assert.equal(item.role, "assistant");
       assert.equal(item.content.length, 1);
       const part = item.content[0];
       assert.equal(part.type, "output_text");
+      assert.deepEqual(part.annotations, [], "expected empty output text annotations");
       return { type: item.type, value: part.text } as const;
     }
     case "function_call": {
@@ -111,7 +112,7 @@ function observeTurn(capture: ResponsesCapture, events: ResponseStreamEvent[], d
       assert.ok(item.id && item.id.startsWith({ message: "msg_", function_call: "fc_", reasoning: "rs_" }[item.type]));
       assert.ok(!ids.has(item.id), "reused output item ID");
       ids.add(item.id);
-      if (item.type !== "reasoning") assert.equal(item.status, "in_progress");
+      if (item.type !== "reasoning" || item.status !== undefined) assert.equal(item.status, "in_progress", "added item must be in progress");
       if (item.type === "message") {
         assert.equal(item.role, "assistant");
         assert.deepEqual(item.content, []);
@@ -166,6 +167,7 @@ function observeTurn(capture: ResponsesCapture, events: ResponseStreamEvent[], d
         const partIndex = summary ? event.summary_index : event.content_index;
         assert.equal(partIndex, state.parts.length);
         assert.equal(event.part.type, summary ? "summary_text" : "output_text");
+        if (event.part.type === "output_text") assert.deepEqual(event.part.annotations, [], "expected empty output text annotations");
         assert.ok("text" in event.part);
         assert.equal(event.part.text, "");
         state.parts.push({ value: "", phase: "open" });
@@ -202,6 +204,7 @@ function observeTurn(capture: ResponsesCapture, events: ResponseStreamEvent[], d
         const part = state.parts[partIndex];
         assert.equal(part?.phase, "text-done");
         assert.equal(event.part.type, summary ? "summary_text" : "output_text");
+        if (event.part.type === "output_text") assert.deepEqual(event.part.annotations, [], "expected empty output text annotations");
         assert.ok("text" in event.part);
         assert.equal(event.part.text, part.value);
         part.phase = "part-done";

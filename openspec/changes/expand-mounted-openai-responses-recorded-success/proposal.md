@@ -13,6 +13,7 @@ The mounted Responses comparison exercises text, one tool continuation and one s
 ### Modified Capabilities
 
 - `conformance-testing`: expand the recorded successful mounted Responses comparison.
+- `gateway-openai-responses-codec`: distinguish the existing codec comparison from the representative mounted comparison.
 
 ## Impact
 

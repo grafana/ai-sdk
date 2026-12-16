@@ -14,9 +14,12 @@ const dispatcher = responsesTLSAgent(readFileSync(certificate));
 try {
   const controller = new AbortController();
   let wire: ReturnType<typeof captureResponsesWire> | undefined;
+  let sentRequest: unknown;
   const client = new OpenAI({
     baseURL, apiKey: token, maxRetries: 0, timeout: 15_000,
     fetch: async (input, init) => {
+      assert.ok(sentRequest === undefined && typeof init?.body === "string", "Responses driver requires one outbound JSON request");
+      sentRequest = JSON.parse(init.body);
       const options = { ...init, dispatcher, redirect: "error" as const };
       const response = await fetch(input, options);
       if (response.ok) {
@@ -47,7 +50,7 @@ try {
   });
   const calls = final.output.filter(item => item.type === "function_call").map(({ call_id, name, arguments: args }) => ({ call_id, name, arguments: args }));
   if (!wire) throw new Error("Responses SDK did not receive an HTTP response");
-  console.log(JSON.stringify({ events, wire: await wire, interim, final, text: final.output_text, calls }));
+  console.log(JSON.stringify({ events, wire: await wire, interim, final, text: final.output_text, calls, sentRequest }));
 } finally {
   await dispatcher.destroy();
 }
