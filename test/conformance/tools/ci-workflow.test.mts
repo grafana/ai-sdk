@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -488,15 +488,44 @@ mise() {
     assert.match(task, /AI_SDK_CHAT_CONTRACT_BIN_DIR=\$\(mktemp -d\)/);
     assert.match(task, /build-command-contract.sh[\s\S]*go test -v -race -count=1 \.\/test\/openai-chat-completions-adapter/);
     assert.match(task, /pnpm --filter @ai-sdk\/openai-chat-completions-adapter-contract test\b/);
-    const build = readFileSync(resolve(root, "ai-gateway/scripts/build-command-contract.sh"), "utf8");
-    assert.match(build, /export GOWORK=off/);
-    assert.deepEqual(build.match(/^go build .*$/gm), [
-      'go build -race -mod=readonly -o "$output/gateway" ./pkg',
-      'go build -race -mod=readonly -o "$output/plugin-host" ./test/platformhost/cmd/plugin-host',
-    ]);
     for (const file of ["command_test.go", "catalog_test.go"]) {
       const goContract = readFileSync(resolve(root, "ai-gateway/test/openai-chat-completions-adapter", file), "utf8");
       assert.match(goContract, /^\/\/go:build !ci_separate_chat_completions_contract/);
+    }
+  });
+
+  it("builds command contracts with test-only trust only when explicitly selected", async (t) => {
+    const gateway = resolve(root, "ai-gateway");
+    const builder = join(gateway, "scripts/build-command-contract.sh");
+    for (const { name, flags, tag, status } of [
+      { name: "default", flags: [], tag: [], status: 0 },
+      { name: "loopback TLS", flags: ["--replay-tls"], tag: ["-tags=gatewaytest"], status: 0 },
+      { name: "unknown flag", flags: ["--unexpected"], tag: [], status: 2 },
+    ]) {
+      await t.test(name, () => {
+        const dir = mkdtempSync(join(tmpdir(), "gateway-command-build-"));
+        try {
+          const output = join(dir, "invocation output");
+          const trace = join(dir, "go-argv");
+          mkdirSync(output);
+          writeFileSync(join(dir, "go"), '#!/bin/sh\nprintf \'%s\\0\' "$GOWORK" "$PWD" "$@" \'\' >> "$GO_ARGV_TRACE"\n', { mode: 0o700 });
+          const result = spawnSync("bash", [builder, output, ...flags], {
+            cwd: root, encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, GO_ARGV_TRACE: trace, GOWORK: "auto" },
+          });
+          assert.ifError(result.error);
+          assert.equal(result.status, status, result.stderr);
+          if (status !== 0) {
+            assert.equal(existsSync(trace), false, "invalid options must not invoke Go");
+            return;
+          }
+          assert.deepEqual(readFileSync(trace, "utf8").split("\0"), [
+            "off", gateway, "build", "-race", "-mod=readonly", ...tag, "-o", join(output, "gateway"), "./pkg", "",
+            "off", gateway, "build", "-race", "-mod=readonly", "-o", join(output, "plugin-host"), "./test/platformhost/cmd/plugin-host", "", "",
+          ]);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      });
     }
   });
 });
