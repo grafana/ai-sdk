@@ -106,7 +106,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 func serveStream(ctx context.Context, w http.ResponseWriter, call *execution.Call, r mappedRequest, resp *response) {
-	stream, err := call.Stream()
+	stream, err := call.Stream(execution.WithInterruptedBlocks())
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			writeError(w, categoryStatus(execution.ClassifyProvider(err)), "")
@@ -176,7 +176,7 @@ func serveStream(ctx context.Context, w http.ResponseWriter, call *execution.Cal
 			fail(categoryStatus(execution.ClassifyStreamPart(part.APICallError)))
 			return
 		case provider.PartFinish:
-			if enc.finish(part) != nil {
+			if part.FinishReason.Unified == provider.FinishReasonInterrupted || enc.finish(part) != nil {
 				fail(502)
 				return
 			}

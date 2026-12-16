@@ -415,10 +415,10 @@ The runtime SHALL validate each provider part before an adapter receives it. The
 
 #### Scenario: Interrupted finish with open blocks
 - **WHEN** a finish with unified reason `interrupted` meets all finish preconditions other than having open text, reasoning or tool-input blocks
-- **THEN** the runtime SHALL accept it for ProviderWire and the native Chat Completions and Messages adapters, end the segment and discard active text and reasoning state without synthesizing any parts
+- **THEN** the runtime SHALL accept it for ProviderWire and the native Chat Completions, Messages, and Responses adapters, end the segment and discard active text and reasoning state without synthesizing any parts
 - **AND** every open tool input SHALL be abandoned, with its ID still reserved for the whole stream; it SHALL NOT resume or yield a tool call in a later segment
 - **AND** extension validation SHALL treat it as a valid provider finish for inspection and observation, regardless of whether the native adapter can represent it as a successful completion
-- **AND** unless a response inspector denies it, ProviderWire SHALL forward it unchanged; both native adapters SHALL report an interruption that abandons open blocks as a fixed upstream-failure error without a success terminator
+- **AND** unless a response inspector denies it, ProviderWire SHALL forward it unchanged; the native adapters SHALL report an interruption that abandons open blocks as a fixed upstream-failure error without a success terminator
 
 #### Scenario: Parts after a finish
 - **WHEN** a part other than `response-metadata`, raw or provider error arrives after an accepted `finish`, including a second `finish`

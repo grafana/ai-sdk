@@ -13,6 +13,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/ai-gateway/openai/chatcompletions"
+	"github.com/grafana/ai-sdk/ai-gateway/openai/responses"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	providerv4 "github.com/grafana/ai-sdk/ai-gateway/providerwire/v4"
@@ -155,6 +156,22 @@ func TestStreamInterruption_AdapterBoundary(t *testing.T) {
 					want = `{"error":{"message":"permission denied","type":"permission_error","param":null,"code":"permission_denied"}}`
 				}
 				assert.True(t, strings.HasSuffix(body, "data: "+want+"\n\n"), body)
+			})
+
+			t.Run("OpenAI Responses", func(t *testing.T) {
+				handler, err := responses.New(runtimeForAdapter(t, true))
+				require.NoError(t, err)
+				req := httptest.NewRequest(http.MethodPost, responses.Path, strings.NewReader(`{"model":"model","input":"hi","store":false,"stream":true}`))
+				body := serveInterruption(t, handler, req)
+				assert.NotContains(t, body, "later-answer")
+				assert.NotContains(t, body, "event: response.completed\n")
+				assert.NotContains(t, body, "event: response.incomplete\n")
+				assert.Equal(t, 1, strings.Count(body, "event: response.failed\n"))
+				want := "upstream_error"
+				if tc.denyOnFinish {
+					want = "permission_denied"
+				}
+				assert.Contains(t, body, `"code":"`+want+`"`)
 			})
 		})
 	}

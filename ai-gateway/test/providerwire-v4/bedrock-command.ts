@@ -925,14 +925,16 @@ export function registerBedrockCommandTests(harness: Harness) {
             assert.deepEqual(last.finishReason, { unified: "interrupted" });
           }
 
-          for (const route of ["chat/completions", "messages"]) {
+          for (const route of ["chat/completions", "messages", "responses"]) {
+            const input = route === "responses"
+              ? { input: "hi", store: false, max_output_tokens: 64 }
+              : {
+                  messages: [{ role: "user", content: "hi" }],
+                  ...(route === "messages" ? { max_tokens: 64 } : { max_completion_tokens: 64 }),
+                };
             const response = await fetch(`${host.baseURL}/v1/${route}`, {
               method: "POST", headers,
-              body: JSON.stringify({
-                model: "primary-alias",
-                ...(route === "messages" ? { max_tokens: 64 } : { max_completion_tokens: 64 }),
-                stream: true, messages: [{ role: "user", content: "hi" }],
-              }),
+              body: JSON.stringify({ model: "primary-alias", stream: true, ...input }),
               signal: AbortSignal.timeout(10_000),
             }).catch(cause => {
               throw new Error(`${scenario} on ${route} did not return headers (${fake.requests.length} native requests)`, { cause });
@@ -942,7 +944,16 @@ export function registerBedrockCommandTests(harness: Harness) {
             });
             assert.equal(response.status, 200, body);
             assert.match(body, /bedrock ok/);
-            const errors = ssePayloads(body).filter(part => part.error).map(part => part.error);
+            const events = ssePayloads(body);
+            if (route === "responses") {
+              const terminal = events.filter(event => ["response.failed", "response.completed", "response.incomplete"].includes(event.type));
+              assert.equal(terminal.length, 1, body);
+              assert.equal(terminal[0].type, "response.failed");
+              assert.equal(terminal[0].response.error.code, "upstream_error");
+              assert.ok(events.some(event => event.type === "response.output_text.delta" && event.delta === "bedrock ok"));
+              continue;
+            }
+            const errors = events.filter(part => part.error).map(part => part.error);
             assert.equal(errors.length, 1, body);
             if (route === "messages") {
               assert.equal(errors[0].message, corrupt ? "internal error" : "upstream failure");
@@ -953,7 +964,7 @@ export function registerBedrockCommandTests(harness: Harness) {
             }
           }
         }
-        assert.equal(fake.requests.length, 9);
+        assert.equal(fake.requests.length, 12);
         assert.equal(fallback.requests.length, 0);
       } finally { await close(); }
     });
