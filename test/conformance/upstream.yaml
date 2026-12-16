@@ -323,6 +323,14 @@ knownGaps:
       validation. Completed tool-choice violations therefore bypass new local
       approvals and execution; already streamed provider events and prior-message
       approvals keep their existing handling.
+  - id: local-approval-revalidation-order
+    surface: core-streamtext
+    status: gap
+    description: For resumed local approvals, upstream sorts approved responses
+      into model-call order before revalidating them. Go revalidates in response
+      order so a stateful approval policy cannot change which tools it authorizes
+      when adopting the scheduler. Only executable calls that pass revalidation
+      are sorted into model-call order.
   - id: mantle-luna-reasoning-summary
     surface: provider-openai
     status: intentional-deviation

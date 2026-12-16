@@ -2,9 +2,11 @@ package openaicompatible
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
+	"github.com/grafana/ai-sdk/internal/sse"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -43,7 +45,7 @@ func transportError(endpoint string, requestBody []byte, err error) *provider.AP
 }
 
 func streamDecodeError(endpoint string, err error) *provider.APICallError {
-	retryable := true
+	retryable := !errors.Is(err, sse.ErrEventTooLarge)
 	return provider.NewAPICallError(provider.APICallErrorOptions{
 		Message:     fmt.Sprintf("openai: stream decode failure: %v", err),
 		URL:         endpoint,
