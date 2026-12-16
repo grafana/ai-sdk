@@ -524,8 +524,9 @@ One provider stream can carry several native responses or messages. Each
 so a stream may contain several of both. A `finish` does not end the stream:
 the stream ends when the provider closes it, and that close is clean only
 when the last validated lifecycle part is a `finish`, or when a provider
-error follows that part. Raw parts, typed pings and provider errors do not
-advance the lifecycle.
+error follows that part. Raw parts and provider errors leave the response
+segment unchanged but still count for `stream-start` ordering. Typed pings
+are discarded before validation.
 Idle time, the deadline and cancellation still end with their terminal error,
 even after a written `finish`.
 

@@ -182,9 +182,11 @@ adds the code-execution, skills and Files API betas.
 
 ## Observe stream keep-alives
 
-Set `IncludePings` to `new(true)` in the Anthropic call options to observe keep-alives on
-`FullStream` or in `OnChunk`. Pings do not extend output timeouts, and the UI
-stream and Gateway protocols do not emit a ping event. Raw capture is separate.
+Set `IncludePings` to `new(true)` in the Anthropic call options to observe
+keep-alives on `FullStream`. You can also observe them in `OnChunk` while
+consuming the full stream or the UI stream. Pings do not extend output
+timeouts, and the UI stream and Gateway protocols do not emit a ping event.
+Raw capture is separate.
 
 ## Avoid duplicate retry policy
 

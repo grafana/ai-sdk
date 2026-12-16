@@ -57,11 +57,7 @@ func CompareScenario(tc TestCase, result ScenarioResult, requests []RequestSnaps
 			return nil, err
 		}
 		CompareChunks(log, expected, result.Chunks)
-		actualParts := result.ProviderParts
-		if gateway {
-			actualParts = withoutGatewayFinishOverview(actualParts)
-		}
-		if err := compareProviderParts(log, filepath.Join(dir, providerPartsFile), actualParts, providerPartsProviders[tc.Provider], gateway); err != nil {
+		if err := compareProviderParts(log, filepath.Join(dir, providerPartsFile), result.ProviderParts, providerPartsProviders[tc.Provider], gateway); err != nil {
 			return nil, err
 		}
 	}
@@ -191,6 +187,7 @@ func compareProviderParts(log *comparisonLog, path string, actual []providerPart
 		return err
 	}
 	if gateway {
+		actual = withoutGatewayFinishOverview(actual)
 		for i, call := range expected {
 			expected[i] = slices.DeleteFunc(call, func(part map[string]any) bool {
 				return part["type"] == string(provider.PartPing)
