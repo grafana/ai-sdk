@@ -1,11 +1,12 @@
 import { rowResult, type Identity, type Result } from "./gateway-conformance-report.mts";
 import { runMatrix } from "./gateway-matrix.mts";
+import { openCodeReadRow } from "./gateway-agent-opencode.mts";
 import { piReadRow } from "./gateway-agent-pi.mts";
 
 export type AgentRow = Identity & { lane: "agent" };
 
 export function agentInventory(): AgentRow[] {
-  return [piReadRow];
+  return [piReadRow, openCodeReadRow];
 }
 
 export function runAgents(rows: AgentRow[], signal: AbortSignal, record: (row: Result) => void) {

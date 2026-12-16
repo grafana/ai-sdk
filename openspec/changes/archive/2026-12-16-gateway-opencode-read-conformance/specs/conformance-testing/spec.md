@@ -10,7 +10,7 @@ launcher are available.
 
 #### Scenario: Prepare the profile
 
-- **WHEN** the exact OpenCode read-marker row is selected
+- **WHEN** the exact OpenCode read-marker row is selected and approved launch prerequisites are available
 - **THEN** it SHALL use the native OpenAI-compatible OpenCode provider with one explicit model and the row's loopback catalog base
 - **AND** use only the scoped ephemeral Gateway bearer token provided to that isolated attempt
 - **AND** require a verified stock artifact and restrictive fresh workspace, home and network before launch

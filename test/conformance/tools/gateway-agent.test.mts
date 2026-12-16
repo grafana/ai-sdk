@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { chatReadCatalogURL, chatReadDone, chatReadPassed, chatReadPrompt, createChatReadWorkspace, startChatReadBackend, startChatReadIngress, verifyChatReadContinuation } from "./gateway-agent-chat-read.mts";
+import { openCodeReadRow } from "./gateway-agent-opencode.mts";
 import { inspectPiRead, piReadRow, piRelease, preparePiRead } from "./gateway-agent-pi.mts";
 import { runAgents } from "./gateway-agent.mts";
 import { discoverGatewayInventory } from "./gateway-conformance.mts";
@@ -17,44 +18,50 @@ const gateway = resolve(root, "../../ai-gateway");
 
 const deps = JSON.parse(readFileSync(join(tools, "package.json"), "utf8")).dependencies;
 
-test("only explicit agent selection loads the Pi profile", () => {
+test("only explicit agent selection loads stock profiles", () => {
   const discover = (filter: Parameters<typeof discoverGatewayInventory>[3]) => discoverGatewayInventory(root, gateway, deps, filter);
   const required = discover({});
   assert.deepEqual(required.rows.map(row => row.id), [...discover({ lane: "providerwire" }).rows, ...discover({ lane: "inbound" }).rows].map(row => row.id));
   assert.equal(required.agent.length, 0);
-  assert.throws(() => discover({ client: "pi" }), /no rows matched/);
-  assert.throws(() => discover({ lane: "inbound", id: piReadRow.id }), /no rows matched/);
   assert.throws(() => discover({ id: "agent/chat-read-marker/unknown" }), /no rows matched/);
-  assert.deepEqual(discover({ lane: "agent" }).rows, [piReadRow]);
-  assert.deepEqual(discover({ id: piReadRow.id }).rows, [piReadRow]);
+  assert.deepEqual(discover({ lane: "agent" }).rows, [piReadRow, openCodeReadRow]);
+  for (const row of [piReadRow, openCodeReadRow]) {
+    assert.throws(() => discover({ client: row.client }), /no rows matched/);
+    assert.throws(() => discover({ lane: "inbound", id: row.id }), /no rows matched/);
+    assert.deepEqual(discover({ id: row.id }).rows, [row]);
+  }
 });
 
-test("missing Pi prerequisites never invoke or publish an artifact", async () => {
-  const rows: unknown[] = [];
-  const run = await runAgents([piReadRow], new AbortController().signal, row => { rows.push(row); });
-  assert.deepEqual(run.errors, []);
-  assert.deepEqual(rows, [{ ...piReadRow, selector: `--row ${piReadRow.id}`, failedStage: "prerequisite", outcome: "not-executed", invoked: false,
-    errors: ["verified stock client, runtime, and confined launcher are not available"] }]);
+test("missing agent prerequisites never invoke or publish an artifact", async t => {
+  for (const profile of [piReadRow, openCodeReadRow]) {
+    await t.test(profile.client, async () => {
+      const rows: unknown[] = [];
+      const run = await runAgents([profile], new AbortController().signal, row => { rows.push(row); });
+      assert.deepEqual(run.errors, []);
+      assert.deepEqual(rows, [{ ...profile, selector: `--row ${profile.id}`, failedStage: "prerequisite", outcome: "not-executed", invoked: false,
+        errors: ["verified stock client, runtime, and confined launcher are not available"] }]);
 
-  const workspace = createChatReadWorkspace();
-  try {
-    const output = join(workspace.root, "results");
-    const execution = spawnSync(process.execPath, ["--import", "tsx", join(tools, "gateway-conformance.mts"), "--row", piReadRow.id, "--output", output], {
-      cwd: tools, encoding: "utf8", timeout: 10_000,
+      const workspace = createChatReadWorkspace();
+      try {
+        const output = join(workspace.root, "results");
+        const execution = spawnSync(process.execPath, ["--import", "tsx", join(tools, "gateway-conformance.mts"), "--row", profile.id, "--output", output], {
+          cwd: tools, encoding: "utf8", timeout: 10_000,
+        });
+        assert.ifError(execution.error);
+        assert.equal(execution.status, 1, execution.stderr);
+        const entries = readdirSync(output);
+        assert.equal(entries.length, 1);
+        const reportDir = join(output, entries[0]);
+        assert.deepEqual(readdirSync(reportDir).sort(), ["report.json", "summary.md"]);
+        const report = JSON.parse(readFileSync(join(reportDir, "report.json"), "utf8"));
+        assert.equal(report.scope, "filtered");
+        assert.deepEqual(report.expectedRows, [profile.id]);
+        assert.deepEqual(report.rows, rows);
+        assert.deepEqual(report.errors, [`client never invoked: ${profile.id}`]);
+        assert.deepEqual(report.laneEvidence, {});
+      } finally { workspace.close(); }
     });
-    assert.ifError(execution.error);
-    assert.equal(execution.status, 1, execution.stderr);
-    const entries = readdirSync(output);
-    assert.equal(entries.length, 1);
-    const reportDir = join(output, entries[0]);
-    assert.deepEqual(readdirSync(reportDir).sort(), ["report.json", "summary.md"]);
-    const report = JSON.parse(readFileSync(join(reportDir, "report.json"), "utf8"));
-    assert.equal(report.scope, "filtered");
-    assert.deepEqual(report.expectedRows, [piReadRow.id]);
-    assert.deepEqual(report.rows, rows);
-    assert.deepEqual(report.errors, [`client never invoked: ${piReadRow.id}`]);
-    assert.deepEqual(report.laneEvidence, {});
-  } finally { workspace.close(); }
+  }
 });
 
 test("Pi recipe uses only fresh files and the fixed catalog Chat profile", () => {

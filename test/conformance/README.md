@@ -459,6 +459,33 @@ mise exec -- node --test test/conformance/tools/agent-chat-read-mounted.test.mts
 
 [pi-package]: https://registry.npmjs.org/@earendil-works%2Fpi-coding-agent/1.8.0
 
+### Opt-in OpenCode Read preparation
+
+```bash
+mise run gateway-conformance -- --row agent/chat-read-marker/opencode
+```
+
+This row is independent of Pi and excluded from the default inventory. It
+currently exits nonzero with `not-executed`, `invoked: false`, and no client
+artifact. There is no approved stock OpenCode launcher in this suite yet.
+
+The profile pins the [official OpenCode 2.5.1 Linux arm64 release][opencode-release]
+archive by its published SHA-256. It uses one static model on the mounted
+catalog Chat route and the attempt's ephemeral bearer token. The generated
+config restricts tools to reading `note.txt` and disables provider fallback;
+it is not a sandbox. Real execution requires verified local archive bytes
+and a launcher that enforces filesystem and network isolation. The suite does
+not acquire or distribute the client.
+
+A qualifying run must see the original call ID and fresh file marker on the
+native tool result and a normal CLI exit. An independent wrong-marker run
+must reach the native checkpoint under its original call ID, receive a
+pre-stream rejection through Gateway, and fail at the CLI as expected. Offline
+profile tests and the shared mounted controls above cannot satisfy the stock
+client requirement.
+
+[opencode-release]: https://github.com/anomalyco/opencode/releases/tag/v2.5.1
+
 ### Official Anthropic Messages acquisition
 
 The Messages profile calls `POST https://api.anthropic.com/v1/messages`

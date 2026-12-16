@@ -1,68 +1,56 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { chatReadCatalogURL, chatReadDone, chatReadFile, chatReadPassed, chatReadPrompt, type createChatReadWorkspace } from "./gateway-agent-chat-read.mts";
+import type { Identity } from "./gateway-conformance-report.mts";
 
-export const openCodeReadProfile = {
-  id: "agent/chat-read-marker/opencode",
-  release: {
-    version: "2.5.1",
-    sourceRevision: "d98c6c183c72d0f9aa66108721b2a27c04936df2",
-    platform: "linux",
-    arch: "arm64",
-    url: "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-arm64.tar.gz",
-    size: 132_082_464,
-    sha256: "6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372",
-    executable: "opencode",
-  },
-  markerFile: "note.txt",
+export const openCodeRelease = {
+  version: "2.5.1",
+  sourceRevision: "d98c6c183c72d0f9aa66108721b2a27c04936df2",
+  platform: "linux",
+  arch: "arm64",
+  url: "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-arm64.tar.gz",
+  size: 132_082_464,
+  sha256: "6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372",
+  executable: "opencode",
 } as const;
 
+export const openCodeReadRow = {
+  id: "agent/chat-read-marker/opencode", lane: "agent", scenario: "chat-read-marker", client: "opencode",
+  clientVersion: openCodeRelease.version, inboundAPI: "openai-chat-completions", nativeBackend: "openai-chat-completions",
+  host: "platform-test-host", source: "synthetic",
+} as const satisfies Identity;
+
+export const openCodeReadModel = "opencode-read";
+export const openCodeReadTool = { name: "read", arguments: { path: chatReadFile } };
 const provider = "grafana-ai-gateway";
 const tokenEnv = "GRAFANA_AI_GATEWAY_TOKEN";
-const catalogBase = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/apis\/aigateway\.ext\.grafana\.app\/v1alpha1\/namespaces\/[a-z0-9-]+\/modelcatalogs\/[a-z0-9-]+\/v1$/;
 
-export function openCodeLaunch(baseURL: string, model: string, prompt: string) {
-  const port = Number(catalogBase.exec(baseURL)?.[1]);
-  if (!(port > 0 && port <= 65535)) throw new Error("OpenCode requires a loopback catalog Chat base URL");
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model)) throw new Error("OpenCode requires a static test model ID");
-  return {
-    configPath: "opencode/opencode.json",
-    config: {
-      share: "disabled",
-      automations: false,
-      snapshots: false,
-      agents: { title: { disabled: true } },
-      permissions: [
-        { action: "*", resource: "*", effect: "deny" },
-        { action: "read", resource: openCodeReadProfile.markerFile, effect: "allow" },
-      ],
-      policies: [
-        { action: "provider.use", resource: "*", effect: "deny" },
-        { action: "provider.use", resource: provider, effect: "allow" },
-      ],
-      providers: {
-        [provider]: {
-          name: "Grafana AI Gateway",
-          package: "@opencode/ai/providers/openai-compatible",
-          settings: { baseURL, apiKey: `{env:${tokenEnv}}` },
-          models: { [model]: { name: model } },
-        },
+export function prepareOpenCodeRead(workspace: ReturnType<typeof createChatReadWorkspace>, baseURL: string, token: string) {
+  chatReadCatalogURL(baseURL);
+  if (!/^glsa_[A-Za-z0-9_-]+$/.test(token)) throw new Error("OpenCode requires an ephemeral Gateway bearer token");
+  const config = {
+    share: "disabled",
+    automations: false,
+    snapshots: false,
+    agents: { title: { disabled: true } },
+    permissions: [
+      { action: "*", resource: "*", effect: "deny" },
+      { action: openCodeReadTool.name, resource: chatReadFile, effect: "allow" },
+    ],
+    policies: [
+      { action: "provider.use", resource: "*", effect: "deny" },
+      { action: "provider.use", resource: provider, effect: "allow" },
+    ],
+    providers: {
+      [provider]: {
+        name: "Grafana AI Gateway",
+        package: "@opencode/ai/providers/openai-compatible",
+        settings: { baseURL, apiKey: `{env:${tokenEnv}}` },
+        models: { [openCodeReadModel]: { name: "OpenCode Read" } },
       },
     },
-    env: { OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_CONFIG_PROJECT_DISABLE: "1" },
-    tokenEnv,
-    tool: { name: "read", arguments: { path: openCodeReadProfile.markerFile } },
-    args: ["run", "--standalone", "--format", "json", "--agent", "build", "--model", `${provider}/${model}`, "--", prompt],
   };
-}
-
-export function prepareOpenCodeRead(
-  workspace: { root: string; cwd: string }, baseURL: string, model: string, prompt: string, token: string,
-) {
-  if (!isAbsolute(workspace.root) || workspace.cwd !== join(workspace.root, "workspace")) {
-    throw new Error("OpenCode requires an isolated workspace root");
-  }
-  if (!/^glsa_[A-Za-z0-9_-]+$/.test(token)) throw new Error("OpenCode requires an ephemeral Gateway bearer token");
-  const launch = openCodeLaunch(baseURL, model, prompt);
   const dirs = {
     HOME: join(workspace.root, "home"),
     XDG_CONFIG_HOME: join(workspace.root, "config"),
@@ -73,8 +61,12 @@ export function prepareOpenCodeRead(
   };
   for (const dir of Object.values(dirs)) mkdirSync(dir, { mode: 0o700 });
   mkdirSync(join(dirs.XDG_CONFIG_HOME, "opencode"), { mode: 0o700 });
-  writeFileSync(join(dirs.XDG_CONFIG_HOME, launch.configPath), JSON.stringify(launch.config), { flag: "wx", mode: 0o600 });
-  return { cwd: workspace.cwd, args: launch.args, env: { ...dirs, ...launch.env, [launch.tokenEnv]: token } };
+  writeFileSync(join(dirs.XDG_CONFIG_HOME, "opencode", "opencode.json"), JSON.stringify(config), { flag: "wx", mode: 0o600 });
+  return {
+    cwd: workspace.cwd,
+    env: { ...dirs, OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_CONFIG_PROJECT_DISABLE: "1", [tokenEnv]: token },
+    args: ["run", "--standalone", "--format", "json", "--agent", "build", "--model", `${provider}/${openCodeReadModel}`, chatReadPrompt],
+  };
 }
 
 const maxStdoutBytes = 1024 * 1024;
@@ -83,10 +75,10 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-export function inspectOpenCodeResult(
-  result: { stdout: string; exitCode: number | null; signal: string | null; outputIncomplete: boolean },
-  expected: { callID: string; reply: string; rejectionStatus: number },
-) {
+type CLIResult = { stdout: string; exitCode: number | null; signal: NodeJS.Signals | null; outputIncomplete: boolean };
+const markerRejection = 424;
+
+export function inspectOpenCodeResult(result: CLIResult, callID: string) {
   const steps: { id: string; finished: boolean }[] = [];
   let sessionID: string | undefined;
   let completedRead = false;
@@ -94,7 +86,7 @@ export function inspectOpenCodeResult(
   let httpError = false;
   const observation = (outcome: "completed" | "rejected" | "invalid") => ({
     outcome, stepsStarted: steps.length, stepsFinished: steps.filter(step => step.finished).length,
-    completedRead, finalReply: finalText === expected.reply, httpError,
+    completedRead, finalReply: finalText === chatReadDone, httpError,
   });
   if (result.outputIncomplete || result.signal !== null || result.exitCode === null ||
       !result.stdout.endsWith("\n") || Buffer.byteLength(result.stdout) > maxStdoutBytes) return observation("invalid");
@@ -109,7 +101,7 @@ export function inspectOpenCodeResult(
     if (event.type === "error") {
       const error = record(event.error);
       if (!steps[0]?.finished || steps[1]?.finished !== false || finalText !== undefined ||
-          error?.status !== expected.rejectionStatus || error.type !== "provider.invalid-request" ||
+          error?.status !== markerRejection || error.type !== "provider.invalid-request" ||
           typeof error.message !== "string" || !error.message) return observation("invalid");
       httpError = true;
       continue;
@@ -126,16 +118,16 @@ export function inspectOpenCodeResult(
         break;
       case "tool_use": {
         const state = record(part.state);
-        if (part.type !== "tool" || index !== 0 || completedRead || part.tool !== "read" ||
-            part.id !== expected.callID || state?.status !== "completed" ||
-            record(state.input)?.path !== openCodeReadProfile.markerFile) return observation("invalid");
+        if (part.type !== "tool" || index !== 0 || completedRead || part.tool !== openCodeReadTool.name ||
+            part.id !== callID || state?.status !== "completed" ||
+            !isDeepStrictEqual(state.input, openCodeReadTool.arguments)) return observation("invalid");
         completedRead = true;
         break;
       }
       case "text":
         if (part.type !== "text" || index !== 1 || typeof part.text !== "string") return observation("invalid");
         finalText = (finalText ?? "") + part.text;
-        if (!expected.reply.startsWith(finalText)) return observation("invalid");
+        if (!chatReadDone.startsWith(finalText)) return observation("invalid");
         break;
       case "step_finish":
         if (part.type !== "step-finish" || index < 0 || steps[index].finished ||
@@ -147,8 +139,19 @@ export function inspectOpenCodeResult(
     }
   }
   if (completedRead && httpError && result.exitCode === 1) return observation("rejected");
-  if (completedRead && !httpError && result.exitCode === 0 && steps[1]?.finished && finalText === expected.reply) {
+  if (completedRead && !httpError && result.exitCode === 0 && steps[1]?.finished && finalText === chatReadDone) {
     return observation("completed");
   }
   return observation("invalid");
+}
+
+type ChatEvidence = Parameters<typeof chatReadPassed>[0];
+type OpenCodeAttempt = { callID: string; cli: CLIResult; ingress: ChatEvidence; native: ChatEvidence };
+
+export function openCodeReadEvidenceMatches(read: OpenCodeAttempt, wrongMarker: OpenCodeAttempt) {
+  return read.callID !== wrongMarker.callID &&
+    chatReadPassed(read.ingress, read.native) && inspectOpenCodeResult(read.cli, read.callID).outcome === "completed" &&
+    isDeepStrictEqual(wrongMarker.ingress, { requestCount: 2, statuses: [200, markerRejection], issues: [] }) &&
+    isDeepStrictEqual(wrongMarker.native, { requestCount: 2, statuses: [200, 400], issues: ["marker-mismatch"] }) &&
+    inspectOpenCodeResult(wrongMarker.cli, wrongMarker.callID).outcome === "rejected";
 }

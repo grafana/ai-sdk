@@ -1,109 +1,98 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { inspectOpenCodeResult, openCodeLaunch, openCodeReadProfile, prepareOpenCodeRead } from "./gateway-agent-opencode.mts";
+import { chatReadDone, chatReadFile, chatReadPrompt, createChatReadWorkspace } from "./gateway-agent-chat-read.mts";
+import { inspectOpenCodeResult, openCodeReadEvidenceMatches, openCodeReadModel, openCodeReadRow, openCodeReadTool, openCodeRelease, prepareOpenCodeRead } from "./gateway-agent-opencode.mts";
 
 const baseURL = "http://127.0.0.1:13001/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/default/modelcatalogs/agent-proof/v1";
-const model = "marker-model";
-const prompt = "Read note.txt and acknowledge completion.";
+const token = "glsa_ephemeral-test-token";
 
-test("OpenCode uses the pinned stock release and one static catalog model", () => {
-  assert.deepEqual(openCodeReadProfile, {
-    id: "agent/chat-read-marker/opencode",
-    release: {
-      version: "2.5.1", platform: "linux", arch: "arm64",
-      sourceRevision: "d98c6c183c72d0f9aa66108721b2a27c04936df2",
-      url: "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-arm64.tar.gz",
-      size: 132_082_464,
-      sha256: "6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372",
-      executable: "opencode",
-    },
-    markerFile: "note.txt",
+test("OpenCode inventory identifies the pinned Linux arm64 release", () => {
+  assert.equal(openCodeReadRow.id, "agent/chat-read-marker/opencode");
+  assert.equal(openCodeReadRow.clientVersion, "2.5.1");
+  assert.deepEqual(openCodeRelease, {
+    version: "2.5.1", platform: "linux", arch: "arm64",
+    sourceRevision: "d98c6c183c72d0f9aa66108721b2a27c04936df2",
+    url: "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-arm64.tar.gz",
+    size: 132_082_464,
+    sha256: "6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372",
+    executable: "opencode",
   });
-  const launch = openCodeLaunch(baseURL, model, prompt);
-  assert.deepEqual(launch.config.providers, {
-    "grafana-ai-gateway": {
-      name: "Grafana AI Gateway", package: "@opencode/ai/providers/openai-compatible",
-      settings: { baseURL, apiKey: "{env:GRAFANA_AI_GATEWAY_TOKEN}" },
-      models: { [model]: { name: model } },
-    },
-  });
-  assert.equal(launch.configPath, "opencode/opencode.json");
-  assert.equal(launch.tokenEnv, "GRAFANA_AI_GATEWAY_TOKEN");
-  assert.deepEqual(launch.tool, { name: "read", arguments: { path: "note.txt" } });
-  assert.deepEqual(launch.args, ["run", "--standalone", "--format", "json", "--agent", "build", "--model", `grafana-ai-gateway/${model}`, "--", prompt]);
 });
 
-test("OpenCode config requests only the pinned provider and workspace read", () => {
-  const { env, config } = openCodeLaunch(baseURL, model, prompt);
-  assert.deepEqual(env, { OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_CONFIG_PROJECT_DISABLE: "1" });
-  assert.deepEqual(config.permissions, [
-    { action: "*", resource: "*", effect: "deny" },
-    { action: "read", resource: "note.txt", effect: "allow" },
-  ]);
-  assert.deepEqual(config.policies, [
-    { action: "provider.use", resource: "*", effect: "deny" },
-    { action: "provider.use", resource: "grafana-ai-gateway", effect: "allow" },
-  ]);
-  assert.equal(config.share, "disabled");
-  assert.equal(config.automations, false);
-  assert.equal(config.snapshots, false);
-  assert.deepEqual(config.agents, { title: { disabled: true } });
-});
-
-test("OpenCode rejects non-catalog or non-loopback URLs and invalid selectors", () => {
-  for (const url of [
-    baseURL.replace("127.0.0.1", "localhost"),
-    baseURL.replace("127.0.0.1", "127.0.0.1@elsewhere.test"),
-    baseURL.replace("http:", "https:"),
-    baseURL.replace(":13001", ":65536"),
-    baseURL.replace(":13001", ""),
-    baseURL.replace("/modelcatalogs/agent-proof", ""),
-    baseURL + "/chat/completions",
-    baseURL + "/",
-    baseURL + "?token=dummy",
-    baseURL + "#fragment",
-    baseURL + "\n",
-  ]) assert.throws(() => openCodeLaunch(url, model, prompt), /^Error: OpenCode requires a loopback catalog Chat base URL$/);
-  for (const id of ["", "{env:IGNORED}", "other/model", "--help", model + "\n"]) {
-    assert.throws(() => openCodeLaunch(baseURL, id, prompt), /^Error: OpenCode requires a static test model ID$/);
-  }
-});
-
-test("OpenCode stages scoped config and environment in a fresh workspace without spawning", () => {
-  const root = mkdtempSync(join(tmpdir(), "opencode-profile-"));
+test("OpenCode stages one static model and a file-scoped recipe in a fresh workspace", () => {
+  const workspace = createChatReadWorkspace();
   try {
-    const cwd = join(root, "workspace");
-    mkdirSync(cwd, { mode: 0o700 });
-    const workspace = { root, cwd };
-    const token = "glsa_ephemeral-test-token";
-    assert.throws(() => prepareOpenCodeRead(workspace, baseURL, model, prompt, ""), /ephemeral Gateway bearer token/);
-    assert.throws(() => prepareOpenCodeRead({ root, cwd: root }, baseURL, model, prompt, token), /isolated workspace root/);
-    const launch = prepareOpenCodeRead(workspace, baseURL, model, prompt, token);
+    const launch = prepareOpenCodeRead(workspace, baseURL, token);
+    const { root, cwd, marker } = workspace;
     assert.equal(launch.cwd, cwd);
-    assert.deepEqual(launch.args, openCodeLaunch(baseURL, model, prompt).args);
+    assert.equal(readFileSync(workspace.file, "utf8"), marker + "\n");
+    assert.equal(statSync(workspace.file).mode & 0o777, 0o400);
+    assert.equal(openCodeReadModel, "opencode-read");
+    assert.deepEqual(openCodeReadTool, { name: "read", arguments: { path: chatReadFile } });
+    assert.deepEqual(launch.args, ["run", "--standalone", "--format", "json", "--agent", "build", "--model", "grafana-ai-gateway/opencode-read", chatReadPrompt]);
     assert.deepEqual(launch.env, {
       HOME: join(root, "home"), XDG_CONFIG_HOME: join(root, "config"), XDG_CACHE_HOME: join(root, "cache"),
       XDG_DATA_HOME: join(root, "data"), XDG_STATE_HOME: join(root, "state"), TMPDIR: join(root, "tmp"),
       OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_CONFIG_PROJECT_DISABLE: "1",
       GRAFANA_AI_GATEWAY_TOKEN: token,
     });
+
     const path = join(launch.env.XDG_CONFIG_HOME, "opencode", "opencode.json");
     const content = readFileSync(path, "utf8");
     assert.equal(statSync(path).mode & 0o777, 0o600);
     assert.equal(statSync(launch.env.HOME).mode & 0o777, 0o700);
     assert.equal(statSync(launch.env.XDG_CONFIG_HOME).mode & 0o777, 0o700);
-    assert.ok(!content.includes(token) && !launch.args.includes(token));
-    assert.deepEqual(JSON.parse(content), openCodeLaunch(baseURL, model, prompt).config);
-    assert.throws(() => prepareOpenCodeRead(workspace, baseURL, model, prompt, token), /EEXIST/);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+    for (const privateValue of [token, marker]) {
+      assert.ok(!content.includes(privateValue) && !launch.args.join(" ").includes(privateValue));
+    }
+    assert.deepEqual(JSON.parse(content), {
+      share: "disabled",
+      automations: false,
+      snapshots: false,
+      agents: { title: { disabled: true } },
+      permissions: [
+        { action: "*", resource: "*", effect: "deny" },
+        { action: "read", resource: chatReadFile, effect: "allow" },
+      ],
+      policies: [
+        { action: "provider.use", resource: "*", effect: "deny" },
+        { action: "provider.use", resource: "grafana-ai-gateway", effect: "allow" },
+      ],
+      providers: {
+        "grafana-ai-gateway": {
+          name: "Grafana AI Gateway", package: "@opencode/ai/providers/openai-compatible",
+          settings: { baseURL, apiKey: "{env:GRAFANA_AI_GATEWAY_TOKEN}" },
+          models: { "opencode-read": { name: "OpenCode Read" } },
+        },
+      },
+    });
+    assert.throws(() => prepareOpenCodeRead(workspace, baseURL, token), /EEXIST/);
+  } finally { workspace.close(); }
+  assert.equal(existsSync(workspace.root), false);
 });
 
-const expected = { callID: "call_read_marker", reply: "Read complete.", rejectionStatus: 424 };
+test("OpenCode declines non-catalog endpoints and missing scoped tokens before staging", () => {
+  const workspace = createChatReadWorkspace();
+  try {
+    for (const url of [
+      baseURL.replace("127.0.0.1", "localhost"),
+      baseURL.replace("127.0.0.1", "127.0.0.1@elsewhere.test"),
+      baseURL.replace("http:", "https:"),
+      baseURL.replace(":13001", ":65536"),
+      baseURL.replace("/modelcatalogs/agent-proof", ""),
+      baseURL + "/chat/completions",
+      baseURL + "?token=dummy",
+      baseURL + "#fragment",
+      baseURL + "\n",
+    ]) assert.throws(() => prepareOpenCodeRead(workspace, url, token));
+    assert.throws(() => prepareOpenCodeRead(workspace, baseURL, ""), /ephemeral Gateway bearer token/);
+    assert.equal(existsSync(join(workspace.root, "home")), false);
+  } finally { workspace.close(); }
+});
+
+const callID = "call_read_marker";
 const sessionID = "ses_test";
 const first = "msg_read";
 const second = "msg_reply";
@@ -113,7 +102,7 @@ const event = (type: keyof typeof partTypes, messageID: string, fields: object =
 });
 const begin = event("step_start", first);
 const read = event("tool_use", first, {
-  id: expected.callID, tool: "read", state: { status: "completed", input: { path: "note.txt" }, output: "marker-not-in-report" },
+  id: callID, tool: "read", state: { status: "completed", input: { path: "note.txt" }, output: "marker-not-in-report" },
 });
 const toolFinish = event("step_finish", first, { reason: "tool-calls" });
 const continuation = event("step_start", second);
@@ -129,17 +118,17 @@ const run = (events: unknown[], exitCode: number | null = 0) => ({
 });
 
 test("OpenCode observations retain only allowlisted outcome evidence", () => {
-  assert.deepEqual(inspectOpenCodeResult(run(complete), expected), {
+  assert.deepEqual(inspectOpenCodeResult(run(complete), callID), {
     outcome: "completed", stepsStarted: 2, stepsFinished: 2, completedRead: true, finalReply: true, httpError: false,
   });
-  assert.deepEqual(inspectOpenCodeResult(run(denied, 1), expected), {
+  assert.deepEqual(inspectOpenCodeResult(run(denied, 1), callID), {
     outcome: "rejected", stepsStarted: 2, stepsFinished: 1, completedRead: true, finalReply: false, httpError: true,
   });
 });
 
 test("OpenCode observations accept the stock renderer's late reconciled parts", () => {
-  assert.equal(inspectOpenCodeResult(run([begin, toolFinish, continuation, text, done, read, tail]), expected).outcome, "completed");
-  assert.equal(inspectOpenCodeResult(run([begin, toolFinish, continuation, read, markerRejected], 1), expected).outcome, "rejected");
+  assert.equal(inspectOpenCodeResult(run([begin, toolFinish, continuation, text, done, read, tail]), callID).outcome, "completed");
+  assert.equal(inspectOpenCodeResult(run([begin, toolFinish, continuation, read, markerRejected], 1), callID).outcome, "rejected");
 });
 
 test("OpenCode observations reject incomplete or contradictory CLI evidence", async t => {
@@ -150,13 +139,13 @@ test("OpenCode observations reject incomplete or contradictory CLI evidence", as
     "tool read of another file": run([begin, { ...read, part: { ...read.part, state: { status: "completed", input: { path: "wrong.txt" } } } }, ...complete.slice(2)]),
     "additional tool": run([begin, read, read, ...complete.slice(2)]),
     "mixed sessions": run([...attempt, { ...text, sessionID: "ses_other" }, tail, done]),
-    "mixed steps": run([...attempt, event("text", first, { text: expected.reply }), done]),
+    "mixed steps": run([...attempt, event("text", first, { text: chatReadDone }), done]),
     "missing stop": run(complete.slice(0, -1)),
     "duplicate finish": run([...complete, done]),
     "contradictory part type": run([{ ...begin, part: { ...begin.part, type: "step-finish" } }, ...complete.slice(1)]),
     "wrong finish reason": run([...complete.slice(0, -1), event("step_finish", second, { reason: "length" })]),
     "wrong final text": run([...attempt, text, event("text", second, { text: "bogus." }), done]),
-    "signal": { ...run(complete), signal: "SIGTERM" },
+    "signal": { ...run(complete), signal: "SIGTERM" as const },
     "nonzero success": run(complete, 1),
     "no exit status": run(complete, null),
     "capped output": { ...run(complete), outputIncomplete: true },
@@ -173,6 +162,30 @@ test("OpenCode observations reject incomplete or contradictory CLI evidence", as
     "retry": run([...complete, { type: "retry", sessionID }]),
   };
   for (const [name, output] of Object.entries(controls)) {
-    await t.test(name, () => assert.equal(inspectOpenCodeResult(output, expected).outcome, "invalid"));
+    await t.test(name, () => assert.equal(inspectOpenCodeResult(output, callID).outcome, "invalid"));
+  }
+});
+
+test("OpenCode evidence requires independent successful and wrong-marker Chat observations", async t => {
+  type Attempt = Parameters<typeof openCodeReadEvidenceMatches>[0];
+  const passes = { requestCount: 2, statuses: [200, 200], issues: [] };
+  const positive: Attempt = { callID, cli: run(complete), ingress: passes, native: passes };
+  const controlID = "call_read_control";
+  const control: Attempt = {
+    callID: controlID,
+    cli: run([begin, { ...read, part: { ...read.part, id: controlID } }, toolFinish, continuation, markerRejected], 1),
+    ingress: { requestCount: 2, statuses: [200, 424], issues: [] },
+    native: { requestCount: 2, statuses: [200, 400], issues: ["marker-mismatch"] },
+  };
+  assert.ok(openCodeReadEvidenceMatches(positive, control));
+  const controls = {
+    "local success without a native continuation": [{ ...positive, native: { ...passes, requestCount: 1 } }, control],
+    "local rejection without a native marker mismatch": [positive, { ...control, native: { ...control.native, issues: [] } }],
+    "orphan ID refused at ingress only": [positive, { ...control, ingress: { ...control.ingress, statuses: [200, 400] }, native: { requestCount: 1, statuses: [200], issues: [] } }],
+    "native rejection with an unrelated CLI exit": [positive, { ...control, cli: run([], 1) }],
+    "attempts reuse the same ID": [positive, { ...control, callID, cli: run(denied, 1) }],
+  } satisfies Record<string, [Attempt, Attempt]>;
+  for (const [name, [positive, negative]] of Object.entries(controls)) {
+    await t.test(name, () => assert.equal(openCodeReadEvidenceMatches(positive, negative), false));
   }
 });
