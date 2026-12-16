@@ -70,9 +70,12 @@ function stream(capture: TerminalCapture, terminal?: typeof terminalTypes[number
 
 export function assertDirectQuota(capture: TerminalCapture, driver: ResponsesDriver, nativeWire: string) {
   // Go stops reading at the nested error. The independent Node capture witnesses the full fixed tape.
-  if (driver === "openai-node") assert.ok(capture.wire === nativeWire, "direct Node wire differs from the pinned quota tape");
-  else {
+  if (driver === "openai-node") {
+    assert.ok(capture.wire === nativeWire, "direct Node wire differs from the pinned quota tape");
+    assert.ok(capture.wireEnd === "eof" || capture.wireEnd === "interrupted", "direct Node wire observation did not end");
+  } else {
     assert.ok(nativeWire.startsWith(capture.wire), "direct Go wire differs from the pinned quota tape prefix");
+    if (capture.wire !== nativeWire) assert.equal(capture.wireEnd, "unread", "Go quota stream ended before the pinned native terminal");
     assert.equal(terminalEvents(capture.wire, true)[2]?.type, "error", "Go did not read the quota error frame");
   }
   const [created, progress, failure, terminal] = stream({ ...capture, wire: nativeWire }, "response.failed");
@@ -164,7 +167,11 @@ export function assertClosedTextItems(events: ResponseStreamEvent[], response: R
     const [added, part, ...rest] = itemEvents.filter(event => event.output_index === index);
     assert.equal(added?.type, "response.output_item.added");
     assert.equal(added.item.id, item.id);
+    assert.equal(added.item.type, "message");
+    assert.deepEqual(added.item.content, [], "text item opened with content");
     assert.equal(part?.type, "response.content_part.added");
+    assert.equal(part.part.type, "output_text");
+    assert.equal(part.part.text, "", "text part opened with text");
     const [textDone, partDone, itemDone] = rest.splice(-3);
     assert.equal(textDone?.type, "response.output_text.done");
     assert.equal(partDone?.type, "response.content_part.done");

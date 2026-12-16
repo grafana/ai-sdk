@@ -50,6 +50,8 @@ test("required terminal evidence rejects missing, mixed or false-passing witness
     ["catalog route substituted for namespace", report => { report.publicPath = report.publicPath.replace("/v1/responses", "/modelcatalogs/example/v1/responses"); }],
     ["no SDK invocation", report => { report.rows[0].exchanges[0].invoked = false; }],
     ["multiple native attempts", report => { report.rows[0].exchanges[0].nativeRequests = 2; }],
+    ["native fault without explicit row errors", report => { Object.assign(report.rows[0].exchanges[0], { nativeFault: "credential-role" }); }],
+    ["Go quota prefix incorrectly ended cleanly", report => { report.rows[0].exchanges[0].wireEnd = "eof"; }],
     ["wire failed terminal after mounted startup 429", report => { report.rows[0].exchanges[1].wireTerminals = ["response.failed"]; }],
     ["native explicit failure reduced to generic transport failure", report => { report.rows.find(row => row.scenario === "late-failure")!.exchanges[0].errorCode = "upstream_error"; }],
     ["length misclassified as content filter", report => { report.rows.find(row => row.scenario === "incomplete-length")!.exchanges[0].incompleteReason = "content_filter"; }],
@@ -61,12 +63,12 @@ test("required terminal evidence rejects missing, mixed or false-passing witness
     mutate(report);
     assert.equal(inspectRequiredTerminalEvidence(report, expected).status, "failed");
   });
-  const report = { ...observation(), errors: ["sensitive raw diagnostic"] };
-  Object.assign(report.rows[0].exchanges[0], { nativeFault: "credential-role" });
-  const failure = inspectRequiredTerminalEvidence(report, expected);
+  const report = observation();
+  const failure = inspectRequiredTerminalEvidence({ ...report, rows: report.rows.slice(0, 1), errors: ["sensitive raw diagnostic from canceled run"] }, expected);
   assert.equal(failure.status, "failed");
   assert.equal(failure.groupErrorCount, 1);
-  assert.equal(failure.rows[0].exchanges[0].nativeFault, "credential-role");
+  assert.equal(failure.rows[0].passed, true);
+  assert.equal(failure.rows[1].exchanges[0].stage, "not-started");
   assert.ok(!JSON.stringify(failure).includes("sensitive raw diagnostic"));
 });
 

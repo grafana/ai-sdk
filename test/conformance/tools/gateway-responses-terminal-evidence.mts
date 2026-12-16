@@ -18,7 +18,7 @@ function expectedExchange({ scenario, driver }: ExpectedRow, side: Side) {
   const eventTerminal = go ? "eof" : "resolved";
   switch (scenario) {
     case "imported-quota": return side === "direct"
-      ? { status: 200, sdk: ["stream-error"], wireEnd: go ? ["eof", "unread"] : ["eof"], wireTerminals: go ? [[], ["response.failed"]] : [["response.failed"]], errorCode: "insufficient_quota" }
+      ? { status: 200, sdk: ["stream-error"], wireEnd: go ? ["eof", "unread"] : ["eof", "interrupted"], wireTerminals: go ? [[], ["response.failed"]] : [["response.failed"]], errorCode: "insufficient_quota" }
       : { status: 429, sdk: ["http-error"], wireEnd: ["eof"], wireTerminals: [[]], errorCode: "rate_limit_exceeded" };
     case "transport-truncated": return side === "direct"
       ? { status: 200, sdk: ["transport-error"], wireEnd: ["interrupted"], wireTerminals: [[]] }
@@ -54,10 +54,11 @@ export function inspectRequiredTerminalEvidence(raw: unknown, expected: {
       const nativeFault = nativeFaults.find(fault => fault === exchange.nativeFault);
       const { status, sdk, wireEnd, wireTerminals, backendDisconnected, errorCode, incompleteReason } = expectedExchange(row, side);
       const terminals = wireTerminals.find(types => isDeepStrictEqual(exchange.wireTerminals, types));
+      const quotaPrefix = scenario === "imported-quota" && side === "direct" && driver === "openai-go" && terminals?.length === 0;
       const passed = matches.length === 1 && stage === "complete" && exchange.invoked === true && exchange.nativeRequests === 1
         && exchange.status === status && typeof exchange.sdk === "string" && sdk.includes(exchange.sdk)
         && typeof exchange.wireEnd === "string" && wireEnd.includes(exchange.wireEnd)
-        && terminals !== undefined && exchange.backendDisconnected === backendDisconnected
+        && terminals !== undefined && (!quotaPrefix || exchange.wireEnd === "unread") && exchange.backendDisconnected === backendDisconnected
         && exchange.errorCode === errorCode && exchange.incompleteReason === incompleteReason && exchange.nativeFault === undefined;
       return { side, stage: stage ?? "not-started", nativeFault, ...(passed && { invoked: true, nativeRequests: 1, status, sdk: exchange.sdk,
         wireEnd: exchange.wireEnd, wireTerminals: terminals, errorCode, incompleteReason, backendDisconnected }), passed };

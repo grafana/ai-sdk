@@ -217,11 +217,11 @@ async function main(output: string, signal: AbortSignal) {
   let diagnostic: string | undefined;
   try {
     const result = await runGatewayConformance(["--lane", requiredFilter.lane, "--backend", requiredFilter.nativeBackend, "--output", scratch], signal, { requiredResponsesTerminals: true });
-    check(!signal.aborted, "Responses replay canceled");
     let terminalReport: unknown;
     try { terminalReport = readJSON(join(result.output, "responses-terminals.json")); }
-    catch { throw new InvalidEvidence("required Responses terminal group evidence is absent"); }
-    terminals = inspectRequiredTerminalEvidence(terminalReport, { pins, input: loadQuota(resolve(tools, "..")).provenance });
+    catch { check(signal.aborted, "required Responses terminal group evidence is absent"); }
+    if (terminalReport !== undefined) terminals = inspectRequiredTerminalEvidence(terminalReport, { pins, input: loadQuota(resolve(tools, "..")).provenance });
+    check(!signal.aborted, "Responses replay canceled");
     check(terminals.status === "passed", "required Responses terminal group failed; see terminal diagnostics");
     check(result.passed, "Responses replay failed; see row status above");
     evidence = verifyResponsesEvidence({ report: readJSON(join(result.output, "report.json")),

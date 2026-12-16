@@ -61,6 +61,9 @@ func TestObserveResponsesTermination_ImportedQuota(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, http.StatusOK, capture.Status)
 			assert.Equal(t, tc.wire, capture.Wire)
+			if tc.hold {
+				assert.Equal(t, "unread", capture.WireEnd)
+			}
 			assert.Equal(t, responsesSDKOutcome{Kind: responsesSDKStreamError, Code: "insufficient_quota"}, capture.SDK)
 			assert.Nil(t, capture.SDKTerminal)
 			require.Len(t, capture.Events, 2)

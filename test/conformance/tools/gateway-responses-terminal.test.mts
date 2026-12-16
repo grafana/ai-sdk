@@ -31,11 +31,13 @@ test("pinned Node SDK quota, interruption and explicit abort controls", { timeou
   backend.stop();
   const nativeWire = quota.response.toString("utf8");
   assertDirectQuota(quotaObservation, "openai-node", nativeWire);
+  assertDirectQuota({ ...quotaObservation, wireEnd: "interrupted" }, "openai-node", nativeWire);
   const last = quotaObservation.wire.lastIndexOf("event: response.failed");
   assert.ok(last > 0);
   const prefix = quotaObservation.wire.slice(0, last);
   const terminal = quotaObservation.wire.slice(last);
-  assertDirectQuota({ ...quotaObservation, wire: prefix }, "openai-go", nativeWire);
+  assertDirectQuota({ ...quotaObservation, wire: prefix, wireEnd: "unread" }, "openai-go", nativeWire);
+  assert.throws(() => assertDirectQuota({ ...quotaObservation, wire: prefix, wireEnd: "eof" }, "openai-go", nativeWire), /ended before the pinned native terminal/);
   for (const invalid of [prefix, quotaObservation.wire + terminal, prefix + terminal.replace("event: response.failed", "event: response.completed")]) {
     assert.throws(() => assertDirectQuota({ ...quotaObservation, wire: invalid }, "openai-node", nativeWire));
   }
@@ -70,5 +72,9 @@ test("pinned Node SDK quota, interruption and explicit abort controls", { timeou
   const droppedDone = incomplete.filter(event => event.type !== "response.output_item.done")
     .map((event, sequence_number) => ({ ...event, sequence_number }));
   assert.throws(() => assertClosedTextItems(droppedDone, lastEvent.response));
+  const nonemptyStart = incomplete.map(event => event.type === "response.content_part.added" && event.part.type === "output_text"
+    ? { ...event, part: { ...event.part, text: "unreported prefix" } }
+    : event);
+  assert.throws(() => assertClosedTextItems(nonemptyStart, lastEvent.response), /text part opened with text/);
   assert.deepEqual(backend.errors, []);
 });
