@@ -3,7 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { join } from "node:path";
+import { TLSSocket } from "node:tls";
 import Ajv, { type AnySchema } from "ajv";
+import { Agent } from "undici";
 import { stringify } from "yaml";
 import type { Response, ResponseOutputItem, ResponseStreamEvent } from "openai/resources/responses/responses";
 import { loadConfig, parseRequestSnapshots, type Config, type TestCase } from "./common.mts";
@@ -11,9 +13,11 @@ import type { DriverInput } from "./gateway-chat-client.mts";
 import { rowResult, type Identity } from "./gateway-conformance-report.mts";
 import { addRowErrors, invokeClient, type Execution } from "./gateway-matrix.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
-import { loadReplayFixture, replayInputFiles, replayRequestErrors, startReplayServer, type ReplaySession } from "./replay.mts";
+import { command } from "./gateway-runtime.mts";
+import { loadReplayFixture, replayInputFiles, replayRequestErrors, startReplayServer, type ReplayServer, type ReplaySession } from "./replay.mts";
 
 export const responsesAPI = "openai-responses";
+export const responsesGoModule = "github.com/openai/openai-go/v4";
 export const responsesCases = ["simple-text", "tool-call", "structured-json-output"] as const;
 const routeAlias = "responses-conformance";
 const publicModel = "public/conformance";
@@ -212,17 +216,18 @@ export function checkResponsesReplayRequest(
 
 type Refusal = { method: string; authenticated: boolean; status: number };
 
-async function refusals(url: string, token: string, request: Body, signal: AbortSignal, outcomes: Refusal[]) {
+async function refusals(url: string, token: string, request: Body, signal: AbortSignal, dispatcher: Agent, outcomes: Refusal[]) {
   for (const probe of [
     { method: "POST", token: undefined, status: 401 },
     { method: "GET", token, status: 405 },
     { method: "POST", token, status: 400 },
   ]) {
-    const response = await fetch(url, {
-      method: probe.method, signal, redirect: "error",
+    const options = {
+      method: probe.method, signal, dispatcher, redirect: "error" as const,
       headers: { ...(probe.token ? { authorization: `Bearer ${probe.token}` } : {}), "content-type": "application/json" },
       ...(probe.method === "POST" ? { body: JSON.stringify(probe.token ? { ...request, store: true } : request) } : {}),
-    });
+    };
+    const response = await fetch(url, options);
     const raw = await response.text();
     outcomes.push({ method: probe.method, authenticated: !!probe.token, status: response.status });
     assert.equal(response.status, probe.status, `unexpected ${probe.method} refusal status`);
@@ -231,11 +236,20 @@ async function refusals(url: string, token: string, request: Body, signal: Abort
   }
 }
 
+export async function prepareResponsesReplayTLS(directory: string, signal?: AbortSignal) {
+  const certificate = join(directory, "responses-replay-cert.pem");
+  const keyFile = join(directory, "responses-replay-key.pem");
+  await command("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=Gateway Responses loopback fixture",
+    "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", keyFile, "-out", certificate], { signal });
+  return { certificate, keyFile, cert: readFileSync(certificate), key: readFileSync(keyFile) };
+}
+
 export async function attemptResponses(
   row: Row, execution: Execution<Stage>, artifact: string,
-  options: { binaries: string; gateway: string; tools: string; signal: AbortSignal; driverFile: string; protect: (secret: string) => void; save: (path: string, value: unknown) => void },
+  options: { binaries: string; gateway: string; tools: string; signal: AbortSignal; driverFile: string; protect: (secret: string) => void;
+    save: (path: string, value: unknown) => void; tls: Awaited<ReturnType<typeof prepareResponsesReplayTLS>> },
 ) {
-  const { binaries, gateway, tools, signal, driverFile, protect, save } = options;
+  const { binaries, gateway, tools, signal, driverFile, protect, save, tls } = options;
   const evidence: Record<string, unknown> = {};
   const key = `backend-${randomUUID()}`;
   const token = `glsa_${randomUUID()}`;
@@ -243,7 +257,8 @@ export async function attemptResponses(
   protect(token);
   let expectation: { body: Body; credential: string } | undefined;
   let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
-  let replay: Awaited<ReturnType<typeof startReplayServer>> | undefined;
+  let directReplay: ReplayServer | undefined;
+  let nativeReplay: ReplayServer | undefined;
   try {
     const config = loadConfig(row.tc.dir);
     const fixture = loadReplayFixture(row.tc);
@@ -277,49 +292,60 @@ export async function attemptResponses(
       return output.output;
     })();
     const validate = recordedStructuredValidator(first, config.responseFormat);
-    replay = await startReplayServer("openai", undefined, (request, body) => {
-      assert.ok(expectation, "unexpected native request outside a selected turn");
-      checkResponsesReplayRequest(request, body, expectation.body, { host: new URL(replay!.url).host, credential: expectation.credential, caller: token });
-    });
+    directReplay = await startCheckedReplay();
+    nativeReplay = await startCheckedReplay();
     const directToken = `direct-${randomUUID()}`;
     protect(directToken);
     const catalog = stringify({
-      providers: { replay: { type: "openai", apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY", baseURL: replay.url + "/v1" } },
+      providers: { replay: { type: "openai", apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY", baseURL: nativeReplay.url + "/v1" } },
       models: { [publicModel]: { name: "Conformance", primary: { provider: "replay", model }, aliases: [routeAlias] } },
     });
-    host = await startPlatformHost({ binaries, gateway, catalog, token, key, signal });
-    evidence.publicPath = new URL("responses", host.url).pathname;
-    const refused = replay.activate(`${row.id}/refusals`, { responses: [], unary: false });
+    host = await startPlatformHost({ binaries, gateway, catalog, token, key, signal, tls });
+    const publicURL = new URL("responses", host.url);
+    evidence.publicPath = publicURL.pathname;
+    evidence.publicTransport = publicURL.protocol.slice(0, -1);
+    const refused = nativeReplay.activate(`${row.id}/refusals`, { responses: [], unary: false });
     const probes: Refusal[] = [];
     evidence.refusals = probes;
     execution.stage = "native-request";
+    const dispatcher = new Agent({ connect: { ca: tls.cert } });
     try {
-      await refusals(host.url + "responses", token, { ...first, model: routeAlias }, signal, probes);
+      await refusals(publicURL.href, token, { ...first, model: routeAlias }, signal, dispatcher, probes);
     } catch (error) {
       addRowErrors(execution, "native-request", [String(error)]);
     } finally {
-      replay.deactivate();
+      nativeReplay.deactivate();
       evidence.refusalNativeRequestCount = refused.requestCount;
       if (refused.requestCount) addRowErrors(execution, "native-request", ["refused public request reached native backend"]);
+      await dispatcher.destroy();
     }
     if (!execution.errors.length) {
-      const direct = await exchange("direct", replay.url + "/v1/", directToken, model, directToken);
-      const mounted = await exchange("mounted", host.url, token, routeAlias, key);
+      const direct = await exchange("direct", directReplay, directReplay.url + "/v1/", directToken, model, directToken);
+      const mounted = await exchange("mounted", nativeReplay, host.url, token, routeAlias, key);
       execution.stage = "sdk-outcome";
       assert.deepEqual(mounted, direct, "mounted SDK stream differs from the independent direct SDK observation");
     }
 
-    async function exchange(mode: "direct" | "mounted", baseURL: string, credential: string, model: string, replayKey: string) {
+    async function startCheckedReplay() {
+      const replay = await startReplayServer("openai", "127.0.0.1", (request, body) => {
+        assert.ok(expectation, "unexpected native request outside a selected turn");
+        assert.ok(request.socket instanceof TLSSocket && request.socket.encrypted, "expected HTTPS replay transport");
+        checkResponsesReplayRequest(request, body, expectation.body, { host: new URL(replay.url).host, credential: expectation.credential, caller: token });
+      }, tls);
+      return replay;
+    }
+
+    async function exchange(mode: "direct" | "mounted", replay: ReplayServer, baseURL: string, credential: string, model: string, replayKey: string) {
       let request: Body = { ...first, model };
-      const session = replay!.activate(`${row.id}/${mode}`, fixture);
-      const side = { captures: [] as Capture[], native: session, credentialMatched: false };
+      const session = replay.activate(`${row.id}/${mode}`, fixture);
+      const side = { transport: new URL(replay.url).protocol.slice(0, -1), captures: [] as Capture[], native: session, credentialMatched: false };
       evidence[mode] = side;
       const observations = [];
       try {
         for (const [turn, expectedBody] of nativeBodies.entries()) {
           expectation = { body: expectedBody, credential: replayKey };
           execution.stage = "client-invocation";
-          const input: DriverInput = { baseURL, token: credential, request };
+          const input: DriverInput & { certificate: string } = { baseURL, token: credential, request, certificate: tls.certificate };
           const invocation = mode === "mounted" ? execution : { invoked: false };
           const invocationOptions = { cwd: tools, input, signal, timeout: 20_000 };
           const stdout = await (row.driver === "openai-go"
@@ -352,7 +378,7 @@ export async function attemptResponses(
         }
       } finally {
         expectation = undefined;
-        replay!.deactivate();
+        replay.deactivate();
       }
       execution.stage = "native-request";
       assert.deepEqual(replayRequestErrors(session), []);
@@ -366,9 +392,12 @@ export async function attemptResponses(
   } finally {
     try { await host?.close(); }
     catch (error) { addRowErrors(execution, "cleanup", [String(error)]); }
-    try { await replay?.close(); }
-    catch (error) { addRowErrors(execution, "cleanup", [String(error)]); }
-    if (replay) addRowErrors(execution, "native-request", replay.stray);
+    for (const replay of [directReplay, nativeReplay]) {
+      if (!replay) continue;
+      try { await replay.close(); }
+      catch (error) { addRowErrors(execution, "cleanup", [String(error)]); }
+      addRowErrors(execution, "native-request", replay.stray);
+    }
   }
   return (finished: Execution<Stage>) => save(artifact, { result: rowResult(row, finished), ...evidence });
 }

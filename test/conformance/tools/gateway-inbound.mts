@@ -10,7 +10,7 @@ import { chatAlias, chatAPI, chatDrivers, checkBackendBearer, checkChatExchanges
   loadChatCase, loadChatExpectation, type ChatExpectation } from "./gateway-inbound-scenarios.mts";
 import type { Config, TestCase } from "./common.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
-import { attemptResponses, responsesAPI } from "./gateway-responses-inbound.mts";
+import { attemptResponses, prepareResponsesReplayTLS, responsesAPI, responsesGoModule } from "./gateway-responses-inbound.mts";
 import { command } from "./gateway-runtime.mts";
 import { addRowErrors, invokeClient, runMatrix, type Execution } from "./gateway-matrix.mts";
 import { runChatExchanges, verifyChatReferenceVersion, type ChatCapture, type DriverInput } from "./gateway-chat-client.mts";
@@ -123,6 +123,7 @@ export async function runInbound(
   const metadata: Record<string, unknown> = { host: "platform-test-host", image: null, buildMode: "race plugin/host; GOWORK=off" };
   const errors: string[] = [];
   let unavailable: string | undefined;
+  let responsesTLS: Awaited<ReturnType<typeof prepareResponsesReplayTLS>> | undefined;
   let results: (InboundRow & Execution<Stage>)[] = [];
   let stage = "setup";
   try {
@@ -130,8 +131,13 @@ export async function runInbound(
       if (row.inboundAPI === messagesAPI) verifyMessagesReferenceVersion(row.referenceVersion);
       else if (row.inboundAPI !== responsesAPI || row.driver === "openai-node") verifyChatReferenceVersion(row.referenceVersion);
     }
+    const hasResponses = rows.some(row => row.inboundAPI === responsesAPI);
+    if (hasResponses) {
+      responsesTLS = await prepareResponsesReplayTLS(binaries, signal);
+      metadata.buildMode = "race plugin/host; gatewaytest trust for loopback Responses replay; GOWORK=off";
+    }
     const started = performance.now();
-    await command("bash", ["scripts/build-command-contract.sh", binaries], { cwd: gateway, signal, timeout: 300_000 });
+    await command("bash", ["scripts/build-command-contract.sh", binaries, ...(hasResponses ? ["--replay-tls"] : [])], { cwd: gateway, signal, timeout: 300_000 });
     metadata.pluginHostBuildMs = performance.now() - started;
     const needsGo = rows.some(row => row.driver.endsWith("-go"));
     if (needsGo) {
@@ -144,8 +150,9 @@ export async function runInbound(
     metadata.hostBuildInfo = await buildInfo("plugin-host");
     if (needsGo) {
       const goDriver = await buildInfo("sdk-driver");
-      for (const row of rows.filter(row => row.inboundAPI === responsesAPI && row.driver === "openai-go")) {
-        assert.ok(goDriver.some(line => line.startsWith(`\tdep\tgithub.com/openai/openai-go/v3\t${row.clientVersion}\t`)), "built Responses driver does not use the pinned OpenAI Go SDK");
+      const responsesGo = rows.find(row => row.inboundAPI === responsesAPI && row.driver === "openai-go");
+      if (responsesGo) {
+        assert.ok(goDriver.some(line => line.startsWith(`\tdep\t${responsesGoModule}\t${responsesGo.clientVersion}\t`)), "built Responses driver does not use the pinned OpenAI Go SDK");
       }
       metadata.goDriverBuildInfo = goDriver;
     }
@@ -174,7 +181,8 @@ export async function runInbound(
     const artifact = `inbound-${index}.json`;
     execution.artifact = artifact;
     if (row.inboundAPI === responsesAPI && (row.driver === "openai-go" || row.driver === "openai-node")) {
-      return attemptResponses({ ...row, driver: row.driver }, execution, artifact, { binaries, gateway, tools, signal, driverFile, protect, save });
+      assert.ok(responsesTLS);
+      return attemptResponses({ ...row, driver: row.driver }, execution, artifact, { binaries, gateway, tools, signal, driverFile, protect, save, tls: responsesTLS });
     }
     let replay: Awaited<ReturnType<typeof startReplayServer>> | undefined;
     let session: ReplaySession | undefined;

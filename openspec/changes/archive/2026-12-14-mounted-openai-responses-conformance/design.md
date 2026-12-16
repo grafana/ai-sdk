@@ -5,6 +5,7 @@ Direct codec tests exercise the OpenAI provider adapter without public host auth
 ## Decisions
 
 - Use the shared replay adapter to transport unchanged recorded event payloads to a direct SDK and separately to the Gateway's OpenAI backend. Capture expectations from current SDK instances at run time.
+- The official Go Responses driver and native OpenAI adapter require authenticated HTTPS. Use a per-invocation loopback test certificate on the SDK-facing and native connections, explicitly scoped to this replay; retain the default host protocol and ordinary build for existing inbound rows.
 - Assert the recorded native request contract with explicit Gateway translations, and separately check the endpoint, credentials and refusal before consumption. Drive the second tool turn from the SDK-observed call, not from a hardcoded ID.
 - Use an explicit backend/row selector to opt into the new rows. Do not change the existing required suites or use a config-only row as evidence.
 

@@ -8,7 +8,7 @@ import { discoverMatrix, type Execution, type Row } from "./gateway-matrix.mts";
 import { command } from "./gateway-runtime.mts";
 import { anthropicMessages, officialProfileRoot, openAIChat } from "./official-profile.mts";
 import { inboundInventory, runInbound, type InboundRow } from "./gateway-inbound.mts";
-import { responsesAPI, responsesRows } from "./gateway-responses-inbound.mts";
+import { responsesAPI, responsesGoModule, responsesRows } from "./gateway-responses-inbound.mts";
 import { checkResults, rowResult, scope, selectRows, type Identity, type Result, type Selection } from "./gateway-conformance-report.mts";
 
 const tools = import.meta.dirname;
@@ -73,8 +73,10 @@ export function discoverGatewayInventory(root: string, gateway: string, deps: Re
     (filter.lane === "inbound" && filter.nativeBackend === responsesAPI);
   const inbound = (() => {
     if (!includesLane("inbound")) return [];
-    const pins = inboundPins(readFileSync(join(gateway, "go.mod"), "utf8"), deps);
-    return responsesSelected ? responsesRows(root, pins) : inboundInventory(officialProfileRoot(root), pins);
+    const goMod = readFileSync(join(gateway, "go.mod"), "utf8");
+    return responsesSelected
+      ? responsesRows(root, { "openai-go": pinnedModule(goMod, responsesGoModule), "openai-node": deps.openai })
+      : inboundInventory(officialProfileRoot(root), inboundPins(goMod, deps));
   })();
   const rows = selectRows<WirePlan | InboundRow>([...wirePlans, ...inbound], filter);
   return {
