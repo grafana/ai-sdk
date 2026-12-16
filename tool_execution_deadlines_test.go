@@ -91,10 +91,10 @@ func TestStreamText_ModelChunkTimerRearmsAfterBoundary(t *testing.T) {
 				model := &mockModel{streamFunc: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
 					return &provider.StreamResult{Stream: stream}, nil
 				}}
-				const budget = time.Second
-				result := StreamText(ctx, model, WithModelMessages(provider.UserText("test")), WithTimeout(TimeoutConfig{FirstChunk: budget, Chunk: budget}))
+				const firstBudget, chunkBudget = time.Second, 3 * time.Second
+				result := StreamText(ctx, model, WithModelMessages(provider.UserText("test")), WithTimeout(TimeoutConfig{FirstChunk: firstBudget, Chunk: chunkBudget}))
 				synctest.Wait()
-				time.Sleep(2 * budget)
+				time.Sleep(chunkBudget + time.Millisecond)
 				synctest.Wait()
 				select {
 				case <-result.done:
@@ -104,7 +104,15 @@ func TestStreamText_ModelChunkTimerRearmsAfterBoundary(t *testing.T) {
 
 				stream <- provider.StreamPart{Type: provider.PartTextDelta, ID: "resumed", Delta: "new output"}
 				synctest.Wait()
-				time.Sleep(budget + time.Millisecond)
+				time.Sleep(firstBudget + time.Millisecond)
+				synctest.Wait()
+				select {
+				case <-result.done:
+					require.FailNow(t, "resumed output must not rearm the first-output timer", "abort: %v", result.abortError())
+				default:
+				}
+
+				time.Sleep(chunkBudget - firstBudget)
 				synctest.Wait()
 				select {
 				case <-result.done:
