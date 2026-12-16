@@ -643,6 +643,12 @@ The recorder still takes provider output, argument values and call IDs from
 the real SDK. A different stop reason, missing call or premature text reply
 does not satisfy a declared case.
 
+### Codex operator preflight
+
+The [Codex Responses protocol](gateway-codex-operator.md) audits one pinned
+client profile and prepares offline read/edit and interruption checks. It does
+not run Codex or provide compatibility evidence.
+
 ## Structure
 
 ```text
