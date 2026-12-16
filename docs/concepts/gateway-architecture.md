@@ -524,8 +524,11 @@ so a stream may contain several of both. A `finish` does not end the stream:
 the stream ends when the provider closes it, and that close is clean only
 when the last part other than raw parts and provider errors is a `finish`, or
 when a provider error follows that part, as the direct provider stream does.
-Idle time, the deadline and cancellation still end with their terminal error,
-even after a written `finish`.
+For ProviderWire, idle time, the deadline and cancellation can still end with a
+terminal error even after a written `finish`. The Responses adapter instead
+stops writing once its request context ends; a caller may see output but no
+Responses terminal. A failure while that context is still live can produce
+`response.failed` without changing the already committed HTTP status.
 
 ProviderWire preserves an `interrupted` finish after partial text, reasoning or
 tool input without adding block ends. Only this finish reason may end a segment
