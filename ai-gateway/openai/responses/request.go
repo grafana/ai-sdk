@@ -178,7 +178,7 @@ type mappedRequest struct {
 	toolRefs         map[string]toolRef
 	pairNames        map[toolRef]string
 	unsupported      []string
-	replays          map[string]envelope
+	replays          map[string]replay
 	served           *servedTarget
 	jsonOutput       bool
 	strictOutput     bool
@@ -301,7 +301,14 @@ func (r *mappedRequest) mapInput() ([]provider.Message, error) {
 		}
 		prompt = append(prompt, provider.Message{Role: provider.RoleAssistant, Content: []provider.ContentPart{part}})
 	}
+	trailing := func() int {
+		if n := len(prompt); n > 0 && prompt[n-1].Role == provider.RoleAssistant {
+			return len(prompt[n-1].Content)
+		}
+		return 0
+	}
 	var pending *envelope
+	pendingAt := 0
 	for _, rawItem := range items {
 		var head struct {
 			Type itemType `json:"type"`
@@ -350,9 +357,9 @@ func (r *mappedRequest) mapInput() ([]provider.Message, error) {
 			calls[c.CallID] = name
 			if pending != nil {
 				if r.replays == nil {
-					r.replays = map[string]envelope{}
+					r.replays = map[string]replay{}
 				}
-				r.replays[c.CallID] = *pending
+				r.replays[c.CallID] = replay{env: *pending, back: trailing() - pendingAt}
 				pending = nil
 			}
 			appendAssistant(provider.ToolCallPart(c.CallID, name, json.RawMessage(c.Arguments)))
@@ -386,7 +393,7 @@ func (r *mappedRequest) mapInput() ([]provider.Message, error) {
 			pending = nil
 			if v := reasoning.EncryptedContent; v != nil && *v != "" {
 				if env, ok := openEnvelope(*v); ok {
-					pending = &env
+					pending, pendingAt = &env, trailing()
 				} else {
 					r.noteUnsupported(featureReasoningDropped)
 				}

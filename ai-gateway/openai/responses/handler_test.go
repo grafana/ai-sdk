@@ -647,6 +647,48 @@ func TestReasoningEnvelope(t *testing.T) {
 		assert.Empty(t, dropped)
 	})
 
+	t.Run("several envelopes keep their place in one assistant turn", func(t *testing.T) {
+		sealed := func(text string) string {
+			served := &servedTarget{}
+			served.record(anthropic)
+			return *served.seal([]envelopePart{{Text: text, Meta: map[string]json.RawMessage{"anthropic": json.RawMessage(`{"signature":"s"}`)}}})
+		}
+		call := func(id string) string {
+			return `{"type":"function_call","call_id":"` + id + `","name":"weather","arguments":"{\"city\":\"x\"}"}`
+		}
+		reasoning := func(id, text string) string {
+			return `{"type":"reasoning","id":"` + id + `","summary":[],"encrypted_content":` + strconv.Quote(sealed(text)) + `}`
+		}
+		out := func(id string) string {
+			return `{"type":"function_call_output","call_id":"` + id + `","output":"sunny"}`
+		}
+		raw := `{"model":"alias","store":false,"tools":[` + weatherTool + `],"input":[{"role":"user","content":"go"},` +
+			reasoning("rs_1", "one") + `,` + call("call_1") + `,` +
+			reasoning("rs_2", "two") + `,{"type":"message","role":"assistant","content":[{"type":"output_text","text":"mid"}]},` + call("call_2") + `,` +
+			out("call_1") + `,` + out("call_2") + `]}`
+		for range 25 {
+			var seen provider.CallOptions
+			f := &fakeModel{generate: func(_ context.Context, o provider.CallOptions) (*provider.GenerateResult, error) {
+				seen = o
+				return &provider.GenerateResult{Content: []provider.GenerateContentPart{{Type: provider.ContentText, Text: "ok"}}, FinishReason: provider.FinishReason{Unified: provider.FinishReasonStop}}, nil
+			}}
+			w := serveTarget(t, f, anthropic, raw)
+			require.Equal(t, 200, w.Code, w.Body.String())
+			var order []string
+			for _, p := range assistant(seen) {
+				switch p.Type {
+				case provider.ContentPartTypeReasoning:
+					order = append(order, "reasoning:"+p.Text)
+				case provider.ContentPartTypeText:
+					order = append(order, "text")
+				case provider.ContentPartTypeToolCall:
+					order = append(order, "call:"+p.ToolCallID)
+				}
+			}
+			require.Equal(t, []string{"reasoning:one", "call:call_1", "reasoning:two", "text", "call:call_2"}, order)
+		}
+	})
+
 	t.Run("one request counts a feature once", func(t *testing.T) {
 		valid := issue(t)
 		var dropped []string

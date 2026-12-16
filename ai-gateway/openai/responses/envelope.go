@@ -1,6 +1,7 @@
 package responses
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"maps"
@@ -158,9 +159,16 @@ func (e envelope) restore() []provider.ContentPart {
 	return parts
 }
 
-// restoreReplays puts each replayed envelope at the start of the assistant turn
-// that holds the tool call it preceded, for the target it was produced by, and
-// drops every other one. The drop flag describes the latest attempt only.
+// replay is an envelope that preceded a tool call. back counts the assistant
+// parts between the envelope and that call.
+type replay struct {
+	env  envelope
+	back int
+}
+
+// restoreReplays puts each replayed envelope back where it was in the assistant
+// turn, ahead of the parts that followed it, for the target it was produced by,
+// and drops every other one. The drop flag describes the latest attempt only.
 func restoreReplays(r mappedRequest, target execution.Target, options provider.CallOptions) provider.CallOptions {
 	if len(r.replays) == 0 {
 		return options
@@ -169,8 +177,14 @@ func restoreReplays(r mappedRequest, target execution.Target, options provider.C
 	copy(prompt, options.Prompt)
 	dropped := false
 	defer func() { r.served.setDropped(dropped) }()
-	for callID, env := range r.replays {
-		if env.Provider != string(target.Type) || env.Model != target.ModelID {
+
+	type site struct {
+		msg, at int
+		replay  replay
+	}
+	var sites []site
+	for callID, rp := range r.replays {
+		if rp.env.Provider != string(target.Type) || rp.env.Model != target.ModelID {
 			dropped = true
 			continue
 		}
@@ -178,14 +192,22 @@ func restoreReplays(r mappedRequest, target execution.Target, options provider.C
 			if m.Role != provider.RoleAssistant {
 				continue
 			}
-			if !slices.ContainsFunc(m.Content, func(part provider.ContentPart) bool {
+			if at := slices.IndexFunc(m.Content, func(part provider.ContentPart) bool {
 				return part.Type == provider.ContentPartTypeToolCall && part.ToolCallID == callID
-			}) {
-				continue
+			}); at >= 0 {
+				sites = append(sites, site{msg: i, at: max(at-rp.back, 0), replay: rp})
+				break
 			}
-			prompt[i].Content = append(env.restore(), m.Content...)
-			break
 		}
+	}
+	// Insert from the end so an earlier insertion does not move a later one.
+	slices.SortFunc(sites, func(a, b site) int {
+		return cmp.Or(cmp.Compare(b.msg, a.msg), cmp.Compare(b.at, a.at))
+	})
+	for _, st := range sites {
+		content := prompt[st.msg].Content
+		restored := st.replay.env.restore()
+		prompt[st.msg].Content = slices.Concat(content[:st.at], restored, content[st.at:])
 	}
 	options.Prompt = prompt
 	return options
