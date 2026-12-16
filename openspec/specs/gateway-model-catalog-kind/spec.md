@@ -133,7 +133,7 @@ Admission SHALL review `CREATE` and `UPDATE` only. Deletes SHALL NOT be reviewed
 The manifest SHALL bind these roles:
 - Viewer: `aigateway:catalogreader`, the viewer set on `ModelCatalog`.
 - Admin: `aigateway:catalogwriter`, the editor set on `ModelCatalog` and `get` on its `health` and `available-models` subresources.
-- Editor: `aigateway:modelinvoker`, `get` on `ModelCatalog` and its `language-model`, `config`, `messages` and `chat-completions` subresources. The `v1/models` route declares the `config` check, so the same grant covers it.
+- Editor: `aigateway:modelinvoker`, `get` on `ModelCatalog` and its `language-model`, `config`, `messages`, `chat-completions` and `responses` subresources. The `v1/models` route declares the `config` check, so the same grant covers it.
 
 Gateway role names SHALL use lowercase letters and digits only.
 
