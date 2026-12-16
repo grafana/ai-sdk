@@ -8,7 +8,7 @@ import { discoverMatrix, type Execution, type Row } from "./gateway-matrix.mts";
 import { command } from "./gateway-runtime.mts";
 import { anthropicMessages, officialProfileRoot, openAIChat } from "./official-profile.mts";
 import { inboundInventory, runInbound, type InboundRow } from "./gateway-inbound.mts";
-import { agentInventory, runAgents, type AgentRow } from "./gateway-agent.mts";
+import { agentInventory, reportAgentPrerequisites, type AgentRow } from "./gateway-agent.mts";
 import { checkResults, rowResult, scope, selectRows, type Identity, type Result, type Selection } from "./gateway-conformance-report.mts";
 
 const tools = import.meta.dirname;
@@ -133,8 +133,10 @@ async function main() {
     save("report.json", { ...report, errors: [...report.errors, "runner did not complete"] });
   };
   try {
-    report.candidate.revision = (await command("git", ["rev-parse", "HEAD"], { cwd: repository })).trim();
-    report.candidate.checkoutStatus = (await command("git", ["status", "--short"], { cwd: repository })).trim();
+    if (!agent.some(row => row.client === "codex")) {
+      report.candidate.revision = (await command("git", ["rev-parse", "HEAD"], { cwd: repository })).trim();
+      report.candidate.checkoutStatus = (await command("git", ["status", "--short"], { cwd: repository })).trim();
+    }
     if (inbound.length) {
       const evidence = await runInbound(inbound, gateway, tools, controller.signal, save, record, protect);
       report.rows = evidence.rows.map(row => rowResult(row, row));
@@ -142,7 +144,7 @@ async function main() {
       report.errors.push(...evidence.errors.map(error => `inbound ${evidence.stage}: ${error}`));
     }
     if (agent.length) {
-      const evidence = await runAgents(agent, controller.signal, record);
+      const evidence = await reportAgentPrerequisites(agent, controller.signal, record);
       report.rows = [...report.rows.filter(row => row.lane !== "agent"), ...evidence.rows.map(row => rowResult(row, row))];
       report.errors.push(...evidence.errors.map(error => `agent: ${error}`));
     }

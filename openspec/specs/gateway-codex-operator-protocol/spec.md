@@ -18,9 +18,11 @@ the task process or install a client, and SHALL report not executed.
 
 #### Scenario: Operator checks a blocked profile offline
 
-- **WHEN** an operator selects exactly one Codex proof protocol
-- **THEN** the tooling SHALL emit only redacted pinned identity, bounded limits
-  and a fixed non-invoked result
+- **WHEN** an operator selects a Codex proof protocol by exact row or explicitly
+  selects the agent lane
+- **THEN** the tooling SHALL report the pinned client identity and a fixed
+  non-invoked result with no client artifact
+- **AND** the rows SHALL be absent from the default conformance selection
 - **AND** it SHALL NOT admit a compatibility evidence row, contact external
   services, accept a binary/profile override, or read an operator's home
 

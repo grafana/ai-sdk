@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { chatReadCatalogURL, chatReadDone, chatReadPassed, chatReadPrompt, createChatReadWorkspace, startChatReadBackend, startChatReadIngress, verifyChatReadContinuation } from "./gateway-agent-chat-read.mts";
+import { codexRows, codexRelease } from "./gateway-agent-codex.mts";
 import { openCodeReadRow } from "./gateway-agent-opencode.mts";
 import { inspectPiRead, piReadRow, piRelease, preparePiRead } from "./gateway-agent-pi.mts";
-import { runAgents } from "./gateway-agent.mts";
+import { reportAgentPrerequisites } from "./gateway-agent.mts";
 import { discoverGatewayInventory } from "./gateway-conformance.mts";
 
 const catalog = "http://127.0.0.1:8000/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/stacks-1/modelcatalogs/agent-read/v1";
@@ -17,6 +18,7 @@ const root = resolve(tools, "..");
 const gateway = resolve(root, "../../ai-gateway");
 
 const deps = JSON.parse(readFileSync(join(tools, "package.json"), "utf8")).dependencies;
+const agentRows = [piReadRow, openCodeReadRow, ...codexRows];
 
 test("only explicit agent selection loads stock profiles", () => {
   const discover = (filter: Parameters<typeof discoverGatewayInventory>[3]) => discoverGatewayInventory(root, gateway, deps, filter);
@@ -24,8 +26,13 @@ test("only explicit agent selection loads stock profiles", () => {
   assert.deepEqual(required.rows.map(row => row.id), [...discover({ lane: "providerwire" }).rows, ...discover({ lane: "inbound" }).rows].map(row => row.id));
   assert.equal(required.agent.length, 0);
   assert.throws(() => discover({ id: "agent/chat-read-marker/unknown" }), /no rows matched/);
-  assert.deepEqual(discover({ lane: "agent" }).rows, [piReadRow, openCodeReadRow]);
-  for (const row of [piReadRow, openCodeReadRow]) {
+  assert.deepEqual(discover({ lane: "agent" }).rows, agentRows);
+  assert.deepEqual(discover({ lane: "agent", client: "codex" }).rows.map(row => row.id), [
+    "agent/responses-read-edit/codex", "agent/responses-interrupt/codex",
+  ]);
+  assert.equal(codexRelease.version, "0.164.0");
+  assert.ok(codexRows.every(row => row.inboundAPI === "openai-responses" && row.nativeBackend === "openai-responses"));
+  for (const row of agentRows) {
     assert.throws(() => discover({ client: row.client }), /no rows matched/);
     assert.throws(() => discover({ lane: "inbound", id: row.id }), /no rows matched/);
     assert.deepEqual(discover({ id: row.id }).rows, [row]);
@@ -33,35 +40,52 @@ test("only explicit agent selection loads stock profiles", () => {
 });
 
 test("missing agent prerequisites never invoke or publish an artifact", async t => {
-  for (const profile of [piReadRow, openCodeReadRow]) {
-    await t.test(profile.client, async () => {
-      const rows: unknown[] = [];
-      const run = await runAgents([profile], new AbortController().signal, row => { rows.push(row); });
-      assert.deepEqual(run.errors, []);
-      assert.deepEqual(rows, [{ ...profile, selector: `--row ${profile.id}`, failedStage: "prerequisite", outcome: "not-executed", invoked: false,
-        errors: ["verified stock client, runtime, and confined launcher are not available"] }]);
+  async function checkSelection(select: string[], profiles: typeof agentRows, withoutGit: boolean, scope: string) {
+    const rows: unknown[] = [];
+    const run = await reportAgentPrerequisites(profiles, new AbortController().signal, row => { rows.push(row); });
+    assert.deepEqual(run.errors, []);
+    assert.deepEqual(rows, profiles.map(profile => ({ ...profile, selector: `--row ${profile.id}`, failedStage: "prerequisite",
+      outcome: "not-executed", invoked: false, errors: ["verified stock client, runtime, and confined launcher are not available"] })));
 
-      const workspace = createChatReadWorkspace();
-      try {
-        const output = join(workspace.root, "results");
-        const execution = spawnSync(process.execPath, ["--import", "tsx", join(tools, "gateway-conformance.mts"), "--row", profile.id, "--output", output], {
-          cwd: tools, encoding: "utf8", timeout: 10_000,
-        });
-        assert.ifError(execution.error);
-        assert.equal(execution.status, 1, execution.stderr);
-        const entries = readdirSync(output);
-        assert.equal(entries.length, 1);
-        const reportDir = join(output, entries[0]);
-        assert.deepEqual(readdirSync(reportDir).sort(), ["report.json", "summary.md"]);
-        const report = JSON.parse(readFileSync(join(reportDir, "report.json"), "utf8"));
-        assert.equal(report.scope, "filtered");
-        assert.deepEqual(report.expectedRows, [profile.id]);
-        assert.deepEqual(report.rows, rows);
-        assert.deepEqual(report.errors, [`client never invoked: ${profile.id}`]);
-        assert.deepEqual(report.laneEvidence, {});
-      } finally { workspace.close(); }
-    });
+    const workspace = createChatReadWorkspace();
+    try {
+      const output = join(workspace.root, "results");
+      let env: NodeJS.ProcessEnv | undefined;
+      if (withoutGit) {
+        const home = join(workspace.root, "home");
+        const gitConfig = join(home, ".gitconfig");
+        mkdirSync(home, { mode: 0o700 });
+        writeFileSync(gitConfig, "[invalid-synthetic-config\n", { flag: "wx", mode: 0o600 });
+        env = { PATH: home, TMPDIR: process.env.TMPDIR, HOME: home, GIT_CONFIG_GLOBAL: gitConfig };
+      }
+      const execution = spawnSync(process.execPath, ["--import", "tsx", join(tools, "gateway-conformance.mts"), ...select, "--output", output], {
+        cwd: tools, encoding: "utf8", timeout: 10_000, env,
+      });
+      assert.ifError(execution.error);
+      assert.equal(execution.status, 1, execution.stderr);
+      const entries = readdirSync(output);
+      assert.equal(entries.length, 1);
+      const reportDir = join(output, entries[0]);
+      assert.deepEqual(readdirSync(reportDir).sort(), ["report.json", "summary.md"]);
+      const report = JSON.parse(readFileSync(join(reportDir, "report.json"), "utf8"));
+      assert.equal(report.scope, scope);
+      if (withoutGit) assert.deepEqual(report.candidate, { revision: "unknown", checkoutStatus: "unknown" });
+      else {
+        assert.match(report.candidate.revision, /^[0-9a-f]{40}$/);
+        assert.equal(typeof report.candidate.checkoutStatus, "string");
+        assert.notEqual(report.candidate.checkoutStatus, "unknown");
+      }
+      assert.deepEqual(report.expectedRows, profiles.map(profile => profile.id));
+      assert.deepEqual(report.rows, rows);
+      assert.deepEqual(report.errors, profiles.map(profile => `client never invoked: ${profile.id}`));
+      assert.deepEqual(report.laneEvidence, {});
+    } finally { workspace.close(); }
   }
+
+  for (const profile of agentRows) {
+    await t.test(profile.id, () => checkSelection(["--row", profile.id], [profile], profile.client === "codex", "filtered"));
+  }
+  await t.test("combined prerequisite-only lane", () => checkSelection(["--lane", "agent"], agentRows, true, "full-lane"));
 });
 
 test("Pi recipe uses only fresh files and the fixed catalog Chat profile", () => {

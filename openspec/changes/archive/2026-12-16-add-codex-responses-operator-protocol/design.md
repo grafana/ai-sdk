@@ -22,10 +22,10 @@ changes; standalone synthetic oracle tests are not provider parity evidence.
 
 ## Decisions
 
-1. Reuse the main Gateway matrix's execution/result reconciliation; keep both
-   offline selectors outside published inventory. A prerequisite failure
-   must stay `not-executed`, regardless of offline test results. Pi owns future
-   shared registration.
+1. Register two exact Codex IDs in the shared opt-in agent lane from the
+   Pi/OpenCode stack. Reuse its prerequisite result and Gateway reconciliation
+   unchanged. Default SDK inventory does not include these rows; a prerequisite
+   failure stays `not-executed` regardless of offline test results.
 2. Separate a private fixture and comparison code from launch authority.
    The fixture admits an in-place edit of a single file only; independent disk
    checks are an oracle, not the confinement mechanism. No shell or arbitrary

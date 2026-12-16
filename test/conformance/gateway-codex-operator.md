@@ -82,18 +82,23 @@ From the repository root with the normal locked workspace dependencies:
 
 ```sh
 cd test/conformance/tools
-node --import tsx --test gateway-codex-protocol.test.mts
-node --import tsx gateway-codex-preflight.mts --row agent/responses-read-edit/codex
-node --import tsx gateway-codex-preflight.mts --row agent/responses-interrupt/codex
+node --import tsx --test gateway-codex-protocol.test.mts gateway-agent.test.mts
+results=$(mktemp -d)
+node --import tsx gateway-conformance.mts --row agent/responses-read-edit/codex --output "$results"
+node --import tsx gateway-conformance.mts --row agent/responses-interrupt/codex --output "$results"
 ```
 
-Each exact selector creates and removes a private temporary home/workspace and
-returns JSON with `source: "offline-protocol"`, the pin, budget, and a row
-with `outcome: "not-executed"`, `invoked: false` and the blocker
-`exact-stock-tool-restriction-unverified` (exit 2). Bad selection exits 1 and
-does not echo arguments. No launcher, ambient profile, endpoint override,
-artifact upload, or shared inventory enrollment. A green test result is
-about the oracle only; it is not an eligible compatibility report row.
+Each exact selector writes the shared Gateway result and summary to the
+requested output directory, exits 1, and reports `failedStage: "prerequisite"`,
+`outcome: "not-executed"` and `invoked: false`, with no client artifact.
+`--lane agent` also lists these blocked rows. Default Gateway selection does
+not load them. The sample workspace is exercised by the tests, not the
+operator selector. Prerequisite-only selections containing Codex skip Git,
+so their candidate revision and checkout status are `unknown`. Standalone
+Pi and OpenCode selections retain Git attribution. This shortcut cannot run
+any client; an actual execution would require verified candidate attribution.
+There is no ambient profile, endpoint override, or artifact upload. A green
+oracle test is not a compatibility result.
 
 ## Gate for an attended real run (not implemented)
 

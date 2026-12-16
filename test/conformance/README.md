@@ -486,6 +486,13 @@ satisfy the stock client requirement.
 
 [opencode-release]: https://github.com/anomalyco/opencode/releases/tag/v2.5.1
 
+### Opt-in Codex Responses preparation
+
+The [Codex Responses protocol](gateway-codex-operator.md) audits one pinned
+client profile and prepares offline read/edit and interruption checks. Both
+rows are excluded from the default inventory. An explicit agent selection
+reports `not-executed` with no client artifact, not compatibility evidence.
+
 ### Official Anthropic Messages acquisition
 
 The Messages profile calls `POST https://api.anthropic.com/v1/messages`
@@ -642,12 +649,6 @@ actual local result. These are evidence requirements, not scripted replies.
 The recorder still takes provider output, argument values and call IDs from
 the real SDK. A different stop reason, missing call or premature text reply
 does not satisfy a declared case.
-
-### Codex operator preflight
-
-The [Codex Responses protocol](gateway-codex-operator.md) audits one pinned
-client profile and prepares offline read/edit and interruption checks. It does
-not run Codex or provide compatibility evidence.
 
 ## Structure
 

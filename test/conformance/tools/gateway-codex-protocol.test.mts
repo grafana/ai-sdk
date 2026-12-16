@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { existsSync, linkSync, lstatSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { codexPreflight } from "./gateway-codex-preflight.mts";
 import { codexLimits, editReceipt, editTool, interruptPrompt, interruptText, nativeModel, nativePath, publicModel, publicPath,
   readEditPrompt, readTool, verifyCodexInterrupt, verifyCodexReadEdit, type CodexTurn, type InterruptTask, type ReadEditTask } from "./gateway-codex-protocol.mts";
 import { createCodexWorkspace, type CodexWorkspace } from "./gateway-codex-workspace.mts";
@@ -255,20 +254,4 @@ void test("Codex interrupt is a held stream control, not normal completion or re
   assert.equal(verifyCodexInterrupt(origins, split, task, work), "public-interrupt-stream");
   writeFileSync(work.file, work.edited);
   assert.equal(verifyCodexInterrupt(origins, turns, task, work), "file-result");
-});
-
-void test("Codex preflight selects only one fixed row and cannot claim execution", async () => {
-  for (const scenario of ["responses-read-edit", "responses-interrupt"]) {
-    const id = `agent/${scenario}/codex`;
-    const result = await codexPreflight(["--row", id]);
-    assert.ok("row" in result);
-    assert.equal(result.source, "offline-protocol");
-    assert.equal(result.pin.version, "0.164.0");
-    assert.deepEqual(result.row, { id, outcome: "not-executed", stage: "preflight", invoked: false,
-      errors: ["exact-stock-tool-restriction-unverified"] });
-  }
-  for (const args of [[], ["--row", "https://example.invalid/private"], ["--lane", "agent"],
-    ["--row", "agent/responses-read-edit/codex", "--binary", "/private/placeholder"]]) {
-    assert.deepEqual(await codexPreflight(args), { error: "select-one-codex-preflight-row" });
-  }
 });
