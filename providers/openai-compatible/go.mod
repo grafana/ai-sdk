@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	github.com/grafana/ai-sdk v0.1.0-alpha.5
 	github.com/stretchr/testify v1.12.1
-	golang.org/x/text v0.44.0
+	golang.org/x/text v0.45.0
 )
 
 require (
