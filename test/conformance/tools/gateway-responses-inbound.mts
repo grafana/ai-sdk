@@ -131,9 +131,16 @@ function collectOpaqueReasoning(value: unknown, values: Set<string>) {
   for (const child of Object.values(value)) collectOpaqueReasoning(child, values);
 }
 
-export function redactResponsesEvidence(value: unknown): unknown {
-  return JSON.parse(JSON.stringify(value, (key, value: unknown) =>
-    key === "encrypted_content" && value != null ? "<redacted>" : value));
+export function redactResponsesEvidence(value: unknown, knownOpaque: ReadonlySet<string> = new Set()): unknown {
+  return JSON.parse(JSON.stringify(value, (key, value: unknown) => {
+    if (key === "encrypted_content" && value != null) return "<redacted>";
+    return typeof value === "string" ? redactKnownReasoning(value, knownOpaque) : value;
+  }));
+}
+
+function redactKnownReasoning(message: string, values: ReadonlySet<string>) {
+  for (const value of values) message = message.replaceAll(value, "<redacted>");
+  return message;
 }
 
 export function redactResponsesReplay(session: ReplaySession) {
@@ -147,10 +154,7 @@ export function redactResponsesReplay(session: ReplaySession) {
 }
 
 export function checkResponsesRequestBody(actual: unknown, expected: unknown, message: string) {
-  if (isDeepStrictEqual(actual, expected)) return;
-  if (actual === undefined || expected === undefined) assert.fail(message);
-  assert.deepEqual(redactResponsesEvidence(actual), redactResponsesEvidence(expected), message);
-  assert.fail(`${message}: opaque reasoning payload differs`);
+  if (!isDeepStrictEqual(actual, expected)) assert.fail(message);
 }
 
 function directNativeRequest(body: Body, precedingTape?: Buffer): Body {
@@ -246,11 +250,7 @@ export async function attemptResponses(
   let directReplay: ReplayServer | undefined;
   let nativeReplay: ReplayServer | undefined;
   const opaqueReasoning = new Set<string>();
-  const safeError = (error: unknown) => {
-    let message = String(error);
-    for (const value of opaqueReasoning) message = message.replaceAll(value, "<redacted>");
-    return message;
-  };
+  const safeError = (error: unknown) => redactKnownReasoning(String(error), opaqueReasoning);
   try {
     const config = loadConfig(row.tc.dir);
     const fixture = loadReplayFixture(row.tc);
@@ -300,7 +300,7 @@ export async function attemptResponses(
     try {
       await refusals(publicURL.href, token, { ...first, model: routeAlias }, signal, dispatcher, probes);
     } catch (error) {
-      addRowErrors(execution, "native-request", [String(error)]);
+      addRowErrors(execution, "native-request", [safeError(error)]);
     } finally {
       nativeReplay.deactivate();
       evidence.refusalNativeRequestCount = refused.requestCount;
@@ -349,7 +349,7 @@ export async function attemptResponses(
             ? invokeClient(invocation, driverFile, ["responses"], invocationOptions)
             : invokeClient(invocation, process.execPath, ["--import", "tsx", join(tools, "gateway-responses-node.mts")], invocationOptions))
             .catch(error => {
-              addRowErrors(execution, "native-request", replayRequestErrors(session));
+              addRowErrors(execution, "native-request", replayRequestErrors(session).map(safeError));
               throw error;
             }).finally(() => {
               if (invocation.invoked) {
@@ -391,13 +391,13 @@ export async function attemptResponses(
     addRowErrors(execution, execution.stage, [safeError(error)]);
   } finally {
     try { await host?.close(); }
-    catch (error) { addRowErrors(execution, "cleanup", [String(error)]); }
+    catch (error) { addRowErrors(execution, "cleanup", [safeError(error)]); }
     for (const replay of [directReplay, nativeReplay]) {
       if (!replay) continue;
       try { await replay.close(); }
-      catch (error) { addRowErrors(execution, "cleanup", [String(error)]); }
+      catch (error) { addRowErrors(execution, "cleanup", [safeError(error)]); }
       addRowErrors(execution, "native-request", replay.stray);
     }
   }
-  return (finished: Execution<Stage>) => save(artifact, redactResponsesEvidence({ result: rowResult(row, finished), ...evidence }));
+  return (finished: Execution<Stage>) => save(artifact, redactResponsesEvidence({ result: rowResult(row, finished), ...evidence }, opaqueReasoning));
 }

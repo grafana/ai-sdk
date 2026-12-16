@@ -10,7 +10,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseRequestSnapshots } from "./common.mts";
 import { discoverGatewayInventory, pinnedModule } from "./gateway-conformance.mts";
 import { readInventory, requiredFilter, verifyResponsesEvidence } from "./gateway-responses-ci.mts";
-import type { observeResponses } from "./gateway-responses-inbound.mts";
+import { redactResponsesEvidence, responsesNativeRequests } from "./gateway-responses-inbound.mts";
+import type { ResponsesCapture, ResponsesDriver, ResponsesLeg } from "./gateway-responses-observation.mts";
 import { replayInputFiles } from "./replay.mts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -20,36 +21,52 @@ const version = pinnedModule(readFileSync(join(gateway, "go.mod"), "utf8"), "git
 const expected = readInventory();
 const revision = "1".repeat(40);
 
-type SDKCapture = Parameters<typeof observeResponses>[0];
-
-function sampleCapture(input: string, client: string, mounted: boolean): SDKCapture {
-  const events: SDKCapture["events"] = readFileSync(input, "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
-  let cumulative = "";
+function sampleCapture(tape: Buffer, client: ResponsesDriver, leg: ResponsesLeg): ResponsesCapture {
+  const events: ResponsesCapture["events"] = tape.toString("utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+  const cumulative = new Map<string, string>();
   const interim = events.flatMap(event => {
-    if (mounted && "response" in event) event.response.model = "public/conformance";
-    if (event.type !== "response.output_text.delta" && event.type !== "response.function_call_arguments.delta") return [];
-    cumulative += event.delta;
-    return [{ sequence: event.sequence_number, value: client === "openai-node" ? cumulative : event.delta }];
+    if (leg === "mounted" && "response" in event) event.response.model = "public/conformance";
+    const items = "item" in event ? [event.item] : "response" in event ? event.response.output : [];
+    for (const item of items) {
+      if (item.type === "reasoning" && leg === "mounted") Reflect.deleteProperty(item, "encrypted_content");
+    }
+    if (event.type !== "response.output_text.delta" && event.type !== "response.function_call_arguments.delta" &&
+        event.type !== "response.reasoning_summary_text.delta") return [];
+    const partIndex = "content_index" in event ? event.content_index : "summary_index" in event ? event.summary_index : undefined;
+    const key = `${event.item_id}/${partIndex ?? ""}`;
+    const value = (cumulative.get(key) ?? "") + event.delta;
+    cumulative.set(key, value);
+    return [{ type: event.type, sequence: event.sequence_number, itemID: event.item_id, outputIndex: event.output_index,
+      ...(partIndex !== undefined && { partIndex }),
+      value: client === "openai-node" && event.type !== "response.reasoning_summary_text.delta" ? value : event.delta }];
   });
   const terminal = events.at(-1);
   assert.equal(terminal?.type, "response.completed");
   const final = terminal.response;
-  const tool = final.output.find(item => item.type === "function_call");
-  return { events, interim, final, text: tool ? "" : cumulative, call: tool && { call_id: tool.call_id, name: tool.name, arguments: tool.arguments },
-    wire: client === "openai-node" ? structuredClone(events) : undefined };
+  const calls = final.output.filter(item => item.type === "function_call")
+    .map(({ call_id, name, arguments: args }) => ({ call_id, name, arguments: args }));
+  const text = final.output.flatMap(item => item.type === "message"
+    ? item.content.flatMap(part => part.type === "output_text" ? [part.text] : []) : []).join("");
+  return { events, interim, final, text, calls, wire: client === "openai-node" ? structuredClone(events) : undefined };
 }
 
 function sample() {
   const artifacts = expected.map(({ id, turns, scenario, client }, index) => {
     const dir = join(root, "openai/recorded", scenario);
-    const inputs = replayInputFiles(dir).map(name => ({ name, sha256: createHash("sha256").update(readFileSync(join(dir, name))).digest("hex") }));
-    const requests = parseRequestSnapshots(readFileSync(join(dir, "expected-requests.jsonl"), "utf8")).map(snapshot => ({
-      ...snapshot, body: { ...snapshot.body as Record<string, unknown>, store: false }, bodyJSON: "not-for-publication",
-    }));
-    const leg = (mounted: boolean) => ({
-      transport: "https", sdkInvocations: turns, credentialMatched: true,
-      native: { requestCount: turns, requests: structuredClone(requests), errors: [] as string[] },
-      captures: inputs.map(input => sampleCapture(join(dir, input.name), client, mounted)),
+    const names = replayInputFiles(dir);
+    const tapes = names.map(name => readFileSync(join(dir, name)));
+    const inputs = names.map((name, i) => ({ name, sha256: createHash("sha256").update(tapes[i]).digest("hex") }));
+    const snapshots = parseRequestSnapshots(readFileSync(join(dir, "expected-requests.jsonl"), "utf8"));
+    const projected = responsesNativeRequests(snapshots.map(snapshot => ({ ...snapshot.body as Record<string, unknown>, store: false })), tapes);
+    const leg = (leg: ResponsesLeg) => ({
+      transport: "https", sdkInvocations: turns, sdkRequestChecks: tapes.map(() => true), credentialMatched: true,
+      native: {
+        requestCount: turns, errors: [] as string[],
+        requests: snapshots.map((snapshot, i) => ({
+          ...snapshot, body: redactResponsesEvidence(projected[leg][i]) as Record<string, unknown>, bodyJSON: "not-for-publication",
+        })),
+      },
+      captures: tapes.map(tape => sampleCapture(tape, client, leg)),
     });
     return {
       result: { id, scenario, client, lane: "inbound", inboundAPI: "openai-responses", nativeBackend: "openai-responses", host: "platform-test-host",
@@ -57,7 +74,7 @@ function sample() {
       inputs, publicPath: "/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/default/v1/responses", publicTransport: "https",
       refusals: [{ method: "POST", authenticated: false, status: 401 }, { method: "GET", authenticated: true, status: 405, allow: "POST" },
         { method: "POST", authenticated: true, status: 400, parameter: "store" }], refusalNativeRequestCount: 0,
-      direct: leg(false), mounted: leg(true), hostLogs: "not-for-publication",
+      direct: leg("direct"), mounted: leg("mounted"), hostLogs: "not-for-publication",
     };
   });
   const vcs = [`\tbuild\tvcs.revision=${revision}`, "\tbuild\tvcs.modified=false"];
@@ -99,6 +116,7 @@ test("required Responses evidence rejects partial, contradictory or incorrect re
     ["dirty", ({ report }) => { report.candidate.checkoutStatus = "?? extra"; }, /clean candidate/],
     ["wrong scope", ({ report }) => { report.filter.scenario = "text"; }, /scope/],
     ["empty selection", ({ report }) => { report.expectedRows = []; }, /identity set/],
+    ["omitted expanded selection", ({ report }) => { report.expectedRows.pop(); }, /identity set/],
     ["duplicate selection", ({ report }) => { report.expectedRows[1] = report.expectedRows[0]; }, /identity set/],
     ["mixed profile", ({ report }) => { report.profiles.push("openai-chat"); }, /scope/],
     ["partial results", ({ report }) => { report.rows.pop(); }, /missing or duplicate/],
@@ -118,6 +136,18 @@ test("required Responses evidence rejects partial, contradictory or incorrect re
     ["refusal reached native", ({ artifacts }) => { artifacts[0].refusalNativeRequestCount = 1; }, /native-zero/],
     ["wrong refusal detail", ({ artifacts }) => { artifacts[0].refusals[1].allow = "GET"; }, /native-zero/],
     ["direct missing SDK spawn", ({ artifacts }) => { artifacts[0].direct.sdkInvocations = 0; }, /direct invocation/],
+    ["missing SDK request check", ({ artifacts }) => {
+      artifacts.find(row => row.result.scenario === "reasoning-tool-use")!.mounted.sdkRequestChecks.pop();
+    }, /SDK sent-request checks/],
+    ["missing direct opaque redaction receipt", ({ artifacts }) => {
+      const row = artifacts.find(row => row.result.scenario === "reasoning-tool-use")!;
+      const items = row.direct.native.requests[1].body.input as Record<string, unknown>[];
+      Reflect.deleteProperty(items.find(item => item.type === "reasoning")!, "encrypted_content");
+    }, /native request differs/],
+    ["reasoning history leaked to native", ({ artifacts }) => {
+      const row = artifacts.find(row => row.result.scenario === "reasoning-tool-use")!;
+      row.mounted.native.requests[1].body.input = row.direct.native.requests[1].body.input;
+    }, /native request differs/],
     ["missing Node raw events", ({ artifacts }) => { artifacts.find(row => row.result.client === "openai-node")!.direct.captures[0].wire = []; }, /SDK stream evidence/],
     ["incomplete direct capture", ({ artifacts }) => { artifacts[0].direct.captures[0].final.status = "incomplete"; }, /SDK stream evidence/],
     ["dropped event with valid final response", ({ artifacts }) => { artifacts[0].direct.captures[0].events.splice(3, 1); }, /SDK stream evidence/],
@@ -141,8 +171,8 @@ test("required Responses evidence rejects partial, contradictory or incorrect re
     ["tool response uncorrelated", ({ artifacts }) => {
       const tool = artifacts.find(row => row.result.scenario === "tool-call")!;
       const capture = tool.direct.captures[0];
-      assert.ok(capture.call);
-      tool.direct.captures[0] = JSON.parse(JSON.stringify(capture).replaceAll(capture.call.call_id, "other"));
+      assert.equal(capture.calls.length, 1);
+      tool.direct.captures[0] = JSON.parse(JSON.stringify(capture).replaceAll(capture.calls[0].call_id, "other"));
     }, /does not correlate/],
   ];
   for (const [name, change, error] of cases) {

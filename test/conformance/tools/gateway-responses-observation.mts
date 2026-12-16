@@ -62,6 +62,14 @@ function completedItem(item: ResponseOutputItem, leg: ResponsesLeg) {
   }
 }
 
+export function recordedResponsesOutcome(response: Response, leg: ResponsesLeg) {
+  assert.equal(response.status, "completed");
+  assert.equal(response.error, null, "completed response contains an error");
+  assert.equal(response.incomplete_details, null, "completed response contains an incomplete reason");
+  assert.ok(Array.isArray(response.output) && response.output.length > 0, "completed response is missing the recorded item");
+  return { outcomes: response.output.map(item => completedItem(item, leg)), usage: usage(response) };
+}
+
 type Outcome = ReturnType<typeof completedItem>;
 type Part = { value: string; phase: "open" | "text-done" | "part-done" };
 type Item = { added: SupportedItem; parts: Part[]; args: string; argsDone: boolean; done?: Outcome };
@@ -231,13 +239,10 @@ function observeTurn(capture: ResponsesCapture, events: ResponseStreamEvent[], d
   for (const response of [terminal.response, final]) {
     assert.equal(response.id, created.response.id);
     assert.equal(response.model, created.response.model);
-    assert.equal(response.status, "completed");
-    assert.equal(response.error, null, "completed response contains an error");
-    assert.equal(response.incomplete_details, null, "completed response contains an incomplete reason");
-    assert.ok(Array.isArray(response.output) && response.output.length === items.length, "completed response is missing the recorded item");
+    const terminalOutcome = recordedResponsesOutcome(response, leg);
+    assert.equal(terminalOutcome.outcomes.length, items.length, "completed response is missing the recorded item");
     assert.deepEqual(response.output.map(item => item.id), items.map(item => item.added.id));
-    assert.deepEqual(response.output.map(item => completedItem(item, leg)), outcomes);
-    assert.deepEqual(usage(response), terminalUsage);
+    assert.deepEqual(terminalOutcome, { outcomes, usage: terminalUsage });
   }
   return { outcomes, trace, usage: terminalUsage };
 }

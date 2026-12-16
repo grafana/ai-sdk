@@ -587,15 +587,14 @@ does not satisfy a declared case.
 
 ## Mounted OpenAI Responses replay
 
-The required conformance workflow separately replays the [registered six
-Responses rows](tools/gateway-responses-ci-inventory.json): pinned official Go
+The required conformance workflow separately replays the [registered
+22 Responses rows](tools/gateway-responses-ci-inventory.json): pinned official Go
 and Node SDKs against native OpenAI fixtures directly and through the
 Gateway's authenticated public **namespace** route. This runs in the existing
 direct conformance job, in parallel with the Gateway conformance job. It runs
 on candidate-source PR, main, and merge-group CI, except positively classified
-docs-only PRs. The
-existing packaged ProviderWire and Chat/Messages inbound selections are
-unchanged. To select these rows locally:
+docs-only PRs. The existing packaged ProviderWire and Chat/Messages inbound
+selections are unchanged. To select these rows locally:
 
 ```bash
 mise run gateway-conformance -- --lane inbound --backend openai-responses
@@ -651,7 +650,8 @@ separate evidence.
 CI matches the exact registered IDs and per-row turn counts, and uploads
 `gateway-recorded-responses-<candidate-sha>-<attempt>`. Its `evidence.json`
 identifies the tested checkout, event, run and attempt, recorded-input digests,
-and the SDK/native and refusal checks. Only this allowlisted summary is
+and the per-leg SDK invocation, sent-request, native, and refusal checks.
+Only this allowlisted summary is
 uploaded, not SDK payloads, native request bodies, or process logs. An incomplete
 or failed run cannot satisfy the gate; failed runs may publish bounded diagnostics.
 

@@ -11,4 +11,4 @@
 ## 3. Verification
 
 - [x] Run the exact expanded mounted inventory with both pinned SDKs and record remaining gaps.
-- [ ] Check types, harness checks and OpenSpec; review independently and coordinate the CI inventory.
+- [x] Validate types, harness checks, and OpenSpec; connect each scenario to the independently registered CI inventory.

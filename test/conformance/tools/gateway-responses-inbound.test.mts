@@ -246,7 +246,7 @@ test("opaque reasoning redaction preserves artifact structure without relaxing r
       native: { requestCount: 1, requests: [{ ...snapshot, body: redacted, bodyJSON: JSON.stringify(redacted) }], errors: [] },
     });
     assert.throws(() => checkResponsesRequestBody(request, redacted, "SDK request differs"), {
-      message: "SDK request differs: opaque reasoning payload differs",
+      message: "SDK request differs",
     });
   }
 });
@@ -284,9 +284,12 @@ test("native request rejects the caller role and a changed recorded body", async
   const dispatcher = responsesTLSAgent(tls.cert);
   const fixture = loadReplayFixture(tc);
   try {
+    const opaque = "misplaced-opaque-ciphertext";
     for (const [bearer, request, error] of [
       [caller, expected, /credential role/],
       [credential, { ...expected, store: true }, /differs from the recorded snapshot/],
+      [credential, { ...expected, misplaced_reasoning: opaque }, /differs from the recorded snapshot/],
+      [credential, JSON.stringify({ ...expected, encrypted_content: opaque }), /differs from the recorded snapshot/],
     ] as const) {
       const session = replay.activate(tc.name, fixture);
       const options = { method: "POST", dispatcher, headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" }, body: JSON.stringify(request) };
@@ -296,7 +299,9 @@ test("native request rejects the caller role and a changed recorded body", async
       replay.deactivate();
       assert.equal(session.requestCount, 1);
       assert.deepEqual(session.requests, []);
-      assert.match(replayRequestErrors(session).join("\n"), error);
+      const diagnostic = replayRequestErrors(session).join("\n");
+      assert.match(diagnostic, error);
+      assert.ok(!diagnostic.includes(opaque), "native mismatch exposed opaque request data");
       assert.match(session.errors.join("\n"), /consumed 0 of 1/);
     }
     const session = replay.activate(tc.name, fixture);
