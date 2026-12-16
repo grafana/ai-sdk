@@ -420,9 +420,15 @@ test("terminal evidence must match the import and every HTTP, SDK, raw and inter
     "wrong side": value => { value.rows[0].exchanges.reverse(); },
     "wrong route": value => { value.publicPath = "/catalog/v1/responses"; },
     "quota status concealed": value => { value.rows[0].exchanges[1].status = 200; },
+    "wrong SDK outcome": value => { value.rows[2].exchanges[0].sdk = "resolved"; },
+    "wrong wire end": value => { value.rows[2].exchanges[0].wireEnd = "interrupted"; },
+    "wrong mapped error code": value => { Object.assign(value.rows[2].exchanges[0], { errorCode: "upstream_error" }); },
+    "wrong incomplete reason": value => { Object.assign(value.rows.find(row => row.scenario === "incomplete-length")!.exchanges[0], { incompleteReason: "content_filter" }); },
     "cancellation without backend disconnect": value => { delete (value.rows.find(row => row.scenario === "caller-canceled")!.exchanges[0] as Record<string, unknown>).backendDisconnected; },
     "synthetic incomplete presented as an import": value => { value.rows.find(row => row.scenario === "incomplete-length")!.source = "upstream"; },
     "wrong import tape": value => { value.input.sha256 = "a".repeat(64); },
+    "wrong import commit": value => { value.input.commit = "a".repeat(40); },
+    "wrong import package version": value => { value.input.version = "4.0.132"; },
     "unknown producer claim": value => { Object.assign(value, { raw: "do not report" }); },
   } satisfies Record<string, (data: typeof value) => void>)) {
     const broken = structuredClone(value);
@@ -436,6 +442,9 @@ test("terminal evidence must match the import and every HTTP, SDK, raw and inter
 
 test("a different-tree terminal checkout requires exact signed GitHub and canonical PR graph evidence", t => {
   const fixture = gitFixture(t, true);
+  const sourceOnly = mkdtempSync(join(tmpdir(), "responses-ci-source-only-"));
+  t.after(() => rmSync(sourceOnly, { recursive: true, force: true }));
+  execFileSync("git", ["clone", "--quiet", "--no-local", "--no-checkout", fixture.repo, sourceOnly]);
   fixture.file("mise.local.toml", "other reviewed execution inputs");
   const tested = fixture.commit("different checkout tree");
   const producers = { [responsesProducerFingerprint(fixture.repo, tested.revision)]: "terminals" as const };
@@ -471,6 +480,12 @@ test("a different-tree terminal checkout requires exact signed GitHub and canoni
   assert.match(text, /Responses terminal boundaries/);
   assert.ok(text.includes(`/tree/${tested.revision}/test/conformance/openai/recorded/`));
   assert.throws(() => ci.attempt().checkoutTree(tested.revision), /same-tree/, "legacy proof is never relaxed");
+  const missing = apiFixture({ ...input, log: receipt, gitRecords: graph() });
+  const missingCheckout = responsesReport(sourceOnly, missing.attempt(), producers);
+  assert.equal(missingCheckout.limitation, "tested-checkout-unavailable");
+  assert.deepEqual(missingCheckout.rows, []);
+  assert.equal(missingCheckout.testedMerge, undefined);
+  assert.ok(!missing.requests.some(request => request.includes("/artifacts/")));
   const graphCases = [
     graph({ ...outer, parents: [{ sha: baseMerge }, { sha: baseParent }] }),
     graph({ ...outer, parents: [{ sha: baseParent }, { sha: fixture.initial.revision }] }),
