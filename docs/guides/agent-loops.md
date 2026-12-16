@@ -122,6 +122,37 @@ See [`CreateAgentUIStream`](https://pkg.go.dev/github.com/grafana/ai-sdk#CreateA
 and the [validation contract](../../openspec/specs/agent-tool-loop/spec.md#requirement-static-tool-schemas-use-pinned-agent-normalization-gates)
 for terminal-state rules.
 
+## Limit concurrent tool execution
+
+Set [`WithToolCallConcurrency`](https://pkg.go.dev/github.com/grafana/ai-sdk#WithToolCallConcurrency)
+to cap local tool work within each model step or when resuming approved calls.
+Use a limit of one for tools that must execute sequentially in model-call order,
+even if approval responses arrived out of order. Without a limit, local tool
+calls run concurrently and their outputs stream as the tools finish.
+
+Set the limit on a direct generation or on reusable agent settings. An agent
+call can override its configured limit. The cap applies per generation, not
+globally across requests or to provider-executed tools.
+
+## Continue after a step that ran no tools
+
+Local tools run only when a model call finishes with `stop` or `tool-calls`. A
+call that hits the output limit, for example, can still contain a complete tool
+call. That call keeps no result, and sending the conversation again fails with
+[`MissingToolResultsError`](https://pkg.go.dev/github.com/grafana/ai-sdk#MissingToolResultsError).
+
+Before your loop continues, pass the conversation to
+[`CloseUnresolvedToolCalls`](https://pkg.go.dev/github.com/grafana/ai-sdk#CloseUnresolvedToolCalls)
+with text that tells the model why the call did not run. The helper gives each
+such call an error result, so the model can call the tool again. Calls that wait
+for approval and provider-executed calls stay unchanged.
+
+```go
+messages = append(messages, result.ResponseMessages()...)
+messages = aisdk.CloseUnresolvedToolCalls(messages,
+    "This call did not run because the reply hit the output limit. Call it again if you still need it.")
+```
+
 ## Design bounded agents
 
 - Give every loop an explicit stop condition.
