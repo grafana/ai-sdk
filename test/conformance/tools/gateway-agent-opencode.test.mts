@@ -146,6 +146,7 @@ test("OpenCode observations reject incomplete or contradictory CLI evidence", as
     "contradictory part type": run([{ ...begin, part: { ...begin.part, type: "step-finish" } }, ...complete.slice(1)]),
     "success with missing timestamp": run([...complete.slice(0, -1), { ...done, timestamp: undefined }]),
     "success with string timestamp": run([...complete.slice(0, -1), { ...done, timestamp: "1700000000000" }]),
+    "success with an overflowing timestamp": { ...run(complete), stdout: run(complete).stdout.replace(`"timestamp":${timestamp}`, '"timestamp":1e309') },
     "error with missing timestamp": run([...attempt, { ...markerRejected, timestamp: undefined }], 1),
     "error with string timestamp": run([...attempt, { ...markerRejected, timestamp: "1700000000000" }], 1),
     "wrong finish reason": run([...complete.slice(0, -1), event("step_finish", second, { reason: "length" })]),
