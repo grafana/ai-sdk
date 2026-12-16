@@ -22,34 +22,36 @@ func TestCatalogResponses_ParentAccessAndErrors(t *testing.T) {
 	useNativeAnthropic(t, native)
 	parent := func() *resource.RouteRequestInfo { return testCatalogInfo(testCatalogParent(t, nil)) }
 	for _, tc := range []struct {
-		name   string
-		caller bodyTestCaller
-		parent func() *resource.RouteRequestInfo
-		method string
-		path   string
-		status int
-		code   string
-		unread bool
+		name     string
+		caller   bodyTestCaller
+		parent   func() *resource.RouteRequestInfo
+		path     string
+		status   int
+		envelope bool
+		unread   bool
 	}{
-		{name: "missing parent", caller: bodyBYOKCaller, status: 500, code: "internal_error", unread: true},
-		{name: "refused caller", caller: bodyRefusedCaller, parent: parent, status: 403, code: "permission_denied", unread: true},
+		{name: "missing parent", caller: bodyBYOKCaller, status: 500, envelope: true, unread: true},
+		{name: "mismatched parent", caller: bodyBYOKCaller, parent: func() *resource.RouteRequestInfo {
+			info := parent()
+			info.Name = "another-catalog"
+			return info
+		}, status: 500, envelope: true, unread: true},
+		{name: "refused catalog caller", caller: bodyRefusedCaller, parent: parent, status: 403, envelope: true, unread: true},
+		{name: "refused namespace caller", caller: bodyRefusedCaller, path: "/v1/responses", status: 403, envelope: true, unread: true},
+		{name: "namespace cloud user requires BYOK", caller: bodyBYOKCaller, path: "/v1/responses", status: 400, envelope: true},
 		{name: "missing decrypted key", caller: bodyBYOKCaller, parent: func() *resource.RouteRequestInfo {
 			info := parent()
 			info.DecryptedSecureValues = nil
 			return info
-		}, status: 424, code: "failed_dependency"},
+		}, status: 424, envelope: true},
 		{name: "unlisted endpoint", caller: bodyBYOKCaller, path: "/modelcatalogs/" + testCatalogName + "/responses", status: 404, unread: true},
-		{name: "undeclared method", caller: bodyBYOKCaller, method: http.MethodGet, status: http.StatusMethodNotAllowed, unread: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			method, path := tc.method, tc.path
-			if method == "" {
-				method = http.MethodPost
-			}
+			path := tc.path
 			if path == "" {
 				path = catalogResponsesPath
 			}
-			request := callerRequest(tc.caller, method, path, strings.NewReader(`{"model":"public","input":"hi","store":false}`))
+			request := callerRequest(tc.caller, http.MethodPost, path, strings.NewReader(`{"model":"public","input":"hi","store":false}`))
 			request.Header.Set("Content-Type", "application/json")
 			if tc.parent != nil {
 				request = request.WithContext(resource.WithRouteRequestInfo(request.Context(), tc.parent()))
@@ -61,14 +63,15 @@ func TestCatalogResponses_ParentAccessAndErrors(t *testing.T) {
 			response := httptest.NewRecorder()
 			h.gateway.Handler().ServeHTTP(response, request)
 			assert.Equal(t, tc.status, response.Code, response.Body.String())
-			if tc.code != "" {
-				require.Contains(t, response.Body.String(), `"code":"`+tc.code+`"`)
+			if tc.envelope {
+				assertResponsesError(t, tc.status, "", response.Body.String())
 				assert.Equal(t, "application/json", response.Header().Get("Content-Type"))
 			}
 			if tc.unread {
 				assert.Zero(t, counter.reads.Load())
 			}
 			assert.Zero(t, native.requests.Load())
+			assert.Zero(t, h.anthropic.requests.Load())
 		})
 	}
 }

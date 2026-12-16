@@ -95,7 +95,8 @@ output against the same checks. This does not establish live Vertex acceptance.
 ## Evidence Limits
 
 Each kind of evidence proves a specific thing. Passing one does not establish
-the others, and no check claims exhaustive parity.
+the others, and no check claims exhaustive parity. The [public Responses coverage map](gateway-responses-coverage.md)
+separately indexes the Gateway's route and codec contracts.
 
 - **Recorded inputs** (`recorded/`) show what the live provider sent at
   recording time. **Imported inputs** (`upstream/`) show upstream's own fixtures.
