@@ -124,9 +124,9 @@ function artifactFixture(runData: typeof run, revision: string, archive: Buffer,
     workflow_run: { id: runData.id, repository_id: trustedRepo.id, head_repository_id: trustedRepo.id, head_sha: runData.head_sha } };
 }
 
-function apiFixture({ runData = run, jobData = job, artifacts = [], archive = Buffer.alloc(0),
+function apiFixture({ runData = run, jobData = job, artifacts = [], archive = Buffer.alloc(0), log = "",
   artifactId = 44, tree = source, checkoutRevision = checkout, checkoutTree = tree, secondParent = runData.head_sha }: {
-  runData?: typeof run; jobData?: typeof job; artifacts?: ReturnType<typeof artifactFixture>[]; archive?: Buffer; artifactId?: number;
+  runData?: typeof run; jobData?: typeof job; artifacts?: ReturnType<typeof artifactFixture>[]; archive?: Buffer; artifactId?: number; log?: string;
   tree?: string; checkoutRevision?: string; checkoutTree?: string; secondParent?: string;
 } = {}) {
   const requests: string[] = [];
@@ -135,6 +135,9 @@ function apiFixture({ runData = run, jobData = job, artifacts = [], archive = Bu
     assert.ok(path.startsWith("repos/grafana/ai-sdk/"));
     if (path.endsWith("/jobs?per_page=100")) return json([{ jobs: [jobData] }]);
     if (path.endsWith(`/runs/${runData.id}/artifacts?per_page=100`)) return json([{ artifacts }]);
+    if (path.endsWith(`/jobs/${jobData.id}/logs`)) return Buffer.from(log);
+    const selected = artifacts.find(artifact => path.endsWith(`/artifacts/${artifact.id}`));
+    if (selected) return json(selected);
     if (path.endsWith(`/git/commits/${runData.head_sha}`)) return json({ sha: runData.head_sha, tree: { sha: tree }, parents: [] });
     if (path.endsWith(`/git/commits/${checkoutRevision}`)) return json({ sha: checkoutRevision, tree: { sha: checkoutTree }, parents: [{ sha: "0".repeat(40) }, { sha: secondParent }] });
     if (path.endsWith(`/artifacts/${artifactId}/zip`)) return archive;
@@ -159,9 +162,22 @@ function replayAttempt(t: TestContext, fixture: ReturnType<typeof gitFixture>, c
   const receipt = { ...fixture.payload, candidate: { revision: checkoutRevision, runID: String(runData.id), attempt: String(runData.run_attempt), event: runData.event },
     build: { ...fixture.payload.build, revision: checkoutRevision } };
   const archive = zipSummary(t, receipt, extra);
-  const artifact = artifactFixture(runData, checkoutRevision, archive, runData.id + 2);
-  return { artifact, archive, artifactId: artifact.id, artifacts: [artifact], tree: commit.tree, checkoutRevision, runData,
-    jobData: { ...job, id: runData.id + 1, run_id: runData.id, head_sha: runData.head_sha, run_attempt: runData.run_attempt } };
+  const attemptOffset = 1000 * (runData.run_attempt - 1);
+  const artifact = artifactFixture(runData, checkoutRevision, archive, runData.id + attemptOffset + 2);
+  const checkoutAction = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
+  const uploadAction = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9";
+  const checkoutStep = { name: `Run ${checkoutAction}`, conclusion: "success", started_at: at("00"), completed_at: at("00") };
+  const log = [
+    `${at("00")} ##[group]Run ${checkoutAction}`,
+    `${at("00")} [command]/usr/bin/git log -1 --format=%H`,
+    `${at("00")} ${checkoutRevision}`,
+    `${at("10")} ##[group]Run ${uploadAction}`,
+    `${at("11")} SHA256 digest of uploaded artifact is ${hash(archive)}`,
+    `${at("11")} Artifact ${artifact.name} successfully finalized. Artifact ID ${artifact.id}`,
+  ].join("\n");
+  return { artifact, archive, artifactId: artifact.id, artifacts: [artifact], tree: commit.tree, checkoutRevision, runData, log,
+    jobData: { ...job, id: runData.id + attemptOffset + 1, run_id: runData.id, head_sha: runData.head_sha,
+      run_attempt: runData.run_attempt, steps: [checkoutStep, ...steps] } };
 }
 
 test("v2 selects Direct evidence without reusing an earlier attempt or requiring the rest of the workflow", () => {
@@ -234,7 +250,8 @@ test("the reviewed producer admits independent attempts and candidate commits", 
   const second = replayAttempt(t, fixture, fixture.commit("unrelated changes"), { ...run, id: 84, run_attempt: 2 }, "c".repeat(40));
   assert.notEqual(first.runData.head_sha, second.runData.head_sha);
   assert.notEqual(first.artifact.digest, second.artifact.digest);
-  for (const input of [first, { ...second, artifacts: [first.artifact, second.artifact] }]) {
+  const rerun = replayAttempt(t, fixture, fixture.initial, { ...run, run_attempt: 2 });
+  for (const input of [first, second, { ...rerun, artifacts: [first.artifact, rerun.artifact] }]) {
     const api = apiFixture(input);
     const result = responsesReport(fixture.repo, api.attempt(), trusted);
     assert.equal(result.status, "passed");
@@ -245,8 +262,13 @@ test("the reviewed producer admits independent attempts and candidate commits", 
     assert.equal(result.expectedRows, 6);
     assert.equal(result.rows.reduce((total, row) => total + row.direct.nativeRequests, 0), 8);
     assert.equal(result.rows.reduce((total, row) => total + row.mounted.nativeRequests, 0), 8);
-    assert.deepEqual(api.requests.filter(req => req.endsWith("/zip")), [`repos/grafana/ai-sdk/actions/artifacts/${input.artifact.id}/zip`]);
+    assert.deepEqual(api.requests.filter(req => req.includes("/artifacts/")), [
+      `repos/grafana/ai-sdk/actions/artifacts/${input.artifact.id}`, `repos/grafana/ai-sdk/actions/artifacts/${input.artifact.id}/zip`,
+    ]);
   }
+  const missingRerun = apiFixture({ ...rerun, artifacts: [first.artifact] });
+  assert.equal(responsesReport(fixture.repo, missingRerun.attempt(), trusted).status, "evidence-unavailable");
+  assert.ok(!missingRerun.requests.some(req => req.endsWith(`/artifacts/${first.artifact.id}`) || req.endsWith("/zip")));
 });
 
 test("changed producer inputs, fork, non-main push and cancellation do not query the archive", t => {
@@ -258,7 +280,7 @@ test("changed producer inputs, fork, non-main push and cancellation do not query
     const result = responsesReport(fixture.repo, api.attempt(), trusted);
     assert.equal(result.limitation, reason);
     assert.equal(result.evidenceKind, null);
-    assert.ok(!api.requests.some(req => req.includes("artifacts")));
+    assert.ok(!api.requests.some(req => req.includes("artifacts") || req.endsWith("/logs")));
   };
   verify({ ...first, runData: { ...first.runData, head_repository: { ...trustedRepo, id: 1, full_name: "fork/ai-sdk" } } }, "untrusted-head-repository");
   verify({ ...first, runData: { ...first.runData, head_repository: null } }, "untrusted-head-repository");
@@ -269,6 +291,12 @@ test("changed producer inputs, fork, non-main push and cancellation do not query
   fixture.file("test/conformance/tools/gateway-responses-inbound.mts", 'export const sdkOracle = "reviewed mock";');
   fixture.file(".github/workflows/ci.yml", "name: different command provenance\n");
   verify(replayAttempt(t, fixture, fixture.commit("alter workflow")), "unreviewed-producer");
+  fixture.file(".github/workflows/ci.yml", "name: deterministic Actions input\n");
+  fixture.file("test/conformance/config_test.go", "package conformance\n");
+  verify(replayAttempt(t, fixture, fixture.commit("change pre-verification executable")), "unreviewed-producer");
+  rmSync(join(fixture.repo, "test/conformance/config_test.go"));
+  fixture.file("mise.local.toml", "[env]\nPROOF_TEST = 'different'\n");
+  verify(replayAttempt(t, fixture, fixture.commit("change setup configuration")), "unreviewed-producer");
 });
 
 test("Responses artifact provenance fails closed before projection", t => {
@@ -277,9 +305,14 @@ test("Responses artifact provenance fails closed before projection", t => {
   const input = replayAttempt(t, fixture);
   const { artifact } = input;
   for (const options of [
-    { artifacts: [] }, { artifacts: [artifact, artifact] }, { artifacts: [{ ...artifact, expired: true }] },
+    { artifacts: [] }, { artifacts: [{ ...artifact, expired: true }] },
     { artifacts: [{ ...artifact, created_at: at("09") }] }, { artifacts: [{ ...artifact, name: artifact.name.replace(/-1$/, "-2") }] },
+    { artifacts: [{ ...artifact, digest: `sha256:${"a".repeat(64)}` }] },
     { artifacts: [{ ...artifact, workflow_run: { ...artifact.workflow_run, id: 1 } }] },
+    { log: "" }, { log: input.log.replace("Run actions/upload-artifact", "Run unknown/upload-artifact") },
+    { log: input.log.replace(artifact.name, artifact.name.replace(/-1$/, "-2")) },
+    { log: input.log.replace(`${at("11")} SHA256`, `${at("09")} SHA256`) },
+    { log: input.log.replace(`${at("00")} ${checkout}`, `${at("00")} ${"a".repeat(40)}`) },
     { artifacts: [{ ...artifact, workflow_run: { ...artifact.workflow_run, head_repository_id: 1 } }] },
     { checkoutTree: checkout }, { secondParent: checkout },
   ]) {

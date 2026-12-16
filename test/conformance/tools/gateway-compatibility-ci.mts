@@ -43,7 +43,8 @@ export function command(binary: string, args: string[], maxBuffer = sizeLimit) {
 }
 
 type API = (endpoint: string, pages?: boolean) => Buffer;
-const github: API = (endpoint, pages) => command("gh", ["api", "--hostname", "github.com", ...(pages ? ["--paginate", "--slurp"] : []), endpoint]);
+const github: API = (endpoint, pages) => command("gh", ["api", "--hostname", "github.com",
+  ...(pages ? ["--paginate", "--slurp"] : []), ...(endpoint.endsWith("/logs") ? ["--allow-escape-sequences"] : []), endpoint]);
 
 export function publicAttempt(runId: number, attempt: number, api = github) {
   positive.parse(runId);
@@ -64,6 +65,8 @@ export function publicAttempt(runId: number, attempt: number, api = github) {
     return job;
   }, artifacts: () => z.array(z.object({ artifacts: z.array(z.unknown()) }))
     .parse(JSON.parse(api(`${runPath}/artifacts?per_page=100`, true).toString("utf8"))).flatMap(page => page.artifacts),
+  jobLog: (jobId: number) => api(`${path}/actions/jobs/${positive.parse(jobId)}/logs`),
+  artifact: (artifactId: number) => artifactShape.parse(JSON.parse(api(`${path}/actions/artifacts/${positive.parse(artifactId)}`).toString("utf8"))),
   checkoutTree: (checkoutRevision: string) => {
     const readCommit = (sha: string) => {
       const commit = z.object({ sha: revision, tree: z.object({ sha: revision }), parents: z.array(z.object({ sha: revision })) })

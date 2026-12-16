@@ -412,15 +412,16 @@ checks the published **body-free summary** against the tested candidate's
 SDK pins and recorded tape hashes. The raw SDK and native observations were
 checked in CI and are not available for the reporter to reexamine.
 
-Admission follows the reviewed producer, not a run ID. The reporter uses the
-public Actions attempt, Direct job and upload window to identify the archive,
-verifies its published digest, and checks the tested Git tree against a
-fingerprint of the reviewed workflow, runner and verifier inputs, SDK pins,
-manifest and selected fixtures. New runs or reruns with the same reviewed
-producer do not need separate registration. A PR checkout must be a same-tree
-synthetic merge of the same-repository candidate; a fork or unreviewed producer
-cannot establish a pass. This is an assertion from the repository's CI, not an
-attestation against arbitrary code run by a trusted repository writer.
+Admission follows the reviewed producer, not a run ID. The reporter reads the
+checkout SHA and upload ID and digest from the selected Direct job's Actions
+log, then checks the matching archive metadata and bytes. It does not include
+logs in the report. The Git fingerprint covers the Direct execution tree,
+including its workflow, setup, verifier, and candidate code that runs before
+replay. Inert documentation and report-only changes do not affect admission.
+Changes to executable inputs need review; new runs or reruns with the same
+reviewed producer do not need separate registration. A PR checkout must be a
+same-tree synthetic merge of the same-repository candidate. Forks, unreviewed
+producers and missing job receipts cannot establish a pass.
 
 The Direct result can be reported before the overall workflow finishes; v1
 inbound is not evaluated until then. A canceled attempt or pending Direct replay

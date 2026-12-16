@@ -1491,7 +1491,7 @@ The reporting tool SHALL produce matching human-readable and versioned machine-r
 
 #### Scenario: An audited Responses CI summary can be admitted
 
-- **WHEN** the caller selects the newer view and the same-repository public attempt binds its successful Direct job, replay and upload steps, published archive digest and clean candidate
+- **WHEN** the caller selects the newer view and metadata and job-scoped checkout and upload receipts bind the same-repository public attempt, successful Direct replay, published archive identity and digest, and clean candidate
 - **AND** the tested candidate uses a reviewed producer contract, independent of the specific run and attempt identifiers
 - **AND** the body-free summary accounts for every eligible completed-stream row, matching the candidate's recorded fixture hashes and SDK pins, direct and mounted counts and credential-role checks
 - **THEN** the report identifies these passes as namespace HTTPS replay verified by CI, separate from locally rechecked Chat and Messages witnesses and the overall workflow conclusion

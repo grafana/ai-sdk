@@ -2,11 +2,12 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { parseRequestSnapshots } from "./common.mts";
 import { isStreamingInput } from "./fixture-inventory.mts";
-import { artifactShape, command, eventName, hash, namedStep, positive, publicAttempt, revision, sha256, stepConclusion, withZip } from "./gateway-compatibility-ci.mts";
+import { command, eventName, hash, namedStep, positive, publicAttempt, revision, sha256, stepConclusion, withZip } from "./gateway-compatibility-ci.mts";
 import { pinnedModule } from "./gateway-conformance.mts";
 
-const recordedSummaryV1Producer = "f9437571afa1a03033c9d392c96bd8633fcf856d714f4b9a259ec91dd04f4e0e";
-const artifactName = /^gateway-recorded-responses-([a-f0-9]{40})-([1-9]\d*)$/;
+const recordedSummaryV1Producer = "c5ec294f193e2e0a6bff18f418bb36dd5dcfcd4894396ee1456bd31f582c5e80";
+const checkoutAction = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
+const uploadAction = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9";
 const backend = "openai-responses";
 const jobName = "direct-conformance-test";
 const replayName = "Verify and replay the required recorded Responses inventory";
@@ -68,19 +69,12 @@ function candidateGit(repository: string, sourceRevision: string) {
 }
 
 export function responsesProducerFingerprint(repository: string, sourceRevision: string) {
-  const { git, json, expected } = candidateGit(repository, sourceRevision);
-  const fixtures = [...new Set(expected().map(({ id }) => `${fixtureRoot}/${id.split("/")[1]}`))];
-  const proofInputs = git("ls-tree", "-rz", "--full-tree", sourceRevision, "--",
-    ".github/workflows/ci.yml", ".github/actions/cache-go", ".gitattributes", ".gitmodules", "scripts/ci_docs_only.py",
-    ".mise", "mise", "mise.toml", ".mise.toml",
-    "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs", "pnpmfile.cjs",
-    "tsconfig.json", "test/tsconfig.json", "test/conformance/tsconfig.json",
-    "go.mod", "go.sum", "go.work", "go.work.sum", "test/conformance/go.mod", "test/conformance/go.sum",
-    "ai-gateway/go.mod", "ai-gateway/go.sum", "ai-gateway/go.work", "ai-gateway/go.work.sum",
-    "ai-gateway/scripts/build-command-contract.sh", "ai-gateway/test/conformance-driver", "ai-gateway/test/platformhost", tools, ...fixtures);
-  const entries = proofInputs.toString("latin1").split("\0").filter(entry => {
+  const { git, json } = candidateGit(repository, sourceRevision);
+  const narrative = new Set(["README.md", "CHANGELOG.md", "CONTRIBUTING.md", "test/conformance/README.md", "test/conformance/gateway-responses-coverage.md"]);
+  const entries = git("ls-tree", "-rz", "--full-tree", sourceRevision).toString("latin1").split("\0").filter(entry => {
     const path = entry.slice(entry.indexOf("\t") + 1);
-    return path !== `${tools}/package.json` && !path.startsWith(`${tools}/gateway-compatibility-`) && !path.startsWith(`${tools}/gateway-claude-canary-`);
+    return !narrative.has(path) && !path.startsWith("docs/") && !path.startsWith("openspec/") && path !== `${tools}/package.json` &&
+      !path.startsWith(`${tools}/gateway-compatibility-`) && !path.startsWith(`${tools}/gateway-claude-canary-`);
   });
   const manifest = z.looseObject({ scripts: z.record(z.string(), z.string()).optional() }).parse(json(`${tools}/package.json`));
   delete manifest.scripts?.["gateway:compatibility-report"];
@@ -129,6 +123,40 @@ export function verifyResponsesSummary(repository: string, sourceRevision: strin
   });
 }
 
+function actionLines(log: string, step: ReturnType<typeof namedStep>, action: string) {
+  check(step?.conclusion === "success" && step.started_at && step.completed_at);
+  const start = Date.parse(step.started_at);
+  const end = Date.parse(step.completed_at);
+  const lines = log.split("\n").flatMap(line => {
+    const space = line.indexOf(" ");
+    const at = Math.floor(Date.parse(line.slice(0, space)) / 1000) * 1000;
+    return at >= start && at <= end ? [line.slice(space + 1).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").trimEnd()] : [];
+  });
+  const marker = `##[group]Run ${action}`;
+  const from = lines.indexOf(marker);
+  check(from >= 0 && from === lines.lastIndexOf(marker));
+  return lines.slice(from + 1);
+}
+
+function jobReceipt(log: string, checkout: ReturnType<typeof namedStep>, upload: ReturnType<typeof namedStep>, attempt: number) {
+  const checkoutLines = actionLines(log, checkout, checkoutAction);
+  const command = "[command]/usr/bin/git log -1 --format=%H";
+  const line = checkoutLines.indexOf(command);
+  check(line >= 0 && line === checkoutLines.lastIndexOf(command));
+  const checkoutRevision = revision.parse(checkoutLines[line + 1]);
+  const uploadLines = actionLines(log, upload, uploadAction);
+  const name = `gateway-recorded-responses-${checkoutRevision}-${attempt}`;
+  const [digest] = z.tuple([sha256]).parse(uploadLines.flatMap(value => {
+    const prefix = "SHA256 digest of uploaded artifact is ";
+    return value.startsWith(prefix) ? [value.slice(prefix.length)] : [];
+  }));
+  const [id] = z.tuple([z.string().regex(/^[1-9]\d*$/)]).parse(uploadLines.flatMap(value => {
+    const prefix = `Artifact ${name} successfully finalized. Artifact ID `;
+    return value.startsWith(prefix) ? [value.slice(prefix.length)] : [];
+  }));
+  return { checkoutRevision, name, digest, artifactId: positive.parse(Number(id)) };
+}
+
 export function responsesReport(repository: string, ci: ReturnType<typeof publicAttempt>, reviewedProducer = recordedSummaryV1Producer): ResponsesReport {
   const { run } = ci;
   const job = ci.job(jobName);
@@ -155,24 +183,19 @@ export function responsesReport(repository: string, ci: ReturnType<typeof public
   if (!isDeepStrictEqual(run.head_repository, run.repository)) return missing("evidence-unavailable", "untrusted-head-repository");
   if (run.event === "push" && run.head_branch !== "main") return missing("evidence-unavailable", "ineligible-push-ref");
   try {
-    check(job?.conclusion === "success" && replay.started_at && at && Date.parse(run.run_started_at) <= Date.parse(replay.started_at) &&
+    const checkout = namedStep(job, `Run ${checkoutAction}`);
+    check(job?.conclusion === "success" && checkout?.conclusion === "success" && checkout.started_at && checkout.completed_at &&
+      replay.started_at && at && Date.parse(run.run_started_at) <= Date.parse(checkout.started_at) &&
+      Date.parse(checkout.started_at) <= Date.parse(checkout.completed_at) && Date.parse(checkout.completed_at) <= Date.parse(replay.started_at) &&
       Date.parse(replay.started_at) <= Date.parse(at) && upload?.conclusion === "success" && upload.started_at && upload.completed_at &&
       Date.parse(at) <= Date.parse(upload.started_at) && Date.parse(upload.started_at) <= Date.parse(upload.completed_at));
     if (responsesProducerFingerprint(repository, run.head_sha) !== reviewedProducer) return missing("evidence-unavailable", "unreviewed-producer");
-    const uploadStart = Date.parse(upload.started_at);
-    const uploadEnd = Date.parse(upload.completed_at);
-    const [entry, ...duplicates] = ci.artifacts().flatMap(raw => {
-      const name = (raw as { name?: unknown } | null)?.name;
-      const match = typeof name === "string" ? artifactName.exec(name) : null;
-      if (!match || match[2] !== String(run.run_attempt)) return [];
-      const artifact = artifactShape.parse(raw);
-      const createdAt = Date.parse(artifact.created_at);
-      return createdAt >= uploadStart && createdAt <= uploadEnd ? [{ artifact, checkoutRevision: match[1] }] : [];
-    });
-    check(entry && !duplicates.length);
-    const { artifact, checkoutRevision } = entry;
-    check(artifact.digest && artifact.workflow_run.id === run.id && artifact.workflow_run.head_sha === run.head_sha &&
-      artifact.workflow_run.head_repository_id === run.repository.id && (run.event !== "pull_request" || checkoutRevision !== run.head_sha));
+    const { checkoutRevision, artifactId, name, digest } = jobReceipt(ci.jobLog(job.id).toString("utf8"), checkout, upload, run.run_attempt);
+    check(run.event !== "pull_request" || checkoutRevision !== run.head_sha);
+    const artifact = ci.artifact(artifactId);
+    check(artifact.id === artifactId && artifact.name === name && artifact.digest === `sha256:${digest}` &&
+      Date.parse(artifact.created_at) >= Date.parse(upload.started_at) && Date.parse(artifact.created_at) <= Date.parse(upload.completed_at) &&
+      artifact.workflow_run.id === run.id && artifact.workflow_run.head_sha === run.head_sha && artifact.workflow_run.head_repository_id === run.repository.id);
     const checkoutTree = ci.checkoutTree(checkoutRevision);
     const rows = withZip(ci.download(artifact), (entries, file) => {
       check(isDeepStrictEqual(entries, ["evidence.json"]));
@@ -180,7 +203,7 @@ export function responsesReport(repository: string, ci: ReturnType<typeof public
         runID: String(run.id), attempt: String(run.run_attempt), event: run.event }, JSON.parse(file("evidence.json").toString("utf8")));
     });
     return responsesReportSchema.parse({ ...base, status: "passed", limitation: null, evidenceKind, checkoutRevision, checkoutTree,
-      artifact: { id: artifact.id, sha256: artifact.digest.slice(7) }, expectedRows: rows.length, rows });
+      artifact: { id: artifactId, sha256: digest }, expectedRows: rows.length, rows });
   } catch {
     return missing("evidence-unavailable", "archive-or-candidate-verification-failed");
   }
