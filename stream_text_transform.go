@@ -185,9 +185,9 @@ func (p *streamTransforms) endStep(raw stepDraft, outcome stepStreamOutcome, too
 	return StepResult{}, false, nil
 }
 
-func (p *streamTransforms) finish(fallback StreamFinish) *StreamFinish {
-	if !p.stopped {
-		p.emit(fallback)
+func (p *streamTransforms) finish(source *StreamFinish) *StreamFinish {
+	if source != nil && !p.stopped {
+		p.emit(*source)
 	}
 	p.flush()
 	if p.err != nil || p.ctx.Err() != nil {
@@ -198,7 +198,7 @@ func (p *streamTransforms) finish(fallback StreamFinish) *StreamFinish {
 			usage := aggregateUsage(nil)
 			p.finishPart.TotalUsage = &usage
 		}
-	} else if !p.stopped {
+	} else if source != nil && !p.stopped {
 		p.fail(fmt.Errorf("%w: stream transform ended without a finish part", ErrNoOutputGenerated))
 	}
 	return p.finishPart

@@ -492,6 +492,13 @@ knownGaps:
       reasons, signatures and false flags, but never required denied or text
       content or presence-based metadata selection. Optional empty Go strings
       normalize absence where the domain API cannot distinguish it.
+  - id: transform-canceled-tool-output-projection
+    surface: core-streamtext
+    status: intentional-deviation
+    description: If cancellation precedes a transformed step's required tool
+      output conversion, Go skips the converter and retains only previously
+      projected steps. The registered reference can still convert and report
+      that step during the abort and reject aggregate step collection.
   - id: transform-stop-before-model-step
     surface: core-streamtext
     status: intentional-deviation

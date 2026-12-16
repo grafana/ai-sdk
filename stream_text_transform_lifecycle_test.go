@@ -164,8 +164,9 @@ func TestStreamText_TransformEarlyTermination(t *testing.T) {
 				assert.Equal(t, 1, model.callCount)
 				assert.ErrorIs(t, result.Err(), ErrNoOutputGenerated)
 			}
-			assert.Equal(t, tc.stop, flushed)
-			if tc.stop {
+			wantFlush := tc.invalid == "" && !tc.cancel
+			assert.Equal(t, wantFlush, flushed)
+			if wantFlush {
 				assert.Contains(t, parts, StreamCustom{Kind: "flushed"})
 			}
 			for _, part := range parts {
@@ -178,14 +179,16 @@ func TestStreamText_TransformEarlyTermination(t *testing.T) {
 	}
 }
 
-func TestStreamText_TransformStopsOnContinuationSetupFailure(t *testing.T) {
+func TestStreamText_TransformFiltersContinuationSetupFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		invalidLimit bool
+		stop         bool
 		modelCalls   int
 	}{
-		{name: "provider setup", modelCalls: 2},
-		{name: "prepare step output limit", invalidLimit: true, modelCalls: 1},
+		{name: "provider setup stops", stop: true, modelCalls: 2},
+		{name: "provider setup filters without stop", modelCalls: 2},
+		{name: "prepare step output limit", invalidLimit: true, stop: true, modelCalls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := &mockModel{}
@@ -198,10 +201,11 @@ func TestStreamText_TransformStopsOnContinuationSetupFailure(t *testing.T) {
 			tools := ToolSet{"echo": {Execute: func(context.Context, json.RawMessage, ToolExecutionOptions) (json.RawMessage, error) {
 				return json.RawMessage(`"done"`), nil
 			}}}
-			var finishes int
+			var finishes, errorsReported int
 			var flushed bool
 			result := StreamText(t.Context(), model, WithModelMessages(provider.UserText("hi")),
 				WithMaxRetries(0), WithStopWhen(StepCountIs(2)), WithTools(tools),
+				OnError(func(error) { errorsReported++ }),
 				WithPrepareStep(func(s PrepareStepState) (*PrepareStepResult, error) {
 					if s.StepNumber == 1 && tc.invalidLimit {
 						return &PrepareStepResult{MaxOutputTokens: new(0)}, nil
@@ -216,7 +220,9 @@ func TestStreamText_TransformStopsOnContinuationSetupFailure(t *testing.T) {
 					return StreamTextTransformer{
 						Transform: func(_ context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
 							if _, ok := part.(StreamError); ok {
-								opts.StopStream()
+								if tc.stop {
+									opts.StopStream()
+								}
 							} else {
 								emit(part)
 							}
@@ -230,6 +236,11 @@ func TestStreamText_TransformStopsOnContinuationSetupFailure(t *testing.T) {
 			assert.Equal(t, tc.modelCalls, model.callCount)
 			assert.True(t, flushed)
 			assert.Equal(t, 1, finishes)
+			assert.Zero(t, errorsReported)
+			for _, part := range parts {
+				assert.IsNotType(t, StreamError{}, part)
+				assert.IsNotType(t, StreamFinish{}, part)
+			}
 			assert.NoError(t, result.Err())
 			assert.Len(t, result.Steps(), 1)
 			assert.Equal(t, provider.FinishReasonOther, result.FinishReason().Unified)
@@ -325,6 +336,44 @@ func TestStreamText_TransformAbortDoesNotRecordFailedConversion(t *testing.T) {
 	assert.True(t, aborted)
 	assert.Empty(t, abortSteps)
 	assert.Empty(t, result.Steps())
+}
+
+func TestStreamText_TransformAbortDoesNotRecordUnconvertedToolResult(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var executions, conversions, finishedSteps int
+	tools := ToolSet{"echo": {
+		Execute: func(context.Context, json.RawMessage, ToolExecutionOptions) (json.RawMessage, error) {
+			executions++
+			return json.RawMessage(`"done"`), nil
+		},
+		ToModelOutput: func(ToolOutputContext) (*provider.ToolResultOutput, error) {
+			conversions++
+			return &provider.ToolResultOutput{Type: provider.ToolOutputText, Text: "converted"}, nil
+		},
+	}}
+	model := &mockModel{streamFunc: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+		return &provider.StreamResult{Stream: toolCallStreamParts("echo", `{}`)}, nil
+	}}
+	var abortSteps []StepResult
+	result := StreamText(ctx, model, WithModelMessages(provider.UserText("hi")), WithTools(tools),
+		OnStepFinish(func(OnStepFinishState) { finishedSteps++ }),
+		OnAbort(func(state OnAbortState) { abortSteps = state.Steps }),
+		OnChunk(func(state OnChunkState) {
+			if _, ok := state.Chunk.(StreamFinishStep); ok {
+				cancel()
+			}
+		}),
+		WithStreamTransforms(func(StreamTextTransformOptions) StreamTextTransformer { return StreamTextTransformer{} }),
+	)
+	parts := collectLifecycleParts(result)
+	assert.Equal(t, 1, executions)
+	assert.Zero(t, conversions)
+	assert.Zero(t, finishedSteps)
+	assert.Empty(t, abortSteps)
+	assert.Empty(t, result.Steps())
+	assert.Empty(t, result.ResponseMessages())
+	assert.IsType(t, StreamAbort{}, parts[len(parts)-1])
 }
 
 func TestStreamText_TransformStopSkipsQueuedTools(t *testing.T) {

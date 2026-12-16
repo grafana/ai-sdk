@@ -267,7 +267,10 @@ func (s *transformedStep) result(ctx context.Context, raw stepDraft, tools ToolS
 
 	for _, i := range s.resultIndices {
 		result := s.toolOutcomes[i]
-		if convert := tools[result.ToolName].ToModelOutput; convert != nil && ctx.Err() == nil {
+		if convert := tools[result.ToolName].ToModelOutput; convert != nil {
+			if err := ctx.Err(); err != nil {
+				return StepResult{}, err
+			}
 			modelOutput, err := convert(ToolOutputContext{ToolCallID: result.ToolCallID, Input: result.Input, Output: result.Output})
 			if err != nil {
 				return StepResult{}, fmt.Errorf("aisdk: converting transformed tool result: %w", err)

@@ -74,8 +74,8 @@ describe("post-orchestration stream transforms", () => {
     expect(parts ?? []).toEqual([]);
   });
 
-  it("assembles the prior tool step when a continuation stops during setup", async () => {
-    const response = await fetchScenario("stream-transform-continuation-stop");
+  it("assembles the prior tool step when a continuation setup error is filtered", async () => {
+    const response = await fetchScenario("stream-transform-continuation-filtered");
     expect(response.status).toBe(200);
     const { chunks, parts } = await assemble(response.body!);
     expect(chunks.map(c => c.type)).toEqual(["start", "start-step", "tool-input-available", "tool-output-available", "finish-step"]);

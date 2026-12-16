@@ -478,8 +478,8 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 			if r.transforms != nil {
 				if streamCtx.Err() != nil {
 					r.abort(ctx, cfg, nil)
-				} else if transforms.stopped && !transforms.flushed {
-					r.endBeforeStep(ctx, cfg)
+				} else if !transforms.flushed && (transforms.stopped || (transforms.err == nil && r.firstError == nil)) {
+					r.finishTransformSource(ctx, cfg)
 				}
 			}
 			r.transforms = nil
@@ -500,7 +500,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 	r.usedReasoningIDs = make(map[string]struct{})
 	r.emit(StreamStart{})
 	if transforms != nil && ctx.Err() != nil {
-		r.endBeforeStep(ctx, cfg)
+		r.finishTransformSource(ctx, cfg)
 		return
 	}
 
@@ -561,7 +561,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 	r.mu.Unlock()
 	if ctx.Err() != nil {
 		if transforms != nil {
-			r.endBeforeStep(ctx, cfg)
+			r.finishTransformSource(ctx, cfg)
 		} else {
 			r.abort(ctx, cfg, nil)
 		}
@@ -869,7 +869,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 
 		interrupted := step.FinishReason.Unified == provider.FinishReasonInterrupted
 		if transformStopped || interrupted || outcome.toolChoiceViolated || !hasClientToolCalls || stopped || hasUnresolvedClientToolCalls {
-			r.finishRun(ctx, cfg, recorded, step.FinishReason)
+			r.finishRun(ctx, cfg, recorded, &step.FinishReason)
 			return
 		}
 
@@ -881,21 +881,17 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 	}
 }
 
-func (r *StreamTextResult) endBeforeStep(ctx context.Context, cfg *streamConfig) {
+func (r *StreamTextResult) finishTransformSource(ctx context.Context, cfg *streamConfig) {
 	p := r.transforms
-	if p.stopped && p.ctx.Err() == nil {
-		p.flush()
-		if p.ctx.Err() == nil {
-			if p.err == nil && r.lastStep != nil {
-				r.finishRun(ctx, cfg, *r.lastStep, provider.FinishReason{})
-			}
-			return
-		}
+	p.flush()
+	if p.ctx.Err() != nil {
+		r.abort(ctx, cfg, nil)
+	} else if p.err == nil && r.lastStep != nil {
+		r.finishRun(ctx, cfg, *r.lastStep, nil)
 	}
-	r.abort(ctx, cfg, nil)
 }
 
-func (r *StreamTextResult) finishRun(ctx context.Context, cfg *streamConfig, recorded StepResult, sourceReason provider.FinishReason) {
+func (r *StreamTextResult) finishRun(ctx context.Context, cfg *streamConfig, recorded StepResult, sourceReason *provider.FinishReason) {
 	if cfg.output != nil && (cfg.parseOutputOnAllFinishes || recorded.FinishReason.Unified == provider.FinishReasonStop ||
 		(recorded.FinishReason.Unified != provider.FinishReasonToolCalls && recorded.Text != "")) {
 		outputVal, outputErr := cfg.output.ParseComplete(recorded.Text)
@@ -916,8 +912,12 @@ func (r *StreamTextResult) finishRun(ctx context.Context, cfg *streamConfig, rec
 
 	var finish *StreamFinish
 	if p := r.transforms; p != nil {
-		sourceUsage := p.sourceUsage
-		finish = p.finish(StreamFinish{FinishReason: sourceReason, TotalUsage: &sourceUsage})
+		var sourceFinish *StreamFinish
+		if sourceReason != nil {
+			sourceUsage := p.sourceUsage
+			sourceFinish = &StreamFinish{FinishReason: *sourceReason, TotalUsage: &sourceUsage}
+		}
+		finish = p.finish(sourceFinish)
 		if p.ctx.Err() != nil {
 			r.abort(ctx, cfg, nil)
 			return

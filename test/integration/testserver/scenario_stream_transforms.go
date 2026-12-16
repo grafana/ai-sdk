@@ -16,7 +16,7 @@ func init() {
 	registerScenario("stream-transform-stop", handleStreamTransformStop(true))
 	registerScenario("stream-transform-bare-stop", handleStreamTransformStop(false))
 	registerScenario("stream-transform-setup-abort", handleStreamTransformSetupFailure(false))
-	registerScenario("stream-transform-continuation-stop", handleStreamTransformSetupFailure(true))
+	registerScenario("stream-transform-continuation-filtered", handleStreamTransformSetupFailure(true))
 }
 
 type streamTransformModel struct{ localPreliminaryModel }
@@ -84,13 +84,11 @@ func handleStreamTransformSetupFailure(completeFirstStep bool) http.HandlerFunc 
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancelCause(r.Context())
 		defer cancel(nil)
-		transform := func(opts aisdk.StreamTextTransformOptions) aisdk.StreamTextTransformer {
+		transform := func(aisdk.StreamTextTransformOptions) aisdk.StreamTextTransformer {
 			return aisdk.StreamTextTransformer{Transform: func(ctx context.Context, part aisdk.TextStreamPart, emit func(aisdk.TextStreamPart)) error {
 				if _, ok := part.(aisdk.StreamError); !ok {
 					emit(part)
-				} else if completeFirstStep {
-					opts.StopStream()
-				} else {
+				} else if !completeFirstStep {
 					cancel(errors.New("setup canceled by transform"))
 					return ctx.Err()
 				}
