@@ -124,7 +124,7 @@ A request without `stream: true` SHALL return one `response` object with `status
 - **THEN** the response SHALL hold a `message` item and a `function_call` item with the call's `call_id`, `name` and `arguments`
 
 ### Requirement: Responses codec handler
-The package SHALL expose a handler for exactly `POST /v1/responses` with a JSON content type, built over the host execution runtime. No Gateway route SHALL mount it in this change.
+The package SHALL expose a handler for exactly `POST /v1/responses` with a JSON content type, built over the host execution runtime. The Gateway route table SHALL mount it on the namespace and catalog Responses routes, and the package SHALL expose a host error writer for refused callers.
 
 #### Scenario: Handler route boundary
 - **WHEN** the handler receives another path, a query string, another method or a non-JSON body

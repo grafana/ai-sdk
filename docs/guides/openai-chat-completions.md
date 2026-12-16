@@ -152,4 +152,4 @@ permissions and stored key use.
 
 ---
 
-[Prev: Gateway authentication](gateway-authentication.md) · [Docs index](../README.md) · [Next: Gateway architecture](../concepts/gateway-architecture.md)
+[Prev: Gateway authentication](gateway-authentication.md) · [Docs index](../README.md) · [Next: Use the OpenAI Responses API](openai-responses.md)
