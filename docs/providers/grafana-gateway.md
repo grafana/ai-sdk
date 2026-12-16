@@ -42,7 +42,7 @@ Gateway does not limit the size of a provider stream, but the stream idle
 limit bounds gaps between provider parts.
 
 Grafana 13.4+ lets unary and streaming calls on the
-[six inference operations](../../ai-gateway/README.md#request-duration) run
+[eight inference operations](../../ai-gateway/README.md#request-duration) run
 past 60 seconds. The Gateway's `inference_request_budget` (4 minutes 30 seconds
 by default) still bounds execution. Older supported Grafana versions retain
 the 60-second route timeout. An earlier deadline still takes precedence,

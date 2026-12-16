@@ -52,6 +52,77 @@ func TestReader_FramingCorpus(t *testing.T) {
 	}
 }
 
+func TestReader_EventLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, wire, want string
+		limit            int
+		tooLarge         bool
+	}{
+		{name: "exact ascii", wire: "\ufeffdata: abcd\r\r", want: "abcd", limit: 4},
+		{name: "complete oversized", wire: "data: abcde\n\n", limit: 4, tooLarge: true},
+		{name: "unterminated data", wire: "data: abcde", limit: 4, tooLarge: true},
+		{name: "exact multiline", wire: "data: ab\r\ndata:c\r\n\r\n", want: "ab\nc", limit: 4},
+		{name: "count the joining newline", wire: "data: abc\ndata: d\n\n", limit: 4, tooLarge: true},
+		{name: "join empty data lines", wire: "data\r\ndata:\r\n\r\n", want: "\n", limit: 1},
+		{name: "count a BMP rune once", wire: "data: 日\n\n", want: "日", limit: 1},
+		{name: "count supplementary runes twice", wire: "data: 🌷\n\n", limit: 1, tooLarge: true},
+		{name: "accept supplementary runes at the limit", wire: "data: 🌷\n\n", want: "🌷", limit: 2},
+		{name: "preserve invalid UTF-8", wire: "data: \xef\x80!\n\n", want: "\xef\x80!", limit: 3},
+		{name: "discard ignored lines within budget", wire: ": hi\n: hi\ndata: data\n\n", want: "data", limit: 4},
+		{name: "pending comment shares data budget", wire: "data: abc\n: word", limit: 8, tooLarge: true},
+		{name: "oversized ignored line", wire: "id: ignored\n\n", limit: 4, tooLarge: true},
+		{name: "short oversized comment", wire: ":1", limit: 1, tooLarge: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, src := range []io.Reader{
+				strings.NewReader(tc.wire),
+				iotest.OneByteReader(strings.NewReader(tc.wire)),
+			} {
+				reader := NewBoundedReader(src, tc.limit)
+				got, err := reader.Next()
+				if tc.tooLarge {
+					require.ErrorIs(t, err, ErrEventTooLarge)
+					require.Nil(t, got)
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, tc.want, string(got))
+				}
+			}
+		})
+	}
+}
+
+func TestReader_EventLimitStopsReading(t *testing.T) {
+	const limit = 8
+	const wire = "data: 123456789" + " unread data\n\ndata: later\n\n"
+	src := strings.NewReader(wire)
+	reader := NewBoundedReader(iotest.OneByteReader(src), limit)
+	for range 2 {
+		data, err := reader.Next()
+		require.ErrorIs(t, err, ErrEventTooLarge)
+		require.Nil(t, data)
+		require.Equal(t, len(" unread data\n\ndata: later\n\n"), src.Len())
+	}
+}
+
+func TestReader_EventLimitStopsBeforeCompletingUTF8(t *testing.T) {
+	const unread = "\xa2 trailing bytes"
+	src := strings.NewReader("data: x\n\xc2" + unread)
+	reader := NewBoundedReader(iotest.OneByteReader(src), 1)
+	data, err := reader.Next()
+	require.ErrorIs(t, err, ErrEventTooLarge)
+	require.Nil(t, data)
+	require.Equal(t, len(unread), src.Len())
+}
+
+func TestReader_EventLimitTakesPrecedenceOverTransportError(t *testing.T) {
+	src := io.MultiReader(strings.NewReader("data: x\nd"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	reader := NewBoundedReader(iotest.OneByteReader(src), 1)
+	data, err := reader.Next()
+	require.ErrorIs(t, err, ErrEventTooLarge)
+	require.Nil(t, data)
+}
+
 func TestReader_TransportError(t *testing.T) {
 	cause := errors.New("connection closed unexpectedly")
 	src := io.MultiReader(bytes.NewBufferString("data: first\r\rdata: partial"), iotest.ErrReader(cause))

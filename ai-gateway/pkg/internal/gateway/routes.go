@@ -8,6 +8,7 @@ import (
 	anthropicmessages "github.com/grafana/ai-sdk/ai-gateway/anthropic/messages"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/host"
 	"github.com/grafana/ai-sdk/ai-gateway/openai/chatcompletions"
+	"github.com/grafana/ai-sdk/ai-gateway/openai/responses"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/clientagent"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/manifestdata"
@@ -18,6 +19,7 @@ import (
 const (
 	routeChatCompletions          = "chat_completions"
 	routeAnthropicMessages        = "anthropic_messages"
+	routeResponses                = "responses"
 	routeConfig                   = "config"
 	routeLanguageModel            = "language_model"
 	routeCatalogAvailableModels   = "catalog_available_models"
@@ -27,6 +29,7 @@ const (
 	routeCatalogChatCompletions   = "catalog_chat_completions"
 	routeCatalogAnthropicMessages = "catalog_anthropic_messages"
 	routeCatalogAnthropicModels   = "catalog_anthropic_models"
+	routeCatalogResponses         = "catalog_responses"
 	routeUnmatched                = "unmatched"
 	catalogRoutePrefix            = "/modelcatalogs/{" + catalogNameValue + "}"
 )
@@ -58,12 +61,13 @@ func RoutePrefix() string {
 // productionRoutes is the route table the committed manifest declares. The
 // namespace and catalog routes share the discovery and language handlers,
 // which serve each caller by its account access.
-func productionRoutes(discovery, language, chat, messages, health, availableModels, anthropicModels http.Handler) []route {
+func productionRoutes(discovery, language, chat, messages, openAIResponses, health, availableModels, anthropicModels http.Handler) []route {
 	errorWriter := providerv4.NewHostErrorWriter()
 	return []route{
 		{method: http.MethodGet, path: "/config", label: routeConfig, handler: discovery, errors: errorWriter},
 		{method: http.MethodPost, path: "/language-model", label: routeLanguageModel, handler: languageModelPath(language), errors: errorWriter, inference: clientagent.ProviderWire},
 		{method: http.MethodPost, path: chatcompletions.Path, label: routeChatCompletions, handler: chatCompletionsPath(chat), errors: chatcompletions.NewHostErrorWriter(), inference: clientagent.ChatCompletions},
+		{method: http.MethodPost, path: responses.Path, label: routeResponses, handler: responsesPath(openAIResponses), errors: responses.NewHostErrorWriter(), inference: clientagent.Responses},
 		{method: http.MethodPost, path: anthropicmessages.Path, label: routeAnthropicMessages, handler: messagesPath(messages), errors: anthropicmessages.NewHostErrorWriter(), inference: clientagent.Messages},
 		{method: http.MethodPost, path: catalogRoutePrefix + anthropicmessages.Path, label: routeCatalogAnthropicMessages, handler: messagesPath(messages), errors: anthropicmessages.NewHostErrorWriter(), catalog: true, inference: clientagent.Messages},
 		{method: http.MethodGet, path: catalogRoutePrefix + anthropicmessages.ModelsPath, label: routeCatalogAnthropicModels, handler: anthropicModels, errors: anthropicmessages.NewHostErrorWriter(), catalog: true},
@@ -72,6 +76,7 @@ func productionRoutes(discovery, language, chat, messages, health, availableMode
 		{method: http.MethodPost, path: catalogRoutePrefix + "/health", label: routeCatalogHealth, handler: health, errors: catalogHealthErrors{}, catalog: true},
 		{method: http.MethodPost, path: catalogRoutePrefix + "/available-models", label: routeCatalogAvailableModels, handler: availableModels, errors: catalogAvailableModelsErrors{}, catalog: true},
 		{method: http.MethodPost, path: catalogRoutePrefix + chatcompletions.Path, label: routeCatalogChatCompletions, handler: chatCompletionsPath(chat), errors: chatcompletions.NewHostErrorWriter(), catalog: true, inference: clientagent.ChatCompletions},
+		{method: http.MethodPost, path: catalogRoutePrefix + responses.Path, label: routeCatalogResponses, handler: responsesPath(openAIResponses), errors: responses.NewHostErrorWriter(), catalog: true, inference: clientagent.Responses},
 	}
 }
 
@@ -169,6 +174,15 @@ func messagesPath(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		cloned := request.Clone(request.Context())
 		cloned.URL.Path = anthropicmessages.Path
+		cloned.URL.RawPath = ""
+		next.ServeHTTP(w, cloned)
+	})
+}
+
+func responsesPath(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		cloned := request.Clone(request.Context())
+		cloned.URL.Path = responses.Path
 		cloned.URL.RawPath = ""
 		next.ServeHTTP(w, cloned)
 	})
