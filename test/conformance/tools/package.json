@@ -15,6 +15,7 @@
     "gateway:conformance": "tsx gateway-conformance.mts",
     "gateway:compatibility-preview": "tsx gateway-compatibility-preview.mts",
     "gateway:compatibility-report": "tsx gateway-compatibility-report.mts",
+    "gateway:claude-canary-preflight": "tsx gateway-claude-canary-preflight.mts",
     "generate": "tsx generate.mts",
     "record": "tsx record.mts"
   },

@@ -406,6 +406,88 @@ refusal. Responses replay over the namespace with a controlled CA, Responses
 catalog paths, and real-agent, manual, synthetic, and live-provider evidence
 are not admitted by this report.
 
+## Prepare a trusted Claude Code canary (offline only)
+
+Run this preflight from the repository root with the installed test tools. It
+checks the profile and creates and removes a local disposable fixture. It never
+runs Claude Code, contacts the URL, reads credentials, or produces live evidence:
+
+```bash
+pnpm --filter @ai-sdk/conformance-tools gateway:claude-canary-preflight \
+  --manual --profile ./canary-profile.json
+```
+
+Use a local JSON file with exactly these fields. The values below are examples,
+not a CLI pin, endpoint, or budget approval:
+
+```json
+{
+  "version": 1,
+  "gatewayRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "claudeVersion": "0.0.1",
+  "claudeSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "catalogBaseURL": "https://grafana.example.invalid/apis/aigateway.ext.grafana.app/v1alpha1/namespaces/default/modelcatalogs/canary",
+  "catalogModel": "canary-claude",
+  "nativeModel": "claude-example",
+  "limits": { "maxNativeAttempts": 4, "maxWallTimeMs": 60000, "maxSpendUsdMicros": 50000 }
+}
+```
+
+Supply the canonical HTTPS catalog base URL without a trailing slash, query, or
+`/v1/messages` suffix. The invocation uses the catalog model for both foreground
+and auxiliary requests; both must resolve to the one approved native model.
+Allow at least three native attempts for the foreground exchanges. Keep profiles
+free of credentials. A successful preflight still reports `not-executed`; a
+validated profile is not evidence that the binary, build, endpoint, allowance,
+or authorization has been verified. The command rejects common CI markers as a
+tripwire, not as a trust check, and has no execution mode. Retain at most the
+command's JSON result; the package-manager wrapper can print local arguments.
+
+**Before any live run:** the release operator owns separate approval for the
+runner, source revision, binary provenance and permitted usage, exact HTTPS
+origin and route, native model, credential grants, and spend envelope. Use a
+fresh workspace and home, no login, inherited sessions, plugins, or updates,
+and restrict the stock client's tools to reading and editing the fixture. The
+client can reach only the approved Gateway route using the scoped Grafana
+bearer. The Gateway alone gets the provider credential and approved Anthropic
+egress. Reuse existing operator credential and spend controls; a numeric profile
+limit or client-side budget flag is not hard spend enforcement. If the approved
+runner cannot enforce all limits, do not run. No public CI, untrusted change,
+scheduled trigger, or binary acquisition path is enabled here.
+
+**Bounds and oracle:** allow one invocation, three foreground exchanges, and no
+resends, retries, or fallback. Reserve capacity before each native attempt,
+including auxiliary requests. Enforce the approved spend ceiling and a wall
+clock deadline that also bounds teardown; end the attempt on violation. The
+fixture is a private randomly seeded file. Through the candidate Messages
+route, observe a completed Read call for that file, its successful matching
+`tool_result` with the marker in the next foreground request, a matching Edit
+call, then the successful Edit continuation and a complete terminal response.
+Normalize only the actual newest tool results, not tool history or stdout. After
+the isolated child has exited normally and stopped writing, verify the exact
+bytes in the seeded file and clean up. The offline checker consumes normalized
+in-memory observations and checks counts and timing, not spend. It rejects a
+replaced file, even with correct bytes. If the pinned client edits by atomic
+replacement, require a trustworthy write observation before accepting it.
+A missing or relocated workspace is not verified cleanup; the trusted runner
+owns outer isolation and teardown. The checker does not attest to observation
+provenance or produce a reportable pass.
+
+**Evidence:** a future trusted report must bind the actual attempt to the
+candidate revision and the UTC verification date. Each row must identify the
+`live-canary` evidence kind, client version and binary digest, host class,
+workflow, route, approved model and settings, invocation, outcome, bounded
+counts, and a typed failure stage when applicable. Keep setup, authentication,
+network, quota, provider availability, model behavior, and demonstrated Gateway
+divergence distinguishable using attributed observations, not status codes
+alone. Unknown attribution stays inconclusive. Retain only allowlisted fields:
+no keys, exact host and local paths, tool IDs or contents, request bodies,
+transcripts, or free-form logs. Non-executed, synthetic, incomplete, or unbound
+runs cannot pass. A preflight diagnostic is not a row in the
+[v1 recorded replay report](#generate-a-shareable-gateway-compatibility-report).
+Neither the preflight nor a future live canary result is admitted to that report
+or the offline preview. Live canaries do not count toward any required gate.
+
 ## Recorded mounted Chat conformance
 
 The `openai-chat` profile checks unary, streaming, and multi-turn Chat through a
