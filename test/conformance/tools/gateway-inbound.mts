@@ -10,7 +10,8 @@ import { chatAlias, chatAPI, chatDrivers, checkBackendBearer, checkChatExchanges
   loadChatCase, loadChatExpectation, type ChatExpectation } from "./gateway-inbound-scenarios.mts";
 import type { Config, TestCase } from "./common.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
-import { attemptResponses, prepareResponsesReplayTLS, responsesAPI, responsesGoModule } from "./gateway-responses-inbound.mts";
+import { attemptResponses, responsesAPI, responsesGoModule } from "./gateway-responses-inbound.mts";
+import { prepareResponsesReplayTLS } from "./gateway-responses-tls.mts";
 import { command } from "./gateway-runtime.mts";
 import { addRowErrors, invokeClient, runMatrix, type Execution } from "./gateway-matrix.mts";
 import { runChatExchanges, verifyChatReferenceVersion, type ChatCapture, type DriverInput } from "./gateway-chat-client.mts";

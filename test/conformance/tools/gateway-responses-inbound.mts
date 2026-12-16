@@ -5,7 +5,7 @@ import type { IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { TLSSocket } from "node:tls";
 import Ajv, { type AnySchema } from "ajv";
-import { Agent } from "undici";
+import type { Agent } from "undici";
 import { stringify } from "yaml";
 import type { Response, ResponseOutputItem, ResponseStreamEvent } from "openai/resources/responses/responses";
 import { loadConfig, parseRequestSnapshots, type Config, type TestCase } from "./common.mts";
@@ -13,7 +13,7 @@ import type { DriverInput } from "./gateway-chat-client.mts";
 import { rowResult, type Identity } from "./gateway-conformance-report.mts";
 import { addRowErrors, invokeClient, type Execution } from "./gateway-matrix.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
-import { command } from "./gateway-runtime.mts";
+import { type prepareResponsesReplayTLS, responsesTLSAgent } from "./gateway-responses-tls.mts";
 import { loadReplayFixture, replayInputFiles, replayRequestErrors, startReplayServer, type ReplayServer, type ReplaySession } from "./replay.mts";
 
 export const responsesAPI = "openai-responses";
@@ -236,14 +236,6 @@ async function refusals(url: string, token: string, request: Body, signal: Abort
   }
 }
 
-export async function prepareResponsesReplayTLS(directory: string, signal?: AbortSignal) {
-  const certificate = join(directory, "responses-replay-cert.pem");
-  const keyFile = join(directory, "responses-replay-key.pem");
-  await command("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=Gateway Responses loopback fixture",
-    "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", keyFile, "-out", certificate], { signal });
-  return { certificate, keyFile, cert: readFileSync(certificate), key: readFileSync(keyFile) };
-}
-
 export async function attemptResponses(
   row: Row, execution: Execution<Stage>, artifact: string,
   options: { binaries: string; gateway: string; tools: string; signal: AbortSignal; driverFile: string; protect: (secret: string) => void;
@@ -308,7 +300,7 @@ export async function attemptResponses(
     const probes: Refusal[] = [];
     evidence.refusals = probes;
     execution.stage = "native-request";
-    const dispatcher = new Agent({ connect: { ca: tls.cert } });
+    const dispatcher = responsesTLSAgent(tls.cert);
     try {
       await refusals(publicURL.href, token, { ...first, model: routeAlias }, signal, dispatcher, probes);
     } catch (error) {

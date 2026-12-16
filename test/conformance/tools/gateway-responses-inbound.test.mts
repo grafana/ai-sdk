@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { Agent } from "undici";
+import { promisify } from "node:util";
 import { loadConfig, parseRequestSnapshots } from "./common.mts";
+import { commandEnvironment } from "./gateway-command.mts";
 import { discoverGatewayInventory, inboundPins, pinnedModule } from "./gateway-conformance.mts";
 import { inboundInventory } from "./gateway-inbound.mts";
 import { discoverMatrix } from "./gateway-matrix.mts";
 import { officialProfileRoot, officialResponseLimit } from "./official-profile.mts";
-import { checkResponsesReplayRequest, observeResponses, prepareResponsesReplayTLS, recordedStructuredValidator, responsesAPI, responsesRows } from "./gateway-responses-inbound.mts";
+import { checkResponsesReplayRequest, observeResponses, recordedStructuredValidator, responsesAPI, responsesRows } from "./gateway-responses-inbound.mts";
+import { prepareResponsesReplayTLS, responsesTLSAgent } from "./gateway-responses-tls.mts";
 import { captureResponsesWire } from "./gateway-responses-wire.mts";
 import { command } from "./gateway-runtime.mts";
 import { loadReplayFixture, replayRequestErrors, startReplayServer } from "./replay.mts";
@@ -66,6 +69,20 @@ test("a real SDK final response is not sufficient if interim or lifecycle eviden
   const session = replay.activate(tc.name, loadReplayFixture(tc));
   try {
     await assert.rejects(nodeTurn(replay.url + "/v1/", "direct-control", request, wrong.certificate), /DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN/);
+    await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", `
+      import assert from "node:assert/strict";
+      import { readFileSync } from "node:fs";
+      import { responsesTLSAgent } from "./gateway-responses-tls.mts";
+      const dispatcher = responsesTLSAgent(readFileSync(process.argv[2]));
+      try {
+        await assert.rejects(fetch(process.argv[1], { dispatcher, redirect: "error" }),
+          error => error.cause?.code === "DEPTH_ZERO_SELF_SIGNED_CERT");
+      } finally {
+        await dispatcher.destroy();
+      }
+    `, replay.url + "/v1/responses", wrong.certificate], {
+      cwd: import.meta.dirname, env: { ...commandEnvironment(), NODE_TLS_REJECT_UNAUTHORIZED: "0" }, signal: t.signal, timeout: 20_000,
+    });
     assert.equal(session.requestCount, 0, "untrusted certificate must not reach native HTTP replay");
     const json = await nodeTurn(replay.url + "/v1/", "direct-control", request, tls.certificate);
     const capture: Parameters<typeof observeResponses>[0] = JSON.parse(json);
@@ -135,7 +152,7 @@ test("native request rejects the caller role and a changed recorded body", async
   const replay = await startReplayServer("openai", undefined, (request, bytes) => {
     checkResponsesReplayRequest(request, bytes, expected, { host: new URL(replay.url).host, credential, caller });
   }, tls);
-  const dispatcher = new Agent({ connect: { ca: tls.cert } });
+  const dispatcher = responsesTLSAgent(tls.cert);
   const fixture = loadReplayFixture(tc);
   try {
     for (const [bearer, request, error] of [

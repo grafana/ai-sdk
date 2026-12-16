@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import OpenAI from "openai";
-import { Agent } from "undici";
 import type { DriverInput } from "./gateway-chat-client.mts";
+import { responsesTLSAgent } from "./gateway-responses-tls.mts";
 import { captureResponsesWire } from "./gateway-responses-wire.mts";
 
 const { baseURL, token, request, certificate } = JSON.parse(readFileSync(0, "utf8")) as DriverInput & { certificate: string };
 const base = new URL(baseURL);
 assert.ok(base.protocol === "https:" && base.hostname === "127.0.0.1" && base.port && !base.username && !base.password &&
   !/[?#]/.test(baseURL) && token.trim(), "Responses driver requires an HTTPS loopback URL and synthetic token");
-const dispatcher = new Agent({ connect: { ca: readFileSync(certificate) } });
+const dispatcher = responsesTLSAgent(readFileSync(certificate));
 try {
   const controller = new AbortController();
   let wire: ReturnType<typeof captureResponsesWire> | undefined;
