@@ -3224,8 +3224,12 @@ func TestBuildParams_ToolMessageLastPartCascade(t *testing.T) {
 
 func convertTools(t *testing.T, v *cacheControlValidator, tools []provider.Tool, defaultEagerInputStreaming bool) ([]sdk.BetaToolUnionParam, []provider.Warning, []string) {
 	t.Helper()
-	params, warnings, betas, err := convertToolsWithStrictTools(v, tools, defaultEagerInputStreaming, true)
+	prepared, warnings, betas, err := convertToolsWithStrictTools(v, tools, defaultEagerInputStreaming, true)
 	require.NoError(t, err)
+	var params []sdk.BetaToolUnionParam
+	for _, tool := range prepared {
+		params = append(params, tool.wire)
+	}
 	return params, warnings, betas
 }
 
