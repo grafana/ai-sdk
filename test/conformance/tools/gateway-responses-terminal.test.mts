@@ -3,7 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import OpenAI from "openai";
+import { Agent } from "undici";
 import { verifyChatReferenceVersion } from "./gateway-chat-client.mts";
 import { loadQuota, replyNative, startTerminalBackend } from "./gateway-responses-terminal-cases.mts";
 import { captureResponsesTermination } from "./gateway-responses-termination-node.mts";
@@ -12,6 +14,79 @@ import { prepareResponsesReplayTLS, responsesTLSAgent } from "./gateway-response
 import { officialClientPin } from "./official-profile.mts";
 
 const root = dirname(import.meta.dirname);
+
+function splitCancellationStream(t: TestContext) {
+  const text = "visible partial output";
+  const delta = { type: "response.output_text.delta", item_id: "msg_split", output_index: 0, content_index: 0, delta: text };
+  const response = { id: "resp_split", object: "response", status: "in_progress", output: [] };
+  const wire = [
+    { type: "response.created", response },
+    { type: "response.in_progress", response },
+    { type: "response.output_item.added", output_index: 0, item: { id: delta.item_id, type: "message", role: "assistant", status: "in_progress", content: [] } },
+    { type: "response.content_part.added", item_id: delta.item_id, output_index: 0, content_index: 0, part: { type: "output_text", text: "", annotations: [] } },
+    delta,
+  ].map((event, sequence_number) => `event: ${event.type}\ndata: ${JSON.stringify({ ...event, sequence_number })}\n\n`).join("");
+  const prefix = Buffer.from(wire.slice(0, -2));
+  const tail = Buffer.from("\n\n");
+  const releaseTail = Promise.withResolvers<void>();
+  const waitingForTail = Promise.withResolvers<AbortSignal>();
+  const watchdog = new AbortController();
+  const dispatcher = new Agent();
+  t.after(() => dispatcher.destroy());
+  t.mock.method(globalThis, "fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const signal = init?.signal;
+    assert.ok(signal, "SDK fetch needs an abort signal");
+    let reads = 0;
+    const headers = { "content-type": "text/event-stream" };
+    const original = new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        signal.addEventListener("abort", () => {
+          controller.error(signal.reason);
+          releaseTail.resolve();
+        }, { once: true });
+      },
+      async pull(controller) {
+        if (++reads === 1) { controller.enqueue(prefix); return; }
+        if (reads === 2) {
+          waitingForTail.resolve(signal);
+          await releaseTail.promise;
+          if (!signal.aborted) controller.enqueue(tail);
+        }
+      },
+    }, { highWaterMark: 0 }), { headers });
+    t.mock.method(original, "clone", () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(prefix);
+        signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+      },
+    }), { headers }));
+    return original;
+  });
+  const capture = captureResponsesTermination({ baseURL: "https://127.0.0.1:1/v1/", token: "fixture", request: { stream: true } }, dispatcher,
+    "cancel", AbortSignal.any([watchdog.signal, t.signal])) as Promise<TerminalCapture>;
+  return { capture, text, wire, releaseTail, waitingForTail, watchdog };
+}
+
+test("Node abort after a split delta retains the exact wire despite a lagging clone", { timeout: 5_000 }, async t => {
+  const { capture, text, wire, releaseTail, waitingForTail, watchdog } = splitCancellationStream(t);
+  const signal = await waitingForTail.promise;
+  assert.equal(signal.aborted, false, "a partial frame must not trigger the caller abort");
+  releaseTail.resolve();
+  const result = await capture;
+  assert.equal(watchdog.signal.aborted, false);
+  assert.equal(signal.aborted, true);
+  assert.equal(result.events.at(-1)?.type, "response.output_text.delta");
+  assert.equal(result.wire, wire);
+  assertInterrupted(result, "openai-node", "cancel", text);
+});
+
+test("Node watchdog on an unfinished delta is not classified as caller abort", { timeout: 5_000 }, async t => {
+  const { capture, waitingForTail, watchdog } = splitCancellationStream(t);
+  const signal = await waitingForTail.promise;
+  assert.equal(signal.aborted, false);
+  watchdog.abort();
+  await assert.rejects(capture, OpenAI.APIUserAbortError);
+});
 
 test("pinned Node SDK quota, interruption and explicit abort controls", { timeout: 12_000 }, async t => {
   verifyChatReferenceVersion(officialClientPin("openai"));

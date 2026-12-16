@@ -6,43 +6,73 @@ import { officialResponseLimit } from "./official-profile.mts";
 
 export type TerminationMode = "observe" | "cancel";
 
+function wireBuffer(response: Response) {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  return {
+    append(chunk: Uint8Array) {
+      size += chunk.byteLength;
+      assert.ok(size <= officialResponseLimit, "Responses wire exceeded capture limit");
+      chunks.push(chunk);
+    },
+    snapshot(wireEnd: "eof" | "interrupted") {
+      return {
+        status: response.status, media: response.headers.get("content-type"), wireEnd,
+        wire: new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size)),
+      };
+    },
+  };
+}
+
 async function readWire(response: Response) {
   assert.ok(response.body, "Responses body missing");
   const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  let wireEnd = "eof";
+  const wire = wireBuffer(response);
   try {
     for (;;) {
       const result = await reader.read().catch(() => null);
-      if (!result) { wireEnd = "interrupted"; break; }
-      if (result.done) break;
-      size += result.value.byteLength;
-      assert.ok(size <= officialResponseLimit, "Responses wire exceeded capture limit");
-      chunks.push(result.value);
+      if (!result) return wire.snapshot("interrupted");
+      if (result.done) return wire.snapshot("eof");
+      wire.append(result.value);
     }
   } finally {
     void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
-  return {
-    status: response.status, media: response.headers.get("content-type"), wireEnd,
-    wire: new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size)),
-  };
+}
+
+function captureBeforeDelivery(response: Response) {
+  assert.ok(response.body, "Responses body missing");
+  const wire = wireBuffer(response);
+  let end: "eof" | "interrupted" = "interrupted";
+  const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      wire.append(chunk);
+      controller.enqueue(chunk);
+    },
+    flush() { end = "eof"; },
+  }));
+  return { response: new Response(body, response), snapshot: () => wire.snapshot(end) };
 }
 
 export async function captureResponsesTermination({ baseURL, token, request }: DriverInput, dispatcher: Agent, mode: TerminationMode, watchdog = AbortSignal.timeout(15_000)) {
   assert.ok(mode === "observe" || mode === "cancel", "unknown Responses termination mode");
   const controller = new AbortController();
-  let wire: ReturnType<typeof readWire> | undefined;
+  let wire: (() => ReturnType<typeof readWire>) | undefined;
   const client = new OpenAI({
     baseURL, apiKey: token, organization: null, project: null, maxRetries: 0, timeout: 15_000,
     fetch: async (input, init) => {
       const options = { ...init, dispatcher, redirect: "error" as const };
       const response = await fetch(input, options);
       assert.equal(wire, undefined, "unexpected second Responses HTTP exchange");
-      wire = readWire(response.clone());
-      void wire.catch(error => controller.abort(error));
+      if (mode === "cancel" && response.ok) {
+        const tapped = captureBeforeDelivery(response);
+        wire = async () => tapped.snapshot();
+        return tapped.response;
+      }
+      const clone = readWire(response.clone());
+      void clone.catch(error => controller.abort(error));
+      wire = () => clone;
       return response;
     },
   });
@@ -52,7 +82,7 @@ export async function captureResponsesTermination({ baseURL, token, request }: D
   let abortTriggered = false;
   stream.on("event", event => events.push(event));
   stream.on("response.output_text.delta", () => {
-    if (mode !== "cancel" || abortTriggered) return;
+    if (mode !== "cancel" || abortTriggered || signal.aborted) return;
     abortTriggered = true;
     controller.abort();
   });
@@ -71,5 +101,5 @@ export async function captureResponsesTermination({ baseURL, token, request }: D
     },
   );
   assert.ok(wire, "Responses SDK did not receive an HTTP response");
-  return { ...await wire, sdk, events, abortTriggered };
+  return { ...await wire(), sdk, events, abortTriggered };
 }
