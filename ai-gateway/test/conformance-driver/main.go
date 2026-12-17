@@ -13,6 +13,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/test/conformance-driver/messages"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/packages/param"
 )
 
 type input struct {
@@ -21,6 +22,7 @@ type input struct {
 	Request          json.RawMessage `json:"request"`
 	ReportFirstEvent bool            `json:"reportFirstEvent"`
 	CaptureWire      bool            `json:"captureWire"`
+	VerbatimHistory  bool            `json:"verbatimHistory"`
 }
 
 type chatRequestMode struct {
@@ -204,7 +206,9 @@ func run() error {
 		return fmt.Errorf("decode driver input: %w", err)
 	}
 	var params openai.ChatCompletionNewParams
-	if err := json.Unmarshal(in.Request, &params); err != nil {
+	if in.VerbatimHistory {
+		param.SetJSON(in.Request, &params)
+	} else if err := json.Unmarshal(in.Request, &params); err != nil {
 		return fmt.Errorf("decode Chat request: %w", err)
 	}
 	var mode chatRequestMode
@@ -223,7 +227,11 @@ func run() error {
 	var result capture
 	switch stream := string(mode.Stream); stream {
 	case "true":
-		result = streamChat(ctx, client, params, firstEventReporter(in.ReportFirstEvent), mode.streamOptions()...)
+		var streamOptions []option.RequestOption
+		if !in.VerbatimHistory {
+			streamOptions = mode.streamOptions()
+		}
+		result = streamChat(ctx, client, params, firstEventReporter(in.ReportFirstEvent), streamOptions...)
 	case "", "false":
 		result = unaryChat(ctx, client, params, stream == "false")
 	default:
