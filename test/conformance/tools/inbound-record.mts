@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import type { RequestListener } from "node:http";
 import { stringify } from "yaml";
@@ -165,46 +165,90 @@ function outputParentIdentity(parent: string) {
   return metadata?.isDirectory() && realpathSync(parent) === parent ? `${metadata.dev}:${metadata.ino}` : undefined;
 }
 
-export function prepareInboundRecording(raw: string, output: string) {
+function verifyGatewayBinaries(directory: string, revision: string) {
+  for (const [name, entrypoint] of [["gateway", "pkg"], ["plugin-host", "test/platformhost/cmd/plugin-host"]]) {
+    const binary = join(directory, name);
+    check(lstatSync(binary, { throwIfNoEntry: false })?.isFile(), `cannot find the Gateway recording binary: ${name}`);
+    let metadata: Set<string>;
+    try {
+      const output = execFileSync("go", ["version", "-m", binary], {
+        encoding: "utf8", env: { PATH: process.env.PATH, GOTOOLCHAIN: "local" }, stdio: ["ignore", "pipe", "pipe"], timeout: 5_000,
+      });
+      metadata = new Set(output.split("\n").map(line => line.trim()));
+    } catch { throw new RecordingError(`cannot inspect the Gateway recording binary: ${name}`); }
+    check(metadata.has(`path\tgithub.com/grafana/ai-sdk/ai-gateway/${entrypoint}`) &&
+      metadata.has(`build\tvcs.revision=${revision}`) && metadata.has("build\tvcs.modified=false") &&
+      (name !== "gateway" || metadata.has("build\t-tags=gatewaytest")), `rebuild ${name} from the clean recording revision with the documented tags`);
+  }
+}
+
+function snapshotGatewayBinaries(directory: string, revision: string) {
+  verifyGatewayBinaries(directory, revision);
+  const snapshot = mkdtempSync(join(tmpdir(), "conformance-recording-bin-"));
+  try {
+    for (const name of ["gateway", "plugin-host"]) {
+      const destination = join(snapshot, name);
+      copyFileSync(join(directory, name), destination);
+      chmodSync(destination, 0o700);
+    }
+    verifyGatewayBinaries(snapshot, revision);
+    return snapshot;
+  } catch (error) {
+    rmSync(snapshot, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+export function prepareInboundRecording(raw: string, output: string, binDir?: string) {
   const cases = loadRecordingCases(raw);
   const requested = resolve(output);
   const parent = dirname(requested);
   check(statSync(parent, { throwIfNoEntry: false })?.isDirectory() && !lstatSync(requested, { throwIfNoEntry: false }),
     "recording output must be a fresh directory with an existing parent");
   const root = join(realpathSync(parent), basename(requested));
-  check(!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(root), "recording output path contains control characters");
+  let binaries: string | undefined;
+  if (cases.some(c => c.mode === "gateway")) {
+    check(binDir && statSync(binDir, { throwIfNoEntry: false })?.isDirectory(), "gateway recording requires --bin-dir or GATEWAY_RECORD_BIN_DIR");
+    binaries = realpathSync(binDir);
+  }
+  check(!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(root) && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(binaries ?? ""),
+    "recording output or binary path contains control characters");
   const identity = outputParentIdentity(dirname(root));
   check(identity, "recording output parent changed during preflight");
   const version = execFileSync("git", ["rev-parse", "HEAD"], {
     cwd: import.meta.dirname, encoding: "utf8", env: { PATH: process.env.PATH },
   }).trim();
   const destinations = cases.map(c => ({ host: nativeHost(c), ...(c.backend.provider === "vertex" ? { oauth: `${oauthHost}/token` } : {}) }));
-  const digest = createHash("sha256").update(JSON.stringify({ version, root, identity, cases, destinations })).digest("hex");
-  const summary = `${approvalSummary(cases)}\nOutput: ${root}\nPlan SHA-256: ${digest}`;
-  return { root, identity, cases, version, digest, summary };
+  const digest = createHash("sha256").update(JSON.stringify({ version, root, identity, cases, destinations, binaries })).digest("hex");
+  const summary = `${approvalSummary(cases)}\nOutput: ${root}${binaries ? `\nGateway binaries: ${binaries}` : ""}\nPlan SHA-256: ${digest}`;
+  return { root, identity, cases, version, digest, summary, binaries };
 }
 
 export async function runInboundRecording(raw: string, output: string, approve: (summary: string) => Promise<boolean>, settings: Settings, approvedPlan?: string) {
-  const { root, identity, cases, version, digest, summary } = prepareInboundRecording(raw, output);
+  const { root, identity, cases, version, digest, summary, binaries } = prepareInboundRecording(raw, output, settings.binaries);
   const parent = dirname(root);
   const verifyOutput = () => {
     check(outputParentIdentity(parent) === identity, "recording output parent changed after preflight");
     check(!lstatSync(root, { throwIfNoEntry: false }), "recording output was created after preflight");
   };
   check(approvedPlan === undefined || approvedPlan === digest, "--approve-plan does not match the screened plan; run --preflight again");
-  check(!cases.some(c => c.mode === "gateway") || (settings.binaries && ["gateway", "plugin-host"].every(binary => existsSync(join(settings.binaries!, binary)))),
-    "gateway recording requires GATEWAY_RECORD_BIN_DIR with gatewaytest and plugin-host binaries");
   for (const api of new Set(cases.map(c => c.api))) clientSDK(api);
   check(!["NODE_DEBUG", "NODE_DEBUG_NATIVE", "SSLKEYLOGFILE", "ANTHROPIC_CUSTOM_HEADERS", "OPENAI_CUSTOM_HEADERS"].some(name => process.env[name]) &&
     ![...process.execArgv, process.env.NODE_OPTIONS ?? ""].some(arg => /--(?:trace-tls|tls-keylog)/.test(arg)),
   "recording does not allow SDK header overrides or transport tracing");
-  const secrets = configuredSecrets(settings.env);
-  screenPublic({ cases, root }, secrets);
-  if (!await approve(summary)) return false;
-  verifyOutput();
-  const credentials = cases.map(c => backendCredentials(c, settings.env, secrets));
+  const snapshot = binaries ? snapshotGatewayBinaries(binaries, version) : undefined;
   const captures: Awaited<ReturnType<typeof acquire>>[] = [];
-  for (const [index, c] of cases.entries()) captures.push(await acquire(c, settings, credentials[index], secrets));
+  const secrets = new Set<string>();
+  try {
+    for (const secret of configuredSecrets(settings.env)) secrets.add(secret);
+    screenPublic({ cases, root, binaries }, secrets);
+    if (!await approve(summary)) return false;
+    verifyOutput();
+    const credentials = cases.map(c => backendCredentials(c, settings.env, secrets));
+    for (const [index, c] of cases.entries()) captures.push(await acquire(c, { ...settings, binaries: snapshot }, credentials[index], secrets));
+  } finally {
+    if (snapshot) rmSync(snapshot, { recursive: true, force: true });
+  }
   const files = captures.map(({ c, native, observations }) => {
     const inputs = native.map(({ framing }, i) => `input-${i + 1}.${framing}`);
     const metadata = { api: c.api, mode: c.mode, backend: c.backend, sdk: clientSDK(c.api), tool: { name: "record-conformance", version },
@@ -233,14 +277,18 @@ export async function runInboundRecording(raw: string, output: string, approve: 
   return true;
 }
 
-export async function recordInbound(path: string, output?: string, preflight?: boolean, approvedPlan?: string) {
+export async function recordInbound(path: string, output?: string, preflight?: boolean, approvedPlan?: string, binDir?: string) {
   try {
     check(output, "inbound recording requires --output");
+    check(binDir === undefined || isAbsolute(binDir), "--bin-dir must be an absolute path");
+    const binaries = binDir ?? process.env.GATEWAY_RECORD_BIN_DIR;
     const raw = readFileSync(path, "utf8");
     if (preflight) {
       check(approvedPlan === undefined, "--preflight cannot be combined with --approve-plan");
-      const { cases, root, summary } = prepareInboundRecording(raw, output);
-      screenPublic({ cases, root }, configuredSecrets(process.env));
+      const plan = prepareInboundRecording(raw, output, binaries);
+      if (plan.binaries) verifyGatewayBinaries(plan.binaries, plan.version);
+      const { cases, root, summary } = plan;
+      screenPublic({ cases, root, binaries: plan.binaries }, configuredSecrets(process.env));
       console.log(summary + "\nPreflight only; no requests sent.");
       return;
     }
@@ -251,7 +299,7 @@ export async function recordInbound(path: string, output?: string, preflight?: b
       const prompt = createInterface({ input: process.stdin, output: process.stdout });
       try { return await prompt.question('Type "record" to approve this run: ') === "record"; }
       finally { prompt.close(); }
-    }, { env: process.env, binaries: process.env.GATEWAY_RECORD_BIN_DIR }, approvedPlan);
+    }, { env: process.env, binaries }, approvedPlan);
     console.log(committed ? "Recording saved." : "Not approved; no requests sent.");
   } catch (error) {
     console.error(error instanceof RecordingError ? error.message : "inbound recording failed; no evidence saved");

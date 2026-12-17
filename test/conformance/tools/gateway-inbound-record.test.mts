@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -242,7 +242,32 @@ test("recording refuses an output parent redirected during capture", async t => 
   assert.deepEqual(readdirSync(join(directory, "moved")), []);
 });
 
-test("mounted Gateway records the backend request separately from the official client", { skip: !process.env.GATEWAY_RECORD_BIN_DIR }, async t => {
+test("Gateway preflight uses the explicit absolute binary directory and rejects a stale build", t => {
+  const directory = output(t);
+  mkdirSync(directory);
+  const cases = join(directory, "cases.json");
+  const raw = JSON.stringify({ cases: [{ ...chat, mode: "gateway", backend: anthropic.backend,
+    turns: [{ request: { ...chat.turns[0].request, model: "conformance" } }] }] });
+  writeFileSync(cases, raw);
+  writeFileSync(join(directory, "gateway"), "test-only witness");
+  writeFileSync(join(directory, "go"), '#!/bin/sh\nprintf "\\tpath\\tgithub.com/grafana/ai-sdk/ai-gateway/pkg\\n\\tbuild\\t-tags=gatewaytest\\n\\tbuild\\tvcs.revision=stale\\n\\tbuild\\tvcs.modified=false\\n"\n', { mode: 0o700 });
+  const destination = join(directory, "capture");
+  assert.notEqual(prepareInboundRecording(raw, destination, directory).digest, prepareInboundRecording(raw, destination, join(directory, "..")).digest);
+  const preflight = (bins: string) => spawnSync(process.execPath, ["--import", "tsx", "record.mts", "--cases", cases,
+    "--output", destination, "--bin-dir", bins, "--preflight"], { cwd: import.meta.dirname, encoding: "utf8", env: {
+    PATH: `${directory}:${process.env.PATH}`, TMPDIR: process.env.TMPDIR, GATEWAY_RECORD_BIN_DIR: "/missing-fallback",
+  } });
+  const relative = preflight("relative");
+  const stale = preflight(directory);
+  assert.ifError(relative.error);
+  assert.ifError(stale.error);
+  assert.equal(relative.status, 1);
+  assert.equal(stale.status, 1);
+  assert.match(relative.stderr, /--bin-dir must be an absolute path/);
+  assert.match(stale.stderr, /rebuild gateway from the clean recording revision/);
+});
+
+test("mounted Gateway captures native requests using the verified binary snapshot", { skip: !process.env.GATEWAY_RECORD_BIN_DIR }, async t => {
   const backend = await fake(t, (path, body, headers) => {
     assert.equal(path, "/v1/messages");
     assert.equal(body.model, "claude-fixture");
@@ -256,8 +281,13 @@ test("mounted Gateway records the backend request separately from the official c
   const r = { ...c, name: "translated-responses", api: "responses", turns: [{ request: {
     model: "conformance", input: "Returns through the mounted Gateway", max_output_tokens: 64, store: false,
   } }] };
-  assert.equal(await runInboundRecording(JSON.stringify({ cases: [c, r] }), root, async () => true,
-    { env, binaries: process.env.GATEWAY_RECORD_BIN_DIR, localTargets: { "api.anthropic.com": backend.url } }), true);
+  const binaries = join(root, "..", "bins");
+  mkdirSync(binaries);
+  for (const binary of ["gateway", "plugin-host"]) copyFileSync(join(process.env.GATEWAY_RECORD_BIN_DIR!, binary), join(binaries, binary));
+  assert.equal(await runInboundRecording(JSON.stringify({ cases: [c, r] }), root, async () => {
+    writeFileSync(join(binaries, "gateway"), "unverified replacement");
+    return true;
+  }, { env, binaries, localTargets: { "api.anthropic.com": backend.url } }), true);
   assert.equal(backend.requests.length, 2);
   assert.equal(JSON.parse(readFileSync(join(root, c.name, "recorded-requests.jsonl"), "utf8")).body, backend.requests[0].bytes);
   const [observed] = JSON.parse(readFileSync(join(root, c.name, "recorded-sdk.json"), "utf8"));

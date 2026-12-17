@@ -440,12 +440,15 @@ Transport interruptions do not qualify.
 `direct` uses the matching provider API. `gateway` mounts a local Gateway,
 uses `conformance` as the client model, and captures its native backend traffic.
 Use a canonical native model ID in `backend.model`; Bedrock also needs `region`,
-and Vertex needs `project` and `location`. For Gateway mode, point
-`GATEWAY_RECORD_BIN_DIR` to the directory containing `gateway` and `plugin-host`.
-Build them from `ai-gateway/` with `go build -tags=gatewaytest -o <path>/gateway ./pkg`
-and `go build -o <path>/plugin-host ./test/platformhost/cmd/plugin-host`.
-The test-only transport trusts the recorder's per-run certificate. Do not
-deploy this build.
+and Vertex needs `project` and `location`. For Gateway mode, pass the same
+absolute `--bin-dir` to preflight and recording, or set
+`GATEWAY_RECORD_BIN_DIR` as a fallback. Build `gateway` and `plugin-host`
+from the clean recording revision in `ai-gateway/` with
+`go build -tags=gatewaytest -o <path>/gateway ./pkg` and
+`go build -o <path>/plugin-host ./test/platformhost/cmd/plugin-host`.
+The recorder verifies and launches private per-run copies of both binaries.
+The test-only transport trusts the recorder's per-run certificate; do not deploy
+this build.
 
 ```bash
 mise run record-conformance -- --cases "$PWD/cases.yaml" --output /path/to/new-capture --preflight
@@ -454,7 +457,8 @@ mise run record-conformance -- --cases "$PWD/cases.yaml" --output /path/to/new-c
 
 Preflight is offline. Obtain authorization for the exact cases, checkout and
 network path before recording. The preflight SHA-256 binds the screened requests
-and continuations, destinations, limits, cost, tool revision and output path.
+and continuations, destinations, limits, cost, tool revision, binary directory
+when applicable, and output path.
 Pass the approved digest unchanged or omit `--approve-plan` and type `record`
 in a terminal. A mismatch fails before credential use or provider I/O. Supply
 `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, explicit AWS access credentials, or
