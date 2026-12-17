@@ -40,6 +40,11 @@ func TestHandler_RecordedStopSequence(t *testing.T) {
 	assert.Equal(t, "END_BOOKMARK", msg.StopSequence)
 }
 
+func TestMatchedStopSequence_EmptyString(t *testing.T) {
+	metadata := provider.ProviderMetadata{"anthropic": json.RawMessage(`{"stopSequence":""}`)}
+	assert.Nil(t, matchedStopSequence(stopReasonStopSequence, metadata, []string{""}))
+}
+
 func TestHandler_StreamStopSequence(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

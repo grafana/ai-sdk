@@ -181,11 +181,11 @@ func matchedStopSequence(reason stopReasonType, metadata provider.ProviderMetada
 	}
 	for _, namespace := range []string{"anthropic", "amazonBedrock"} {
 		var details struct {
-			StopSequence *string `json:"stopSequence"`
+			StopSequence string `json:"stopSequence"`
 		}
 		if raw := metadata[namespace]; len(raw) > 0 && json.Unmarshal(raw, &details) == nil &&
-			details.StopSequence != nil && slices.Contains(requested, *details.StopSequence) {
-			return details.StopSequence
+			details.StopSequence != "" && slices.Contains(requested, details.StopSequence) {
+			return &details.StopSequence
 		}
 	}
 	return nil

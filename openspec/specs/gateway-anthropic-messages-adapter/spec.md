@@ -263,7 +263,7 @@ catalog model ID, a generated message ID when the provider supplies none,
 a stop reason and provider-reported usage. Reasoning content SHALL be omitted.
 Unary responses and terminal stream deltas SHALL report `stop_sequence` only
 when the mapped reason is `stop_sequence` and the provider reports an exact
-match to a stop sequence from the current request. Otherwise the field SHALL be
+match to a nonempty stop sequence from the current request. Otherwise the field SHALL be
 null; the adapter SHALL NOT infer a match.
 Stop reasons SHALL map: a tool-call finish to `tool_use`, a length finish to
 `max_tokens`, a content-filter finish to `refusal`, a stop finish carrying the provider reason `pause_turn` or
