@@ -431,7 +431,10 @@ describe("Anthropic Messages adapter", () => {
         for (const streaming of [false, true]) {
           const response: Response = await fetch(`${gateway.baseURL}/v1/messages`, {
             method: "POST", headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
-            body: JSON.stringify({ model: "compatible", max_tokens: 64, stream: streaming, messages: [{ role: "user", content: refusal ? "refuse" : "weather" }] }),
+            body: JSON.stringify({
+              model: "compatible", max_tokens: 64, stream: streaming, messages: [{ role: "user", content: refusal ? "refuse" : "weather" }],
+              ...(!refusal && { tools: [{ name: "weather", input_schema: { type: "object", properties: { city: { type: "string" } } } }] }),
+            }),
             signal: AbortSignal.timeout(15_000),
           });
           assert.equal(response.status, 200);
