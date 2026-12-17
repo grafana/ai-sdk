@@ -26,7 +26,10 @@ const (
 )
 
 var namePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
-var errRequest = errors.New("chat completions: invalid request")
+var (
+	errRequest      = errors.New("chat completions: invalid request")
+	errStoreEnabled = errors.New("chat completions: store must be false")
+)
 
 type request struct {
 	Model               string                    `json:"model"`
@@ -117,7 +120,10 @@ func mapRequest(data []byte) (mappedRequest, error) {
 	if decodeChatJSON(data, &r.request) != nil || len(r.Model) == 0 || len(r.Model) > 256 || len(r.Messages) == 0 || len(r.Messages) > 1024 || len(r.Tools) > 128 {
 		return r, errRequest
 	}
-	if (r.N != nil && *r.N != 1) || boolValue(r.Store) || (r.StreamOptions != nil && !boolValue(r.Stream)) {
+	if boolValue(r.Store) {
+		return r, errStoreEnabled
+	}
+	if (r.N != nil && *r.N != 1) || (r.StreamOptions != nil && !boolValue(r.Stream)) {
 		return r, errRequest
 	}
 	if r.MaxTokens != nil && r.MaxCompletionTokens != nil {

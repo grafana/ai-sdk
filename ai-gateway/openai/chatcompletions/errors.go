@@ -9,16 +9,16 @@ import (
 )
 
 type apiError struct {
-	Message string `json:"message"`
-	Type    string `json:"type"`
-	Param   any    `json:"param"`
-	Code    string `json:"code"`
+	Message string  `json:"message"`
+	Type    string  `json:"type"`
+	Param   *string `json:"param"`
+	Code    string  `json:"code"`
 }
 type errorEnvelope struct {
 	Error apiError `json:"error"`
 }
 
-func errorBody(status int) []byte {
+func errorBody(status int, param *string) []byte {
 	code, typ, message := "internal_error", "server_error", "internal error"
 	switch status {
 	case 400:
@@ -48,7 +48,7 @@ func errorBody(status int) []byte {
 	case 504:
 		code, message = "timeout", "request timed out"
 	}
-	b, _ := json.Marshal(errorEnvelope{apiError{message, typ, nil, code}})
+	b, _ := json.Marshal(errorEnvelope{apiError{message, typ, param, code}})
 	return b
 }
 
@@ -59,9 +59,13 @@ func WriteError(w http.ResponseWriter, status int) {
 	default:
 		status = 500
 	}
+	writeError(w, status, nil)
+}
+
+func writeError(w http.ResponseWriter, status int, param *string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_, _ = w.Write(errorBody(status))
+	_, _ = w.Write(errorBody(status, param))
 }
 
 func categoryStatus(category execution.Category) int {

@@ -57,7 +57,11 @@ func TestHandler_RejectsUnsupportedRequestBeforeSelection(t *testing.T) {
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, req)
 			assert.Equal(t, http.StatusBadRequest, w.Code)
-			assert.JSONEq(t, `{"error":{"message":"invalid or unsupported request","type":"invalid_request_error","param":null,"code":"invalid_request"}}`, w.Body.String())
+			param := `null`
+			if tc.name == "storage" {
+				param = `"store"`
+			}
+			assert.JSONEq(t, fmt.Sprintf(`{"error":{"message":"invalid or unsupported request","type":"invalid_request_error","param":%s,"code":"invalid_request"}}`, param), w.Body.String())
 		})
 	}
 }

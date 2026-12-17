@@ -96,7 +96,8 @@ Caller values, including explicit zero, take precedence. Enabled
 [tenant defaults](gateway-stack-defaults.md) fill omitted or null settings and
 prepend default instructions only if the caller supplied no system message.
 An explicit valid stop sequence wins; an empty stop list is not accepted on
-Chat. The adapter applies Chat-specific defaults such as `store: false` and
+Chat. An explicit `store: true` returns a `400` with `param: "store"`. The
+adapter applies Chat-specific defaults such as `store: false` and
 omitted function strictness separately to each native fallback candidate,
 without overwriting the resolved prompt or settings. These Chat defaults do
 not change ProviderWire requests. [Operator Bedrock routes](../../ai-gateway/README.md#configure-an-operator-bedrock-model)

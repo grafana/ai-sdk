@@ -20,9 +20,12 @@ Mapping SHALL enforce collection, byte and numeric bounds and relationships
 across fields and messages using the same decoded values.
 
 #### Scenario: Unsupported request feature
-- **WHEN** an otherwise valid text request enables storage or includes a field
-  for an unsupported feature
+- **WHEN** an otherwise valid text request includes a field for an unsupported feature
 - **THEN** the adapter rejects the request before model resolution.
+
+#### Scenario: Chat caller enables response storage
+- **WHEN** a Chat Completions request explicitly sets `store: true`
+- **THEN** the adapter returns a Chat Completions `400` error with `param: "store"` before model resolution, regardless of credential source.
 
 #### Scenario: Function continuation
 - **WHEN** history contains an assistant function call followed by its matching

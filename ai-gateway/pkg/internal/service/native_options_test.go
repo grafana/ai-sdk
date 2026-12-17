@@ -198,15 +198,6 @@ func TestNativeOptions_ConsumedRequests(t *testing.T) {
 					},
 				},
 				{
-					name: "openai stored compaction item reference", backend: "openai",
-					body: `{"providerOptions":{"openai":{"store":true}},"prompt":[{"role":"assistant","content":[{"type":"custom","kind":"openai.compaction","providerOptions":{"openai":{"itemId":"cmp_1","encryptedContent":"ENC"}}}]},{"role":"user","content":[{"type":"text","text":"continue"}]}]}`,
-					check: func(t *testing.T, body map[string]any) {
-						input := body["input"].([]any)
-						require.Len(t, input, 2)
-						assert.Equal(t, map[string]any{"type": "item_reference", "id": "cmp_1"}, input[0])
-					},
-				},
-				{
 					name: "compatible skips custom history", backend: "openai-compatible",
 					body: `{"prompt":[{"role":"user","content":[{"type":"text","text":"hi"}]},{"role":"assistant","content":[{"type":"text","text":"answer"},{"type":"custom","kind":"openai.compaction","providerOptions":{"openai":{"itemId":"cmp_1","encryptedContent":"ENC"}}},{"type":"custom","kind":"anthropic.fallback","providerOptions":{"anthropic":{"type":"fallback"}}}]},{"role":"user","content":[{"type":"text","text":"next"}]}]}`,
 					check: func(t *testing.T, body map[string]any) {
@@ -290,6 +281,7 @@ func TestNativeOptions_BypassAndOrdinaryControls(t *testing.T) {
 				{"inert MCP result metadata", "anthropic", `{"prompt":[{"role":"assistant","content":[{"type":"tool-result","toolCallId":"call","toolName":"lookup","output":{"type":"json","value":{}},"providerOptions":{"anthropic":{"type":"mcp-tool-use","serverName":"server"}}}]}]}`, false, nil},
 				{"noop execution", "anthropic", `{"prompt":[],"providerOptions":{"anthropic":{"mcpServers":[],"container":null,"fallbacks":null,"mcp_servers":[{"ordinary":true}]}}}`, false, nil},
 				{"compaction", "anthropic", `{"prompt":[{"role":"assistant","content":[{"type":"text","text":"summary","providerOptions":{"anthropic":{"type":"compaction"}}}]}]}`, false, nil},
+				{"openai stored compaction refused", "openai", `{"providerOptions":{"openai":{"store":true}},"prompt":[{"role":"assistant","content":[{"type":"custom","kind":"openai.compaction","providerOptions":{"openai":{"itemId":"cmp_1","encryptedContent":"ENC"}}}]},{"role":"user","content":[{"type":"text","text":"continue"}]}]}`, true, nil},
 				{"irrelevant namespace", "anthropic", `{"prompt":[],"providerOptions":{"openaiCompatible":{"role":"tool","model":"ignored","content":[]}}}`, false, nil},
 				{"model", "openai-compatible", `{"prompt":[],"providerOptions":{"my-vllm":{"model":"other"}}}`, true, nil},
 				{"camel model", "openai-compatible", `{"prompt":[],"providerOptions":{"myVllm":{"model":"other"}}}`, true, nil},

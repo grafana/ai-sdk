@@ -211,6 +211,8 @@ func requestFailureMessage(reason requestFailureReason) string {
 		return "reserved provider option namespace"
 	case policyProtectedCallHeader:
 		return "protected call header"
+	case responseStorage:
+		return "store must be false"
 	case routingControls:
 		return "providerOptions.gateway models, order and only must be arrays of nonempty strings; conditional models entries are unsupported"
 	case routingNoCandidates:
@@ -234,6 +236,10 @@ func encodeHTTPError(value safeError, metadata provider.ProviderMetadata) (int, 
 	}
 	definition := definitionForError(value)
 	response := errorResponse{Error: definition.fields(), Metadata: metadata}
+	if value.reason == responseStorage {
+		param := "store"
+		response.Error.Param = &param
+	}
 	body, err := json.Marshal(response)
 	if err != nil {
 		response.Metadata = nil

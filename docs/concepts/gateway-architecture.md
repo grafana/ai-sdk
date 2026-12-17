@@ -286,6 +286,13 @@ Responses API, as a subset that requires `store: false` and keeps no response
 state. An outbound Responses provider does not establish Codex support; that
 client needs its own end-to-end evidence.
 
+With operator-configured OpenAI or Bedrock Mantle credentials, the Gateway
+sends `store: false` to the Responses backend regardless of the inbound
+adapter. ProviderWire rejects `providerOptions.openai.store: true` for those
+calls. Send the conversation history instead of relying on provider-stored
+response state. This policy does not change ProviderWire behavior for BYOK or
+saved stack catalog credentials.
+
 ## Follow one request
 
 Imagine `assistant` has an Anthropic primary and an OpenAI backup. The catalog

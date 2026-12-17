@@ -25,7 +25,25 @@ Startup provider-instance and candidate-policy configuration, secret resolution,
 - **THEN** BYOK admission SHALL be decided without that policy, under the BYOK rules of gateway-anthropic-skills
 
 ### Requirement: OpenAI Responses provider configuration
-The Gateway command model configuration SHALL accept `providers.<name>` instances with `type: openai`. Each instance SHALL require a non-empty `apiKeyEnv` and SHALL accept an optional `baseURL`. When `baseURL` is empty, OpenAI Responses models SHALL use `https://api.openai.com/v1`. A non-empty `baseURL` SHALL pass the existing credential-free endpoint validation and use HTTPS in every deployment mode.
+The Gateway SHALL support `providers.<name>` instances with `type: openai`, a non-empty `apiKeyEnv`, and an optional `baseURL` (default `https://api.openai.com/v1`). A non-empty `baseURL` SHALL pass credential-free endpoint validation and use HTTPS in all modes. The Gateway SHALL send `store: false` on operator-configured OpenAI and Bedrock Mantle Responses attempts across all inbound adapters.
+
+#### Scenario: Configured Responses request does not enable storage
+- **WHEN** a unary or streaming call using operator-configured access reaches an OpenAI or Bedrock Mantle Responses model with `store` omitted or set to `false`, directly or as a fallback
+- **THEN** the outgoing provider request SHALL explicitly contain `store: false`.
+
+#### Scenario: ProviderWire caller explicitly enables storage
+- **WHEN** a ProviderWire caller sets `providerOptions.openai.store: true`
+- **THEN** configured-account access SHALL reject the request before provider I/O with `400` and `param: "store"`
+- **AND** BYOK and saved stack catalog access SHALL keep forwarding the caller's option to OpenAI unchanged.
+
+#### Scenario: Standalone provider calls
+- **WHEN** an application calls the OpenAI or Bedrock Mantle provider directly through the SDK rather than through the Gateway
+- **THEN** the Gateway's storage policy SHALL NOT apply.
+
+#### Scenario: Inbound adapter is stateless
+- **WHEN** a caller uses the OpenAI-compatible `/v1/responses` adapter
+- **THEN** the adapter SHALL continue to require explicit `store: false` for every credential source because it supports stateless continuation, not replay by reference
+- **AND** Chat Completions SHALL continue to refuse `store: true`, and Anthropic Messages SHALL NOT introduce a storage field.
 
 #### Scenario: OpenAI provider without a base URL
 - **WHEN** a `type: openai` provider sets `apiKeyEnv` but no `baseURL`
