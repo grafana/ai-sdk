@@ -29,6 +29,7 @@ const firstEventTimeoutMs = 5_000;
 const missingMessagesStopSequence = {
   scenario: "anthropic/recorded/messages-stop-sequence",
   name: "messages-unary-matched-stop-sequence-missing",
+  fixPR: 1300,
   difference: 'exchanges[0].result.stop_sequence: observed null; expected "END_BOOKMARK"',
 };
 export interface InboundRow extends Identity {
@@ -318,12 +319,14 @@ export async function runInbound(
               addRowErrors(execution, "response-schema", chatSchemaErrors(turn, !recording.fixture.unary).map(error => `${prefix}: ${error}`));
             } catch (error) {
               addRowErrors(execution, "response-schema", [`${prefix}: ${error}`]);
+            } finally {
+              if (turn && typeof turn === "object" && "wire" in turn) delete turn.wire;
             }
           }
         }
         if (observed !== undefined && directCapture !== undefined) {
           try {
-            const differences = sdkResultDifferences(observed, directCapture, prepared.api);
+            const differences = sdkResultDifferences(observed, directCapture, prepared.api, driver.endsWith("-go"));
             if (tc.name === missingMessagesStopSequence.scenario) {
               const index = differences.indexOf(missingMessagesStopSequence.difference);
               if (index < 0) differences.push(`expected failure did not reproduce: ${missingMessagesStopSequence.name}`);

@@ -21,6 +21,8 @@ test("Chat validates every SSE data event and requires the terminating sentinel"
   const mime = "text/event-stream; charset=utf-8";
   assert.deepEqual(chatSchemaErrors(capture(body, mime), true), []);
   const values = officialStreamValues(body);
+  const multiline = values.map(value => `data:{\r\ndata:${JSON.stringify(value).slice(1)}\r\n\r\n`).join("");
+  assert.deepEqual(chatSchemaErrors(capture(multiline + "data:[DONE]\r\n\r\n", mime), true), []);
   Object.assign(values[1] as object, { created: "invalid" });
   Object.assign(values[2] as object, { object: "invalid" });
   const sse = values.map(value => `data: ${JSON.stringify(value)}\n\n`).join("");
@@ -28,6 +30,7 @@ test("Chat validates every SSE data event and requires the terminating sentinel"
     "event[1]/created: must be integer", "event[2]/object: must be equal to constant",
   ]);
   assert.throws(() => chatSchemaErrors(capture(sse + done + "data: {}\n\n", mime), true), /terminal Chat SSE sentinel/);
+  assert.throws(() => chatSchemaErrors(capture(sse + done.trimEnd() + "\n", mime), true), /terminal Chat SSE sentinel/);
   assert.throws(() => chatSchemaErrors(capture(body, "application/json"), true), /media type/);
 });
 
@@ -40,5 +43,8 @@ test("Chat validates unary results and documented JSON errors", () => {
   assert.deepEqual(chatSchemaErrors(capture(JSON.stringify(value), mime), false), [
     "response/choices/0: must have required property 'message'",
   ]);
-  assert.deepEqual(chatSchemaErrors(capture("{}", mime, 400), false), ["HTTP 400: must have required property 'error'"]);
+  for (const status of [400, 429, 503]) {
+    assert.deepEqual(chatSchemaErrors(capture("{}", mime, status), false), [`HTTP ${status}: must have required property 'error'`]);
+  }
+  assert.throws(() => chatSchemaErrors(capture(body, mime, 201), false), /unexpected successful Chat response status/);
 });

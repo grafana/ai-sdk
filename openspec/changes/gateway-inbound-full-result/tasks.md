@@ -7,5 +7,5 @@
 
 ## 2. Verification
 
-- [ ] Confirm schema and comparison regression tests and offline replay results.
-- [ ] Resolve observed differences or record explicitly approved intended deviations.
+- [x] Confirm schema and comparison regression tests and offline replay results.
+- [x] Record the approved intended differences and isolate the named unary stop-sequence failure.

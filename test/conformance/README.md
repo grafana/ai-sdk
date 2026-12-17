@@ -405,8 +405,8 @@ Chat Completions intended differences:
 
 | Field or event | Reason |
 | --- | --- |
-| `service_tier`, `system_fingerprint`, per-event `obfuscation` | Backend routing, fingerprint and random stream padding are not exposed. |
-| Zero audio, accepted and rejected prediction token details | Gateway omits zero counts for unsupported features. |
+| `service_tier`, `system_fingerprint`, per-event `obfuscation` | Backend routing, fingerprint and random stream padding are not exposed. The Go accumulator represents absent strings as empty. |
+| Zero audio, accepted and rejected prediction token details | Gateway omits zero counts for unsupported features. The Go accumulator serializes omitted counters as zero. |
 | Empty/null opening `content`, null opening `refusal` | The opening chunk omits these empty values. |
 | Unary `refusal: null` and `annotations: []` | The unary response omits these empty values. |
 | `grafana.warnings` | Gateway adds its own provider-option deprecation warning. |
@@ -425,8 +425,8 @@ Messages intended differences:
 | Content block fragments, including empty `input_json_delta` | Compare merged deltas and their order, not chunk boundaries. |
 
 The unary `messages-stop-sequence` case records a named expected failure for
-its missing matched `stop_sequence`. A different failure or an unexpected pass
-fails the row.
+its missing matched `stop_sequence` (the [fix is tracked in #1300](https://github.com/grafana/ai-sdk/pull/1300)).
+A different failure or an unexpected pass fails the row.
 
 Chat Completions checks the raw mounted JSON body and every SSE data event using
 the [pinned OpenAI OpenAPI schemas](tools/schemas/README.md), independently of

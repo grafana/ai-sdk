@@ -258,12 +258,12 @@ export async function captureChat({ baseURL, token, request, full, captureWire }
       return result;
     }
     const params = { ...request, model, messages, stream: true as const };
-    const fullStream = sdk && client.chat.completions.stream(params, { signal: invocation });
+    const fullStream = sdk && client.chat.completions.stream(params, { signal: invocation })
+      .on("chunk", chunk => sdk.events.push(structuredClone(chunk)));
     const stream = fullStream ?? await client.chat.completions.create(params, { signal: invocation });
     for await (const chunk of stream) {
       firstEvent?.();
       firstEvent = undefined;
-      sdk?.events.push(chunk);
       if (result.usage.length) throw new Error("Chat data followed terminal usage");
       if (!result.id) Object.assign(result, { id: chunk.id, model: chunk.model, created: chunk.created });
       if (chunk.id !== result.id || chunk.model !== result.model || chunk.created !== result.created) throw new Error("Chat response identity changed within a stream");
