@@ -443,7 +443,9 @@ turn does not skip later turns. The probes also check stable request settings
 and representative history forms against the published Chat request schema or
 pinned Anthropic SDK request types. They assert the translated native request
 or rejection before provider execution, not whether replayed output satisfies a
-modified request. No probe records or rewrites a provider response.
+modified request. They reuse genuine recordings with matching unary or streaming
+framing and check that accepted streams finish without an error. No probe records
+or rewrites a provider response.
 
 | Intended request rejection | Reason |
 | --- | --- |

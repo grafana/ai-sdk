@@ -3,6 +3,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import type { RequestSnapshot } from "./common.mts";
 import { checkPublishedChatRequest } from "./gateway-chat-schema.mts";
+import { officialStreamValues } from "./official-profile.mts";
 
 const object = z.custom<Record<string, unknown>>(value => !!value && typeof value === "object" && !Array.isArray(value));
 const history = z.array(object);
@@ -136,6 +137,15 @@ type FieldExpectation = { rejected: true; issue: number } | { rejected: true; re
   { rejected: false; native: Request; issue?: number; requestOnly?: true };
 
 export type ProbeResponse = { status: number; errorBody?: unknown };
+
+export function checkProbeStreamTermination(api: API, contentType: string | null, body: Buffer) {
+  assert.match(contentType ?? "", /^text\/event-stream(?:;|$)/, "expected an SSE response for the streaming field probe");
+  const events = officialStreamValues(body, api === "chat" ? "done" : "message_stop");
+  assert.ok(events.every(event => {
+    const value = object.parse(event);
+    return value.type !== "error" && !Object.hasOwn(value, "error");
+  }), "streaming field probe returned an error event");
+}
 
 export function checkRejectedProbe(api: API, response: ProbeResponse, nativeRequests: number) {
   assert.equal(response.status, 400, "expected rejection before native replay");

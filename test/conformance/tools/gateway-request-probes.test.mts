@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkFieldProbe, nativeFieldRequests, roundTripHistory } from "./gateway-request-probes.mts";
+import { checkFieldProbe, checkProbeStreamTermination, nativeFieldRequests, roundTripHistory } from "./gateway-request-probes.mts";
 
 const request = (messages: unknown[]) => ({ method: "POST", path: "/v1/chat/completions", headers: {}, body: { model: "native", messages } });
 
@@ -38,6 +38,16 @@ test("request probes reject changed outcomes for named failures", () => {
   assert.throws(() => checkFieldProbe("messages", dropped.expectation, { status: 200 }, [
     { ...observed, body: { ...observed.body, cache_control: dropped.request.cache_control } },
   ]), /native field mapping differs/);
+});
+
+test("a streaming probe cannot pass with a 200 error stream or no terminator", () => {
+  const valid = Buffer.from('data: {"choices":[]}\n\ndata: [DONE]\n\n');
+  assert.doesNotThrow(() => checkProbeStreamTermination("chat", "text/event-stream", valid));
+  assert.throws(() => checkProbeStreamTermination("chat", "text/event-stream", Buffer.from('data: {"choices":[]}\n\n')), /terminal Chat/);
+  assert.throws(() => checkProbeStreamTermination("chat", "text/event-stream", Buffer.from('data: {"error":{}}\n\ndata: [DONE]\n\n')), /error event/);
+  const messages = Buffer.from('event: message_start\ndata: {"type":"message_start"}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n');
+  assert.doesNotThrow(() => checkProbeStreamTermination("messages", "text/event-stream", messages));
+  assert.throws(() => checkProbeStreamTermination("messages", "application/json", messages), /expected an SSE response/);
 });
 
 test("a native field probe does not compare the replay response", () => {
