@@ -61,7 +61,7 @@ func checkProviderWire(t *testing.T, server *httptest.Server, g golden, calls <-
 	req.Header.Set(wire.HeaderStreaming, "true")
 	res, err := server.Client().Do(req)
 	require.NoError(t, err)
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	data, err := io.ReadAll(res.Body)
 	require.NoError(t, err)
 	if g.setup != nil {

@@ -25,7 +25,7 @@ func checkMessages(t *testing.T, server *httptest.Server, g golden, _ <-chan pro
 	httpClient, captured := captureClient(server)
 	client := anthropic.NewClient(option.WithoutEnvironmentDefaults(), option.WithAPIKey("test"), option.WithBaseURL(server.URL), option.WithHTTPClient(httpClient), option.WithMaxRetries(0))
 	stream := client.Messages.NewStreaming(t.Context(), anthropic.MessageNewParams{}, option.WithRequestBody("application/json", body))
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 
 	var message anthropic.Message
 	var open []bool

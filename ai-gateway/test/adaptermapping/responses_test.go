@@ -32,7 +32,7 @@ func checkResponses(t *testing.T, server *httptest.Server, g golden, _ <-chan pr
 	httpClient, captured := captureClient(server)
 	client := openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL+"/v1/"), option.WithHTTPClient(httpClient), option.WithMaxRetries(0))
 	stream := client.Responses.NewStreaming(t.Context(), responses.ResponseNewParams{}, option.WithRequestBody("application/json", body))
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 
 	var responseID string
 	var terminal *responses.Response

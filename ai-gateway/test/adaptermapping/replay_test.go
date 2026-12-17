@@ -52,7 +52,7 @@ func readGoldens(t *testing.T, path string) []golden {
 	t.Helper()
 	f, err := os.Open(path)
 	require.NoError(t, err)
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var config struct {
 		ProviderTools map[string]struct{} `yaml:"providerTools"`
 	}
@@ -235,9 +235,10 @@ func (c *wireCapture) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer res.Body.Close()
 	c.status = res.StatusCode
-	if c.body, err = io.ReadAll(res.Body); err != nil {
+	c.body, err = io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if err != nil {
 		return nil, err
 	}
 	res.Body = io.NopCloser(bytes.NewReader(c.body))

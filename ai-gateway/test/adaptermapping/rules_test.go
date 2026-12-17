@@ -104,7 +104,7 @@ func expectedNative(t *testing.T, api string, g golden) nativePlan {
 		switch p.Type {
 		case provider.PartStreamStart, provider.PartResponseMeta:
 		case provider.PartCustom:
-			if p.Kind != "anthropic.message_start" && !(api == "messages" && p.Kind == "anthropic.fallback") {
+			if p.Kind != "anthropic.message_start" && (api != "messages" || p.Kind != "anthropic.fallback") {
 				return fail(unsupportedOutput, "unsupported provider custom output: "+p.Kind)
 			}
 		case provider.PartReasoningStart:
@@ -165,7 +165,7 @@ func expectedNative(t *testing.T, api string, g golden) nativePlan {
 			}
 			call := callValue{p.ToolCallID, p.ToolName, args}
 			if index, ok := calls[p.ToolCallID]; ok {
-				if deltas := toolDeltas[p.ToolCallID]; deltas != args && !(deltas == "" && args == "{}") {
+				if deltas := toolDeltas[p.ToolCallID]; deltas != args && (deltas != "" || args != "{}") {
 					return fail(unsupportedOutput, "client function arguments contradict streamed deltas")
 				}
 				plan.blocks[index].Call = call
