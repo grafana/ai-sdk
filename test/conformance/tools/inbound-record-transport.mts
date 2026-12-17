@@ -81,6 +81,43 @@ async function readBytes(message: IncomingMessage, limit: number) {
   return Buffer.concat(chunks, length);
 }
 
+const diagnosticMedia = new Set([
+  "application/json", "application/problem+json", "application/octet-stream", "application/vnd.amazon.eventstream", "text/event-stream", "text/html", "text/plain",
+]);
+const diagnosticEncodings = new Set(["identity", "gzip", "deflate", "br", "zstd", "compress", "x-gzip"]);
+const diagnosticErrors = new Set([
+  "invalid_request_error", "authentication_error", "permission_error", "not_found_error", "request_too_large", "rate_limit_error", "api_error", "overloaded_error", "server_error",
+  "invalid_parameter", "unknown_parameter", "unsupported_parameter", "unsupported_value", "invalid_value", "invalid_type", "missing_required_parameter",
+  "model_not_found", "model_not_supported", "model_not_available", "invalid_api_key", "insufficient_quota", "rate_limit_exceeded", "context_length_exceeded", "permission_denied",
+]);
+
+function safeFact(value: unknown, allowed: ReadonlySet<string>, secrets: Set<string>) {
+  if (typeof value !== "string" || !allowed.has(value)) return undefined;
+  try { screenPublic(value, secrets); return value; }
+  catch { return undefined; }
+}
+
+async function responseMismatch(response: IncomingMessage, status: number, media: string | undefined, encoding: string,
+  expectedStatus: number, expectedMedia: string, secrets: Set<string>) {
+  const actualMedia = safeFact(media?.toLowerCase(), diagnosticMedia, secrets) ?? "unreported";
+  const actualEncoding = safeFact(encoding.toLowerCase(), diagnosticEncodings, secrets) ?? "unreported";
+  const facts: string[] = [];
+  const deadline = setTimeout(() => response.destroy(), 2_000);
+  try {
+    if (encoding === "identity") {
+      const json: unknown = JSON.parse(utf8.decode(await readBytes(response, 16 * 1024)));
+      const error = (json as { error?: Record<string, unknown> } | null)?.error;
+      for (const field of ["type", "code"]) {
+        const value = safeFact(error?.[field], diagnosticErrors, secrets);
+        if (value) facts.push(`error ${field} ${value}`);
+      }
+    }
+  } catch { facts.length = 0; }
+  finally { clearTimeout(deadline); response.destroy(); }
+  const detail = facts.length ? `; ${facts.join(", ")}` : "";
+  return new RecordingError(`native HTTP mismatch: status ${status} (expected ${expectedStatus}); media ${actualMedia} (expected ${expectedMedia}); encoding ${actualEncoding} (expected identity)${detail}`);
+}
+
 function endToEnd(headers: IncomingHttpHeaders) {
   const { connection, ...rest } = headers;
   for (const key of [...connection?.toLowerCase().split(/\s*,\s*/) ?? [], "keep-alive", "transfer-encoding", "upgrade", "te", "trailer",
@@ -199,12 +236,12 @@ export function startTap(c: RecordingCase, target: URL, token: string, credentia
     const upstream = await send(target, path, headers, bytes, signal);
     const status = upstream.statusCode ?? 0;
     const http = { status, headers: selectHeaders(upstream.headers, replayHeaderAllowed) };
-    const framing = status >= 400 || turn.request.stream !== true ? "json" : provider === "bedrock" ? "eventstream" : "sse";
+    const framing = turn.status >= 400 || turn.request.stream !== true ? "json" : provider === "bedrock" ? "eventstream" : "sse";
     const expectedMedia = framing === "sse" ? "text/event-stream" : framing === "eventstream" ? "application/vnd.amazon.eventstream" : "application/json";
-    if (status !== turn.status || http.headers["content-type"]?.split(";", 1)[0]?.trim() !== expectedMedia ||
-        (upstream.headers["content-encoding"] ?? "identity") !== "identity") {
-      upstream.destroy();
-      check(false, "native HTTP status, media type or encoding differs from approval");
+    const media = http.headers["content-type"]?.split(";", 1)[0]?.trim();
+    const encoding = upstream.headers["content-encoding"] ?? "identity";
+    if (status !== turn.status || media !== expectedMedia || encoding !== "identity") {
+      throw await responseMismatch(upstream, status, media, encoding, turn.status, expectedMedia, secrets);
     }
     const exchange = { bytes: await readBytes(upstream, responseLimit), framing, http, request } as const;
     screenExchange(c, exchange, turn.streamError, secrets);

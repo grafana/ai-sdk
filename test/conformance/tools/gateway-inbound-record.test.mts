@@ -27,7 +27,7 @@ function output(t: TestContext) {
   return join(dir, "capture");
 }
 
-function fake(t: TestContext, reply: (path: string, body: any, headers: import("node:http").IncomingHttpHeaders, bytes: string) => { body: string | Buffer; status?: number; media?: string; delayedEOF?: boolean }) {
+function fake(t: TestContext, reply: (path: string, body: any, headers: import("node:http").IncomingHttpHeaders, bytes: string) => { body: string | Buffer; status?: number; media?: string; encoding?: string; delayedEOF?: boolean }) {
   const requests: { path: string; body: any; bytes: string }[] = [];
   const back = listenLocal((req, res) => {
     req.setEncoding("utf8");
@@ -39,7 +39,8 @@ function fake(t: TestContext, reply: (path: string, body: any, headers: import("
         const body = path === "/token" ? Object.fromEntries(new URLSearchParams(bytes)) : JSON.parse(bytes);
         requests.push({ path, body, bytes });
         const wire = reply(path, body, req.headers, bytes);
-        res.writeHead(wire.status ?? 200, { "content-type": wire.media ?? "application/json", "x-request-id": "fixture-request", "set-cookie": "not-evidence=1" });
+        res.writeHead(wire.status ?? 200, { "content-type": wire.media ?? "application/json", "x-request-id": "fixture-request", "set-cookie": "not-evidence=1",
+          ...(wire.encoding ? { "content-encoding": wire.encoding } : {}) });
         if (wire.delayedEOF) {
           res.write(wire.body);
           setTimeout(() => res.end(), 25);
@@ -209,6 +210,30 @@ test("transport diagnostics keep only safe connection causes", async t => {
   const tap = startTap(c, new URL(backend.origin), "dummy", { key: "dummy", env: {} }, new Set(), AbortSignal.timeout(5_000));
   tap.begin(request, 200, false);
   assert.throws(() => tap.finish(undefined, 400), /SDK HTTP 400/);
+});
+
+test("native HTTP mismatch diagnostics report only the approved and safe observed facts", async t => {
+  const request = { model: "claude-fixture", messages, max_tokens: 32, stream: true };
+  const raw = JSON.stringify({ cases: [{ ...anthropic, turns: [{ request }] }] });
+  const unknownSecret = "ghp_" + "x".repeat(36);
+  const scenarios = [
+    { reply: { status: 400, media: "application/json; charset=utf-8", body: JSON.stringify({ error: {
+      type: "invalid_request_error", code: "unsupported_value", message: `private URL https://example.invalid and ${env.ANTHROPIC_API_KEY}`,
+    } }) }, message: "status 400 (expected 200); media application/json (expected text/event-stream); encoding identity (expected identity); error type invalid_request_error, error code unsupported_value" },
+    { reply: { status: 200, media: "application/json", encoding: "gzip", body: '{"error":{"type":"invalid_request_error"}}' },
+      message: "status 200 (expected 200); media application/json (expected text/event-stream); encoding gzip (expected identity)" },
+    { reply: { status: 400, media: "text/plain", body: JSON.stringify({ error: { type: "invalid_request_error", code: unknownSecret } }) },
+      message: "status 400 (expected 200); media text/plain (expected text/event-stream); encoding identity (expected identity); error type invalid_request_error" },
+    { reply: { status: 400, media: `text/${unknownSecret}`, encoding: unknownSecret, body: "not a diagnostic value" },
+      message: "status 400 (expected 200); media unreported (expected text/event-stream); encoding unreported (expected identity)" },
+  ];
+  for (const { reply, message } of scenarios) {
+    const root = output(t);
+    const backend = await fake(t, () => reply);
+    await assert.rejects(runInboundRecording(raw, root, async () => true, { env, localTargets: { "api.anthropic.com": backend.url } }),
+      { message: `messages turn 1: native HTTP mismatch: ${message}` });
+    assert.deepEqual(readdirSync(join(root, "..")), []);
+  }
 });
 
 test("noninteractive approval binds the case body and the fresh output path", async t => {
