@@ -114,15 +114,15 @@ Use OpenCode 2 (verified with 2.5.1).
    `{env:GRAFANA_AI_GATEWAY_TOKEN}` reference in the JSON, not the token.
 3. Run `opencode`, then choose a Grafana AI Gateway model with `/models`.
 
-The configuration lists the models explicitly configured in the catalog.
-OpenCode does not discover models for this custom provider. If the catalog
-changes, copy its configuration again. To undo the setup, remove the provider
-block and, if no other agent uses it, remove the export from your shell profile.
+The configuration is a snapshot of every model the catalog serves, including
+discovered models. OpenCode doesn't refresh the list for this custom provider.
+If the catalog changes, reopen the setup page and copy its configuration again.
+To undo the setup, remove the provider block and, if no other agent uses it,
+remove the export from your shell profile.
 
 ### Add a served model ID manually
 
-If the catalog serves all models from a provider without configured entries,
-ask an administrator for a served model ID (for example,
+If the page lists no models, ask an administrator for a served model ID (for example,
 `anthropic/claude-sonnet-5`, where `anthropic` is the catalog's provider name).
 Copy the catalog URL from **AI Gateway → Overview** and append `/v1`. Export
 your Gateway token as `GRAFANA_AI_GATEWAY_TOKEN` in your personal shell profile
@@ -161,13 +161,15 @@ These instructions use Pi 1.8.0.
    catalogs, replace just that provider block.
 3. Run `pi` and use `/model` to choose a Grafana AI Gateway model.
 
-Pi uses Chat Completions and doesn't discover models for this custom provider.
-If the list changes, copy the configuration again. To undo the setup, remove
-the provider and, if no other agent uses it, remove the export.
+Pi uses Chat Completions. The configuration is a snapshot of every model the
+catalog serves; Pi doesn't refresh the list for this custom provider. If the
+catalog changes, reopen the setup page and copy the configuration again. To
+undo the setup, remove the provider and, if no other agent uses it, remove the
+export.
 
 ### Add a served model ID manually in Pi
 
-For a catalog with no configured models, ask its owner for a served model ID.
+If the page lists no models, ask the catalog owner for a served model ID.
 Copy the catalog URL from **AI Gateway → Overview** and append `/v1`. Use the
 page's token export and add this provider to your `models.json`:
 
