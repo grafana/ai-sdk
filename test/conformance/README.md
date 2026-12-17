@@ -429,6 +429,8 @@ cases:
 Later turns declare user `input`, local `{name, output}` entries in `toolResults`
 (strings or JSON serialized as text), and optional request `options`. The SDK
 supplies history, tool IDs, signed thinking blocks and replayable output items.
+Chat follow-ups can set `chatAssistantHistory: agent` to send only role, content
+and tool calls, like [Pi 1.8.0's Chat builder](https://github.com/earendil-works/pi/blob/867444aa64f64a5dd69efe74a620530fa5fd37ea/packages/ai/src/api/openai-completions.ts#L1213-L1309), rather than forwarding a null SDK refusal field.
 For stateless Responses, request `include: [reasoning.encrypted_content]`; only
 encrypted reasoning can be replayed. Use inline public images, local function
 tools, and `store: false` for OpenAI-shaped requests.

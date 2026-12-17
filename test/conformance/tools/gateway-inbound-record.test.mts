@@ -9,8 +9,9 @@ import { EventStreamCodec } from "@smithy/eventstream-codec";
 import { replayBedrockFixture } from "./bedrock-framing.mts";
 import { bedrockReplayCredentials, checkBedrockRequest } from "./gateway-native-replay.mts";
 import { prepareInboundRecording, runInboundRecording } from "./inbound-record.mts";
-import { listenLocal, screenExchange } from "./inbound-record-transport.mts";
-import { loadRecordingCases } from "./inbound-record-case.mts";
+import { listenLocal, screenExchange, startTap, withRecordingEndpoint } from "./inbound-record-transport.mts";
+import { loadRecordingCases, transportFailure } from "./inbound-record-case.mts";
+import { continueRequest, observeSDK } from "./inbound-record-sdk.mts";
 
 const limits = { maxOutputTokens: 2048, maxRequestBytes: 65_536, estimatedUSD: 0.01 };
 const env = { OPENAI_API_KEY: "dummy-openai-recorder-secret", ANTHROPIC_API_KEY: "dummy-anthropic-recorder-secret" };
@@ -129,6 +130,11 @@ test("one approved run records Chat, Messages, Responses continuations and an HT
   assert.equal(approvals, 1);
   const [chat1, chat2, messages1, messages2, responses1, responses2, error] = fakeBackend.requests;
   assert.deepEqual(chat2.body.messages.at(-1), { role: "tool", tool_call_id: "call_chat_fixture", content: '{"value":"found"}' });
+  const chatResult = JSON.parse(readFileSync(join(root, "chat", "recorded-sdk.json"), "utf8"))[0].result;
+  assert.equal(chat2.body.messages.at(-2).refusal, null);
+  const projected = continueRequest(chat.turns[0].request!, chatResult,
+    { ...next, chatAssistantHistory: "agent" });
+  assert.deepEqual(Object.keys((projected.messages as Record<string, unknown>[]).at(-2)!).sort(), ["content", "role", "tool_calls"]);
   assert.deepEqual(chat2.body.response_format.json_schema.schema, schema);
   assert.deepEqual(messages1.body.system, anthropic.turns[0].request?.system);
   assert.equal(messages1.body.messages[0].content[0].source.data, image);
@@ -180,6 +186,29 @@ test("recording fails closed before egress and before publishing any case", asyn
   await assert.rejects(run([{ ...chat, turns: [{ request: { ...chat.turns[0].request, stream: false } }] }], async () => true), /incomplete native or SDK result/);
   assert.equal(fakeBackend.requests.length, 3);
   assert.deepEqual(readdirSync(join(root, "..")), []);
+});
+
+test("transport diagnostics keep only safe connection causes", async t => {
+  const backend = await listenLocal((_req, res) => res.destroy());
+  t.after(backend.close);
+  const request = { model: "claude-fixture", messages, max_tokens: 32 };
+  await assert.rejects(observeSDK("messages", backend.origin, "", "dummy-sdk-key", request, AbortSignal.timeout(5_000)),
+    { message: "official SDK transport failed (UND_ERR_SOCKET)" });
+  const root = output(t);
+  const raw = JSON.stringify({ cases: [{ ...anthropic, turns: [{ request }] }] });
+  await assert.rejects(runInboundRecording(raw, root, async () => true,
+    { env, localTargets: { "api.anthropic.com": new URL(backend.origin) } }), { message: "messages turn 1: native HTTP transport failed (ECONNRESET)" });
+  assert.deepEqual(readdirSync(join(root, "..")), []);
+  const unsafe = Object.assign(new Error("https://private.invalid/ Authorization: dummy-key"), { name: "RawBody", code: "DUMMY_KEY" });
+  assert.equal(transportFailure("native HTTP", unsafe).message, "native HTTP transport failed (Error)");
+  const close = async () => { throw unsafe; };
+  const sdkFailure = transportFailure("official SDK", unsafe, "APIConnectionError");
+  await assert.rejects(withRecordingEndpoint(close, async () => { throw sdkFailure; }), error => error === sdkFailure);
+  await assert.rejects(withRecordingEndpoint(close, async () => null), { message: "local recording transport did not close cleanly" });
+  const [c] = loadRecordingCases(raw);
+  const tap = startTap(c, new URL(backend.origin), "dummy", { key: "dummy", env: {} }, new Set(), AbortSignal.timeout(5_000));
+  tap.begin(request, 200, false);
+  assert.throws(() => tap.finish(undefined, 400), /SDK HTTP 400/);
 });
 
 test("noninteractive approval binds the case body and the fresh output path", async t => {

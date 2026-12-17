@@ -62,6 +62,35 @@ func TestHandler_RejectsUnsupportedRequestBeforeSelection(t *testing.T) {
 	}
 }
 
+func TestHandler_ExpectedFailureSDKAssistantHistory1330(t *testing.T) {
+	runtime, err := execution.New(execution.Config{
+		Selector: func(context.Context, string, provider.CallOptions, json.RawMessage) (execution.Selection, error) {
+			assert.Fail(t, "#1330 reached model selection; replace the expected failure with a success case")
+			return execution.Selection{}, errRequest
+		},
+		Limits: execution.DefaultLimits,
+	})
+	require.NoError(t, err)
+	h, err := New(runtime)
+	require.NoError(t, err)
+
+	const tool = `"tool_calls":[{"id":"call_fixture","type":"function","function":{"name":"lookup_color","arguments":"{\"item\":\"paper kite\"}"}}]`
+	for _, tc := range []struct{ name, assistant string }{
+		{"verbatim node 7.65.0", `{"role":"assistant","content":null,"refusal":null,` + tool + `,"parsed":null}`},
+		{"annotations only", `{"role":"assistant","content":null,` + tool + `,"annotations":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"model":"alias","messages":[{"role":"user","content":"Use the tool"},` + tc.assistant + `,{"role":"tool","tool_call_id":"call_fixture","content":"blue"}]}`
+			req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			assert.Equal(t, http.StatusBadRequest, w.Code, "expected failure #1330")
+			assert.JSONEq(t, `{"error":{"message":"invalid or unsupported request","type":"invalid_request_error","param":null,"code":"invalid_request"}}`, w.Body.String())
+		})
+	}
+}
+
 func chatWithToolHistory(count int) string {
 	calls := make([]string, count)
 	results := make([]string, count)

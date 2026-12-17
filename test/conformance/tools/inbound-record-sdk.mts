@@ -5,7 +5,7 @@ import OpenAI from "openai";
 import type { ChatCompletion, ChatCompletionCreateParamsNonStreaming } from "openai/resources/chat/completions";
 import type { Response, ResponseCreateParamsNonStreaming } from "openai/resources/responses/responses";
 import { Agent, fetch as localFetch } from "undici";
-import { check, type API, type Followup, type NativeBody } from "./inbound-record-case.mts";
+import { check, transportFailure, type API, type Followup, type NativeBody } from "./inbound-record-case.mts";
 import { officialClientPin } from "./official-profile.mts";
 
 export const clientSDK = (api: API) => {
@@ -91,7 +91,13 @@ export async function observeSDK(api: API, origin: string, prefix: string, token
       }
     }
   } catch (error) {
-    if (error instanceof Anthropic.APIError || error instanceof OpenAI.APIError) {
+    if (error instanceof Anthropic.APIConnectionTimeoutError || error instanceof OpenAI.APIConnectionTimeoutError) {
+      throw transportFailure("official SDK", error, "APIConnectionTimeoutError");
+    }
+    if (error instanceof Anthropic.APIConnectionError || error instanceof OpenAI.APIConnectionError) {
+      throw transportFailure("official SDK", error, "APIConnectionError");
+    }
+    if (status !== undefined && (error instanceof Anthropic.APIError || error instanceof OpenAI.APIError)) {
       failure = { name: error.name, status: error.status, body: error.error };
     } else throw error;
   } finally {
@@ -123,7 +129,10 @@ export function continueRequest(previous: NativeBody, result: Result | undefined
       const { id, type, function: { name, arguments: args } } = call;
       return { id, type, function: { name, arguments: args } };
     });
-    request.messages = [...previous.messages, json({ role: message.role, content: message.content, refusal: message.refusal, tool_calls: calls }),
+    check(turn.chatAssistantHistory !== "agent" || !message.refusal, "agent-shaped Chat history cannot omit a refusal");
+    const assistant = { role: message.role, content: message.content, tool_calls: calls,
+      ...(turn.chatAssistantHistory === "agent" ? {} : { refusal: message.refusal }) };
+    request.messages = [...previous.messages, json(assistant),
       ...(calls ?? []).map(call => ({ role: "tool", tool_call_id: call.id, content: toolOutput(call.function.name) })),
       ...(input === undefined ? [] : [{ role: "user", content: input }])];
   } else if ("content" in result) {

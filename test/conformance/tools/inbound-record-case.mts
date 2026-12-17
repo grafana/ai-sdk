@@ -14,6 +14,7 @@ const next = z.strictObject({
   input: z.union([z.string(), z.array(z.json())]).optional(),
   toolResults: z.array(z.strictObject({ name: z.string().min(1), output: z.json() })).max(16).optional(),
   options: body.optional(),
+  chatAssistantHistory: z.literal("agent").optional(),
   expect: expectation.optional(),
 });
 const recording = z.strictObject({
@@ -33,6 +34,24 @@ export type NativeBody = z.infer<typeof body>;
 export type Followup = z.infer<typeof next>;
 export type API = RecordingCase["api"];
 export class RecordingError extends Error {}
+
+const transportCodes = new Set([
+  "ABORT_ERR", "EACCES", "EAI_AGAIN", "ECONNABORTED", "ECONNREFUSED", "ECONNRESET", "EHOSTUNREACH", "ENETUNREACH",
+  "ENOTFOUND", "EPERM", "EPIPE", "ETIMEDOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_SOCKET", "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT", "ERR_TLS_CERT_ALTNAME_INVALID",
+  "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+]);
+
+export function transportFailure(stage: "official SDK" | "native HTTP", error: unknown,
+  kind: "Error" | "APIConnectionError" | "APIConnectionTimeoutError" = "Error") {
+  for (let depth = 0; depth < 6 && error && typeof error === "object"; depth++) {
+    if (error instanceof RecordingError) return error;
+    const { code, cause } = error as { code?: unknown; cause?: unknown };
+    if (typeof code === "string" && transportCodes.has(code)) return new RecordingError(`${stage} transport failed (${code})`);
+    error = cause;
+  }
+  return new RecordingError(`${stage} transport failed (${kind})`);
+}
 
 export function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new RecordingError(message);
@@ -134,6 +153,7 @@ export function loadRecordingCases(raw: string) {
         const follow = later[index - 1];
         check(![history, "model", "previous_response_id"].some(key => Object.hasOwn(follow.options ?? {}, key)), "follow-up cannot override continued history or model");
         check(follow.input !== undefined || follow.toolResults?.length, "follow-up needs user input or local tool results");
+        check(follow.chatAssistantHistory === undefined || c.api === "chat", "agent-shaped assistant history is supported only for Chat");
         checkExternalInputs(follow.input);
         request = { ...request, ...follow.options };
       }

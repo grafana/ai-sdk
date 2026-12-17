@@ -2,7 +2,7 @@ import { createServer, request as httpRequest, type IncomingHttpHeaders, type In
 import { Agent, request as httpsRequest } from "node:https";
 import { verify } from "node:crypto";
 import { EventStreamCodec } from "@smithy/eventstream-codec";
-import { check, checkLocalRequest, screenPublic, tokenLimit, type NativeBody, type RecordingCase } from "./inbound-record-case.mts";
+import { check, checkLocalRequest, RecordingError, screenPublic, tokenLimit, transportFailure, type NativeBody, type RecordingCase } from "./inbound-record-case.mts";
 import { checkSDKResult, requestPath } from "./inbound-record-sdk.mts";
 import { checkBedrockRequest } from "./gateway-native-replay.mts";
 import { replayHeaderAllowed } from "./replay-response.mts";
@@ -57,6 +57,16 @@ export async function listenLocal(handler: RequestListener) {
     listener.close(error => error ? reject(error) : resolve());
     listener.closeAllConnections();
   }) };
+}
+
+export async function withRecordingEndpoint<T>(close: () => Promise<void>, run: () => Promise<T>) {
+  let failed = false;
+  try { return await run(); }
+  catch (error) { failed = true; throw error; }
+  finally {
+    try { await close(); }
+    catch { if (!failed) throw new RecordingError("local recording transport did not close cleanly"); }
+  }
 }
 
 async function readBytes(message: IncomingMessage, limit: number) {
@@ -223,13 +233,18 @@ export function startTap(c: RecordingCase, target: URL, token: string, credentia
     secrets.add(access_token);
     return { bytes, headers: { "content-type": "application/json" }, status: 200 };
   });
-  return { handler, oauth, begin(request: NativeBody, status: number, streamError: boolean) { active = { request, status, streamError }; }, finish() {
-    if (error) throw error;
-    const exchange = active?.exchange;
-    check(exchange, "no complete native exchange reached the recorder");
-    active = undefined;
-    return exchange;
-  } };
+  return {
+    handler, oauth,
+    begin(request: NativeBody, status: number, streamError: boolean) { active = { request, status, streamError }; },
+    finish(sdkFailure?: RecordingError, sdkStatus?: number) {
+      if (error) throw transportFailure("native HTTP", error);
+      if (sdkFailure) throw sdkFailure;
+      const exchange = active?.exchange;
+      check(exchange, `no complete native exchange reached the recorder${sdkStatus === undefined ? "" : ` (SDK HTTP ${sdkStatus})`}`);
+      active = undefined;
+      return exchange;
+    },
+  };
 }
 
 function send(target: URL, path: string, headers: IncomingHttpHeaders, bytes: Buffer, signal: AbortSignal) {

@@ -8,9 +8,9 @@ import type { RequestListener } from "node:http";
 import { stringify } from "yaml";
 import { startNativeProviderProxy } from "../../../ai-gateway/test/providerwire-v4/native-provider-proxy.ts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
-import { check, checkRequest, loadRecordingCases, RecordingError, screenPublic, type RecordingCase } from "./inbound-record-case.mts";
+import { check, checkRequest, loadRecordingCases, RecordingError, screenPublic, transportFailure, type RecordingCase } from "./inbound-record-case.mts";
 import { checkSDKResult, clientSDK, continueRequest, observeSDK, type Observation } from "./inbound-record-sdk.mts";
-import { listenLocal, nativeHost, screenExchange, startTap, type NativeExchange } from "./inbound-record-transport.mts";
+import { listenLocal, nativeHost, screenExchange, startTap, withRecordingEndpoint, type NativeExchange } from "./inbound-record-transport.mts";
 import { acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile } from "./official-profile.mts";
 
 const gateway = resolve(import.meta.dirname, "../../../ai-gateway");
@@ -122,32 +122,41 @@ async function acquire(c: RecordingCase, settings: Settings, credentials: Creden
   if (c.backend.provider === "vertex") targets[oauthHost] = tap.oauth(target(oauthHost));
   const endpoint = c.mode === "direct" ? { ...await listenLocal(tap.handler), prefix: "" }
     : await openGateway(c, settings.binaries!, token, credentials, targets, signal);
-  const native: NativeExchange[] = [];
-  const observations: Observation[] = [];
-  try {
+  return withRecordingEndpoint(endpoint.close, async () => {
+    const native: NativeExchange[] = [];
+    const observations: Observation[] = [];
     const [first, ...later] = c.turns;
     let request = first.request;
     for (const [index, turn] of c.turns.entries()) {
-      if (index > 0) request = continueRequest(request, observations[index - 1].result, later[index - 1]);
-      checkRequest(c, request);
-      screenPublic(request, secrets);
-      const streamError = turn.expect?.streamError ?? false;
-      tap.begin(request, turn.expect?.nativeStatus ?? 200, streamError);
-      const observed = await observeSDK(c.api, endpoint.origin, endpoint.prefix, token, request, signal).catch(() => undefined);
-      const exchange = tap.finish();
-      const status = turn.expect?.clientStatus ?? 200;
-      check(observed?.status === status, "official SDK did not observe the declared HTTP status");
-      if (observed.result) checkSDKResult(c.api, observed.result);
-      const failedResult = observed.result && "status" in observed.result && observed.result.status === "failed";
-      const outcome = status >= 400 ? observed.error?.status === status : streamError ? failedResult || observed.error?.body != null
-        : observed.result && !failedResult && !observed.error;
-      check(outcome, "official SDK outcome differs from the declared expectation");
-      screenPublic(observed, secrets);
-      native.push(exchange);
-      observations.push(observed);
+      try {
+        if (index > 0) request = continueRequest(request, observations[index - 1].result, later[index - 1]);
+        checkRequest(c, request);
+        screenPublic(request, secrets);
+        const streamError = turn.expect?.streamError ?? false;
+        tap.begin(request, turn.expect?.nativeStatus ?? 200, streamError);
+        let sdkFailure: RecordingError | undefined;
+        const observed = await observeSDK(c.api, endpoint.origin, endpoint.prefix, token, request, signal).catch(error => {
+          sdkFailure = transportFailure("official SDK", error);
+          return undefined;
+        });
+        const exchange = tap.finish(sdkFailure, observed?.status);
+        const status = turn.expect?.clientStatus ?? 200;
+        check(observed?.status === status, "official SDK did not observe the declared HTTP status");
+        if (observed.result) checkSDKResult(c.api, observed.result);
+        const failedResult = observed.result && "status" in observed.result && observed.result.status === "failed";
+        const outcome = status >= 400 ? observed.error?.status === status : streamError ? failedResult || observed.error?.body != null
+          : observed.result && !failedResult && !observed.error;
+        check(outcome, "official SDK outcome differs from the declared expectation");
+        screenPublic(observed, secrets);
+        native.push(exchange);
+        observations.push(observed);
+      } catch (error) {
+        if (error instanceof RecordingError) throw new RecordingError(`${c.name} turn ${index + 1}: ${error.message}`);
+        throw error;
+      }
     }
-  } finally { await endpoint.close().catch(() => { throw new RecordingError("local recording transport did not close cleanly"); }); }
-  return { c, native, observations };
+    return { c, native, observations };
+  });
 }
 
 function approvalSummary(cases: RecordingCase[]) {

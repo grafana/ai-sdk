@@ -18,5 +18,7 @@ One recorder SHALL accept native Chat Completions, Messages and Responses cases 
 - **WHEN** all approved exchanges, including any declared errors, complete and pass post-capture screening
 - **THEN** a fresh bundle contains native request bodies, original response bodies, ordered allowlisted HTTP metadata, SDK observations, and tool and SDK versions
 - **AND** later turns use SDK-observed assistant output, thinking signatures, replayable reasoning items and tool call IDs with case-declared local results
+- **AND** a Chat follow-up may opt into the agent-shaped assistant history containing role, content and the observed tool calls
 - **AND** credentials and Vertex OAuth exchanges are not written, and an incomplete or rejected run publishes nothing
+- **AND** transport diagnostics identify failure classes or codes without exposing URLs, headers or bodies
 - **AND** Gateway observations alone are not independent replay expectations
