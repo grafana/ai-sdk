@@ -177,7 +177,7 @@ fixed Chat error where the writer remains usable.
 
 ### Requirement: Streaming native identity and diagnostics
 
-The adapter SHALL flush its opening assistant-role chunk when native response metadata supplies an id, model or creation time. It SHALL use available identity and fill absent fields with unary fallbacks. Public id/model/created SHALL remain stable after opening. Later native identity SHALL appear in `grafana.native_response`; supported stream-start warnings SHALL appear in `grafana.warnings`.
+The adapter SHALL flush its opening assistant-role chunk when native response metadata supplies an id, model or creation time. It SHALL use available identity and fill absent fields with unary fallbacks. Public id/model/created SHALL remain stable after opening. Later native identity SHALL appear in `grafana.native_response`; supported stream-start warnings SHALL appear in `grafana.warnings` without making otherwise valid output fail.
 
 #### Scenario: Native identity arrives before content
 - **WHEN** native response identity is available while the provider is still holding back text, tool progress or finish

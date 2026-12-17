@@ -363,6 +363,31 @@ func TestStreaming_NativeIdentityOpensBeforeContent(t *testing.T) {
 	assert.Equal(t, "stop", finish)
 }
 
+type rejectFirstBodyWrite struct {
+	*httptest.ResponseRecorder
+	rejected bool
+}
+
+func (w *rejectFirstBodyWrite) Write(p []byte) (int, error) {
+	if !w.rejected {
+		w.rejected = true
+		return 0, io.ErrShortWrite
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestStreaming_NativeIdentityOpeningWriteFails(t *testing.T) {
+	model := &fakeModel{stream: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+		return partsStream(provider.StreamPart{Type: provider.PartResponseMeta, ResponseID: "native-id"}), nil
+	}}
+	writer := &rejectFirstBodyWrite{ResponseRecorder: httptest.NewRecorder()}
+	req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(strings.TrimSuffix(basic, "}")+`,"stream":true}`))
+	testHandler(t, model).ServeHTTP(writer, req)
+	assert.True(t, writer.rejected)
+	assert.Contains(t, writer.Body.String(), `"error"`)
+	assert.NotContains(t, writer.Body.String(), "[DONE]")
+}
+
 func TestNativeContract_StreamingSDK(t *testing.T) {
 	for _, late := range []bool{false, true} {
 		t.Run(fmt.Sprint(late), func(t *testing.T) {
