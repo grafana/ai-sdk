@@ -9,7 +9,7 @@
     "platform": "linux/arm64",
     "sha256": "41a90a4792ad5088822f1ee4bff60241ca9903a28aaf4266456c6d6c2484c854"
   },
-  "recorderRevision": "4cd5b67f48a7d903ec7eb71b934002c0e7e87269",
+  "checkoutRevision": "4cd5b67f48a7d903ec7eb71b934002c0e7e87269",
   "planSHA256": "ed1ab827ed8e7e11ac38b32688dae57083f0acc0a13415722ff753214ae0481d",
   "observation": {
     "exit": 0,

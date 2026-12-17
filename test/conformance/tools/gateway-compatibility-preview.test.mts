@@ -91,6 +91,20 @@ test("preview binds a full inbound attempt to the source and sibling evidence wi
   assert.equal(unbound.reportedCheckoutRevision, revision);
 });
 
+test("agent-only and missing agent rows are not counted as SDK witnesses", t => {
+  const { fixture, project } = scenario(t);
+  const agent = fixture.rows.find(row => agentIDs.has(row.id));
+  assert.ok(agent);
+  const missing = project({ ...fixture, rows: fixture.rows.filter(row => row !== agent) });
+  assert.equal(missing.reportedCount, sdkCount);
+  assert.ok(missing.limitations.includes("row-reconciliation-errors"));
+  const only = project({ ...fixture, scope: "filtered", filter: { id: agent.id }, expectedRows: [agent.id], rows: [agent] });
+  assert.equal(only.reportedCount, 0);
+  assert.equal(only.agentRegressionCount, 1);
+  assert.ok(only.limitations.includes("no-sdk-witness-rows"));
+  assert.ok(!only.limitations.includes("row-reconciliation-errors"));
+});
+
 test("preview distinguishes commit and tree attribution and rejects contradictory provenance", t => {
   const { fixture, project, witness, directory } = scenario(t);
   assert.ok(project(fixture, { reportSha256: "0".repeat(64) }).limitations.includes("provenance-unverified"));

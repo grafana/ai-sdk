@@ -7,9 +7,9 @@
         1338
       ],
       "differences": [
-        "response.usage.cost",
-        "response.usage.cost_details",
-        "response.usage.is_byok"
+        "removed:response.usage.cost",
+        "removed:response.usage.cost_details",
+        "removed:response.usage.is_byok"
       ]
     }
   },
@@ -21,9 +21,9 @@
         1338
       ],
       "differences": [
-        "response.usage.cost",
-        "response.usage.cost_details",
-        "response.usage.is_byok"
+        "removed:response.usage.cost",
+        "removed:response.usage.cost_details",
+        "removed:response.usage.is_byok"
       ]
     }
   }

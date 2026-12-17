@@ -9,8 +9,10 @@
       ],
       "differences": [
         "status:200->400",
+        "http-error:invalid_request_error/invalid_request",
         "native-count:1->0"
-      ]
+      ],
+      "control": "codex-default-tools"
     }
   },
   {
@@ -23,8 +25,10 @@
       ],
       "differences": [
         "status:200->400",
+        "http-error:invalid_request_error/invalid_request",
         "native-count:1->0"
-      ]
+      ],
+      "control": "codex-default-tools"
     }
   }
 ]

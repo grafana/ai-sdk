@@ -43,5 +43,7 @@ dialect and distinguish observed compatibility from known incompatibilities.
 - **WHEN** a replay is enrolled with known differences and owning issues
 - **THEN** the exact known differences are reported separately from native
   parity
-- **AND** missing or changed differences, setup errors, and unconsumed or
-  extra native requests fail the check rather than being suppressed
+- **AND** missing or changed differences, setup errors, and unintended
+  unconsumed or extra native requests fail the check rather than being suppressed
+- **AND** a known pre-native refusal is verified against the protocol error and
+  a separate admission control that reaches the backend

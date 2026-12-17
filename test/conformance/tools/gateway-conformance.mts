@@ -172,9 +172,11 @@ async function main() {
     }
     save("report.json", report);
     const heading = `# Gateway conformance: ${report.scope}${filter.lane ? ` (${filter.lane})` : ""}`;
+    const passed = report.rows.filter(row => row.outcome === "passed" && !row.expectedFailures?.length).length;
+    const knownGaps = report.rows.filter(row => row.outcome === "passed" && row.expectedFailures?.length).length;
     writeFileSync(join(output, "summary.md"), redact([
-      heading, "", `${report.rows.filter(row => row.outcome === "passed").length}/${rows.length} selected rows passed.`, "",
-      ...report.rows.map(row => `- ${row.outcome}: \`${row.id}\` — ${row.host}${row.failedStage ? `; ${row.failedStage}` : ""}${row.artifact ? `; [evidence](${row.artifact})` : ""}`),
+      heading, "", `${passed}/${rows.length} selected rows matched with no known gaps.${knownGaps ? ` ${knownGaps} rows verified known gaps.` : ""}`, "",
+      ...report.rows.map(row => `- ${row.outcome === "passed" && row.expectedFailures?.length ? "known gaps verified" : row.outcome}: \`${row.id}\` — ${row.host}${row.failedStage ? `; ${row.failedStage}` : ""}${row.artifact ? `; [evidence](${row.artifact})` : ""}`),
       "", ...report.errors.map(error => `- Harness error: ${error}`), "",
     ].join("\n")));
     console.log(`Report: ${join(output, "report.json")}`);

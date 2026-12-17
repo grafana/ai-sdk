@@ -16,7 +16,14 @@ A replay row can verify a mixture of compatible exchanges and named known
 failures. In `replay.json`, a known failure lists owning issues and the exact
 observed differences. A missing or changed difference fails the regression
 check; a matched known failure is not evidence of compatibility. Setup,
-credential, or replay-integrity failures never count as known failures.
+credential, or replay-integrity failures never count as known failures. For
+pre-native refusals with a generic protocol error, a separate admission
+control removes only the named unsupported shape; it must reach the backend.
+The control does not establish native equivalence for its altered request.
+For Messages, the evidence shows captured and native paths and beta sets.
+Ignored inbound query parameters and client-only betas are not passthrough
+requirements. Missing capability betas for context and thinking are recorded
+with their owning gaps.
 
 ## Captured cases
 
@@ -34,7 +41,11 @@ or a background model request. The Codex run did not observe model catalog
 discovery or a title request. No made-up traffic fills those slots. OpenRouter
 replay uses the `openai-compatible` backend for the Chat dialect; it does not
 claim deployed OpenRouter support. Native response files retain provider wire
-bytes, including reasoning, billing metadata and errors.
+bytes, including reasoning, billing metadata and errors. These acquisitions
+were made while the recorder was under development; `checkoutRevision` records
+the checkout's HEAD at acquisition, not a claim that it contained the recorder.
+New capture plans also bind `captureSourceSHA256` to the launcher, forwarder,
+sandbox and shared recording code.
 
 ## Capture locally
 
@@ -42,7 +53,9 @@ Obtain approval for a live recording. Use a trusted, already-present Linux
 arm64 glibc image with Node 24 or later. Only use the approved default local
 Docker daemon, with no context or daemon override. The launcher will not pull
 an image, mount a host workspace or personal configuration, or fall back to a
-less restricted runtime. Stop if the host policy refuses the run.
+less restricted runtime. The operator, not the launcher, verifies the host
+policy that prevents remote daemon selection. Stop if that policy refuses
+or cannot guarantee a local daemon.
 
 First stage the official release without a provider key. The CLI verifies
 Claude's signed release manifest and each archive's published digest. It

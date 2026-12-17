@@ -119,6 +119,27 @@ test("audits the genuine Messages acquisition independently of Chat", async t =>
   });
 });
 
+test("audits agent acquisition independently and refuses missing or extra evidence", t => {
+  const root = mkdtempSync(join(tmpdir(), "agent-evidence-audit-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const chat = "testdata/inbound/openai-compatible/recorded/chat-text";
+  const agent = "testdata/inbound/agents/pi-openai";
+  for (const path of [chat, agent]) cpSync(join(import.meta.dirname, "..", path), join(root, path), { recursive: true });
+  const audit = () => checkFixtureEvidence(root, "7.65.0");
+  assert.equal(audit().agentInboundCount, 1);
+  assert.deepEqual(audit().errors, []);
+  const extra = join(root, agent, "input-3.sse");
+  cpSync(join(root, agent, "input-2.sse"), extra);
+  assert.match(audit().errors.join("\n"), /unreferenced evidence/);
+  rmSync(extra);
+  const replay = join(root, agent, "replay.json");
+  renameSync(replay, join(root, "enrollment.json"));
+  symlinkSync(join(root, "enrollment.json"), replay);
+  assert.match(audit().errors.join("\n"), /invalid agent capture file: replay\.json/);
+  rmSync(replay);
+  assert.match(audit().errors.join("\n"), /ENOENT.*replay\.json/);
+});
+
 test("Messages expectation readers fail closed on missing, stale or linked evidence", t => {
   const dir = mkdtempSync(join(tmpdir(), "messages-expectation-audit-"));
   t.after(() => rmSync(dir, { force: true, recursive: true }));

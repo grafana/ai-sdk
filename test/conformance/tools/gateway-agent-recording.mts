@@ -1,5 +1,5 @@
 import { agents, maxOutputTokens, maxRequestBytes, maxRequests, openRouterHost, recordObject, type AgentRun } from "./gateway-agent-profiles.mts";
-import { check, checkExternalInputs, screenPublic, tokenLimit, transportFailure, type NativeBody } from "./inbound-record-case.mts";
+import { check, checkLocalRequest, screenPublic, tokenLimit, transportFailure, type NativeBody } from "./inbound-record-case.mts";
 import { readBytes, requestHeaders, responseLimit, screenHTTPBody, selectHeaders, send, type HTTPMethod } from "./inbound-record-transport.mts";
 import { replayHeaderAllowed } from "./replay-response.mts";
 
@@ -63,16 +63,14 @@ export function createAgentRecorder(input: AgentRun, key: string, signal: AbortS
           check(json.n === undefined || json.n === 1, "agent requested multiple completions");
           check(!input.openRouter || !["provider", "data_collection", "zdr", "transforms", "route", "models", "plugins"].some(field => Object.hasOwn(json, field)),
             "OpenRouter capture cannot override provider routing policy");
-          check(json.tools === undefined || Array.isArray(json.tools), "invalid agent tool definitions");
-          if (Array.isArray(json.tools)) for (const tool of json.tools) {
-            const kind = recordObject(tool) ? ["web_search", "local_shell", "shell", "image_generation", "tool_search", "namespace"].find(type => type === tool.type) : undefined;
-            check(allowedTool(tool, api), `agent used an unapproved tool declaration${kind ? ` (${kind})` : ""}`);
-          }
-          checkExternalInputs(json);
+          checkLocalRequest(json as NativeBody, api, {
+            extraFields: api === "messages" ? ["metadata", "context_management"] : api === "responses" ? ["client_metadata"] : [],
+            allowedTool: tool => allowedTool(tool, api),
+          });
           const tokens = tokenLimit(api, json as NativeBody);
           if (!request.path.includes("/count_tokens")) {
             const providerDefault = !["max_tokens", "max_completion_tokens", "max_output_tokens"].some(field => Object.hasOwn(json, field));
-            check(providerDefault || Number.isInteger(tokens) && tokens > 0 && tokens <= maxOutputTokens, "agent request has no approved output token limit");
+            check(providerDefault || Number.isInteger(tokens) && tokens >= 0 && tokens <= maxOutputTokens, "agent request has no approved output token limit");
             outputTokenCap = providerDefault ? null : tokens;
           }
         } else check(bytes.length === 0, "agent sent a body on a bodyless request");

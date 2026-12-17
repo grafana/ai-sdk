@@ -253,6 +253,7 @@ export function preview(checkout: string, path: string, reportBytes: Buffer, env
   let filtered: boolean;
   let buildMatched: boolean;
   let expectedCount: number;
+  let reportedCount = report.rows.length;
   let agentRegressionCount = 0;
   let projected: ReturnType<typeof projectRows>;
   if (inbound.success) {
@@ -262,12 +263,15 @@ export function preview(checkout: string, path: string, reportBytes: Buffer, env
     const selected = selectRows(inboundInventory(officialProfileRoot(root), pins), filter);
     const planned = selected.filter(row => row.driver !== "agent-http");
     const agentIDs = new Set(selected.filter(row => row.driver === "agent-http").map(row => row.id));
+    const sdkRows = rows.filter(row => !agentIDs.has(row.id));
     agentRegressionCount = agentIDs.size;
     expectedCount = planned.length;
+    reportedCount = sdkRows.length;
     const build = laneEvidence.inbound;
     buildMatched = checkoutBuild(build?.pluginBuildInfo, revision) && checkoutBuild(build?.hostBuildInfo, revision) &&
       (!planned.some(row => row.client.endsWith("-go")) || checkoutBuild(build?.goDriverBuildInfo, revision));
-    projected = projectRows(planned.map(identity => ({ identity, reportId: identity.id, fixture: identity.tc.dir })), rows.filter(row => !agentIDs.has(row.id)), directory, "inbound", inboundResult,
+    projected = !planned.length && !sdkRows.length ? { rows: [], inventoryErrors: 0 } :
+      projectRows(planned.map(identity => ({ identity, reportId: identity.id, fixture: identity.tc.dir })), sdkRows, directory, "inbound", inboundResult,
       row => row.failedStage, (row, identity) => {
         const reportedPin = comparePin(identity.clientVersion, row.clientVersion);
         if (reportedPin !== true) return reportedPin;
@@ -326,7 +330,7 @@ export function preview(checkout: string, path: string, reportBytes: Buffer, env
     ...(counts.passed !== expectedCount || counts.invoked !== expectedCount ? ["not-all-expected-rows-passed-and-invoked"] : []),
   ];
   return {
-    schemaVersion: 1 as const, lane, scope: filtered ? "filtered" : "full-lane", expectedCount, reportedCount: report.rows.length - agentRegressionCount, counts,
+    schemaVersion: 1 as const, lane, scope: filtered ? "filtered" : "full-lane", expectedCount, reportedCount, counts,
     ...(agentRegressionCount ? { agentRegressionCount } : {}),
     reportedCheckoutRevision: sha.safeParse(revision).data ?? null, ci, limitations, completePass: limitations.length === 0, rows,
   };

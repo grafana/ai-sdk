@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import { agentContainerArgs } from "./gateway-agent-capture.mts";
+import { agentContainerArgs, terminateOnAbort } from "./gateway-agent-capture.mts";
 import { readFrames, type AgentRun } from "./gateway-agent-profiles.mts";
 import { createAgentRecorder } from "./gateway-agent-recording.mts";
-import { agentResponseProjection, checkAgentReplay } from "./gateway-agent-replay.mts";
+import { agentHTTPError, agentResponseProjection, checkAgentReplay, differencePaths, loadAgentCapture } from "./gateway-agent-replay.mts";
 import { listenLocal, readBytes } from "./inbound-record-transport.mts";
 
 const input: AgentRun = { agent: "claude", model: "claude-main", small: "claude-small", dummy: "local-only", sha256: "0".repeat(64) };
@@ -76,6 +80,7 @@ test("agent capture refuses unknown targets, unexpected keys, excess tokens and 
     [{ ...call, path: "https://wrong.example/v1/messages" }, /outside the approved profile/],
     [{ ...call, headers: { authorization: "Bearer unknown" } }, /disposable credential/],
     [{ ...call, body: encoded('{"model":"claude-main","max_tokens":65000}') }, /output token limit/],
+    [{ ...call, body: encoded('{"model":"claude-main","container":"old-context"}') }, /stateless recording boundary/],
   ] as const) await assert.rejects(start().forward(frame), error);
   assert.equal(uploads, 0);
   const recorder = start();
@@ -105,16 +110,68 @@ test("OpenRouter title capture preserves an omitted cap, reasoning and billing w
   const [observed] = clean.finish();
   assert.equal(observed.outputTokenCap, null);
   assert.deepEqual(observed.bytes, Buffer.from(sse));
-  assert.deepEqual(agentResponseProjection("chat", observed.bytes, "sse", 200), { text: "", reasoning: "why",
+  assert.deepEqual(agentResponseProjection("chat", observed.bytes, "sse", 200), { role: undefined, text: "", reasoning: "why",
     reasoningDetails: [{ text: "why" }], tools: [], finish: "stop", usage: { cost: 0, is_byok: false } });
 });
 
 test("a pinned agent failure requires the exact difference and clean replay integrity", () => {
   const cases = [{ name: "reasoning-continuation", exchange: 1, expectedFailure: { issues: [1306], differences: ["status:200->400", "native-count:1->0"] } }];
-  const observed = { exchange: 1, status: 400, count: 0, differences: [...cases[0].expectedFailure.differences], replayErrors: [] };
+  const observed = { exchange: 1, status: 400, count: 0, differences: [...cases[0].expectedFailure.differences], nativeMessagesHeaders: undefined,
+    control: undefined, replayErrors: [] };
   assert.deepEqual(checkAgentReplay(cases, [observed]), []);
   assert.match(checkAgentReplay(cases, [])[0], /count/);
   assert.match(checkAgentReplay(cases, [{ ...observed, differences: [] }])[0], /observed no differences/);
   assert.match(checkAgentReplay(cases, [{ ...observed, differences: ["status:200->403"] }])[0], /observed status:200->403/);
   assert.match(checkAgentReplay(cases, [{ ...observed, replayErrors: ["extra request"] }])[0], /integrity failed/);
+  const withControl = cases.map(c => ({ ...c, expectedFailure: { ...c.expectedFailure, control: "chat-reasoning-history" as const } }));
+  assert.match(checkAgentReplay(withControl, [observed])[0], /admission control/);
+  assert.deepEqual(checkAgentReplay(withControl, [{ ...observed, control: { status: 200, count: 1 } }]), []);
+});
+
+test("replay distinguishes removed data, wrong values and non-protocol errors", () => {
+  const payload = (data: object) => Buffer.from(`data: ${JSON.stringify({ choices: [{ delta: data, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`);
+  const tool = { index: 0, id: "call", type: "function", function: { name: "read", arguments: "{}" } };
+  const project = (value: object) => agentResponseProjection("chat", payload(value), "sse", 200);
+  const expected = project({ role: "assistant", tool_calls: [tool] });
+  assert.deepEqual(differencePaths(expected, project({ tool_calls: [{ ...tool, type: undefined }] }), "response"),
+    ["removed:response.role", "removed:response.tools.0.type"]);
+  assert.match(differencePaths(expected, project({ role: "user", tool_calls: [tool] }), "response")[0], /^changed:response\.role:/);
+  assert.throws(() => agentHTTPError("text/plain", Buffer.from("Invalid request")), /protocol JSON error/);
+  const error = (code: string) => Buffer.from(JSON.stringify({ error: { type: "invalid_request_error", code, message: "not exposed" } }));
+  assert.equal(agentHTTPError("application/json", error("invalid_request")), "http-error:invalid_request_error/invalid_request");
+  assert.notEqual(agentHTTPError("application/json", error("model_not_found")), agentHTTPError("application/json", error("invalid_request")));
+});
+
+test("timeout escalation closes pipes even when the attached process ignores SIGTERM", async () => {
+  const child = spawn(process.execPath, ["-e", 'process.on("SIGTERM",()=>{}); process.stdout.write("ready"); setInterval(()=>{},1000)'], { stdio: ["pipe", "pipe", "pipe"] });
+  const closed = once(child, "close");
+  const stop = new AbortController();
+  const dispose = terminateOnAbort(child, stop.signal);
+  try {
+    await once(child.stdout, "data");
+    stop.abort();
+    assert.deepEqual(await closed, [null, "SIGKILL"]);
+    assert.equal(child.stdout.destroyed && child.stdin.destroyed && child.stderr.destroyed, true);
+  } finally { stop.abort(); dispose(); }
+});
+
+test("recorded agent requests remain admissible without modifying their bytes", async t => {
+  const root = join(import.meta.dirname, "../testdata/inbound/agents");
+  for (const name of readdirSync(root)) await t.test(name, async t => {
+    const { metadata, exchanges } = loadAgentCapture(join(root, name));
+    let index = 0;
+    const endpoint = await listenLocal((req, res) => {
+      const item = exchanges[index++];
+      void readBytes(req, 512 * 1024).then(bytes => {
+        assert.equal(bytes.toString("utf8"), item.request.body);
+        res.writeHead(item.http.status, item.http.headers).end(item.bytes);
+      });
+    });
+    t.after(endpoint.close);
+    const recorder = createAgentRecorder({ agent: metadata.agent, model: metadata.model, small: metadata.small, dummy: input.dummy,
+      sha256: metadata.artifact.sha256, openRouter: metadata.source === "openrouter.ai" }, key, AbortSignal.timeout(3000), new URL(endpoint.origin));
+    for (const [i, item] of exchanges.entries()) await recorder.forward({ ...item.request, id: i + 1, body: encoded(item.request.body),
+      headers: { ...item.request.headers, authorization: `Bearer ${input.dummy}` } });
+    assert.equal(recorder.finish().length, exchanges.length);
+  });
 });

@@ -228,7 +228,7 @@ export async function runInbound(
       const observation = await replayAgentCapture(row.recording.capture, binaries, gateway, signal, () => {
         execution.stage = "client-invocation";
         execution.invoked = true;
-      }, protect);
+      }, protect, row.recording.cases);
       addRowErrors(execution, "sdk-outcome", checkAgentReplay(row.recording.cases, observation));
       return (finished: InboundRow & Execution<Stage>) => save(artifact, { result: rowResult(finished, finished), observation,
         cases: row.recording.cases });

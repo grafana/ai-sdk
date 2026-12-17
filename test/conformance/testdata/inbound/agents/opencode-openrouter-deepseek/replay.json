@@ -7,9 +7,9 @@
         1338
       ],
       "differences": [
-        "response.usage.cost",
-        "response.usage.cost_details",
-        "response.usage.is_byok"
+        "removed:response.usage.cost",
+        "removed:response.usage.cost_details",
+        "removed:response.usage.is_byok"
       ]
     }
   },
@@ -22,11 +22,11 @@
         1338
       ],
       "differences": [
-        "response.reasoning",
-        "response.reasoningDetails",
-        "response.usage.cost",
-        "response.usage.cost_details",
-        "response.usage.is_byok"
+        "changed:response.reasoning:56fa7ad7e459f42c->12ae32cb1ec02d01",
+        "removed:response.reasoningDetails",
+        "removed:response.usage.cost",
+        "removed:response.usage.cost_details",
+        "removed:response.usage.is_byok"
       ]
     }
   },
@@ -39,8 +39,10 @@
       ],
       "differences": [
         "status:200->400",
+        "http-error:invalid_request_error/invalid_request",
         "native-count:1->0"
-      ]
+      ],
+      "control": "chat-reasoning-history"
     }
   }
 ]

@@ -11,7 +11,8 @@
         1307
       ],
       "differences": [
-        "status:404->424"
+        "status:404->424",
+        "http-error:server_error/failed_dependency"
       ]
     }
   },
