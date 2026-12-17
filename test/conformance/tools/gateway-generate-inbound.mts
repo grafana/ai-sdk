@@ -9,7 +9,7 @@ import { replayRequestErrors, startReplayServer, type ReplayFixture } from "./re
 import type { IncomingHttpHeaders } from "node:http";
 import type { TestCase } from "./common.mts";
 
-async function replayDirect<T>(tc: TestCase, fixture: ReplayFixture, credential: (headers: IncomingHttpHeaders, token: string) => void,
+export async function replayDirect<T>(tc: TestCase, fixture: ReplayFixture, credential: (headers: IncomingHttpHeaders, token: string) => void,
   run: (url: string, token: string) => Promise<T>) {
   const token = `direct-${randomUUID()}`;
   const replay = await startReplayServer(tc.provider, undefined, req => credential(req.headers, token));

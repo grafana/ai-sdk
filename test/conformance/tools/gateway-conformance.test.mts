@@ -284,7 +284,7 @@ test("a failed second Messages SDK turn retains the first capture and both diagn
   assert.deepEqual(timings, { sdkChildMs: 14 });
 
   const native = recording.nativeRequest[0];
-  compareMessagesInboundEvidence(execution, recording, expected, {
+  compareMessagesInboundEvidence(execution, recording, {
     requestCount: 1, requests: [{ ...native, bodyJSON: JSON.stringify(native.body) }], errors: [],
   }, turns, "/namespace");
   assert.equal(execution.stage, "client-invocation");

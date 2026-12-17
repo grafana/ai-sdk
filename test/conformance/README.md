@@ -395,6 +395,46 @@ the rest. Headers alone do not count. A wholly buffered response fails at the
 held. The existing native request, SDK outcome and request-count checks still run.
 These replay profiles require an opening data event that the client can observe.
 
+Each mounted Chat Completions and Messages row also calls the same pinned SDK
+against direct replay of the recorded bytes. It compares the SDK's complete
+result and ordered events, including unknown fields, with the mounted capture.
+The independent Node replay check still compares the saved acquisition projection.
+Neither check replaces the native request check.
+
+Chat Completions intended differences:
+
+| Field or event | Reason |
+| --- | --- |
+| `service_tier`, `system_fingerprint`, per-event `obfuscation` | Backend routing, fingerprint and random stream padding are not exposed. The Go accumulator represents absent strings as empty. |
+| Zero audio, accepted and rejected prediction token details | Gateway omits zero counts for unsupported features. The Go accumulator serializes omitted counters as zero. |
+| Empty/null opening `content`, null opening `refusal` | The opening chunk omits these empty values. |
+| Unary `refusal: null` and `annotations: []` | The unary response omits these empty values. |
+| `grafana.warnings` | Gateway adds its own provider-option deprecation warning. |
+| Content and tool argument fragments | Compare the merged deltas and their order, not chunk boundaries; the initial role may arrive separately. |
+
+Messages intended differences:
+
+| Field or event | Reason |
+| --- | --- |
+| `model` | Returns the public catalog model instead of the backend model. |
+| `container`, `stop_details`, `diagnostics`, `inference_geo`, `service_tier`, `speed` | Backend metadata is not exposed. |
+| Zero cache counts and `cache_creation` TTL split | Zero counts are omitted; internal usage does not represent the TTL split. |
+| `message_start.message.usage.output_tokens` | Starts at zero; final usage still matches. |
+| `message_delta.usage.input_tokens` | The terminal delta may repeat the final input count. |
+| `caller: {"type":"direct"}` | An omitted caller means direct invocation. |
+| Content block fragments, including empty `input_json_delta` | Compare merged deltas and their order, not chunk boundaries. |
+
+The unary `messages-stop-sequence` case records a named expected failure for
+its missing matched `stop_sequence` (the [fix is tracked in #1300](https://github.com/grafana/ai-sdk/pull/1300)).
+A different failure or an unexpected pass fails the row.
+
+Chat Completions checks the raw mounted JSON body and every SSE data event using
+the [pinned OpenAI OpenAPI schemas](tools/schemas/README.md), independently of
+SDK parsing. The check does not enforce an error schema for HTTP statuses or
+media types without one in the publication. No usable published runtime Messages
+schema was found for the pinned SDK; Messages has full SDK comparison but no
+independent schema validation. Responses is not covered by these checks.
+
 Shared replay accepts per-response HTTP status and headers in `ReplayFixture.http`,
 ordered with the bodies. It honors content type, `Retry-After`, request IDs and
 rate-limit headers, and ignores other recorded headers. A pre-stream HTTP error

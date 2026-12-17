@@ -73,12 +73,18 @@ type exchange struct {
 	Model      string `json:"model"`
 }
 
+type sdkCapture struct {
+	Result json.RawMessage   `json:"result,omitempty"`
+	Events []json.RawMessage `json:"events"`
+}
+
 type capture struct {
 	Completed bool       `json:"completed"`
 	Requests  []exchange `json:"requests"`
 	Message   *message   `json:"message,omitempty"`
 	Events    []event    `json:"events"`
 	Error     *failure   `json:"error,omitempty"`
+	SDK       sdkCapture `json:"sdk"`
 }
 
 func classify(err error) *failure {
@@ -162,7 +168,7 @@ func Run(ctx context.Context, in Input) (any, error) {
 	}
 	params := anthropic.MessageNewParams{Model: request.Model, MaxTokens: request.MaxTokens}
 	param.SetJSON(in.Request, &params)
-	out := capture{Requests: []exchange{}, Events: []event{}}
+	out := capture{Requests: []exchange{}, Events: []event{}, SDK: sdkCapture{Events: []json.RawMessage{}}}
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
 	toolBeta := len(request.Tools) > 0
@@ -194,6 +200,7 @@ func Run(ctx context.Context, in Input) (any, error) {
 		} else {
 			out.Completed = true
 			out.Message = project(*msg)
+			out.SDK.Result = json.RawMessage(msg.RawJSON())
 		}
 		return out, nil
 	}
@@ -207,6 +214,7 @@ func Run(ctx context.Context, in Input) (any, error) {
 			in.OnFirstEvent = nil
 		}
 		e := stream.Current()
+		out.SDK.Events = append(out.SDK.Events, json.RawMessage(e.RawJSON()))
 		seen := event{Type: e.Type}
 		switch e.Type {
 		case "content_block_start":
@@ -238,6 +246,7 @@ func Run(ctx context.Context, in Input) (any, error) {
 	}
 	if msg.ID != "" {
 		out.Message = project(msg)
+		out.SDK.Result = json.RawMessage(msg.RawJSON())
 	}
 	out.Completed = out.Error == nil && stops == 1
 	return out, nil
