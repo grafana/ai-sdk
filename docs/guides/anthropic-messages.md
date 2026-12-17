@@ -146,9 +146,9 @@ configured fallback attempts.
   [#427](https://github.com/grafana/ai-sdk/issues/427).
 - Unary messages and SSE with text and tool-use blocks, stop reasons and
   provider-reported usage, including cache read and creation tokens and
-  `output_tokens_details.thinking_tokens` when the provider reports a reasoning
-  count. Parallel tool inputs keep separate block indexes, including interleaved
-  arguments.
+  `output_tokens_details.thinking_tokens` when normalized usage includes a
+  reasoning count. Parallel tool inputs keep separate block indexes, including
+  interleaved arguments.
 - Stop reasons: `end_turn`, `tool_use`, `max_tokens`, `pause_turn`,
   `stop_sequence` and `refusal`. Provider content-filter finishes map to
   `refusal` and complete normally, without an upstream error.

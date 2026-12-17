@@ -64,10 +64,17 @@ func TestHandler_ThinkingTokenUsage(t *testing.T) {
 				stream := client.Messages.NewStreaming(t.Context(), params)
 				t.Cleanup(func() { assert.NoError(t, stream.Close()) })
 				var msg anthropicsdk.Message
+				var seenDelta bool
 				for stream.Next() {
-					require.NoError(t, msg.Accumulate(stream.Current()))
+					event := stream.Current()
+					if event.Type == "message_delta" {
+						seenDelta = true
+						assert.Equal(t, tc.thinking != nil, event.Usage.JSON.OutputTokensDetails.Valid())
+					}
+					require.NoError(t, msg.Accumulate(event))
 				}
 				require.NoError(t, stream.Err())
+				assert.True(t, seenDelta)
 				assert.Equal(t, anthropicsdk.StopReasonEndTurn, msg.StopReason)
 				check(t, msg.Usage)
 			})
