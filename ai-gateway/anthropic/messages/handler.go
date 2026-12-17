@@ -69,8 +69,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer call.Close()
+	clientTools := make(map[string]bool, len(options.Tools))
+	for _, tool := range options.Tools {
+		clientTools[tool.Name] = true
+	}
 	if in.Stream {
-		h.serveStream(req.Context(), w, call)
+		h.serveStream(req.Context(), w, call, clientTools)
 		return
 	}
 	result, err := call.Generate()
@@ -81,7 +85,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		WriteError(w, categoryStatus(execution.ClassifyProvider(err)))
 		return
 	}
-	out, ok := mapGenerate(result, call.ModelID())
+	out, ok := mapGenerate(result, call.ModelID(), clientTools)
 	if !ok {
 		WriteError(w, 502)
 		return
@@ -139,7 +143,7 @@ type messageResponse struct {
 	Usage        usage            `json:"usage"`
 }
 
-func mapGenerate(result *provider.GenerateResult, model string) (messageResponse, bool) {
+func mapGenerate(result *provider.GenerateResult, model string, clientTools map[string]bool) (messageResponse, bool) {
 	content := make([]map[string]any, 0, len(result.Content))
 	for _, part := range result.Content {
 		switch part.Type {
@@ -150,7 +154,7 @@ func mapGenerate(result *provider.GenerateResult, model string) (messageResponse
 			if input != nil && result.FinishReason.Unified == provider.FinishReasonToolCalls && len(bytes.TrimSpace(input)) == 0 {
 				input = json.RawMessage(`{}`)
 			}
-			if part.ToolCallID == "" || part.ToolName == "" || !isObject(input) {
+			if part.ToolCallID == "" || part.ProviderExecuted || !clientTools[part.ToolName] || !isObject(input) {
 				return messageResponse{}, false
 			}
 			content = append(content, map[string]any{"type": contentBlockToolUse, "id": part.ToolCallID, "name": part.ToolName, "input": input})

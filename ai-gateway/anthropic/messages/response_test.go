@@ -51,6 +51,7 @@ func TestHandler_ParallelToolStreams(t *testing.T) {
 			client := anthropicsdk.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("test"), option.WithMaxRetries(0))
 			stream := client.Messages.NewStreaming(t.Context(), anthropicsdk.MessageNewParams{
 				Model: "alias", MaxTokens: 16,
+				Tools:    []anthropicsdk.ToolUnionParam{{OfTool: &anthropicsdk.ToolParam{Name: "weather", InputSchema: anthropicsdk.ToolInputSchemaParam{}}}},
 				Messages: []anthropicsdk.MessageParam{anthropicsdk.NewUserMessage(anthropicsdk.NewTextBlock("weather?"))},
 			})
 			t.Cleanup(func() { assert.NoError(t, stream.Close()) })

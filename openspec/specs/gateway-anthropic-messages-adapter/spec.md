@@ -284,6 +284,14 @@ cache creation tokens, and SHALL NOT estimate counts the provider omits.
 - **WHEN** the provider reports total input tokens with cache read tokens
 - **THEN** `input_tokens` excludes the cache read count and `cache_read_input_tokens` reports it
 
+### Requirement: Messages output is limited to declared client functions
+
+The adapter SHALL emit `tool_use` only for a client-executed function declared in the current Messages request. It SHALL check the exact tool name and the provider execution marker before emitting a block. Streamed tool input SHALL use JSON encoding (explicit or default). The adapter SHALL NOT expose provider-native tool work as client functions.
+
+#### Scenario: Unsupported tool output
+- **WHEN** a provider starts tool input or returns a tool call that is provider-executed, does not match a declared function, or streams non-JSON input
+- **THEN** the adapter fails with its fixed upstream error before opening the unsupported tool block, and a stream emits no `message_stop`
+
 ### Requirement: Unary Messages tool use represents no arguments as an object
 
 For a unary result with a tool-call finish, the Messages adapter SHALL emit a present blank provider argument string as an empty `tool_use.input` object. It SHALL preserve valid objects and SHALL NOT replace absent or malformed input, or blank input in a partial result.

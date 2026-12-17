@@ -110,6 +110,7 @@ func TestHandler_OfficialSDK(t *testing.T) {
 		client := anthropicsdk.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("test"), option.WithMaxRetries(0))
 		stream := client.Messages.NewStreaming(context.Background(), anthropicsdk.MessageNewParams{
 			Model: "alias", MaxTokens: 16,
+			Tools:    []anthropicsdk.ToolUnionParam{{OfTool: &anthropicsdk.ToolParam{Name: "weather", InputSchema: anthropicsdk.ToolInputSchemaParam{}}}},
 			Messages: []anthropicsdk.MessageParam{anthropicsdk.NewUserMessage(anthropicsdk.NewTextBlock("hi"))},
 		})
 		var acc anthropicsdk.Message

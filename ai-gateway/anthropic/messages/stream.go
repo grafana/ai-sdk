@@ -37,15 +37,16 @@ type toolBlock struct {
 }
 
 type streamState struct {
-	events    eventWriter
-	model     string
-	id        string
-	usage     usage
-	started   bool
-	next      int
-	textIndex int
-	textOpen  bool
-	tools     map[string]*toolBlock
+	events      eventWriter
+	model       string
+	id          string
+	usage       usage
+	started     bool
+	next        int
+	textIndex   int
+	textOpen    bool
+	tools       map[string]*toolBlock
+	clientTools map[string]bool
 }
 
 func (s *streamState) start() {
@@ -124,7 +125,8 @@ func (s *streamState) consume(part provider.StreamPart, finish *provider.FinishR
 			s.closeText()
 		}
 	case provider.PartToolInputStart:
-		if part.ID == "" || part.ToolName == "" || s.tools[part.ID] != nil {
+		if part.ID == "" || part.ProviderExecuted || !s.clientTools[part.ToolName] || s.tools[part.ID] != nil ||
+			(part.InputEncoding != "" && part.InputEncoding != provider.ToolInputEncodingJSON) {
 			return false
 		}
 		s.openTool(part.ID, part.ToolName)
@@ -141,8 +143,11 @@ func (s *streamState) consume(part provider.StreamPart, finish *provider.FinishR
 		}
 		s.closeTool(tool)
 	case provider.PartToolCall:
+		if part.ToolCallID == "" || part.ProviderExecuted || !s.clientTools[part.ToolName] {
+			return false
+		}
 		if s.tools[part.ToolCallID] == nil {
-			if part.ToolCallID == "" || part.ToolName == "" || !isObject(json.RawMessage(part.Input)) {
+			if !isObject(json.RawMessage(part.Input)) {
 				return false
 			}
 			tool := s.openTool(part.ToolCallID, part.ToolName)
@@ -162,7 +167,7 @@ func (s *streamState) consume(part provider.StreamPart, finish *provider.FinishR
 	return true
 }
 
-func (h *handler) serveStream(ctx context.Context, w http.ResponseWriter, call *execution.Call) {
+func (h *handler) serveStream(ctx context.Context, w http.ResponseWriter, call *execution.Call, clientTools map[string]bool) {
 	stream, err := call.Stream(execution.WithInterruptedBlocks())
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
@@ -182,10 +187,11 @@ func (h *handler) serveStream(ctx context.Context, w http.ResponseWriter, call *
 		return
 	}
 	state := &streamState{
-		events: eventWriter{w: w, flush: func() { _ = controller.Flush() }},
-		model:  call.ModelID(),
-		id:     "msg_" + aisdk.GenerateID(),
-		tools:  make(map[string]*toolBlock),
+		events:      eventWriter{w: w, flush: func() { _ = controller.Flush() }},
+		model:       call.ModelID(),
+		id:          "msg_" + aisdk.GenerateID(),
+		tools:       make(map[string]*toolBlock),
+		clientTools: clientTools,
 	}
 	var finish provider.FinishReason
 	for {

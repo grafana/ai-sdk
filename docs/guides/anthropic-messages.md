@@ -153,8 +153,11 @@ configured fallback attempts.
 - OpenAI and OpenAI-compatible targets receive `store: false`, including on
   fallback attempts.
 
-The Gateway runs no tools. It returns `tool_use` blocks and the client executes
-them. On a completed unary tool call, a blank provider argument string becomes
+The Gateway runs no tools. It returns `tool_use` only for client function tools
+declared in the current request. Provider-run tools, undeclared calls and
+non-JSON tool input streams fail with an upstream error instead of handing the
+work to the client. On a completed unary tool call, a blank provider argument
+string becomes
 `input: {}`. The Go OpenAI-compatible provider also decodes omitted or `null`
 backend arguments as an empty string, so those calls can return `input: {}` too.
 Missing input at the provider-result boundary, malformed nonblank input, and

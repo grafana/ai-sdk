@@ -146,7 +146,7 @@ func TestMapGenerate_AbsentToolArguments(t *testing.T) {
 		Content:      []provider.GenerateContentPart{{Type: provider.ContentToolCall, ToolCallID: "call", ToolName: "lookup"}},
 		FinishReason: provider.FinishReason{Unified: provider.FinishReasonToolCalls},
 	}
-	_, ok := mapGenerate(result, "alias")
+	_, ok := mapGenerate(result, "alias", map[string]bool{"lookup": true})
 	assert.False(t, ok)
 }
 
