@@ -398,14 +398,18 @@ These replay profiles require an opening data event that the client can observe.
 Each mounted Chat Completions and Messages row also calls the same pinned SDK
 against direct replay of the recorded bytes. It compares the SDK's complete
 result and ordered events, including unknown fields, with the mounted capture.
-The independent Node replay check still compares the saved acquisition projection.
-Neither check replaces the native request check.
+The full inventory uses the operator catalog. Representative unary and streaming
+text cases also run against a saved customer catalog through both SDKs. The
+customer rows verify the saved synthetic key reaches loopback replay instead of
+the operator key. The independent Node replay check still compares the saved
+acquisition projection. Neither check replaces the native request check.
 
 Chat Completions intended differences:
 
 | Field or event | Reason |
 | --- | --- |
-| `service_tier`, `system_fingerprint`, per-event `obfuscation` | Backend routing, fingerprint and random stream padding are not exposed. The Go accumulator represents absent strings as empty. |
+| `service_tier`, `system_fingerprint` | Operator catalog; customer-key catalogs return them ([#1341](https://github.com/grafana/ai-sdk/issues/1341)). The Go accumulator represents absent strings as empty. |
+| Per-event `obfuscation` | Native random padding carries no result data and is omitted in both modes. |
 | Zero audio, accepted and rejected prediction token details | Gateway omits zero counts for unsupported features. The Go accumulator serializes omitted counters as zero. |
 | Empty/null opening `content`, null opening `refusal` | The opening chunk omits these empty values. |
 | Unary `refusal: null` and `annotations: []` | The unary response omits these empty values. |
@@ -416,17 +420,23 @@ Messages intended differences:
 
 | Field or event | Reason |
 | --- | --- |
-| `model` | Returns the public catalog model instead of the backend model. |
-| `container`, `stop_details`, `diagnostics`, `inference_geo`, `service_tier`, `speed` | Backend metadata is not exposed. |
+| `model` | Operator catalog; customer-key catalogs return the served model ([#1343](https://github.com/grafana/ai-sdk/issues/1343)). |
+| `inference_geo`, `service_tier`, `speed` | Operator catalog; customer-key catalogs return them ([#1336](https://github.com/grafana/ai-sdk/issues/1336)). |
+| `container` | Withheld in both modes until supported customer continuation ([#1318](https://github.com/grafana/ai-sdk/issues/1318), [#1319](https://github.com/grafana/ai-sdk/issues/1319)). |
+| `diagnostics` | Opaque diagnostics are not exposed in either mode. |
 | Zero cache counts and `cache_creation` TTL split | Zero counts are omitted; internal usage does not represent the TTL split. |
-| `message_start.message.usage.output_tokens` | Starts at zero; final usage still matches. |
 | `message_delta.usage.input_tokens` | The terminal delta may repeat the final input count. |
 | `caller: {"type":"direct"}` | An omitted caller means direct invocation. |
 | Content block fragments, including empty `input_json_delta` | Compare merged deltas and their order, not chunk boundaries. |
 
 The unary `messages-stop-sequence` case records a named expected failure for
 its missing matched `stop_sequence` (the [fix is tracked in #1300](https://github.com/grafana/ai-sdk/pull/1300)).
-A different failure or an unexpected pass fails the row.
+A different failure or an unexpected pass fails the row. Customer-key Chat tier
+and fingerprint, Messages account usage and served model, and nonzero Messages
+opening output tokens are also exact expected failures where the recordings
+supply those values. Missing `stop_details: null` is pinned in both modes under
+[#1342](https://github.com/grafana/ai-sdk/issues/1342); the mounted recordings do not
+exercise non-null stop details.
 
 Chat Completions checks the raw mounted JSON body and every SSE data event using
 the [pinned OpenAI OpenAPI schemas](tools/schemas/README.md), independently of

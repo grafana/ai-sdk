@@ -24,6 +24,15 @@ const [go, node] = inboundInventory(root, pins).filter(row => row.scenario === "
 const recording = loadChatCase(go.tc, pins["openai-node"]);
 const { nativeRequest: request, capture } = loadChatExpectation(recording, pins["openai-node"]);
 assert.ok(!Array.isArray(request) && !Array.isArray(capture));
+
+test("saved customer-key inventory covers unary and streaming with both SDKs", () => {
+  const rows = inboundInventory(root, pins).filter(row => row.catalog === "customer-key");
+  assert.deepEqual(rows.map(row => [row.scenario, row.driver]), [
+    ...["chat-text", "chat-unary-history"].flatMap(name => ["openai-go", "openai-node"].map(driver => [`openai-compatible/recorded/${name}`, driver])),
+    ...["messages-text", "messages-unary-history"].flatMap(name => ["anthropic-go", "anthropic-node"].map(driver => [`anthropic/recorded/${name}`, driver])),
+  ]);
+  assert.ok(rows.every(row => row.id.endsWith("/customer-key") && !row.nativeFieldCases));
+});
 function passed(row: Result | typeof go): Result {
   return { ...row, selector: selector(row), failedStage: null, outcome: "passed", invoked: true, errors: [] };
 }
