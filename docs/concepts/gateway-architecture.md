@@ -607,7 +607,8 @@ body.
 The internal [customer telemetry package](../../ai-gateway/pkg/internal/customertelemetry/doc.go)
 defines validation, policy, service-authenticated settings discovery and ordered
 delivery for a customer's stack. Cloud Gateway startup can initialize the
-customer OTLP delivery controller. The shared logical model observer acquires its
+customer OTLP delivery controller. Self-hosted deployments can explicitly
+opt in to authorized stack catalog metrics only. The shared model observer acquires its
 signal leases for unary and streamed inference using customer accounts.
 Operator telemetry follows the paths described above.
 
@@ -826,22 +827,26 @@ flowchart LR
   resolvers[Independent destination and policy resolvers] --> cache
   signer[Service token signer] -->|Namespace and app audience| settings[AgentO11y settings resolver]
   api[App Platform settings singleton] -->|Enabled state and connection fields| settings
-  token[Host-supplied write credential] --> startup[Cloud Gateway startup snapshot]
+  token[Host-supplied write credential] --> startup[Gateway startup snapshot]
   startup -->|Per-signal references| settings
   settings -->|Paired observation| cache
   cache -->|Accepted update, expiry, eviction| controller[Ordered controller]
   controller -->|Publish without transport I/O| pool[Per-signal pool]
   delivery -->|Acquire current binding and policy| pool
   pool --> lease[Recording lease]
-  lease --> sdk[Owned trace or metric OTLP SDK]
-  sdk -->|Each send or retry| gate[Export gate]
+  lease --> sdk[Owned trace or metric SDK]
+  sdk -->|Direct pipeline| gate[Export gate]
+  sdk -->|Shared metrics| db[(Metric state)]
+  db --> publisher[Background publisher]
+  publisher -->|Fresh discovery| settings
+  publisher -->|Authorized snapshot| gate
   startup -->|Write credential| transport[Verified Basic-auth transport]
   gate --> transport
   transport --> receiver[Signal destination]
 ```
 
-Production startup owns this composition when configured. Route recording needs
-a separate integration. Opaque revisions do not order publication. The controller
+The host owns this composition. Recording on eligible model routes uses the
+verified caller namespace. Opaque revisions do not order publication. The controller
 serializes local acceptance, but cannot detect stale remote responses without an
 adapter consistency contract. Delivery across signals is not atomic.
 
@@ -893,9 +898,9 @@ using trusted roots and sends Basic authentication only to the exact approved
 signal URL. Operator environment headers, proxies, caller tokens, and provider
 keys cannot supply ingestion authority. A 401 or 403 suppresses further sends
 from the affected exporter for one minute and logs the stack ID and signal.
-After that minute, the next export can attempt delivery on the same binding.
-Other transport failures drop the affected
-export after the applicable retry budget. The shared service credential can
+Shared metrics persist this cooldown across publisher handoffs. A later
+snapshot can recover committed metric totals after a failed send. Direct
+exports can drop observations after exhausting the transport retry budget. The shared service credential can
 have authority for multiple stacks. Verified namespace attribution and the
 separate pipeline bindings enforce the application's routing isolation.
 
@@ -975,6 +980,41 @@ flowchart TB
   receiver -->|Success| ack[Confirm the sent revision]
   ack --> db
 ```
+
+#### Host selection and migration
+
+All names below use the `GF_PLUGIN_CUSTOMER_TELEMETRY_` prefix. The
+[host](../../ai-gateway/pkg/internal/gateway/customer_telemetry.go) reads
+them once at startup. A storage setting cannot grant permission to record.
+
+| Host | Default for authorized customer metrics | Other options |
+| --- | --- | --- |
+| Cloud | `METRIC_STORE=mysql` requires `MYSQL_DSN` | Explicit `direct` without a DSN or shard setting during migration only |
+| Self-hosted | Export is off. With `SELF_HOSTED_METRICS=true`, `memory` holds up to 64 destinations | Set `METRIC_STORE=mysql` and `MYSQL_DSN` on all replicas for HA |
+
+Self-hosted opt-in is limited to metric-eligible stack catalog routes.
+It needs the same dedicated write credential, approved OTLP origins,
+App Platform settings read authority and verified `stacks-<id>` namespace
+as the Cloud path. Ordinary self-hosted configured accounts do not enter
+this pipeline. Opt-in cannot enable customer traces or generations. The
+operator Prometheus endpoint is unchanged. Memory resets on restart and
+cannot coordinate multiple processes.
+
+Mount `MYSQL_DSN` as a secret with the driver format
+`user:password@tcp(host:port)/database`. Query options are rejected.
+Remote TCP connections require verified TLS. A literal loopback IP permits
+a local proxy. The host owns a lazy pool with at most eight open connections.
+Set `METRIC_SHARDS` only for MySQL. The default is 8 and the valid range is
+1 through 256.
+
+**Before upgrading a Cloud host**, provision the schema and DSN or explicitly
+select `direct` to preserve the earlier behavior. A missing DSN in MySQL mode
+or invalid combination disables customer metrics. Independent signals and
+inference remain available. There is no automatic fallback on database
+errors. Old and new writers for one destination must never overlap. Stop
+the previous metric writers before starting the new mode. On rollback,
+stop the publishers before restoring direct export. Do not replay aggregate
+state from an earlier activation without verifying its authorization.
 
 #### Storage and recovery
 
@@ -1057,15 +1097,18 @@ code in independent test processes.
 ```sh
 docker pull mysql:8.4
 docker pull grafana/mimir:3.2.7
-METRICSTORE_TEST_MYSQL=1 GATEWAY_TEST_MIMIR=1 \
-  go test -race -count=1 -timeout=4m -v -run '^TestE2E(MySQL|MetricAggregation)$' \
-  ./pkg/internal/customertelemetry/...
+METRICSTORE_TEST_MYSQL=1 GATEWAY_TEST_MIMIR=1 GATEWAY_TEST_SELF_HOSTED_METRICS=1 \
+  go test -race -count=1 -timeout=4m -v -run '^TestE2E(MySQL|MetricAggregation|Gateway_.*MetricDefaults)$' \
+  ./pkg/internal/customertelemetry/... ./pkg/internal/gateway
 ```
 
 The test checks two concurrent bursts of 11 and 5 calls, followed by
-replacement producers with 3 and 2 calls. A separate delivery process
+replacement producers with 3 and 2 calls. A separate delivery runtime
 publishes from storage without acquiring a recording provider or forcing
-a collection. Inspect
+a collection. The Gateway test verifies that a synthetic BYOK inference
+reaches OTLP through MySQL with only the DSN supplied for storage. The
+self-hosted test waits for periodic collection and publication without
+forcing a flush, then checks that the receiver has no customer spans. Inspect
 raw counts, sums, buckets and series cardinality before comparing PromQL.
 An `increase()` window ending after the last sample may extrapolate.
 

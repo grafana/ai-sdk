@@ -26,7 +26,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
-	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry/internal/metrictest"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/metrictest"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry/metricstore"
 )
 

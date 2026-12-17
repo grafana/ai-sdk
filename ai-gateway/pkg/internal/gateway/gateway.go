@@ -4,6 +4,7 @@ package gateway
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -222,6 +223,7 @@ type sinks struct {
 	attempts   *service.PhysicalAttemptSink
 	extensions *extensionhost.Host
 	customer   *customertelemetry.OTLPDelivery
+	metricDB   *sql.DB
 }
 
 func newSinks(settings config.Settings, options Options, agentSecret string, plan *extensionhost.Plan, keyIssuer codingagentkeys.Issuer) (sinks, error) {
@@ -244,9 +246,10 @@ func newSinks(settings config.Settings, options Options, agentSecret string, pla
 	if err != nil {
 		return sinks{}, err
 	}
+	customer, metricDB := newCustomerTelemetry(settings.Access.Mode, options.LookupEnv, options.Logger, telemetry.ObserveCustomerOmission, keyIssuer)
 	return sinks{
 		telemetry: telemetry, agent: agent, attempts: service.NewPhysicalAttemptSink(options.Logger, telemetry),
-		extensions: extensions, customer: newCustomerTelemetry(settings.Access.Mode, options.LookupEnv, options.Logger, telemetry.ObserveCustomerOmission, keyIssuer),
+		extensions: extensions, customer: customer, metricDB: metricDB,
 	}, nil
 }
 
@@ -260,7 +263,13 @@ func (s sinks) close(logger *slog.Logger) {
 	closing.Go(func() { s.agent.Close(ctx) })
 	closing.Go(func() { s.extensions.Close(ctx) })
 	if s.customer != nil {
-		closing.Go(func() { reportCustomerClose(logger, s.customer.Close(ctx)) })
+		closing.Go(func() {
+			err := s.customer.Close(ctx)
+			if s.metricDB != nil {
+				err = errors.Join(err, s.metricDB.Close())
+			}
+			reportCustomerClose(logger, err)
+		})
 	}
 	closing.Wait()
 }

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry/internal/metrictest"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/metrictest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
