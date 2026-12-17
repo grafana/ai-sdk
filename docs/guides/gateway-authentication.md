@@ -500,8 +500,9 @@ audience `grafana`. Without this configuration, key management returns
 `501 unsupported`.
 
 The issuer needs unscoped `serviceaccounts:create`, plus
-`serviceaccounts:read` and `serviceaccounts:write` scoped to `serviceaccounts:*`, `users.roles:read` on
-`users:*`, and `users.roles:add` with `permissions:type:delegate`. To
+`serviceaccounts:read` and `serviceaccounts:write` scoped to `serviceaccounts:*`,
+`roles:read` on `roles:*` to resolve missing roles by name, `users.roles:read`
+on `users:*`, and `users.roles:add` with `permissions:type:delegate`. To
 delegate the two roles, it also needs all of the model invoker's permissions
 and `plugins.app:access` on `plugins:id:grafana-aigateway-app`. The plugin
 declares these for its self-hosted identity; the Cloud deployment grants the

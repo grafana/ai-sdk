@@ -1,5 +1,6 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import type { TestCase } from "./common.mts";
 import { command } from "./gateway-runtime.mts";
 
@@ -84,9 +85,29 @@ export function reconcile(rows: readonly { id: string }[], results: readonly Pic
   return errors;
 }
 
-export function invokeClient(execution: Pick<Execution<string>, "invoked">, file: string, args: string[], options: Omit<NonNullable<Parameters<typeof command>[2]>, "onSpawn"> = {}) {
+export type RowTimings = Partial<Record<
+  "fixtureStartupMs" | "hostStartupMs" | "clientMs" | "totalMs" | "sdkChildMs" |
+  "replayActivateMs" | "replayDeactivateMs" | "comparisonMs" | "dockerLogsMs" | "hostTeardownMs" | "replayTeardownMs",
+  number
+>>;
+
+export async function measurePhase<T>(timings: RowTimings, phase: keyof RowTimings, run: () => Promise<T>): Promise<T> {
+  const started = performance.now();
+  try { return await run(); }
+  finally { timings[phase] = performance.now() - started; }
+}
+
+export function invokeClient(execution: Pick<Execution<string>, "invoked">, file: string, args: string[], {
+  timings, ...options
+}: Omit<NonNullable<Parameters<typeof command>[2]>, "onSpawn"> & { timings?: RowTimings } = {}) {
   options.signal?.throwIfAborted();
-  return command(file, args, { ...options, onSpawn: () => { execution.invoked = true; } });
+  let started: number | undefined;
+  return command(file, args, { ...options, onSpawn: () => {
+    execution.invoked = true;
+    if (timings) started = performance.now();
+  } }).finally(() => {
+    if (timings && started !== undefined) timings.sdkChildMs = (timings.sdkChildMs ?? 0) + (performance.now() - started);
+  });
 }
 
 export async function runMatrix<R extends { id: string }, S extends string>(rows: readonly R[], {

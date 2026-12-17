@@ -379,6 +379,71 @@ describe("candidate-source workflow gates", () => {
     assert.match(mise.split("[deps.test]")[1]!.split(/\n\[/)[0]!, /run = "pnpm install --frozen-lockfile"/);
   });
 
+  it("assigns shared conformance to direct and the unique harness checks to Gateway", () => {
+    const direct = "direct-conformance-test";
+    const gateway = "gateway-conformance-test";
+    const sourcePath = "github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true'";
+    const gatewayHarness = /\bpnpm --filter @ai-sdk\/conformance-tools test:gateway(?:\s|$)/;
+    const checks = [
+      [direct, /\bmise run test-conformance(?:\s|$)/, `\${{ ${sourcePath} }}`],
+      [gateway, gatewayHarness, `\${{ ${sourcePath} }}`],
+      [gateway, /\bmise run test-conformance-gateway-vertex(?:\s|$)/, `\${{ ${sourcePath} }}`],
+      [gateway, /\bmise run test-conformance-gateway(?:\s|$)/, `\${{ (${sourcePath}) && (!cancelled()) }}`],
+    ] as const;
+    for (const [owner, command, guard] of checks) {
+      const owners = Object.keys(jobs).flatMap(job => Array.from(commands(job).matchAll(new RegExp(command, "g")), () => job));
+      assert.deepEqual(owners, [owner], String(command));
+      const step = steps(owner).find(step => command.test(step.run ?? ""))!;
+      assert.equal(step.if, guard);
+      assert.notEqual(step["continue-on-error"], true);
+    }
+    const mise = readFileSync(resolve(root, "mise.toml"), "utf8");
+    const directTask = mise.split("[tasks.test-conformance]")[1]!.split(/\n\[/)[0]!;
+    assert.match(directTask, /^mise run typecheck-conformance$/m);
+    assert.match(directTask, /^cd test\/conformance && .*\bgo test -tags conformance -v \.\/\.\.\.$/m);
+    assert.doesNotMatch(commands(gateway), /\b(?:mise run (?:typecheck-conformance|test-conformance-gateway-harness)\b|pnpm --filter @ai-sdk\/conformance-tools typecheck\b|go test[^\n]*-tags conformance)/);
+    const gatewaySteps = steps(gateway);
+    const install = gatewaySteps.findIndex(step => step.id === "gateway-test-deps");
+    assert.ok(install >= 0 && install < gatewaySteps.findIndex(step => gatewayHarness.test(step.run ?? "")));
+  });
+
+  it("fails conformance unless both independent jobs succeed", () => {
+    const direct = "direct-conformance-test";
+    const gateway = "gateway-conformance-test";
+    assert.deepEqual(needs("conformance-test"), [direct, gateway]);
+    for (const worker of [direct, gateway]) {
+      assert.deepEqual(needs(worker), ["changes"]);
+      assert.equal(jobs[worker]!.if, "${{ !cancelled() }}");
+      assert.notEqual(jobs[worker]!["continue-on-error"], true);
+    }
+    const directRun = steps(direct).find(step => step.id === "conformance")!;
+    const summary = steps(direct).find(step => step.name === "Conformance test summary")!;
+    assert.match(directRun.run!, /echo "exit_code=\$\{PIPESTATUS\[0\]\}" >> "\$GITHUB_OUTPUT"/);
+    assert.match(summary.if!, /always\(\) && steps\.conformance\.outcome != 'skipped'/);
+    assert.notEqual(summary["continue-on-error"], true);
+    assert.match(summary.run!, /^exit "\$\{\{ steps\.conformance\.outputs\.exit_code \}\}"$/m);
+
+    const aggregate = "conformance-test";
+    const gate = steps(aggregate)[0]!;
+    assert.equal(gate.if, undefined);
+    assert.notEqual(jobs[aggregate]!["continue-on-error"], true);
+    assert.notEqual(gate["continue-on-error"], true);
+    assert.deepEqual(gate.env, {
+      DIRECT_RESULT: "${{ needs.direct-conformance-test.result }}",
+      GATEWAY_RESULT: "${{ needs.gateway-conformance-test.result }}",
+    });
+    const results = ["success", "failure", "cancelled", "skipped", ""];
+    for (const directResult of results) {
+      for (const gatewayResult of results) {
+        const result = spawnSync("bash", ["-c", gate.run!], {
+          env: { ...process.env, DIRECT_RESULT: directResult, GATEWAY_RESULT: gatewayResult },
+        });
+        assert.ifError(result.error);
+        assert.equal(result.status, directResult === "success" && gatewayResult === "success" ? 0 : 1, `${directResult}/${gatewayResult}`);
+      }
+    }
+  });
+
   it("requires both offline freshness checks and one unfiltered replay", () => {
     const job = "gateway-conformance-test";
     const recorded = steps(job).find(step => step.id === "recorded-inbound");
@@ -393,9 +458,6 @@ describe("candidate-source workflow gates", () => {
     assert.equal(recorded["continue-on-error"], undefined);
     assert.equal(steps(job).find(step => step.uses?.startsWith("actions/checkout@"))?.with?.ref, undefined);
     assert.deepEqual(jobs[job]!.permissions, { contents: "read" });
-    assert.notEqual(jobs[job]!["continue-on-error"], true);
-    assert.deepEqual(needs("conformance-test"), ["direct-conformance-test", job]);
-    assert.match(commands("conformance-test"), /test "\$GATEWAY_RESULT" = success/);
 
     const allCommands = Object.keys(jobs).map(commands).join("\n");
     assert.equal(Array.from(allCommands.matchAll(/--lane inbound/g)).length, 1);
