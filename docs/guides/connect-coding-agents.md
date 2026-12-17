@@ -194,7 +194,8 @@ known alias to its `models` array instead.
 ## Configure and start Codex
 
 Use [Codex 0.164.0](https://github.com/openai/codex/releases/tag/rust-v0.164.0)
-with a Gateway that supports Codex on the [Responses API](openai-responses.md).
+with a Gateway that supports Codex on the Responses API. See the
+[catalog Responses deployment limits](openai-responses.md#access).
 
 1. Set `GRAFANA_AI_GATEWAY_TOKEN` in the shell that starts Codex. Use the same
    export as OpenCode and Pi. Never commit the export or put the token in TOML.

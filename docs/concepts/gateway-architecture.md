@@ -27,8 +27,8 @@ follows the Gateway plugin backend in `ai-gateway/pkg`. For setup, see
 
 The shipped plugin backend accepts **ProviderWire V4**, used by the Go Grafana provider
 and server-side Vercel Gateway client, a **Chat Completions subset** for
-official OpenAI clients, OpenCode, and Pi, a **Responses subset** for Codex
-and other clients of the OpenAI Responses API, and an **Anthropic Messages subset** for
+official OpenAI clients, OpenCode, and Pi, a **Responses subset** for clients
+of the OpenAI Responses API, and an **Anthropic Messages subset** for
 official Anthropic clients and Claude Code. These are separate adapters over one execution runtime.
 Neither is the
 browser UI message stream protocol. A Go application can consume Gateway output
@@ -286,8 +286,9 @@ compatible.
 
 The Responses adapter serves `POST /v1/responses` for clients of the OpenAI
 Responses API, as a subset that requires `store: false` and keeps no response
-state. The [Codex setup](../guides/connect-coding-agents.md#configure-and-start-codex)
-uses this inbound adapter, not the outbound OpenAI provider.
+state. The [Codex preview recipe](../guides/connect-coding-agents.md#configure-and-start-codex)
+targets this inbound adapter and requires a Codex-compatible Gateway build.
+See the [Responses deployment limits](../guides/openai-responses.md#access).
 
 ## Follow one request
 

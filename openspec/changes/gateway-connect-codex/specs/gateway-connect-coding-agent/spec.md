@@ -70,11 +70,11 @@ The page SHALL default to Gateway recording for Grafana Cloud where Agent Observ
 
 ### Requirement: Snapshot served models
 
-The page SHALL list every model the selected catalog serves for OpenCode, Pi, and Codex, including fixed and discovered models. It SHALL use the signed-in user's session to request the catalog's Anthropic `GET /v1/models` listing, follow all pages, and keep the ordering stable. The listing SHALL NOT use the setup token or run inference.
+The page SHALL export every entry from the selected catalog's Anthropic `GET /v1/models` listing for OpenCode and Pi, including fixed models, aliases, and discovered models returned by the listing. For Codex, the page SHALL offer those same entries in the default model selector and export only the selected ID. It SHALL request all pages with the signed-in user's session and keep the ordering stable. The listing SHALL NOT use the setup token or run inference.
 
 #### Scenario: Listing pending
 
-- **WHEN** the page has not finished loading the selected catalog's listing for OpenCode or Pi
+- **WHEN** the page has not finished loading the selected catalog's listing for OpenCode, Pi, or Codex
 - **THEN** it SHALL show a loading placeholder and SHALL NOT offer the configuration
 
 #### Scenario: Listing fails
