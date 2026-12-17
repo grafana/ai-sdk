@@ -1,6 +1,7 @@
 package responses
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -159,7 +160,9 @@ func (e *encoder) closeReasoning() error {
 		}
 	}
 	if s.overflow {
-		e.r.served.reject()
+		if slices.ContainsFunc(s.order, func(id string) bool { return len(s.parts[id].Meta) > 0 }) {
+			e.r.served.reject()
+		}
 	} else {
 		parts := make([]envelopePart, 0, len(s.order))
 		for _, id := range s.order {

@@ -854,6 +854,22 @@ func TestReasoningEnvelope(t *testing.T) {
 		}
 	})
 
+	t.Run("long reasoning with nothing to replay is not counted", func(t *testing.T) {
+		huge := strings.Repeat("a", maxEnvelopeSize/2+1)
+		var dropped []string
+		f := &fakeModel{parts: []provider.StreamPart{
+			{Type: provider.PartStreamStart},
+			{Type: provider.PartReasoningStart, ID: "r1"},
+			{Type: provider.PartReasoningDelta, ID: "r1", Delta: huge},
+			{Type: provider.PartReasoningDelta, ID: "r1", Delta: huge},
+			{Type: provider.PartReasoningEnd, ID: "r1"},
+			finishPart(provider.FinishReasonStop),
+		}}
+		w := serveTarget(t, f, anthropic, body(`,"stream":true`), WithUnsupportedFeature(func(_ context.Context, feature string) { dropped = append(dropped, feature) }))
+		require.Equal(t, 200, w.Code)
+		assert.Empty(t, dropped)
+	})
+
 	t.Run("a bad value is dropped without refusing the request", func(t *testing.T) {
 		valid := issue(t)
 		oversized := envelopePrefix + strings.Repeat("A", maxEnvelopeSize)
