@@ -254,6 +254,10 @@ types or tool-choice types. `POST v1/messages/count_tokens` is not served, and
 neither are the batch endpoints or a single-model lookup. Model listing is served
 only on catalog routes.
 
+OpenAI compaction output cannot be replayed in Messages. If a backend streams
+it, the adapter ends the stream with an upstream error instead of reporting a
+successful turn.
+
 ## Errors
 
 Failures return `{"type":"error","error":{"type":...,"message":...}}` with a

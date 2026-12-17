@@ -343,6 +343,14 @@ response SHALL include `X-Accel-Buffering: no` to disable nginx response bufferi
 - **WHEN** the provider stream is established successfully but no Messages event is ready
 - **THEN** the adapter SHALL commit and flush SSE response headers without synthesizing a body event
 
+### Requirement: Messages rejects OpenAI compaction output
+
+The adapter SHALL reject the `openai.compaction` custom provider part in a stream because it cannot represent its continuation state in Messages.
+
+#### Scenario: Compaction arrives after visible text
+- **WHEN** the selected provider streams OpenAI compaction output, even after representable content
+- **THEN** the adapter ends with the fixed upstream error, without exposing the compaction metadata or emitting `message_delta` or `message_stop`
+
 ### Requirement: Fixed Anthropic error documents
 
 Every adapter-owned failure SHALL return a fixed document of the form
