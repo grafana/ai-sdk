@@ -1,10 +1,12 @@
 package aisdk
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/grafana/ai-sdk/provider"
 )
@@ -25,6 +27,7 @@ const (
 // UIMessageStreamWriter writes UIMessageChunk events to a stream.
 // It is safe for concurrent use.
 type UIMessageStreamWriter struct {
+	ctx    context.Context
 	ch     chan UIMessageChunk
 	closed bool
 	mu     sync.Mutex
@@ -32,12 +35,18 @@ type UIMessageStreamWriter struct {
 
 func newUIMessageStreamWriter(bufSize int) *UIMessageStreamWriter {
 	return &UIMessageStreamWriter{
-		ch: make(chan UIMessageChunk, bufSize),
+		ctx: context.Background(),
+		ch:  make(chan UIMessageChunk, bufSize),
 	}
 }
 
+// Context returns the producer context. It is cancelled when the composed
+// stream ends or its consumer context is cancelled. Use it for producer work
+// and for sources passed to Merge so they can release resources.
+func (w *UIMessageStreamWriter) Context() context.Context { return w.ctx }
+
 // Write sends a chunk to the stream. Returns ErrWriterClosed if the writer
-// has been closed.
+// has been closed, or the context error when consumption is cancelled.
 func (w *UIMessageStreamWriter) Write(chunk UIMessageChunk) (retErr error) {
 	w.mu.Lock()
 	if w.closed {
@@ -51,18 +60,37 @@ func (w *UIMessageStreamWriter) Write(chunk UIMessageChunk) (retErr error) {
 			retErr = ErrWriterClosed
 		}
 	}()
-	ch <- chunk
-	return nil
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case ch <- chunk:
+		return nil
+	case <-w.ctx.Done():
+		return w.ctx.Err()
+	}
 }
 
 // Merge reads all chunks from the given channel and writes them to this stream.
+// On cancellation it returns the context error. The owner must cancel or drain
+// the source separately; a channel does not provide a producer cancellation API.
 func (w *UIMessageStreamWriter) Merge(stream <-chan UIMessageChunk) error {
-	for chunk := range stream {
-		if err := w.Write(chunk); err != nil {
+	for {
+		if err := w.ctx.Err(); err != nil {
 			return err
 		}
+		select {
+		case <-w.ctx.Done():
+			return w.ctx.Err()
+		case chunk, ok := <-stream:
+			if !ok {
+				return w.ctx.Err()
+			}
+			if err := w.Write(chunk); err != nil {
+				return err
+			}
+		}
 	}
-	return nil
 }
 
 // Close closes the writer. No further writes are allowed.
@@ -142,9 +170,12 @@ type UIMessageStreamOnStepEndState struct {
 
 // UIMessageStreamOnFinishState is passed to the OnFinish callback.
 type UIMessageStreamOnFinishState struct {
-	Messages        []UIMessage
-	IsContinuation  bool
-	IsAborted       bool
+	Messages       []UIMessage
+	IsContinuation bool
+	IsAborted      bool
+	// IsCancelled reports explicit consumer cancellation of a composed stream
+	// before an observed producer abort, failure, or assembly error.
+	IsCancelled     bool
 	ResponseMessage UIMessage
 	FinishReason    provider.FinishReason
 	// AssemblyError reports chunks that could not be applied while building
@@ -170,6 +201,19 @@ type UIMessageStreamOnFinishState struct {
 // callback snapshot leaves the wire untouched and is reported through the
 // callback state's AssemblyError.
 func CreateUIMessageStream(params CreateUIMessageStreamParams) <-chan UIMessageChunk {
+	return CreateUIMessageStreamWithContext(context.Background(), params)
+}
+
+// CreateUIMessageStreamWithContext creates a composed UI stream that can be
+// cancelled by its consumer. Cancellation closes output and calls OnFinish with
+// the partial message; it does not emit an abort or error chunk. An observed
+// producer abort or failure takes precedence over the IsCancelled indication.
+//
+// Execute and merged producers must honor the writer's Context to stop their own
+// work. Cancelling this context does not by itself stop arbitrary source channels.
+// Pass an HTTP request context here to observe a client disconnect; a response
+// write failure alone is not consumer cancellation. The context must not be nil.
+func CreateUIMessageStreamWithContext(ctx context.Context, params CreateUIMessageStreamParams) <-chan UIMessageChunk {
 	out := make(chan UIMessageChunk, defaultWriterBuffer)
 	cfg := uiMessageStreamConfig{
 		originalMessages:    params.OriginalMessages,
@@ -183,31 +227,78 @@ func CreateUIMessageStream(params CreateUIMessageStreamParams) <-chan UIMessageC
 
 	go func() {
 		defer close(out)
-
+		producerCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
 		writer := newUIMessageStreamWriter(defaultWriterBuffer)
+		writer.ctx = producerCtx
 		messageID := responseUIMessageID(cfg)
 		assembly := cfg.newCallbackAssembly(messageID)
-
-		// Run execute in a goroutine, forward writer output to out
+		var failed atomic.Bool
+		finishCancelled := func() {
+			if assembly != nil {
+				assembly.isCancelled = !failed.Load() && !assembly.isAborted && assembly.initErr == nil && len(assembly.applyErrs) == 0
+			}
+			assembly.finish(cfg)
+		}
+		if ctx.Err() != nil {
+			finishCancelled()
+			return
+		}
 		done := make(chan error, 1)
 		go func() {
 			defer func() { _ = writer.Close() }()
-			done <- runExecute(params.Execute, writer)
+			err := runExecute(params.Execute, writer)
+			if err != nil && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
+				failed.Store(true)
+			}
+			done <- err
 		}()
 
-		for chunk := range writer.output() {
-			if chunk.Type == ChunkStart && chunk.MessageID == "" {
-				chunk.MessageID = messageID
+		for {
+			if ctx.Err() != nil {
+				finishCancelled()
+				return
 			}
-			assembly.beforeForward(chunk, cfg)
-			out <- chunk
+			select {
+			case <-ctx.Done():
+				finishCancelled()
+				return
+			case chunk, ok := <-writer.output():
+				if !ok {
+					var execErr error
+					select {
+					case <-ctx.Done():
+						finishCancelled()
+						return
+					case execErr = <-done:
+					}
+					if ctx.Err() != nil {
+						finishCancelled()
+						return
+					}
+					if execErr != nil {
+						select {
+						case <-ctx.Done():
+							finishCancelled()
+							return
+						case out <- UIMessageChunk{Type: ChunkError, ErrorText: errorText(execErr, cfg)}:
+						}
+					}
+					assembly.finish(cfg)
+					return
+				}
+				if chunk.Type == ChunkStart && chunk.MessageID == "" {
+					chunk.MessageID = messageID
+				}
+				assembly.beforeForward(chunk, cfg)
+				select {
+				case <-ctx.Done():
+					finishCancelled()
+					return
+				case out <- chunk:
+				}
+			}
 		}
-
-		if execErr := <-done; execErr != nil {
-			out <- UIMessageChunk{Type: ChunkError, ErrorText: errorText(execErr, cfg)}
-		}
-
-		assembly.finish(cfg)
 	}()
 
 	return out
@@ -219,6 +310,7 @@ type uiMessageStreamAssembly struct {
 	applyErrs    []error
 	finishReason provider.FinishReason
 	isAborted    bool
+	isCancelled  bool
 }
 
 func newUIMessageStreamAssembly(messageID string, initial *UIMessage) *uiMessageStreamAssembly {
@@ -322,6 +414,7 @@ func (a *uiMessageStreamAssembly) finish(cfg uiMessageStreamConfig) {
 		Messages:        messages,
 		IsContinuation:  isContinuation,
 		IsAborted:       a.isAborted,
+		IsCancelled:     a.isCancelled,
 		ResponseMessage: response,
 		FinishReason:    a.finishReason,
 		AssemblyError:   err,
