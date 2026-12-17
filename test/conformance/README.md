@@ -120,6 +120,43 @@ the others, and no check claims exhaustive parity.
 - **Platform-specific tests** (for example Linux FIFO deadlines) do not
   establish behavior on other platforms.
 
+### OpenAI-compatible evidence
+
+The OpenAI-compatible adapter targets Chat Completions, separately from the
+OpenAI Responses adapter. The evidence below was checked against registered
+`@ai-sdk/openai-compatible@3.0.104` at
+[`73405df9`](https://github.com/vercel/ai/tree/73405df977e2a02f363eaec9b004ceff44f49728/packages/openai-compatible/src/chat).
+Use [upstream.yaml](upstream.yaml) for the current reference and accepted support
+boundaries.
+
+| Evidence | What it checks | Boundary |
+| --- | --- | --- |
+| [Recorded Chat streams](openai-compatible/recorded/) | `simple-text`, `structured-json-output`, `tool-call-delta` and `tool-call-parsable-prefix` replay captured provider responses | These cases use `gpt-4.1-mini`; they do not establish acceptance by other compatible servers |
+| [Imported stream fixtures](openai-compatible/upstream/INDEX.yaml) | `xai-text`, `xai-tool-call`, `placeholder-first-chunk` and `refusal` exercise upstream response conversion | Imports are upstream evidence, not new Go live recordings |
+| `expected-requests.jsonl` in each case | Outbound method, target, selected headers and JSON body agree with the pinned TypeScript adapter for that configuration | The replay server does not validate live request acceptance or unrepresented option combinations |
+| `expected-provider-parts.jsonl` and `expected.jsonl` in streaming cases | Provider parts and core UI chunks match their respective snapshots | This does not itself run React hooks or exhaust error, finish-reason and usage variants |
+| [Structured JSON object](openai-compatible/recorded/structured-json-output/expected-object.json) | `assertOutputValue: true` also compares the parsed Go output with the object golden | One schema and response, not general structured-output support across dialects |
+| Imported `unary-refusal` and `unary-xai-tool-call` | `expected-generate.json` and request snapshots check direct `DoGenerate` | No recorded unary matrix; `xai-text.json` remains unimported in the index |
+
+Both [Go](openai-compatible/conformance_test.go) and
+[TypeScript](tools/direct-model.mts) replay factories enable usage reporting and
+structured outputs. These fixtures do not establish default-disabled behavior.
+Focused [provider tests](../../providers/openai-compatible/) separately cover
+request options, media and file references, tool history, malformed chunks,
+structured errors, missing finishes, refusals and usage accounting. They use
+synthetic transports and must not be counted as additional recordings.
+
+The main missing live evidence is a two-turn tool-result continuation
+([#942](https://github.com/grafana/ai-sdk/issues/942)); the existing
+[continuation test](../../providers/openai-compatible/integration_test.go)
+is synthetic, and the recorded tool cases stop after one step. Additional
+server dialects and broader content, option, error, finish and usage combinations
+also need provider-boundary evidence before claiming coverage. Multipart tool
+results are a separate implementation work package
+([#362](https://github.com/grafana/ai-sdk/issues/362)), not proven by a first-turn
+tool-call snapshot. Known support boundaries such as the absent legacy
+Completions surface remain owned by `upstream.yaml`, not this inventory.
+
 ## Prerequisites
 
 - **Go 1.26+**
