@@ -2,6 +2,7 @@ package messages
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -37,7 +38,20 @@ func TestHandler_OpenAICompactionStream(t *testing.T) {
 				assert.True(t, strings.HasSuffix(body, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"upstream failure\"}}\n\n"), "compaction must end the stream with the fixed upstream error")
 				assert.False(t, strings.Contains(body, "event: message_delta\n"), "emitted a terminal usage delta")
 				assert.False(t, strings.Contains(body, "event: message_stop\n"), "reported a successful stop")
-				assert.False(t, strings.Contains(body, "encryptedContent"), "exposed compaction metadata")
+				var meta struct {
+					ItemID           string `json:"itemId"`
+					EncryptedContent string `json:"encryptedContent"`
+				}
+				for _, part := range parts {
+					if part.Type == provider.PartCustom && part.Kind == "openai.compaction" {
+						require.NoError(t, json.Unmarshal(part.ProviderMetadata["openai"], &meta))
+						break
+					}
+				}
+				require.NotEmpty(t, meta.ItemID)
+				require.NotEmpty(t, meta.EncryptedContent)
+				assert.False(t, strings.Contains(body, meta.ItemID), "exposed the compaction item ID")
+				assert.False(t, strings.Contains(body, meta.EncryptedContent), "exposed encrypted continuation state")
 			} else {
 				assert.NotContains(t, body, "event: error\n")
 				assert.Contains(t, body, `"stop_reason":"end_turn"`)
