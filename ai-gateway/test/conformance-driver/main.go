@@ -180,7 +180,7 @@ func firstEventReporter(enabled bool) func() {
 	if !enabled {
 		return nil
 	}
-	return func() { fmt.Fprintln(os.Stdout, "sdk-first-stream-event") }
+	return func() { _, _ = fmt.Fprintln(os.Stdout, "sdk-first-stream-event") }
 }
 
 func runMessages() error {
