@@ -30,9 +30,11 @@ test("the official Go driver matches the fresh Chat acquisition through direct r
         const session = replay.activate(tc.name, fixture.fixture);
         const result: Pick<Result, "invoked" | "outcome"> = { invoked: false, outcome: "not-executed" };
         const actual = await runChatExchanges(fixture.config, fixture.request, async request => {
-          return await captureInboundDriver(result, driver, [], {
+          const { sdk, ...projection } = await captureInboundDriver(result, driver, [], {
             input: { baseURL: `${replay.url}/v1/`, token, request }, signal,
           }) as ChatCapture;
+          assert.ok(sdk?.result, "direct Go driver did not capture the full SDK result");
+          return projection;
         });
         await replay.close();
         assert.equal(result.invoked, true, tc.name);

@@ -5,6 +5,8 @@ import OpenAI from "openai";
 import { Agent } from "undici";
 import Ajv from "ajv";
 import type { Config } from "./common.mts";
+import type { SDKResult } from "./gateway-sdk-result.mts";
+import { officialResponseLimit } from "./official-profile.mts";
 
 const chatTimeoutMs = 15_000;
 const defaultRecordingTokens = 32;
@@ -17,11 +19,19 @@ export interface DriverInput {
   token: string;
   request: Record<string, unknown>;
   reportFirstEvent?: boolean;
+  full?: boolean;
+  captureWire?: boolean;
 }
 
 export type ChatFailure =
   | { kind: "http"; status: number }
   | { kind: "transport" | "timeout" | "canceled" | "protocol" };
+
+interface ChatWire {
+  status: number;
+  contentType: string;
+  body: string;
+}
 
 export interface ChatCapture {
   id: string;
@@ -32,6 +42,8 @@ export interface ChatCapture {
   usage: { prompt: number; completion: number; total: number }[];
   completed: boolean;
   error?: ChatFailure;
+  sdk?: SDKResult;
+  wire?: ChatWire;
 }
 
 export function verifyChatReferenceVersion(version: string) {
@@ -174,7 +186,27 @@ function chatFailure(error: unknown, signal: AbortSignal, deadline: AbortSignal)
   return { kind: "protocol" };
 }
 
-export async function captureChat({ baseURL, token, request }: DriverInput, signal: AbortSignal, firstEvent?: () => void): Promise<ChatCapture> {
+async function captureChatWire(response: Response): Promise<ChatWire> {
+  const reader = response.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (reader) {
+    try {
+      while (size <= officialResponseLimit) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const part = value.subarray(0, officialResponseLimit + 1 - size);
+        size += part.length;
+        chunks.push(part);
+      }
+    } finally {
+      void reader.cancel().catch(() => {});
+    }
+  }
+  return { status: response.status, contentType: response.headers.get("content-type") ?? "", body: Buffer.concat(chunks).toString("base64") };
+}
+
+export async function captureChat({ baseURL, token, request, full, captureWire }: DriverInput, signal: AbortSignal, firstEvent?: () => void): Promise<ChatCapture> {
   const loopbackError = "Chat SDK requires a loopback recording or replay endpoint";
   assert.ok(typeof baseURL === "string" && URL.canParse(baseURL) && !/[?#]/.test(baseURL), loopbackError);
   const endpoint = new URL(baseURL);
@@ -188,17 +220,25 @@ export async function captureChat({ baseURL, token, request }: DriverInput, sign
   const dispatcher = new Agent();
   const deadline = AbortSignal.timeout(chatTimeoutMs);
   const invocation = AbortSignal.any([signal, deadline]);
-  const result: ChatCapture = { id: "", model: "", created: 0, choices: [], finishes: [], usage: [], completed: false };
+  const sdk: SDKResult | undefined = full ? { events: [] } : undefined;
+  const result: ChatCapture = { id: "", model: "", created: 0, choices: [], finishes: [], usage: [], completed: false, ...(sdk && { sdk }) };
   const choices = new Map<number, { text: string; tools: Map<number, ChatCapture["choices"][number]["tools"][number]> }>();
   const finished = new Set<number>();
+  let wire: Promise<ChatWire | undefined> | undefined;
   try {
     invocation.throwIfAborted();
     const client = new OpenAI({
       baseURL: endpoint.href, apiKey: token, adminAPIKey: null, organization: null, project: null, webhookSecret: null,
       maxRetries: 0, timeout: chatTimeoutMs, logLevel: "off", fetchOptions: { dispatcher, redirect: "error" },
+      ...(captureWire && { fetch: async (...args: Parameters<typeof fetch>) => {
+        const response = await fetch(...args);
+        wire = captureChatWire(response.clone()).catch(() => undefined);
+        return response;
+      } }),
     });
     if (streaming !== true) {
       const response = await client.chat.completions.create({ ...request, model, messages }, { signal: invocation });
+      if (sdk) sdk.result = response;
       result.id = response.id;
       result.model = response.model;
       result.created = response.created;
@@ -217,13 +257,13 @@ export async function captureChat({ baseURL, token, request }: DriverInput, sign
       result.completed = true;
       return result;
     }
-    const stream = await client.chat.completions.create(
-      { ...request, model, messages, stream: streaming },
-      { signal: invocation },
-    );
+    const params = { ...request, model, messages, stream: true as const };
+    const fullStream = sdk && client.chat.completions.stream(params, { signal: invocation });
+    const stream = fullStream ?? await client.chat.completions.create(params, { signal: invocation });
     for await (const chunk of stream) {
       firstEvent?.();
       firstEvent = undefined;
+      sdk?.events.push(chunk);
       if (result.usage.length) throw new Error("Chat data followed terminal usage");
       if (!result.id) Object.assign(result, { id: chunk.id, model: chunk.model, created: chunk.created });
       if (chunk.id !== result.id || chunk.model !== result.model || chunk.created !== result.created) throw new Error("Chat response identity changed within a stream");
@@ -250,11 +290,13 @@ export async function captureChat({ baseURL, token, request }: DriverInput, sign
         }
       }
     }
+    if (sdk && fullStream) sdk.result = await fullStream.finalChatCompletion();
     invocation.throwIfAborted();
     result.completed = true;
   } catch (error) {
     result.error = chatFailure(error, signal, deadline);
   } finally {
+    if (wire) result.wire = await wire;
     await dispatcher.destroy();
   }
   if (streaming === true) {

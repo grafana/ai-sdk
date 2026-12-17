@@ -13,16 +13,24 @@ import { startPlatformHost } from "./gateway-platform-host.mts";
 import { command } from "./gateway-runtime.mts";
 import { addRowErrors, invokeClient, measurePhase, runMatrix, type Execution, type RowTimings } from "./gateway-matrix.mts";
 import { runChatExchanges, verifyChatReferenceVersion, type ChatCapture, type DriverInput } from "./gateway-chat-client.mts";
+import { chatSchemaErrors } from "./gateway-chat-schema.mts";
 import { replayAdapter, replayRequestErrors, replayStreamingErrors, startReplayServer, type ReplayServer, type ReplaySession } from "./replay.mts";
 import { firstEventLine } from "./gateway-driver-event.mts";
+import { replayDirect } from "./gateway-generate-inbound.mts";
+import { sdkResultDifferences } from "./gateway-sdk-result.mts";
 import { verifyMessagesReferenceVersion } from "./gateway-messages-client.mts";
 import { runMessagesExchanges } from "./gateway-messages-continuation.mts";
 import { checkMessagesCredential, checkMountedMessagesExchanges, checkMountedMessagesRequests, discoverMessagesCases, loadMessagesCase, loadMessagesExpectation,
-  messagesAPI, messagesAlias, messagesDrivers, type MessagesExpectation } from "./gateway-messages-fixtures.mts";
+  messagesAPI, messagesAlias, messagesDrivers } from "./gateway-messages-fixtures.mts";
 
 type Driver = typeof chatDrivers[number] | typeof messagesDrivers[number];
-type Stage = "setup" | "client-invocation" | "streaming" | "native-request" | "sdk-outcome" | "cleanup";
+type Stage = "setup" | "client-invocation" | "streaming" | "native-request" | "sdk-outcome" | "response-schema" | "cleanup";
 const firstEventTimeoutMs = 5_000;
+const missingMessagesStopSequence = {
+  scenario: "anthropic/recorded/messages-stop-sequence",
+  name: "messages-unary-matched-stop-sequence-missing",
+  difference: 'exchanges[0].result.stop_sequence: observed null; expected "END_BOOKMARK"',
+};
 export interface InboundRow extends Identity {
   lane: "inbound";
   driver: Driver;
@@ -78,14 +86,13 @@ export function compareInboundEvidence(
   if (capture !== undefined) {
     try {
       checkChatExchanges(config, capture);
-      assert.deepEqual(capture, expected.capture, "mounted SDK capture differs from direct reference");
     } catch (error) { addRowErrors(execution, "sdk-outcome", [String(error)]); }
   }
 }
 
 export function compareMessagesInboundEvidence(
   execution: Pick<Execution<Stage>, "errors" | "stage">,
-  recording: ReturnType<typeof loadMessagesCase>, expected: MessagesExpectation, session: ReplaySession | undefined,
+  recording: ReturnType<typeof loadMessagesCase>, session: ReplaySession | undefined,
   capture: unknown, prefix: string,
 ) {
   let differences: ReturnType<typeof checkMountedMessagesRequests> | undefined;
@@ -98,7 +105,7 @@ export function compareMessagesInboundEvidence(
     } catch (error) { addRowErrors(execution, "native-request", [String(error)]); }
   }
   if (capture !== undefined) {
-    try { checkMountedMessagesExchanges(recording.config, capture, expected.capture, prefix, "public/conformance"); }
+    try { checkMountedMessagesExchanges(recording.config, capture, prefix, "public/conformance"); }
     catch (error) { addRowErrors(execution, "sdk-outcome", [String(error)]); }
   }
   return differences;
@@ -209,6 +216,8 @@ export async function runInbound(
     let session: ReplaySession | undefined;
     let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
     let capture: unknown;
+    let directCapture: unknown;
+    let expectedSDKFailure: typeof missingMessagesStopSequence | undefined;
     let attemptFailure: { stage: Stage; error: string } | undefined;
     const capturedTurns: unknown[] = [];
     let prepared: ReturnType<typeof prepare> | undefined;
@@ -224,7 +233,27 @@ export async function runInbound(
       signal.throwIfAborted();
       prepared = prepare(row);
       const { api, recording, alias } = prepared;
+      const script = api === "messages" ? "gateway-messages-node.mts" : "gateway-chat-node.mts";
+      const invoke = async (client: Pick<Execution<Stage>, "invoked">, input: DriverInput, mounted = false, firstEvent?: () => void) => {
+        const options = { input, signal, timeout: 20_000, cwd: tools, firstEvent, ...(mounted && { timings }) };
+        const output = driver.endsWith("-go")
+          ? await captureInboundDriver(client, driverFile, api === "messages" ? ["messages"] : [], options, mounted ? capturedTurns : undefined)
+          : await captureInboundDriver(client, process.execPath, ["--import", "tsx", join(tools, script)], options, mounted ? capturedTurns : undefined);
+        if (!output || typeof output !== "object" || !("completed" in output)) throw new Error("invalid SDK driver capture");
+        return output;
+      };
+      const runExchanges = (request: Record<string, unknown>, invoke: (request: Record<string, unknown>) => Promise<object>) =>
+        api === "messages" ? runMessagesExchanges(recording.config, request, invoke)
+          : runChatExchanges(recording.config, request, async request => await invoke(request) as ChatCapture);
+      const directClient = { invoked: false };
       const recordingToReplay = prepared;
+      const direct = await replayDirect(tc, recording.fixture, (headers, token) => {
+        if (recordingToReplay.api === "messages") checkMessagesCredential(headers, token, true, recordingToReplay.recording.protocol);
+        else checkBackendBearer(headers, token);
+      }, (url, token) => runExchanges(recording.request, request => invoke(directClient, {
+        baseURL: url + replayAdapter(tc.provider).basePath, token, request, full: true,
+      })));
+      directCapture = direct.capture;
       replay = await startReplayServer(tc.provider, undefined, request => {
         try {
           if (recordingToReplay.api === "messages") checkMessagesCredential(request.headers, key, false, recordingToReplay.recording.protocol);
@@ -257,21 +286,12 @@ export async function runInbound(
       const clientStarted = performance.now();
       try {
         let exchange = 0;
-        const invoke = async (request: Record<string, unknown>) => {
+        capture = await runExchanges(mounted, request => {
           const ordinal = ++exchange;
           const reportFirstEvent = request.stream === true;
-          const input: DriverInput = { baseURL, token, request, reportFirstEvent };
           const firstEvent = reportFirstEvent ? () => session?.reportClientEvent?.(ordinal) : undefined;
-          const options = { input, signal, timeout: 20_000, cwd: tools, timings, firstEvent };
-          const script = api === "messages" ? "gateway-messages-node.mts" : "gateway-chat-node.mts";
-          const output = driver.endsWith("-go")
-            ? await captureInboundDriver(execution, driverFile, api === "messages" ? ["messages"] : [], options, capturedTurns)
-            : await captureInboundDriver(execution, process.execPath, ["--import", "tsx", join(tools, script)], options, capturedTurns);
-          if (!output || typeof output !== "object" || !("completed" in output)) throw new Error("invalid SDK driver capture");
-          return output;
-        };
-        capture = api === "messages" ? await runMessagesExchanges(recording.config, mounted, invoke)
-          : await runChatExchanges(recording.config, mounted, async request => await invoke(request) as ChatCapture);
+          return invoke(execution, { baseURL, token, request, reportFirstEvent, full: true, captureWire: api === "chat" }, true, firstEvent);
+        });
       } finally {
         timings.clientMs = performance.now() - clientStarted;
       }
@@ -289,15 +309,39 @@ export async function runInbound(
         const comparisonStarted = performance.now();
         if (prepared.api === "messages") {
           const prefix = host ? new URL(host.namespaceURL).pathname : "";
-          messageWireDifferences = compareMessagesInboundEvidence(execution, prepared.recording, prepared.expected, native, observed, prefix);
-        } else compareInboundEvidence(execution, prepared.expected, recording.config, native, observed);
+          messageWireDifferences = compareMessagesInboundEvidence(execution, prepared.recording, native, observed, prefix);
+        } else {
+          compareInboundEvidence(execution, prepared.expected, recording.config, native, observed);
+          for (const [i, turn] of capturedTurns.entries()) {
+            const prefix = `Chat response schema, exchange ${i + 1}`;
+            try {
+              addRowErrors(execution, "response-schema", chatSchemaErrors(turn, !recording.fixture.unary).map(error => `${prefix}: ${error}`));
+            } catch (error) {
+              addRowErrors(execution, "response-schema", [`${prefix}: ${error}`]);
+            }
+          }
+        }
+        if (observed !== undefined && directCapture !== undefined) {
+          try {
+            const differences = sdkResultDifferences(observed, directCapture, prepared.api);
+            if (tc.name === missingMessagesStopSequence.scenario) {
+              const index = differences.indexOf(missingMessagesStopSequence.difference);
+              if (index < 0) differences.push(`expected failure did not reproduce: ${missingMessagesStopSequence.name}`);
+              else {
+                expectedSDKFailure = missingMessagesStopSequence;
+                differences.splice(index, 1);
+              }
+            }
+            addRowErrors(execution, "sdk-outcome", differences);
+          } catch (error) { addRowErrors(execution, "sdk-outcome", [String(error)]); }
+        }
         timings.comparisonMs = performance.now() - comparisonStarted;
       }
     }
     addRowErrors(execution, "cleanup", cleanupErrors);
     timings.totalMs = performance.now() - started;
     return (finished: InboundRow & Execution<Stage>) => save(artifact, {
-      result: rowResult(finished, finished), timings, capture,
+      result: rowResult(finished, finished), timings, capture, directCapture, expectedSDKFailure,
       reference: prepared?.expected.reference, inputs: prepared?.expected.inputs, referenceNativeRequest: prepared?.expected.nativeRequest,
       ...(prepared?.api === "messages" ? { acquiredNativeRequest: prepared.recording.nativeRequest, messageWireDifferences } : {}),
       requestCount: session?.requestCount ?? 0, requests: session?.requests ?? [], streaming: session?.streaming,

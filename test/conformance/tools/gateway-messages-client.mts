@@ -4,6 +4,7 @@ import Anthropic, { APIError, APIConnectionError, APIConnectionTimeoutError } fr
 import { Agent } from "undici";
 import { z } from "zod";
 import type { Config, ToolConfig } from "./common.mts";
+import type { SDKResult } from "./gateway-sdk-result.mts";
 import { messagesScenarioProfile } from "./gateway-messages-profile.mts";
 import { anthropicMessages } from "./official-profile.mts";
 
@@ -12,6 +13,7 @@ export interface MessagesDriverInput {
   token: string;
   request: Record<string, unknown>;
   reportFirstEvent?: boolean;
+  full?: boolean;
 }
 
 const timeoutMs = 15_000;
@@ -139,7 +141,7 @@ function messagesFailure(error: unknown, signal: AbortSignal, deadline: AbortSig
   return { kind: "protocol" as const };
 }
 
-export async function captureMessages({ baseURL, token, request }: MessagesDriverInput, signal: AbortSignal, firstEvent?: () => void) {
+export async function captureMessages({ baseURL, token, request, full }: MessagesDriverInput, signal: AbortSignal, firstEvent?: () => void) {
   const loopbackError = "Messages SDK requires a loopback recording or replay endpoint";
   assert.ok(typeof baseURL === "string" && URL.canParse(baseURL) && !/[?#]/.test(baseURL), loopbackError);
   const endpoint = new URL(baseURL);
@@ -159,6 +161,8 @@ export async function captureMessages({ baseURL, token, request }: MessagesDrive
   const dispatcher = new Agent();
   const requests: { method: string; path: string; credential: string; status: number; model: string }[] = [];
   const events: ReturnType<typeof observe>[] = [];
+  const sdkResult: SDKResult | undefined = full ? { events: [] } : undefined;
+  const observation: { sdk?: SDKResult } = sdkResult ? { sdk: sdkResult } : {};
   try {
     invocation.throwIfAborted();
     const client = new Anthropic({
@@ -182,20 +186,23 @@ export async function captureMessages({ baseURL, token, request }: MessagesDrive
     if (!stream) {
       const message = await client.messages.create(params, { signal: invocation });
       invocation.throwIfAborted();
-      return { completed: true, requests, message: project(message), events };
+      if (sdkResult) sdkResult.result = message;
+      return { completed: true, requests, message: project(message), events, ...observation };
     }
     const sdk = client.messages.stream({ ...params, stream: true }, { signal: invocation });
+    if (sdkResult) sdk.on("streamEvent", event => sdkResult.events.push(structuredClone(event)));
     for await (const event of sdk) {
       firstEvent?.();
       firstEvent = undefined;
       events.push(observe(event));
     }
     const message = await sdk.finalMessage();
+    if (sdkResult) sdkResult.result = message;
     invocation.throwIfAborted();
     const completed = events.at(-1)?.type === "message_stop" && events.filter(event => event.type === "message_stop").length === 1;
-    return { completed, requests, message: project(message), events };
+    return { completed, requests, message: project(message), events, ...observation };
   } catch (error) {
-    return { completed: false, requests, events, error: messagesFailure(error, signal, deadline) };
+    return { completed: false, requests, message: undefined, events, error: messagesFailure(error, signal, deadline), ...observation };
   } finally {
     await dispatcher.destroy();
   }
