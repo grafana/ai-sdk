@@ -59,6 +59,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		WriteError(w, 400)
 		return
 	}
+	clientTools := make(map[string]bool, len(options.Tools))
+	for _, tool := range options.Tools {
+		clientTools[tool.Name] = true
+	}
 	call, err := h.runtime.Call(req.Context(), in.Model, options, execution.WithTranslator(messagesTranslator(in)))
 	if err != nil {
 		if errors.Is(req.Context().Err(), context.Canceled) {
@@ -69,10 +73,6 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer call.Close()
-	clientTools := make(map[string]bool, len(options.Tools))
-	for _, tool := range options.Tools {
-		clientTools[tool.Name] = true
-	}
 	if in.Stream {
 		h.serveStream(req.Context(), w, call, clientTools)
 		return

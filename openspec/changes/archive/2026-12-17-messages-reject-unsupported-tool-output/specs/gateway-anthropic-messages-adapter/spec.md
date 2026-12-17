@@ -2,8 +2,8 @@
 
 ### Requirement: Messages output is limited to declared client functions
 
-The adapter SHALL emit `tool_use` only for a client-executed function declared in the current Messages request. It SHALL check the exact tool name and the provider execution marker before emitting a block. Streamed tool input SHALL use JSON encoding (explicit or default). The adapter SHALL NOT expose provider-native tool work as client functions.
+Before opening a `tool_use` block, the adapter SHALL require the normalized tool name to match a function declared in the current Messages request, no provider-executed marker, and JSON or default encoding on a stream input start. The adapter SHALL check the name and ownership again on a final tool call without using opaque metadata to infer native tool type.
 
 #### Scenario: Unsupported tool output
-- **WHEN** a provider starts tool input or returns a tool call that is provider-executed, does not match a declared function, or streams non-JSON input
-- **THEN** the adapter fails with its fixed upstream error before opening the unsupported tool block, and a stream emits no `message_stop`
+- **WHEN** a normalized tool input start or call fails these checks
+- **THEN** the adapter fails with its fixed upstream error, opens no block for that part, and emits no `message_stop`
