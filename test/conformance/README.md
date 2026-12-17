@@ -408,7 +408,7 @@ Chat Completions intended differences:
 
 | Field or event | Reason |
 | --- | --- |
-| `service_tier`, `system_fingerprint` | Operator catalog; customer-key catalogs return them ([#1341](https://github.com/grafana/ai-sdk/issues/1341)). The Go accumulator represents absent strings as empty. |
+| `service_tier`, `system_fingerprint` | Withheld for operator catalogs; expected for customer-key catalogs but currently omitted ([#1341](https://github.com/grafana/ai-sdk/issues/1341)). The Go accumulator represents absent strings as empty. |
 | Per-event `obfuscation` | Native random padding carries no result data and is omitted in both modes. |
 | Zero audio, accepted and rejected prediction token details | Gateway omits zero counts for unsupported features. The Go accumulator serializes omitted counters as zero. |
 | Empty/null opening `content`, null opening `refusal` | The opening chunk omits these empty values. |
@@ -420,8 +420,8 @@ Messages intended differences:
 
 | Field or event | Reason |
 | --- | --- |
-| `model` | Operator catalog; customer-key catalogs return the served model ([#1343](https://github.com/grafana/ai-sdk/issues/1343)). |
-| `inference_geo`, `service_tier`, `speed` | Operator catalog; customer-key catalogs return them ([#1336](https://github.com/grafana/ai-sdk/issues/1336)). |
+| `model` | The public ID is correct for operator catalogs. Customer-key catalogs should return the served model but currently return the public ID ([#1343](https://github.com/grafana/ai-sdk/issues/1343)). |
+| `inference_geo`, `service_tier`, `speed` | Withheld for operator catalogs; expected for customer-key catalogs but currently omitted ([#1336](https://github.com/grafana/ai-sdk/issues/1336)). |
 | `container` | Withheld in both modes until supported customer continuation ([#1318](https://github.com/grafana/ai-sdk/issues/1318), [#1319](https://github.com/grafana/ai-sdk/issues/1319)). |
 | `diagnostics` | Opaque diagnostics are not exposed in either mode. |
 | Zero cache counts and `cache_creation` TTL split | Zero counts are omitted; internal usage does not represent the TTL split. |

@@ -118,6 +118,16 @@ test("customer Chat metadata omissions are pinned without permitting operator di
   assert.ok(compareSDKResults(wrong, expected, "chat", false, "customer-key").differences.some(diff => diff.includes('observed "flex"')));
 });
 
+test("Go normalizes absent accumulator metadata without masking raw Chat chunks", () => {
+  const capture = { completed: true, sdk: { result: { service_tier: "", system_fingerprint: "" }, events: [{ choices: [] }] } };
+  for (const catalog of ["operator", "customer-key"] as const) {
+    assert.deepEqual(compareSDKResults(capture, capture, "chat", true, catalog), { differences: [], expectedFailures: [] });
+  }
+  const mounted = structuredClone(capture);
+  Object.assign(mounted.sdk.events[0], { service_tier: "" });
+  assert.match(compareSDKResults(mounted, capture, "chat", true).differences[0], /events\[0\]\.service_tier/);
+});
+
 test("Messages pins catalog-dependent metadata and distinguishes null from non-null stop details", () => {
   const nativeUsage = { inference_geo: "us", speed: "standard", service_tier: "standard" };
   const reference = { completed: true, sdk: {
@@ -138,6 +148,22 @@ test("Messages pins catalog-dependent metadata and distinguishes null from non-n
   const nonnull = structuredClone(reference);
   Object.assign(nonnull.sdk.result, { stop_details: { type: "refusal", explanation: "Public explanation" } });
   assert.match(compareSDKResults(observed, nonnull, "messages").differences[0], /stop_details/);
+});
+
+test("Messages pins do not cover unrelated event types or literal dotted fields", () => {
+  const expected = { completed: true, sdk: {
+    result: { "usage.speed": "standard" },
+    events: [{ type: "message_stop", message: { usage: { output_tokens: 3 } } },
+      { type: "message_delta", usage: { speed: "standard" } }],
+  } };
+  const mounted = { completed: true, sdk: {
+    result: {},
+    events: [{ type: "message_stop", message: { usage: { output_tokens: 0 } } }, { type: "message_delta", usage: {} }],
+  } };
+  const comparison = compareSDKResults(mounted, expected, "messages", false, "customer-key");
+  assert.deepEqual(comparison.expectedFailures, []);
+  assert.equal(comparison.differences.length, 3);
+  assert.match(comparison.differences[0], /result\["usage\.speed"\]/);
 });
 
 test("opaque Messages data is withheld for both catalog modes", () => {

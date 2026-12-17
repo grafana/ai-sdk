@@ -21,7 +21,7 @@ const git = (...args: string[]) => execFileSync("git", args, {
 }).trim();
 const revision = git("rev-parse", "HEAD");
 const tree = git("rev-parse", "HEAD^{tree}");
-const inventory = discoverGatewayInventory(root, join(repository, "ai-gateway"), deps, { lane: "inbound" }).rows;
+const inventory = discoverGatewayInventory(root, join(repository, "ai-gateway"), deps, { lane: "inbound" }).inbound;
 const build = [`\tbuild\tvcs.revision=${revision}`, "\tbuild\tvcs.modified=false"];
 const encoded = (object: unknown) => Buffer.from(JSON.stringify(object));
 const privateText = "[private](javascript:disallowed)";
@@ -48,7 +48,8 @@ function scenario(t: TestContext) {
   const witness = (row: typeof fixture.rows[number]) => {
     const requestCount = replayInputFiles(join(root, "testdata", "inbound", row.scenario)).length;
     const turn = row.inboundAPI === "anthropic-messages" ? { completed: true, message: {}, events: [] } : { completed: true, choices: [{}] };
-    return encoded({ result: row, requestCount, requests: Array.from({ length: requestCount }, () => native), hostLogs: privateText,
+    return encoded({ result: row, catalog: inventory.find(candidate => candidate.id === row.id)?.catalog,
+      requestCount, requests: Array.from({ length: requestCount }, () => native), hostLogs: privateText,
       capture: requestCount === 1 ? turn : Array.from({ length: requestCount }, () => turn),
       credentialMatched: true, credentialCheckResults: Array.from({ length: requestCount }, () => true) });
   };
@@ -84,6 +85,19 @@ test("preview binds a full inbound attempt to the source and sibling evidence wi
   assert.equal(unbound.completePass, false);
   assert.equal(unbound.ci, null);
   assert.equal(unbound.reportedCheckoutRevision, revision);
+});
+
+test("preview requires customer-key evidence for saved catalog rows", t => {
+  const { fixture, project, directory, witness } = scenario(t);
+  const row = fixture.rows.find(candidate => candidate.id.endsWith("/customer-key"));
+  assert.ok(row);
+  for (const catalog of [undefined, "operator"]) {
+    writeFileSync(join(directory, row.artifact), encoded({ ...JSON.parse(witness(row).toString()), catalog }));
+    const result = project();
+    assert.equal(result.completePass, false);
+    assert.ok(result.limitations.includes("missing-or-invalid-row-evidence"));
+    assert.equal(result.rows.find(candidate => candidate.id === row.id)?.evidence, null);
+  }
 });
 
 test("preview preserves a failed inbound request probe", t => {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
+import { Agent, fetch } from "undici";
 
 interface Ready {
   url: string;
@@ -109,14 +110,22 @@ export async function startPlatformHost({
 }
 
 export async function saveCustomerCatalog(namespaceURL: string, token: string, key: string, spec: object, signal: AbortSignal) {
+  const endpoint = new URL(namespaceURL);
+  assert.ok(endpoint.protocol === "http:" && endpoint.hostname === "127.0.0.1" && endpoint.port &&
+    !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash, "customer catalog requires a loopback endpoint");
   const name = "customer-conformance";
-  const response = await fetch(`${namespaceURL}/modelcatalogs`, {
-    method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ apiVersion: "aigateway.ext.grafana.app/v1alpha1", kind: "ModelCatalog", metadata: { name },
-      spec, secure: { replay: { create: key } } }),
-  });
-  await response.arrayBuffer();
-  assert.equal(response.status, 201, "could not save the customer-key catalog");
-  return `${namespaceURL}/modelcatalogs/${name}`;
+  const dispatcher = new Agent();
+  try {
+    const response = await fetch(`${namespaceURL}/modelcatalogs`, {
+      method: "POST", redirect: "error", dispatcher, signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ apiVersion: "aigateway.ext.grafana.app/v1alpha1", kind: "ModelCatalog", metadata: { name },
+        spec, secure: { replay: { create: key } } }),
+    });
+    await response.arrayBuffer();
+    assert.equal(response.status, 201, "could not save the customer-key catalog");
+    return `${namespaceURL}/modelcatalogs/${name}`;
+  } finally {
+    await dispatcher.destroy();
+  }
 }
