@@ -21,7 +21,12 @@ For a paired source, the cache SHALL deduplicate lookups per authorized stack an
 
 ### Requirement: Shared customer metric aggregation
 
-In shared mode the Gateway SHALL persist bounded cumulative metric aggregates by verified stack and destination outside inference. The Gateway SHALL deduplicate retries of the same producer contribution within the retry window and SHALL NOT expose replica identities as customer labels.
+In shared mode the Gateway SHALL persist bounded cumulative metric aggregates by verified stack and destination outside inference. The Gateway SHALL deduplicate retries of the same producer contribution within the retry window and SHALL NOT expose replica identities as customer labels. Shared metric exports SHALL set only `service.name=grafana-ai-gateway` on the OTLP resource. Direct metric exports SHALL retain the empty resource.
+
+#### Scenario: Customer resource identity
+
+- **WHEN** different replicas send the baseline and subsequent cumulative values
+- **THEN** each shared metric resource contains only the fixed service name, without instance, shard or process environment attributes
 
 #### Scenario: Overlapping producers
 
@@ -47,6 +52,7 @@ A background publisher SHALL discover eligible aggregate state independently of 
 
 - **WHEN** the current destination differs or the stack no longer permits metrics
 - **THEN** the publisher does not send the stored snapshot to either destination
+- **AND** a confirmed local revocation discovered by the publisher invalidates affected cached bindings
 
 ### Requirement: Failure isolation for metric storage
 

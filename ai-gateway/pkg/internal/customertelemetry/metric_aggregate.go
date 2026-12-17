@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -24,6 +25,7 @@ const (
 	seriesRetention   = 15 * time.Minute
 	pendingRetention  = 24 * time.Hour
 	maxProducers      = 1024
+	maxFolded         = 128
 	// Each export is bounded to 3s. Keep the reservation across network I/O,
 	// leaving room for timer jitter on the 30s periodic collection.
 	publishSpacing = metricInterval - time.Second
@@ -36,6 +38,9 @@ type storedMetric struct {
 	Ready     bool
 	Revision  uint64
 	Delivered uint64
+	// Only the overflow bucket retains fingerprints. Once full, it
+	// conservatively absorbs new combinations until the bucket expires.
+	Folded []uint64 `json:",omitempty"`
 }
 
 type producerPosition struct {
@@ -85,6 +90,34 @@ func (s *metricAggregate) expire(now int64) error {
 	return nil
 }
 
+// Retain membership across producer changes and ordinary series expiry.
+// A collision only routes another label to overflow. No raw labels are stored.
+func (s *metricAggregate) routeSeries(raw string, key metricKey, counts map[string]int, now int64) (string, error) {
+	if key.overflow() {
+		return raw, nil
+	}
+	overflow, err := seriesKey(key.Name, attribute.NewSet(attribute.Bool("otel.metric.overflow", true)))
+	if err != nil {
+		return "", err
+	}
+	bucket := s.Series[overflow]
+	digest := sha256.Sum256([]byte(raw))
+	id := binary.BigEndian.Uint64(digest[:8])
+	if bucket != nil && (len(bucket.Folded) >= maxFolded || slices.Contains(bucket.Folded, id)) {
+		return overflow, nil
+	}
+	if counts[key.Name] < customerMetricCardinality-1 {
+		counts[key.Name]++
+		return raw, nil
+	}
+	if bucket == nil {
+		bucket = &storedMetric{StartMS: now - 1}
+		s.Series[overflow] = bucket
+	}
+	bucket.Folded = append(bucket.Folded, id)
+	return overflow, nil
+}
+
 func (s *metricAggregate) apply(now int64, previous, current metricSnapshot) error {
 	counts := map[string]int{}
 	for raw := range s.Series {
@@ -111,15 +144,11 @@ func (s *metricAggregate) apply(now int64, previous, current metricSnapshot) err
 			if json.Unmarshal([]byte(raw), &key) != nil {
 				return errMetricState
 			}
-			if !key.overflow() && counts[key.Name] >= customerMetricCardinality-1 {
-				raw, err = seriesKey(key.Name, attribute.NewSet(attribute.Bool("otel.metric.overflow", true)))
-				if err != nil {
-					return err
-				}
-				v = s.Series[raw]
-			} else if !key.overflow() {
-				counts[key.Name]++
+			raw, err = s.routeSeries(raw, key, counts, now)
+			if err != nil {
+				return err
 			}
+			v = s.Series[raw]
 			if v == nil {
 				v = &storedMetric{StartMS: now - 1}
 				s.Series[raw] = v
@@ -204,7 +233,11 @@ func (e *aggregateExporter) Export(ctx context.Context, rm *metricdata.ResourceM
 				return err
 			}
 		}
-		if len(current) == 0 {
+		// Periodic readers also collect unchanged cumulative values. Do
+		// not wake a suspended destination or refresh an idle producer.
+		if len(current) == 0 || maps.EqualFunc(e.confirmed, current, func(a, b measurement) bool {
+			return a.Integer == b.Integer && a.Seconds == b.Seconds && slices.Equal(a.Buckets, b.Buckets)
+		}) {
 			return nil
 		}
 		e.pending = current

@@ -113,6 +113,21 @@ func testStore(t *testing.T, store, peer Store) {
 		wg.Wait()
 		assert.Equal(t, []byte{workers * iterations}, read(t, peer, key))
 	})
+	t.Run("suspend preserves dedup state until a producer wakes the key", func(t *testing.T) {
+		key := [32]byte{101}
+		replace(t, store, key, []byte{7})
+		require.NoError(t, peer.Update(t.Context(), key, func([]byte, time.Time) ([]byte, error) {
+			return nil, ErrSuspend
+		}))
+		keys, err := store.List(t.Context(), nil, 100)
+		require.NoError(t, err)
+		require.NotContains(t, keys, key)
+		require.Equal(t, []byte{7}, read(t, store, key))
+		replace(t, store, key, []byte{8})
+		keys, err = peer.List(t.Context(), nil, 100)
+		require.NoError(t, err)
+		require.Contains(t, keys, key)
+	})
 	t.Run("keyset pages", func(t *testing.T) {
 		for _, n := range []byte{241, 242, 243} {
 			replace(t, store, [32]byte{n}, []byte{n})

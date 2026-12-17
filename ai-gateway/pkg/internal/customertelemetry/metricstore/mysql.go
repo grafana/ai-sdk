@@ -15,6 +15,8 @@ const Schema = `CREATE TABLE customer_metric_state (
 	destination BINARY(32) PRIMARY KEY,
 	payload MEDIUMBLOB CHECK (OCTET_LENGTH(payload) <= 1048576),
 	updated_at DATETIME(6) NOT NULL,
+	publishable BOOLEAN NOT NULL DEFAULT TRUE,
+	INDEX publication (publishable, destination, updated_at),
 	INDEX expiry (updated_at, destination)
 ) ENGINE=InnoDB`
 
@@ -69,20 +71,23 @@ func (m *MySQL) update(ctx context.Context, key [32]byte, fn func([]byte, time.T
 		}
 	}
 	next, err := fn(previous, time.UnixMicro(micros).UTC())
-	if err != nil {
+	if err != nil && err != ErrSuspend {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if next == nil {
+	switch {
+	case err == ErrSuspend && previous != nil:
+		_, err = tx.ExecContext(ctx, "UPDATE customer_metric_state SET publishable = FALSE WHERE destination = ?", key[:])
+	case err == ErrSuspend || next == nil:
 		return tx.Rollback()
-	}
-	if len(next) > maxPayload {
+	case len(next) > maxPayload:
 		return ErrTooLarge
+	default:
+		_, err = tx.ExecContext(ctx, `UPDATE customer_metric_state
+			SET payload = ?, publishable = TRUE, updated_at = UTC_TIMESTAMP(6) WHERE destination = ?`, next, key[:])
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE customer_metric_state
-		SET payload = ?, updated_at = UTC_TIMESTAMP(6) WHERE destination = ?`, next, key[:])
 	if err != nil {
 		return fmt.Errorf("metricstore: write state: %w", err)
 	}
@@ -136,7 +141,7 @@ func (m *MySQL) Prune(ctx context.Context, age time.Duration, limit int) (int64,
 	return deleted, nil
 }
 
-// List uses the destination primary key for pagination without offset scans.
+// List uses the publication index for pagination without offset scans.
 func (m *MySQL) List(ctx context.Context, after *[32]byte, limit int) ([][32]byte, error) {
 	return m.list(ctx, after, limit, 0, 255)
 }
@@ -145,7 +150,7 @@ func (m *MySQL) list(ctx context.Context, after *[32]byte, limit, lo, hi int) ([
 	if limit <= 0 {
 		return nil, ErrCapacity
 	}
-	query := "SELECT destination FROM customer_metric_state WHERE updated_at > UTC_TIMESTAMP(6) - INTERVAL 1 DAY"
+	query := "SELECT destination FROM customer_metric_state WHERE publishable = TRUE AND updated_at > UTC_TIMESTAMP(6) - INTERVAL 1 DAY"
 	start := [32]byte{byte(lo)}
 	query += " AND destination >= ?"
 	args := []any{start[:]}

@@ -34,7 +34,7 @@ func (e metricPublication) reserve(ctx context.Context) (*metricAggregate, error
 			return nil, err
 		}
 		if len(s.Series) == 0 {
-			return nil, nil
+			return nil, metricstore.ErrSuspend
 		}
 		s.ReservedMS = now
 		for _, v := range s.Series {
@@ -51,13 +51,13 @@ func (e metricPublication) reserve(ctx context.Context) (*metricAggregate, error
 	return snapshot, nil
 }
 
-func (e metricPublication) publish(ctx context.Context, exporter sdkmetric.Exporter, s *metricAggregate) error {
+func (e metricPublication) publish(ctx context.Context, gate *ExportGate, exporter sdkmetric.Exporter, s *metricAggregate) error {
 	zero, err := renderMetrics(s.Series, s.ReservedMS, true)
 	if err != nil {
 		return err
 	}
 	if len(zero.ScopeMetrics) > 0 {
-		if err := exporter.Export(ctx, zero); err != nil {
+		if err := gate.Run(ctx, func(send context.Context) error { return exporter.Export(send, zero) }); err != nil {
 			return err
 		}
 		if err := e.acknowledge(ctx, s, true); err != nil {
@@ -68,7 +68,7 @@ func (e metricPublication) publish(ctx context.Context, exporter sdkmetric.Expor
 	if err != nil {
 		return err
 	}
-	if err := exporter.Export(ctx, values); err != nil {
+	if err := gate.Run(ctx, func(send context.Context) error { return exporter.Export(send, values) }); err != nil {
 		return err
 	}
 	for _, p := range s.Series {
@@ -82,6 +82,8 @@ func (e metricPublication) publish(ctx context.Context, exporter sdkmetric.Expor
 // A producer can commit while the publisher is sending. Acknowledge only
 // the exact revision sent, leaving any newer revision pending.
 func (e metricPublication) acknowledge(ctx context.Context, s *metricAggregate, baseline bool) error {
+	ctx, cancel := context.WithTimeout(ctx, otlpExportTimeout)
+	defer cancel()
 	return e.store.Update(ctx, e.key, func(data []byte, _ time.Time) ([]byte, error) {
 		live, err := loadAggregate(data)
 		if err != nil || live.ReservedMS != s.ReservedMS {
@@ -108,6 +110,8 @@ func (e metricPublication) acknowledge(ctx context.Context, s *metricAggregate, 
 // Transport instances live for just one send. Share the auth rejection
 // backoff across cycles, including after publisher takeover.
 func (e metricPublication) backoff(ctx context.Context, reservation int64) error {
+	ctx, cancel := context.WithTimeout(ctx, otlpExportTimeout)
+	defer cancel()
 	return e.store.Update(ctx, e.key, func(data []byte, now time.Time) ([]byte, error) {
 		live, err := loadAggregate(data)
 		if err != nil || live.ReservedMS != reservation {

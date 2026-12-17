@@ -95,7 +95,7 @@ func publishAggregate(ctx context.Context, p *aggregateExporter, sink *aggregate
 	if err != nil || snapshot == nil {
 		return err
 	}
-	return pub.publish(ctx, sink, snapshot)
+	return pub.publish(ctx, p.gate, sink, snapshot)
 }
 
 func TestMetricAggregation(t *testing.T) {
@@ -189,8 +189,15 @@ func TestMetricAggregation(t *testing.T) {
 		require.NoError(t, p.Export(ctx, cumulativeCalls(5)))
 		require.NoError(t, publishAggregate(ctx, p, sink))
 		clock.now = clock.now.Add(seriesRetention + time.Minute)
+		require.NoError(t, publishAggregate(ctx, p, sink))
 		require.NoError(t, p.Export(ctx, cumulativeCalls(5)))
+		keys, err := clock.List(ctx, nil, 1)
+		require.NoError(t, err)
+		require.Empty(t, keys)
 		require.NoError(t, p.Export(ctx, cumulativeCalls(8)))
+		keys, err = clock.List(ctx, nil, 1)
+		require.NoError(t, err)
+		require.Equal(t, [][32]byte{p.key}, keys)
 		require.NoError(t, publishAggregate(ctx, p, sink))
 		require.Equal(t, []int64{0, 5, 0, 3}, sink.values)
 	})
@@ -334,8 +341,51 @@ func TestMetricAggregation_ConcurrentIncrementDuringDelivery(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, snapshot)
 	require.NoError(t, second.Export(t.Context(), cumulativeCalls(5)))
-	require.NoError(t, pub.publish(t.Context(), sink, snapshot))
+	require.NoError(t, pub.publish(t.Context(), first.gate, sink, snapshot))
 	clock.now = clock.now.Add(seriesRetention + time.Minute)
 	require.NoError(t, publishAggregate(t.Context(), build("101"), sink))
 	require.Equal(t, []int64{0, 11, 16}, sink.values)
+}
+
+func TestMetricAggregate_OverflowSurvivesVacancy(t *testing.T) {
+	a, err := loadAggregate(nil)
+	require.NoError(t, err)
+	label := func(n int) string {
+		k, err := seriesKey(catalogCalls, attribute.NewSet(attribute.String(catalogName, fmt.Sprintf("catalog-%d", n))))
+		require.NoError(t, err)
+		return k
+	}
+	for i := range customerMetricCardinality - 1 {
+		k := label(i)
+		require.NoError(t, a.apply(1, nil, metricSnapshot{k: {Integer: 1}}))
+		a.Series[k].Delivered = a.Series[k].Revision
+	}
+	key := label(99)
+	require.NoError(t, a.apply(100, nil, metricSnapshot{key: {Integer: 5}}))
+	data, err := json.Marshal(a)
+	require.NoError(t, err)
+	a, err = loadAggregate(data)
+	require.NoError(t, err)
+	now := 1 + seriesRetention.Milliseconds()
+	require.NoError(t, a.expire(now))
+	require.Len(t, a.Series, 1)
+	require.NoError(t, a.apply(now, nil, metricSnapshot{key: {Integer: 3}}))
+	require.NotContains(t, a.Series, key)
+	overflow, err := seriesKey(catalogCalls, attribute.NewSet(attribute.Bool("otel.metric.overflow", true)))
+	require.NoError(t, err)
+	require.EqualValues(t, 8, a.Series[overflow].Total.Integer)
+	require.NoError(t, a.apply(now, nil, metricSnapshot{label(100): {Integer: 1}}))
+	require.Contains(t, a.Series, label(100))
+	for i := range maxFolded + customerMetricCardinality + 3 {
+		require.NoError(t, a.apply(now, nil, metricSnapshot{label(200 + i): {Integer: 1}}))
+	}
+	require.Len(t, a.Series[overflow].Folded, maxFolded)
+	delete(a.Series, label(100))
+	require.NoError(t, a.apply(now, nil, metricSnapshot{label(1000): {Integer: 1}}))
+	require.NotContains(t, a.Series, label(1000))
+	a.Series[overflow].Delivered = a.Series[overflow].Revision
+	now += seriesRetention.Milliseconds()
+	require.NoError(t, a.expire(now))
+	require.NoError(t, a.apply(now, nil, metricSnapshot{key: {Integer: 2}}))
+	require.EqualValues(t, 2, a.Series[key].Total.Integer)
 }

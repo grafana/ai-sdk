@@ -101,10 +101,14 @@ func (p *metricPublisher) scan(ctx context.Context) {
 }
 
 func (p *metricPublisher) send(ctx context.Context, key [32]byte) error {
-	ctx, cancel := context.WithTimeout(ctx, otlpExportTimeout)
+	// Discovery, the baseline and the cumulative export must not compete
+	// for one HTTP timeout. The scan cycle still bounds all work.
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	setup, stop := context.WithTimeout(ctx, otlpExportTimeout)
+	defer stop()
 	publication := metricPublication{store: p.factories.metricStore, key: key}
-	snapshot, err := publication.reserve(ctx)
+	snapshot, err := publication.reserve(setup)
 	if err != nil || snapshot == nil {
 		return err
 	}
@@ -116,7 +120,7 @@ func (p *metricPublisher) send(ctx context.Context, key [32]byte) error {
 		return nil
 	}
 	defer c.unwatchMetricRead(read)
-	destinations, policy, err := c.cache.snapshots.ResolveSnapshots(ctx, stack, time.Now())
+	destinations, policy, err := c.cache.publicationSettings(setup, stack)
 	if err != nil {
 		return err
 	}
@@ -128,19 +132,53 @@ func (p *metricPublisher) send(ctx context.Context, key [32]byte) error {
 	gate := newExportGate(destination.Endpoint, destinations.ValidUntil(), otlpExportTimeout)
 	gate.limit(policy.ValidUntil())
 	defer gate.revoke()
-	return gate.Run(ctx, func(ctx context.Context) error {
-		exporter, transport, err := p.factories.metricClient(ctx, target, gate)
-		if err != nil {
-			return err
-		}
-		defer transport.CloseIdleConnections()
-		defer func() { _ = exporter.Shutdown(ctx) }()
-		err = publication.publish(ctx, exporter, snapshot)
-		if errors.Is(err, errOTLPRejected) {
-			return publication.backoff(ctx, snapshot.ReservedMS)
-		}
+	exporter, transport, err := p.factories.metricClient(setup, target, gate)
+	if err != nil {
 		return err
-	})
+	}
+	stop()
+	defer transport.CloseIdleConnections()
+	defer func() { _ = exporter.Shutdown(ctx) }()
+	err = publication.publish(ctx, gate, exporter, snapshot)
+	if errors.Is(err, errOTLPRejected) {
+		return publication.backoff(ctx, snapshot.ReservedMS)
+	}
+	return err
+}
+
+// Refresh through the existing cache entry so an authoritative denial
+// revokes resident recording gates as well. Join any outstanding refresh
+// without extending the stack's idle lifetime or allocating a cache slot.
+func (c *Cache) publicationSettings(ctx context.Context, stack Stack) (Destinations, Policy, error) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return Destinations{}, Policy{}, ErrExportDenied
+	}
+	entry := c.entries[stack]
+	if entry == nil {
+		c.mu.Unlock()
+		return c.snapshots.ResolveSnapshots(ctx, stack, c.now())
+	}
+	if c.canStart(entry, destinationComponent) {
+		c.start(entry, destinationComponent)
+	}
+	done := entry.slots[destinationComponent].pending.done
+	c.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return Destinations{}, Policy{}, ctx.Err()
+	case <-done:
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	result := c.result(entry, c.now())
+	if c.closed || c.entries[stack] != entry || result.DestinationOutcome != LookupReady || result.PolicyOutcome != LookupReady {
+		// A transient failure may leave usable data for recording. Never
+		// authorize a background send from that stale result.
+		return Destinations{}, Policy{}, ErrExportDenied
+	}
+	return result.Destinations, result.Policy, nil
 }
 
 // A background read must not fill the inference cache or create a new

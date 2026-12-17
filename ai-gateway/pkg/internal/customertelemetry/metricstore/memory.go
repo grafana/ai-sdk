@@ -19,6 +19,7 @@ type Memory struct {
 type record struct {
 	payload   []byte
 	updatedAt time.Time
+	suspended bool
 }
 
 // NewMemory limits the number of live destinations. Nonpositive capacity
@@ -51,6 +52,13 @@ func (m *Memory) Update(ctx context.Context, key [32]byte, fn func([]byte, time.
 		previous = bytes.Clone(r.payload)
 	}
 	next, err := fn(previous, now)
+	if err == ErrSuspend {
+		if ctx.Err() == nil && previous != nil {
+			r.suspended = true
+			m.records[key] = r
+		}
+		return ctx.Err()
+	}
 	if err != nil {
 		return err
 	}
@@ -88,7 +96,7 @@ func (m *Memory) List(ctx context.Context, after *[32]byte, limit int) ([][32]by
 	now := m.now()
 	var keys [][32]byte
 	for key, r := range m.records {
-		if (after == nil || bytes.Compare(key[:], after[:]) > 0) && now.Sub(r.updatedAt) < idleExpiry {
+		if !r.suspended && (after == nil || bytes.Compare(key[:], after[:]) > 0) && now.Sub(r.updatedAt) < idleExpiry {
 			keys = append(keys, key)
 		}
 	}

@@ -1024,7 +1024,10 @@ approved dimensions including eligible catalog names. Treat these rows as
 customer data. Credentials and per-request content stay out of storage.
 The exported service name is `grafana-ai-gateway`. Internal producer identities
 stay out of exported labels. At most 32 attribute sets per instrument are
-retained across providers, including an overflow set. A schema fingerprint
+retained across providers, including an overflow set. The shared overflow
+bucket remembers up to 128 fingerprints per instrument until it expires.
+A fingerprint match stays in overflow even after a slot opens. At capacity,
+new combinations remain in overflow until that bucket expires. A schema fingerprint
 rejects incompatible histogram boundaries.
 
 The producer advances its baseline only after a successful transaction.
@@ -1035,21 +1038,27 @@ beyond the one-hour deduplication window. An abrupt termination can lose
 uncommitted observations. Each destination holds at most 1,024 recent
 producers and 1 MiB of encoded state.
 
-Publication continues even after every recording provider for a stack exits.
-A worker lists stored keys in pages and reserves a snapshot using store time.
-Reservations are spaced by at least 29 seconds around a 30-second cadence.
-It checks current authorization for that stack and matches the destination
-hash before constructing a short-lived OTLP client. The worker never acquires
-a recording provider. No transaction holds a lock during discovery or OTLP.
+Publication continues even after every recording provider for a stack exits. A
+worker lists stored keys in pages and reserves a snapshot using store time.
+Reservations are spaced by at least 29 seconds around a 30-second cadence. It
+checks current authorization for that stack and matches the destination hash
+before constructing a short-lived OTLP client. For a resident stack, the
+publisher joins or starts a cache refresh so a confirmed denial revokes
+affected bindings. A transient failure blocks that publication. Idle stacks
+need no recording provider or cache slot. No transaction holds a lock during
+discovery or OTLP.
 
 A new series gets a zero one millisecond before its first cumulative sample.
-A failed zero blocks that snapshot. A failed positive leaves the revision
-pending. Acknowledging an older snapshot leaves concurrent increments pending.
-A later snapshot can recover totals but cannot reconstruct sample timing.
-Delivered series expire after 15 idle minutes. Pending revisions expire
-after 24 hours without changes. MySQL records expire logically after one
-idle day. The store owner must schedule bounded `Prune` calls for physical
-deletion.
+Each export has its own three-second budget, subject to the scan deadline,
+authority and lease checks. A failed zero blocks that snapshot. A failed
+positive leaves the revision pending. Acknowledging an older snapshot leaves
+concurrent increments pending. A later snapshot can recover totals but cannot
+reconstruct sample timing. Delivered series expire after 15 idle minutes.
+Pending revisions expire after 24 hours without changes. Once the last series
+expires, the publisher suspends that destination without dropping
+deduplication state. A new contribution reactivates it atomically. MySQL
+records expire logically after one idle day. The store owner must schedule
+bounded `Prune` calls for physical deletion.
 
 The local authorization gate cancels in-flight work on revocation. It cannot
 retract bytes already sent. Re-enabling the same destination can make retained
@@ -1059,7 +1068,7 @@ and measuring contention and write amplification remain rollout concerns.
 #### Shard ownership
 
 A shard is a contiguous range of the first byte of the destination hash.
-MySQL uses the destination primary key to page through those ranges. Sharding
+MySQL uses the publication index to page through those ranges. Sharding
 distributes publication work. Contributions to one hot destination still
 serialize on its own row. A worker reads pages of 64 keys, with at most four
 sends in flight. The memory store has one local publisher.

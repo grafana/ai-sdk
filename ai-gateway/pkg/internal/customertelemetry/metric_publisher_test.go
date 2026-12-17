@@ -2,9 +2,7 @@ package customertelemetry
 
 import (
 	"context"
-	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry/metricstore"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +10,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	collectormetric "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry/metricstore"
 )
 
 func seededPublisher(t *testing.T, handler http.HandlerFunc) (*metricPublisher, *aggregateClock, ExportTarget) {
@@ -119,4 +124,87 @@ func TestMetricPublisher_Revocation(t *testing.T) {
 	}
 	assert.ErrorIs(t, <-done, context.Canceled)
 	require.Empty(t, c.metricReads)
+}
+
+func TestMetricPublisher_SeparateExportBudgets(t *testing.T) {
+	var writes atomic.Int64
+	p, _, target := seededPublisher(t, func(w http.ResponseWriter, r *http.Request) {
+		writes.Add(1)
+		// Each request fits individually, but together they exceed one timeout.
+		select {
+		case <-time.After(otlpExportTimeout * 3 / 5):
+			w.WriteHeader(http.StatusOK)
+		case <-r.Context().Done():
+		}
+	})
+	require.NoError(t, p.send(t.Context(), metricDestinationKey(target)))
+	require.EqualValues(t, 2, writes.Load())
+}
+
+func TestMetricPublisher_ResidentAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		keep bool
+	}{
+		{"disabled", nil, false},
+		{"absent", ErrResolutionAbsent, false},
+		{"denied", ErrResolutionDenied, false},
+		{"invalid", ErrSnapshot, false},
+		{"transient", errors.New("unavailable"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes atomic.Int64
+			p, _, target := seededPublisher(t, func(w http.ResponseWriter, r *http.Request) { writes.Add(1) })
+			cache := p.controller.cache
+			cache.publisher = p.controller
+			allow := cache.snapshots
+			deny := metricResolver(target, PreferenceDisabled)
+			var calls atomic.Int64
+			cache.snapshots = snapshotResolverFunc(func(ctx context.Context, stack Stack, now time.Time) (Destinations, Policy, error) {
+				if calls.Add(1) == 1 {
+					return allow.ResolveSnapshots(ctx, stack, now)
+				}
+				if tc.err != nil {
+					return Destinations{}, Policy{}, tc.err
+				}
+				return deny.ResolveSnapshots(ctx, stack, now)
+			})
+			first := cache.Lookup(t.Context(), target.Stack)
+			guard := &metricRead{stack: target.Stack, key: metricDestinationKey(target)}
+			require.True(t, guard.matches(first, time.Now()))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			guard.cancel = cancel
+			require.True(t, p.controller.watchMetricRead(guard))
+			defer p.controller.unwatchMetricRead(guard)
+			p.scan(t.Context())
+			require.Zero(t, writes.Load())
+			require.EqualValues(t, 2, calls.Load())
+			require.Equal(t, tc.keep, ctx.Err() == nil)
+			require.Equal(t, tc.keep, guard.matches(cache.Lookup(t.Context(), target.Stack), time.Now()))
+		})
+	}
+}
+
+func TestMetricPublisher_Resource(t *testing.T) {
+	payloads := make(chan []byte, 2)
+	p, _, target := seededPublisher(t, func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		payloads <- b
+	})
+	require.NoError(t, p.send(t.Context(), metricDestinationKey(target)))
+	require.Len(t, payloads, 2)
+	for _, want := range []int64{0, 7} {
+		var body collectormetric.ExportMetricsServiceRequest
+		require.NoError(t, proto.Unmarshal(<-payloads, &body))
+		require.Len(t, body.ResourceMetrics, 1)
+		rm := body.ResourceMetrics[0]
+		attrs := rm.GetResource().GetAttributes()
+		require.Len(t, attrs, 1)
+		require.Equal(t, "service.name", attrs[0].Key)
+		require.Equal(t, "grafana-ai-gateway", attrs[0].Value.GetStringValue())
+		require.Equal(t, want, rm.ScopeMetrics[0].Metrics[0].GetSum().DataPoints[0].GetAsInt())
+	}
 }
