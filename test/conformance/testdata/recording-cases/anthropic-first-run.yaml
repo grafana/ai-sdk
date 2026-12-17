@@ -337,7 +337,8 @@ cases:
           messages:
             - role: user
               content: Call lookup_color once with item "paper kite". After receiving the result, answer with a short sentence naming the object and its color.
-      - options: { tool_choice: none }
+      - chatAssistantHistory: agent
+        options: { tool_choice: none }
         toolResults:
           - name: lookup_color
             output: { color: blue }
