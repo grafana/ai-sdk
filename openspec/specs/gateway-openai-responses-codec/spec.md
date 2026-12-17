@@ -201,22 +201,35 @@ The codec SHALL give each function nested in a `namespace` tool a provider tool 
 - **AND** the next request SHALL reach the provider with the same flat name
 
 ### Requirement: Reasoning envelope
-The codec SHALL return the reasoning of a provider response in `encrypted_content` of the `reasoning` output item as an opaque, versioned envelope holding the provider reasoning content and metadata needed to send it back, the provider type and the served model. A replayed `reasoning` item SHALL be restored to the provider prompt only when its envelope is well formed, within the size limit, and names the same provider type and model as the selected target. Otherwise the codec SHALL drop the item, SHALL NOT refuse the request, and SHALL count the drop. A `reasoning` item without `encrypted_content` or with a value that is not an envelope SHALL be dropped. The envelope SHALL carry no gateway secret and SHALL NOT widen what a caller can already put in an assistant message.
+The codec SHALL return the reasoning of a provider response in `encrypted_content` of the `reasoning` output item as a versioned envelope, holding the provider reasoning content and metadata needed to send it back, the provider type and the served model, encrypted and authenticated with a gateway key so that a caller cannot read, build or change one. A replayed `reasoning` item SHALL be restored to the provider prompt only when its envelope opens under the gateway key, is within the size limit, names the same provider type and model as the selected target, and precedes a tool call. The codec SHALL restore only the target's own provider option namespaces and their reasoning fields (`signature` and `redactedData` for Anthropic and Bedrock, `itemId` and `reasoningEncryptedContent` for OpenAI), so an envelope SHALL NOT widen what a caller can already put in an assistant message. The codec SHALL NOT refuse a request because of an envelope it does not restore, and SHALL count each such drop once per request. That includes a value that does not open, a different provider type or model, reasoning that no tool call follows, and a value too large to issue. A `reasoning` item without `encrypted_content` SHALL be dropped without a count. The envelope SHALL NOT carry the gateway key.
 
 #### Scenario: Same provider and model
 - **WHEN** a reasoning item emitted for an Anthropic model is replayed to the same model
-- **THEN** the provider prompt SHALL hold the provider reasoning content with its signature before the tool call that followed it
+- **THEN** the provider prompt SHALL hold the provider reasoning content with its signature at the place it had, before the tool call that followed it
+- **AND** two envelopes in one assistant turn SHALL keep their order around assistant text between them
 
 #### Scenario: Fallback or model change
 - **WHEN** a replayed reasoning item names a different provider type or model than the selected target, for example after a fallback
 - **THEN** the codec SHALL drop the item and serve the request
 
-#### Scenario: Forged or oversized envelope
-- **WHEN** `encrypted_content` is not a valid envelope or exceeds the size limit
-- **THEN** the codec SHALL drop the item and SHALL NOT pass its content to the provider
+#### Scenario: Forged, changed or oversized envelope
+- **WHEN** `encrypted_content` does not open under the gateway key, for example a value built by a caller, changed, issued under another key, or over the size limit
+- **THEN** the codec SHALL drop the item, SHALL count the drop and SHALL NOT pass its content to the provider
+
+#### Scenario: Extra provider options in an envelope
+- **WHEN** an envelope that opens holds a provider option namespace or field that is not a reasoning field of the target
+- **THEN** the provider call SHALL NOT carry that namespace or field
+
+#### Scenario: Reasoning without a following tool call
+- **WHEN** a replayed reasoning item is followed by a user message, or by no tool call at all
+- **THEN** the codec SHALL drop the item and count it once for the request
+
+#### Scenario: Value too large to issue
+- **WHEN** the reasoning of a response does not fit the envelope size limit
+- **THEN** the response SHALL carry no `encrypted_content` for it and the codec SHALL count the drop once
 
 ### Requirement: Unsupported client mode refusal
-The codec SHALL answer a request that carries an `additional_tools` input item, which the Responses Lite request shape uses, with `400` and a distinct fixed error document whose `code` is `unsupported_client_mode`. The document SHALL be fixed text that does not echo request content, and `param` SHALL be null.
+The codec SHALL answer a request that carries an `additional_tools` input item, which the Responses Lite request shape uses, with `400` and a distinct fixed error document whose `code` is `unsupported_client_mode`, before it checks any other part of the body, so the refusal shows even when the body also has an unknown field, a `custom` tool or no `store: false`. The document SHALL be fixed text that does not echo request content, and `param` SHALL be null.
 
 #### Scenario: Responses Lite request
 - **WHEN** a request holds an `additional_tools` input item

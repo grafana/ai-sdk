@@ -70,7 +70,12 @@ type reasoningState struct {
 	blocks    map[string]int
 	summaries []*strings.Builder
 	parts     map[string]*envelopePart
+	texts     map[string]*strings.Builder
 	order     []string
+	// textBytes counts the reasoning text kept for the envelope. Past
+	// maxEnvelopeSize no value can be issued, so the text is not kept.
+	textBytes int
+	overflow  bool
 }
 
 // encoder turns provider stream parts into Responses events. Every event it
@@ -153,11 +158,19 @@ func (e *encoder) closeReasoning() error {
 			return errOutput
 		}
 	}
-	parts := make([]envelopePart, 0, len(s.order))
-	for _, id := range s.order {
-		parts = append(parts, *s.parts[id])
+	if s.overflow {
+		e.r.served.reject()
+	} else {
+		parts := make([]envelopePart, 0, len(s.order))
+		for _, id := range s.order {
+			part := *s.parts[id]
+			if b := s.texts[id]; b != nil {
+				part.Text = b.String()
+			}
+			parts = append(parts, part)
+		}
+		s.item.EncryptedContent = e.r.served.seal(parts)
 	}
-	s.item.EncryptedContent = e.r.served.seal(parts)
 	e.add(event{Type: eventItemDone, OutputIndex: ptr(s.index), Item: clone(s.item)})
 	e.reasoning = nil
 	return nil
@@ -208,9 +221,20 @@ func (e *encoder) consume(p provider.StreamPart) error {
 		if !ok || summary == reasoningBlockClosed {
 			return errOutput
 		}
-		part := s.parts[p.ID]
-		part.Text += p.Delta
-		part.mergeMeta(p.ProviderMetadata)
+		s.parts[p.ID].mergeMeta(p.ProviderMetadata)
+		if !s.overflow {
+			if s.textBytes += len(p.Delta); s.textBytes > maxEnvelopeSize {
+				s.overflow, s.texts = true, nil
+			} else {
+				if s.texts == nil {
+					s.texts = map[string]*strings.Builder{}
+				}
+				if s.texts[p.ID] == nil {
+					s.texts[p.ID] = &strings.Builder{}
+				}
+				s.texts[p.ID].WriteString(p.Delta)
+			}
+		}
 		if p.Delta == "" {
 			return nil
 		}

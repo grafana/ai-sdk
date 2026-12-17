@@ -2,8 +2,13 @@ package responses
 
 import (
 	"cmp"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -13,6 +18,8 @@ import (
 	"github.com/grafana/ai-sdk/provider"
 )
 
+var errShortSealKey = errors.New("reasoning seal key is shorter than 32 bytes")
+
 const (
 	envelopePrefix  = "gwr1."
 	envelopeVersion = 1
@@ -21,9 +28,14 @@ const (
 	featureReasoningDropped = "reasoning_replay_dropped"
 )
 
-// envelope is the opaque value returned in a reasoning item's
+// MinSealKeyBytes is the shortest accepted reasoning seal key.
+const MinSealKeyBytes = 32
+
+// envelope is the sealed value returned in a reasoning item's
 // encrypted_content. It lets the same provider and model take its own
-// reasoning back, signature included, on a later turn.
+// reasoning back, signature included, on a later turn. The value is
+// authenticated encryption under a gateway key, so a caller can neither read
+// the provider and model inside it nor build or change one.
 type envelope struct {
 	Version  int            `json:"v"`
 	Provider string         `json:"p"`
@@ -61,10 +73,12 @@ func (p *envelopePart) mergeMeta(meta provider.ProviderMetadata) {
 // servedTarget remembers the target of the latest attempt. Attempts run one
 // after another, so after a call it is the attempt that served the output.
 type servedTarget struct {
-	mu      sync.Mutex
-	target  execution.Target
-	set     bool
-	dropped bool
+	mu       sync.Mutex
+	sealer   *sealer
+	target   execution.Target
+	set      bool
+	dropped  bool
+	rejected bool
 }
 
 func (s *servedTarget) record(t execution.Target) {
@@ -104,11 +118,42 @@ func (s *servedTarget) wasDropped() bool {
 	return s.dropped
 }
 
+// sealer authenticates and encrypts envelopes with a gateway key.
+type sealer struct{ aead cipher.AEAD }
+
+// newSealer derives the envelope key from a gateway secret.
+func newSealer(secret []byte) (*sealer, error) {
+	if len(secret) < MinSealKeyBytes {
+		return nil, errShortSealKey
+	}
+	key := sha256.Sum256(append([]byte(envelopePrefix), secret...))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	return &sealer{aead: aead}, nil
+}
+
+// newRandomSealer makes a key that lasts as long as the process. Values it
+// issues do not open after a restart or on another replica.
+func newRandomSealer() (*sealer, error) {
+	secret := make([]byte, MinSealKeyBytes)
+	if _, err := rand.Read(secret); err != nil {
+		return nil, err
+	}
+	return newSealer(secret)
+}
+
 // seal encodes parts for the target, or returns nil when no part carries
-// provider metadata, which means there is nothing a provider needs back.
+// provider metadata, which means there is nothing a provider needs back. A
+// value over the size limit is not issued and is recorded as rejected.
 func (s *servedTarget) seal(parts []envelopePart) *string {
 	target, ok := s.get()
-	if !ok {
+	if !ok || s.sealer == nil {
 		return nil
 	}
 	carries := false
@@ -118,41 +163,104 @@ func (s *servedTarget) seal(parts []envelopePart) *string {
 	if !carries {
 		return nil
 	}
-	raw, err := json.Marshal(envelope{Version: envelopeVersion, Provider: string(target.Type), Model: target.ModelID, Parts: parts})
-	if err != nil {
-		return nil
-	}
-	value := envelopePrefix + base64.RawURLEncoding.EncodeToString(raw)
-	if len(value) > maxEnvelopeSize {
+	value, ok := s.sealer.seal(envelope{Version: envelopeVersion, Provider: string(target.Type), Model: target.ModelID, Parts: parts})
+	if !ok {
+		s.reject()
 		return nil
 	}
 	return &value
 }
 
-// openEnvelope decodes a value, reporting false for anything that is not a
-// well formed envelope of this version within the size limit.
-func openEnvelope(value string) (envelope, bool) {
+func (sl *sealer) seal(e envelope) (string, bool) {
+	raw, err := json.Marshal(e)
+	if err != nil || base64.RawURLEncoding.EncodedLen(len(raw)+sl.aead.NonceSize()+sl.aead.Overhead())+len(envelopePrefix) > maxEnvelopeSize {
+		return "", false
+	}
+	nonce := make([]byte, sl.aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", false
+	}
+	return envelopePrefix + base64.RawURLEncoding.EncodeToString(sl.aead.Seal(nonce, nonce, raw, []byte(envelopePrefix))), true
+}
+
+func (s *servedTarget) reject() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.rejected = true
+	s.mu.Unlock()
+}
+
+func (s *servedTarget) wasRejected() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rejected
+}
+
+// open decrypts a value, reporting false for anything this gateway key did not
+// issue, including a changed value, and for a value over the size limit.
+func (sl *sealer) open(value string) (envelope, bool) {
 	var e envelope
-	if len(value) > maxEnvelopeSize || !strings.HasPrefix(value, envelopePrefix) {
+	if sl == nil || len(value) > maxEnvelopeSize || !strings.HasPrefix(value, envelopePrefix) {
 		return e, false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(value, envelopePrefix))
-	if err != nil || decodeStrict(raw, &e) != nil || e.Version != envelopeVersion || e.Provider == "" || e.Model == "" || len(e.Parts) == 0 {
+	if err != nil || len(raw) < sl.aead.NonceSize() {
+		return e, false
+	}
+	plain, err := sl.aead.Open(nil, raw[:sl.aead.NonceSize()], raw[sl.aead.NonceSize():], []byte(envelopePrefix))
+	if err != nil || decodeStrict(plain, &e) != nil || e.Version != envelopeVersion || e.Provider == "" || e.Model == "" || len(e.Parts) == 0 {
 		return envelope{}, false
 	}
 	return e, true
 }
 
-// restore returns the envelope as prompt reasoning parts.
-func (e envelope) restore() []provider.ContentPart {
+// targetNamespaces names the provider option namespaces each target reads, and
+// reasoningFields the only options in them that carry reasoning.
+var (
+	targetNamespaces = map[execution.TargetType][]string{
+		execution.TargetAnthropic: {"anthropic"},
+		execution.TargetBedrock:   {"amazonBedrock", "bedrock"},
+		execution.TargetOpenAI:    {"openai"},
+	}
+	reasoningFields = map[string][]string{
+		"anthropic":     {"signature", "redactedData"},
+		"amazonBedrock": {"signature", "redactedData"},
+		"bedrock":       {"signature", "redactedData"},
+		"openai":        {"itemId", "reasoningEncryptedContent"},
+	}
+)
+
+// restore returns the envelope as prompt reasoning parts for the target. Only
+// the target's own namespaces and their reasoning fields are kept, so nothing
+// else in a value reaches the provider.
+func (e envelope) restore(target execution.Target) []provider.ContentPart {
 	parts := make([]provider.ContentPart, 0, len(e.Parts))
 	for _, p := range e.Parts {
 		part := provider.ReasoningPart(p.Text)
-		if len(p.Meta) > 0 {
-			part.ProviderOptions = provider.ProviderOptions{}
-			for key, raw := range p.Meta {
-				part.ProviderOptions[key] = provider.RawProviderOption{Key: key, Raw: raw}
+		for _, namespace := range targetNamespaces[target.Type] {
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(p.Meta[namespace], &fields) != nil {
+				continue
 			}
+			kept := map[string]json.RawMessage{}
+			for _, name := range reasoningFields[namespace] {
+				if v, ok := fields[name]; ok {
+					kept[name] = v
+				}
+			}
+			raw, err := json.Marshal(kept)
+			if len(kept) == 0 || err != nil {
+				continue
+			}
+			if part.ProviderOptions == nil {
+				part.ProviderOptions = provider.ProviderOptions{}
+			}
+			part.ProviderOptions[namespace] = provider.RawProviderOption{Key: namespace, Raw: raw}
 		}
 		parts = append(parts, part)
 	}
@@ -179,34 +287,37 @@ func restoreReplays(r mappedRequest, target execution.Target, options provider.C
 	defer func() { r.served.setDropped(dropped) }()
 
 	type site struct {
-		msg, at int
-		replay  replay
+		msg, at, seq int
+		replay       replay
 	}
 	var sites []site
-	for callID, rp := range r.replays {
-		if rp.env.Provider != string(target.Type) || rp.env.Model != target.ModelID {
-			dropped = true
-			continue
-		}
-		for i, m := range prompt {
-			if m.Role != provider.RoleAssistant {
+	for callID, replays := range r.replays {
+		for seq, rp := range replays {
+			if rp.env.Provider != string(target.Type) || rp.env.Model != target.ModelID {
+				dropped = true
 				continue
 			}
-			if at := slices.IndexFunc(m.Content, func(part provider.ContentPart) bool {
-				return part.Type == provider.ContentPartTypeToolCall && part.ToolCallID == callID
-			}); at >= 0 {
-				sites = append(sites, site{msg: i, at: max(at-rp.back, 0), replay: rp})
-				break
+			for i, m := range prompt {
+				if m.Role != provider.RoleAssistant {
+					continue
+				}
+				if at := slices.IndexFunc(m.Content, func(part provider.ContentPart) bool {
+					return part.Type == provider.ContentPartTypeToolCall && part.ToolCallID == callID
+				}); at >= 0 {
+					sites = append(sites, site{msg: i, at: max(at-rp.back, 0), seq: seq, replay: rp})
+					break
+				}
 			}
 		}
 	}
-	// Insert from the end so an earlier insertion does not move a later one.
+	// Insert from the end so an earlier insertion does not move a later one. At
+	// one position the later envelope goes in first, so the earlier ends up first.
 	slices.SortFunc(sites, func(a, b site) int {
-		return cmp.Or(cmp.Compare(b.msg, a.msg), cmp.Compare(b.at, a.at))
+		return cmp.Or(cmp.Compare(b.msg, a.msg), cmp.Compare(b.at, a.at), cmp.Compare(b.seq, a.seq))
 	})
 	for _, st := range sites {
 		content := prompt[st.msg].Content
-		restored := st.replay.env.restore()
+		restored := st.replay.env.restore(target)
 		prompt[st.msg].Content = slices.Concat(content[:st.at], restored, content[st.at:])
 	}
 	options.Prompt = prompt

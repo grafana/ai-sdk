@@ -83,9 +83,17 @@ never silently dropped.
   including cached and reasoning token details when the provider reports them.
   A tool call whose arguments are not a JSON object fails the response.
   When the provider returns reasoning with a signature or redacted data, the
-  `reasoning` output item carries it in `encrypted_content` as an opaque value,
-  which the same model accepts back on the next turn. It is not readable and
-  not useful to another provider.
+  `reasoning` output item carries it in `encrypted_content`. The value is
+  encrypted and signed with a Gateway key, so a caller cannot read it, build one
+  or change one. It names the provider and model it came from, and the Gateway
+  restores it only to that same provider and model on a later turn, ahead of the
+  tool call it preceded. Any other value is dropped and counted as
+  `reasoning_replay_dropped`. That includes a value from another key, reasoning
+  that no tool call follows, and a value too large to issue (256 KiB).
+  Set `reasoning_seal_key` (see [Settings](../../ai-gateway/README.md#settings))
+  to a shared secret of at least 32 bytes on every replica. Without it, each
+  process makes its own key, so a restart or another replica drops the replayed
+  reasoning.
 - **Streaming:** SSE events in OpenAI order, ending in `response.completed`,
   `response.incomplete` (length or content filter) or `response.failed`.
   A failure before the stream starts is an ordinary HTTP error. After it
@@ -140,9 +148,9 @@ Limits of this support:
 - Only Anthropic models were run. OpenAI, Bedrock and OpenAI-compatible targets
   have codec and unit coverage but no Codex run. A reasoning item replayed to a
   different model, for example after a fallback, is dropped.
-- The Gateway cannot check a provider signature. A client that forges a
-  reasoning value naming the serving model reaches the provider, which rejects
-  it, and the response is a 424 `failed_dependency` instead of a client error.
+- Changing `reasoning_seal_key` makes earlier reasoning values unusable. The
+  next request drops them and counts the drop, and the conversation continues
+  without that reasoning.
 - The run is a manual check, not part of default CI. `mise run
   test-codex-responses` repeats it when you have the pinned Codex binary and a
   provider key.

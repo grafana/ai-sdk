@@ -500,6 +500,7 @@ permissions. Caller-supplied container IDs remain refused.
 | `model_catalog` | The model catalog YAML, usually read from a file with `$__file{}`. Optional: without it, the namespace routes list no configured models and refuse every model ID, while BYOK still works in `cloud` mode. |
 | `access_mode` | `self-hosted` or `cloud`. Required. |
 | `access_internal_services` | Comma-separated service identities of the Grafana services and plugins that get the configured models, in either mode; see [Choose who can use it](#choose-who-can-use-it). |
+| `reasoning_seal_key` | Optional secret of at least 32 bytes that seals the reasoning value the Responses route returns in `encrypted_content`. Set the same value on every replica. Without it each process uses its own random key, so replayed reasoning is dropped after a restart or on another replica. See the [Responses guide](../docs/guides/openai-responses.md#supported-behavior). |
 | `custom_endpoints` | Comma-separated base URLs that catalogs and BYOK accounts may use; see [Custom endpoints](#custom-endpoints). |
 | `agento11y_*` | Optional export to Agent Observability; see [Monitor the Gateway](docs/text-observability.md#export-to-agent-observability). |
 | `extensions` | Optional YAML configuration of a distribution's operator extensions; see [Extend Grafana AI Gateway](../docs/guides/gateway-extensions.md). |

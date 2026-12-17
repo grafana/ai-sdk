@@ -301,7 +301,11 @@ func newRouteHandler(providerLifetime context.Context, settings config.Settings,
 	if err != nil {
 		return nil, err
 	}
-	openAIResponses, err := responses.New(runtime, responses.WithUnsupportedFeature(sinks.telemetry.ObserveUnsupportedFeature))
+	responseOptions := []responses.Option{responses.WithUnsupportedFeature(sinks.telemetry.ObserveUnsupportedFeature)}
+	if settings.ReasoningSealKey != "" {
+		responseOptions = append(responseOptions, responses.WithReasoningSealKey([]byte(settings.ReasoningSealKey)))
+	}
+	openAIResponses, err := responses.New(runtime, responseOptions...)
 	if err != nil {
 		return nil, err
 	}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -178,7 +179,7 @@ type mappedRequest struct {
 	toolRefs         map[string]toolRef
 	pairNames        map[toolRef]string
 	unsupported      []string
-	replays          map[string]replay
+	replays          map[string][]replay
 	served           *servedTarget
 	jsonOutput       bool
 	strictOutput     bool
@@ -221,8 +222,33 @@ func oneOf(value string, allowed ...string) bool {
 	return false
 }
 
-func mapRequest(data []byte) (mappedRequest, error) {
+func mapRequest(data []byte) (mappedRequest, error) { return mapRequestWith(data, nil) }
+
+// refusesClientMode reports whether the body is a Responses Lite request,
+// which carries an additional_tools input item. It looks only at the item
+// types, so the refusal shows whatever else is wrong with the body.
+func refusesClientMode(data []byte) bool {
+	var body struct {
+		Input json.RawMessage `json:"input"`
+	}
+	var items []struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(data, &body) != nil || json.Unmarshal(body.Input, &items) != nil {
+		return false
+	}
+	return slices.ContainsFunc(items, func(item struct {
+		Type string `json:"type"`
+	}) bool {
+		return itemType(item.Type) == itemAdditionalTools
+	})
+}
+
+func mapRequestWith(data []byte, sl *sealer) (mappedRequest, error) {
 	var r mappedRequest
+	if refusesClientMode(data) {
+		return r, errClientMode
+	}
 	if decodeStrict(data, &r.request) != nil || r.Model == "" || len(r.Model) > 256 || len(r.Tools) > 128 {
 		return r, errRequest
 	}
@@ -266,7 +292,7 @@ func mapRequest(data []byte) (mappedRequest, error) {
 	if err := r.mapTools(); err != nil {
 		return r, err
 	}
-	r.served = &servedTarget{}
+	r.served = &servedTarget{sealer: sl}
 	prompt, err := r.mapInput()
 	if err != nil {
 		return r, err
@@ -307,8 +333,17 @@ func (r *mappedRequest) mapInput() ([]provider.Message, error) {
 		}
 		return 0
 	}
-	var pending *envelope
-	pendingAt := 0
+	type pendingEnvelope struct {
+		env envelope
+		at  int
+	}
+	var pending []pendingEnvelope
+	discard := func() {
+		if len(pending) > 0 {
+			r.noteUnsupported(featureReasoningDropped)
+		}
+		pending = nil
+	}
 	for _, rawItem := range items {
 		var head struct {
 			Type itemType `json:"type"`
@@ -332,7 +367,7 @@ func (r *mappedRequest) mapInput() ([]provider.Message, error) {
 				}
 				continue
 			}
-			pending = nil
+			discard()
 			prompt = append(prompt, message)
 		case itemAdditionalTools:
 			return nil, errClientMode
@@ -355,13 +390,13 @@ func (r *mappedRequest) mapInput() ([]provider.Message, error) {
 				name = flat
 			}
 			calls[c.CallID] = name
-			if pending != nil {
+			for _, p := range pending {
 				if r.replays == nil {
-					r.replays = map[string]replay{}
+					r.replays = map[string][]replay{}
 				}
-				r.replays[c.CallID] = replay{env: *pending, back: trailing() - pendingAt}
-				pending = nil
+				r.replays[c.CallID] = append(r.replays[c.CallID], replay{env: p.env, back: trailing() - p.at})
 			}
+			pending = nil
 			appendAssistant(provider.ToolCallPart(c.CallID, name, json.RawMessage(c.Arguments)))
 		case itemFunctionCallOutput:
 			var o functionCallOutputItem
@@ -373,7 +408,7 @@ func (r *mappedRequest) mapInput() ([]provider.Message, error) {
 				return nil, errRequest
 			}
 			answered[o.CallID] = true
-			pending = nil
+			discard()
 			result := provider.ToolResultPart(o.CallID, calls[o.CallID], &provider.ToolResultOutput{Type: provider.ToolOutputText, Text: output})
 			if n := len(prompt); n > 0 && prompt[n-1].Role == provider.RoleTool {
 				prompt[n-1].Content = append(prompt[n-1].Content, result)
@@ -390,10 +425,9 @@ func (r *mappedRequest) mapInput() ([]provider.Message, error) {
 					return nil, errRequest
 				}
 			}
-			pending = nil
 			if v := reasoning.EncryptedContent; v != nil && *v != "" {
-				if env, ok := openEnvelope(*v); ok {
-					pending, pendingAt = &env, trailing()
+				if env, ok := r.served.sealer.open(*v); ok {
+					pending = append(pending, pendingEnvelope{env: env, at: trailing()})
 				} else {
 					r.noteUnsupported(featureReasoningDropped)
 				}
@@ -402,6 +436,7 @@ func (r *mappedRequest) mapInput() ([]provider.Message, error) {
 			return nil, errRequest
 		}
 	}
+	discard()
 	if len(answered) != len(calls) {
 		return nil, errRequest
 	}
