@@ -382,7 +382,10 @@ func TestStreaming_NativeIdentityOpeningWriteFails(t *testing.T) {
 	}}
 	writer := &rejectFirstBodyWrite{ResponseRecorder: httptest.NewRecorder()}
 	req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(strings.TrimSuffix(basic, "}")+`,"stream":true}`))
+	req.Header.Set("Content-Type", "application/json")
 	testHandler(t, model).ServeHTTP(writer, req)
+	assert.Equal(t, http.StatusOK, writer.Code)
+	assert.Equal(t, "text/event-stream", writer.Header().Get("Content-Type"))
 	assert.True(t, writer.rejected)
 	assert.Contains(t, writer.Body.String(), `"error"`)
 	assert.NotContains(t, writer.Body.String(), "[DONE]")
