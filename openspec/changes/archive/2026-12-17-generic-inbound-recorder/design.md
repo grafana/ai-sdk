@@ -1,0 +1,6 @@
+## Decisions
+
+- Keep the existing `record-conformance` entry point. `--cases` reads native payloads; existing provider selectors continue to use the L1 path. Bounded continuations take history and tool IDs from the actual SDK, and use only case-declared local results.
+- Use the pinned official SDKs (OpenAI 7.65.0, Anthropic 1.14.0). The L1 implementation and expectations continue to use the registered Vercel baseline (`ai` 7.1.5, including OpenAI 4.0.134 and Anthropic 4.0.120). The pinned Anthropic converter's thinking/signature and tool-result projections and the pinned OpenAI converter's stateless encrypted reasoning and function-call output explain the continuation fields; the recorder itself uses the native SDK objects.
+- Use the local test-host plugin and its existing native proxy trust hook. Capture native payloads without changing production transports, preserve signed Bedrock request targets, and pass Vertex OAuth separately without retaining the exchange. The per-run certificate does not change host trust.
+- Keep observations separate from expectations. The capture uses the existing ordered `ReplayHTTP` shape; cross-dialect replay enrollment requires independent expected results. Fake backends prove transport behavior, not live model acceptance.

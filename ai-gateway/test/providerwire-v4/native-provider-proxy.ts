@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { createServer, request as httpRequest } from "node:http";
+import { createServer, request as httpRequest, type RequestListener } from "node:http";
 import { resolve } from "node:path";
 import { createSecureContext, TLSSocket } from "node:tls";
 
@@ -43,20 +43,13 @@ export function nativeProxyEnvironment(proxyURL: string, certificate = nativePro
   };
 }
 
-export type NativeAuthority = "api.anthropic.com:443" | "api.openai.com:443" | "oauth2.googleapis.com:443" | "aiplatform.googleapis.com:443" | "bedrock.us-east-2.amazonaws.com:443" | "bedrock-runtime.us-east-2.amazonaws.com:443";
+export type NativeProxyOptions = { cert: string | Buffer; key: string | Buffer; host: string; port: number; authorization: string };
 
-// NativeProxyOptions sets the certificate the proxy presents for the native
-// authorities and the address it listens on. The defaults are the committed
-// test fixture and a loopback port.
-export type NativeProxyOptions = { cert: string | Buffer; key: string | Buffer; host: string; port: number };
-
-// startNativeProviderProxy forwards TLS CONNECT tunnels for each native
-// authority to its fake target, and refuses every other authority.
-export async function startNativeProviderProxy(targets: Partial<Record<NativeAuthority, string>>, options: Partial<NativeProxyOptions> = {}) {
-  const { cert = readFileSync(nativeProxyCertificate), key = nativeProxyKey, host = "127.0.0.1", port = 0 } = options;
+export async function startNativeProviderProxy(targets: Record<string, string | RequestListener>, options: Partial<NativeProxyOptions> = {}) {
+  const { cert = readFileSync(nativeProxyCertificate), key = nativeProxyKey, host = "127.0.0.1", port = 0, authorization } = options;
   const context = createSecureContext({ cert, key });
   const sockets = new Set<TLSSocket>();
-  const forwarders = new Map(Object.entries(targets).map(([name, url]) => [name, createServer((request, response) => {
+  const forwarders = new Map(Object.entries(targets).map(([name, url]) => [name, createServer(typeof url === "function" ? url : (request, response) => {
     const path = request.url ?? "/";
     if (!path.startsWith("/") || path.startsWith("//")) {
       response.writeHead(400).end();
@@ -75,7 +68,7 @@ export async function startNativeProviderProxy(targets: Partial<Record<NativeAut
   const proxy = createServer((_request, response) => { response.writeHead(405).end(); });
   proxy.on("connect", (request, socket, head) => {
     const forwarded = forwarders.get(request.url ?? "");
-    if (forwarded === undefined) {
+    if (forwarded === undefined || (authorization !== undefined && request.headers["proxy-authorization"] !== authorization)) {
       socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
       return;
     }

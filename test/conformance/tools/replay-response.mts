@@ -6,8 +6,12 @@ export interface ReplayHTTP {
 }
 
 const allowedHeaders = new Set([
-  "content-type", "retry-after", "request-id", "x-request-id", "x-amz-request-id", "x-amzn-requestid", "x-amzn-request-id",
+  "content-type", "retry-after", "request-id", "x-request-id", "x-amz-request-id", "x-amzn-requestid", "x-amzn-request-id", "x-amzn-errortype",
 ]);
+
+export function replayHeaderAllowed(name: string) {
+  return allowedHeaders.has(name) || /^(?:(?:x-|anthropic-)?ratelimit|x-rate-limit)(?:-|$)/.test(name);
+}
 
 export function replayHTTPResponse(http: ReplayHTTP | null | undefined, unary: boolean, framing: "bedrock" | "sse", bodyLength: number) {
   const status = http?.status ?? 200;
@@ -21,7 +25,7 @@ export function replayHTTPResponse(http: ReplayHTTP | null | undefined, unary: b
   };
   for (const [name, value] of Object.entries(http?.headers ?? {})) {
     const key = name.toLowerCase();
-    if (!allowedHeaders.has(key) && !/^(?:(?:x-|anthropic-)?ratelimit|x-rate-limit)(?:-|$)/.test(key)) continue;
+    if (!replayHeaderAllowed(key)) continue;
     validateHeaderName(key);
     validateHeaderValue(key, value);
     headers[key] = value;

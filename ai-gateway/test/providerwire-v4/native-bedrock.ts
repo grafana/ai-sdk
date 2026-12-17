@@ -32,10 +32,10 @@ type FakeBedrockRequest = {
   headers: IncomingMessage["headers"];
 };
 
-export function verifiesConverseSignature(call: Pick<FakeBedrockRequest, "path" | "headers" | "bodyBytes">, secret: string): boolean {
-  const auth = /^AWS4-HMAC-SHA256 Credential=[^/]+\/(\d{8})\/(us-east-2)\/bedrock\/aws4_request, SignedHeaders=([a-z0-9;-]+), Signature=([0-9a-f]{64})$/.exec(call.headers.authorization ?? "");
+export function verifiesConverseSignature(call: Pick<FakeBedrockRequest, "path" | "headers" | "bodyBytes">, secret: string, expectedRegion = "us-east-2"): boolean {
+  const auth = /^AWS4-HMAC-SHA256 Credential=[^/]+\/(\d{8})\/([a-z0-9-]+)\/bedrock\/aws4_request, SignedHeaders=([a-z0-9;-]+), Signature=([0-9a-f]{64})$/.exec(call.headers.authorization ?? "");
   const date = call.headers["x-amz-date"];
-  if (!auth || typeof date !== "string" || !date.startsWith(auth[1])) return false;
+  if (!auth || auth[2] !== expectedRegion || typeof date !== "string" || !date.startsWith(auth[1])) return false;
   const [, day, region, signedHeaders, signature] = auth;
   const scope = `${day}/${region}/bedrock/aws4_request`;
   const headerNames = signedHeaders.split(";");

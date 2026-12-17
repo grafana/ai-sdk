@@ -8,9 +8,7 @@ export interface OfficialProtocol {
   provider: string;
   origin: string;
   path: string;
-  credential: "authorization" | "x-api-key";
   terminal: "done" | "message_stop";
-  sdkBasePath?: string;
   requestHeaders?: Readonly<Record<string, string>>;
 }
 
@@ -19,7 +17,6 @@ export const openAIChat: OfficialProtocol = {
   provider: "openai-compatible",
   origin: "https://api.openai.com",
   path: "/v1/chat/completions",
-  credential: "authorization",
   terminal: "done",
 };
 
@@ -28,22 +25,18 @@ export const anthropicMessages = {
   provider: "anthropic",
   origin: "https://api.anthropic.com",
   path: "/v1/messages",
-  credential: "x-api-key",
   terminal: "message_stop",
-  sdkBasePath: "/",
   requestHeaders: { "anthropic-version": "2023-06-01" },
 } satisfies OfficialProtocol;
 
-export const profile = openAIChat.name;
 export const acquisitionRequestFile = "recorded-requests.jsonl";
 export const acquisitionSDKFile = "recorded-sdk.json";
 export const acquisitionMetadataFile = "recording.json";
-export const acquisitionFiles = [acquisitionRequestFile, acquisitionSDKFile, acquisitionMetadataFile];
 
 export function officialProfile(env = process.env) {
   const name = env.CONFORMANCE_PROFILE;
   if (name === undefined) return false;
-  assert.ok(name === profile || name === anthropicMessages.name, "unsupported conformance profile");
+  assert.ok(name === openAIChat.name || name === anthropicMessages.name, "unsupported conformance profile");
   return true;
 }
 
@@ -59,7 +52,7 @@ export function digest(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-export const officialResponseLimit = 128 * 1024;
+const officialResponseLimit = 128 * 1024;
 
 export function officialStreamValues(body: Buffer, terminal: OfficialProtocol["terminal"] = "done"): unknown[] {
   if (body.length > officialResponseLimit) throw new Error("official SSE response exceeded the capture limit");

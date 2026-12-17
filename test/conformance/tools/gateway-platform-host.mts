@@ -7,7 +7,7 @@ interface Ready {
 }
 
 export async function startPlatformHost({
-  binaries, gateway, catalog, token, key, signal,
+  binaries, gateway, catalog, token, key, signal, env, routeDeadline = "10s",
 }: {
   binaries: string;
   gateway: string;
@@ -15,9 +15,12 @@ export async function startPlatformHost({
   token: string;
   key: string;
   signal: AbortSignal;
+  env?: Record<string, string>;
+  routeDeadline?: string;
 }) {
   signal.throwIfAborted();
   const processEnv = {
+    ...env,
     PATH: process.env.PATH,
     HOME: binaries,
     TMPDIR: process.env.TMPDIR,
@@ -30,7 +33,7 @@ export async function startPlatformHost({
     "--plugin", join(binaries, "gateway"),
     "--topology", "self-hosted",
     "--service-account-token", token,
-    "--route-deadline", "10s",
+    "--route-deadline", routeDeadline,
     "--manifest", join(gateway, "src/app-sdk-manifest.json"),
   ], { detached: true, cwd: gateway, env: processEnv, stdio: ["ignore", "pipe", "pipe"] });
   let logs = "";

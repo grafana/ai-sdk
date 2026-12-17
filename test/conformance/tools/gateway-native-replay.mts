@@ -21,20 +21,21 @@ export function bedrockReplayCredentials() {
 
 export type BedrockReplayCredentials = ReturnType<typeof bedrockReplayCredentials>;
 
-export function checkBedrockRequest(request: Pick<IncomingMessage, "headers" | "method" | "url">, bodyBytes: Buffer, credentials: BedrockReplayCredentials) {
-  if (request.headers.host !== bedrockAuthority.replace(":443", "") || request.method !== "POST" || !request.url) {
+export function checkBedrockRequest(request: Pick<IncomingMessage, "headers" | "method" | "url">, bodyBytes: Buffer,
+  credentials: Pick<BedrockReplayCredentials, "AWS_ACCESS_KEY_ID" | "AWS_SECRET_ACCESS_KEY"> & { AWS_SESSION_TOKEN?: string }, region = bedrockRegion) {
+  if (request.headers.host !== `bedrock-runtime.${region}.amazonaws.com` || request.method !== "POST" || !request.url) {
     throw new Error("Bedrock replay expected a POST to its regional host");
   }
   const authorization = request.headers.authorization ?? "";
   const date = request.headers["x-amz-date"];
   const signing = /^AWS4-HMAC-SHA256 Credential=([^/]+)\/(\d{8})\/([^/]+)\/bedrock\/aws4_request, SignedHeaders=([^,]+), Signature=[0-9a-f]{64}$/.exec(authorization);
   const signedHeaders = signing?.[4].split(";") ?? [];
-  if (!signing || signing[1] !== credentials.AWS_ACCESS_KEY_ID || signing[3] !== bedrockRegion ||
+  if (!signing || signing[1] !== credentials.AWS_ACCESS_KEY_ID || signing[3] !== region ||
       request.headers["x-amz-security-token"] !== credentials.AWS_SESSION_TOKEN ||
       typeof date !== "string" || !/^\d{8}T\d{6}Z$/.test(date) || !date.startsWith(signing[2]) ||
       signedHeaders.some((header, i) => i > 0 && header <= signedHeaders[i - 1]) ||
-      !["host", "x-amz-date", "x-amz-security-token"].every(header => signedHeaders.includes(header)) ||
-      !verifiesConverseSignature({ path: request.url, headers: request.headers, bodyBytes }, credentials.AWS_SECRET_ACCESS_KEY)) {
+      !["host", "x-amz-date", ...(credentials.AWS_SESSION_TOKEN ? ["x-amz-security-token"] : [])].every(header => signedHeaders.includes(header)) ||
+      !verifiesConverseSignature({ path: request.url, headers: request.headers, bodyBytes }, credentials.AWS_SECRET_ACCESS_KEY, region)) {
     throw new Error("Bedrock replay expected scoped SigV4 with the fixture session credentials");
   }
 }

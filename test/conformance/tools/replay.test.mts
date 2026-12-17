@@ -164,7 +164,7 @@ test("synthetic replay preserves declared HTTP status, body and allowlisted head
   const body = Buffer.from('{"error":{"message":"synthetic quota failure"}}\n');
   const session = replay.activate("synthetic quota", { unary: false, responses: [body], http: [{ status: 429, headers: {
     "Content-Type": "application/json; charset=utf-8", "Retry-After": "17", "X-Request-ID": "req_test",
-    "X-RateLimit-Remaining-Requests": "0", "Anthropic-RateLimit-Tokens-Reset": "2026-01-01T00:00:00Z",
+    "X-RateLimit-Remaining-Requests": "0", "Anthropic-RateLimit-Tokens-Reset": "2026-01-01T00:00:00Z", "X-Amzn-Errortype": "ThrottlingException",
     "Set-Cookie": "should-not-replay", "Authorization": "should-not-replay", "Content-Length": "2",
   } }] }, 1_000);
   const response = await fetch(replay.url, { method: "POST", body: "{}" });
@@ -174,6 +174,7 @@ test("synthetic replay preserves declared HTTP status, body and allowlisted head
   assert.equal(response.headers.get("x-request-id"), "req_test");
   assert.equal(response.headers.get("x-ratelimit-remaining-requests"), "0");
   assert.equal(response.headers.get("anthropic-ratelimit-tokens-reset"), "2026-01-01T00:00:00Z");
+  assert.equal(response.headers.get("x-amzn-errortype"), "ThrottlingException");
   assert.equal(response.headers.get("set-cookie"), null);
   assert.equal(response.headers.get("authorization"), null);
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), body);

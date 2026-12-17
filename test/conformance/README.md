@@ -366,10 +366,8 @@ live-provider support claim is generated.
 
 ## Recorded mounted Chat conformance
 
-The `openai-chat` profile checks unary, streaming, and multi-turn Chat through a
-built Gateway plugin under the platform test host. Its native OpenAI fixtures
-were acquired by the pinned official Node SDK, not adapted from ProviderWire.
-Review and replay need no provider credentials:
+The recorded `openai-chat` profile checks unary, streaming and multi-turn Chat
+through the mounted test host, without provider credentials:
 
 ```bash
 CONFORMANCE_PROFILE=openai-chat CONFORMANCE_CHECK=1 mise run generate-conformance
@@ -377,226 +375,95 @@ mise run gateway-conformance -- --lane inbound
 mise run gateway-conformance -- --row inbound/openai-compatible/recorded/chat-text/openai-chat-completions/openai-node
 ```
 
-The full inbound lane runs pinned Go and Node clients. An exact rerun reports
-filtered coverage and cannot satisfy CI. For source pull requests, merge groups,
-and pushes to main, the Gateway conformance worker checks expectation freshness
-and runs the full recorded lane once on the candidate checkout. Required
-`conformance-test` includes that worker's result. Only a confirmed narrative-only
-PR skips the work. Reports include the candidate
-checkout/build and separate SDK and native HTTP evidence. Direct and ProviderWire
-comparisons are unchanged, and the standalone Chat suite remains required under
-`race`.
+Required source CI checks expectation freshness and runs the full inbound lane
+with pinned Go and Node clients on the candidate. Filtered runs cannot satisfy
+CI; direct, ProviderWire and standalone Chat checks remain independent.
 
-For every streaming Chat and Messages exchange, including tool continuations,
-replay writes SSE events in order and holds the upstream open after its first
-data event. The official SDK must consume an event within five seconds to release
-the rest. Headers alone do not count. A wholly buffered response fails at the
-`streaming` stage, even if its final result could match. Unary responses are not
-held. The existing native request, SDK outcome and request-count checks still run.
-These replay profiles require an opening data event that the client can observe.
+Each streaming exchange holds the upstream open after its first data event.
+The SDK must consume an event within five seconds; headers alone do not count.
+Buffering fails at the `streaming` stage even if the final result would match.
+Native requests, SDK outcomes and request counts are checked independently.
 
-Shared replay accepts per-response HTTP status and headers in `ReplayFixture.http`,
-ordered with the bodies. It honors content type, `Retry-After`, request IDs and
-rate-limit headers, and ignores other recorded headers. A pre-stream HTTP error
-is not held. Current recordings default to HTTP 200; status and header behavior
-is covered by synthetic unit tests, not live error recordings.
+`ReplayFixture.http` orders the status and allowlisted headers with the bodies.
+Replay honors content type, `Retry-After`, request IDs, rate-limit headers and
+Bedrock's error type. Pre-stream failures are not held. The current recordings
+default to HTTP 200; the error coverage is synthetic, not live.
 
-Add an ordinary case by declaring `config.yaml` in a new directory under
-`testdata/inbound/openai-compatible/recorded/`. Declare a public prompt or text
-history, optional strict JSON schema, and a bounded output budget. The tool
-profile declares one to three functions and two to four streamed exchanges.
-It validates the actual tool arguments, computes a local echo and receipt, and
-returns results in reverse order under the observed call IDs. A dependent
-turn must pass back the preceding receipt. No fixture-specific SDK code is
-needed. Before giving the recorder provider credentials, install the pinned
-local tools with `mise deps install --only test` in a credential-free shell.
-Recording never installs dependencies. With approved credentials and a fresh
-directory, use an explicit profile and exact selector:
+The existing Chat and Messages recordings are immutable. Their pinned SDKs
+replay native bytes directly to generate or verify the independent
+`expected-inbound-chat.json` and `expected-inbound-messages.json` expectations.
+Older `.chunks.txt` inputs keep their legacy framing; `.sse` and unary JSON
+inputs replay as captured. The mounted lane does not rewrite any of them.
 
-```bash
-mise run record-conformance -- --profile openai-chat --scenario openai-compatible/recorded/<new-case>
-CONFORMANCE_PROFILE=openai-chat SCENARIO=openai-compatible/recorded/<new-case> mise run generate-conformance
+### Recorded mounted Messages conformance
+
+Run `CONFORMANCE_PROFILE=anthropic-messages CONFORMANCE_CHECK=1 mise run generate-conformance`
+to verify the current expectations offline. The recordings cover text, unary
+history, token and stop-sequence finishes, parallel and dependent tool calls,
+and tool-error recovery. The native request check includes the explicit API
+version and the applicable tool beta header. It permits equivalent coalescing
+of contiguous plain-text turns without accepting changes to text, order or metadata.
+
+### Record new inbound cases
+
+`--cases` records inbound Chat, Messages and Responses. `--scenario` still
+records L1 through the Vercel SDK. Install pinned tools beforehand, without
+credentials: `mise deps install --only test`.
+
+```yaml
+cases:
+  - name: response-text
+    api: responses
+    mode: direct
+    backend: { provider: openai, model: gpt-4.1-mini }
+    limits: { maxOutputTokens: 64, maxRequestBytes: 4096, estimatedUSD: 0.01 }
+    turns:
+      - request:
+          model: gpt-4.1-mini
+          input: Say hello.
+          max_output_tokens: 64
+          stream: true
+          store: false
 ```
 
-Replace `<new-case>` with the new case name. Do not rerecord an existing case
-to review it. The recorder admits only the declared bounded HTTPS exchanges.
-It preserves native unary JSON as `input.response.json` and newly acquired
-native HTTP SSE as `input.sse` or `input-<turn>.sse`. It publishes the inputs,
-sanitized `recorded-requests.jsonl`, observed `recorded-sdk.json`, and digest-bound
-`recording.json` together.
-Use only approved public prompts. Local sensitive-content screening runs
-before forwarding and before publication; pattern checks are not a guarantee
-against arbitrary personal data. Offline generation sends the declared
-request through the pinned SDK to
-loopback replay, validates it against those immutable files, and writes only
-`expected-inbound-chat.json`. Mounted replay reads and compares; it does not
-regenerate evidence. `CONFORMANCE_CHECK=1` verifies without writing.
+Later turns declare user `input`, local `{name, output}` entries in `toolResults`
+(strings or JSON serialized as text), and optional request `options`. The SDK
+supplies history, tool IDs, signed thinking blocks and replayable output items.
+For stateless Responses, request `include: [reasoning.encrypted_content]`; only
+encrypted reasoning can be replayed. Use inline public images, local function
+tools, and `store: false` for OpenAI-shaped requests.
 
-The corpus covers text history in both modes, strict streamed JSON, an
-observed `length` finish, fragmented nested arguments, parallel tool calls with
-reordered results, and dependent tool turns. Existing `.chunks.txt` captures
-are unchanged and replay events, not original SSE framing. New `.sse` captures
-retain the native SSE entity. Mounted replay proves incremental delivery, not
-provider latency, causal disconnect, deadline ownership, transport faults,
-authorization before native I/O, catalog credential isolation, or cross-dialect
-translation. The legacy Chat gate remains required.
+A final turn can declare `expect.nativeStatus` (400, 404 or 422), `clientStatus`
+(also 424 through Gateway), or `streamError: true` for a native in-stream failure.
+Transport interruptions do not qualify.
 
-### Official Anthropic Messages acquisition
-
-The Messages profile calls `POST https://api.anthropic.com/v1/messages`
-with the pinned official Node SDK and explicitly requests `anthropic-version:
-2023-06-01`. It does not test the SDK's newer default. The SDK connects only
-to the local recording proxy, which verifies the actual method, path, version,
-and public payload before forwarding one bounded request.
-
-#### Messages connectivity and recovery runbook
-
-Run dependency setup from the repository root with provider credentials unset.
-The recorder dials the provider with `node:https`. On hosts requiring a proxy,
-invoke the pinned Node binary with `--use-env-proxy` so that native HTTPS uses
-the host's `HTTPS_PROXY` and `NO_PROXY`. Leave those variables inherited; do not
-print proxy settings, headers, or credentials. Keep normal TLS verification and
-do not follow redirects, retry failures, or disable TLS checks.
+`direct` uses the matching provider API. `gateway` mounts a local Gateway,
+uses `conformance` as the client model, and captures its native backend traffic.
+Use a canonical native model ID in `backend.model`; Bedrock also needs `region`,
+and Vertex needs `project` and `location`. For Gateway mode, point
+`GATEWAY_RECORD_BIN_DIR` to the directory containing `gateway` and `plugin-host`.
+Build them from `ai-gateway/` with `go build -tags=gatewaytest -o <path>/gateway ./pkg`
+and `go build -o <path>/plugin-host ./test/platformhost/cmd/plugin-host`.
+The test-only transport trusts the recorder's per-run certificate. Do not
+deploy this build.
 
 ```bash
-# From the repository root, before any credential grant.
-git diff --quiet HEAD && test -z "$(git status --porcelain)" || exit 1
-env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u OPENAI_API_KEY \
-  -u OPENAI_COMPATIBLE_API_KEY mise deps install --only test || exit 1
-nodebin=$(mise which node) || exit 1
-git rev-parse HEAD
-"$nodebin" --version
+mise run record-conformance -- --cases "$PWD/cases.yaml" --preflight
+mise run record-conformance -- --cases "$PWD/cases.yaml" --output /path/to/new-capture
 ```
 
-Run this single **credential-free** connectivity check only when authorized,
-using `nodebin` from the previous block. Expect HTTP 405. That establishes only
-that the HEAD request reached an HTTP responder; it does not test authentication
-or inference. Stop on any other result and report it without following redirects.
+Preflight is offline. Before live recording, obtain authorization for the
+exact cases, checkout and network path. Confirm the whole run once, including
+models, limits and estimated cost. Supply `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+explicit AWS access credentials, or `VERTEX_SERVICE_ACCOUNT_KEY` only in the
+approved process environment. Case files need public inputs, not credentials
+or endpoint overrides.
 
-```bash
-sha=$(git rev-parse HEAD) || exit 1
-test -z "$(git status --porcelain)" || exit 1
-printf 'sha=%s\nstarted_utc=%s\n' "$sha" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-"$nodebin" --version
-rc=0
-env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u OPENAI_API_KEY \
-  -u OPENAI_COMPATIBLE_API_KEY -u NODE_OPTIONS -u NODE_USE_ENV_PROXY \
-  -u NODE_DEBUG -u NODE_TLS_REJECT_UNAUTHORIZED \
-  "$nodebin" --use-env-proxy --input-type=module -e '
-    import { request } from "node:https";
-    const req = request("https://api.anthropic.com/v1/messages", {
-      method: "HEAD", rejectUnauthorized: true, signal: AbortSignal.timeout(15_000),
-    }, res => {
-      console.log(`http_status=${res.statusCode ?? "unreported"}`);
-      res.resume();
-      if (res.statusCode !== 405) process.exitCode = 1;
-    });
-    req.on("error", error => {
-      const code = /^[A-Z0-9_]{1,32}$/.test(error.code ?? "") ? ` (${error.code})` : "";
-      console.error(`http_status=unreported; provider connection failed${code}`);
-      process.exitCode = 1;
-    });
-    req.end();
-  ' || rc=$?
-printf 'finished_utc=%s\nexit=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$rc"
-```
-
-A passing HEAD does **not** authorize recording. Wait for new explicit approval
-of the exact clean checkout and named case, in addition to the independent
-pre-live review and dummy-only preflight. Only then use Chat's normal one-use
-approval and the already installed recorder below. Do not run dependency setup
-inside the grant or repeat a request after an approval, connection, or HTTP
-failure. Do not run with shell tracing enabled.
-
-```bash
-# From the repository root, only after the separate live approval.
-(
-  set +x
-  test -z "$(git status --porcelain)" || exit 1
-  sha=$(git rev-parse HEAD) || exit 1
-  nodebin=$(mise which node) || exit 1
-  cd test/conformance/tools || exit 1
-  scenario=anthropic/recorded/messages-text
-  case_dir="../testdata/inbound/$scenario"
-  before=$(LC_ALL=C ls -A "$case_dir") || exit 1
-  test "$before" = config.yaml || { echo 'Case is not config-only; stop.'; exit 1; }
-  printf 'sha=%s\ncase=%s\nfiles_before=%s\n' "$sha" "$scenario" "$before"
-  "$nodebin" --version
-  printf 'started_utc=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-  rc=0
-  chat-secret ai-sdk-conformance-anthropic -- env \
-    -u CONFORMANCE_PROFILE -u NODE_OPTIONS -u NODE_USE_ENV_PROXY \
-    -u NODE_DEBUG -u NODE_TLS_REJECT_UNAUTHORIZED -u ANTHROPIC_CUSTOM_HEADERS \
-    -u ANTHROPIC_AUTH_TOKEN -u OPENAI_API_KEY -u OPENAI_COMPATIBLE_API_KEY \
-    "$nodebin" --use-env-proxy --import tsx ./record.mts \
-      --profile anthropic-messages --scenario anthropic/recorded/messages-text || rc=$?
-  printf 'finished_utc=%s\nexit=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$rc"
-  after=$(LC_ALL=C ls -A "$case_dir") || exit 1
-  printf 'files_after:\n%s\nfiles_added:\n' "$after"
-  printf '%s\n' "$after" | awk 'NF && $0 != "config.yaml"'
-  if [ "$rc" -ne 0 ] && [ "$after" = config.yaml ]; then
-    echo 'No acquisition files created.'
-  fi
-  exit "$rc"
-)
-```
-
-Record `provider_http_status` from the recorder whether or not acquisition
-succeeds. It reports the status observed on the native connection, even if a
-200 is followed by failed SDK or post-capture validation. If there is no status
-line or it says `unreported`, record the sanitized connection error, if any;
-do not infer an HTTP or auth failure. Neither the status line nor the file
-listing prints response bodies, headers, or authorization values.
-
-Unset the credential before independent generation:
-
-```bash
-CONFORMANCE_PROFILE=anthropic-messages SCENARIO=anthropic/recorded/messages-text mise run generate-conformance
-```
-
-The profile preserves the native input, sanitized live request, observed SDK
-outcome and provenance separately from `expected-inbound-messages.json`.
-New streams retain the raw HTTP event stream as `input.sse` or numbered
-`input-<turn>.sse` files; replay does not reframe them. Existing `.chunks.txt`
-recordings keep their original payload bytes and replay framing. Unary cases
-retain the complete native JSON entity in `input.response.json`.
-Mounted replay compares the independently generated expectation without
-rewriting the acquisition. `CONFORMANCE_CHECK=1` checks the expectation
-without writing. Required source validation checks the full Chat and Messages
-expectation inventories and runs one unfiltered mounted lane for both. A
-config-only case fails the acquisition audit; it is not a skippable passing
-row. The standalone Chat contract checks remain required.
-
-For text cases, `prompt` constructs explicit text blocks. To exercise the other
-supported form, use `messages` with string content; that string stays intact in
-acquisition and direct replay. The mounted artifact separately reports when
-Gateway's native request converts it to one equivalent text block or combines
-adjacent plain-text turns with the same role. The comparison still requires
-every original text block in order; it does not accept changed text, replaced
-metadata or reordered blocks. `operation: generate` captures a complete native JSON response. Cases may
-provide top-level system text plus ordered user and assistant history.
-Streaming cases declare client tools, fixture-owned mock results, and a
-`stopWhenStepCount` of two to four; each continuation uses the actual official
-SDK's tool call and ID. On the supported Haiku 4.5 and Sonnet 4.6 profiles with
-client function tools, the SDK explicitly requests the same
-`structured-outputs-2025-11-13` beta used by the native provider. The recorder
-checks and preserves the observed beta header; the text-only profile sends no
-beta. The recorded cases cover streamed text, unary history, token-limit and
-stop-sequence finishes, reversed results for parallel tool calls, dependent
-tool arguments, and a declared tool-error recovery. The recovery case is a
-client-managed continuation, not an automatic retry. Parallel calls do not
-establish interleaved SSE blocks. Intentional provider failures, cancellation,
-deployed Grafana and Claude Code support remain separate evidence.
-
-For a new Messages case, `providerOptions.anthropic-messages` can declare a
-bounded native `max_tokens`, `stop_sequences`, and the `stopReason` that must
-actually be observed before the claim qualifies. `toolTurns` describes the
-required call names for each continuation, optionally reversed result delivery
-or a current argument that must equal a named field in the previous tool's
-actual local result. These are evidence requirements, not scripted replies.
-The recorder still takes provider output, argument values and call IDs from
-the real SDK. A different stop reason, missing call or premature text reply
-does not satisfy a declared case.
+After screening, the recorder publishes verbatim native responses, native
+requests (`recorded-requests.jsonl`), SDK observations (`recorded-sdk.json`),
+and versioned HTTP metadata (`recording.json`). Vertex OAuth is excluded.
+New bundles need explicit replay enrollment; Gateway observations are not
+independent expectations. Never add fake-provider output to the corpus.
 
 ## Structure
 

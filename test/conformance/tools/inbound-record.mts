@@ -1,0 +1,228 @@
+import { execFileSync } from "node:child_process";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
+import type { RequestListener } from "node:http";
+import { stringify } from "yaml";
+import { startNativeProviderProxy } from "../../../ai-gateway/test/providerwire-v4/native-provider-proxy.ts";
+import { startPlatformHost } from "./gateway-platform-host.mts";
+import { check, checkRequest, loadRecordingCases, RecordingError, screenPublic, type RecordingCase } from "./inbound-record-case.mts";
+import { checkSDKResult, clientSDK, continueRequest, observeSDK, type Observation } from "./inbound-record-sdk.mts";
+import { listenLocal, nativeHost, screenExchange, startTap, type NativeExchange } from "./inbound-record-transport.mts";
+import { acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile } from "./official-profile.mts";
+
+const gateway = resolve(import.meta.dirname, "../../../ai-gateway");
+const oauthHost = "oauth2.googleapis.com";
+
+interface Settings {
+  env: NodeJS.ProcessEnv;
+  binaries?: string;
+  localTargets?: Readonly<Record<string, URL>>;
+}
+
+interface Credentials { key: string; env: Record<string, string>; catalog: Record<string, string> }
+
+function configuredSecrets(env: NodeJS.ProcessEnv) {
+  const names = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "VERTEX_SERVICE_ACCOUNT_KEY"];
+  return new Set(names.flatMap(name => env[name] ? [env[name]!] : []));
+}
+
+function backendCredentials(c: RecordingCase, env: NodeJS.ProcessEnv, secrets: Set<string>): Credentials {
+  function requireEnv(name: string) {
+    const value = env[name];
+    check(value && value.trim(), `recording requires ${name}`);
+    secrets.add(value);
+    return value;
+  }
+  const backend = c.backend;
+  if (backend.provider === "bedrock") {
+    return { key: "", env: {
+      AWS_ACCESS_KEY_ID: requireEnv("AWS_ACCESS_KEY_ID"), AWS_SECRET_ACCESS_KEY: requireEnv("AWS_SECRET_ACCESS_KEY"),
+      ...(env.AWS_SESSION_TOKEN ? { AWS_SESSION_TOKEN: requireEnv("AWS_SESSION_TOKEN") } : {}),
+      AWS_CONFIG_FILE: "/dev/null", AWS_SHARED_CREDENTIALS_FILE: "/dev/null", AWS_EC2_METADATA_DISABLED: "true",
+    }, catalog: { type: "bedrock", region: backend.region } };
+  }
+  if (backend.provider === "vertex") {
+    const document = requireEnv("VERTEX_SERVICE_ACCOUNT_KEY");
+    try {
+      const { private_key, client_email } = JSON.parse(document);
+      check(typeof private_key === "string" && typeof client_email === "string", "invalid Vertex service account");
+      secrets.add(private_key);
+      secrets.add(client_email);
+    } catch { throw new RecordingError("invalid Vertex service account"); }
+    return { key: "", env: { VERTEX_SERVICE_ACCOUNT_KEY: document }, catalog: {
+      type: "vertex", project: backend.project, location: backend.location, auth: "service-account", serviceAccountKeyEnv: "VERTEX_SERVICE_ACCOUNT_KEY",
+    } };
+  }
+  return { key: requireEnv(backend.provider === "anthropic" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY"),
+    env: {}, catalog: { type: backend.provider, apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY" } };
+}
+
+function localGatewayCertificate(hosts: string[]) {
+  const { privateKey: key } = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" } });
+  try {
+    const cert = execFileSync("openssl", ["req", "-x509", "-new", "-sha256", "-days", "1", "-key", "/dev/stdin", "-subj", "/CN=conformance-recorder",
+      "-addext", `subjectAltName=${hosts.map(host => `DNS:${host}`).join(",")}`], {
+      input: key, stdio: ["pipe", "pipe", "pipe"], env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR }, timeout: 10_000,
+    });
+    return { cert, key };
+  } catch { throw new RecordingError("could not create a local Gateway capture certificate with openssl"); }
+}
+
+async function openGateway(c: RecordingCase, binaries: string, token: string, credentials: ReturnType<typeof backendCredentials>,
+  targets: Record<string, RequestListener>, signal: AbortSignal) {
+  const hosts = Object.keys(targets);
+  const tls = localGatewayCertificate(hosts);
+  const dir = mkdtempSync(join(tmpdir(), "conformance-recorder-"));
+  let proxy: Awaited<ReturnType<typeof startNativeProviderProxy>> | undefined;
+  const cleanup = async () => {
+    try { await proxy?.stop(); }
+    finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  try {
+    const cert = join(dir, "proxy.pem");
+    writeFileSync(cert, tls.cert, { mode: 0o600 });
+    const authorization = `Basic ${Buffer.from(`recorder:${token}`).toString("base64")}`;
+    proxy = await startNativeProviderProxy(Object.fromEntries(hosts.map(host => [`${host}:443`, targets[host]])), { ...tls, authorization });
+    const proxyURL = new URL(proxy.url);
+    proxyURL.username = "recorder";
+    proxyURL.password = token;
+    const host = await startPlatformHost({ binaries, gateway, token, key: credentials.key, signal, routeDeadline: "90s", env: {
+      ...credentials.env, HTTPS_PROXY: proxyURL.href, NO_PROXY: "127.0.0.1,localhost",
+      GATEWAY_TEST_CA_FILE: cert, GODEBUG: "x509usefallbackroots=1",
+    }, catalog: stringify({ providers: { backend: credentials.catalog },
+      models: { "public/conformance": { name: "Conformance", aliases: ["conformance"], primary: {
+        provider: "backend", model: c.backend.model, ...(c.backend.provider === "vertex" ? { publisher: "anthropic" } : {}),
+      } } },
+    }) });
+    const url = new URL(host.namespaceURL);
+    return { origin: url.origin, prefix: url.pathname, close: async () => { try { await host.close(); } finally { await cleanup(); } } };
+  } catch {
+    await cleanup();
+    throw new RecordingError("could not start the local Gateway capture host");
+  }
+}
+
+async function acquire(c: RecordingCase, settings: Settings, credentials: Credentials, secrets: Set<string>) {
+  const token = `glsa_${randomUUID()}`;
+  secrets.add(token);
+  const signal = AbortSignal.timeout(120_000);
+  const host = nativeHost(c);
+  function target(name: string) {
+    if (!settings.localTargets) return new URL(`https://${name}`);
+    const url = settings.localTargets[name];
+    check(url?.protocol === "http:" && url.hostname === "127.0.0.1", "offline recording requires an explicit loopback target");
+    return url;
+  }
+  const tap = startTap(c, target(host), token, credentials, secrets, signal);
+  const targets: Record<string, RequestListener> = { [host]: tap.handler };
+  if (c.backend.provider === "vertex") targets[oauthHost] = tap.oauth(target(oauthHost));
+  const endpoint = c.mode === "direct" ? { ...await listenLocal(tap.handler), prefix: "" }
+    : await openGateway(c, settings.binaries!, token, credentials, targets, signal);
+  const native: NativeExchange[] = [];
+  const observations: Observation[] = [];
+  try {
+    const [first, ...later] = c.turns;
+    let request = first.request;
+    for (const [index, turn] of c.turns.entries()) {
+      if (index > 0) request = continueRequest(request, observations[index - 1].result, later[index - 1]);
+      checkRequest(c, request);
+      screenPublic(request, secrets);
+      const streamError = turn.expect?.streamError ?? false;
+      tap.begin(request, turn.expect?.nativeStatus ?? 200, streamError);
+      const observed = await observeSDK(c.api, endpoint.origin, endpoint.prefix, token, request, signal).catch(() => undefined);
+      const exchange = tap.finish();
+      const status = turn.expect?.clientStatus ?? 200;
+      check(observed?.status === status, "official SDK did not observe the declared HTTP status");
+      if (observed.result) checkSDKResult(c.api, observed.result);
+      const failedResult = observed.result && "status" in observed.result && observed.result.status === "failed";
+      const outcome = status >= 400 ? observed.error?.status === status : streamError ? failedResult || observed.error?.body != null
+        : observed.result && !failedResult && !observed.error;
+      check(outcome, "official SDK outcome differs from the declared expectation");
+      screenPublic(observed, secrets);
+      native.push(exchange);
+      observations.push(observed);
+    }
+  } finally { await endpoint.close().catch(() => { throw new RecordingError("local recording transport did not close cleanly"); }); }
+  return { c, native, observations };
+}
+
+export function approvalSummary(cases: RecordingCase[]) {
+  const items = cases.map(c => {
+    const scope = c.backend.provider === "vertex" ? `/projects/${c.backend.project}/locations/${c.backend.location}` : "";
+    const oauth = scope ? ` (OAuth: ${oauthHost}/token)` : "";
+    return `  ${c.name}: ${c.mode} ${c.api} → ${nativeHost(c)}${scope}/${c.backend.model}${oauth}; ${c.turns.length} turn(s), ≤${c.limits.maxOutputTokens} output tokens and ≤${c.limits.maxRequestBytes} request bytes/turn, estimated $${c.limits.estimatedUSD} USD`;
+  });
+  const total = cases.reduce((sum, c) => sum + c.limits.estimatedUSD, 0);
+  return `Recording plan:\n${items.join("\n")}\nEstimated run cost: $${total.toFixed(4)} USD (operator estimate)`;
+}
+
+export async function runInboundRecording(raw: string, output: string, approve: (summary: string) => Promise<boolean>, settings: Settings) {
+  const cases = loadRecordingCases(raw);
+  const root = resolve(output);
+  check(!existsSync(root) && existsSync(dirname(root)), "recording output must be a fresh directory with an existing parent");
+  check(!cases.some(c => c.mode === "gateway") || (settings.binaries && ["gateway", "plugin-host"].every(binary => existsSync(join(settings.binaries!, binary)))),
+    "gateway recording requires GATEWAY_RECORD_BIN_DIR with gatewaytest and plugin-host binaries");
+  for (const api of new Set(cases.map(c => c.api))) clientSDK(api);
+  check(!["NODE_DEBUG", "NODE_DEBUG_NATIVE", "SSLKEYLOGFILE", "ANTHROPIC_CUSTOM_HEADERS", "OPENAI_CUSTOM_HEADERS"].some(name => process.env[name]) &&
+    ![...process.execArgv, process.env.NODE_OPTIONS ?? ""].some(arg => /--(?:trace-tls|tls-keylog)/.test(arg)),
+  "recording does not allow SDK header overrides or transport tracing");
+  const version = execFileSync("git", ["rev-parse", "HEAD"], { cwd: import.meta.dirname, encoding: "utf8" }).trim();
+  const secrets = configuredSecrets(settings.env);
+  screenPublic(cases, secrets);
+  if (!await approve(approvalSummary(cases))) return false;
+  const credentials = cases.map(c => backendCredentials(c, settings.env, secrets));
+  const captures: Awaited<ReturnType<typeof acquire>>[] = [];
+  for (const [index, c] of cases.entries()) captures.push(await acquire(c, settings, credentials[index], secrets));
+  const files = captures.map(({ c, native, observations }) => {
+    const inputs = native.map(({ framing }, i) => `input-${i + 1}.${framing}`);
+    const metadata = { api: c.api, mode: c.mode, backend: c.backend, sdk: clientSDK(c.api), tool: { name: "record-conformance", version },
+      inputs, http: native.map(exchange => exchange.http) };
+    const requests = native.map(exchange => JSON.stringify(exchange.request)).join("\n") + "\n";
+    screenPublic({ metadata, requests, observations }, secrets);
+    native.forEach((exchange, index) => screenExchange(c, exchange, c.turns[index].expect?.streamError ?? false, secrets));
+    return { name: c.name, files: { ...Object.fromEntries(inputs.map((name, index) => [name, native[index].bytes])),
+      [acquisitionMetadataFile]: JSON.stringify(metadata, null, 2) + "\n",
+      [acquisitionRequestFile]: requests, [acquisitionSDKFile]: JSON.stringify(observations, null, 2) + "\n",
+    } };
+  });
+  check(!existsSync(root), "recording output was created during capture");
+  const stage = mkdtempSync(join(dirname(root), ".conformance-recording-"));
+  try {
+    for (const { name, files: entries } of files) {
+      const directory = join(stage, name);
+      mkdirSync(directory);
+      for (const [name, contents] of Object.entries(entries)) writeFileSync(join(directory, name), contents);
+    }
+    check(!existsSync(root), "recording output was created during publication");
+    renameSync(stage, root);
+  } finally { rmSync(stage, { recursive: true, force: true }); }
+  return true;
+}
+
+export async function recordInbound(path: string, output?: string, preflight?: boolean) {
+  try {
+    const raw = readFileSync(path, "utf8");
+    if (preflight) {
+      const cases = loadRecordingCases(raw);
+      screenPublic(cases, configuredSecrets(process.env));
+      console.log(approvalSummary(cases) + "\nPreflight only; no requests sent.");
+      return;
+    }
+    check(output, "inbound recording requires --output");
+    check(process.stdin.isTTY, "inbound recording requires interactive run approval");
+    const committed = await runInboundRecording(raw, output, async summary => {
+      console.log(summary);
+      const prompt = createInterface({ input: process.stdin, output: process.stdout });
+      try { return await prompt.question('Type "record" to approve this run: ') === "record"; }
+      finally { prompt.close(); }
+    }, { env: process.env, binaries: process.env.GATEWAY_RECORD_BIN_DIR });
+    console.log(committed ? "Recording saved." : "Not approved; no requests sent.");
+  } catch (error) {
+    console.error(error instanceof RecordingError ? error.message : "inbound recording failed; no evidence saved");
+    process.exitCode = 1;
+  }
+}

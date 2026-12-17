@@ -5,27 +5,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import type { Config } from "./common.mts";
-import { captureMessages, messagesAPIVersion, messagesPath, messagesProtocolForRequest, messagesRecordingModel, messagesRequestForRecording } from "./gateway-messages-client.mts";
+import { captureMessages, messagesAPIVersion, messagesPath, messagesRecordingModel, messagesRequestForRecording } from "./gateway-messages-client.mts";
 import { loadConfig } from "./common.mts";
 import { runMessagesExchanges } from "./gateway-messages-continuation.mts";
 import { checkMountedMessagesRequests } from "./gateway-messages-fixtures.mts";
 import { loadReplayFixture, replayRequestErrors, startReplayServer } from "./replay.mts";
 
 const config: Config = { model: messagesRecordingModel, prompt: "Say hello in a short sentence.", maxRetries: 0 };
-
-test("Messages live request projection limits the initial operation", () => {
-  assert.deepEqual(messagesRequestForRecording(config), {
-    model: messagesRecordingModel, messages: [{ role: "user", content: [{ type: "text", text: config.prompt }] }], max_tokens: 32, stream: true,
-  });
-  assert.throws(() => messagesRequestForRecording({ ...config, maxRetries: 1 }), /does not retry/);
-  assert.throws(() => messagesRequestForRecording({ ...config, model: "another-model" }), /approved model/);
-  assert.equal(messagesRequestForRecording({ ...config, operation: "generate" }).stream, undefined);
-  assert.throws(() => messagesRequestForRecording({ ...config, prompt: "${SECRET}" }), /environment placeholders/);
-  assert.throws(() => messagesRequestForRecording({ ...config, providerOptions: {} }), /unsupported Messages recording provider options/);
-  const ordinary = messagesRequestForRecording({ model: messagesRecordingModel, messages: [{ role: "user", content: config.prompt! }] });
-  assert.deepEqual(ordinary, { ...messagesRequestForRecording(config), messages: [{ role: "user", content: config.prompt }] });
-  assert.deepEqual(messagesProtocolForRequest(ordinary).requestHeaders, { "anthropic-version": messagesAPIVersion });
-});
 
 test("Messages config retains string versus explicit blocks and ordered unary history", () => {
   const request = messagesRequestForRecording({ model: messagesRecordingModel, operation: "generate", system: "Use the conversation history.",
