@@ -3,11 +3,11 @@ import { connect } from "node:net";
 import { existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { checkBedrockRequest, startNativeReplayProxy, type BedrockReplayCredentials } from "./gateway-native-replay.mts";
-import { startReplayServer, type ReplayServer, type ReplaySession } from "./replay.mts";
+import { startReplayServer, type ReplayFixture, type ReplayServer, type ReplaySession } from "./replay.mts";
 
 export type ReplayCommand =
   | { operation: "start"; providers: string[]; credentials: BedrockReplayCredentials }
-  | { operation: "activate"; provider: string; row: string; fixture: { responses: string[]; unary: boolean } }
+  | { operation: "activate"; provider: string; row: string; fixture: Omit<ReplayFixture, "responses"> & { responses: string[] } }
   | { operation: "deactivate"; provider: string }
   | { operation: "finish" };
 
@@ -46,8 +46,8 @@ function serve(socketPath: string, host: string) {
       case "activate": {
         const replay = replays.get(input.provider);
         if (!replay) throw new Error(`missing ${input.provider} replay`);
-        const { unary, responses } = input.fixture;
-        sessions.set(input.provider, replay.activate(input.row, { unary, responses: responses.map(response => Buffer.from(response, "base64")) }));
+        const { responses, ...fixture } = input.fixture;
+        sessions.set(input.provider, replay.activate(input.row, { ...fixture, responses: responses.map(response => Buffer.from(response, "base64")) }));
         return null;
       }
       case "deactivate": {

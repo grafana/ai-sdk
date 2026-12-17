@@ -9,10 +9,12 @@ const allowedHeaders = new Set([
   "content-type", "retry-after", "request-id", "x-request-id", "x-amz-request-id", "x-amzn-requestid", "x-amzn-request-id",
 ]);
 
-export function replayHTTPResponse(http: ReplayHTTP | null | undefined, unary: boolean, framing: "bedrock" | "sse") {
+export function replayHTTPResponse(http: ReplayHTTP | null | undefined, unary: boolean, framing: "bedrock" | "sse", bodyLength: number) {
   const status = http?.status ?? 200;
   if (!Number.isInteger(status) || status < 200 || status > 599) throw new Error("invalid replay HTTP status");
-  const stream = !unary && status >= 200 && status < 300;
+  const bodyless = status === 204 || status === 205 || status === 304;
+  if (bodyless && bodyLength) throw new Error(`replay HTTP ${status} cannot carry a response body`);
+  const stream = !unary && !bodyless && status < 300;
   const headers: Record<string, string> = {
     "content-type": !stream ? "application/json" : framing === "bedrock" ? "application/vnd.amazon.eventstream" : "text/event-stream",
     "cache-control": "no-cache",
@@ -32,32 +34,26 @@ function sseFrames(body: Buffer) {
   let start = 0;
   let data = false;
   for (const line of body.toString("latin1").matchAll(/([^\r\n]*)(?:\r\n|\r|\n)/g)) {
-    const field = line[1];
+    const field = line.index === 0 ? line[1].replace(/^\xef\xbb\xbf/, "") : line[1];
     const end = line.index + line[0].length;
     if (field === "") {
       frames.push({ bytes: body.subarray(start, end), data });
       start = end;
       data = false;
-    } else if (/^(?:\xef\xbb\xbf)?data(?::|$)/.test(field)) data = true;
+    } else if (/^data(?::|$)/.test(field)) data = true;
   }
   if (start < body.length) frames.push({ bytes: body.subarray(start), data: false });
   return frames;
 }
 
-export function writeSSE(res: ServerResponse, body: Buffer, hold?: (resume: () => void) => void) {
+export function writeHeldSSE(res: ServerResponse, body: Buffer, hold: (resume: () => void) => void) {
   const frames = sseFrames(body);
-  const firstEvent = hold ? frames.findIndex(frame => frame.data) : -1;
-  if (hold && firstEvent < 0) return false;
-  const write = (start: number, end: number) => {
-    for (let i = start; i < end; i++) res.write(frames[i].bytes);
-  };
-  const resume = () => {
-    write(firstEvent + 1, frames.length);
+  const firstEvent = frames.findIndex(frame => frame.data);
+  if (firstEvent < 0) return false;
+  for (let i = 0; i <= firstEvent; i++) res.write(frames[i].bytes);
+  hold(() => {
+    for (let i = firstEvent + 1; i < frames.length; i++) res.write(frames[i].bytes);
     res.end();
-  };
-  if (hold) {
-    write(0, firstEvent + 1);
-    hold(resume);
-  } else resume();
+  });
   return true;
 }

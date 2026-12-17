@@ -55,6 +55,15 @@ test("bundled sidecar replays native OpenAI over TLS and requires Bedrock signat
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), readFileSync(join(dir, input)));
     assert.deepEqual(replayRequestErrors(await send<ReplaySession>({ operation: "deactivate", provider: "anthropic" })), []);
   }
+  const unavailable = Buffer.from('{"error":"synthetic unavailable"}');
+  await send({ operation: "activate", provider: "anthropic", row: "synthetic error",
+    fixture: { unary: false, responses: [unavailable.toString("base64")], http: [{ status: 503, headers: { "retry-after": "2" } }] } });
+  const errorResponse = await fetch(endpoint, { method: "POST", body: "{}" });
+  assert.equal(errorResponse.status, 503);
+  assert.equal(errorResponse.headers.get("retry-after"), "2");
+  assert.deepEqual(Buffer.from(await errorResponse.arrayBuffer()), unavailable);
+  assert.deepEqual(replayRequestErrors(await send<ReplaySession>({ operation: "deactivate", provider: "anthropic" })), []);
+
   for (const row of ["go", "typescript"]) {
     await activate("anthropic", row);
     const response = await fetch(endpoint, { method: "POST", body: '{"model":"fixture"}' });

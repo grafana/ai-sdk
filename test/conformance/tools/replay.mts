@@ -5,7 +5,7 @@ import { loadConfig, normalizeRequestSnapshot, type RequestSnapshot, type TestCa
 import { replayBedrockFixture } from "./bedrock-framing.mts";
 import { isStreamingInput } from "./fixture-inventory.mts";
 import { sseFixtureResponse } from "./sse-fixture.mts";
-import { replayHTTPResponse, writeSSE, type ReplayHTTP } from "./replay-response.mts";
+import { replayHTTPResponse, writeHeldSSE, type ReplayHTTP } from "./replay-response.mts";
 
 export function replayAdapter(provider: string) {
   switch (provider) {
@@ -153,22 +153,21 @@ export async function startReplayServer(provider: string, host = "127.0.0.1", ch
       }
       const { status, headers, stream } = current.http[current.index++];
       res.writeHead(status, headers);
-      if (!stream || adapter.framing !== "sse") {
-        res.end(response);
-        return;
-      }
       const timeout = current.firstEventTimeoutMs;
-      if (timeout === undefined || !current.session.streaming) {
-        writeSSE(res, response);
+      if (!stream || timeout === undefined || !current.session.streaming) {
+        res.end(response);
         return;
       }
       const observation: StreamObservation = { exchange: current.index, clientEventBeforeEnd: false };
       current.session.streaming.push(observation);
-      const started = writeSSE(res, response, resume => {
+      const started = writeHeldSSE(res, response, resume => {
+        const deadline = performance.now() + timeout;
+        const timeoutError = `no SDK event within ${timeout} ms while the native SSE response was held open`;
         const settle = (error?: string) => {
           if (!current.held.delete(observation.exchange)) return false;
           clearTimeout(timer);
           res.removeListener("close", onClose);
+          error ??= performance.now() >= deadline ? timeoutError : undefined;
           if (error || res.destroyed || res.writableEnded) {
             observation.error = error ?? "native SSE response closed before the SDK observed an event";
             res.destroy();
@@ -179,7 +178,7 @@ export async function startReplayServer(provider: string, host = "127.0.0.1", ch
           return true;
         };
         const onClose = () => settle("native SSE response disconnected before the SDK observed an event");
-        const timer = setTimeout(() => settle(`no SDK event within ${timeout} ms while the native SSE response was held open`), timeout);
+        const timer = setTimeout(() => settle(timeoutError), timeout);
         current.held.set(observation.exchange, settle);
         res.once("close", onClose);
       });
@@ -213,7 +212,7 @@ export async function startReplayServer(provider: string, host = "127.0.0.1", ch
       if (active) throw new Error(`${provider} replay is already serving ${previous}`);
       if (firstEventTimeoutMs !== undefined && adapter.framing !== "sse") throw new Error(`${provider} replay cannot hold a non-SSE stream`);
       if (fixture.http && fixture.http.length !== fixture.responses.length) throw new Error("replay HTTP metadata must match the input count");
-      const http = fixture.responses.map((_, i) => replayHTTPResponse(fixture.http?.[i], fixture.unary, adapter.framing));
+      const http = fixture.responses.map((body, i) => replayHTTPResponse(fixture.http?.[i], fixture.unary, adapter.framing, body.length));
       const held = new Map<number, (error?: string) => boolean>();
       const session: ReplaySession = { requestCount: 0, requests: [], errors: [] };
       if (firstEventTimeoutMs !== undefined) {

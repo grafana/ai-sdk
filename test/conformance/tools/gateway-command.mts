@@ -39,7 +39,7 @@ export function command(file: string, args: string[], options: { cwd?: string; i
       if (stdoutBytes > maxCommandOutput) kill(new Error("command stdout exceeded limit"));
       else {
         stdout.push(data);
-        options.onStdout?.(data);
+        if (!terminating) options.onStdout?.(data);
       }
     });
     child.stderr.on("data", (data: Buffer) => {

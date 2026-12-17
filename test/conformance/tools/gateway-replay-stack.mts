@@ -124,7 +124,7 @@ export async function startReplayStack(options: { image: Image; providers: strin
     } : undefined;
     return {
       network, url: access.url, ports: ports.providers, native, close,
-      activate: (provider: string, row: string, fixture: ReplayFixture) => send<null>({ operation: "activate", provider, row, fixture: { unary: fixture.unary, responses: fixture.responses.map(response => response.toString("base64")) } }, options.signal),
+      activate: (provider: string, row: string, fixture: ReplayFixture) => send<null>({ operation: "activate", provider, row, fixture: { ...fixture, responses: fixture.responses.map(response => response.toString("base64")) } }, options.signal),
       deactivate: (provider: string) => send<ReplaySession>({ operation: "deactivate", provider }),
     };
   } catch (error) {

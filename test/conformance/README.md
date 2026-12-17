@@ -393,6 +393,7 @@ data event. The official SDK must consume an event within five seconds to releas
 the rest. Headers alone do not count. A wholly buffered response fails at the
 `streaming` stage, even if its final result could match. Unary responses are not
 held. The existing native request, SDK outcome and request-count checks still run.
+These replay profiles require an opening data event that the client can observe.
 
 Shared replay accepts per-response HTTP status and headers in `ReplayFixture.http`,
 ordered with the bodies. It honors content type, `Retry-After`, request IDs and

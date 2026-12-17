@@ -5,7 +5,7 @@ import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { captureChat } from "./gateway-chat-client.mts";
+import { captureInboundDriver } from "./gateway-inbound.mts";
 import { fixtureResponse, loadReplayFixture, replayInputFiles, replayRequestErrors, replayStreamingErrors, startReplay, startReplayServer } from "./replay.mts";
 
 test("replay isolates multi-step attempts and captures extra requests", async () => {
@@ -182,10 +182,27 @@ test("synthetic replay preserves declared HTTP status, body and allowlisted head
   assert.deepEqual(replayRequestErrors(session), []);
 });
 
+test("synthetic replay refuses nonempty fixtures for bodyless statuses", async t => {
+  const replay = await startReplayServer("openai");
+  t.after(replay.close);
+  for (const status of [204, 205, 304]) {
+    const fixture = { unary: false, responses: [Buffer.from("{}")], http: [{ status }] };
+    assert.throws(() => replay.activate("synthetic invalid body", fixture), /cannot carry a response body/);
+    fixture.responses[0] = Buffer.alloc(0);
+    const session = replay.activate("synthetic no body", fixture, 1_000);
+    const response = await fetch(replay.url, { method: "POST", body: "{}" });
+    assert.equal(response.status, status);
+    assert.equal(await response.text(), "");
+    assert.deepEqual(session.streaming, []);
+    replay.deactivate();
+    assert.deepEqual(replayRequestErrors(session), []);
+  }
+});
+
 test("synthetic SSE replay holds each exchange after its first data event without altering bytes", { timeout: 5_000 }, async t => {
   const replay = await startReplayServer("openai");
   t.after(replay.close);
-  const first = Buffer.from('\ufeff: synthetic comment\r\n\r\nid: 1\r\ndata: {\r\ndata: "text":"é"}\r\n\r\n');
+  const first = Buffer.from('\ufeff: synthetic comment\r\n\r\n\ufeffdata: unknown field\r\n\r\nid: 1\r\ndata: {\r\ndata: "text":"é"}\r\n\r\n');
   const rest = Buffer.from('data: {"type":"error"}\n\ndata: [DONE]\r\r');
   const responseBytes = Buffer.concat([first, rest]);
   const session = replay.activate("synthetic streaming", { unary: false, responses: [responseBytes, responseBytes] }, 2_000);
@@ -215,6 +232,22 @@ test("synthetic SSE replay holds each exchange after its first data event withou
   assert.deepEqual(replayRequestErrors(session), []);
 });
 
+test("a synthetic SDK receipt after the deadline cannot beat the timeout callback", { timeout: 5_000 }, async t => {
+  const replay = await startReplayServer("openai");
+  t.after(replay.close);
+  const body = Buffer.from("data: {}\n\ndata: [DONE]\n\n");
+  const session = replay.activate("synthetic overdue receipt", { unary: false, responses: [body] }, 3_000);
+  const response = await fetch(replay.url, { method: "POST", body: "{}" });
+  const reader = response.body!.getReader();
+  assert.equal(Buffer.from((await reader.read()).value!).toString(), "data: {}\n\n");
+  const overdue = performance.now() + 3_000;
+  const clock = t.mock.method(performance, "now", () => overdue);
+  try { assert.equal(session.reportClientEvent?.(1), false); }
+  finally { clock.mock.restore(); }
+  await assert.rejects(reader.read());
+  assert.match(replayStreamingErrors(session).join(), /exchange 1: no SDK event within 3000 ms/);
+});
+
 test("synthetic whole-response buffering fails the first-event gate", { timeout: 5_000 }, async t => {
   const replay = await startReplayServer("openai");
   t.after(replay.close);
@@ -237,13 +270,20 @@ test("synthetic whole-response buffering fails the first-event gate", { timeout:
   const address = proxy.address();
   assert.ok(address && typeof address !== "string");
   let delivered = false;
-  const capture = await captureChat({ baseURL: `http://127.0.0.1:${address.port}/v1/`, token: "test",
-    request: { model: "test", messages: [{ role: "user", content: "test" }], stream: true } }, t.signal, () => {
-    delivered = true;
-    session.reportClientEvent?.(1);
+  const execution = { invoked: false };
+  const capture = await captureInboundDriver(execution, process.execPath, ["--import", "tsx", "gateway-chat-node.mts"], {
+    signal: t.signal, cwd: import.meta.dirname,
+    input: { baseURL: `http://127.0.0.1:${address.port}/v1/`, token: "test", reportFirstEvent: true,
+      request: { model: "test", messages: [{ role: "user", content: "test" }], stream: true } },
+    firstEvent: () => {
+      delivered = true;
+      session.reportClientEvent?.(1);
+    },
   });
+  assert.equal(execution.invoked, true);
   assert.deepEqual(Buffer.concat(upstreamChunks), first);
   assert.equal(delivered, false);
+  assert.ok(capture && typeof capture === "object" && "completed" in capture);
   assert.equal(capture.completed, false);
   assert.match(replayStreamingErrors(session).join(), /exchange 1: no SDK event within 1000 ms while the native SSE response was held open/);
   assert.equal(session.reportClientEvent?.(1), false);
