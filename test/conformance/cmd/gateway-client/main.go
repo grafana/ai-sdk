@@ -33,7 +33,8 @@ type request struct {
 		conformance.RequestSnapshot
 		BodyJSON *string `json:"bodyJSON"`
 	} `json:"requests"`
-	Gateway bool `json:"gateway"`
+	Gateway                 bool     `json:"gateway"`
+	OperatorResponsesBodies []string `json:"operatorResponsesBodies"`
 }
 
 func run() error {
@@ -55,7 +56,7 @@ func run() error {
 				requests[i].Body = json.RawMessage(body)
 			}
 		}
-		errors, err := conformance.CompareScenario(input.TestCase, input.Result, requests, input.Gateway)
+		errors, err := conformance.CompareScenario(input.TestCase, input.Result, requests, input.Gateway, input.OperatorResponsesBodies)
 		if err != nil {
 			return err
 		}

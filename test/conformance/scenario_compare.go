@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -27,7 +28,7 @@ func (l *comparisonLog) Errorf(format string, args ...any) {
 // CompareScenario compares a scenario result with the fixture's direct
 // expectations. The gateway lane additionally applies the
 // registered Gateway projection equivalences in upstream.yaml.
-func CompareScenario(tc TestCase, result ScenarioResult, requests []RequestSnapshot, gateway bool) ([]string, error) {
+func CompareScenario(tc TestCase, result ScenarioResult, requests []RequestSnapshot, gateway bool, operatorResponsesBodies []string) ([]string, error) {
 	dir := tc.Dir
 	cfg, err := LoadConfig(filepath.Join(dir, "config.yaml"))
 	if err != nil {
@@ -67,6 +68,14 @@ func CompareScenario(tc TestCase, result ScenarioResult, requests []RequestSnaps
 	expectedRequests, err := LoadExpectedRequests(filepath.Join(dir, "expected-requests.jsonl"))
 	if err != nil {
 		return nil, err
+	}
+	if operatorResponsesBodies != nil {
+		if !gateway || (tc.Provider != "openai" && tc.Provider != "bedrock-mantle") {
+			return nil, fmt.Errorf("operator Responses expectation requires a Gateway Responses row")
+		}
+		if err := applyOperatorResponsesExpectation(expectedRequests, operatorResponsesBodies); err != nil {
+			return nil, err
+		}
 	}
 	for i := range requests {
 		body, err := json.Marshal(requests[i].Body)
@@ -124,6 +133,39 @@ func CompareScenario(tc TestCase, result ScenarioResult, requests []RequestSnaps
 		}
 	}
 	return log.errors, nil
+}
+
+func applyOperatorResponsesExpectation(expected []RequestSnapshot, bodies []string) error {
+	if len(expected) != len(bodies) {
+		return fmt.Errorf("operator Responses reference captured %d requests, want %d", len(bodies), len(expected))
+	}
+	for i, request := range expected {
+		body, ok := request.Body.(map[string]any)
+		if !ok {
+			return fmt.Errorf("operator Responses expected request %d is not an object", i)
+		}
+		reference, err := decodeJSONBody([]byte(bodies[i]))
+		if err != nil {
+			return fmt.Errorf("decoding operator Responses reference request %d: %w", i, err)
+		}
+		fields, ok := reference.(map[string]any)
+		if !ok || fields["store"] != false {
+			return fmt.Errorf("operator Responses reference request %d must set store to false", i)
+		}
+		body["store"] = false
+		if input, ok := fields["input"]; ok {
+			body["input"] = input
+		} else {
+			delete(body, "input")
+		}
+		const encrypted = "reasoning.encrypted_content"
+		referenceInclude, _ := fields["include"].([]any)
+		include, _ := body["include"].([]any)
+		if slices.Contains(referenceInclude, any(encrypted)) && !slices.Contains(include, any(encrypted)) {
+			body["include"] = append([]any{encrypted}, include...)
+		}
+	}
+	return nil
 }
 
 func withoutUnaryGatewayOverview(result any) (any, error) {

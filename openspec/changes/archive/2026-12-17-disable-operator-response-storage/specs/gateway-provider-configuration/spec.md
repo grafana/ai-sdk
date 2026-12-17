@@ -5,7 +5,9 @@ The Gateway SHALL support `providers.<name>` instances with `type: openai`, a no
 
 #### Scenario: Configured Responses request does not enable storage
 - **WHEN** a unary or streaming call using operator-configured access reaches an OpenAI or Bedrock Mantle Responses model with `store` omitted or set to `false`, directly or as a fallback
-- **THEN** the outgoing provider request SHALL explicitly contain `store: false`.
+- **THEN** the outgoing provider request SHALL explicitly contain `store: false`
+- **AND** reasoning models SHALL request `reasoning.encrypted_content` for stateless continuation
+- **AND** Responses conversion SHALL apply its stateless history rules, sending eligible history inline rather than referring to stored items.
 
 #### Scenario: ProviderWire caller explicitly enables storage
 - **WHEN** a ProviderWire caller sets `providerOptions.openai.store: true`
