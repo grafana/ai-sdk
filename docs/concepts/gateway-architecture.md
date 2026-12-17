@@ -965,7 +965,8 @@ flowchart TB
   record --> collect[Periodic collection]
   collect --> tx[Commit increments and producer sequence]
   tx --> db[(Shared metric state)]
-  timer[Background publisher] --> list[Find eligible destinations]
+  timer[Background publisher] --> lease[Renew ownership of shard ranges]
+  lease --> list[Page through owned destinations]
   list --> reserve[Reserve a cumulative snapshot]
   db <--> reserve
   reserve --> resolve[Check current policy and destination]
@@ -1014,6 +1015,37 @@ The local authorization gate cancels in-flight work on revocation. It cannot
 retract bytes already sent. Re-enabling the same destination can make retained
 state eligible again. Coordinating an authorization generation across replicas
 and measuring contention and write amplification remain rollout concerns.
+
+#### Shard ownership
+
+A shard is a contiguous range of the first byte of the destination hash.
+MySQL uses the destination primary key to page through those ranges. Sharding
+distributes publication work. Contributions to one hot destination still
+serialize on its own row. A worker reads pages of 64 keys, with at most four
+sends in flight. The memory store has one local publisher.
+
+Provision both [customer_metric_state](../../ai-gateway/pkg/internal/customertelemetry/metricstore/mysql.go)
+and [customer_metric_publishers](../../ai-gateway/pkg/internal/customertelemetry/metricstore/shards.go)
+in the same dedicated schema. The Gateway does not run DDL. A single
+coordination row holds the domain's shard count, live members and lease
+tokens. The first writer or publisher establishes the count. Every replica
+must use the same count. A mismatch stops shared work on that replica.
+To change the count, drain the old domain before provisioning its replacement.
+The aggregate format also changed from the early prototype. Use a fresh
+schema for the first deployment.
+
+Every 30 seconds, each publisher renews membership using database time.
+Shards are assigned round-robin across sorted live member IDs. An incumbent
+returns reassigned shards between cycles. A newcomer can then claim them.
+A graceful shutdown attempts to release ownership. If the owner crashes,
+its membership expires after 90 seconds from its last renewal. Takeover
+requires a subsequent successful cycle and can take longer than the TTL.
+
+Each assignment has a fresh token. The owner checks its token when reserving
+and acknowledging a snapshot, and checks for sufficient time left before
+each HTTP attempt, including retries. A lost lease stops new sends. An
+unreachable database also prevents publication. No shard label reaches
+the customer's metrics.
 
 #### Reproduce the local experiment
 

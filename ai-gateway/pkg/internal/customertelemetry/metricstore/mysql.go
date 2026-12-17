@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,18 +20,27 @@ const Schema = `CREATE TABLE customer_metric_state (
 
 // MySQL serializes writers across processes sharing one database.
 type MySQL struct {
-	db *sql.DB
+	db       *sql.DB
+	shards   int
+	verified atomic.Bool
 }
 
 // NewMySQL uses the caller's primary database pool without opening connections,
 // running migrations or taking ownership of the pool.
 func NewMySQL(db *sql.DB) *MySQL {
-	return &MySQL{db: db}
+	return &MySQL{db: db, shards: DefaultShards}
 }
 
 // Update locks even an absent key via a provisional insert. A separate
 // statement samples the database clock after any lock wait.
 func (m *MySQL) Update(ctx context.Context, key [32]byte, fn func([]byte, time.Time) ([]byte, error)) error {
+	return m.update(ctx, key, fn, nil)
+}
+
+func (m *MySQL) update(ctx context.Context, key [32]byte, fn func([]byte, time.Time) ([]byte, error), lease *LeasedStore) error {
+	if err := m.checkDomain(ctx); err != nil {
+		return err
+	}
 	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("metricstore: begin: %w", err)
@@ -53,6 +63,11 @@ func (m *MySQL) Update(ctx context.Context, key [32]byte, fn func([]byte, time.T
 		return fmt.Errorf("metricstore: read state: %w", err)
 	}
 
+	if lease != nil {
+		if err := lease.check(ctx, tx, key, 0); err != nil {
+			return err
+		}
+	}
 	next, err := fn(previous, time.UnixMicro(micros).UTC())
 	if err != nil {
 		return err
@@ -123,11 +138,22 @@ func (m *MySQL) Prune(ctx context.Context, age time.Duration, limit int) (int64,
 
 // List uses the destination primary key for pagination without offset scans.
 func (m *MySQL) List(ctx context.Context, after *[32]byte, limit int) ([][32]byte, error) {
+	return m.list(ctx, after, limit, 0, 255)
+}
+
+func (m *MySQL) list(ctx context.Context, after *[32]byte, limit, lo, hi int) ([][32]byte, error) {
 	if limit <= 0 {
 		return nil, ErrCapacity
 	}
 	query := "SELECT destination FROM customer_metric_state WHERE updated_at > UTC_TIMESTAMP(6) - INTERVAL 1 DAY"
-	var args []any
+	start := [32]byte{byte(lo)}
+	query += " AND destination >= ?"
+	args := []any{start[:]}
+	if hi < 255 {
+		end := [32]byte{byte(hi + 1)}
+		query += " AND destination < ?"
+		args = append(args, end[:])
+	}
 	if after != nil {
 		query += " AND destination > ?"
 		args = append(args, after[:])

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -93,6 +94,8 @@ func TestE2EMetricAggregation(t *testing.T) {
 	db, dsn := metrictest.MySQL(t)
 	_, err := db.ExecContext(t.Context(), metricstore.Schema)
 	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), metricstore.PublisherSchema)
+	require.NoError(t, err)
 	mimir := metrictest.Mimir(t)
 	var writes atomic.Int64
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -177,7 +180,11 @@ func TestE2EMetricAggregation(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
 	delivery := newMetricDelivery(t, metricstore.NewMySQL(db), server.URL, roots)
-	defer func() { assert.NoError(t, delivery.Close(t.Context())) }()
+	defer func() {
+		if delivery != nil {
+			assert.NoError(t, delivery.Close(t.Context()))
+		}
+	}()
 	wait := func(n int64) {
 		t.Helper()
 		require.Eventually(t, func() bool { return writes.Load() >= n }, metricInterval+15*time.Second, 100*time.Millisecond)
@@ -203,6 +210,12 @@ func TestE2EMetricAggregation(t *testing.T) {
 	require.Equal(t, 1, durationChecks)
 	assert.EqualValues(t, 3, writes.Load())
 	t.Logf("Mimir 3.2.7: %d series before and %d after replacement, %d OTLP writes", len(first), len(last), writes.Load())
+	require.NoError(t, delivery.Close(t.Context()))
+	delivery = nil
+	var members int
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT JSON_LENGTH(ownership,'$.members') FROM customer_metric_publishers").Scan(&members))
+	require.Zero(t, members, "shutdown must release publisher membership")
+	t.Run("expired publisher before HTTP", func(t *testing.T) { testExpiredPublisher(t, db) })
 }
 
 type mimirSeries struct {
@@ -314,4 +327,41 @@ func checkIncrease(t *testing.T, mimir string, end float64, want int) {
 	require.NoError(t, err)
 	t.Logf("Metric observation count from %s at the last sample: %g", query, got)
 	assert.InDelta(t, float64(want), got, 0.001)
+}
+
+func testExpiredPublisher(t *testing.T, db *sql.DB) {
+	var writes atomic.Int64
+	p, _, target := seededPublisher(t, func(w http.ResponseWriter, _ *http.Request) {
+		writes.Add(1)
+		w.WriteHeader(http.StatusOK)
+	})
+	ctx := t.Context()
+	store := metricstore.NewMySQL(db)
+	gate := newExportGate(target.Destination.Endpoint, time.Now().Add(time.Minute), otlpExportTimeout)
+	defer gate.revoke()
+	producer := newAggregateExporter(store, target, gate)
+	require.NoError(t, producer.Export(ctx, cumulativeCalls(7)))
+	member := store.NewPublisher()
+	lease, err := member.Renew(ctx)
+	require.NoError(t, err)
+	p.factories.metricStore = lease
+	c := p.controller.cache
+	previous := c.snapshots
+	next := store.NewPublisher()
+	var takeover *metricstore.LeasedStore
+	c.snapshots = snapshotResolverFunc(func(ctx context.Context, stack Stack, now time.Time) (Destinations, Policy, error) {
+		// Simulate a long pause after reserving. The new owner must exclude
+		// the paused writer when it resumes and reaches the HTTP transport.
+		_, err := db.ExecContext(ctx, `UPDATE customer_metric_publishers
+            SET ownership=JSON_SET(ownership,'$.members',JSON_OBJECT()) WHERE singleton=1`)
+		require.NoError(t, err)
+		takeover, err = next.Renew(ctx)
+		require.NoError(t, err)
+		return previous.ResolveSnapshots(ctx, stack, now)
+	})
+	key := metricDestinationKey(target)
+	require.ErrorIs(t, p.send(ctx, key), metricstore.ErrLeaseLost)
+	require.Zero(t, writes.Load())
+	require.NoError(t, takeover.Check(ctx, key, time.Second))
+	require.NoError(t, next.Release(ctx))
 }

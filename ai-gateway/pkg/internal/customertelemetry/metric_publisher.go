@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry/metricstore"
 )
 
 const metricPageSize = 64
@@ -16,6 +18,21 @@ type metricPublisher struct {
 }
 
 func (p *metricPublisher) run(ctx context.Context) {
+	var member *metricstore.Publisher
+	if mysql, ok := p.factories.metricStore.(*metricstore.MySQL); ok {
+		member = mysql.NewPublisher()
+	}
+	var registered bool
+	defer func() {
+		if !registered {
+			return
+		}
+		release, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		if err := member.Release(release); err != nil {
+			p.factories.logger.Warn("customer metric lease release failed")
+		}
+	}()
 	ticker := time.NewTicker(metricInterval)
 	defer ticker.Stop()
 	for {
@@ -24,7 +41,23 @@ func (p *metricPublisher) run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			cycle, cancel := context.WithTimeout(ctx, metricInterval)
-			p.scan(cycle)
+			worker := *p
+			if member != nil {
+				renew, stop := context.WithTimeout(cycle, otlpExportTimeout)
+				leased, err := member.Renew(renew)
+				stop()
+				if err != nil {
+					cancel()
+					if ctx.Err() == nil {
+						p.factories.logger.Warn("customer metric shard renewal failed", "count_mismatch", errors.Is(err, metricstore.ErrShardCount))
+					}
+					continue
+				}
+				registered = true
+				worker.factories.metricStore = leased
+			}
+			worker.scan(cycle)
+			p.after = worker.after
 			cancel()
 		}
 	}

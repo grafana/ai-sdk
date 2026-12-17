@@ -17,7 +17,9 @@ type OTLPDeliveryOptions struct {
 	// MetricStore opts an isolated deployment into the single-writer experiment.
 	// Every provider for one destination must share the same store. The caller
 	// owns its lifecycle. Nil preserves the existing direct OTLP exporter.
-	MetricStore     metricstore.Store
+	MetricStore metricstore.Store
+	// MetricShards sets the stable number of MySQL publisher shards (zero defaults to eight).
+	MetricShards    int
 	Settings        AgentO11ySettingsOptions
 	WriteCredential *WriteCredential
 	Roots           *x509.CertPool
@@ -42,6 +44,15 @@ type OTLPDelivery struct {
 // NewOTLPDelivery creates a cold recording controller. A configured store
 // also starts a publisher that can discover metrics left by retired providers.
 func NewOTLPDelivery(options OTLPDeliveryOptions) (*OTLPDelivery, error) {
+	if db, ok := options.MetricStore.(*metricstore.MySQL); ok {
+		configured, err := db.WithShards(options.MetricShards)
+		if err != nil {
+			return nil, err
+		}
+		options.MetricStore = configured
+	} else if options.MetricShards != 0 {
+		return nil, metricstore.ErrShardCount
+	}
 	settings := options.Settings
 	if options.WriteCredential == nil || options.WriteCredential.token == "" || options.Logger == nil {
 		return nil, ErrOTLPOptions

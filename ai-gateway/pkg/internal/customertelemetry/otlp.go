@@ -129,7 +129,12 @@ func (f otlpFactories) client(ctx context.Context, signal Signal, target ExportT
 		MaxIdleConns:        1,
 		IdleConnTimeout:     30 * time.Second,
 	}
-	client, err := gate.HTTPClient(&otlpAuthTransport{next: transport, username: instance, credential: f.credential, signal: signal, logger: f.logger, now: f.now})
+	auth := &otlpAuthTransport{next: transport, username: instance, credential: f.credential, signal: signal, logger: f.logger, now: f.now}
+	if lease, ok := f.metricStore.(*metricstore.LeasedStore); ok && signal == SignalMetrics {
+		key := metricDestinationKey(target)
+		auth.checkLease = func(ctx context.Context) error { return lease.Check(ctx, key, otlpExportTimeout) }
+	}
+	client, err := gate.HTTPClient(auth)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -145,12 +150,18 @@ type otlpAuthTransport struct {
 	logger     *slog.Logger
 	now        func() time.Time
 	retryAt    atomic.Int64
+	checkLease func(context.Context) error
 }
 
 func (t *otlpAuthTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	retryAt := t.retryAt.Load()
 	if t.now().UnixNano() < retryAt {
 		return nil, errOTLPRejected
+	}
+	if t.checkLease != nil {
+		if err := t.checkLease(request.Context()); err != nil {
+			return nil, err
+		}
 	}
 	req := request.Clone(request.Context())
 	req.Header = http.Header{"Content-Type": {"application/x-protobuf"}}

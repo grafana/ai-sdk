@@ -26,6 +26,8 @@ func TestE2EMySQL(t *testing.T) {
 	require.ErrorContains(t, err, "1146")
 	_, err = db.ExecContext(ctx, Schema)
 	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), PublisherSchema)
+	require.NoError(t, err)
 
 	t.Run("missing row rollback", func(t *testing.T) {
 		assert.Nil(t, read(t, store, [32]byte{}))
@@ -147,11 +149,14 @@ func TestE2EMySQL(t *testing.T) {
 		assert.Zero(t, count)
 		assert.Equal(t, []byte{2}, read(t, store, key))
 	})
+	t.Run("shard ownership", func(t *testing.T) { testPublisherLeases(t, db, peer) })
 }
 
 func BenchmarkMySQLContention(b *testing.B) {
 	db, _ := metrictest.MySQL(b)
 	_, err := db.ExecContext(b.Context(), Schema)
+	require.NoError(b, err)
+	_, err = db.ExecContext(b.Context(), PublisherSchema)
 	require.NoError(b, err)
 	store := NewMySQL(db)
 	for _, writers := range []int{1, 4, 16} {
