@@ -30,6 +30,11 @@ export interface InboundRow extends Identity {
   referenceVersion: string;
 }
 
+export function buildInboundGoDriver(gateway: string, file: string, signal: AbortSignal, responses = false) {
+  const tags = responses ? [] : ["-tags=conformance_legacy"];
+  return command("go", ["build", "-mod=readonly", ...tags, "-o", file, "./test/conformance-driver"], { cwd: gateway, signal, timeout: 180_000 });
+}
+
 export async function captureInboundDriver(
   row: Pick<Execution<string>, "invoked">,
   file: string, args: string[], options?: Parameters<typeof invokeClient>[3], capturedTurns?: unknown[],
@@ -162,9 +167,10 @@ export async function runInbound(
     await command("bash", ["scripts/build-command-contract.sh", binaries, ...(hasResponses ? ["--replay-tls"] : [])], { cwd: gateway, signal, timeout: 300_000 });
     metadata.pluginHostBuildMs = performance.now() - started;
     const needsGo = rows.some(row => row.driver.endsWith("-go"));
+    const responsesGo = rows.find(row => row.inboundAPI === responsesAPI && row.driver === "openai-go");
     if (needsGo) {
       const driverStarted = performance.now();
-      await command("go", ["build", "-mod=readonly", "-o", driverFile, "./test/conformance-driver"], { cwd: gateway, signal, timeout: 180_000 });
+      await buildInboundGoDriver(gateway, driverFile, signal, !!responsesGo);
       metadata.goDriverBuildMs = performance.now() - driverStarted;
     }
     const buildInfo = async (name: string) => buildModuleEvidence(await command("go", ["version", "-m", join(binaries, name)], { signal }));
@@ -172,10 +178,10 @@ export async function runInbound(
     metadata.hostBuildInfo = await buildInfo("plugin-host");
     if (needsGo) {
       const goDriver = await buildInfo("sdk-driver");
-      const responsesGo = rows.find(row => row.inboundAPI === responsesAPI && row.driver === "openai-go");
+      const responsesDep = goDriver.find(line => line.startsWith(`\tdep\t${responsesGoModule}\t`));
       if (responsesGo) {
-        assert.ok(goDriver.some(line => line.startsWith(`\tdep\t${responsesGoModule}\t${responsesGo.clientVersion}\t`)), "built Responses driver does not use the pinned OpenAI Go SDK");
-      }
+        assert.ok(responsesDep?.startsWith(`\tdep\t${responsesGoModule}\t${responsesGo.clientVersion}\t`), "built Responses driver does not use the pinned OpenAI Go SDK");
+      } else assert.equal(responsesDep, undefined, "built Chat and Messages driver unexpectedly includes the Responses SDK");
       metadata.goDriverBuildInfo = goDriver;
     }
     save("inbound-build.json", metadata);
