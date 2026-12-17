@@ -17,13 +17,13 @@ const version = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"
 
 test("official Chat driver evidence against direct replay", async t => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-chat-go-"));
-  const signal = AbortSignal.timeout(90_000);
   const driver = join(directory, "sdk-driver");
   const token = "direct-backend-key";
   try {
     await command("go", ["build", "-mod=readonly", "-o", driver, "./test/conformance-driver"], {
-      cwd: resolve(root, "../../ai-gateway"), signal, timeout: 80_000,
+      cwd: resolve(root, "../../ai-gateway"), signal: t.signal, timeout: 180_000,
     });
+    const signal = AbortSignal.any([t.signal, AbortSignal.timeout(90_000)]);
     const cases = discoverChatCases(join(root, "testdata/inbound"));
     for (const tc of cases) {
       const fixture = loadChatCase(tc, version);
