@@ -74,9 +74,16 @@ func TestAdapters_StreamDeclaredFunctionsOnly(t *testing.T) {
 						assert.Contains(t, w.Body.String(), adapter.success)
 						assert.NotContains(t, w.Body.String(), `"code":"upstream_error"`)
 					} else {
-						assert.NotContains(t, w.Body.String(), adapter.function)
-						assert.NotContains(t, w.Body.String(), adapter.success)
-						assert.Contains(t, w.Body.String(), `"code":"upstream_error"`)
+						body := w.Body.String()
+						frames := strings.Split(strings.TrimSuffix(body, "\n\n"), "\n\n")
+						last := frames[len(frames)-1]
+						assert.NotContains(t, body, adapter.function)
+						assert.NotContains(t, body, adapter.success)
+						assert.Contains(t, last, `"code":"upstream_error"`)
+						if adapter.path == responses.Path {
+							assert.True(t, strings.HasPrefix(last, "event: response.failed\n"))
+							assert.NotContains(t, body, "event: response.function_call_arguments.")
+						}
 					}
 				})
 			}
