@@ -20,6 +20,7 @@ import { CodeSnippet } from '../components/CodeSnippet/CodeSnippet';
 import { CaptureMode, CLI_SUPPORTED_AGENTS } from '../components/ConnectAgent/captureMode';
 import { CatalogPicker, CatalogSelection } from '../components/ConnectAgent/CatalogPicker';
 import { ClaudeCodeSetup, StartClaudeCode } from '../components/ConnectAgent/ClaudeCodeSetup';
+import { CodexSetup, CodexTokenExport, StartCodex } from '../components/ConnectAgent/CodexSetup';
 import { OpenCodeSetup } from '../components/ConnectAgent/OpenCodeSetup';
 import { PiSetup, PiTokenExport, StartPi } from '../components/ConnectAgent/PiSetup';
 import {
@@ -82,7 +83,8 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
   const { state, initialLoading, credential, setCredential, pending, failure, retry, change } = useCodingAgentKey();
   const isOpenCode = agent === 'opencode';
   const isPi = agent === 'pi';
-  const needsModelList = isOpenCode || isPi;
+  const isCodex = agent === 'codex';
+  const needsModelList = isOpenCode || isPi || isCodex;
   const { result: modelList, retry: retryModels } = useCatalogModels(
     catalog?.name,
     needsModelList && state.kind !== 'denied'
@@ -99,7 +101,7 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
   const token = credential?.kind === 'existing' ? credential.token.trim() : credential?.token;
   const credentialLabel = unsupported ? 'token' : 'key';
   const catalogURL = catalog && catalogBaseURL(gatewayEndpoint(config.appUrl, config.namespace), catalog.name);
-  const agentName = isOpenCode ? 'OpenCode' : isPi ? 'Pi' : 'Claude Code';
+  const agentName = AGENTS.find(({ value }) => value === agent)?.label;
   const models = modelList?.kind === 'ready' ? modelList.models : [];
   const canConfigure = Boolean(catalog && (!needsModelList || models.length > 0));
   const checkingTracking = canConfigure && trackingAvailable === undefined;
@@ -112,21 +114,15 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
     <div className={styles.page}>
       <ol className={styles.steps} aria-label="Set up a coding agent">
         <SetupStep index={1} title="Choose your agent" headingElement="h2">
-          <Stack direction="column" gap={1} alignItems="flex-start">
-            <RadioButtonGroup
-              aria-label="Coding agent"
-              options={AGENTS}
-              value={agent}
-              onChange={(value) => {
-                setAgent(value);
-                setSelectedMode('gateway');
-              }}
-              disabledOptions={['codex']}
-            />
-            <Text variant="bodySmall" color="secondary">
-              Codex is coming soon.
-            </Text>
-          </Stack>
+          <RadioButtonGroup
+            aria-label="Coding agent"
+            options={AGENTS}
+            value={agent}
+            onChange={(value) => {
+              setAgent(value);
+              setSelectedMode('gateway');
+            }}
+          />
         </SetupStep>
         <SetupStep index={2} title="Choose a catalog" headingElement="h2">
           <CatalogPicker
@@ -234,12 +230,16 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
             <>
               <Text color="secondary">
                 This catalog has no configured model to copy;{' '}
-                <TextLink href={isPi ? LINKS.piManualModel : LINKS.openCodeManualModel} external>
+                <TextLink
+                  href={isCodex ? LINKS.codexManualModel : isPi ? LINKS.piManualModel : LINKS.openCodeManualModel}
+                  external
+                >
                   add a served model ID manually
                 </TextLink>
                 .
               </Text>
               {isPi && token && <PiTokenExport token={token} />}
+              {isCodex && token && <CodexTokenExport token={token} />}
             </>
           ) : checkingTracking ? (
             <LoadingPlaceholder text="Checking usage tracking…" />
@@ -248,6 +248,14 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
               <OpenCodeSetup catalogURL={catalogURL} models={models} token={token} captureMode={captureMode} />
             ) : isPi ? (
               <PiSetup catalogURL={catalogURL} models={models} token={token} captureMode={captureMode} />
+            ) : isCodex ? (
+              <CodexSetup
+                key={catalog.name}
+                catalogURL={catalogURL}
+                models={models}
+                token={token}
+                captureMode={captureMode}
+              />
             ) : (
               <ClaudeCodeSetup
                 catalog={catalog.name}
@@ -273,6 +281,8 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
                 </Text>
               ) : isPi ? (
                 <StartPi command={launchCommand} />
+              ) : isCodex ? (
+                <StartCodex command={launchCommand} trustHooks={captureMode === 'cli'} />
               ) : (
                 <StartClaudeCode command={launchCommand} />
               )}
