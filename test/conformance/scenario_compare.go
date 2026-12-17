@@ -152,14 +152,22 @@ func applyOperatorResponsesExpectation(expected []RequestSnapshot, bodies []stri
 		if !ok || fields["store"] != false {
 			return fmt.Errorf("operator Responses reference request %d must set store to false", i)
 		}
-		body["store"] = false
-		if input, ok := fields["input"]; ok {
-			body["input"] = input
-		} else {
-			delete(body, "input")
+		input, ok := fields["input"].([]any)
+		if !ok {
+			return fmt.Errorf("operator Responses reference request %d must have an input array", i)
 		}
+		referenceInclude, ok := fields["include"].([]any)
+		if !ok && fields["include"] != nil {
+			return fmt.Errorf("operator Responses reference request %d must have an include array of strings", i)
+		}
+		for _, value := range referenceInclude {
+			if _, ok := value.(string); !ok {
+				return fmt.Errorf("operator Responses reference request %d must have an include array of strings", i)
+			}
+		}
+		body["store"] = false
+		body["input"] = input
 		const encrypted = "reasoning.encrypted_content"
-		referenceInclude, _ := fields["include"].([]any)
 		include, _ := body["include"].([]any)
 		if slices.Contains(referenceInclude, any(encrypted)) && !slices.Contains(include, any(encrypted)) {
 			body["include"] = append([]any{encrypted}, include...)

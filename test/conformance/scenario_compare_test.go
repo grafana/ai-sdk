@@ -229,6 +229,22 @@ func TestCompareScenario_OperatorResponsesExpectation(t *testing.T) {
 	}
 }
 
+func TestApplyOperatorResponsesExpectation_InvalidReference(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"missing input", `{"store":false}`, "input array"},
+		{"non-array input", `{"store":false,"input":"history"}`, "input array"},
+		{"non-array include", `{"store":false,"input":[],"include":"reasoning.encrypted_content"}`, "include array"},
+		{"non-string include item", `{"store":false,"input":[],"include":[true]}`, "include array"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := map[string]any{"input": []any{"history"}}
+			err := applyOperatorResponsesExpectation([]RequestSnapshot{{Body: body}}, []string{tc.body})
+			require.ErrorContains(t, err, tc.want)
+			assert.Equal(t, map[string]any{"input": []any{"history"}}, body)
+		})
+	}
+}
+
 func TestCompareScenario_GatewayExecutionMetadata(t *testing.T) {
 	output := func(metadata map[string]any) map[string]any {
 		result := map[string]any{"finishReason": map[string]any{"unified": "stop"}}
