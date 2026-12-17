@@ -952,6 +952,93 @@ inference. Managed write authorization, disable propagation, restart rotation
 and queries for stored generations, traces and metrics require development
 acceptance.
 
+### Shared customer metric writer experiment
+
+The default Cloud host still sends each provider's cumulative metrics directly.
+The local experiment injects a [metric store](../../ai-gateway/pkg/internal/customertelemetry/metricstore/store.go)
+through `OTLPDeliveryOptions.MetricStore`. No deployment setting enables it.
+Every provider for a given destination must use the same store. Mixing direct
+and aggregated publishers would double-count requests.
+
+```mermaid
+flowchart LR
+  providers[Authorized metric providers] --> collect[Periodic collection]
+  collect --> delta[Difference from confirmed local snapshot]
+  delta --> tx[Transaction per verified destination]
+  tx <--> db[(MySQL or single-process memory)]
+  tx -->|Reservation won| snapshot[Snapshot]
+  snapshot -->|New series| zero[Zero for each new series]
+  zero -->|Acknowledged| send[Cumulative OTLP snapshot]
+  snapshot -->|Existing series only| send
+  zero --> gate[Export gate on every HTTP attempt]
+  send --> gate
+  gate --> receiver[Customer metrics endpoint]
+```
+
+Each provider retains one confirmed snapshot and at most one pending snapshot.
+The aggregate reader keeps each collection intact even when the SDK environment
+requests smaller batches. The transaction adds only the increment since the confirmed snapshot and
+records the producer's sequence number. If the commit response is lost,
+the next collection retries that exact contribution before advancing.
+After a definite rollback, the SDK retains the full cumulative value.
+A process can lose observations it has yet to commit. After 30 minutes of
+uncertainty the producer abandons the ambiguous increment to avoid a replay
+outside the one-hour deduplication window.
+
+A row keyed by the verified stack, metric destination and ingestion identity
+holds bounded cumulative counters and explicit histogram buckets. A fixed
+`service.name=grafana-ai-gateway` identifies the producer service. Replica
+identifiers stay out of exported labels. The 32-series limit per instrument
+includes a shared overflow bucket. The stored profile fingerprint rejects
+incompatible histogram boundaries. Delivered series expire after 15 idle
+minutes. A pending revision can survive up to 24 hours of inactivity.
+Acknowledging an older snapshot leaves concurrent increments pending.
+Each row can hold up to 1,024 recent producers and 1 MiB of encoded state.
+MySQL rows expire logically after 24 hours of inactivity. The store owner
+must schedule bounded `Prune` calls for physical deletion.
+
+A collection reserves publication for its destination using the store clock.
+Reservations are spaced by at least 29 seconds, allowing a second of timer
+jitter around the 30-second reader interval. The send budget is three seconds.
+No transaction holds a lock during HTTP. An overlapping contribution becomes
+visible on the next authorized collection. Delivery can therefore lag a cycle.
+A zero baseline must succeed before a new series publishes a positive value.
+A later attempt can resend the cumulative total after delivery failure.
+The reservation cannot retract bytes in flight.
+
+The prototype has no independent publishing service. If all providers retire,
+a committed tail needs another collection before the series expires. Local
+revocation still stops new requests and cancels active ones. Production use
+also needs a shared authorization epoch to invalidate historical state across
+disable and re-enable, a coordinated cutover, a retention job and measurements
+of contention and write amplification. The database stores aggregate labels
+including eligible catalog names. Treat those rows as customer data.
+
+For single-process self-hosting, the bounded memory store exercises the same
+algorithm without MySQL. It resets on restart. The existing self-hosted
+Prometheus endpoint and the Cloud-only customer export policy are unchanged.
+
+#### Reproduce the local experiment
+
+Run from `ai-gateway/` with a local Docker socket and the two images already
+present. The tests create disposable loopback-only containers. They use
+synthetic stack settings and exercise the real Gateway delivery and OTLP
+code in independent test processes.
+
+```sh
+docker pull mysql:8.4
+docker pull grafana/mimir:3.2.7
+METRICSTORE_TEST_MYSQL=1 GATEWAY_TEST_MIMIR=1 \
+  go test -race -count=1 -timeout=4m -v -run '^TestE2E(MySQL|MetricAggregation)$' \
+  ./pkg/internal/customertelemetry/...
+```
+
+The test checks two concurrent bursts of 11 and 5 calls, followed by
+replacement producers with 3 and 2 calls. An authorized empty
+collection after each interval publishes the outstanding total. Inspect
+raw counts, sums, buckets and series cardinality before comparing PromQL.
+An `increase()` window ending after the last sample may extrapolate.
+
 ## Existing code versus deployed capabilities
 
 The plugin backend serves three account paths through one selector and one

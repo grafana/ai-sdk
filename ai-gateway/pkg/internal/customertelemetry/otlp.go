@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry/metricstore"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/metric"
@@ -72,12 +74,13 @@ func (p MetricPipeline) ForceFlush(ctx context.Context) error {
 }
 
 type otlpFactories struct {
-	credential *WriteCredential
-	roots      *x509.CertPool
-	allowed    map[Signal]map[string]bool
-	logger     *slog.Logger
-	now        func() time.Time
-	owners     *codingagentkeys.OwnerLookup
+	metricStore metricstore.Store
+	credential  *WriteCredential
+	roots       *x509.CertPool
+	allowed     map[Signal]map[string]bool
+	logger      *slog.Logger
+	now         func() time.Time
+	owners      *codingagentkeys.OwnerLookup
 }
 
 func otlpPath(signal Signal) string {
@@ -177,10 +180,13 @@ func (e safeTraceExporter) ExportSpans(ctx context.Context, spans []sdktrace.Rea
 	return exportError(e.SpanExporter.ExportSpans(ctx, spans))
 }
 
-type safeMetricExporter struct{ sdkmetric.Exporter }
+type safeMetricExporter struct {
+	sdkmetric.Exporter
+	pollEmpty bool
+}
 
 func (e safeMetricExporter) Export(ctx context.Context, data *metricdata.ResourceMetrics) error {
-	if len(data.ScopeMetrics) == 0 {
+	if len(data.ScopeMetrics) == 0 && !e.pollEmpty {
 		return nil
 	}
 	// The metric SDK merges process environment attributes into its resource.
@@ -257,8 +263,15 @@ func (f otlpFactories) metrics(ctx context.Context, target ExportTarget, gate *E
 		transport.CloseIdleConnections()
 		return Resource[MetricPipeline]{}, ErrBuild
 	}
-	reader := sdkmetric.NewPeriodicReader(safeMetricExporter{exporter},
-		sdkmetric.WithInterval(metricInterval), sdkmetric.WithTimeout(otlpExportTimeout))
+	options := []sdkmetric.PeriodicReaderOption{sdkmetric.WithInterval(metricInterval), sdkmetric.WithTimeout(otlpExportTimeout)}
+	var sink sdkmetric.Exporter = exporter
+	if f.metricStore != nil {
+		// A cumulative baseline covers the entire collection. Ambient batching
+		// would replace it with a partial snapshot on every Export call.
+		options = append(options, sdkmetric.WithMaxExportBatchSize(math.MaxInt))
+		sink = newAggregateExporter(sink, f.metricStore, target, gate)
+	}
+	reader := sdkmetric.NewPeriodicReader(safeMetricExporter{Exporter: sink, pollEmpty: f.metricStore != nil}, options...)
 	provider := sdkmetric.NewMeterProvider(
 		sdkmetric.WithResource(resource.Empty()), sdkmetric.WithReader(reader),
 		sdkmetric.WithView(customerMetricView), sdkmetric.WithCardinalityLimit(customerMetricCardinality),

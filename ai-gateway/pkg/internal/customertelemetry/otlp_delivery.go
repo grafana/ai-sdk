@@ -7,11 +7,16 @@ import (
 	"time"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/codingagentkeys"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/customertelemetry/metricstore"
 )
 
 // OTLPDeliveryOptions supplies host-owned destinations, settings read authority,
 // and the independently loaded startup write credential.
 type OTLPDeliveryOptions struct {
+	// MetricStore opts an isolated deployment into the single-writer experiment.
+	// Every provider for one destination must share the same store. The caller
+	// owns its lifecycle. Nil preserves the existing direct OTLP exporter.
+	MetricStore     metricstore.Store
 	Settings        AgentO11ySettingsOptions
 	WriteCredential *WriteCredential
 	Roots           *x509.CertPool
@@ -49,7 +54,7 @@ func NewOTLPDelivery(options OTLPDeliveryOptions) (*OTLPDelivery, error) {
 	if err != nil {
 		return nil, err
 	}
-	factories := otlpFactories{credential: options.WriteCredential, allowed: resolver.allowed, logger: options.Logger, now: time.Now, owners: options.OwnerLookup}
+	factories := otlpFactories{metricStore: options.MetricStore, credential: options.WriteCredential, allowed: resolver.allowed, logger: options.Logger, now: time.Now, owners: options.OwnerLookup}
 	if options.Roots != nil {
 		factories.roots = options.Roots.Clone()
 	}
