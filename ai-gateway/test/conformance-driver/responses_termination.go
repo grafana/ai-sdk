@@ -1,3 +1,5 @@
+//go:build !conformance_legacy
+
 package main
 
 import (
