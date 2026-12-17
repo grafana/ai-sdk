@@ -7,7 +7,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { z } from "zod";
 import { inboundPins, pinnedModule, wireIdentity } from "./gateway-conformance.mts";
 import { identityOnly, scope, selectRows, selector, type Identity, type Result } from "./gateway-conformance-report.mts";
-import { inboundInventory } from "./gateway-inbound.mts";
+import { inboundInventory, inboundStages } from "./gateway-inbound.mts";
 import { discoverMatrix, reconcile } from "./gateway-matrix.mts";
 import { officialProfileRoot } from "./official-profile.mts";
 import { replayInputFiles } from "./replay.mts";
@@ -29,7 +29,7 @@ const execution = z.object({ id, outcome: z.enum(["passed", "failed", "not-execu
 const inboundResult = execution.extend({
   lane: z.literal("inbound"), scenario: id, client: z.string(), clientVersion: version,
   inboundAPI: z.string(), nativeBackend: z.string(), host: z.literal("platform-test-host"), source: z.literal("recorded"),
-  failedStage: z.enum(["setup", "client-invocation", "native-request", "sdk-outcome", "cleanup"]).nullable(),
+  failedStage: z.enum(inboundStages).nullable(),
   selector: z.string(),
 });
 const wireResult = execution.extend({

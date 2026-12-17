@@ -53,6 +53,7 @@ test("inbound inventory does not require ProviderWire fixtures", t => {
   assert.equal(byLane.wireRows.length, 0);
   assert.deepEqual(byLane.rows.map(row => row.client).sort(), ["anthropic-go", "anthropic-node", "openai-go", "openai-node"]);
   assert.ok(byLane.rows.every(row => row.lane === "inbound"));
+  assert.deepEqual(byLane.inbound.filter(row => row.testsNativeFields).map(row => row.client).sort(), ["anthropic-node", "openai-node"]);
   const id = { id: inboundID };
   assert.equal(scope(id), "filtered");
   assert.deepEqual(discoverGatewayInventory(root, gateway, deps, id).rows.map(row => row.id), [inboundID]);

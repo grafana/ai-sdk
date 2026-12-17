@@ -42,9 +42,9 @@ const user = { role: "user", content: prompt } as const;
 const chatAssistant = (fields: Request) => [user, { role: "assistant", content: "Hello.", ...fields }, user];
 const chatUserParts = (...content: Request[]) => [{ role: "user", content }];
 const chatFields: Record<string, Request> = {
-  "settings.audio": { modalities: ["text", "audio"], audio: { voice: "alloy", format: "wav" } },
+  "settings.audio": { audio: { voice: "alloy", format: "wav" } },
   "settings.frequency_penalty": { frequency_penalty: 0.5 },
-  "settings.function_call": { functions: [lookup], function_call: { name: lookup.name } },
+  "settings.function_call": { function_call: "none" },
   "settings.functions": { functions: [lookup] },
   "settings.logit_bias": { logit_bias: { "123": 5 } },
   "settings.logprobs": { logprobs: true },
@@ -73,7 +73,7 @@ const chatFields: Record<string, Request> = {
   "settings.temperature": { temperature: 0.25 },
   "settings.tool_choice": { tools: [chatTool], tool_choice: { type: "function", function: { name: lookup.name } } },
   "settings.tools": { tools: [chatTool] },
-  "settings.top_logprobs": { logprobs: true, top_logprobs: 2 },
+  "settings.logprobs+top_logprobs": { logprobs: true, top_logprobs: 2 },
   "settings.top_p": { top_p: 0.75 },
   "settings.user": { user: marker },
   "settings.verbosity": { verbosity: "low" },
@@ -93,7 +93,7 @@ const chatFields: Record<string, Request> = {
   "history.assistant.function_call": { messages: chatAssistant({ function_call: { name: lookup.name, arguments: "{}" } }) },
   "history.assistant.tool_calls": { messages: [user, { role: "assistant", tool_calls: [toolCall] }, { role: "tool", tool_call_id: toolCall.id, content: "blue" }] },
   "history.tool.text-parts": { messages: [user, { role: "assistant", tool_calls: [toolCall] }, { role: "tool", tool_call_id: toolCall.id, content: [{ type: "text", text: "blue" }] }] },
-  "history.function": { messages: [user, { role: "assistant", function_call: { name: lookup.name, arguments: "{}" } }, { role: "function", name: lookup.name, content: "blue" }] },
+  "history.function": { messages: [user, { role: "function", name: lookup.name, content: "blue" }] },
 };
 
 const messagesTool = { name: lookup.name, description: lookup.description, input_schema: { type: "object" as const, properties: {} } };
@@ -133,15 +133,21 @@ const messagesFields = {
 } satisfies Record<string, Partial<Anthropic.MessageCreateParams>>;
 
 type FieldExpectation = { rejected: true; issue: number } | { rejected: true; reason: string } |
-  { rejected: false; native: Request; issue?: number };
+  { rejected: false; native: Request; issue?: number; requestOnly?: true };
 
-export function checkRejectedProbe(status: number, nativeRequests: number) {
-  assert.equal(status, 400, "expected rejection before native replay");
+export type ProbeResponse = { status: number; errorBody?: unknown };
+
+export function checkRejectedProbe(api: API, response: ProbeResponse, nativeRequests: number) {
+  assert.equal(response.status, 400, "expected rejection before native replay");
   assert.equal(nativeRequests, 0, "rejected request reached native replay");
+  const error = { type: "invalid_request_error", message: "invalid or unsupported request" };
+  assert.deepEqual(response.errorBody, api === "chat" ? { error: { ...error, param: null, code: "invalid_request" } }
+    : { type: "error", error }, "expected the adapter's invalid request envelope");
 }
 
-export function checkFieldProbe(api: API, expectation: FieldExpectation, status: number, requests: RequestSnapshot[]) {
-  if (expectation.rejected) return checkRejectedProbe(status, requests.length);
+export function checkFieldProbe(api: API, expectation: FieldExpectation, response: ProbeResponse, requests: RequestSnapshot[]) {
+  if (expectation.rejected) return checkRejectedProbe(api, response, requests.length);
+  if (!expectation.requestOnly) assert.equal(response.status, 200, "expected the field probe to be served");
   assert.equal(requests.length, 1, "expected one native request");
   const [request] = requests;
   assert.equal(request.method, "POST");
@@ -154,7 +160,7 @@ const chatDefects = new Map([
   [1331, ["history.developer"]],
   [1332, ["history.tool.text-parts"]],
   [1333, ["settings.metadata", "settings.user", "settings.safety_identifier", "settings.stream_options.include_obfuscation", "history.user.name", "history.assistant.name",
-    "settings.logprobs", "settings.top_logprobs", "settings.logit_bias", "settings.prediction", "settings.web_search_options", "settings.moderation"]],
+    "settings.logprobs", "settings.logprobs+top_logprobs", "settings.logit_bias", "settings.prediction", "settings.web_search_options", "settings.moderation"]],
   [1323, ["settings.prompt_cache_key", "settings.prompt_cache_options", "settings.prompt_cache_retention"]],
   [1328, ["settings.verbosity", "settings.service_tier"]],
   [1309, ["history.user.image_url", "history.user.file"]],
@@ -190,7 +196,7 @@ function chatFieldExpectation(name: string, request: Request, model: string): Fi
   if (name === "history.user.text") native.messages = [user];
   if (name === "history.assistant.tool_calls") native.messages = history.parse(request.messages)
     .map(message => message.role === "assistant" ? { ...message, content: null } : message);
-  return { rejected: false, native };
+  return { rejected: false, native, ...(name === "settings.response_format" || name === "settings.tool_choice" ? { requestOnly: true } : {}) };
 }
 
 function messagesFieldExpectation(name: string, request: Request, model: string): FieldExpectation {

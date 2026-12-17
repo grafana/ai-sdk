@@ -23,16 +23,19 @@ test("request probes reject changed outcomes for named failures", () => {
   const rejected = chat.find(field => field.name === "history.developer");
   assert.ok(rejected);
   assert.deepEqual(rejected.expectation, { rejected: true, issue: 1331 });
-  assert.doesNotThrow(() => checkFieldProbe("chat", rejected.expectation, 400, []));
-  assert.throws(() => checkFieldProbe("chat", rejected.expectation, 200, [request([])]), /expected rejection/);
-  assert.throws(() => checkFieldProbe("chat", rejected.expectation, 400, [request([])]), /reached native replay/);
+  const invalidChat = { status: 400, errorBody: { error: { type: "invalid_request_error", message: "invalid or unsupported request", param: null, code: "invalid_request" } } };
+  assert.doesNotThrow(() => checkFieldProbe("chat", rejected.expectation, invalidChat, []));
+  assert.throws(() => checkFieldProbe("chat", rejected.expectation, { status: 200 }, [request([])]), /expected rejection/);
+  assert.throws(() => checkFieldProbe("chat", rejected.expectation, invalidChat, [request([])]), /reached native replay/);
+  assert.throws(() => checkFieldProbe("chat", rejected.expectation, { status: 400, errorBody: "invalid route" }, []), /invalid request envelope/);
 
   const messages = nativeFieldRequests("messages", "alias", "native");
   const dropped = messages.find(field => field.name === "settings.cache_control");
   assert.ok(dropped && !dropped.expectation.rejected);
   const observed = { method: "POST", path: "/v1/messages", headers: {}, body: dropped.expectation.native };
-  assert.doesNotThrow(() => checkFieldProbe("messages", dropped.expectation, 200, [observed]));
-  assert.throws(() => checkFieldProbe("messages", dropped.expectation, 200, [
+  assert.doesNotThrow(() => checkFieldProbe("messages", dropped.expectation, { status: 200 }, [observed]));
+  assert.throws(() => checkFieldProbe("messages", dropped.expectation, { status: 500 }, [observed]), /expected the field probe to be served/);
+  assert.throws(() => checkFieldProbe("messages", dropped.expectation, { status: 200 }, [
     { ...observed, body: { ...observed.body, cache_control: dropped.request.cache_control } },
   ]), /native field mapping differs/);
 });
@@ -41,5 +44,5 @@ test("a native field probe does not compare the replay response", () => {
   const format = nativeFieldRequests("chat", "alias", "native").find(field => field.name === "settings.response_format");
   assert.ok(format && !format.expectation.rejected);
   const expectation = format.expectation;
-  assert.doesNotThrow(() => checkFieldProbe("chat", expectation, 502, [{ ...request([]), body: expectation.native }]));
+  assert.doesNotThrow(() => checkFieldProbe("chat", expectation, { status: 502 }, [{ ...request([]), body: expectation.native }]));
 });

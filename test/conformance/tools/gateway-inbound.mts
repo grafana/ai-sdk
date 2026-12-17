@@ -19,15 +19,15 @@ import { firstEventLine } from "./gateway-driver-event.mts";
 import { replayDirect } from "./gateway-generate-inbound.mts";
 import { sdkResultDifferences } from "./gateway-sdk-result.mts";
 import { messagesAPIVersion, messagesPath, verifyMessagesReferenceVersion } from "./gateway-messages-client.mts";
-import { checkFieldProbe, checkRejectedProbe, nativeFieldRequests, roundTripHistory } from "./gateway-request-probes.mts";
+import { checkFieldProbe, checkRejectedProbe, nativeFieldRequests, roundTripHistory, type ProbeResponse } from "./gateway-request-probes.mts";
 import { runMessagesExchanges } from "./gateway-messages-continuation.mts";
 import { checkMessagesCredential, checkMountedMessagesExchanges, checkMountedMessagesRequests, discoverMessagesCases, loadMessagesCase, loadMessagesExpectation,
   messagesAPI, messagesAlias, messagesDrivers } from "./gateway-messages-fixtures.mts";
 
 type Driver = typeof chatDrivers[number] | typeof messagesDrivers[number];
-type Stage = "setup" | "client-invocation" | "streaming" | "native-request" | "sdk-outcome" | "response-schema" | "request-probe" | "cleanup";
+export const inboundStages = ["setup", "client-invocation", "streaming", "native-request", "sdk-outcome", "response-schema", "request-probe", "cleanup"] as const;
+type Stage = typeof inboundStages[number];
 const firstEventTimeoutMs = 5_000;
-const fieldProbeRows = new Set(["openai-compatible/recorded/chat-unary-history/openai-node", "anthropic/recorded/messages-unary-history/anthropic-node"]);
 const missingMessagesStopSequence = {
   scenario: "anthropic/recorded/messages-stop-sequence",
   name: "messages-unary-matched-stop-sequence-missing",
@@ -39,6 +39,7 @@ export interface InboundRow extends Identity {
   driver: Driver;
   tc: TestCase;
   referenceVersion: string;
+  testsNativeFields: boolean;
 }
 
 export const inboundGoPrerequisiteTimeoutMs = 180_000;
@@ -151,8 +152,10 @@ export function inboundInventory(root: string, pins: Record<typeof chatDrivers[n
   const rows = (cases: TestCase[], api: string, drivers: readonly Driver[], reference: Driver): InboundRow[] => {
     if (!cases.length) return [];
     for (const driver of [...drivers, reference]) assert.ok(pins[driver], `missing pin for required client ${driver}`);
+    const fieldCase = cases.find(tc => tc.name.endsWith("-unary-history")) ?? cases[0];
     return cases.flatMap(tc => drivers.map(driver => ({
       id: `inbound/${tc.name}/${api}/${driver}`, lane: "inbound", scenario: tc.name, driver, tc, referenceVersion: pins[reference]!,
+      testsNativeFields: tc === fieldCase && driver === reference,
       client: driver, clientVersion: pins[driver]!, inboundAPI: api, nativeBackend: api, source: "recorded", host: "platform-test-host",
     })));
   };
@@ -220,8 +223,7 @@ export async function runInbound(
   return { rows: results, metadata, errors, stage };
 
   async function attempt(row: InboundRow, execution: Execution<Stage>, index: number) {
-    const { tc, driver, id } = row;
-    const testsNativeFields = fieldProbeRows.has(`${tc.name}/${driver}`);
+    const { tc, driver, id, testsNativeFields } = row;
     const artifact = `inbound-${index}.json`;
     execution.artifact = artifact;
     let replay: Awaited<ReturnType<typeof startReplayServer>> | undefined;
@@ -317,42 +319,48 @@ export async function runInbound(
       }
       execution.stage = "request-probe";
       const probeReplay = replay;
-      const probe = async (label: { name: string; request: Record<string, unknown>; issue?: number; reason?: string }, responseIndex: number,
-        send: () => Promise<number | undefined>, check: (status: number, native: ReplaySession) => void) => {
-        probeReplay.deactivate();
+      probeReplay.deactivate();
+      const probe = async (label: { name: string; request: Record<string, unknown>; issue?: number; reason?: string; rejected: boolean }, responseIndex: number,
+        send: () => Promise<ProbeResponse | undefined>, check: (response: ProbeResponse, native: ReplaySession) => void) => {
         const fixture: ReplayFixture = recording.fixture;
-        const response = fixture.responses[responseIndex];
-        assert.ok(response, "expected a recorded response for this probe exchange");
+        const body = fixture.responses[responseIndex];
+        assert.ok(body, "expected a recorded response for this probe exchange");
         const native = probeReplay.activate(`${id}/${label.name}`, {
-          ...fixture, responses: [response], ...(fixture.http && { http: [fixture.http[responseIndex]] }),
+          unary: fixture.unary, responses: label.rejected ? [] : [body],
+          ...(!label.rejected && fixture.http && { http: [fixture.http[responseIndex]] }),
         });
         const { name, request: input, issue, reason } = label;
-        let status: number | undefined;
+        let response: ProbeResponse | undefined;
         let error: string | undefined;
         try {
-          status = await send();
-          assert.ok(status, "expected a client HTTP response");
+          try { response = await send(); }
+          finally { probeReplay.deactivate(); }
+          assert.ok(response?.status, "expected a client HTTP response");
           assert.deepEqual(replayRequestErrors(native), [], "invalid probe native request");
           assert.ok(native.requestCount <= 1, "probe sent extra native requests");
-          check(status, native);
+          check(response, native);
         } catch (failure) {
           error = String(failure);
           addRowErrors(execution, "request-probe", [`${name}${issue ? ` (#${issue})` : ""}: ${error}`]);
         }
-        probes.push({ name, input, status, requests: native.requests, issue, reason, error });
+        probes.push({ name, input, status: response?.status, requests: native.requests, issue, reason, error });
       };
       probeMode = "round-trip";
       for (const turn of roundTripHistory(api, direct.capture, direct.requests, recording.request.messages, alias)) {
-        await probe({ ...turn, issue: api === "chat" ? 1330 : undefined }, turn.index, async () => {
+        await probe({ ...turn, rejected: api === "chat", issue: api === "chat" ? 1330 : undefined }, turn.index, async () => {
           const output = await invoke({ invoked: false }, {
             baseURL, token, request: turn.request, captureWire: api === "chat", verbatimHistory: true,
-          }) as { wire?: { status: number }; requests?: { status: number }[] };
-          return api === "chat" ? output.wire?.status : output.requests?.[0]?.status;
-        }, (status, native) => {
+          }) as { wire?: { status: number; body: string }; requests?: { status: number }[] };
           if (api === "chat") {
-            checkRejectedProbe(status, native.requestCount);
+            const wire = output.wire;
+            return wire && { status: wire.status, errorBody: wire.status === 400 ? JSON.parse(Buffer.from(wire.body, "base64").toString("utf8")) : undefined };
+          }
+          return output.requests?.[0];
+        }, (response, native) => {
+          if (api === "chat") {
+            checkRejectedProbe(api, response, native.requestCount);
           } else {
-            assert.equal(status, 200, "mounted SDK did not accept verbatim Messages history");
+            assert.equal(response.status, 200, "mounted SDK did not accept verbatim Messages history");
             assert.ok(Array.isArray(recording.nativeRequest), "expected recorded native request for every exchange");
             checkMountedMessagesRequests(native.requests, recording.nativeRequest[turn.index]);
           }
@@ -361,7 +369,7 @@ export async function runInbound(
       if (testsNativeFields) {
         probeMode = "native-field";
         for (const { expectation, ...field } of nativeFieldRequests(api, alias, recording.model)) {
-          await probe({ ...field, issue: "issue" in expectation ? expectation.issue : undefined,
+          await probe({ ...field, rejected: expectation.rejected, issue: "issue" in expectation ? expectation.issue : undefined,
             reason: "reason" in expectation ? expectation.reason : undefined }, 0, async () => {
             const response = await fetch(baseURL.replace(/\/$/, "") + (api === "chat" ? "/chat/completions" : messagesPath), {
               method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
@@ -369,9 +377,10 @@ export async function runInbound(
                 ...(api === "messages" && { "anthropic-version": messagesAPIVersion }) },
               body: JSON.stringify(field.request),
             });
+            if (response.status === 400) return { status: response.status, errorBody: await response.json() };
             await response.arrayBuffer();
-            return response.status;
-          }, (status, native) => checkFieldProbe(api, expectation, status, native.requests));
+            return { status: response.status };
+          }, (response, native) => checkFieldProbe(api, expectation, response, native.requests));
         }
       }
     } catch (error) {

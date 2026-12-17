@@ -86,6 +86,19 @@ test("preview binds a full inbound attempt to the source and sibling evidence wi
   assert.equal(unbound.reportedCheckoutRevision, revision);
 });
 
+test("preview preserves a failed inbound request probe", t => {
+  const { fixture, project, directory, witness } = scenario(t);
+  const row = fixture.rows[0];
+  row.outcome = "failed";
+  row.failedStage = "request-probe";
+  row.errors = [privateText];
+  writeFileSync(join(directory, row.artifact), witness(row));
+  const result = project(fixture, { stepConclusion: "failure" });
+  assert.equal(result.completePass, false);
+  assert.equal(result.rows[0].failedStage, "request-probe");
+  assert.doesNotMatch(markdown(result) + JSON.stringify(result), /private|javascript:/);
+});
+
 test("preview distinguishes commit and tree attribution and rejects contradictory provenance", t => {
   const { fixture, project, witness, directory } = scenario(t);
   assert.ok(project(fixture, { reportSha256: "0".repeat(64) }).limitations.includes("provenance-unverified"));
