@@ -4,7 +4,7 @@ A Messages stream could drop OpenAI compaction output and report a normal turn e
 
 ## What Changes
 
-Fail safely on OpenAI compaction output, as the other compatibility adapters do. Do not change Anthropic metadata handling or native compaction conversion and replay.
+Fail safely on unsupported custom stream output, including OpenAI compaction, and preserve existing behavior for Anthropic start and fallback markers. Do not change native compaction conversion or replay.
 
 ## Capabilities
 

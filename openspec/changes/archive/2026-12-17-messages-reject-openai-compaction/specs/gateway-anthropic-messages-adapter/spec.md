@@ -1,9 +1,9 @@
 ## ADDED Requirements
 
-### Requirement: Messages rejects OpenAI compaction output
+### Requirement: Messages rejects unsupported custom stream output
 
-The adapter SHALL reject the `openai.compaction` custom provider part in a stream because it cannot represent its continuation state in Messages.
+The adapter SHALL skip the normalized `anthropic.message_start` and `anthropic.fallback` parts in a stream. It SHALL reject other custom parts, including `openai.compaction`, whose continuation state it cannot represent.
 
-#### Scenario: Compaction arrives after visible text
-- **WHEN** the selected provider streams OpenAI compaction output, even after representable content
-- **THEN** the adapter ends with the fixed upstream error, without exposing the compaction metadata or emitting `message_delta` or `message_stop`
+#### Scenario: Unsupported custom output arrives after visible text
+- **WHEN** the selected provider streams a custom part other than the two supported exceptions, even after representable content
+- **THEN** the adapter ends with the fixed upstream error, without exposing the custom metadata or emitting `message_delta` or `message_stop`

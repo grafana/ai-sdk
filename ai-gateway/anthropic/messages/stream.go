@@ -105,7 +105,7 @@ func (s *streamState) consume(part provider.StreamPart, finish *provider.FinishR
 	case provider.PartStreamStart, provider.PartRaw,
 		provider.PartReasoningStart, provider.PartReasoningDelta, provider.PartReasoningEnd:
 	case provider.PartCustom:
-		return part.Kind != "openai.compaction"
+		return part.Kind == "anthropic.message_start" || part.Kind == "anthropic.fallback"
 	case provider.PartResponseMeta:
 		if part.ResponseID != "" && !s.started {
 			s.id = part.ResponseID
