@@ -68,12 +68,17 @@ export interface Observation {
 }
 
 export async function observeSDK(api: API, origin: string, prefix: string, token: string, request: NativeBody, signal: AbortSignal,
-  vertex?: ReturnType<typeof vertexRecordingClient>): Promise<Observation> {
+  witness?: { firstEvent?: () => void; responseHeaders?: (headers: Headers) => void; vertex?: ReturnType<typeof vertexRecordingClient> }): Promise<Observation> {
+  const vertex = witness?.vertex;
   const dispatcher = new Agent();
   const expected = origin + prefix + requestPath[api];
   const vertexPath = vertex && `/v1/projects/${vertex.projectId}/locations/${vertex.region}/publishers/anthropic/models/${request.model}:${request.stream === true ? "streamRawPredict" : "rawPredict"}`;
   const options = { signal, maxRetries: 0 };
   const events: unknown[] = [];
+  const observeEvent = (event: unknown) => {
+    if (!events.length) witness?.firstEvent?.();
+    events.push(event);
+  };
   let sent: Observation["request"] | undefined;
   let status: number | undefined;
   let result: Result | undefined;
@@ -87,6 +92,7 @@ export async function observeSDK(api: API, origin: string, prefix: string, token
     sent = { path: vertex ? url.pathname : requestPath[api], headers, body: init.body };
     const response = await localFetch(url, { ...init as Parameters<typeof localFetch>[1], dispatcher, redirect: "error" });
     status = response.status;
+    witness?.responseHeaders?.(new Headers([...response.headers]));
     return response as unknown as globalThis.Response;
   };
   try {
@@ -98,7 +104,7 @@ export async function observeSDK(api: API, origin: string, prefix: string, token
       const params = request as unknown as MessageCreateParamsNonStreaming;
       if (request.stream === true) {
         const stream = sdk.beta.messages.stream({ ...params, stream: true }, options);
-        for await (const event of stream) events.push(event);
+        for await (const event of stream) observeEvent(event);
         result = await stream.finalMessage();
       } else result = await sdk.beta.messages.create(params, options);
     } else {
@@ -108,14 +114,14 @@ export async function observeSDK(api: API, origin: string, prefix: string, token
         const params = request as unknown as ChatCompletionCreateParamsNonStreaming;
         if (request.stream === true) {
           const stream = sdk.chat.completions.stream({ ...params, stream: true }, options);
-          for await (const event of stream) events.push(event);
+          for await (const event of stream) observeEvent(event);
           result = await stream.finalChatCompletion();
         } else result = await sdk.chat.completions.create(params, options);
       } else {
         const params = request as unknown as ResponseCreateParamsNonStreaming;
         if (request.stream === true) {
           const stream = sdk.responses.stream({ ...params, stream: true }, options);
-          for await (const event of stream) events.push(event);
+          for await (const event of stream) observeEvent(event);
           result = await stream.finalResponse();
         } else result = await sdk.responses.create(params, options);
       }

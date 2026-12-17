@@ -1,0 +1,351 @@
+[
+  {
+    "request": {
+      "path": "/v1/chat/completions",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"model\":\"conformance\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_tokens\":128,\"tool_choice\":\"required\",\"parallel_tool_calls\":false,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup_color\",\"description\":\"Look up the color of a fictional catalog object.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"item\":{\"type\":\"string\"}},\"required\":[\"item\"],\"additionalProperties\":false}}}],\"messages\":[{\"role\":\"user\",\"content\":\"Call lookup_color once with item \\\"paper kite\\\". After receiving the result, answer with a short sentence naming the object and its color.\"}]}"
+    },
+    "status": 200,
+    "events": [
+      {
+        "id": "msg_011Ci83Qb1pZBpHLYxyBNctj",
+        "object": "chat.completion.chunk",
+        "created": 1797544471,
+        "model": "claude-haiku-4-5-20251001",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant"
+            },
+            "finish_reason": null,
+            "logprobs": null
+          }
+        ],
+        "usage": null
+      },
+      {
+        "id": "msg_011Ci83Qb1pZBpHLYxyBNctj",
+        "object": "chat.completion.chunk",
+        "created": 1797544471,
+        "model": "claude-haiku-4-5-20251001",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "toolu_01DZjbMRfP5yLVfkRbHXgGgJ",
+                  "type": "function",
+                  "function": {
+                    "name": "lookup_color",
+                    "arguments": ""
+                  }
+                }
+              ]
+            },
+            "finish_reason": null,
+            "logprobs": null
+          }
+        ],
+        "usage": null
+      },
+      {
+        "id": "msg_011Ci83Qb1pZBpHLYxyBNctj",
+        "object": "chat.completion.chunk",
+        "created": 1797544471,
+        "model": "claude-haiku-4-5-20251001",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "{\"item\": \"paper"
+                  }
+                }
+              ]
+            },
+            "finish_reason": null,
+            "logprobs": null
+          }
+        ],
+        "usage": null
+      },
+      {
+        "id": "msg_011Ci83Qb1pZBpHLYxyBNctj",
+        "object": "chat.completion.chunk",
+        "created": 1797544471,
+        "model": "claude-haiku-4-5-20251001",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": " kite"
+                  }
+                }
+              ]
+            },
+            "finish_reason": null,
+            "logprobs": null
+          }
+        ],
+        "usage": null
+      },
+      {
+        "id": "msg_011Ci83Qb1pZBpHLYxyBNctj",
+        "object": "chat.completion.chunk",
+        "created": 1797544471,
+        "model": "claude-haiku-4-5-20251001",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "\"}"
+                  }
+                }
+              ]
+            },
+            "finish_reason": null,
+            "logprobs": null
+          }
+        ],
+        "usage": null
+      },
+      {
+        "id": "msg_011Ci83Qb1pZBpHLYxyBNctj",
+        "object": "chat.completion.chunk",
+        "created": 1797544471,
+        "model": "claude-haiku-4-5-20251001",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {},
+            "finish_reason": "tool_calls",
+            "logprobs": null
+          }
+        ],
+        "usage": null
+      },
+      {
+        "id": "msg_011Ci83Qb1pZBpHLYxyBNctj",
+        "object": "chat.completion.chunk",
+        "created": 1797544471,
+        "model": "claude-haiku-4-5-20251001",
+        "choices": [],
+        "usage": {
+          "prompt_tokens": 689,
+          "completion_tokens": 31,
+          "total_tokens": 720,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        }
+      }
+    ],
+    "result": {
+      "object": "chat.completion",
+      "usage": {
+        "prompt_tokens": 689,
+        "completion_tokens": 31,
+        "total_tokens": 720,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "id": "msg_011Ci83Qb1pZBpHLYxyBNctj",
+      "choices": [
+        {
+          "index": 0,
+          "finish_reason": "tool_calls",
+          "logprobs": null,
+          "message": {
+            "role": "assistant",
+            "content": null,
+            "refusal": null,
+            "tool_calls": [
+              {
+                "id": "toolu_01DZjbMRfP5yLVfkRbHXgGgJ",
+                "type": "function",
+                "function": {
+                  "name": "lookup_color",
+                  "arguments": "{\"item\": \"paper kite\"}"
+                }
+              }
+            ],
+            "parsed": null
+          }
+        }
+      ],
+      "created": 1797544471,
+      "model": "claude-haiku-4-5-20251001"
+    }
+  },
+  {
+    "request": {
+      "path": "/v1/chat/completions",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"model\":\"conformance\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_tokens\":128,\"tool_choice\":\"none\",\"parallel_tool_calls\":false,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup_color\",\"description\":\"Look up the color of a fictional catalog object.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"item\":{\"type\":\"string\"}},\"required\":[\"item\"],\"additionalProperties\":false}}}],\"messages\":[{\"role\":\"user\",\"content\":\"Call lookup_color once with item \\\"paper kite\\\". After receiving the result, answer with a short sentence naming the object and its color.\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"toolu_01DZjbMRfP5yLVfkRbHXgGgJ\",\"type\":\"function\",\"function\":{\"name\":\"lookup_color\",\"arguments\":\"{\\\"item\\\": \\\"paper kite\\\"}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"toolu_01DZjbMRfP5yLVfkRbHXgGgJ\",\"content\":\"{\\\"color\\\":\\\"blue\\\"}\"}]}"
+    },
+    "status": 200,
+    "events": [
+      {
+        "id": "msg_011Ci83QdrUgmR47KzRDP2xi",
+        "object": "chat.completion.chunk",
+        "created": 1797544471,
+        "model": "claude-haiku-4-5-20251001",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant"
+            },
+            "finish_reason": null,
+            "logprobs": null
+          }
+        ],
+        "usage": null
+      },
+      {
+        "id": "msg_011Ci83QdrUgmR47KzRDP2xi",
+        "object": "chat.completion.chunk",
+        "created": 1797544471,
+        "model": "claude-haiku-4-5-20251001",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "The"
+            },
+            "finish_reason": null,
+            "logprobs": null
+          }
+        ],
+        "usage": null
+      },
+      {
+        "id": "msg_011Ci83QdrUgmR47KzRDP2xi",
+        "object": "chat.completion.chunk",
+        "created": 1797544471,
+        "model": "claude-haiku-4-5-20251001",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": " paper"
+            },
+            "finish_reason": null,
+            "logprobs": null
+          }
+        ],
+        "usage": null
+      },
+      {
+        "id": "msg_011Ci83QdrUgmR47KzRDP2xi",
+        "object": "chat.completion.chunk",
+        "created": 1797544471,
+        "model": "claude-haiku-4-5-20251001",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": " kite is blue"
+            },
+            "finish_reason": null,
+            "logprobs": null
+          }
+        ],
+        "usage": null
+      },
+      {
+        "id": "msg_011Ci83QdrUgmR47KzRDP2xi",
+        "object": "chat.completion.chunk",
+        "created": 1797544471,
+        "model": "claude-haiku-4-5-20251001",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "."
+            },
+            "finish_reason": null,
+            "logprobs": null
+          }
+        ],
+        "usage": null
+      },
+      {
+        "id": "msg_011Ci83QdrUgmR47KzRDP2xi",
+        "object": "chat.completion.chunk",
+        "created": 1797544471,
+        "model": "claude-haiku-4-5-20251001",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {},
+            "finish_reason": "stop",
+            "logprobs": null
+          }
+        ],
+        "usage": null
+      },
+      {
+        "id": "msg_011Ci83QdrUgmR47KzRDP2xi",
+        "object": "chat.completion.chunk",
+        "created": 1797544471,
+        "model": "claude-haiku-4-5-20251001",
+        "choices": [],
+        "usage": {
+          "prompt_tokens": 669,
+          "completion_tokens": 10,
+          "total_tokens": 679,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        }
+      }
+    ],
+    "result": {
+      "object": "chat.completion",
+      "usage": {
+        "prompt_tokens": 669,
+        "completion_tokens": 10,
+        "total_tokens": 679,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "id": "msg_011Ci83QdrUgmR47KzRDP2xi",
+      "choices": [
+        {
+          "message": {
+            "role": "assistant",
+            "content": "The paper kite is blue.",
+            "refusal": null,
+            "parsed": null
+          },
+          "finish_reason": "stop",
+          "index": 0,
+          "logprobs": null
+        }
+      ],
+      "created": 1797544471,
+      "model": "claude-haiku-4-5-20251001"
+    }
+  }
+]

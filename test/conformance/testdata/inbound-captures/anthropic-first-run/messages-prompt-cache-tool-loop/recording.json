@@ -1,0 +1,60 @@
+{
+  "api": "messages",
+  "mode": "direct",
+  "backend": {
+    "provider": "anthropic",
+    "model": "claude-haiku-4-5-20251001"
+  },
+  "sdk": {
+    "name": "@anthropic-ai/sdk",
+    "version": "1.14.0"
+  },
+  "tool": {
+    "name": "record-conformance",
+    "version": "2ed37b0e2e56944911b7b5c061804cc21879e3af"
+  },
+  "inputs": [
+    "input-1.sse",
+    "input-2.sse"
+  ],
+  "http": [
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream; charset=utf-8",
+        "anthropic-ratelimit-input-tokens-limit": "10000000",
+        "anthropic-ratelimit-input-tokens-remaining": "9995000",
+        "anthropic-ratelimit-input-tokens-reset": "2026-12-17T21:54:28Z",
+        "anthropic-ratelimit-output-tokens-limit": "2000000",
+        "anthropic-ratelimit-output-tokens-remaining": "2000000",
+        "anthropic-ratelimit-output-tokens-reset": "2026-12-17T21:54:28Z",
+        "anthropic-ratelimit-requests-limit": "20000",
+        "anthropic-ratelimit-requests-remaining": "19999",
+        "anthropic-ratelimit-requests-reset": "2026-12-17T21:54:28Z",
+        "anthropic-ratelimit-tokens-limit": "12000000",
+        "anthropic-ratelimit-tokens-remaining": "11995000",
+        "anthropic-ratelimit-tokens-reset": "2026-12-17T21:54:28Z",
+        "request-id": "req_011Ci83QLwEkqHeXRXNTK1nq"
+      }
+    },
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream; charset=utf-8",
+        "anthropic-ratelimit-input-tokens-limit": "10000000",
+        "anthropic-ratelimit-input-tokens-remaining": "9995000",
+        "anthropic-ratelimit-input-tokens-reset": "2026-12-17T21:54:29Z",
+        "anthropic-ratelimit-output-tokens-limit": "2000000",
+        "anthropic-ratelimit-output-tokens-remaining": "2000000",
+        "anthropic-ratelimit-output-tokens-reset": "2026-12-17T21:54:29Z",
+        "anthropic-ratelimit-requests-limit": "20000",
+        "anthropic-ratelimit-requests-remaining": "19999",
+        "anthropic-ratelimit-requests-reset": "2026-12-17T21:54:29Z",
+        "anthropic-ratelimit-tokens-limit": "12000000",
+        "anthropic-ratelimit-tokens-remaining": "11995000",
+        "anthropic-ratelimit-tokens-reset": "2026-12-17T21:54:29Z",
+        "request-id": "req_011Ci83QQwLwLdgaB4Z3D3CV"
+      }
+    }
+  ]
+}

@@ -133,7 +133,8 @@ async function main() {
     report.candidate.revision = (await command("git", ["rev-parse", "HEAD"], { cwd: repository })).trim();
     report.candidate.checkoutStatus = (await command("git", ["status", "--short"], { cwd: repository })).trim();
     if (inbound.length) {
-      const evidence = await runInbound(inbound, gateway, tools, controller.signal, save, record, protect);
+      const evidence = await runInbound(inbound, gateway, tools, controller.signal, save, record, protect,
+        scope(filter) === "filtered" ? undefined : root);
       report.rows = evidence.rows.map(row => rowResult(row, row));
       report.laneEvidence.inbound = evidence.metadata;
       report.errors.push(...evidence.errors.map(error => `inbound ${evidence.stage}: ${error}`));

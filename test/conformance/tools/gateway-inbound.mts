@@ -15,6 +15,7 @@ import { addRowErrors, invokeClient, measurePhase, runMatrix, type Execution, ty
 import { runChatExchanges, verifyChatReferenceVersion, type ChatCapture, type DriverInput } from "./gateway-chat-client.mts";
 import { replayAdapter, replayRequestErrors, replayStreamingErrors, startReplayServer, type ReplayServer, type ReplaySession } from "./replay.mts";
 import { firstEventLine } from "./gateway-driver-event.mts";
+import { runCapturedInbound } from "./gateway-captured-replay.mts";
 import { verifyMessagesReferenceVersion } from "./gateway-messages-client.mts";
 import { runMessagesExchanges } from "./gateway-messages-continuation.mts";
 import { checkMessagesCredential, checkMountedMessagesExchanges, checkMountedMessagesRequests, discoverMessagesCases, loadMessagesCase, loadMessagesExpectation,
@@ -154,6 +155,7 @@ function prepare(row: InboundRow) {
 export async function runInbound(
   rows: InboundRow[], gateway: string, tools: string, signal: AbortSignal,
   save: (path: string, value: unknown) => void, record: (row: Result) => void, protect: (secret: string) => void,
+  captureRoot?: string,
 ) {
   const binaries = mkdtempSync(join(tmpdir(), "gateway-inbound-"));
   protect(binaries);
@@ -194,6 +196,16 @@ export async function runInbound(
     });
     results = result.rows;
     errors.push(...result.errors);
+    if (captureRoot && !unavailable && !signal.aborted) {
+      try {
+        const captures = await runCapturedInbound(captureRoot, binaries, gateway, signal);
+        metadata.capturedReplay = captures;
+        for (const capture of captures) {
+          console.log(`${capture.outcome}: captured/${capture.case}${capture.issue ? ` (#${capture.issue})` : ""}`);
+          if (capture.error) errors.push(`captured/${capture.case}: ${capture.error}`);
+        }
+      } catch (error) { errors.push(`captured inbound: ${error}`); }
+    }
   } finally {
     try { rmSync(binaries, { recursive: true, force: true }); }
     catch (error) { errors.push(`build directory cleanup: ${error}`); }

@@ -1,0 +1,44 @@
+[
+  {
+    "request": {
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-version": "2026-10-21",
+        "content-type": "application/json"
+      },
+      "body": "{\"model\":\"claude-haiku-4-5-20251001\",\"max_tokens\":32,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAUElEQVR4nO3PsQkAAAzDsPz/dHpFliLwbFCaTBvvu94DAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPAAcuOzw4j9XSHcAAAAASUVORK5CYII=\"}},{\"type\":\"text\",\"text\":\"Name the two colors in the image, from left to right.\"}]}]}"
+    },
+    "status": 200,
+    "events": [],
+    "result": {
+      "model": "claude-haiku-4-5-20251001",
+      "id": "msg_011Ci83Qp4PUtn1bYfXqeN2o",
+      "type": "message",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "The two colors in the image, from left to right, are:\n\n1. **Red**\n2. **Blue**"
+        }
+      ],
+      "container": null,
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "stop_details": null,
+      "usage": {
+        "input_tokens": 33,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 0
+        },
+        "output_tokens": 29,
+        "service_tier": "standard",
+        "inference_geo": "not_available",
+        "speed": "standard"
+      },
+      "diagnostics": null
+    }
+  }
+]

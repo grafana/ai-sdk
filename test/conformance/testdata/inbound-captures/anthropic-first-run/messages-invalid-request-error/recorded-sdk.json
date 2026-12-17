@@ -1,0 +1,26 @@
+[
+  {
+    "request": {
+      "path": "/v1/messages",
+      "headers": {
+        "anthropic-version": "2026-10-21",
+        "content-type": "application/json"
+      },
+      "body": "{\"model\":\"claude-haiku-4-5-20251001\",\"max_tokens\":16,\"messages\":[]}"
+    },
+    "status": 400,
+    "events": [],
+    "error": {
+      "name": "BadRequestError",
+      "status": 400,
+      "body": {
+        "type": "error",
+        "error": {
+          "type": "invalid_request_error",
+          "message": "messages: at least one message is required"
+        },
+        "request_id": "req_011Ci83QnSfCNWF8bdAp3Gr4"
+      }
+    }
+  }
+]

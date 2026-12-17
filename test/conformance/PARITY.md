@@ -49,6 +49,7 @@ Other records have their own homes:
 | Gateway provider conformance matrix | Conformance harness | mixed | `mise run test-conformance-gateway`, [gateway matrix guide](README.md#gateway-compatibility-matrix-required-for-merging) |
 | Mounted inbound Chat Completions | Conformance harness | recorded matching-dialect SDK differential and incremental delivery; not upstream UI parity | [Official SDK rows on the platform test host](README.md#recorded-mounted-chat-conformance) |
 | Mounted inbound Anthropic Messages | Conformance harness | recorded matching-dialect text, unary history, stop reasons, client-tool continuations, and incremental delivery; not upstream UI parity | [Official SDK and mounted replay](README.md#recorded-mounted-messages-conformance) |
+| Enrolled inbound captures | Conformance harness | mixed: verified native Anthropic evidence, translated Chat and Responses assertions, and named Messages gaps | [Captured replay in the mounted lane](README.md#replay-enrolled-captures) |
 | Gateway native Chat adapter | Go extension | mixed | `ai-gateway/openai/chatcompletions`, `ai-gateway/test/openai-chat-completions-adapter` (official clients; synthetic native backends, not UI conformance) |
 | Baseline and fixture inventory | Conformance harness | automated | `mise run validate-parity-baseline`, `mise run parity-coverage` |
 | Published module dependencies | Conformance harness | automated | `mise run verify-module-requirements`, post-publication verification in `scripts/release_consumer.py` |
