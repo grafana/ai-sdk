@@ -16,9 +16,10 @@ import (
 
 // Input supplies one fixture-derived request to the official SDK.
 type Input struct {
-	BaseURL string          `json:"baseURL"`
-	Token   string          `json:"token"`
-	Request json.RawMessage `json:"request"`
+	BaseURL      string          `json:"baseURL"`
+	Token        string          `json:"token"`
+	Request      json.RawMessage `json:"request"`
+	OnFirstEvent func()          `json:"-"`
 }
 
 const (
@@ -201,6 +202,10 @@ func Run(ctx context.Context, in Input) (any, error) {
 	var msg anthropic.Message
 	stops := 0
 	for stream.Next() {
+		if in.OnFirstEvent != nil {
+			in.OnFirstEvent()
+			in.OnFirstEvent = nil
+		}
 		e := stream.Current()
 		seen := event{Type: e.Type}
 		switch e.Type {

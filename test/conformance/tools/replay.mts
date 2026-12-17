@@ -5,6 +5,7 @@ import { loadConfig, normalizeRequestSnapshot, type RequestSnapshot, type TestCa
 import { replayBedrockFixture } from "./bedrock-framing.mts";
 import { isStreamingInput } from "./fixture-inventory.mts";
 import { sseFixtureResponse } from "./sse-fixture.mts";
+import { replayHTTPResponse, writeSSE, type ReplayHTTP } from "./replay-response.mts";
 
 export function replayAdapter(provider: string) {
   switch (provider) {
@@ -28,12 +29,26 @@ export function fixtureResponse(fixture: Buffer, provider: string, path: string)
 export interface ReplayFixture {
   responses: Buffer[];
   unary: boolean;
+  http?: (ReplayHTTP | null)[];
+}
+
+interface StreamObservation {
+  exchange: number;
+  clientEventBeforeEnd: boolean;
+  error?: string;
 }
 
 export interface ReplaySession {
   requestCount: number;
   requests: Array<RequestSnapshot & { bodyJSON: string }>;
   errors: string[];
+  streaming?: StreamObservation[];
+  reportClientEvent?: (exchange: number) => boolean;
+}
+
+export function replayStreamingErrors(session: ReplaySession | undefined): string[] {
+  return session?.streaming?.flatMap(stream => stream.clientEventBeforeEnd ? [] :
+    [`exchange ${stream.exchange}: ${stream.error ?? "no SDK event before the native SSE response finished"}`]) ?? [];
 }
 
 export function replayRequestErrors(session: ReplaySession): string[] {
@@ -80,7 +95,15 @@ export function loadReplayFixture(tc: TestCase): ReplayFixture {
 
 export async function startReplayServer(provider: string, host = "127.0.0.1", checkRequest?: (request: IncomingMessage, body: Buffer) => void) {
   const adapter = replayAdapter(provider);
-  let active: { fixture: ReplayFixture; index: number; session: ReplaySession; pending?: IncomingMessage } | undefined;
+  let active: {
+    fixture: ReplayFixture;
+    http: ReturnType<typeof replayHTTPResponse>[];
+    index: number;
+    session: ReplaySession;
+    pending?: IncomingMessage;
+    firstEventTimeoutMs?: number;
+    held: Map<number, (error?: string) => boolean>;
+  } | undefined;
   let previous = "no row";
   let closing: Promise<void> | undefined;
   const stray: string[] = [];
@@ -128,12 +151,42 @@ export async function startReplayServer(provider: string, host = "127.0.0.1", ch
         res.writeHead(500).end("No more fixtures");
         return;
       }
-      current.index++;
-      res.writeHead(200, {
-        "Content-Type": current.fixture.unary ? "application/json" : adapter.framing === "bedrock" ? "application/vnd.amazon.eventstream" : "text/event-stream",
-        "Cache-Control": "no-cache",
+      const { status, headers, stream } = current.http[current.index++];
+      res.writeHead(status, headers);
+      if (!stream || adapter.framing !== "sse") {
+        res.end(response);
+        return;
+      }
+      const timeout = current.firstEventTimeoutMs;
+      if (timeout === undefined || !current.session.streaming) {
+        writeSSE(res, response);
+        return;
+      }
+      const observation: StreamObservation = { exchange: current.index, clientEventBeforeEnd: false };
+      current.session.streaming.push(observation);
+      const started = writeSSE(res, response, resume => {
+        const settle = (error?: string) => {
+          if (!current.held.delete(observation.exchange)) return false;
+          clearTimeout(timer);
+          res.removeListener("close", onClose);
+          if (error || res.destroyed || res.writableEnded) {
+            observation.error = error ?? "native SSE response closed before the SDK observed an event";
+            res.destroy();
+            return false;
+          }
+          observation.clientEventBeforeEnd = true;
+          resume();
+          return true;
+        };
+        const onClose = () => settle("native SSE response disconnected before the SDK observed an event");
+        const timer = setTimeout(() => settle(`no SDK event within ${timeout} ms while the native SSE response was held open`), timeout);
+        current.held.set(observation.exchange, settle);
+        res.once("close", onClose);
       });
-      res.end(response);
+      if (!started) {
+        observation.error = "native SSE fixture contains no complete data event to hold";
+        res.destroy();
+      }
     });
   });
   server.requestTimeout = 10_000;
@@ -145,8 +198,9 @@ export async function startReplayServer(provider: string, host = "127.0.0.1", ch
   if (!address || typeof address === "string") throw new Error("missing replay listener address");
   const deactivate = () => {
     if (!active) return;
-    const { fixture, index, pending, session } = active;
+    const { fixture, index, pending, session, held } = active;
     active = undefined;
+    for (const settle of held.values()) settle("replay closed before the SDK observed a stream event");
     if (pending) session.errors.push(`${provider} replay had an incomplete request for ${previous}`);
     if (index !== fixture.responses.length) {
       session.errors.push(`${provider} replay consumed ${index} of ${fixture.responses.length} inputs for ${previous}`);
@@ -154,11 +208,19 @@ export async function startReplayServer(provider: string, host = "127.0.0.1", ch
   };
   return {
     url: `http://${host}:${address.port}`, stray,
-    activate(row: string, fixture: ReplayFixture): ReplaySession {
+    activate(row: string, fixture: ReplayFixture, firstEventTimeoutMs?: number): ReplaySession {
       if (closing) throw new Error(`${provider} replay is closed`);
       if (active) throw new Error(`${provider} replay is already serving ${previous}`);
+      if (firstEventTimeoutMs !== undefined && adapter.framing !== "sse") throw new Error(`${provider} replay cannot hold a non-SSE stream`);
+      if (fixture.http && fixture.http.length !== fixture.responses.length) throw new Error("replay HTTP metadata must match the input count");
+      const http = fixture.responses.map((_, i) => replayHTTPResponse(fixture.http?.[i], fixture.unary, adapter.framing));
+      const held = new Map<number, (error?: string) => boolean>();
       const session: ReplaySession = { requestCount: 0, requests: [], errors: [] };
-      active = { fixture, index: 0, session };
+      if (firstEventTimeoutMs !== undefined) {
+        session.streaming = [];
+        session.reportClientEvent = exchange => held.get(exchange)?.() ?? false;
+      }
+      active = { fixture, http, index: 0, session, firstEventTimeoutMs, held };
       previous = row;
       return session;
     },

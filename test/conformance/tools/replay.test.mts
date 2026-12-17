@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fixtureResponse, loadReplayFixture, replayInputFiles, replayRequestErrors, startReplay, startReplayServer } from "./replay.mts";
+import { captureChat } from "./gateway-chat-client.mts";
+import { fixtureResponse, loadReplayFixture, replayInputFiles, replayRequestErrors, replayStreamingErrors, startReplay, startReplayServer } from "./replay.mts";
 
 test("replay isolates multi-step attempts and captures extra requests", async () => {
   const dir = mkdtempSync(join(tmpdir(), "replay-unit-"));
@@ -155,6 +156,99 @@ test("shared replay serves only the active row and reports requests outside it",
     await server.close();
     for (const path of [first.dir, second.dir]) rmSync(path, { recursive: true, force: true });
   }
+});
+
+test("synthetic replay preserves declared HTTP status, body and allowlisted headers", async t => {
+  const replay = await startReplayServer("openai");
+  t.after(replay.close);
+  const body = Buffer.from('{"error":{"message":"synthetic quota failure"}}\n');
+  const session = replay.activate("synthetic quota", { unary: false, responses: [body], http: [{ status: 429, headers: {
+    "Content-Type": "application/json; charset=utf-8", "Retry-After": "17", "X-Request-ID": "req_test",
+    "X-RateLimit-Remaining-Requests": "0", "Anthropic-RateLimit-Tokens-Reset": "2026-01-01T00:00:00Z",
+    "Set-Cookie": "should-not-replay", "Authorization": "should-not-replay", "Content-Length": "2",
+  } }] }, 1_000);
+  const response = await fetch(replay.url, { method: "POST", body: "{}" });
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get("content-type"), "application/json; charset=utf-8");
+  assert.equal(response.headers.get("retry-after"), "17");
+  assert.equal(response.headers.get("x-request-id"), "req_test");
+  assert.equal(response.headers.get("x-ratelimit-remaining-requests"), "0");
+  assert.equal(response.headers.get("anthropic-ratelimit-tokens-reset"), "2026-01-01T00:00:00Z");
+  assert.equal(response.headers.get("set-cookie"), null);
+  assert.equal(response.headers.get("authorization"), null);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), body);
+  assert.deepEqual(session.streaming, []);
+  replay.deactivate();
+  assert.deepEqual(replayRequestErrors(session), []);
+});
+
+test("synthetic SSE replay holds each exchange after its first data event without altering bytes", { timeout: 5_000 }, async t => {
+  const replay = await startReplayServer("openai");
+  t.after(replay.close);
+  const first = Buffer.from('\ufeff: synthetic comment\r\n\r\nid: 1\r\ndata: {\r\ndata: "text":"é"}\r\n\r\n');
+  const rest = Buffer.from('data: {"type":"error"}\n\ndata: [DONE]\r\r');
+  const responseBytes = Buffer.concat([first, rest]);
+  const session = replay.activate("synthetic streaming", { unary: false, responses: [responseBytes, responseBytes] }, 2_000);
+  for (const exchange of [1, 2]) {
+    const response = await fetch(replay.url, { method: "POST", body: "{}" });
+    assert.equal(response.status, 200);
+    const reader = response.body!.getReader();
+    let received = Buffer.alloc(0);
+    do {
+      const { value, done } = await reader.read();
+      assert.ok(!done);
+      received = Buffer.concat([received, value]);
+    } while (received.length < first.length);
+    assert.deepEqual(received, first);
+    assert.equal(session.reportClientEvent?.(exchange + 1), false);
+    assert.equal(session.reportClientEvent?.(exchange), true);
+    assert.equal(session.reportClientEvent?.(exchange), false);
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      received = Buffer.concat([received, value]);
+    }
+    assert.deepEqual(received, responseBytes);
+  }
+  replay.deactivate();
+  assert.deepEqual(replayStreamingErrors(session), []);
+  assert.deepEqual(replayRequestErrors(session), []);
+});
+
+test("synthetic whole-response buffering fails the first-event gate", { timeout: 5_000 }, async t => {
+  const replay = await startReplayServer("openai");
+  t.after(replay.close);
+  const first = Buffer.from('data: {"id":"test","model":"test","created":1,"choices":[{"index":0,"delta":{"role":"assistant"}}]}\n\n');
+  const session = replay.activate("synthetic buffering control", { unary: false, responses: [Buffer.concat([first, Buffer.from('data: [DONE]\n\n')])] }, 1_000);
+  const upstreamChunks: Buffer[] = [];
+  const proxy = createServer(async (req, res) => {
+    req.resume();
+    try {
+      const upstream = await fetch(replay.url, { method: "POST", body: "{}" });
+      for await (const chunk of upstream.body!) upstreamChunks.push(Buffer.from(chunk));
+      res.writeHead(upstream.status, { "content-type": "text/event-stream" }).end(Buffer.concat(upstreamChunks));
+    } catch {
+      res.writeHead(502).end();
+    }
+  });
+  t.after(() => new Promise<void>(resolve => proxy.close(() => resolve())));
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  const address = proxy.address();
+  assert.ok(address && typeof address !== "string");
+  let delivered = false;
+  const capture = await captureChat({ baseURL: `http://127.0.0.1:${address.port}/v1/`, token: "test",
+    request: { model: "test", messages: [{ role: "user", content: "test" }], stream: true } }, t.signal, () => {
+    delivered = true;
+    session.reportClientEvent?.(1);
+  });
+  assert.deepEqual(Buffer.concat(upstreamChunks), first);
+  assert.equal(delivered, false);
+  assert.equal(capture.completed, false);
+  assert.match(replayStreamingErrors(session).join(), /exchange 1: no SDK event within 1000 ms while the native SSE response was held open/);
+  assert.equal(session.reportClientEvent?.(1), false);
+  replay.deactivate();
+  assert.deepEqual(replayRequestErrors(session), []);
 });
 
 test("replay inputs fail closed on mixed layouts and numbering gaps", () => {

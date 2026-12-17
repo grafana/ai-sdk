@@ -11,6 +11,7 @@ export interface MessagesDriverInput {
   baseURL: string;
   token: string;
   request: Record<string, unknown>;
+  reportFirstEvent?: boolean;
 }
 
 const timeoutMs = 15_000;
@@ -138,7 +139,7 @@ function messagesFailure(error: unknown, signal: AbortSignal, deadline: AbortSig
   return { kind: "protocol" as const };
 }
 
-export async function captureMessages({ baseURL, token, request }: MessagesDriverInput, signal: AbortSignal) {
+export async function captureMessages({ baseURL, token, request }: MessagesDriverInput, signal: AbortSignal, firstEvent?: () => void) {
   const loopbackError = "Messages SDK requires a loopback recording or replay endpoint";
   assert.ok(typeof baseURL === "string" && URL.canParse(baseURL) && !/[?#]/.test(baseURL), loopbackError);
   const endpoint = new URL(baseURL);
@@ -184,7 +185,11 @@ export async function captureMessages({ baseURL, token, request }: MessagesDrive
       return { completed: true, requests, message: project(message), events };
     }
     const sdk = client.messages.stream({ ...params, stream: true }, { signal: invocation });
-    for await (const event of sdk) events.push(observe(event));
+    for await (const event of sdk) {
+      firstEvent?.();
+      firstEvent = undefined;
+      events.push(observe(event));
+    }
     const message = await sdk.finalMessage();
     invocation.throwIfAborted();
     const completed = events.at(-1)?.type === "message_stop" && events.filter(event => event.type === "message_stop").length === 1;
