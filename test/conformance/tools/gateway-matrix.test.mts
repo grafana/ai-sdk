@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
 import { test } from "node:test";
 import { runProviderWire } from "./gateway.mts";
-import { addRowErrors, discoverMatrix, invokeClient, parseComparisonErrors, reconcile, rowID, runMatrix, type RowResult, type Stage } from "./gateway-matrix.mts";
+import { addRowErrors, discoverMatrix, invokeClient, parseComparisonErrors, reconcile, rowID, runMatrix, type RowResult, type RowTimings, type Stage } from "./gateway-matrix.mts";
 import { command } from "./gateway-runtime.mts";
 
 test("matrix discovers all providers and categories without a capabilities list", () => {
@@ -122,6 +123,25 @@ test("the selected runner retains row identity and only the inner client spawn c
   assert.match(results[2].errors.join(), /ENOENT/);
   assert.match(results[3].errors.join(), /exited 7/);
   assert.match(results[4].errors.join(), /canceled before invocation/);
+});
+
+test("a spawned SDK child still has a duration if canceled before settling", async t => {
+  const execution = { invoked: false };
+  const timings: RowTimings = {};
+  const controller = new AbortController();
+  const clock = t.mock.method(performance, "now", () => {
+    assert.equal(execution.invoked, true);
+    if (!controller.signal.aborted) {
+      controller.abort();
+      return 0;
+    }
+    return 9;
+  });
+  await assert.rejects(invokeClient(execution, process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    signal: controller.signal, timings,
+  }), /command canceled/);
+  assert.equal(clock.mock.callCount(), 2);
+  assert.deepEqual(timings, { sdkChildMs: 9 });
 });
 
 test("evidence failures cannot leave a passing row or skip inventory accounting", async () => {
