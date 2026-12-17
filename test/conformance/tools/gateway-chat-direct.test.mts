@@ -5,14 +5,14 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { checkBackendBearer, discoverChatCases, loadChatCase, loadChatExpectation } from "./gateway-inbound-scenarios.mts";
-import { captureInboundDriver, checkInboundRequests } from "./gateway-inbound.mts";
+import { buildInboundGoDriver, captureInboundDriver, checkInboundRequests } from "./gateway-inbound.mts";
 import { chatSchemaErrors } from "./gateway-chat-schema.mts";
 import { runChatExchanges, type ChatCapture } from "./gateway-chat-client.mts";
 import type { Result } from "./gateway-conformance-report.mts";
-import { command } from "./gateway-runtime.mts";
 import { startReplayServer } from "./replay.mts";
 
 const root = resolve(import.meta.dirname, "..");
+const gateway = resolve(root, "../../ai-gateway");
 const version = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).dependencies.openai;
 
 test("official Chat driver evidence against direct replay", async t => {
@@ -20,9 +20,7 @@ test("official Chat driver evidence against direct replay", async t => {
   const driver = join(directory, "sdk-driver");
   const token = "direct-backend-key";
   try {
-    await command("go", ["build", "-mod=readonly", "-o", driver, "./test/conformance-driver"], {
-      cwd: resolve(root, "../../ai-gateway"), signal: t.signal, timeout: 180_000,
-    });
+    await buildInboundGoDriver(gateway, driver, t.signal);
     const signal = AbortSignal.any([t.signal, AbortSignal.timeout(90_000)]);
     const cases = discoverChatCases(join(root, "testdata/inbound"));
     for (const tc of cases) {

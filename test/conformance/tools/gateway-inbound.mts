@@ -39,6 +39,14 @@ export interface InboundRow extends Identity {
   referenceVersion: string;
 }
 
+export const inboundGoPrerequisiteTimeoutMs = 180_000;
+
+export function buildInboundGoDriver(gateway: string, file: string, signal: AbortSignal) {
+  return command("go", ["build", "-mod=readonly", "-o", file, "./test/conformance-driver"], {
+    cwd: gateway, signal, timeout: inboundGoPrerequisiteTimeoutMs,
+  });
+}
+
 export async function captureInboundDriver(
   row: Pick<Execution<string>, "invoked">,
   file: string, args: string[], { firstEvent, ...options }: Omit<NonNullable<Parameters<typeof invokeClient>[3]>, "onStdout"> & { firstEvent?: () => void } = {},
@@ -182,7 +190,7 @@ export async function runInbound(
     const needsGo = rows.some(row => row.driver.endsWith("-go"));
     if (needsGo) {
       const driverStarted = performance.now();
-      await command("go", ["build", "-mod=readonly", "-o", driverFile, "./test/conformance-driver"], { cwd: gateway, signal, timeout: 180_000 });
+      await buildInboundGoDriver(gateway, driverFile, signal);
       metadata.goDriverBuildMs = performance.now() - driverStarted;
     }
     const buildInfo = async (name: string) => buildModuleEvidence(await command("go", ["version", "-m", join(binaries, name)], { signal }));
