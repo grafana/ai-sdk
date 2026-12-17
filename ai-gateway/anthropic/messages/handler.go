@@ -11,6 +11,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"unicode/utf8"
 
 	aisdk "github.com/grafana/ai-sdk"
@@ -59,6 +60,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		WriteError(w, 400)
 		return
 	}
+	stopSequences := slices.Clone(in.Stop)
 	call, err := h.runtime.Call(req.Context(), in.Model, options, execution.WithTranslator(messagesTranslator(in)))
 	if err != nil {
 		if errors.Is(req.Context().Err(), context.Canceled) {
@@ -70,7 +72,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	defer call.Close()
 	if in.Stream {
-		h.serveStream(req.Context(), w, call)
+		h.serveStream(req.Context(), w, call, stopSequences)
 		return
 	}
 	result, err := call.Generate()
@@ -86,6 +88,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		WriteError(w, 502)
 		return
 	}
+	out.StopSequence = matchedStopSequence(*out.StopReason, result.ProviderMetadata, stopSequences)
 	encoded, err := json.Marshal(out)
 	if err != nil {
 		WriteError(w, 502)
@@ -170,6 +173,22 @@ func mapGenerate(result *provider.GenerateResult, model string) (messageResponse
 	out := messageResponse{ID: id, Type: envelopeMessage, Role: provider.RoleAssistant, Model: model, Content: content, StopReason: &reason}
 	out.Usage.update(result.Usage)
 	return out, true
+}
+
+func matchedStopSequence(reason stopReasonType, metadata provider.ProviderMetadata, requested []string) *string {
+	if reason != stopReasonStopSequence || len(requested) == 0 {
+		return nil
+	}
+	for _, namespace := range []string{"anthropic", "amazonBedrock"} {
+		var details struct {
+			StopSequence *string `json:"stopSequence"`
+		}
+		if raw := metadata[namespace]; len(raw) > 0 && json.Unmarshal(raw, &details) == nil &&
+			details.StopSequence != nil && slices.Contains(requested, *details.StopSequence) {
+			return details.StopSequence
+		}
+	}
+	return nil
 }
 
 func stopReason(reason provider.FinishReason) (stopReasonType, bool) {

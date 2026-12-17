@@ -37,15 +37,16 @@ type toolBlock struct {
 }
 
 type streamState struct {
-	events    eventWriter
-	model     string
-	id        string
-	usage     usage
-	started   bool
-	next      int
-	textIndex int
-	textOpen  bool
-	tools     map[string]*toolBlock
+	events         eventWriter
+	model          string
+	id             string
+	usage          usage
+	finishMetadata provider.ProviderMetadata
+	started        bool
+	next           int
+	textIndex      int
+	textOpen       bool
+	tools          map[string]*toolBlock
 }
 
 func (s *streamState) start() {
@@ -150,6 +151,7 @@ func (s *streamState) consume(part provider.StreamPart, finish *provider.FinishR
 			s.closeTool(tool)
 		}
 	case provider.PartFinish:
+		s.finishMetadata = part.ProviderMetadata
 		if part.FinishReason != nil {
 			*finish = *part.FinishReason
 		}
@@ -162,7 +164,7 @@ func (s *streamState) consume(part provider.StreamPart, finish *provider.FinishR
 	return true
 }
 
-func (h *handler) serveStream(ctx context.Context, w http.ResponseWriter, call *execution.Call) {
+func (h *handler) serveStream(ctx context.Context, w http.ResponseWriter, call *execution.Call, stopSequences []string) {
 	stream, err := call.Stream(execution.WithInterruptedBlocks())
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
@@ -224,6 +226,8 @@ func (h *handler) serveStream(ctx context.Context, w http.ResponseWriter, call *
 	}
 	state.start()
 	state.closeText()
-	state.events.event(eventMessageDelta, map[string]any{"type": eventMessageDelta, "delta": map[string]any{"stop_reason": reason, "stop_sequence": nil}, "usage": state.usage})
+	state.events.event(eventMessageDelta, map[string]any{"type": eventMessageDelta, "delta": map[string]any{
+		"stop_reason": reason, "stop_sequence": matchedStopSequence(reason, state.finishMetadata, stopSequences),
+	}, "usage": state.usage})
 	state.events.event(eventMessageStop, map[string]any{"type": eventMessageStop})
 }
