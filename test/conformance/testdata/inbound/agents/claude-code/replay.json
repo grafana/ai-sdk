@@ -1,0 +1,71 @@
+[
+  {
+    "name": "catalog-discovery",
+    "exchange": 1
+  },
+  {
+    "name": "read-tool-with-thinking",
+    "exchange": 2,
+    "expectedFailure": {
+      "issues": [
+        1302,
+        1305,
+        1310,
+        1335,
+        1336
+      ],
+      "differences": [
+        "response.blocks.0.id",
+        "response.blocks.0.input",
+        "response.blocks.0.name",
+        "response.blocks.0.signature",
+        "response.blocks.0.thinking",
+        "response.blocks.0.type",
+        "response.blocks.1",
+        "response.usage.cache_creation",
+        "response.usage.inference_geo",
+        "response.usage.output_tokens_details",
+        "response.usage.service_tier",
+        "response.usage.speed",
+        "native-request.context_management",
+        "native-request.messages.0.content.4.cache_control",
+        "native-request.system.1.cache_control",
+        "native-request.system.2.cache_control",
+        "native-request.thinking",
+        "native-request.tools.0.eager_input_streaming"
+      ]
+    }
+  },
+  {
+    "name": "signed-thinking-tool-continuation",
+    "exchange": 3,
+    "expectedFailure": {
+      "issues": [
+        1302,
+        1305,
+        1310,
+        1335,
+        1336
+      ],
+      "differences": [
+        "response.usage.cache_creation",
+        "response.usage.inference_geo",
+        "response.usage.service_tier",
+        "response.usage.speed",
+        "native-request.context_management",
+        "native-request.messages.1.content.0.id",
+        "native-request.messages.1.content.0.input",
+        "native-request.messages.1.content.0.name",
+        "native-request.messages.1.content.0.signature",
+        "native-request.messages.1.content.0.thinking",
+        "native-request.messages.1.content.0.type",
+        "native-request.messages.1.content.1",
+        "native-request.messages.2.content.0.cache_control",
+        "native-request.system.1.cache_control",
+        "native-request.system.2.cache_control",
+        "native-request.thinking",
+        "native-request.tools.0.eager_input_streaming"
+      ]
+    }
+  }
+]

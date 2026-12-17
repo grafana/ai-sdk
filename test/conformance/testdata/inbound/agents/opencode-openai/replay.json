@@ -1,0 +1,26 @@
+[
+  {
+    "name": "read-tool",
+    "exchange": 1
+  },
+  {
+    "name": "small-model-title-not-found",
+    "exchange": 2,
+    "expectedFailure": {
+      "issues": [
+        1307
+      ],
+      "differences": [
+        "status:404->424"
+      ]
+    }
+  },
+  {
+    "name": "fallback-title",
+    "exchange": 3
+  },
+  {
+    "name": "read-continuation",
+    "exchange": 4
+  }
+]

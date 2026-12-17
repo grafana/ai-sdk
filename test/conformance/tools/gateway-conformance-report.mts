@@ -10,6 +10,7 @@ export interface Identity {
   nativeBackend: string;
   host: "grafana-container" | "platform-test-host";
   source: "upstream" | "recorded" | "synthetic";
+  expectedFailures?: { name: string; issues: number[] }[];
 }
 
 export interface Result extends Identity {
@@ -41,8 +42,9 @@ export function rowResult(identity: Identity, execution: Execution<string>) {
   return result;
 }
 
-export function identityOnly({ id, lane, scenario, client, clientVersion, inboundAPI, nativeBackend, host, source }: Identity): Identity {
-  return { id, lane, scenario, client, clientVersion, inboundAPI, nativeBackend, host, source };
+export function identityOnly({ id, lane, scenario, client, clientVersion, inboundAPI, nativeBackend, host, source, expectedFailures }: Identity): Identity {
+  return { id, lane, scenario, client, clientVersion, inboundAPI, nativeBackend, host, source,
+    ...(expectedFailures?.length ? { expectedFailures } : {}) };
 }
 
 export function scope(filter: Selection) {

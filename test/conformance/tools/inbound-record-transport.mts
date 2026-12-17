@@ -7,13 +7,13 @@ import { checkSDKResult, requestPath } from "./inbound-record-sdk.mts";
 import { checkBedrockRequest } from "./gateway-native-replay.mts";
 import { replayHeaderAllowed } from "./replay-response.mts";
 
-const responseLimit = 2 * 1024 * 1024;
+export const responseLimit = 2 * 1024 * 1024;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const codec = new EventStreamCodec(bytes => utf8.decode(bytes), text => new TextEncoder().encode(text));
 const agent = new Agent({ keepAlive: false, rejectUnauthorized: true, proxyEnv: {
   HTTPS_PROXY: process.env.HTTPS_PROXY, https_proxy: process.env.https_proxy, NO_PROXY: process.env.NO_PROXY, no_proxy: process.env.no_proxy,
 } });
-const requestHeaders = new Set(["content-type", "anthropic-version", "anthropic-beta", "x-amz-content-sha256", "x-amz-target"]);
+export const requestHeaders = new Set(["content-type", "anthropic-version", "anthropic-beta", "x-amz-content-sha256", "x-amz-target"]);
 
 export function nativeHost(c: RecordingCase) {
   switch (c.backend.provider) {
@@ -69,7 +69,7 @@ export async function withRecordingEndpoint<T>(close: () => Promise<void>, run: 
   }
 }
 
-async function readBytes(message: IncomingMessage, limit: number) {
+export async function readBytes(message: IncomingMessage, limit: number) {
   const chunks: Buffer[] = [];
   let length = 0;
   for await (const chunk of message) {
@@ -125,7 +125,7 @@ function endToEnd(headers: IncomingHttpHeaders) {
   return rest;
 }
 
-function selectHeaders(headers: IncomingHttpHeaders, allow: (key: string) => boolean) {
+export function selectHeaders(headers: IncomingHttpHeaders, allow: (key: string) => boolean) {
   return Object.fromEntries(Object.entries(headers).filter(([key, value]) => allow(key) && typeof value === "string")) as Record<string, string>;
 }
 
@@ -140,34 +140,43 @@ export function screenExchange(c: RecordingCase, { bytes, framing, http, request
   screenPublic({ request }, secrets, "request");
   screenPublic({ http }, secrets, "response");
   const api = nativeAPI(c);
-  if (framing === "eventstream") {
-    let terminal: string | undefined;
-    let index = 0;
-    for (let offset = 0; offset < bytes.length;) {
-      check(bytes.length - offset >= 16, "incomplete Bedrock frame");
-      const length = bytes.readUInt32BE(offset);
-      check(length >= 16 && length <= bytes.length - offset, "invalid Bedrock frame length");
-      const frame = codec.decode(bytes.subarray(offset, offset += length));
-      const path = `$.frames[${index++}]`;
-      screenPublic(frame.headers, secrets, "response", `${path}.headers`);
-      screenPublic(JSON.parse(utf8.decode(frame.body)), secrets, "response", `${path}.body`);
-      const name = frame.headers[":event-type"]?.value;
-      const kind = frame.headers[":message-type"]?.value;
-      if (name === "metadata" && terminal === "messageStop") continue;
-      check(!terminal, "Bedrock stream continued after its terminal event");
-      const exception = frame.headers[":exception-type"];
-      if (kind === "exception" && exception?.type === "string" && exception.value.trim()) terminal = "error";
-      else if (kind === "event" && name === "messageStop") terminal = name;
-    }
-    screenPublic(bytes.toString("latin1"), secrets, "response", "$.body");
-    check(terminal === (streamError ? "error" : "messageStop"), "Bedrock stream lacks the declared terminal event");
+  if (framing !== "eventstream") {
+    screenHTTPBody(api, framing, http.status, bytes, streamError, secrets, true);
+    return;
+  }
+  let terminal: string | undefined;
+  let index = 0;
+  for (let offset = 0; offset < bytes.length;) {
+    check(bytes.length - offset >= 16, "incomplete Bedrock frame");
+    const length = bytes.readUInt32BE(offset);
+    check(length >= 16 && length <= bytes.length - offset, "invalid Bedrock frame length");
+    const frame = codec.decode(bytes.subarray(offset, offset += length));
+    const path = `$.frames[${index++}]`;
+    screenPublic(frame.headers, secrets, "response", `${path}.headers`);
+    screenPublic(JSON.parse(utf8.decode(frame.body)), secrets, "response", `${path}.body`);
+    const name = frame.headers[":event-type"]?.value;
+    const kind = frame.headers[":message-type"]?.value;
+    if (name === "metadata" && terminal === "messageStop") continue;
+    check(!terminal, "Bedrock stream continued after its terminal event");
+    const exception = frame.headers[":exception-type"];
+    if (kind === "exception" && exception?.type === "string" && exception.value.trim()) terminal = "error";
+    else if (kind === "event" && name === "messageStop") terminal = name;
+  }
+  screenPublic(bytes.toString("latin1"), secrets, "response", "$.body");
+  check(terminal === (streamError ? "error" : "messageStop"), "Bedrock stream lacks the declared terminal event");
+}
+
+export function screenHTTPBody(api: "chat" | "messages" | "responses" | "bedrock", framing: "json" | "sse" | "empty", status: number,
+  bytes: Buffer, streamError: boolean, secrets: Set<string>, sdkResult: boolean) {
+  if (framing === "empty") {
+    check(bytes.length === 0, "unexpected body on bodyless response");
     return;
   }
   const text = utf8.decode(bytes);
   if (framing === "json") {
     screenPublic(text, secrets, "response", "$.body");
     const body = JSON.parse(text);
-    if (http.status === 200) checkSDKResult(api, body);
+    if (sdkResult && status === 200) checkSDKResult(api, body);
     return;
   }
   const blocks = text.replace(/\r\n?/g, "\n").split("\n\n");
@@ -288,10 +297,12 @@ export function startTap(c: RecordingCase, target: URL, token: string, credentia
   };
 }
 
-function send(target: URL, path: string, headers: IncomingHttpHeaders, bytes: Buffer, signal: AbortSignal) {
+export type HTTPMethod = "GET" | "HEAD" | "POST";
+
+export function send(target: URL, path: string, headers: IncomingHttpHeaders, bytes: Buffer, signal: AbortSignal, method: HTTPMethod = "POST") {
   return new Promise<IncomingMessage>((resolve, reject) => {
     const tls = target.protocol === "https:";
-    const request = (tls ? httpsRequest : httpRequest)(target, { path, method: "POST", headers, signal, agent: tls ? agent : false }, resolve);
+    const request = (tls ? httpsRequest : httpRequest)(target, { path, method, headers, signal, agent: tls ? agent : false }, resolve);
     request.once("error", reject);
     request.end(bytes);
   });

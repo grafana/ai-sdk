@@ -1,0 +1,47 @@
+{
+  "agent": "opencode",
+  "version": "2.5.1",
+  "source": "openrouter.ai",
+  "api": "chat",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "small": "deepseek/deepseek-v4.1-flash",
+  "artifact": {
+    "platform": "linux/arm64",
+    "sha256": "4b96d3cd2390ee0479eb9214510a3885b144f7d61f25cbfe913afa12bb58efd3"
+  },
+  "recorderRevision": "4cd5b67f48a7d903ec7eb71b934002c0e7e87269",
+  "planSHA256": "3e6f71eb8c08b2fd5ef465cb1a0378864d571d4d76d6a57c15dcbe9d54a952e4",
+  "observation": {
+    "exit": 0,
+    "marker": true,
+    "requests": 3
+  },
+  "inputs": [
+    "input-1.sse",
+    "input-2.sse",
+    "input-3.sse"
+  ],
+  "http": [
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "outputTokenCap": 4096
+    },
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "outputTokenCap": null
+    },
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "outputTokenCap": 4096
+    }
+  ]
+}

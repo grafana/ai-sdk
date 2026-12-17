@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -19,16 +19,25 @@ import { verifyMessagesReferenceVersion } from "./gateway-messages-client.mts";
 import { runMessagesExchanges } from "./gateway-messages-continuation.mts";
 import { checkMessagesCredential, checkMountedMessagesExchanges, checkMountedMessagesRequests, discoverMessagesCases, loadMessagesCase, loadMessagesExpectation,
   messagesAPI, messagesAlias, messagesDrivers, type MessagesExpectation } from "./gateway-messages-fixtures.mts";
+import { checkAgentReplay, loadAgentEnrollment, replayAgentCapture } from "./gateway-agent-replay.mts";
 
 type Driver = typeof chatDrivers[number] | typeof messagesDrivers[number];
 type Stage = "setup" | "client-invocation" | "streaming" | "native-request" | "sdk-outcome" | "cleanup";
 const firstEventTimeoutMs = 5_000;
-export interface InboundRow extends Identity {
+interface SDKInboundRow extends Identity {
   lane: "inbound";
   driver: Driver;
   tc: TestCase;
   referenceVersion: string;
 }
+
+interface AgentInboundRow extends Identity {
+  lane: "inbound";
+  driver: "agent-http";
+  recording: ReturnType<typeof loadAgentEnrollment>;
+}
+
+export type InboundRow = SDKInboundRow | AgentInboundRow;
 
 export async function captureInboundDriver(
   row: Pick<Execution<string>, "invoked">,
@@ -130,7 +139,7 @@ export function buildModuleEvidence(output: string) {
 }
 
 export function inboundInventory(root: string, pins: Record<typeof chatDrivers[number], string> & Partial<Record<typeof messagesDrivers[number], string>>): InboundRow[] {
-  const rows = (cases: TestCase[], api: string, drivers: readonly Driver[], reference: Driver): InboundRow[] => {
+  const rows = (cases: TestCase[], api: string, drivers: readonly Driver[], reference: Driver): SDKInboundRow[] => {
     if (!cases.length) return [];
     for (const driver of [...drivers, reference]) assert.ok(pins[driver], `missing pin for required client ${driver}`);
     return cases.flatMap(tc => drivers.map(driver => ({
@@ -138,11 +147,21 @@ export function inboundInventory(root: string, pins: Record<typeof chatDrivers[n
       client: driver, clientVersion: pins[driver]!, inboundAPI: api, nativeBackend: api, source: "recorded", host: "platform-test-host",
     })));
   };
+  const agentRoot = join(root, "agents");
+  const agentRows: AgentInboundRow[] = existsSync(agentRoot) ? readdirSync(agentRoot, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => {
+    const recording = loadAgentEnrollment(join(agentRoot, entry.name));
+    const { agent, version, api } = recording.capture.metadata;
+    return { id: `inbound/${entry.name}/${agent}`, lane: "inbound", driver: "agent-http", scenario: entry.name, recording,
+      client: agent, clientVersion: version, inboundAPI: api === "messages" ? messagesAPI : api === "chat" ? chatAPI : "openai-responses",
+      nativeBackend: recording.capture.provider, source: "recorded", host: "platform-test-host",
+      expectedFailures: recording.cases.flatMap(c => c.expectedFailure ? [{ name: c.name, issues: c.expectedFailure.issues }] : []),
+    };
+  }) : [];
   return [...rows(discoverChatCases(root), chatAPI, chatDrivers, "openai-node"),
-    ...rows(discoverMessagesCases(root), messagesAPI, messagesDrivers, "anthropic-node")];
+    ...rows(discoverMessagesCases(root), messagesAPI, messagesDrivers, "anthropic-node"), ...agentRows];
 }
 
-function prepare(row: InboundRow) {
+function prepare(row: SDKInboundRow) {
   if (row.inboundAPI === messagesAPI) {
     const recording = loadMessagesCase(row.tc, row.referenceVersion);
     return { api: "messages" as const, recording, expected: loadMessagesExpectation(recording, row.referenceVersion), alias: messagesAlias };
@@ -165,6 +184,7 @@ export async function runInbound(
   let stage = "setup";
   try {
     for (const row of rows) {
+      if (row.driver === "agent-http") continue;
       if (row.inboundAPI === messagesAPI) verifyMessagesReferenceVersion(row.referenceVersion);
       else verifyChatReferenceVersion(row.referenceVersion);
     }
@@ -202,6 +222,17 @@ export async function runInbound(
   return { rows: results, metadata, errors, stage };
 
   async function attempt(row: InboundRow, execution: Execution<Stage>, index: number) {
+    if (row.driver === "agent-http") {
+      const artifact = `inbound-${index}.json`;
+      execution.artifact = artifact;
+      const observation = await replayAgentCapture(row.recording.capture, binaries, gateway, signal, () => {
+        execution.stage = "client-invocation";
+        execution.invoked = true;
+      }, protect);
+      addRowErrors(execution, "sdk-outcome", checkAgentReplay(row.recording.cases, observation));
+      return (finished: InboundRow & Execution<Stage>) => save(artifact, { result: rowResult(finished, finished), observation,
+        cases: row.recording.cases });
+    }
     const { tc, driver, id } = row;
     const artifact = `inbound-${index}.json`;
     execution.artifact = artifact;

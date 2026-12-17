@@ -404,6 +404,12 @@ and tool-error recovery. The native request check includes the explicit API
 version and the applicable tool beta header. It permits equivalent coalescing
 of contiguous plain-text turns without accepting changes to text, order or metadata.
 
+### Recorded coding-agent requests
+
+The inbound lane also runs [recorded coding-agent HTTP replay](gateway-agent-capture.md).
+These cases exercise genuine stock-agent request bytes, including observed
+auxiliary calls. The lane does not launch agents or use live credentials in CI.
+
 ### Record new inbound cases
 
 `--cases` records inbound Chat, Messages and Responses. `--scenario` still

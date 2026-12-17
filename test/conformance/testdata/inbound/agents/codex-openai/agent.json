@@ -1,0 +1,54 @@
+{
+  "agent": "codex",
+  "version": "0.164.0",
+  "source": "api.openai.com",
+  "api": "responses",
+  "model": "gpt-5.4-mini",
+  "small": "",
+  "artifact": {
+    "platform": "linux/arm64",
+    "sha256": "8813c8d8a4cea2eeba271b72ab22f49628b184b24ab18dbef06b4ce41e9a8d39"
+  },
+  "recorderRevision": "4cd5b67f48a7d903ec7eb71b934002c0e7e87269",
+  "planSHA256": "dfd8b9b5fd9cee441fe4516f622356eef8cfe8195b8c80a5fe29766e48bbb96f",
+  "codexSandboxMode": "danger-full-access",
+  "observation": {
+    "exit": 0,
+    "marker": true,
+    "requests": 2
+  },
+  "inputs": [
+    "input-1.sse",
+    "input-2.sse"
+  ],
+  "http": [
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream; charset=utf-8",
+        "x-ratelimit-limit-requests": "30000",
+        "x-ratelimit-limit-tokens": "180000000",
+        "x-ratelimit-remaining-requests": "29999",
+        "x-ratelimit-remaining-tokens": "179987781",
+        "x-ratelimit-reset-requests": "2ms",
+        "x-ratelimit-reset-tokens": "4ms",
+        "x-request-id": "req_cdf2ba8d44b04aa7a0e3010c80b593e1"
+      },
+      "outputTokenCap": null
+    },
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream; charset=utf-8",
+        "x-ratelimit-limit-requests": "30000",
+        "x-ratelimit-limit-tokens": "180000000",
+        "x-ratelimit-remaining-requests": "29999",
+        "x-ratelimit-remaining-tokens": "179987670",
+        "x-ratelimit-reset-requests": "2ms",
+        "x-ratelimit-reset-tokens": "4ms",
+        "x-request-id": "req_c87aeaf7ecff4f698f510608a6e4da3b"
+      },
+      "outputTokenCap": null
+    }
+  ]
+}

@@ -111,7 +111,7 @@ export function tokenLimit(api: API, request: NativeBody) {
   return values.length === 1 && typeof values[0] === "number" ? values[0] : NaN;
 }
 
-function checkExternalInputs(value: unknown) {
+export function checkExternalInputs(value: unknown) {
   if (!value || typeof value !== "object") return;
   for (const [key, item] of Object.entries(value)) {
     if (typeof item === "string" && /^(?:url|image_url|file_url)$/i.test(key)) {

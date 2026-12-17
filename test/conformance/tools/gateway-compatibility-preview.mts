@@ -253,17 +253,21 @@ export function preview(checkout: string, path: string, reportBytes: Buffer, env
   let filtered: boolean;
   let buildMatched: boolean;
   let expectedCount: number;
+  let agentRegressionCount = 0;
   let projected: ReturnType<typeof projectRows>;
   if (inbound.success) {
     const { rows, filter, expectedRows, laneEvidence } = inbound.data;
     filtered = inbound.data.scope === "filtered";
     const pins = inboundPins(readPin("ai-gateway/go.mod"), deps);
-    const planned = selectRows(inboundInventory(officialProfileRoot(root), pins), filter);
+    const selected = selectRows(inboundInventory(officialProfileRoot(root), pins), filter);
+    const planned = selected.filter(row => row.driver !== "agent-http");
+    const agentIDs = new Set(selected.filter(row => row.driver === "agent-http").map(row => row.id));
+    agentRegressionCount = agentIDs.size;
     expectedCount = planned.length;
     const build = laneEvidence.inbound;
     buildMatched = checkoutBuild(build?.pluginBuildInfo, revision) && checkoutBuild(build?.hostBuildInfo, revision) &&
       (!planned.some(row => row.client.endsWith("-go")) || checkoutBuild(build?.goDriverBuildInfo, revision));
-    projected = projectRows(planned.map(identity => ({ identity, reportId: identity.id, fixture: identity.tc.dir })), rows, directory, "inbound", inboundResult,
+    projected = projectRows(planned.map(identity => ({ identity, reportId: identity.id, fixture: identity.tc.dir })), rows.filter(row => !agentIDs.has(row.id)), directory, "inbound", inboundResult,
       row => row.failedStage, (row, identity) => {
         const reportedPin = comparePin(identity.clientVersion, row.clientVersion);
         if (reportedPin !== true) return reportedPin;
@@ -275,7 +279,8 @@ export function preview(checkout: string, path: string, reportBytes: Buffer, env
       },
       (row, identity) => row.scenario === identity.scenario && row.client === identity.client && row.inboundAPI === identity.inboundAPI &&
         row.nativeBackend === identity.nativeBackend && row.selector === selector(identity));
-    if (scope(filter) !== inbound.data.scope || !isDeepStrictEqual([...expectedRows].sort(), planned.map(row => row.id).sort())) projected.inventoryErrors++;
+    if (scope(filter) !== inbound.data.scope || !isDeepStrictEqual([...expectedRows].sort(), selected.map(row => row.id).sort()) ||
+        agentRegressionCount && reconcile(selected, rows).length) projected.inventoryErrors++;
   } else {
     const { rows, filter, metadata } = wire.data!;
     const matrix = discoverMatrix(root, filter);
@@ -310,6 +315,7 @@ export function preview(checkout: string, path: string, reportBytes: Buffer, env
     ...(ci && ci.stepConclusion !== "success" ? ["step-not-successful"] : []),
     ...(checkoutStatus !== "" ? ["checkout-not-verified-clean"] : []),
     ...(!buildMatched ? ["build-revision-unverified"] : []),
+    ...(!expectedCount && agentRegressionCount ? ["no-sdk-witness-rows"] : []),
     ...(!inbound.success && !wire.data!.metadata.boots?.some(boot => boot.outcome === "ready") ? ["no-ready-boot"] : []),
     ...(filtered ? ["filtered-selection"] : []),
     ...(report.errors.length ? ["runner-errors"] : []),
@@ -320,7 +326,8 @@ export function preview(checkout: string, path: string, reportBytes: Buffer, env
     ...(counts.passed !== expectedCount || counts.invoked !== expectedCount ? ["not-all-expected-rows-passed-and-invoked"] : []),
   ];
   return {
-    schemaVersion: 1 as const, lane, scope: filtered ? "filtered" : "full-lane", expectedCount, reportedCount: report.rows.length, counts,
+    schemaVersion: 1 as const, lane, scope: filtered ? "filtered" : "full-lane", expectedCount, reportedCount: report.rows.length - agentRegressionCount, counts,
+    ...(agentRegressionCount ? { agentRegressionCount } : {}),
     reportedCheckoutRevision: sha.safeParse(revision).data ?? null, ci, limitations, completePass: limitations.length === 0, rows,
   };
 }
@@ -331,6 +338,7 @@ export function markdown(value: ReturnType<typeof preview>) {
     "# Gateway compatibility evidence preview", "",
     "One attempt, not a support statement. Only reconciled rows are shown; omitted combinations have no established outcome here.", "",
     `Lane: ${lane}; selection: ${scope}. ${reportedCount} reported / ${expectedCount} selected.`,
+    ...(value.agentRegressionCount ? [`Agent HTTP regressions excluded from SDK witness totals: ${value.agentRegressionCount}.`] : []),
     `Reported checkout: ${value.reportedCheckoutRevision ?? "unverified"}.`,
     ...(ci ? [`Source: ${ci.sourceRevision}; tree: ${ci.checkoutTree}; binding: ${ci.binding}.`,
       `Caller-supplied CI: run ${ci.runId}, attempt ${ci.attempt}, job ${ci.jobId}, artifact ${ci.artifactId}; step ${ci.stepConclusion} at ${ci.verifiedAt}.`] : []),

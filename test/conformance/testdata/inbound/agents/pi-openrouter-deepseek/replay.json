@@ -1,0 +1,30 @@
+[
+  {
+    "name": "read-tool-cost-metadata",
+    "exchange": 1,
+    "expectedFailure": {
+      "issues": [
+        1338
+      ],
+      "differences": [
+        "response.usage.cost",
+        "response.usage.cost_details",
+        "response.usage.is_byok"
+      ]
+    }
+  },
+  {
+    "name": "read-continuation-cost-metadata",
+    "exchange": 2,
+    "expectedFailure": {
+      "issues": [
+        1338
+      ],
+      "differences": [
+        "response.usage.cost",
+        "response.usage.cost_details",
+        "response.usage.is_byok"
+      ]
+    }
+  }
+]

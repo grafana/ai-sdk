@@ -6,7 +6,7 @@ import { parse } from "yaml";
 import { runProviderWire } from "./gateway.mts";
 import { discoverMatrix, type Execution, type Row } from "./gateway-matrix.mts";
 import { command } from "./gateway-runtime.mts";
-import { anthropicMessages, officialProfileRoot, openAIChat } from "./official-profile.mts";
+import { officialProfileRoot } from "./official-profile.mts";
 import { inboundInventory, runInbound, type InboundRow } from "./gateway-inbound.mts";
 import { checkResults, rowResult, scope, selectRows, type Identity, type Result, type Selection } from "./gateway-conformance-report.mts";
 
@@ -118,15 +118,14 @@ async function main() {
   const protect = (...values: string[]) => values.forEach(value => { if (value) secrets.add(value); });
   const report = {
     scope: scope(filter), filter,
-    profiles: [...new Set(rows.filter(row => row.lane === "inbound").map(row =>
-      row.inboundAPI === anthropicMessages.name ? anthropicMessages.name : openAIChat.name))],
+    profiles: [...new Set(rows.filter(row => row.lane === "inbound").map(row => row.inboundAPI))],
     candidate: { revision: "unknown", checkoutStatus: "unknown" }, baseline,
     laneEvidence: {} as Record<string, unknown>, expectedRows: rows.map(row => row.id),
     rows: [] as Result[], errors: [] as string[],
   };
   const record = (row: Result) => {
     report.rows.push(row);
-    console.log(`${row.outcome}: ${row.id}${row.failedStage ? ` (${row.failedStage})` : ""}`);
+    console.log(`${row.outcome}: ${row.id}${row.failedStage ? ` (${row.failedStage})` : ""}${row.outcome === "passed" && row.expectedFailures?.length ? " (includes verified expected failures)" : ""}`);
     save("report.json", { ...report, errors: [...report.errors, "runner did not complete"] });
   };
   try {

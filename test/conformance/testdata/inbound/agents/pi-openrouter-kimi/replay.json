@@ -1,0 +1,32 @@
+[
+  {
+    "name": "read-reasoning-and-cost-metadata",
+    "exchange": 1,
+    "expectedFailure": {
+      "issues": [
+        1306,
+        1338
+      ],
+      "differences": [
+        "response.reasoning",
+        "response.reasoningDetails",
+        "response.usage.cost",
+        "response.usage.cost_details",
+        "response.usage.is_byok"
+      ]
+    }
+  },
+  {
+    "name": "assistant-reasoning-continuation",
+    "exchange": 2,
+    "expectedFailure": {
+      "issues": [
+        1306
+      ],
+      "differences": [
+        "status:200->400",
+        "native-count:1->0"
+      ]
+    }
+  }
+]
