@@ -6,9 +6,10 @@ import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, read
 import { request as postRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
 import { checkResults, scope, selectRows, selector, type Result } from "./gateway-conformance-report.mts";
-import { buildModuleEvidence, captureInboundDriver, checkInboundRequests, compareInboundEvidence, compareMessagesInboundEvidence, inboundInventory } from "./gateway-inbound.mts";
-import { addRowErrors, runMatrix } from "./gateway-matrix.mts";
+import { buildModuleEvidence, captureInboundDriver, checkInboundRequests, closeInboundResources, compareInboundEvidence, compareMessagesInboundEvidence, inboundInventory } from "./gateway-inbound.mts";
+import { addRowErrors, runMatrix, type RowTimings } from "./gateway-matrix.mts";
 import { runMessagesExchanges } from "./gateway-messages-continuation.mts";
 import { loadMessagesCase, loadMessagesExpectation } from "./gateway-messages-fixtures.mts";
 import { command } from "./gateway-runtime.mts";
@@ -145,6 +146,36 @@ test("the shared executor distinguishes an unspawned Chat driver from a silent d
   assert.ok(result.rows[1].errors.length);
 });
 
+test("inbound keeps host and replay close times separate after a client failure", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const execution = { stage: "client-invocation" as const, errors: ["SDK failed"] };
+  const timings: RowTimings = {};
+  const visited: string[] = [];
+  const host = { close: async () => {
+    visited.push("host");
+    now += 41;
+    throw new Error("host close failed");
+  } };
+  const replay = {
+    stray: ["late request"],
+    deactivate: () => { visited.push("deactivate"); now += 2; },
+    close: async () => { visited.push("replay"); now += 3; },
+  };
+  assert.deepEqual(await closeInboundResources(execution, timings, host, replay), ["Error: host close failed"]);
+  assert.deepEqual(visited, ["host", "deactivate", "replay"]);
+  assert.deepEqual(timings, { hostTeardownMs: 41, replayTeardownMs: 5 });
+  assert.deepEqual(execution, { stage: "client-invocation", errors: ["SDK failed", "late request"] });
+
+  const unavailable: RowTimings = {};
+  assert.deepEqual(await closeInboundResources(execution, unavailable, undefined, undefined), []);
+  assert.deepEqual(unavailable, {});
+
+  const replayOnly: RowTimings = {};
+  await closeInboundResources(execution, replayOnly, undefined, { ...replay, deactivate: () => {}, close: async () => {} });
+  assert.deepEqual(replayOnly, { replayTeardownMs: 0 });
+});
+
 test("recorded case discovery and direct generation do not require case code or a golden", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-chat-probe-"));
   try {
@@ -235,10 +266,13 @@ test("a failed second Messages SDK turn retains the first capture and both diagn
   const first = expected.capture[0];
   const execution = { stage: "client-invocation" as const, invoked: false, errors: [] as string[] };
   const turns: unknown[] = [];
+  const timings: RowTimings = {};
+  let now = 0;
+  t.mock.method(performance, "now", () => now += 7);
   let launches = 0;
   await assert.rejects(runMessagesExchanges(recording.config, recording.request, async () => {
     const stdout = launches++ === 0 ? JSON.stringify(first) : "invalid JSON";
-    return captureInboundDriver(execution, process.execPath, ["-e", "console.log(process.argv[1])", stdout], { signal: t.signal }, turns);
+    return captureInboundDriver(execution, process.execPath, ["-e", "console.log(process.argv[1])", stdout], { signal: t.signal, timings }, turns);
   }), error => {
     assert.ok(error instanceof SyntaxError);
     addRowErrors(execution, "client-invocation", [String(error)]);
@@ -247,6 +281,7 @@ test("a failed second Messages SDK turn retains the first capture and both diagn
   assert.equal(launches, 2);
   assert.equal(execution.invoked, true);
   assert.deepEqual(turns, [first]);
+  assert.deepEqual(timings, { sdkChildMs: 14 });
 
   const native = recording.nativeRequest[0];
   compareMessagesInboundEvidence(execution, recording, expected, {
