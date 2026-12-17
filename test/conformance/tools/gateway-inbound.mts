@@ -189,7 +189,10 @@ export async function runInbound(
       else verifyChatReferenceVersion(row.referenceVersion);
     }
     const started = performance.now();
-    await command("bash", ["scripts/build-command-contract.sh", binaries], { cwd: gateway, signal, timeout: 300_000 });
+    const build = ["bash", "scripts/build-command-contract.sh", binaries];
+    const replayResponses = rows.some(row => row.driver === "agent-http" && row.recording.capture.provider === "openai");
+    const [file, ...args] = replayResponses ? ["env", "GOFLAGS=-tags=gatewaytest", ...build] : build;
+    await command(file, args, { cwd: gateway, signal, timeout: 300_000 });
     metadata.pluginHostBuildMs = performance.now() - started;
     const needsGo = rows.some(row => row.driver.endsWith("-go"));
     if (needsGo) {

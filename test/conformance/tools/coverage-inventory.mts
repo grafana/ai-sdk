@@ -7,7 +7,6 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { listProviderInputFiles } from "./fixture-inventory.mts";
-import { loadAgentEnrollment } from "./gateway-agent-replay.mts";
 import { loadChatCase, loadChatExpectation } from "./gateway-inbound-scenarios.mts";
 import { loadMessagesCase, loadMessagesExpectation } from "./gateway-messages-fixtures.mts";
 import { officialProfileRoot } from "./official-profile.mts";
@@ -297,7 +296,7 @@ export function checkProviderInventories(conformanceRoot: string, root: string):
   return errors;
 }
 
-export function checkFixtureEvidence(root: string, version: string, messagesVersion?: string) {
+export async function checkFixtureEvidence(root: string, version: string, messagesVersion?: string) {
   const errors: string[] = [];
   const providerCounts = new Map<string, number>();
   const inboundRoot = officialProfileRoot(root);
@@ -323,6 +322,7 @@ export function checkFixtureEvidence(root: string, version: string, messagesVers
           const recording = loadMessagesCase({ name: `anthropic/recorded/${basename(dir)}`, dir, provider: "anthropic" }, messagesVersion);
           loadMessagesExpectation(recording, messagesVersion);
         } else if (dirname(dir) === agentCases) {
+          const { loadAgentEnrollment } = await import("./gateway-agent-replay.mts");
           loadAgentEnrollment(dir);
           agentInboundCount++;
         } else errors.push(`${rel} has no recognized inbound acquisition profile`);
@@ -355,9 +355,9 @@ export function checkFixtureEvidence(root: string, version: string, messagesVers
   return { errors, providerCounts, expectedObjects, inboundCount, messagesInboundCount, agentInboundCount };
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const deps = JSON.parse(readFileSync(join(__dirname, "package.json"), "utf8")).dependencies;
-  const { errors, providerCounts, expectedObjects, inboundCount, messagesInboundCount, agentInboundCount } = checkFixtureEvidence(conformanceRoot, deps.openai, deps["@anthropic-ai/sdk"]);
+  const { errors, providerCounts, expectedObjects, inboundCount, messagesInboundCount, agentInboundCount } = await checkFixtureEvidence(conformanceRoot, deps.openai, deps["@anthropic-ai/sdk"]);
   errors.push(...checkProviderInventories(conformanceRoot, upstreamRoot()));
   for (const [provider, count] of [...providerCounts.entries()].sort()) {
     console.log(`parity coverage: ${provider} fixtures=${count}`);
@@ -380,7 +380,7 @@ function main(): void {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    main();
+    await main();
   } catch (err) {
     console.error(`parity coverage: ${err}`);
     process.exitCode = 1;

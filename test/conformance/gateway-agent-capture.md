@@ -102,12 +102,13 @@ non-root, and read-only with capabilities dropped.
 
 ```sh
 mkdir -p "$STAGE/bin"
-(cd ../../../ai-gateway && bash scripts/build-command-contract.sh "$STAGE/bin")
+(cd ../../../ai-gateway && GOFLAGS=-tags=gatewaytest bash scripts/build-command-contract.sh "$STAGE/bin")
 node --import tsx gateway-agent-replay.mts \
   --capture "$STAGE/new-capture/pi" --bin-dir "$STAGE/bin"
 ```
 
-Review the capture and verify its task and provenance. Copy the screened
+Responses replay uses the test TLS trust build tag shown above. Review the
+capture and verify its task and provenance. Copy the screened
 bundle unchanged into `test/conformance/testdata/inbound/agents/` and add a
 `replay.json` entry for every exchange. Record only observed differences with
 owning issues. Run the exact inbound row and the full inbound lane. Do not
