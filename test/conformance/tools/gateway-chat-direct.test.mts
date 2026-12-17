@@ -51,12 +51,17 @@ test("official Chat driver evidence against direct replay", async t => {
       const tc = cases.find(tc => tc.name.endsWith("/chat-text"));
       assert.ok(tc);
       const { request, fixture: { responses: [body] } } = loadChatCase(tc, version);
+      const assistant = { role: "assistant", content: "Hello.", refusal: null, parsed: null, annotations: [] };
+      const verbatim = { ...request, messages: [...request.messages as unknown[], assistant, { role: "user", content: "Continue." }] };
       const opening = body.indexOf("\n\n") + 2;
       assert.ok(opening > 1);
       const done = "data: [DONE]\n\n";
       const trailing = "data: {}\n\n";
       let release: (() => void) | undefined;
+      let sent = "";
       const server = createServer((req, res) => {
+        req.setEncoding("utf8");
+        req.on("data", part => { sent += part; });
         req.once("end", () => {
           res.writeHead(200, { "content-type": "text/event-stream" });
           res.write(body.subarray(0, opening));
@@ -73,10 +78,12 @@ test("official Chat driver evidence against direct replay", async t => {
       try {
         for (const [file, args] of [[driver, []], [process.execPath, ["--import", "tsx", "gateway-chat-node.mts"]]] as const) {
           release = undefined;
+          sent = "";
           let released = false;
           const actual = await captureInboundDriver({ invoked: false }, file, [...args], {
             cwd: import.meta.dirname, signal,
-            input: { baseURL: `http://127.0.0.1:${address.port}/v1/`, token, request, captureWire: true, full: true, reportFirstEvent: true },
+            input: { baseURL: `http://127.0.0.1:${address.port}/v1/`, token, request: verbatim, captureWire: true, full: true,
+              reportFirstEvent: true, verbatimHistory: true },
             firstEvent() {
               if (!release) return;
               released = true;
@@ -85,6 +92,7 @@ test("official Chat driver evidence against direct replay", async t => {
           }) as ChatCapture;
           assert.ok(released, "the SDK must observe an event while replay is still held");
           assert.equal(actual.completed, true);
+          assert.deepEqual(JSON.parse(sent), verbatim);
           assert.ok(actual.wire);
           assert.deepEqual(Buffer.from(actual.wire.body, "base64"), Buffer.concat([body, Buffer.from(done + trailing)]));
           assert.throws(() => chatSchemaErrors(actual, true), /terminal Chat SSE sentinel/);

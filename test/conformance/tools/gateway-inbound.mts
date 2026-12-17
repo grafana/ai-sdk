@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -8,23 +8,25 @@ import { stringify } from "yaml";
 import { rowResult, type Identity, type Result } from "./gateway-conformance-report.mts";
 import { chatAlias, chatAPI, chatDrivers, checkBackendBearer, checkChatExchanges, discoverChatCases,
   loadChatCase, loadChatExpectation, type ChatExpectation } from "./gateway-inbound-scenarios.mts";
-import type { Config, TestCase } from "./common.mts";
+import { loadConfig, type Config, type TestCase } from "./common.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
 import { command } from "./gateway-runtime.mts";
 import { addRowErrors, invokeClient, measurePhase, runMatrix, type Execution, type RowTimings } from "./gateway-matrix.mts";
 import { runChatExchanges, verifyChatReferenceVersion, type ChatCapture, type DriverInput } from "./gateway-chat-client.mts";
 import { chatSchemaErrors } from "./gateway-chat-schema.mts";
-import { replayAdapter, replayRequestErrors, replayStreamingErrors, startReplayServer, type ReplayServer, type ReplaySession } from "./replay.mts";
+import { replayAdapter, replayRequestErrors, replayStreamingErrors, startReplayServer, type ReplayFixture, type ReplayServer, type ReplaySession } from "./replay.mts";
 import { firstEventLine } from "./gateway-driver-event.mts";
 import { replayDirect } from "./gateway-generate-inbound.mts";
 import { sdkResultDifferences } from "./gateway-sdk-result.mts";
-import { verifyMessagesReferenceVersion } from "./gateway-messages-client.mts";
+import { messagesAPIVersion, messagesPath, verifyMessagesReferenceVersion } from "./gateway-messages-client.mts";
+import { checkFieldProbe, checkProbeStreamTermination, checkRejectedProbe, nativeFieldRequests, roundTripHistory, type ProbeResponse } from "./gateway-request-probes.mts";
 import { runMessagesExchanges } from "./gateway-messages-continuation.mts";
 import { checkMessagesCredential, checkMountedMessagesExchanges, checkMountedMessagesRequests, discoverMessagesCases, loadMessagesCase, loadMessagesExpectation,
   messagesAPI, messagesAlias, messagesDrivers } from "./gateway-messages-fixtures.mts";
 
 type Driver = typeof chatDrivers[number] | typeof messagesDrivers[number];
-type Stage = "setup" | "client-invocation" | "streaming" | "native-request" | "sdk-outcome" | "response-schema" | "cleanup";
+export const inboundStages = ["setup", "client-invocation", "streaming", "native-request", "sdk-outcome", "response-schema", "request-probe", "cleanup"] as const;
+type Stage = typeof inboundStages[number];
 const firstEventTimeoutMs = 5_000;
 const missingMessagesStopSequence = {
   scenario: "anthropic/recorded/messages-stop-sequence",
@@ -37,6 +39,7 @@ export interface InboundRow extends Identity {
   driver: Driver;
   tc: TestCase;
   referenceVersion: string;
+  nativeFieldCases?: TestCase[];
 }
 
 export const inboundGoPrerequisiteTimeoutMs = 180_000;
@@ -149,8 +152,10 @@ export function inboundInventory(root: string, pins: Record<typeof chatDrivers[n
   const rows = (cases: TestCase[], api: string, drivers: readonly Driver[], reference: Driver): InboundRow[] => {
     if (!cases.length) return [];
     for (const driver of [...drivers, reference]) assert.ok(pins[driver], `missing pin for required client ${driver}`);
+    const fieldCase = cases.find(tc => existsSync(join(tc.dir, "input.response.json"))) ?? cases[0];
     return cases.flatMap(tc => drivers.map(driver => ({
       id: `inbound/${tc.name}/${api}/${driver}`, lane: "inbound", scenario: tc.name, driver, tc, referenceVersion: pins[reference]!,
+      ...(tc === fieldCase && driver === reference && { nativeFieldCases: cases }),
       client: driver, clientVersion: pins[driver]!, inboundAPI: api, nativeBackend: api, source: "recorded", host: "platform-test-host",
     })));
   };
@@ -218,7 +223,7 @@ export async function runInbound(
   return { rows: results, metadata, errors, stage };
 
   async function attempt(row: InboundRow, execution: Execution<Stage>, index: number) {
-    const { tc, driver, id } = row;
+    const { tc, driver, id, nativeFieldCases } = row;
     const artifact = `inbound-${index}.json`;
     execution.artifact = artifact;
     let replay: Awaited<ReturnType<typeof startReplayServer>> | undefined;
@@ -226,6 +231,9 @@ export async function runInbound(
     let host: Awaited<ReturnType<typeof startPlatformHost>> | undefined;
     let capture: unknown;
     let directCapture: unknown;
+    const probes: { name: string; input: Record<string, unknown>; status?: number; requests: unknown[];
+      issue?: number; reason?: string; error?: string }[] = [];
+    let probeMode: "round-trip" | "native-field" | undefined;
     let expectedSDKFailure: typeof missingMessagesStopSequence | undefined;
     let attemptFailure: { stage: Stage; error: string } | undefined;
     const capturedTurns: unknown[] = [];
@@ -265,11 +273,16 @@ export async function runInbound(
       directCapture = direct.capture;
       replay = await startReplayServer(tc.provider, undefined, request => {
         try {
-          if (recordingToReplay.api === "messages") checkMessagesCredential(request.headers, key, false, recordingToReplay.recording.protocol);
-          else checkBackendBearer(request.headers, key);
-          credentialCheckResults.push(true);
+          if (recordingToReplay.api === "messages") {
+            if (probeMode === "native-field") {
+              assert.equal(request.headers["x-api-key"], key, "unexpected Messages native request credential");
+              assert.equal(request.headers.authorization, undefined, "unexpected Messages native authorization");
+              assert.equal(request.headers["anthropic-version"], messagesAPIVersion, "unexpected Messages native version");
+            } else checkMessagesCredential(request.headers, key, false, recordingToReplay.recording.protocol);
+          } else checkBackendBearer(request.headers, key);
+          if (!probeMode) credentialCheckResults.push(true);
         } catch (error) {
-          credentialCheckResults.push(false);
+          if (!probeMode) credentialCheckResults.push(false);
           throw error;
         }
       });
@@ -279,7 +292,7 @@ export async function runInbound(
         providers: {
           replay: {
             type: tc.provider, apiKeyEnv: "GATEWAY_CONFORMANCE_BACKEND_KEY", baseURL: replay.url + replayAdapter(tc.provider).basePath,
-            ...(prepared.api === "chat" ? { supportsStructuredOutputs: prepared.recording.supportsStructuredOutputs } : {}),
+            ...(prepared.api === "chat" ? { supportsStructuredOutputs: prepared.recording.supportsStructuredOutputs || !!nativeFieldCases } : {}),
           },
         },
         models: {
@@ -303,6 +316,85 @@ export async function runInbound(
         });
       } finally {
         timings.clientMs = performance.now() - clientStarted;
+      }
+      execution.stage = "request-probe";
+      const probeReplay = replay;
+      probeReplay.deactivate();
+      const probe = async (label: { name: string; request: Record<string, unknown>; issue?: number; reason?: string; rejected: boolean },
+        fixture: ReplayFixture, responseIndex: number, send: () => Promise<ProbeResponse | undefined>,
+        check: (response: ProbeResponse, native: ReplaySession) => void) => {
+        const body = fixture.responses[responseIndex];
+        assert.ok(body, "expected a recorded response for this probe exchange");
+        const native = probeReplay.activate(`${id}/${label.name}`, {
+          unary: fixture.unary, responses: label.rejected ? [] : [body],
+          ...(!label.rejected && fixture.http && { http: [fixture.http[responseIndex]] }),
+        });
+        const { name, request: input, issue, reason } = label;
+        let response: ProbeResponse | undefined;
+        let error: string | undefined;
+        try {
+          try { response = await send(); }
+          finally { probeReplay.deactivate(); }
+          assert.ok(response?.status, "expected a client HTTP response");
+          assert.deepEqual(replayRequestErrors(native), [], "invalid probe native request");
+          assert.ok(native.requestCount <= 1, "probe sent extra native requests");
+          check(response, native);
+        } catch (failure) {
+          error = String(failure);
+          addRowErrors(execution, "request-probe", [`${name}${issue ? ` (#${issue})` : ""}: ${error}`]);
+        }
+        probes.push({ name, input, status: response?.status, requests: native.requests, issue, reason, error });
+      };
+      probeMode = "round-trip";
+      for (const turn of roundTripHistory(api, direct.capture, direct.requests, recording.request.messages, alias)) {
+        await probe({ ...turn, rejected: api === "chat", issue: api === "chat" ? 1330 : undefined }, recording.fixture, turn.index, async () => {
+          const output = await invoke({ invoked: false }, {
+            baseURL, token, request: turn.request, captureWire: api === "chat", verbatimHistory: true,
+          }) as { wire?: { status: number; body: string }; requests?: { status: number }[] };
+          if (api === "chat") {
+            const wire = output.wire;
+            return wire && { status: wire.status, errorBody: wire.status === 400 ? JSON.parse(Buffer.from(wire.body, "base64").toString("utf8")) : undefined };
+          }
+          return output.requests?.[0];
+        }, (response, native) => {
+          if (api === "chat") {
+            checkRejectedProbe(api, response, native.requestCount);
+          } else {
+            assert.equal(response.status, 200, "mounted SDK did not accept verbatim Messages history");
+            assert.ok(Array.isArray(recording.nativeRequest), "expected recorded native request for every exchange");
+            checkMountedMessagesRequests(native.requests, recording.nativeRequest[turn.index]);
+          }
+        });
+      }
+      if (nativeFieldCases) {
+        probeMode = "native-field";
+        const candidates = nativeFieldCases.map(tc => ({ tc, config: loadConfig(tc.dir) }))
+          .filter(({ config }) => config.model === recording.model && (config.stopWhenStepCount ?? 1) === 1 && !config.tools && !config.responseFormat);
+        const textFixture = (unary: boolean) => {
+          const match = candidates.find(({ config }) => (config.operation === "generate") === unary);
+          assert.ok(match, `native field probes need a recorded ${unary ? "unary" : "streaming"} text response for ${recording.model}`);
+          return api === "chat" ? loadChatCase(match.tc, row.referenceVersion).fixture : loadMessagesCase(match.tc, row.referenceVersion).fixture;
+        };
+        const unary = textFixture(true);
+        const stream = textFixture(false);
+        for (const { expectation, ...field } of nativeFieldRequests(api, alias, recording.model)) {
+          const streaming = field.request.stream === true;
+          await probe({ ...field, rejected: expectation.rejected, issue: "issue" in expectation ? expectation.issue : undefined,
+            reason: "reason" in expectation ? expectation.reason : undefined }, streaming ? stream : unary, 0, async () => {
+            const response = await fetch(baseURL.replace(/\/$/, "") + (api === "chat" ? "/chat/completions" : messagesPath), {
+              method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+              headers: { authorization: `Bearer ${token}`, "content-type": "application/json",
+                ...(api === "messages" && { "anthropic-version": messagesAPIVersion }) },
+              body: JSON.stringify(field.request),
+            });
+            if (response.status === 400) return { status: response.status, errorBody: await response.json() };
+            const bytes = await response.arrayBuffer();
+            if (streaming && response.status === 200 && !expectation.rejected && !expectation.requestOnly) {
+              checkProbeStreamTermination(api, response.headers.get("content-type"), Buffer.from(bytes));
+            }
+            return { status: response.status };
+          }, (response, native) => checkFieldProbe(api, expectation, response, native.requests));
+        }
       }
     } catch (error) {
       attemptFailure = { stage: execution.stage, error: String(error) };
@@ -352,7 +444,7 @@ export async function runInbound(
     addRowErrors(execution, "cleanup", cleanupErrors);
     timings.totalMs = performance.now() - started;
     return (finished: InboundRow & Execution<Stage>) => save(artifact, {
-      result: rowResult(finished, finished), timings, capture, directCapture, expectedSDKFailure,
+      result: rowResult(finished, finished), timings, capture, directCapture, expectedSDKFailure, probes,
       reference: prepared?.expected.reference, inputs: prepared?.expected.inputs, referenceNativeRequest: prepared?.expected.nativeRequest,
       ...(prepared?.api === "messages" ? { acquiredNativeRequest: prepared.recording.nativeRequest, messageWireDifferences } : {}),
       requestCount: session?.requestCount ?? 0, requests: session?.requests ?? [], streaming: session?.streaming,

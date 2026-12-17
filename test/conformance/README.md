@@ -435,6 +435,31 @@ media types without one in the publication. No usable published runtime Messages
 schema was found for the pinned SDK; Messages has full SDK comparison but no
 independent schema validation. Responses is not covered by these checks.
 
+Request-only probes run separately from response comparison. Each recorded
+Chat or Messages continuation is sent through both SDKs with the previous SDK
+results from direct replay: the complete Chat assistant message, or the Messages
+content blocks inside the request's role/content envelope. A rejection on one
+turn does not skip later turns. The probes also check stable request settings
+and representative history forms against the published Chat request schema or
+pinned Anthropic SDK request types. They assert the translated native request
+or rejection before provider execution, not whether replayed output satisfies a
+modified request. They reuse genuine recordings with matching unary or streaming
+framing and check that accepted streams finish without an error. No probe records
+or rewrites a provider response.
+
+| Intended request rejection | Reason |
+| --- | --- |
+| Chat `audio`, `modalities`, and input audio | The Gateway's Chat adapter does not support audio. |
+| Chat `n > 1` | The adapter serves one choice. |
+| Chat `store: true` | Gateway does not store completions. |
+| Chat `functions`, request `function_call`, and the `function` role | The legacy function protocol is deprecated. |
+
+The [probe table](tools/gateway-request-probes.mts) links expected failures to
+their owning issues. Chat SDK round trips are tracked in [#1330](https://github.com/grafana/ai-sdk/issues/1330).
+A known rejection must remain HTTP 400 with zero native calls; a known omission
+must forward exactly the request without the missing field. An unexpected pass
+fails until its expectation is removed. Responses request probes remain follow-up work.
+
 Shared replay accepts per-response HTTP status and headers in `ReplayFixture.http`,
 ordered with the bodies. It honors content type, `Retry-After`, request IDs and
 rate-limit headers, and ignores other recorded headers. A pre-stream HTTP error

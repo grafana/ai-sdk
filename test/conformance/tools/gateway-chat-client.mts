@@ -21,6 +21,7 @@ export interface DriverInput {
   reportFirstEvent?: boolean;
   full?: boolean;
   captureWire?: boolean;
+  verbatimHistory?: boolean;
 }
 
 export type ChatFailure =

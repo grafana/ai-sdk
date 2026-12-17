@@ -7,11 +7,16 @@ import { officialResponseLimit } from "./official-profile.mts";
 const document = JSON.parse(readFileSync(new URL("./schemas/openai-chat.json", import.meta.url), "utf8"));
 const ajv = new Ajv2020({ strict: false, allErrors: true, validateFormats: false });
 const compile = (name: string) => ajv.compile({ ...document, $ref: `#/components/schemas/${name}` });
+const request = compile("CreateChatCompletionRequest");
 const chunk = compile("CreateChatCompletionStreamResponse");
 const completion = compile("CreateChatCompletionResponse");
 const errorResponse = compile("ErrorResponse");
 const errorStatuses = new Set([400, 401, 404, 429, 500, 503]);
 const wireCapture = z.object({ wire: z.object({ status: z.number().int().min(100).max(599), contentType: z.string(), body: z.string() }) });
+
+export function checkPublishedChatRequest(body: unknown) {
+  assert.ok(request(body), ajv.errorsText(request.errors));
+}
 
 function chatSSEValues(text: string): unknown[] {
   const events: string[] = [];
