@@ -80,13 +80,22 @@ func aggregateFixture(t *testing.T) (*aggregateClock, *aggregateSink, func(strin
 		target := ExportTarget{Stack: testStack(t, "stacks-"+stack), Signal: SignalMetrics, Destination: Destination{Endpoint: "https://collector.example/otlp/v1/metrics", IngestionIdentity: stack}}
 		gate := newExportGate(target.Destination.Endpoint, time.Now().Add(time.Minute), otlpExportTimeout)
 		t.Cleanup(gate.revoke)
-		return newAggregateExporter(sink, clock, target, gate)
+		return newAggregateExporter(clock, target, gate)
 	}
 }
 
 func cumulativeCalls(n int64) *metricdata.ResourceMetrics {
 	d := metricdata.Sum[int64]{IsMonotonic: true, Temporality: metricdata.CumulativeTemporality, DataPoints: []metricdata.DataPoint[int64]{{Value: n, Attributes: attribute.NewSet(attribute.String(catalogName, "demo"))}}}
 	return &metricdata.ResourceMetrics{Resource: resource.NewSchemaless(attribute.String("host.name", "private-host")), ScopeMetrics: []metricdata.ScopeMetrics{{Metrics: []metricdata.Metrics{{Name: catalogCalls, Data: d}}}}}
+}
+
+func publishAggregate(ctx context.Context, p *aggregateExporter, sink *aggregateSink) error {
+	pub := metricPublication{store: p.store, key: p.key}
+	snapshot, err := pub.reserve(ctx)
+	if err != nil || snapshot == nil {
+		return err
+	}
+	return pub.publish(ctx, sink, snapshot)
 }
 
 func TestMetricAggregation(t *testing.T) {
@@ -99,16 +108,23 @@ func TestMetricAggregation(t *testing.T) {
 			wg.Go(func() { assert.NoError(t, p.Export(ctx, cumulativeCalls(int64(i)))) })
 		}
 		wg.Wait()
-		require.Len(t, sink.values, 2)
-		require.Zero(t, sink.values[0])
+		require.Empty(t, sink.values)
+		for range 16 {
+			wg.Go(func() { assert.NoError(t, publishAggregate(ctx, build("101"), sink)) })
+		}
+		wg.Wait()
+		require.Equal(t, []int64{0, 136}, sink.values)
 		clock.now = clock.now.Add(metricInterval)
 		replacement := build("101")
 		require.NoError(t, replacement.Export(ctx, cumulativeCalls(4)))
+		require.NoError(t, publishAggregate(ctx, replacement, sink))
 		require.EqualValues(t, 140, sink.values[2])
 		clock.now = clock.now.Add(metricInterval)
 		require.NoError(t, replacement.Export(ctx, cumulativeCalls(7)))
+		require.NoError(t, publishAggregate(ctx, replacement, sink))
 		require.EqualValues(t, 143, sink.values[3])
 		require.NoError(t, build("102").Export(ctx, cumulativeCalls(8)))
+		require.NoError(t, publishAggregate(ctx, build("102"), sink))
 		assert.Equal(t, []int64{0, 8}, sink.values[4:])
 	})
 	for _, after := range []bool{true, false} {
@@ -121,9 +137,11 @@ func TestMetricAggregation(t *testing.T) {
 			assert.Empty(t, sink.values)
 			clock.now = clock.now.Add(metricInterval)
 			require.NoError(t, p.Export(ctx, cumulativeCalls(16)))
+			require.NoError(t, publishAggregate(ctx, p, sink))
 			assert.Equal(t, []int64{0, 16}, sink.values)
 			clock.now = clock.now.Add(metricInterval)
 			require.NoError(t, p.Export(ctx, cumulativeCalls(16)))
+			require.NoError(t, publishAggregate(ctx, p, sink))
 			assert.Equal(t, []int64{0, 16, 16}, sink.values)
 		})
 	}
@@ -131,27 +149,32 @@ func TestMetricAggregation(t *testing.T) {
 		clock, sink, build := aggregateFixture(t)
 		sink.failAt = 1
 		p := build("101")
-		require.Error(t, p.Export(ctx, cumulativeCalls(11)))
+		require.NoError(t, p.Export(ctx, cumulativeCalls(11)))
+		require.Error(t, publishAggregate(ctx, p, sink))
 		require.Equal(t, []int64{0}, sink.values)
 		clock.now = clock.now.Add(6 * time.Hour)
 		require.NoError(t, build("101").Export(ctx, cumulativeCalls(5)))
+		require.NoError(t, publishAggregate(ctx, build("101"), sink))
 		require.Equal(t, []int64{0, 0, 16}, sink.values)
 		latest := clock.now.UnixMilli() - 1
 		require.Less(t, sink.starts[0], latest)
 		clock.now = clock.now.Add(metricInterval)
-		require.NoError(t, build("101").Export(ctx, &metricdata.ResourceMetrics{}))
+		require.NoError(t, publishAggregate(ctx, build("101"), sink))
 		require.Equal(t, []int64{latest, latest, latest}, sink.starts[1:])
 	})
 	t.Run("failed positive remains committed", func(t *testing.T) {
 		clock, sink, build := aggregateFixture(t)
 		sink.failAt = 2
 		p := build("101")
-		require.Error(t, p.Export(ctx, cumulativeCalls(11)))
+		require.NoError(t, p.Export(ctx, cumulativeCalls(11)))
+		require.Error(t, publishAggregate(ctx, p, sink))
 		clock.now = clock.now.Add(seriesRetention + time.Minute)
 		require.NoError(t, p.Export(ctx, cumulativeCalls(11)))
+		require.NoError(t, publishAggregate(ctx, p, sink))
 		require.Equal(t, []int64{0, 11, 11}, sink.values)
 		clock.now = clock.now.Add(metricInterval)
 		require.NoError(t, p.Export(ctx, cumulativeCalls(16)))
+		require.NoError(t, publishAggregate(ctx, p, sink))
 		require.Equal(t, []int64{0, 11, 11, 16}, sink.values)
 	})
 	t.Run("revocation expiry and idle GC", func(t *testing.T) {
@@ -164,9 +187,11 @@ func TestMetricAggregation(t *testing.T) {
 		require.ErrorIs(t, p.Export(ctx, cumulativeCalls(11)), ErrExportDenied)
 		p = build("101")
 		require.NoError(t, p.Export(ctx, cumulativeCalls(5)))
+		require.NoError(t, publishAggregate(ctx, p, sink))
 		clock.now = clock.now.Add(seriesRetention + time.Minute)
 		require.NoError(t, p.Export(ctx, cumulativeCalls(5)))
 		require.NoError(t, p.Export(ctx, cumulativeCalls(8)))
+		require.NoError(t, publishAggregate(ctx, p, sink))
 		require.Equal(t, []int64{0, 5, 0, 3}, sink.values)
 	})
 }
@@ -253,7 +278,7 @@ func TestMetricAggregation_AmbientBatchSize(t *testing.T) {
 	for range 2 {
 		require.NoError(t, resource.Value.ForceFlush(t.Context()))
 	}
-	key := newAggregateExporter(nil, f.metricStore, target, gate).key
+	key := metricDestinationKey(target)
 	require.NoError(t, f.metricStore.Update(t.Context(), key, func(raw []byte, _ time.Time) ([]byte, error) {
 		state, err := loadAggregate(raw)
 		if err != nil {
@@ -261,7 +286,7 @@ func TestMetricAggregation_AmbientBatchSize(t *testing.T) {
 		}
 		assert.Len(t, state.Series, 2)
 		for k, v := range state.Series {
-			assert.True(t, v.Ready)
+			assert.False(t, v.Ready)
 			if strings.Contains(k, catalogCalls) {
 				assert.EqualValues(t, 3, v.Total.Integer)
 			} else {
@@ -280,6 +305,7 @@ func TestMetricAggregation_DatabaseUnavailableBeforeUpdate(t *testing.T) {
 	p.pendingAt = time.Now().Add(-producerRetention)
 	clock.now = clock.now.Add(producerRetention)
 	require.NoError(t, p.Export(t.Context(), cumulativeCalls(16)))
+	require.NoError(t, publishAggregate(t.Context(), p, sink))
 	assert.Equal(t, []int64{0, 16}, sink.values)
 }
 
@@ -302,15 +328,14 @@ func TestMetricAggregation_ProfileMismatch(t *testing.T) {
 func TestMetricAggregation_ConcurrentIncrementDuringDelivery(t *testing.T) {
 	clock, sink, build := aggregateFixture(t)
 	first, second := build("101"), build("101")
-	var err error
-	first.pending, err = captureMetrics(cumulativeCalls(11))
-	require.NoError(t, err)
-	snapshot, err := first.commit(t.Context(), true)
+	require.NoError(t, first.Export(t.Context(), cumulativeCalls(11)))
+	pub := metricPublication{store: first.store, key: first.key}
+	snapshot, err := pub.reserve(t.Context())
 	require.NoError(t, err)
 	require.NotNil(t, snapshot)
 	require.NoError(t, second.Export(t.Context(), cumulativeCalls(5)))
-	require.NoError(t, first.publish(t.Context(), snapshot))
+	require.NoError(t, pub.publish(t.Context(), sink, snapshot))
 	clock.now = clock.now.Add(seriesRetention + time.Minute)
-	require.NoError(t, build("101").Export(t.Context(), &metricdata.ResourceMetrics{}))
+	require.NoError(t, publishAggregate(t.Context(), build("101"), sink))
 	require.Equal(t, []int64{0, 11, 16}, sink.values)
 }

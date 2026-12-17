@@ -94,9 +94,9 @@ func otlpPath(signal Signal) string {
 	}
 }
 
-func (f otlpFactories) client(ctx context.Context, signal Signal, target ExportTarget, gate *ExportGate) (*http.Client, *http.Transport, error) {
+func (f otlpFactories) validateTarget(ctx context.Context, signal Signal, target ExportTarget, gate *ExportGate) (string, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, nil, err
+		return "", err
 	}
 	destination := target.Destination
 	path := otlpPath(signal)
@@ -109,7 +109,15 @@ func (f otlpFactories) client(ctx context.Context, signal Signal, target ExportT
 		!found || !valid || origin+path != destination.Endpoint || !f.allowed[signal][origin] ||
 		gate == nil || gate.endpoint != destination.Endpoint ||
 		f.credential == nil || f.credential.token == "" || destination.Credential != f.credential.reference(signal) {
-		return nil, nil, ErrExportTarget
+		return "", ErrExportTarget
+	}
+	return instance, nil
+}
+
+func (f otlpFactories) client(ctx context.Context, signal Signal, target ExportTarget, gate *ExportGate) (*http.Client, *http.Transport, error) {
+	instance, err := f.validateTarget(ctx, signal, target, gate)
+	if err != nil {
+		return nil, nil, err
 	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: f.roots}
 	transport := &http.Transport{
@@ -182,11 +190,10 @@ func (e safeTraceExporter) ExportSpans(ctx context.Context, spans []sdktrace.Rea
 
 type safeMetricExporter struct {
 	sdkmetric.Exporter
-	pollEmpty bool
 }
 
 func (e safeMetricExporter) Export(ctx context.Context, data *metricdata.ResourceMetrics) error {
-	if len(data.ScopeMetrics) == 0 && !e.pollEmpty {
+	if len(data.ScopeMetrics) == 0 {
 		return nil
 	}
 	// The metric SDK merges process environment attributes into its resource.
@@ -246,10 +253,10 @@ func (f otlpFactories) traces(ctx context.Context, target ExportTarget, gate *Ex
 	}, ctx.Err()
 }
 
-func (f otlpFactories) metrics(ctx context.Context, target ExportTarget, gate *ExportGate) (Resource[MetricPipeline], error) {
+func (f otlpFactories) metricClient(ctx context.Context, target ExportTarget, gate *ExportGate) (sdkmetric.Exporter, *http.Transport, error) {
 	client, transport, err := f.client(ctx, SignalMetrics, target, gate)
 	if err != nil {
-		return Resource[MetricPipeline]{}, err
+		return nil, nil, err
 	}
 	exporter, err := otlpmetrichttp.New(ctx,
 		otlpmetrichttp.WithEndpointURL(target.Destination.Endpoint),
@@ -261,17 +268,31 @@ func (f otlpFactories) metrics(ctx context.Context, target ExportTarget, gate *E
 	)
 	if err != nil {
 		transport.CloseIdleConnections()
-		return Resource[MetricPipeline]{}, ErrBuild
+		return nil, nil, ErrBuild
 	}
+	return exporter, transport, nil
+}
+
+func (f otlpFactories) metrics(ctx context.Context, target ExportTarget, gate *ExportGate) (Resource[MetricPipeline], error) {
+	var sink sdkmetric.Exporter
+	var transport *http.Transport
 	options := []sdkmetric.PeriodicReaderOption{sdkmetric.WithInterval(metricInterval), sdkmetric.WithTimeout(otlpExportTimeout)}
-	var sink sdkmetric.Exporter = exporter
 	if f.metricStore != nil {
+		if _, err := f.validateTarget(ctx, SignalMetrics, target, gate); err != nil {
+			return Resource[MetricPipeline]{}, err
+		}
 		// A cumulative baseline covers the entire collection. Ambient batching
 		// would replace it with a partial snapshot on every Export call.
 		options = append(options, sdkmetric.WithMaxExportBatchSize(math.MaxInt))
-		sink = newAggregateExporter(sink, f.metricStore, target, gate)
+		sink = newAggregateExporter(f.metricStore, target, gate)
+	} else {
+		var err error
+		sink, transport, err = f.metricClient(ctx, target, gate)
+		if err != nil {
+			return Resource[MetricPipeline]{}, err
+		}
 	}
-	reader := sdkmetric.NewPeriodicReader(safeMetricExporter{Exporter: sink, pollEmpty: f.metricStore != nil}, options...)
+	reader := sdkmetric.NewPeriodicReader(safeMetricExporter{Exporter: sink}, options...)
 	provider := sdkmetric.NewMeterProvider(
 		sdkmetric.WithResource(resource.Empty()), sdkmetric.WithReader(reader),
 		sdkmetric.WithView(customerMetricView), sdkmetric.WithCardinalityLimit(customerMetricCardinality),
@@ -279,13 +300,17 @@ func (f otlpFactories) metrics(ctx context.Context, target ExportTarget, gate *E
 	counters, err := newCatalogCounters(provider.Meter(CustomerTraceScope))
 	if err != nil {
 		_ = provider.Shutdown(ctx)
-		transport.CloseIdleConnections()
+		if transport != nil {
+			transport.CloseIdleConnections()
+		}
 		return Resource[MetricPipeline]{}, ErrBuild
 	}
 	return Resource[MetricPipeline]{
 		Value: MetricPipeline{catalog: counters, MeterProvider: customerMeterProvider{provider}, flush: provider.ForceFlush},
 		Shutdown: func(ctx context.Context) error {
-			defer transport.CloseIdleConnections()
+			if transport != nil {
+				defer transport.CloseIdleConnections()
+			}
 			err := provider.Shutdown(ctx)
 			if errors.Is(err, errOTLPExport) || errors.Is(err, context.DeadlineExceeded) ||
 				errors.Is(err, context.Canceled) || errors.Is(err, sdkmetric.ErrReaderShutdown) {

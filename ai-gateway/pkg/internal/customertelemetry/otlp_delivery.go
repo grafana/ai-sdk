@@ -3,6 +3,7 @@ package customertelemetry
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -35,10 +36,11 @@ type OTLPDelivery struct {
 	observeOmission func(signal, reason string)
 	controller      *Controller
 	settings        *AgentO11ySettings
+	publisherDone   <-chan struct{}
 }
 
-// NewOTLPDelivery creates a cold controller. It does not discover stacks or
-// construct exporters until a recorder requests an authorized signal.
+// NewOTLPDelivery creates a cold recording controller. A configured store
+// also starts a publisher that can discover metrics left by retired providers.
 func NewOTLPDelivery(options OTLPDeliveryOptions) (*OTLPDelivery, error) {
 	settings := options.Settings
 	if options.WriteCredential == nil || options.WriteCredential.token == "" || options.Logger == nil {
@@ -91,7 +93,14 @@ func NewOTLPDelivery(options OTLPDeliveryOptions) (*OTLPDelivery, error) {
 		closeOTLPComposition(resolver, poolTraces.Close, poolMetrics.Close, poolGenerations.Close)
 		return nil, err
 	}
-	return &OTLPDelivery{Generations: generations, Traces: traces, Metrics: metrics, controller: controller, settings: resolver, observeOmission: options.ObserveOmission}, nil
+	d := &OTLPDelivery{Generations: generations, Traces: traces, Metrics: metrics, controller: controller, settings: resolver, observeOmission: options.ObserveOmission}
+	if options.MetricStore != nil {
+		publisher := &metricPublisher{controller: controller, factories: factories}
+		done := make(chan struct{})
+		d.publisherDone = done
+		go func() { defer close(done); publisher.run(controller.cache.ctx) }()
+	}
+	return d, nil
 }
 
 type otlpSettingsSource struct {
@@ -122,5 +131,16 @@ func (d *OTLPDelivery) Close(ctx context.Context) error {
 		return nil
 	}
 	defer d.settings.closeIdleConnections()
-	return d.controller.Close(ctx)
+	if d.publisherDone == nil {
+		return d.controller.Close(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, d.controller.timeout)
+	defer cancel()
+	err := d.controller.Close(ctx)
+	select {
+	case <-d.publisherDone:
+		return err
+	case <-ctx.Done():
+		return errors.Join(err, ctx.Err())
+	}
 }

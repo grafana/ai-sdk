@@ -120,3 +120,33 @@ func (m *MySQL) Prune(ctx context.Context, age time.Duration, limit int) (int64,
 	}
 	return deleted, nil
 }
+
+// List uses the destination primary key for pagination without offset scans.
+func (m *MySQL) List(ctx context.Context, after *[32]byte, limit int) ([][32]byte, error) {
+	if limit <= 0 {
+		return nil, ErrCapacity
+	}
+	query := "SELECT destination FROM customer_metric_state WHERE updated_at > UTC_TIMESTAMP(6) - INTERVAL 1 DAY"
+	var args []any
+	if after != nil {
+		query += " AND destination > ?"
+		args = append(args, after[:])
+	}
+	rows, err := m.db.QueryContext(ctx, query+" ORDER BY destination LIMIT ?", append(args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var keys [][32]byte
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if len(raw) != 32 {
+			return nil, errors.New("metricstore: invalid destination key")
+		}
+		keys = append(keys, [32]byte(raw))
+	}
+	return keys, rows.Err()
+}

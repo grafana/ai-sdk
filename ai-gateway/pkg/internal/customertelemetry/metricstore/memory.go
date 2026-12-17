@@ -3,6 +3,7 @@ package metricstore
 import (
 	"bytes"
 	"context"
+	"slices"
 	"time"
 )
 
@@ -71,4 +72,26 @@ func (m *Memory) Update(ctx context.Context, key [32]byte, fn func([]byte, time.
 	}
 	m.records[key] = record{payload: bytes.Clone(next), updatedAt: m.now().UTC()}
 	return nil
+}
+
+// List is bounded by the configured single-process destination capacity.
+func (m *Memory) List(ctx context.Context, after *[32]byte, limit int) ([][32]byte, error) {
+	if limit <= 0 {
+		return nil, ErrCapacity
+	}
+	select {
+	case m.lock <- struct{}{}:
+		defer func() { <-m.lock }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	now := m.now()
+	var keys [][32]byte
+	for key, r := range m.records {
+		if (after == nil || bytes.Compare(key[:], after[:]) > 0) && now.Sub(r.updatedAt) < idleExpiry {
+			keys = append(keys, key)
+		}
+	}
+	slices.SortFunc(keys, func(a, b [32]byte) int { return bytes.Compare(a[:], b[:]) })
+	return keys[:min(limit, len(keys))], ctx.Err()
 }

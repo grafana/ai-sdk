@@ -36,24 +36,33 @@ type producerFixture struct {
 	Calls    int
 }
 
+func newMetricDelivery(t *testing.T, store metricstore.Store, endpoint string, roots *x509.CertPool) *OTLPDelivery {
+	t.Helper()
+	settings := testSettingsOptions(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, testSettingsBody(testSettingsHeaders(t, r), "", endpoint))
+	}, nil)
+	settings.AllowedOrigins = map[Signal][]string{SignalMetrics: {endpoint}}
+	settings.Timeout = time.Second
+	delivery, err := NewOTLPDelivery(OTLPDeliveryOptions{
+		MetricStore: store, Settings: settings, WriteCredential: testWriteCredential(t),
+		Roots: roots, Logger: slog.New(slog.DiscardHandler),
+	})
+	require.NoError(t, err)
+	return delivery
+}
+
 func runMetricProcess(t *testing.T) {
 	var cfg producerFixture
 	require.NoError(t, json.NewDecoder(os.Stdin).Decode(&cfg))
-	db := metrictest.Open(t, cfg.DSN)
+	dsn, _, _ := strings.Cut(cfg.DSN, "?")
+	db, err := metricstore.OpenDB(dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	cert, err := x509.ParseCertificate(cfg.Cert)
 	require.NoError(t, err)
 	roots := x509.NewCertPool()
 	roots.AddCert(cert)
-	settings := testSettingsOptions(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, testSettingsBody(testSettingsHeaders(t, r), "", cfg.Endpoint))
-	}, nil)
-	settings.AllowedOrigins = map[Signal][]string{SignalMetrics: {cfg.Endpoint}}
-	settings.Timeout = time.Second
-	delivery, err := NewOTLPDelivery(OTLPDeliveryOptions{
-		MetricStore: metricstore.NewMySQL(db), Settings: settings, WriteCredential: testWriteCredential(t),
-		Roots: roots, Logger: slog.New(slog.DiscardHandler),
-	})
-	require.NoError(t, err)
+	delivery := newMetricDelivery(t, metricstore.NewMySQL(db), cfg.Endpoint, roots)
 	lease, _, err := delivery.Metrics.Acquire(t.Context(), testStack(t, "stacks-101"))
 	require.NoError(t, err)
 	defer lease.Release()
@@ -162,28 +171,37 @@ func TestE2EMetricAggregation(t *testing.T) {
 	}
 	run(11, 5)
 	check(16)
-	require.EqualValues(t, 2, writes.Load(), "one baseline and one aggregate")
-	time.Sleep(metricInterval)
-	run(0)
+	require.Zero(t, writes.Load(), "producers never publish")
+	// Start a fresh delivery after the producer processes have exited. It
+	// must drain committed rows without acquiring or flushing any provider.
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	delivery := newMetricDelivery(t, metricstore.NewMySQL(db), server.URL, roots)
+	defer func() { assert.NoError(t, delivery.Close(t.Context())) }()
+	wait := func(n int64) {
+		t.Helper()
+		require.Eventually(t, func() bool { return writes.Load() >= n }, metricInterval+15*time.Second, 100*time.Millisecond)
+		require.Equal(t, n, writes.Load())
+	}
+	wait(2)
 	first := mimirSamples(t, mimir, 16)
 	run(3, 2)
 	check(21)
-	require.EqualValues(t, 3, writes.Load())
-	time.Sleep(metricInterval)
-	run(0)
+	require.EqualValues(t, 2, writes.Load())
+	wait(3)
 	last := mimirSamples(t, mimir, 21)
 	require.Len(t, first, 24)
 	assert.Equal(t, len(first), len(last), "deployment must not multiply series")
 	durationChecks := 0
 	for _, row := range last {
-		require.Len(t, row.Values, 4)
+		require.Len(t, row.Values, 3)
 		if row.Metric["__name__"] == "gen_ai_client_operation_duration_count" {
 			durationChecks++
-			checkIncrease(t, mimir, row.Values[3][0].(float64), 21)
+			checkIncrease(t, mimir, row.Values[2][0].(float64), 21)
 		}
 	}
 	require.Equal(t, 1, durationChecks)
-	assert.EqualValues(t, 4, writes.Load())
+	assert.EqualValues(t, 3, writes.Load())
 	t.Logf("Mimir 3.2.7: %d series before and %d after replacement, %d OTLP writes", len(first), len(last), writes.Load())
 }
 

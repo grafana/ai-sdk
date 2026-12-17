@@ -113,6 +113,17 @@ func testStore(t *testing.T, store, peer Store) {
 		wg.Wait()
 		assert.Equal(t, []byte{workers * iterations}, read(t, peer, key))
 	})
+	t.Run("keyset pages", func(t *testing.T) {
+		for _, n := range []byte{241, 242, 243} {
+			replace(t, store, [32]byte{n}, []byte{n})
+		}
+		first, err := peer.List(t.Context(), &[32]byte{240}, 2)
+		require.NoError(t, err)
+		require.Equal(t, [][32]byte{{241}, {242}}, first)
+		last, err := peer.List(t.Context(), &first[1], 2)
+		require.NoError(t, err)
+		require.Equal(t, [][32]byte{{243}}, last)
+	})
 }
 
 func TestMemory(t *testing.T) {

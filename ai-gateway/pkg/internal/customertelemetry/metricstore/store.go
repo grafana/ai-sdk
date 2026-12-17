@@ -28,5 +28,8 @@ var (
 // including an empty one, replaces it. Callback errors abort the update.
 // Wrap ErrCommitUnknown if a write may have committed. Other failures mean rollback.
 type Store interface {
+	// List returns up to limit unexpired keys strictly after the cursor in
+	// lexicographic order. A nil cursor starts a scan. Recheck under Update.
+	List(ctx context.Context, after *[32]byte, limit int) ([][32]byte, error)
 	Update(ctx context.Context, key [32]byte, fn func(previous []byte, now time.Time) ([]byte, error)) error
 }
