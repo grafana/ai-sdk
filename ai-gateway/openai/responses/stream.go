@@ -266,7 +266,7 @@ func (e *encoder) consume(p provider.StreamPart) error {
 		e.add(event{Type: eventItemDone, OutputIndex: ptr(t.index), Item: clone(t.item)})
 		return nil
 	case provider.PartToolInputStart:
-		if p.ID == "" || len(p.ID) > 256 || !namePattern.MatchString(p.ToolName) || e.tools[p.ID] != nil || p.ProviderExecuted || boolValue(p.Dynamic) || (p.InputEncoding != "" && p.InputEncoding != provider.ToolInputEncodingJSON) {
+		if p.ID == "" || len(p.ID) > 256 || e.r.toolValidators[p.ToolName] == nil || e.tools[p.ID] != nil || p.ProviderExecuted || boolValue(p.Dynamic) || (p.InputEncoding != "" && p.InputEncoding != provider.ToolInputEncodingJSON) {
 			return errOutput
 		}
 		if err := e.closeReasoning(); err != nil {

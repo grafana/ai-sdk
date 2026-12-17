@@ -72,6 +72,7 @@ never silently dropped.
   are refused.
 - **Output:** text, function calls and reasoning summaries, with `usage`
   including cached and reasoning token details when the provider reports them.
+  An undeclared tool call fails without adding a function item to the stream.
   A tool call whose arguments are not a JSON object fails the response.
 - **Streaming:** SSE events in OpenAI order, ending in `response.completed`,
   `response.incomplete` (length or content filter) or `response.failed`.
