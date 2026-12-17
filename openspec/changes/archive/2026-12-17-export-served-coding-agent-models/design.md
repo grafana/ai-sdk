@@ -11,8 +11,10 @@ the Grafana page or expose this listing in the Anthropic provider.
   `/v1/models`. Explicitly select Anthropic format with
   `anthropic-version: 2023-06-01`, matching the version header the pinned
   Anthropic provider uses.
-- Follow the catalog's pagination and keep the returned order. Do not expose
-  a partial result. Use only IDs and display names in the existing recipes.
+- Keep the returned page order before native serialization. Pi preserves that
+  order; OpenCode uses a JSON object, so integer-like keys retain JavaScript's
+  existing enumeration order. Use only IDs and display names. Don't expose
+  a result until all pages have loaded.
 - Share the selected catalog's loaded snapshot between OpenCode and Pi.
   Ignore results for a catalog that is no longer selected. Claude Code
   continues discovering its own models.

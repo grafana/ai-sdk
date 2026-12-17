@@ -114,8 +114,9 @@ Use OpenCode 2 (verified with 2.5.1).
    `{env:GRAFANA_AI_GATEWAY_TOKEN}` reference in the JSON, not the token.
 3. Run `opencode`, then choose a Grafana AI Gateway model with `/models`.
 
-The configuration is a snapshot of every model the catalog serves, including
-discovered models. OpenCode doesn't refresh the list for this custom provider.
+The configuration is a snapshot of the catalog's model listing, including
+discovered models when available. OpenCode doesn't refresh the list for this
+custom provider.
 If the catalog changes, reopen the setup page and copy its configuration again.
 To undo the setup, remove the provider block and, if no other agent uses it,
 remove the export from your shell profile.
@@ -161,11 +162,11 @@ These instructions use Pi 1.8.0.
    catalogs, replace just that provider block.
 3. Run `pi` and use `/model` to choose a Grafana AI Gateway model.
 
-Pi uses Chat Completions. The configuration is a snapshot of every model the
-catalog serves; Pi doesn't refresh the list for this custom provider. If the
-catalog changes, reopen the setup page and copy the configuration again. To
-undo the setup, remove the provider and, if no other agent uses it, remove the
-export.
+Pi uses Chat Completions. The configuration is a snapshot of the catalog's model
+listing, including discovered models when available. Pi doesn't refresh the list
+for this custom provider. If the catalog changes, reopen the setup page and copy
+the configuration again. To undo the setup, remove the provider and, if no other
+agent uses it, remove the export.
 
 ### Add a served model ID manually in Pi
 

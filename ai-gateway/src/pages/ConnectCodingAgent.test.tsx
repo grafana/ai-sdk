@@ -64,7 +64,9 @@ beforeEach(() => {
       {
         metadata: { name: 'sandbox' },
         spec: {
-          models: { 'sandbox/review': { name: 'Sandbox "Review" {env:LABEL} {file:label}' } },
+          models: {
+            'sandbox/review': { name: 'Sandbox "Review" {env:LABEL} {file:label}', aliases: ['sandbox/review-latest'] },
+          },
           allowClientObservabilityOptOut: false,
         },
       },
@@ -82,7 +84,10 @@ beforeEach(() => {
           { id: 'team-haiku', display_name: 'Team Haiku' },
         ]);
       case modelsURL('sandbox'):
-        return modelPage([{ id: 'sandbox/review', display_name: 'Sandbox "Review" {env:LABEL} {file:label}' }]);
+        return modelPage([
+          { id: 'sandbox/review', display_name: 'Sandbox "Review" {env:LABEL} {file:label}' },
+          { id: 'sandbox/review-latest', display_name: 'sandbox/review-latest' },
+        ]);
       case modelsURL('opt-out'):
         return modelPage([{ id: 'team-sonnet', display_name: 'Team Sonnet' }]);
       default:
@@ -526,6 +531,7 @@ test('copies OpenCode configuration from the selected catalog while keeping one 
     'OpenCode configuration',
     expectedSettings(`https://grafana.example${CATALOGS_URL}/sandbox/v1`, {
       'sandbox/review': { name: 'Sandbox "Review" {env:LABEL} {file:label}' },
+      'sandbox/review-latest': { name: 'sandbox/review-latest' },
     })
       .replace('{env:LABEL}', '\\u007benv:LABEL}')
       .replace('{file:label}', '\\u007bfile:label}')
@@ -579,6 +585,7 @@ test('copies Pi configuration from the selected catalog with the same key as Ope
     'Pi configuration',
     expected(`https://grafana.example${CATALOGS_URL}/sandbox/v1`, [
       { id: 'sandbox/review', name: 'Sandbox "Review" {env:LABEL} {file:label}' },
+      { id: 'sandbox/review-latest', name: 'sandbox/review-latest' },
     ])
   );
   await copy('Pi token export', tokenExport);
