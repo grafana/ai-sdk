@@ -30,9 +30,13 @@ export interface InboundRow extends Identity {
   referenceVersion: string;
 }
 
+export const inboundGoPrerequisiteTimeoutMs = 180_000;
+
 export function buildInboundGoDriver(gateway: string, file: string, signal: AbortSignal, responses = false) {
   const tags = responses ? [] : ["-tags=conformance_legacy"];
-  return command("go", ["build", "-mod=readonly", ...tags, "-o", file, "./test/conformance-driver"], { cwd: gateway, signal, timeout: 180_000 });
+  return command("go", ["build", "-mod=readonly", ...tags, "-o", file, "./test/conformance-driver"], {
+    cwd: gateway, signal, timeout: inboundGoPrerequisiteTimeoutMs,
+  });
 }
 
 export async function captureInboundDriver(

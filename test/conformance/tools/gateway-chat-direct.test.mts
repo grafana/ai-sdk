@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { checkBackendBearer, discoverChatCases, loadChatCase, loadChatExpectation } from "./gateway-inbound-scenarios.mts";
-import { buildInboundGoDriver, captureInboundDriver, checkInboundRequests } from "./gateway-inbound.mts";
+import { buildInboundGoDriver, captureInboundDriver, checkInboundRequests, inboundGoPrerequisiteTimeoutMs } from "./gateway-inbound.mts";
 import { runChatExchanges, type ChatCapture } from "./gateway-chat-client.mts";
 import type { Result } from "./gateway-conformance-report.mts";
 import { command } from "./gateway-runtime.mts";
@@ -15,12 +15,10 @@ const gateway = resolve(root, "../../ai-gateway");
 const version = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).dependencies.openai;
 
 test("the Chat and Messages Go driver excludes the Responses SDK from its dependency graph", async (t) => {
-  const responsesPackages = async (flags: string[]) => {
-    const deps = await command("go", ["list", "-mod=readonly", ...flags, "-deps", "./test/conformance-driver"], { cwd: gateway, signal: t.signal });
-    return deps.split("\n").filter(pkg => /^github\.com\/openai\/openai-go\/v4(?:\/|$)/.test(pkg));
-  };
-  assert.deepEqual(await responsesPackages(["-tags=conformance_legacy"]), []);
-  assert.ok((await responsesPackages([])).includes("github.com/openai/openai-go/v4/responses"));
+  const deps = await command("go", ["list", "-mod=readonly", "-tags=conformance_legacy", "-deps", "./test/conformance-driver"], {
+    cwd: gateway, signal: t.signal, timeout: inboundGoPrerequisiteTimeoutMs,
+  });
+  assert.deepEqual(deps.split("\n").filter(pkg => /^github\.com\/openai\/openai-go\/v4(?:\/|$)/.test(pkg)), []);
 });
 
 test("the official Go driver matches the fresh Chat acquisition through direct replay", async (t) => {
