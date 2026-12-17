@@ -756,7 +756,10 @@ ${fallback ? `    fallback:\n      - provider: ${family}\n        model: backend
             for (const [key, fake] of Object.entries(candidates)) {
               const requests = fake.requests.slice(before[key]);
               assert.equal(requests.length, key === family || (fallback && key === loser) ? 2 : 0, `${path}: ${key}`);
-              for (const request of requests) assert.equal(request.body.stream ?? false, path.endsWith("stream"), `${path}: native selector`);
+              for (const { body } of requests) {
+                assert.equal(body.stream ?? false, path.endsWith("stream"), `${path}: native selector`);
+                if (key === "openai") assert.equal(body.store, false, `${path}: operator storage`);
+              }
             }
             const replay = candidates[family].requests.at(-1)!.body;
             if (family === "anthropic") {
@@ -766,7 +769,6 @@ ${fallback ? `    fallback:\n      - provider: ${family}\n        model: backend
               assert.equal(blocks.find(block => block.type === "redacted_thinking").data, "returned-redacted");
             } else if (family === "openai") {
               const input = replay.input as any[];
-              assert.equal(replay.store, false);
               assert.equal(input.find(item => item.role === "assistant").phase, "commentary");
               assert.equal(input.find(item => item.type === "reasoning").encrypted_content, "returned-encrypted");
             } else {

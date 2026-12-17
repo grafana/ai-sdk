@@ -2,6 +2,7 @@ package nativeoptions
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
@@ -13,8 +14,19 @@ import (
 // CheckResponsesStorage checks explicit OpenAI storage opt-in before routing an
 // operator-account request. The native provider still validates option types.
 func CheckResponsesStorage(options provider.ProviderOptions) error {
-	settings, _, err := provider.ResolveOption[openai.OpenAIResponsesOptions](options, "openai")
-	if err == nil && settings.Store != nil && *settings.Store {
+	var store *bool
+	switch settings := options["openai"].(type) {
+	case provider.RawProviderOption:
+		var selection struct {
+			Store *bool `json:"store"`
+		}
+		if err := json.Unmarshal(settings.Raw, &selection); err == nil {
+			store = selection.Store
+		}
+	case openai.OpenAIResponsesOptions:
+		store = settings.Store
+	}
+	if store != nil && *store {
 		return execution.ErrResponseStorage
 	}
 	return nil
