@@ -8,4 +8,4 @@
 
 - [x] Replay recorded HTTP exchanges on the mounted Gateway.
 - [x] Enroll passing exchanges and pin precise issue-linked gaps.
-- [ ] Verify the inbound lane, harness tests, and repository checks.
+- [x] Verify the inbound lane, harness tests, and repository checks.

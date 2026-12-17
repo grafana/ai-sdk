@@ -138,6 +138,14 @@ test("audits agent acquisition independently and refuses missing or extra eviden
   assert.match(audit().errors.join("\n"), /invalid agent capture file: replay\.json/);
   rmSync(replay);
   assert.match(audit().errors.join("\n"), /ENOENT.*replay\.json/);
+  rmSync(join(root, agent), { recursive: true });
+  const refusal = "testdata/inbound/agents/codex-openai";
+  cpSync(join(import.meta.dirname, "..", refusal), join(root, refusal), { recursive: true });
+  const refusalFile = join(root, refusal, "replay.json");
+  const enrollment = JSON.parse(readFileSync(refusalFile, "utf8"));
+  delete enrollment[0].expectedFailure.control;
+  writeFileSync(refusalFile, JSON.stringify(enrollment));
+  assert.match(audit().errors.join("\n"), /pre-native refusal enrollment requires an admission control/);
 });
 
 test("Messages expectation readers fail closed on missing, stale or linked evidence", t => {

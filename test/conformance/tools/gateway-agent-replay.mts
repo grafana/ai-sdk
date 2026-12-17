@@ -1,6 +1,6 @@
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { nativeProxyEnvironment } from "../../../ai-gateway/test/providerwire-v4/native-provider-proxy.ts";
@@ -79,6 +79,8 @@ export function loadAgentEnrollment(directory: string) {
   check(isDeepStrictEqual(readdirSync(directory).sort(), expected), "agent bundle contains unreferenced evidence");
   check(cases.length === capture.exchanges.length && new Set(cases.map(c => c.name)).size === cases.length &&
     cases.every((c, i) => c.exchange === i + 1), "agent enrollment must name every captured exchange in order");
+  check(cases.every(c => !c.expectedFailure?.differences.includes("native-count:1->0") || c.expectedFailure.control),
+    "a pre-native refusal enrollment requires an admission control");
   return { capture, cases };
 }
 
@@ -203,16 +205,17 @@ function admissionControl(request: Exchange["request"], kind: z.infer<typeof con
   return { ...request, body: JSON.stringify(body) };
 }
 
+function valueDigest(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value, (_, item) => item && typeof item === "object" && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item)).digest("hex").slice(0, 16);
+}
+
 export function differencePaths(expected: unknown, actual: unknown, path: string, depth = 0): string[] {
   if (isDeepStrictEqual(expected, actual)) return [];
-  if (actual === undefined) return [`removed:${path}`];
-  if (expected === undefined) return [`added:${path}`];
+  if (actual === undefined) return [`removed:${path}:${valueDigest(expected)}`];
+  if (expected === undefined) return [`added:${path}:${valueDigest(actual)}`];
   if (depth >= 8 || !expected || !actual || typeof expected !== "object" || typeof actual !== "object" ||
-      Array.isArray(expected) !== Array.isArray(actual)) {
-    const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value, (_, item) => item && typeof item === "object" && !Array.isArray(item)
-      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item)).digest("hex").slice(0, 16);
-    return [`changed:${path}:${digest(expected)}->${digest(actual)}`];
-  }
+      Array.isArray(expected) !== Array.isArray(actual)) return [`changed:${path}:${valueDigest(expected)}->${valueDigest(actual)}`];
   const left = expected as Record<string, unknown>;
   const right = actual as Record<string, unknown>;
   return [...new Set([...Object.keys(left), ...Object.keys(right)])].sort().flatMap(key => differencePaths(left[key], right[key], `${path}.${key}`, depth + 1));
@@ -315,16 +318,18 @@ export async function replayAgentCapture(capture: ReturnType<typeof loadAgentCap
             replayErrors: [] as string[] };
         } finally { replay.deactivate(); }
         const errors = replayRequestErrors(session);
-        const control = cases?.[index].expectedFailure?.control;
-        result.replayErrors = result.count === 0 && result.status === 400 && errors.length === 1 && errors[0].includes("replay consumed 0 of 1 inputs") ? [] : errors;
-        if (control && result.status === 400 && result.count === 0 && !result.replayErrors.length) {
+        const control = cases?.[index]?.expectedFailure?.control;
+        result.replayErrors = errors;
+        if (control && result.status === 400 && result.count === 0 && errors.length === 1 && errors[0].includes("replay consumed 0 of 1 inputs")) {
           const witness = replay.activate(`${metadata.agent}/${index + 1}/admission-control`, { responses: [bytes], unary: framing !== "sse", http: [http] });
           try {
             const admitted = await invoke(admissionControl(request, control));
             await readBytes(admitted, responseLimit);
             result.control = { status: admitted.statusCode ?? 0, count: witness.requestCount };
           } finally { replay.deactivate(); }
-          result.replayErrors.push(...replayRequestErrors(witness));
+          const controlErrors = replayRequestErrors(witness);
+          if (result.control.status === 200 && result.control.count === 1 && !controlErrors.length) result.replayErrors = [];
+          else result.replayErrors.push(...controlErrors);
         }
         results.push(result);
       }
@@ -343,15 +348,21 @@ export function checkAgentReplay(cases: z.infer<typeof enrollment>, replay: Awai
     const actual = replay[i];
     const pinned = c.expectedFailure?.differences ?? [];
     if (actual.replayErrors.length || !isDeepStrictEqual(actual.differences, pinned)) return [`${c.name}: expected ${pinned.join(", ") || "no differences"}, observed ${actual.differences.join(", ") || "no differences"}${actual.replayErrors.length ? "; replay integrity failed" : ""}`];
-    if (c.expectedFailure?.control && (actual.control?.status !== 200 || actual.control.count !== 1)) return [`${c.name}: the admission control did not reach its native backend`];
+    if (pinned.includes("native-count:1->0") && (!c.expectedFailure?.control || actual.control?.status !== 200 || actual.control.count !== 1)) {
+      return [`${c.name}: the admission control did not reach its native backend`];
+    }
     return [];
   });
 }
 
-if (process.argv[1] === import.meta.filename) {
+if (import.meta.main) {
   const { values } = parseArgs({ options: { capture: { type: "string" }, "bin-dir": { type: "string" } } });
   check(values.capture && values["bin-dir"], "supply --capture and --bin-dir");
-  const existing = loadAgentCapture(resolve(values.capture));
-  const results = await replayAgentCapture(existing, resolve(values["bin-dir"]), resolve(import.meta.dirname, "../../../ai-gateway"), AbortSignal.timeout(60_000), () => {});
+  const directory = resolve(values.capture);
+  const enrolled = existsSync(join(directory, "replay.json")) ? loadAgentEnrollment(directory) : undefined;
+  const capture = enrolled?.capture ?? loadAgentCapture(directory);
+  const results = await replayAgentCapture(capture, resolve(values["bin-dir"]), resolve(import.meta.dirname, "../../../ai-gateway"),
+    AbortSignal.timeout(60_000), () => {}, () => {}, enrolled?.cases);
   console.log(JSON.stringify(results, null, 2));
+  if (enrolled && checkAgentReplay(enrolled.cases, results).length) process.exitCode = 1;
 }

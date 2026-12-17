@@ -260,11 +260,12 @@ export function preview(checkout: string, path: string, reportBytes: Buffer, env
     const { rows, filter, expectedRows, laneEvidence } = inbound.data;
     filtered = inbound.data.scope === "filtered";
     const pins = inboundPins(readPin("ai-gateway/go.mod"), deps);
-    const selected = selectRows(inboundInventory(officialProfileRoot(root), pins), filter);
+    const inventory = inboundInventory(officialProfileRoot(root), pins);
+    const selected = selectRows(inventory, filter);
     const planned = selected.filter(row => row.driver !== "agent-http");
-    const agentIDs = new Set(selected.filter(row => row.driver === "agent-http").map(row => row.id));
+    const agentIDs = new Set(inventory.filter(row => row.driver === "agent-http").map(row => row.id));
     const sdkRows = rows.filter(row => !agentIDs.has(row.id));
-    agentRegressionCount = agentIDs.size;
+    agentRegressionCount = selected.length - planned.length;
     expectedCount = planned.length;
     reportedCount = sdkRows.length;
     const build = laneEvidence.inbound;
@@ -284,7 +285,7 @@ export function preview(checkout: string, path: string, reportBytes: Buffer, env
       (row, identity) => row.scenario === identity.scenario && row.client === identity.client && row.inboundAPI === identity.inboundAPI &&
         row.nativeBackend === identity.nativeBackend && row.selector === selector(identity));
     if (scope(filter) !== inbound.data.scope || !isDeepStrictEqual([...expectedRows].sort(), selected.map(row => row.id).sort()) ||
-        agentRegressionCount && reconcile(selected, rows).length) projected.inventoryErrors++;
+        reconcile(selected, rows).length) projected.inventoryErrors++;
   } else {
     const { rows, filter, metadata } = wire.data!;
     const matrix = discoverMatrix(root, filter);

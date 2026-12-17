@@ -9,10 +9,10 @@
       ],
       "differences": [
         "changed:response.reasoning:09b34acea3b98b2e->12ae32cb1ec02d01",
-        "removed:response.reasoningDetails",
-        "removed:response.usage.cost",
-        "removed:response.usage.cost_details",
-        "removed:response.usage.is_byok"
+        "removed:response.reasoningDetails:4e39a50439687de2",
+        "removed:response.usage.cost:591384207da270e0",
+        "removed:response.usage.cost_details:07ef0a0ba6de6c5e",
+        "removed:response.usage.is_byok:fcbcf165908dd18a"
       ]
     }
   },

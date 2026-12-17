@@ -7,9 +7,9 @@
         1338
       ],
       "differences": [
-        "removed:response.usage.cost",
-        "removed:response.usage.cost_details",
-        "removed:response.usage.is_byok"
+        "removed:response.usage.cost:d7a7ae937c34eb12",
+        "removed:response.usage.cost_details:74dc6e4e888b176d",
+        "removed:response.usage.is_byok:fcbcf165908dd18a"
       ]
     }
   },
@@ -21,9 +21,9 @@
         1338
       ],
       "differences": [
-        "removed:response.usage.cost",
-        "removed:response.usage.cost_details",
-        "removed:response.usage.is_byok"
+        "removed:response.usage.cost:c6e3f2090537ab3e",
+        "removed:response.usage.cost_details:8fe08e50545405d4",
+        "removed:response.usage.is_byok:fcbcf165908dd18a"
       ]
     }
   }

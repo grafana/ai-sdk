@@ -36,6 +36,17 @@ export function terminateOnAbort(child: ChildProcessWithoutNullStreams, signal: 
   return () => signal.removeEventListener("abort", terminate);
 }
 
+async function removeContainer(name: string) {
+  const child = spawn("docker", ["rm", "--force", name], { env: dockerEnv, stdio: ["ignore", "ignore", "pipe"], detached: true,
+    signal: AbortSignal.timeout(5_000), killSignal: "SIGKILL" });
+  let stderr = "";
+  child.stderr.on("data", chunk => { stderr = (stderr + String(chunk)).slice(-4096); });
+  child.on("error", () => {});
+  const code = await new Promise<number | null>(resolve => child.once("close", resolve));
+  check(code !== 126 && !stderr.includes("command policy denied"), "Docker cleanup command policy denied; no retry");
+  check(code === 0 || stderr.includes("No such container"), "agent Docker cleanup failed");
+}
+
 async function recordSandbox(image: string, sandbox: string, binary: string, input: AgentRun, key: string, operator: AbortSignal) {
   const stop = new AbortController();
   const signal = AbortSignal.any([AbortSignal.timeout(180_000), stop.signal, operator]);
@@ -100,13 +111,16 @@ async function recordSandbox(image: string, sandbox: string, binary: string, inp
     detachCancellation();
     const exit = await closed;
     await Promise.allSettled(inflight);
-    if (exit !== 0 && exit !== 126 && !policyDenied) {
-      try { await exec("docker", ["rm", "--force", name], { env: dockerEnv, timeout: 5_000, killSignal: "SIGKILL" }); }
-      catch (error) {
-        check(recordObject(error) && String(error.stderr).includes("No such container"), "agent Docker cleanup failed");
-      }
-    }
+    if (exit !== 0 && exit !== 126 && !policyDenied) await removeContainer(name);
   }
+}
+
+async function verifyCheckout(revision: string) {
+  const git = async (args: string[]) => (await exec("git", ["-c", "core.fsmonitor=false", ...args], {
+    cwd: import.meta.dirname, env: { PATH: process.env.PATH }, timeout: 5_000, killSignal: "SIGKILL",
+  })).stdout.trim();
+  check(await git(["rev-parse", "HEAD"]) === revision && !await git(["status", "--porcelain"]),
+    "agent capture requires the same clean recorder checkout throughout the approved run");
 }
 
 async function main(operator: AbortSignal) {
@@ -135,6 +149,8 @@ async function main(operator: AbortSignal) {
   const model = values.model ?? (openRouter ? openRouterModel : profile.model);
   const small = values.small ?? (openRouter ? agent === "opencode" ? model : "" : profile.small);
   check([model, ...(small ? [small] : [])].every(id => /^[\w][\w.:/-]{0,127}$/.test(id)), "invalid agent model ID");
+  const outputIdentity = prepareRecordingOutput(output);
+  await verifyCheckout(outputIdentity.version);
   const directory = await mkdtemp(join(tmpdir(), "gateway-agent-1291-"));
   try {
     const binary = join(directory, "agent");
@@ -150,19 +166,21 @@ async function main(operator: AbortSignal) {
       "inbound-record-case.mts", "inbound-record-transport.mts", "replay-response.mts"].map(async name => [name, await fileSHA256(join(import.meta.dirname, name))]));
     const captureSourceSHA256 = createHash("sha256").update(JSON.stringify([...sources, ...forwarder])).digest("hex");
     const identity = { agent, model, small, image, artifact: artifactIdentity, captureSourceSHA256, profile, host, prompt, marker, maxRequests, maxOutputTokens, maxRequestBytes };
-    const plan = bindRecordingApproval(prepareRecordingOutput(output), identity,
+    const plan = bindRecordingApproval(outputIdentity, identity,
       `Agent recording: ${agent} ${profile.version} → ${host}\nModels: ${[model, small].filter(Boolean).join(", ")}\nVerified binary: ${artifactIdentity.sha256}\nLocal image: ${image}\nAt most ${maxRequests} requests, ${maxRequestBytes} bytes/request, 180 seconds. Output caps up to ${maxOutputTokens} when specified; provider defaults otherwise.`);
     const key = process.env[secretName];
     const dummy = `capture-dummy-${randomUUID()}`;
     const secrets = new Set([key ?? "", dummy]);
     screenPublic({ identity, root: plan.root }, secrets);
     checkRecordingApproval(plan, values["approve-plan"]);
+    await verifyCheckout(plan.version);
     if (values.preflight) { console.log(plan.summary + "\nPreflight only; no requests sent."); return; }
     check(values["confirm-local-daemon"] && !process.env.DOCKER_HOST && !process.env.DOCKER_CONTEXT, "capture requires the approved default local Docker daemon");
     check(key, `agent capture requires brokered ${secretName}`);
     verifyRecordingOutput(plan);
     const { observation, exchanges } = await recordSandbox(image, sandbox, binary, { agent, model, small, dummy, sha256: artifactIdentity.sha256, openRouter }, key, operator);
     operator.throwIfAborted();
+    await verifyCheckout(plan.version);
     const inputs = exchanges.map(({ framing }, i) => `input-${i + 1}.${framing}`);
     const metadata = { agent, version: profile.version, source: host, api: profile.api, model, small, artifact: artifactIdentity, checkoutRevision: plan.version, captureSourceSHA256,
       planSHA256: plan.digest, ...(agent === "codex" ? { codexSandboxMode } : {}), observation, inputs, http: exchanges.map(exchange => ({ ...exchange.http,
@@ -178,8 +196,8 @@ async function main(operator: AbortSignal) {
 if (import.meta.main) {
   const operator = new AbortController();
   const cancel = () => operator.abort();
-  process.once("SIGINT", cancel);
-  process.once("SIGTERM", cancel);
+  process.on("SIGINT", cancel);
+  process.on("SIGTERM", cancel);
   try { await main(operator.signal); }
   catch (error) {
     console.error(error instanceof RecordingError ? error.message : "agent recording failed; no evidence saved");

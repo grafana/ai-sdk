@@ -81,6 +81,8 @@ test("agent capture refuses unknown targets, unexpected keys, excess tokens and 
     [{ ...call, headers: { authorization: "Bearer unknown" } }, /disposable credential/],
     [{ ...call, body: encoded('{"model":"claude-main","max_tokens":65000}') }, /output token limit/],
     [{ ...call, body: encoded('{"model":"claude-main","container":"old-context"}') }, /stateless recording boundary/],
+    [{ ...call, body: encoded('{"model":"claude-main","messages":[{"role":"user","content":[{"type":"tool_addition","tools":[{"type":"web_search_20260209","name":"web_search"}]}]}]}') }, /inline tool definitions/],
+    [{ ...call, body: encoded('\uFEFF{"model":"claude-main"}') }, /UTF-8 BOM/],
   ] as const) await assert.rejects(start().forward(frame), error);
   assert.equal(uploads, 0);
   const recorder = start();
@@ -118,7 +120,7 @@ test("a pinned agent failure requires the exact difference and clean replay inte
   const cases = [{ name: "reasoning-continuation", exchange: 1, expectedFailure: { issues: [1306], differences: ["status:200->400", "native-count:1->0"] } }];
   const observed = { exchange: 1, status: 400, count: 0, differences: [...cases[0].expectedFailure.differences], nativeMessagesHeaders: undefined,
     control: undefined, replayErrors: [] };
-  assert.deepEqual(checkAgentReplay(cases, [observed]), []);
+  assert.match(checkAgentReplay(cases, [observed])[0], /admission control/);
   assert.match(checkAgentReplay(cases, [])[0], /count/);
   assert.match(checkAgentReplay(cases, [{ ...observed, differences: [] }])[0], /observed no differences/);
   assert.match(checkAgentReplay(cases, [{ ...observed, differences: ["status:200->403"] }])[0], /observed status:200->403/);
@@ -133,9 +135,11 @@ test("replay distinguishes removed data, wrong values and non-protocol errors", 
   const tool = { index: 0, id: "call", type: "function", function: { name: "read", arguments: "{}" } };
   const project = (value: object) => agentResponseProjection("chat", payload(value), "sse", 200);
   const expected = project({ role: "assistant", tool_calls: [tool] });
-  assert.deepEqual(differencePaths(expected, project({ tool_calls: [{ ...tool, type: undefined }] }), "response"),
-    ["removed:response.role", "removed:response.tools.0.type"]);
+  const removed = differencePaths(expected, project({ tool_calls: [{ ...tool, type: undefined }] }), "response");
+  assert.match(removed[0], /^removed:response\.role:/);
+  assert.match(removed[1], /^removed:response\.tools\.0\.type:/);
   assert.match(differencePaths(expected, project({ role: "user", tool_calls: [tool] }), "response")[0], /^changed:response\.role:/);
+  assert.notDeepEqual(differencePaths({}, { eager_input_streaming: true }, "request"), differencePaths({}, { eager_input_streaming: false }, "request"));
   assert.throws(() => agentHTTPError("text/plain", Buffer.from("Invalid request")), /protocol JSON error/);
   const error = (code: string) => Buffer.from(JSON.stringify({ error: { type: "invalid_request_error", code, message: "not exposed" } }));
   assert.equal(agentHTTPError("application/json", error("invalid_request")), "http-error:invalid_request_error/invalid_request");

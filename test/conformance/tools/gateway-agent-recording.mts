@@ -3,7 +3,7 @@ import { check, checkLocalRequest, screenPublic, tokenLimit, transportFailure, t
 import { readBytes, requestHeaders, responseLimit, screenHTTPBody, selectHeaders, send, type HTTPMethod } from "./inbound-record-transport.mts";
 import { replayHeaderAllowed } from "./replay-response.mts";
 
-const utf8 = new TextDecoder("utf-8", { fatal: true });
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const clientHeaders = new Set([...requestHeaders, "x-app", "user-agent", "x-claude-code-request-class", "x-claude-code-compaction"]);
 const modelsPath = /^\/v1\/models(?:\?limit=(?:1000|[1-9]\d{0,2}))?$/;
 
@@ -53,6 +53,7 @@ export function createAgentRecorder(input: AgentRun, key: string, signal: AbortS
         const bytes = Buffer.from(body, "base64");
         check(bytes.length <= maxRequestBytes && bytes.toString("base64") === body, "invalid agent request bytes");
         const request = { method: method as HTTPMethod, path: path as string, headers: selectHeaders(headers as Record<string, string>, k => clientHeaders.has(k)), body: utf8.decode(bytes) };
+        check(!request.body.startsWith("\uFEFF"), "agent request has a UTF-8 BOM");
         screenPublic(request, secrets);
         let outputTokenCap: number | null | undefined;
         if (method === "POST") {

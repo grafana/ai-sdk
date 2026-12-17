@@ -49,8 +49,9 @@ sandbox and shared recording code.
 
 ## Capture locally
 
-Obtain approval for a live recording. Use a trusted, already-present Linux
-arm64 glibc image with Node 24 or later. Only use the approved default local
+Obtain approval for a live recording. Use a clean recorder checkout and do
+not change it during preflight or capture. Use a trusted, already-present
+Linux arm64 glibc image with Node 24 or later. Only use the approved default local
 Docker daemon, with no context or daemon override. The launcher will not pull
 an image, mount a host workspace or personal configuration, or fall back to a
 less restricted runtime. The operator, not the launcher, verifies the host

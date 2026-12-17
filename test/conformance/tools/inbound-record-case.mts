@@ -113,6 +113,7 @@ export function tokenLimit(api: API, request: NativeBody) {
 
 function checkExternalInputs(value: unknown) {
   if (!value || typeof value !== "object") return;
+  check(!("type" in value) || value.type !== "tool_addition", "recording cannot introduce inline tool definitions");
   for (const [key, item] of Object.entries(value)) {
     if (typeof item === "string" && /^(?:url|image_url|file_url)$/i.test(key)) {
       check(/^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(item), "recording permits only inline image data");

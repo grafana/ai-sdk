@@ -103,6 +103,10 @@ test("agent-only and missing agent rows are not counted as SDK witnesses", t => 
   assert.equal(only.agentRegressionCount, 1);
   assert.ok(only.limitations.includes("no-sdk-witness-rows"));
   assert.ok(!only.limitations.includes("row-reconciliation-errors"));
+  const sdk = fixture.rows.find(row => !agentIDs.has(row.id))!;
+  const unexpected = project({ ...fixture, scope: "filtered", filter: { id: sdk.id }, expectedRows: [sdk.id], rows: [sdk, agent] });
+  assert.equal(unexpected.reportedCount, 1);
+  assert.ok(unexpected.limitations.includes("row-reconciliation-errors"));
 });
 
 test("preview distinguishes commit and tree attribution and rejects contradictory provenance", t => {
