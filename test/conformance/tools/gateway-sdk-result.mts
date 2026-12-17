@@ -175,7 +175,9 @@ function splitChatOpening(events: unknown[]) {
 function splitChatTools(event: unknown) {
   const choice = plainChatChoice(event);
   const calls = at(choice, "delta.tool_calls");
-  if (!choice || choice.logprobs != null || !onlyFields(choice.delta, ["tool_calls"]) || !Array.isArray(calls) || calls.length < 2) return [event];
+  if (!choice || choice.logprobs != null || !onlyFields(choice.delta, ["tool_calls"]) || !Array.isArray(calls) || calls.length < 2 ||
+    !calls.every(call => onlyFields(call, ["index", "function"]) && onlyFields(at(call, "function"), ["arguments"]) &&
+      typeof at(call, "function.arguments") === "string")) return [event];
   return calls.map(call => ({ ...record(event), choices: [{ ...choice, delta: { tool_calls: [call] } }] }));
 }
 

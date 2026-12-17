@@ -55,6 +55,8 @@ test("official Chat driver evidence against direct replay", async t => {
       const { request, fixture: { responses: [body] } } = loadChatCase(tc, version);
       const opening = body.indexOf("\n\n") + 2;
       assert.ok(opening > 1);
+      const done = "data: [DONE]\n\n";
+      const trailing = "data: {}\n\n";
       let release: (() => void) | undefined;
       const server = createServer((req, res) => {
         req.once("end", () => {
@@ -62,8 +64,8 @@ test("official Chat driver evidence against direct replay", async t => {
           res.write(body.subarray(0, opening));
           release = () => {
             res.write(body.subarray(opening));
-            res.write("data: [DONE]\n\n");
-            setTimeout(() => res.end("data: {}\n\n"), 25);
+            res.write(done);
+            setTimeout(() => res.end(trailing), 25);
           };
         }).resume();
       });
@@ -85,6 +87,8 @@ test("official Chat driver evidence against direct replay", async t => {
           }) as ChatCapture;
           assert.ok(released, "the SDK must observe an event while replay is still held");
           assert.equal(actual.completed, true);
+          assert.ok(actual.wire);
+          assert.deepEqual(Buffer.from(actual.wire.body, "base64"), Buffer.concat([body, Buffer.from(done + trailing)]));
           assert.throws(() => chatSchemaErrors(actual, true), /terminal Chat SSE sentinel/);
         }
       } finally {

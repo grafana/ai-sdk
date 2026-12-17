@@ -76,6 +76,12 @@ test("Chat preserves parallel tool order across grouped and separate argument ch
   const mounted = capture(args.map(arg => event(arg)));
   assert.deepEqual(sdkResultDifferences(mounted, capture([event(...args)]), "chat"), []);
   assert.ok(sdkResultDifferences(mounted, capture([event(...args.reverse())]), "chat").length);
+
+  const continuation = tool(0, '1}');
+  const start = { ...tool(1, ""), id: "call_2", type: "function", function: { name: "lookup", arguments: "" } };
+  const grouped = capture([event(continuation, start)]);
+  const separated = capture([event(continuation), event(start)]);
+  assert.ok(sdkResultDifferences(grouped, separated, "chat").length);
 });
 
 test("approved omissions do not hide mounted additions or repeated unknown metadata", () => {
