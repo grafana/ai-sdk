@@ -670,9 +670,9 @@ async function main() {
   const args = process.argv.slice(2);
   if (args[0] === "--") args.shift();
   const { values, tokens } = parseArgs({ args, tokens: true, options: {
-    scenario: { type: "string" }, cases: { type: "string" }, output: { type: "string" }, preflight: { type: "boolean" },
+    scenario: { type: "string" }, cases: { type: "string" }, output: { type: "string" }, preflight: { type: "boolean" }, "approve-plan": { type: "string" },
   } });
-  for (const name of ["scenario", "cases", "output", "preflight"]) {
+  for (const name of ["scenario", "cases", "output", "preflight", "approve-plan"]) {
     if (tokens.filter(token => token.kind === "option" && token.name === name).length > 1) {
       throw new Error(`duplicate recording option: --${name}`);
     }
@@ -682,10 +682,10 @@ async function main() {
       throw new Error("inbound recording accepts --cases instead of provider fixture selectors");
     }
     const { recordInbound } = await import("./inbound-record.mts");
-    await recordInbound(values.cases, values.output, values.preflight);
+    await recordInbound(values.cases, values.output, values.preflight, values["approve-plan"]);
     return;
   }
-  if (values.output !== undefined || values.preflight || process.env.CONFORMANCE_PROFILE !== undefined) {
+  if (values.output !== undefined || values.preflight || values["approve-plan"] !== undefined || process.env.CONFORMANCE_PROFILE !== undefined) {
     throw new Error("inbound recording requires --cases");
   }
   const scenarioFilter = values.scenario ?? null;

@@ -1446,6 +1446,8 @@ One recorder SHALL accept native Chat Completions, Messages and Responses cases 
 - **WHEN** an operator selects cases using the installed pinned tools
 - **THEN** the recorder screens the declarations and requires one approval of cases, destinations, models, limits and estimated cost before provider I/O
 - **AND** preflight and declined approvals send no requests; cases cannot supply credentials, arbitrary endpoints, provider-hosted tools or stored resources
+- **AND** preflight prints a SHA-256 binding the exact screened plan, including request shapes, derived destinations, limits, tool revision and output destination
+- **AND** a live run requires the matching approved digest or explicit interactive confirmation; a mismatch fails before credential use or provider I/O
 
 #### Scenario: Capture and publish an approved run
 

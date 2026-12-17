@@ -1,0 +1,21 @@
+## MODIFIED Requirements
+
+### Requirement: Generic inbound recording
+
+One recorder SHALL accept native Chat Completions, Messages and Responses cases for a matching direct provider or a local Gateway and declared backend. L1 provider recording remains separate.
+
+#### Scenario: Admit a bounded run
+
+- **WHEN** an operator selects cases using the installed pinned tools
+- **THEN** the recorder screens the declarations and requires one approval of cases, destinations, models, limits and estimated cost before provider I/O
+- **AND** preflight and declined approvals send no requests; cases cannot supply credentials, arbitrary endpoints, provider-hosted tools or stored resources
+- **AND** preflight prints a SHA-256 binding the exact screened plan, including request shapes, derived destinations, limits, tool revision and output destination
+- **AND** a live run requires the matching approved digest or explicit interactive confirmation; a mismatch fails before credential use or provider I/O
+
+#### Scenario: Capture and publish an approved run
+
+- **WHEN** all approved exchanges, including any declared errors, complete and pass post-capture screening
+- **THEN** a fresh bundle contains native request bodies, original response bodies, ordered allowlisted HTTP metadata, SDK observations, and tool and SDK versions
+- **AND** later turns use SDK-observed assistant output, thinking signatures, replayable reasoning items and tool call IDs with case-declared local results
+- **AND** credentials and Vertex OAuth exchanges are not written, and an incomplete or rejected run publishes nothing
+- **AND** Gateway observations alone are not independent replay expectations

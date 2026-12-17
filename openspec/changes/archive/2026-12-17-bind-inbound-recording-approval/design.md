@@ -1,0 +1,3 @@
+## Decision
+
+Hash the loaded native request and continuation declarations, derived destinations, budget, resolved output and tool revision. Recompute from the same validation path before reading configured credentials; there is no unbound auto-approve option. The pinned Vercel and official client SDK behavior is unchanged: the check runs before SDK acquisition.

@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { EventStreamCodec } from "@smithy/eventstream-codec";
 import { replayBedrockFixture } from "./bedrock-framing.mts";
 import { bedrockReplayCredentials, checkBedrockRequest } from "./gateway-native-replay.mts";
-import { runInboundRecording } from "./inbound-record.mts";
+import { prepareInboundRecording, runInboundRecording } from "./inbound-record.mts";
 import { listenLocal, screenExchange } from "./inbound-record-transport.mts";
 import { loadRecordingCases } from "./inbound-record-case.mts";
 
@@ -179,6 +180,66 @@ test("recording fails closed before egress and before publishing any case", asyn
   await assert.rejects(run([{ ...chat, turns: [{ request: { ...chat.turns[0].request, stream: false } }] }], async () => true), /incomplete native or SDK result/);
   assert.equal(fakeBackend.requests.length, 3);
   assert.deepEqual(readdirSync(join(root, "..")), []);
+});
+
+test("noninteractive approval binds the case body and the fresh output path", async t => {
+  const root = output(t);
+  const request = { model: "claude-fixture", messages, max_tokens: 32 };
+  const plan = (request: object) => JSON.stringify({ cases: [{ ...anthropic, turns: [{ request }] }] });
+  const raw = plan(request);
+  const approval = prepareInboundRecording(raw, root);
+  assert.match(approval.digest, /^[0-9a-f]{64}$/);
+  assert.ok(approval.summary.includes(`Output: ${approval.root}\nPlan SHA-256: ${approval.digest}`));
+  const noCredentials = new Proxy({}, { get() { return assert.fail("credential accessed before approval matched"); } });
+  for (const [candidate, destination] of [[plan({ ...request, system: "A changed prompt." }), root], [raw, join(root, "..", "different")]]) {
+    await assert.rejects(runInboundRecording(candidate, destination, async () => assert.fail("wrong plan reached approval"),
+      { env: noCredentials }, approval.digest), /does not match the screened plan/);
+  }
+  const backend = await fake(t, () => ({ body: JSON.stringify(message) }));
+  assert.equal(await runInboundRecording(raw, root, async summary => {
+    assert.equal(summary, approval.summary);
+    assert.equal(backend.requests.length, 0);
+    return true;
+  }, { env, localTargets: { "api.anthropic.com": backend.url } }, approval.digest), true);
+  assert.equal(backend.requests.length, 1);
+});
+
+test("CLI rejects a stale digest without exposing credentials or Git overrides to the revision check", t => {
+  const directory = output(t);
+  mkdirSync(directory);
+  const cases = join(directory, "cases.json");
+  writeFileSync(cases, JSON.stringify({ cases: [rejected] }));
+  writeFileSync(join(directory, "git"), '#!/bin/sh\ntest -z "$ANTHROPIC_API_KEY$GIT_DIR" || exit 9\nprintf "offline-version\\n"\n', { mode: 0o700 });
+  const result = spawnSync(process.execPath, ["--import", "tsx", "record.mts", "--cases", cases, "--output", join(directory, "new"),
+    "--approve-plan", "0".repeat(64)], { cwd: import.meta.dirname, encoding: "utf8", env: {
+    PATH: `${directory}:${process.env.PATH}`, TMPDIR: process.env.TMPDIR, ANTHROPIC_API_KEY: "dummy-cli-secret", GIT_DIR: "wrong-dir",
+  } });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /--approve-plan does not match the screened plan/);
+  assert.doesNotMatch(result.stderr, /dummy-cli-secret/);
+});
+
+test("recording refuses an output parent redirected during capture", async t => {
+  const directory = output(t);
+  const parent = join(directory, "parent");
+  const redirect = join(directory, "redirect");
+  mkdirSync(parent, { recursive: true });
+  mkdirSync(redirect);
+  const root = join(parent, "new");
+  const raw = JSON.stringify({ cases: [{ ...anthropic, turns: [{ request: { model: "claude-fixture", messages, max_tokens: 32 } }] }] });
+  const approval = prepareInboundRecording(raw, root);
+  assert.throws(() => prepareInboundRecording(raw, join(parent, "new\nPlan SHA-256: forged")), /control characters/);
+  const backend = await fake(t, () => {
+    renameSync(parent, join(directory, "moved"));
+    symlinkSync(redirect, parent, "dir");
+    return { body: JSON.stringify(message) };
+  });
+  await assert.rejects(runInboundRecording(raw, root, async () => true,
+    { env, localTargets: { "api.anthropic.com": backend.url } }, approval.digest), /output parent changed after preflight/);
+  assert.equal(backend.requests.length, 1);
+  assert.deepEqual(readdirSync(redirect), []);
+  assert.deepEqual(readdirSync(join(directory, "moved")), []);
 });
 
 test("mounted Gateway records the backend request separately from the official client", { skip: !process.env.GATEWAY_RECORD_BIN_DIR }, async t => {

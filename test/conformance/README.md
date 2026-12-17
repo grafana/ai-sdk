@@ -448,16 +448,18 @@ The test-only transport trusts the recorder's per-run certificate. Do not
 deploy this build.
 
 ```bash
-mise run record-conformance -- --cases "$PWD/cases.yaml" --preflight
-mise run record-conformance -- --cases "$PWD/cases.yaml" --output /path/to/new-capture
+mise run record-conformance -- --cases "$PWD/cases.yaml" --output /path/to/new-capture --preflight
+mise run record-conformance -- --cases "$PWD/cases.yaml" --output /path/to/new-capture --approve-plan "$APPROVED_PLAN_SHA256"
 ```
 
-Preflight is offline. Before live recording, obtain authorization for the
-exact cases, checkout and network path. Confirm the whole run once, including
-models, limits and estimated cost. Supply `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
-explicit AWS access credentials, or `VERTEX_SERVICE_ACCOUNT_KEY` only in the
-approved process environment. Case files need public inputs, not credentials
-or endpoint overrides.
+Preflight is offline. Obtain authorization for the exact cases, checkout and
+network path before recording. The preflight SHA-256 binds the screened requests
+and continuations, destinations, limits, cost, tool revision and output path.
+Pass the approved digest unchanged or omit `--approve-plan` and type `record`
+in a terminal. A mismatch fails before credential use or provider I/O. Supply
+`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, explicit AWS access credentials, or
+`VERTEX_SERVICE_ACCOUNT_KEY` only in the approved process environment. Case
+files need public inputs, not credentials or endpoint overrides.
 
 After screening, the recorder publishes verbatim native responses, native
 requests (`recorded-requests.jsonl`), SDK observations (`recorded-sdk.json`),

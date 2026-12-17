@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import type { RequestListener } from "node:http";
 import { stringify } from "yaml";
@@ -150,7 +150,7 @@ async function acquire(c: RecordingCase, settings: Settings, credentials: Creden
   return { c, native, observations };
 }
 
-export function approvalSummary(cases: RecordingCase[]) {
+function approvalSummary(cases: RecordingCase[]) {
   const items = cases.map(c => {
     const scope = c.backend.provider === "vertex" ? `/projects/${c.backend.project}/locations/${c.backend.location}` : "";
     const oauth = scope ? ` (OAuth: ${oauthHost}/token)` : "";
@@ -160,20 +160,48 @@ export function approvalSummary(cases: RecordingCase[]) {
   return `Recording plan:\n${items.join("\n")}\nEstimated run cost: $${total.toFixed(4)} USD (operator estimate)`;
 }
 
-export async function runInboundRecording(raw: string, output: string, approve: (summary: string) => Promise<boolean>, settings: Settings) {
+function outputParentIdentity(parent: string) {
+  const metadata = lstatSync(parent, { throwIfNoEntry: false, bigint: true });
+  return metadata?.isDirectory() && realpathSync(parent) === parent ? `${metadata.dev}:${metadata.ino}` : undefined;
+}
+
+export function prepareInboundRecording(raw: string, output: string) {
   const cases = loadRecordingCases(raw);
-  const root = resolve(output);
-  check(!existsSync(root) && existsSync(dirname(root)), "recording output must be a fresh directory with an existing parent");
+  const requested = resolve(output);
+  const parent = dirname(requested);
+  check(statSync(parent, { throwIfNoEntry: false })?.isDirectory() && !lstatSync(requested, { throwIfNoEntry: false }),
+    "recording output must be a fresh directory with an existing parent");
+  const root = join(realpathSync(parent), basename(requested));
+  check(!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(root), "recording output path contains control characters");
+  const identity = outputParentIdentity(dirname(root));
+  check(identity, "recording output parent changed during preflight");
+  const version = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: import.meta.dirname, encoding: "utf8", env: { PATH: process.env.PATH },
+  }).trim();
+  const destinations = cases.map(c => ({ host: nativeHost(c), ...(c.backend.provider === "vertex" ? { oauth: `${oauthHost}/token` } : {}) }));
+  const digest = createHash("sha256").update(JSON.stringify({ version, root, identity, cases, destinations })).digest("hex");
+  const summary = `${approvalSummary(cases)}\nOutput: ${root}\nPlan SHA-256: ${digest}`;
+  return { root, identity, cases, version, digest, summary };
+}
+
+export async function runInboundRecording(raw: string, output: string, approve: (summary: string) => Promise<boolean>, settings: Settings, approvedPlan?: string) {
+  const { root, identity, cases, version, digest, summary } = prepareInboundRecording(raw, output);
+  const parent = dirname(root);
+  const verifyOutput = () => {
+    check(outputParentIdentity(parent) === identity, "recording output parent changed after preflight");
+    check(!lstatSync(root, { throwIfNoEntry: false }), "recording output was created after preflight");
+  };
+  check(approvedPlan === undefined || approvedPlan === digest, "--approve-plan does not match the screened plan; run --preflight again");
   check(!cases.some(c => c.mode === "gateway") || (settings.binaries && ["gateway", "plugin-host"].every(binary => existsSync(join(settings.binaries!, binary)))),
     "gateway recording requires GATEWAY_RECORD_BIN_DIR with gatewaytest and plugin-host binaries");
   for (const api of new Set(cases.map(c => c.api))) clientSDK(api);
   check(!["NODE_DEBUG", "NODE_DEBUG_NATIVE", "SSLKEYLOGFILE", "ANTHROPIC_CUSTOM_HEADERS", "OPENAI_CUSTOM_HEADERS"].some(name => process.env[name]) &&
     ![...process.execArgv, process.env.NODE_OPTIONS ?? ""].some(arg => /--(?:trace-tls|tls-keylog)/.test(arg)),
   "recording does not allow SDK header overrides or transport tracing");
-  const version = execFileSync("git", ["rev-parse", "HEAD"], { cwd: import.meta.dirname, encoding: "utf8" }).trim();
   const secrets = configuredSecrets(settings.env);
-  screenPublic(cases, secrets);
-  if (!await approve(approvalSummary(cases))) return false;
+  screenPublic({ cases, root }, secrets);
+  if (!await approve(summary)) return false;
+  verifyOutput();
   const credentials = cases.map(c => backendCredentials(c, settings.env, secrets));
   const captures: Awaited<ReturnType<typeof acquire>>[] = [];
   for (const [index, c] of cases.entries()) captures.push(await acquire(c, settings, credentials[index], secrets));
@@ -189,37 +217,41 @@ export async function runInboundRecording(raw: string, output: string, approve: 
       [acquisitionRequestFile]: requests, [acquisitionSDKFile]: JSON.stringify(observations, null, 2) + "\n",
     } };
   });
-  check(!existsSync(root), "recording output was created during capture");
-  const stage = mkdtempSync(join(dirname(root), ".conformance-recording-"));
+  verifyOutput();
+  const stage = mkdtempSync(join(parent, ".conformance-recording-"));
   try {
     for (const { name, files: entries } of files) {
       const directory = join(stage, name);
       mkdirSync(directory);
       for (const [name, contents] of Object.entries(entries)) writeFileSync(join(directory, name), contents);
     }
-    check(!existsSync(root), "recording output was created during publication");
+    verifyOutput();
     renameSync(stage, root);
-  } finally { rmSync(stage, { recursive: true, force: true }); }
+  } finally {
+    if (outputParentIdentity(parent) === identity) rmSync(stage, { recursive: true, force: true });
+  }
   return true;
 }
 
-export async function recordInbound(path: string, output?: string, preflight?: boolean) {
+export async function recordInbound(path: string, output?: string, preflight?: boolean, approvedPlan?: string) {
   try {
+    check(output, "inbound recording requires --output");
     const raw = readFileSync(path, "utf8");
     if (preflight) {
-      const cases = loadRecordingCases(raw);
-      screenPublic(cases, configuredSecrets(process.env));
-      console.log(approvalSummary(cases) + "\nPreflight only; no requests sent.");
+      check(approvedPlan === undefined, "--preflight cannot be combined with --approve-plan");
+      const { cases, root, summary } = prepareInboundRecording(raw, output);
+      screenPublic({ cases, root }, configuredSecrets(process.env));
+      console.log(summary + "\nPreflight only; no requests sent.");
       return;
     }
-    check(output, "inbound recording requires --output");
-    check(process.stdin.isTTY, "inbound recording requires interactive run approval");
+    check(process.stdin.isTTY || approvedPlan !== undefined, "inbound recording requires --approve-plan or interactive run approval");
     const committed = await runInboundRecording(raw, output, async summary => {
       console.log(summary);
+      if (approvedPlan !== undefined) return true;
       const prompt = createInterface({ input: process.stdin, output: process.stdout });
       try { return await prompt.question('Type "record" to approve this run: ') === "record"; }
       finally { prompt.close(); }
-    }, { env: process.env, binaries: process.env.GATEWAY_RECORD_BIN_DIR });
+    }, { env: process.env, binaries: process.env.GATEWAY_RECORD_BIN_DIR }, approvedPlan);
     console.log(committed ? "Recording saved." : "Not approved; no requests sent.");
   } catch (error) {
     console.error(error instanceof RecordingError ? error.message : "inbound recording failed; no evidence saved");
