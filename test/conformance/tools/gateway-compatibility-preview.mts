@@ -8,6 +8,7 @@ import { z } from "zod";
 import { inboundPins, pinnedModule, wireIdentity } from "./gateway-conformance.mts";
 import { identityOnly, scope, selectRows, selector, type Identity, type Result } from "./gateway-conformance-report.mts";
 import { inboundInventory, inboundStages } from "./gateway-inbound.mts";
+import type { CatalogMode } from "./gateway-sdk-result.mts";
 import { discoverMatrix, reconcile } from "./gateway-matrix.mts";
 import { officialProfileRoot } from "./official-profile.mts";
 import { replayInputFiles } from "./replay.mts";
@@ -170,6 +171,7 @@ function capturePresent(row: Identity, expectedExchanges: number, capture: unkno
 }
 
 const witnessEvidence = z.object({
+  catalog: z.enum(["operator", "customer-key"]).optional(),
   requestCount: z.number().int().nonnegative(), requests: z.array(nativeRequest), capture: z.unknown().optional(),
   credentialMatched: z.unknown().optional(), credentialCheckResults: z.unknown().optional(), route: z.unknown().optional(),
 });
@@ -187,7 +189,7 @@ function matchesPassingWitness(row: Identity, reportId: string, expectedExchange
 }
 
 function projectRows<T extends z.infer<typeof execution>>(
-  planned: { identity: Identity; reportId: string; fixture: string }[], actual: T[], directory: string, prefix: "row" | "inbound",
+  planned: { identity: Identity; reportId: string; fixture: string; catalog?: CatalogMode }[], actual: T[], directory: string, prefix: "row" | "inbound",
   resultSchema: z.ZodType<T>, stage: (row: T) => Result["failedStage"], matchesPin: (row: T, identity: Identity) => PreviewRow["pinMatched"],
   matchesIdentity: (row: T, identity: Identity) => boolean,
 ) {
@@ -203,7 +205,7 @@ function projectRows<T extends z.infer<typeof execution>>(
   }
   const inventoryErrors = reconcile(planned.map(row => ({ id: row.reportId })), actual);
   let invalidRows = 0;
-  const rows = planned.flatMap(({ identity, reportId, fixture }): PreviewRow[] => {
+  const rows = planned.flatMap(({ identity, reportId, fixture, catalog }): PreviewRow[] => {
     const entries = byId.get(reportId);
     if (entries?.length !== 1) return [];
     const row = entries[0];
@@ -217,7 +219,8 @@ function projectRows<T extends z.infer<typeof execution>>(
     let evidence: PreviewRow["evidence"] = null;
     if (artifact && !duplicateLinks.has(artifact) && new RegExp(`^${prefix}-[0-9]+\\.json$`).test(artifact)) {
       const observed = readEvidence(directory, artifact, witness(resultSchema));
-      if (observed && isDeepStrictEqual(observed.result, row) && observed.requestCount === observed.requests.length) {
+      if (observed && (catalog === undefined || catalog === (observed.catalog ?? "operator")) &&
+          isDeepStrictEqual(observed.result, row) && observed.requestCount === observed.requests.length) {
         const expectedExchanges = row.outcome === "passed" ? replayInputFiles(fixture).length : null;
         if (expectedExchanges === null || matchesPassingWitness(identity, reportId, expectedExchanges, observed)) {
           evidence = { path: `./${artifact}`, nativeRequests: observed.requestCount };
@@ -263,7 +266,8 @@ export function preview(checkout: string, path: string, reportBytes: Buffer, env
     const build = laneEvidence.inbound;
     buildMatched = checkoutBuild(build?.pluginBuildInfo, revision) && checkoutBuild(build?.hostBuildInfo, revision) &&
       (!planned.some(row => row.client.endsWith("-go")) || checkoutBuild(build?.goDriverBuildInfo, revision));
-    projected = projectRows(planned.map(identity => ({ identity, reportId: identity.id, fixture: identity.tc.dir })), rows, directory, "inbound", inboundResult,
+    projected = projectRows(planned.map(identity => ({ identity, reportId: identity.id, fixture: identity.tc.dir, catalog: identity.catalog })),
+      rows, directory, "inbound", inboundResult,
       row => row.failedStage, (row, identity) => {
         const reportedPin = comparePin(identity.clientVersion, row.clientVersion);
         if (reportedPin !== true) return reportedPin;

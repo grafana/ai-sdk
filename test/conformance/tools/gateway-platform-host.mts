@@ -1,5 +1,7 @@
+import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
+import { Agent, fetch } from "undici";
 
 interface Ready {
   url: string;
@@ -7,7 +9,7 @@ interface Ready {
 }
 
 export async function startPlatformHost({
-  binaries, gateway, catalog, token, key, signal,
+  binaries, gateway, catalog, token, key, signal, customEndpoint,
 }: {
   binaries: string;
   gateway: string;
@@ -15,6 +17,7 @@ export async function startPlatformHost({
   token: string;
   key: string;
   signal: AbortSignal;
+  customEndpoint?: string;
 }) {
   signal.throwIfAborted();
   const processEnv = {
@@ -24,6 +27,7 @@ export async function startPlatformHost({
     GF_PLUGIN_ACCESS_MODE: "self-hosted",
     GF_PLUGIN_MODEL_CATALOG: catalog,
     GATEWAY_CONFORMANCE_BACKEND_KEY: key,
+    ...(customEndpoint && { GF_PLUGIN_CUSTOM_ENDPOINTS: customEndpoint }),
     GORACE: "halt_on_error=1 atexit_sleep_ms=0",
   };
   const child = spawn(join(binaries, "plugin-host"), [
@@ -98,9 +102,30 @@ export async function startPlatformHost({
       };
     }).finally(() => dispose());
     const namespaceURL = ready.url + ready.routePrefix;
-    return { url: namespaceURL + "/v1/", namespaceURL, close, logs: () => logs };
+    return { namespaceURL, close, logs: () => logs };
   } catch (error) {
     const cleanup = await close().catch(String);
     throw new Error(`${error}\n${cleanup ?? logs}`);
+  }
+}
+
+export async function saveCustomerCatalog(namespaceURL: string, token: string, key: string, spec: object, signal: AbortSignal) {
+  const endpoint = new URL(namespaceURL);
+  assert.ok(endpoint.protocol === "http:" && endpoint.hostname === "127.0.0.1" && endpoint.port &&
+    !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash, "customer catalog requires a loopback endpoint");
+  const name = "customer-conformance";
+  const dispatcher = new Agent();
+  try {
+    const response = await fetch(`${namespaceURL}/modelcatalogs`, {
+      method: "POST", redirect: "error", dispatcher, signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ apiVersion: "aigateway.ext.grafana.app/v1alpha1", kind: "ModelCatalog", metadata: { name },
+        spec, secure: { replay: { create: key } } }),
+    });
+    await response.arrayBuffer();
+    assert.equal(response.status, 201, "could not save the customer-key catalog");
+    return `${namespaceURL}/modelcatalogs/${name}`;
+  } finally {
+    await dispatcher.destroy();
   }
 }

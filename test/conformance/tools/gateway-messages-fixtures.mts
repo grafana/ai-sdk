@@ -51,11 +51,11 @@ export function checkMessagesCredential(headers: IncomingHttpHeaders, key: strin
   }
 }
 
-function observeMessagesCapture(value: unknown, config: Config, prefix: string, requestedModel: string, returnedModel: string) {
+function observeMessagesCapture(value: unknown, config: Config, prefix: string, requestedModel: string, returnedModel?: string) {
   const capture = messagesCapture.parse(value);
   assert.equal(capture.requests[0].path, `${prefix}${messagesPath}`, "unexpected Messages route");
   assert.equal(capture.requests[0].model, requestedModel, "unexpected serialized Messages model");
-  assert.equal(capture.message.model, returnedModel, "unexpected Messages response model");
+  if (returnedModel !== undefined) assert.equal(capture.message.model, returnedModel, "unexpected Messages response model");
   assert.ok(capture.message.content.some(block => block.type === "tool_use" || block.text), "expected observable Messages content");
   if (!Object.keys(config.tools ?? {}).length) {
     assert.ok(capture.message.content.every(block => block.type === "text"), "unexpected tool in Messages text profile");
@@ -92,7 +92,7 @@ function observeMessagesCapture(value: unknown, config: Config, prefix: string, 
   return capture;
 }
 
-function messagesCaptures(config: Config, value: unknown, prefix: string, requestedModel: string, returnedModel: string) {
+function messagesCaptures(config: Config, value: unknown, prefix: string, requestedModel: string, returnedModel?: string) {
   const count = messagesExchangeCount(config);
   const values = count === 1 ? [value] : value;
   assert.ok(Array.isArray(values) && values.length === count, "Messages SDK observations differ from declared exchange count");
@@ -114,7 +114,7 @@ export function checkDirectMessagesExchanges(config: Config, value: unknown) {
   return messagesCaptures(config, value, "", config.model, config.model);
 }
 
-export function checkMountedMessagesExchanges(config: Config, value: unknown, prefix: string, catalogID: string) {
+export function checkMountedMessagesExchanges(config: Config, value: unknown, prefix: string, catalogID?: string) {
   messagesCaptures(config, value, prefix, messagesAlias, catalogID);
 }
 

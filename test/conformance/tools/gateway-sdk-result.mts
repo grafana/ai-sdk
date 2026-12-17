@@ -7,6 +7,9 @@ export interface SDKResult {
 }
 
 type API = "chat" | "messages";
+export type CatalogMode = "operator" | "customer-key";
+export const publicCatalogModel = "public/conformance";
+
 type Payload = Record<string, unknown>;
 type DifferenceRule = {
   paths: string[];
@@ -15,19 +18,23 @@ type DifferenceRule = {
   reference?: string | number;
   side?: "direct" | "mounted" | "both";
   goStreamResult?: true;
+  operatorOnly?: true;
 };
 
 const warning = { warnings: [{ type: "deprecated", setting: "providerOptions key 'openai-compatible'", message: "Use 'openaiCompatible' instead." }] };
 const noContent = (value: unknown) => value === "" || value === null;
 const zero = (value: unknown) => value === 0;
+const chatServingFields = ["service_tier", "system_fingerprint"];
+const messagesAccountUsage = ["inference_geo", "service_tier", "speed"];
 const chatUsageDetails = ["prompt_tokens_details.audio_tokens", "completion_tokens_details.audio_tokens",
   "completion_tokens_details.accepted_prediction_tokens", "completion_tokens_details.rejected_prediction_tokens"];
 const chatDifferences: DifferenceRule[] = [
-  { paths: ["result.service_tier", "result.system_fingerprint", "events.*.service_tier", "events.*.system_fingerprint", "events.*.obfuscation"],
-    reason: "Backend routing, fingerprint and random stream padding are not exposed." },
+  { paths: chatServingFields.flatMap(key => [`result.${key}`, `events.*.${key}`]), operatorOnly: true,
+    reason: "Operator catalog; customer-key catalogs should return the provider tier and fingerprint (#1341)." },
+  { paths: ["events.*.obfuscation"], reason: "Native random padding carries no result data and is omitted when reframing the stream." },
   { paths: chatUsageDetails.flatMap(key => [`result.usage.${key}`, `events.*.usage.${key}`]),
     when: zero, reason: "Zero token details for unsupported audio and prediction are omitted." },
-  { paths: ["result.service_tier", "result.system_fingerprint"], when: value => value === "", side: "mounted", goStreamResult: true,
+  { paths: chatServingFields.map(key => `result.${key}`), when: value => value === "", side: "both", goStreamResult: true,
     reason: "The Go stream accumulator serializes absent metadata as empty strings." },
   { paths: chatUsageDetails.map(key => `result.usage.${key}`), when: zero, side: "mounted", goStreamResult: true,
     reason: "The Go stream accumulator serializes omitted usage detail counters as zero." },
@@ -42,17 +49,15 @@ const chatDifferences: DifferenceRule[] = [
 ];
 
 const messagesDifferences: DifferenceRule[] = [
-  { paths: ["result.model", "events.#message_start.message.model"], when: value => typeof value === "string", reference: "public/conformance",
-    reason: "Messages returns the public catalog model instead of the backend model." },
-  { paths: ["events.#message_start.message.usage.output_tokens"], when: value => typeof value === "number", reference: 0,
-    reason: "Gateway starts output usage at zero; final usage still matches." },
+  { paths: ["result.model", "events.#message_start.message.model"], when: value => typeof value === "string", reference: publicCatalogModel,
+    operatorOnly: true, reason: "Operator catalog; customer-key catalogs should return the served model (#1343)." },
   { paths: ["events.#message_delta.usage.input_tokens"], when: (value, sdk) => typeof value === "number" && value === at(sdk.result, "usage.input_tokens"),
     side: "both", reason: "A terminal delta may repeat the final input token count." },
-  { paths: ["container", "stop_details", "diagnostics"].flatMap(key => [`result.${key}`, `events.#message_start.message.${key}`])
-    .concat("events.#message_delta.delta.container", "events.#message_delta.delta.stop_details"),
-    reason: "Backend container, stop details and diagnostics are not exposed." },
-  { paths: ["inference_geo", "service_tier", "speed"].flatMap(key => [`result.usage.${key}`, `events.#message_start.message.usage.${key}`]),
-    reason: "Backend geography, tier and speed are not exposed." },
+  { paths: ["result.container", "events.#message_start.message.container", "events.#message_delta.delta.container"],
+    reason: "Container handles are withheld until supported customer continuation exists (#1318, #1319)." },
+  { paths: ["result.diagnostics", "events.#message_start.message.diagnostics"], reason: "Opaque diagnostics are not exposed." },
+  { paths: messagesAccountUsage.flatMap(key => [`result.usage.${key}`, `events.#message_start.message.usage.${key}`]),
+    operatorOnly: true, reason: "Operator catalog; customer-key catalogs should return provider geography, tier and speed (#1336)." },
   { paths: ["cache_creation_input_tokens", "cache_read_input_tokens"].flatMap(key =>
     [`result.usage.${key}`, `events.#message_start.message.usage.${key}`, `events.#message_delta.usage.${key}`]),
     when: zero, reason: "Zero cache usage is omitted." },
@@ -68,6 +73,29 @@ const messagesDifferences: DifferenceRule[] = [
 
 const jsonObject = z.unknown().refine(value => !!record(value) && !Array.isArray(value), "expected SDK payload object");
 const capture = z.object({ completed: z.literal(true), error: z.undefined().optional(), sdk: z.object({ result: jsonObject, events: z.array(jsonObject) }) });
+
+const nonempty = (value: unknown) => typeof value === "string" && value.length > 0;
+const missing = (value: unknown) => value === undefined;
+const nullValue = (value: unknown) => value === null;
+const nativeModel = (value: unknown) => nonempty(value) && value !== publicCatalogModel;
+const publicModel = (value: unknown) => value === publicCatalogModel;
+type Gap = { api: API; customerOnly?: true; issue: number; event?: "message_start" | "message_delta";
+  paths: string[][]; applies: (value: unknown) => boolean; observed: (value: unknown) => boolean };
+const gaps: Gap[] = [
+  { api: "chat", customerOnly: true, issue: 1341, paths: chatServingFields.flatMap(key => [["result", key], ["events", key]]),
+    applies: nonempty, observed: missing },
+  { api: "messages", customerOnly: true, issue: 1336, paths: messagesAccountUsage.map(key => ["result", "usage", key]),
+    applies: nonempty, observed: missing },
+  { api: "messages", customerOnly: true, issue: 1336, event: "message_start", paths: messagesAccountUsage.map(key => ["events", "message", "usage", key]),
+    applies: nonempty, observed: missing },
+  { api: "messages", issue: 1342, paths: [["result", "stop_details"]], applies: nullValue, observed: missing },
+  { api: "messages", issue: 1342, event: "message_start", paths: [["events", "message", "stop_details"]], applies: nullValue, observed: missing },
+  { api: "messages", issue: 1342, event: "message_delta", paths: [["events", "delta", "stop_details"]], applies: nullValue, observed: missing },
+  { api: "messages", customerOnly: true, issue: 1343, paths: [["result", "model"]], applies: nativeModel, observed: publicModel },
+  { api: "messages", customerOnly: true, issue: 1343, event: "message_start", paths: [["events", "message", "model"]], applies: nativeModel, observed: publicModel },
+  { api: "messages", issue: 1336, event: "message_start", paths: [["events", "message", "usage", "output_tokens"]],
+    applies: (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0, observed: zero },
+];
 
 function record(value: unknown): Payload | undefined {
   return value && typeof value === "object" ? value as Payload : undefined;
@@ -99,7 +127,7 @@ function onlyFields(value: unknown, fields: string[]) {
 function plainChatChoice(event: unknown) {
   const choice = at(event, "choices.0");
   if (at(event, "choices.length") === 1 && at(choice, "finish_reason") === null && at(event, "usage") == null &&
-    onlyFields(event, ["id", "model", "object", "created", "choices", "usage"]) &&
+    onlyFields(event, ["id", "model", "object", "created", "choices", "usage", "service_tier", "system_fingerprint"]) &&
     onlyFields(choice, ["index", "delta", "finish_reason", "logprobs"])) return record(choice);
 }
 
@@ -181,11 +209,12 @@ function splitChatTools(event: unknown) {
   return calls.map(call => ({ ...record(event), choices: [{ ...choice, delta: { tool_calls: [call] } }] }));
 }
 
-function normalize(sdk: SDKResult, api: API, direct: boolean, go: boolean) {
+function normalize(sdk: SDKResult, api: API, direct: boolean, go: boolean, catalog: CatalogMode) {
   const value = structuredClone(sdk);
-  for (const { paths, when, reference, side = "direct", goStreamResult } of api === "chat" ? chatDifferences : messagesDifferences) {
+  for (const { paths, when, reference, side = "direct", goStreamResult, operatorOnly } of api === "chat" ? chatDifferences : messagesDifferences) {
     if (side !== "both" && side !== (direct ? "direct" : "mounted")) continue;
     if (goStreamResult && (!go || !sdk.events.length)) continue;
+    if (operatorOnly && catalog !== "operator") continue;
     for (const path of paths) normalizeField(value, path.split("."), when && (field => when(field, value)), reference);
   }
   if (api === "chat") {
@@ -196,27 +225,47 @@ function normalize(sdk: SDKResult, api: API, direct: boolean, go: boolean) {
   return value;
 }
 
-export function sdkResultDifferences(observed: unknown, expected: unknown, api: API, go = false): string[] {
+export function compareSDKResults(observed: unknown, expected: unknown, api: API, go = false, catalog: CatalogMode = "operator") {
   const turns = (value: unknown, direct: boolean) => (Array.isArray(value) ? value : [value])
-    .map(turn => normalize(capture.parse(turn).sdk, api, direct, go));
+    .map(turn => normalize(capture.parse(turn).sdk, api, direct, go, catalog));
   const differences: string[] = [];
-  const compare = (actual: unknown, reference: unknown, path: string) => {
-    if (isDeepStrictEqual(actual, reference)) return;
+  const expectedFailures: { issue: number; difference: string }[] = [];
+  const applicable = gaps.filter(gap => gap.api === api && (!gap.customerOnly || catalog === "customer-key"));
+  const compare = (actual: unknown, reference: unknown, path: (number | string)[], event?: unknown) => {
+    const [, , scope, index, ...suffix] = path;
+    const field = typeof index === "number" && scope === "events" ? [scope, ...suffix] : path.slice(2);
+    const gap = applicable.find(rule => (rule.event === undefined || rule.event === event) && rule.applies(reference) &&
+      rule.paths.some(candidate => isDeepStrictEqual(candidate, field)));
+    const location = () => path.map((segment, i) => typeof segment === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(segment)
+      ? `${i ? "." : ""}${segment}` : `[${JSON.stringify(segment)}]`).join("");
+    const description = () => `${location()}: observed ${JSON.stringify(actual) ?? "(missing)"}; expected ${JSON.stringify(reference) ?? "(missing)"}`;
+    if (gap?.observed(actual)) {
+      expectedFailures.push({ issue: gap.issue, difference: description() });
+      return;
+    }
+    if (gap && isDeepStrictEqual(actual, reference)) {
+      differences.push(`${location()}: expected failure did not reproduce (#${gap.issue})`);
+      return;
+    }
     if (Array.isArray(actual) && Array.isArray(reference)) {
-      compare(actual.length, reference.length, `${path}.length`);
-      for (let i = 0; i < Math.max(actual.length, reference.length); i++) compare(actual[i], reference[i], `${path}[${i}]`);
+      compare(actual.length, reference.length, [...path, "length"], event);
+      for (let i = 0; i < Math.max(actual.length, reference.length); i++) {
+        const type = at(reference[i], "type");
+        const sameEvent = path.length === 3 && scope === "events" && type === at(actual[i], "type");
+        compare(actual[i], reference[i], [...path, i], sameEvent ? type : event);
+      }
       return;
     }
     if (actual && typeof actual === "object" && !Array.isArray(actual) && reference && typeof reference === "object" && !Array.isArray(reference)) {
       const a = actual as Payload;
       const b = reference as Payload;
       for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
-        compare(Object.hasOwn(a, key) ? a[key] : undefined, Object.hasOwn(b, key) ? b[key] : undefined, `${path}.${key}`);
+        compare(Object.hasOwn(a, key) ? a[key] : undefined, Object.hasOwn(b, key) ? b[key] : undefined, [...path, key], event);
       }
       return;
     }
-    differences.push(`${path}: observed ${JSON.stringify(actual) ?? "(missing)"}; expected ${JSON.stringify(reference) ?? "(missing)"}`);
+    if (!isDeepStrictEqual(actual, reference)) differences.push(description());
   };
-  compare(turns(observed, false), turns(expected, true), "exchanges");
-  return differences;
+  compare(turns(observed, false), turns(expected, true), ["exchanges"]);
+  return { differences, expectedFailures };
 }
