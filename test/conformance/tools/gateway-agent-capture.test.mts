@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import { agentContainerArgs, terminateOnAbort } from "./gateway-agent-capture.mts";
+import { agentContainerArgs, publishAgentRecording, terminateOnAbort } from "./gateway-agent-capture.mts";
 import { readFrames, type AgentRun } from "./gateway-agent-profiles.mts";
 import { createAgentRecorder } from "./gateway-agent-recording.mts";
 import { agentHTTPError, agentResponseProjection, checkAgentReplay, differencePaths, loadAgentCapture } from "./gateway-agent-replay.mts";
 import { listenLocal, readBytes } from "./inbound-record-transport.mts";
+import { prepareRecordingOutput } from "./inbound-record.mts";
 
 const input: AgentRun = { agent: "claude", model: "claude-main", small: "claude-small", dummy: "local-only", sha256: "0".repeat(64) };
 const key = "fake-native-key-value";
@@ -157,6 +159,19 @@ test("timeout escalation closes pipes even when the attached process ignores SIG
     assert.deepEqual(await closed, [null, "SIGKILL"]);
     assert.equal(child.stdout.destroyed && child.stdin.destroyed && child.stderr.destroyed, true);
   } finally { stop.abort(); dispose(); }
+});
+
+test("canceling during checkout verification prevents publication", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "agent-publication-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const plan = prepareRecordingOutput(join(directory, "capture"));
+  const controller = new AbortController();
+  const verification = Promise.withResolvers<void>();
+  const result = publishAgentRecording(plan, [{ name: "pi", files: { "agent.json": "{}" } }], controller.signal, () => verification.promise);
+  controller.abort();
+  verification.resolve();
+  await assert.rejects(result, /aborted/);
+  assert.equal(existsSync(plan.root), false);
 });
 
 test("recorded agent requests remain admissible without modifying their bytes", async t => {

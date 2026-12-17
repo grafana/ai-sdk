@@ -123,6 +123,14 @@ async function verifyCheckout(revision: string) {
     "agent capture requires the same clean recorder checkout throughout the approved run");
 }
 
+export async function publishAgentRecording(plan: ReturnType<typeof prepareRecordingOutput>, files: Parameters<typeof publishRecording>[1],
+  operator: AbortSignal, verify = verifyCheckout) {
+  operator.throwIfAborted();
+  await verify(plan.version);
+  operator.throwIfAborted();
+  publishRecording(plan, files);
+}
+
 async function main(operator: AbortSignal) {
   const { values } = parseArgs({ options: {
     agent: { type: "string" }, artifact: { type: "string" }, download: { type: "string" }, image: { type: "string" },
@@ -179,16 +187,14 @@ async function main(operator: AbortSignal) {
     check(key, `agent capture requires brokered ${secretName}`);
     verifyRecordingOutput(plan);
     const { observation, exchanges } = await recordSandbox(image, sandbox, binary, { agent, model, small, dummy, sha256: artifactIdentity.sha256, openRouter }, key, operator);
-    operator.throwIfAborted();
-    await verifyCheckout(plan.version);
     const inputs = exchanges.map(({ framing }, i) => `input-${i + 1}.${framing}`);
     const metadata = { agent, version: profile.version, source: host, api: profile.api, model, small, artifact: artifactIdentity, checkoutRevision: plan.version, captureSourceSHA256,
       planSHA256: plan.digest, ...(agent === "codex" ? { codexSandboxMode } : {}), observation, inputs, http: exchanges.map(exchange => ({ ...exchange.http,
         ...(exchange.outputTokenCap !== undefined ? { outputTokenCap: exchange.outputTokenCap } : {}) })) };
     const requests = exchanges.map(exchange => JSON.stringify(exchange.request)).join("\n") + "\n";
     screenPublic({ metadata, requests }, secrets);
-    publishRecording(plan, [{ name: openRouter ? `${agent}-openrouter` : agent, files: { "agent.json": JSON.stringify(metadata, null, 2) + "\n", "requests.jsonl": requests,
-      ...Object.fromEntries(inputs.map((file, i) => [file, exchanges[i].bytes])) } }]);
+    await publishAgentRecording(plan, [{ name: openRouter ? `${agent}-openrouter` : agent, files: { "agent.json": JSON.stringify(metadata, null, 2) + "\n", "requests.jsonl": requests,
+      ...Object.fromEntries(inputs.map((file, i) => [file, exchanges[i].bytes])) } }], operator);
     console.log(`${agent}: saved ${exchanges.length} exchange(s); agent exit ${observation.exit}, task marker ${observation.marker ? "observed" : "not observed"}.`);
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
