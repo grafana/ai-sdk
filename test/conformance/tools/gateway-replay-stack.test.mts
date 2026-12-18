@@ -5,12 +5,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { connect as connectTLS } from "node:tls";
-import { command, type Run } from "./gateway-command.mts";
+import type { Run } from "./gateway-command.mts";
 import { bedrockReplayCredentials } from "./gateway-native-replay.mts";
-import { listenForGrafana, makeReplayTLS, stageReplay, startReplayStack } from "./gateway-replay-stack.mts";
-import type { ReplayCommand, ReplayFinish, ReplayPorts } from "./gateway-replay-sidecar.mts";
+import { openReplayControl } from "./gateway-replay-control.mts";
+import { listenForwarded, makeReplayTLS, stageReplay, startReplayStack } from "./gateway-replay-stack.mts";
+import type { ReplayCommand, ReplayFinish } from "./gateway-replay-sidecar.mts";
 import { loadReplayFixture, replayRequestErrors, type ReplaySession } from "./replay.mts";
 
 const signal = new AbortController().signal;
@@ -26,17 +28,39 @@ test("bundled sidecar replays native OpenAI over TLS and requires Bedrock signat
   const directory = mkdtempSync(join(tmpdir(), "gateway-replay-test-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const entry = await stageReplay(directory);
-  const socketPath = join(directory, "control.sock");
-  const child = spawn(process.execPath, [entry, "serve", local, socketPath], { stdio: "ignore" });
+  const token = "test-control-token";
+  const tokenFile = join(directory, "control-token");
+  writeFileSync(tokenFile, token);
+  const child = spawn(process.execPath, [entry, "serve", local, "0", tokenFile], { stdio: ["ignore", "pipe", "ignore"] });
   const closed = once(child, "close");
   t.after(async () => { child.kill("SIGKILL"); await closed; });
-  const send = async <T,>(input: ReplayCommand): Promise<T> => JSON.parse(await command(process.execPath, [entry, "send", socketPath], { input, timeout: 7_000 }));
+  const stdout = createInterface({ input: child.stdout });
+  const [port] = await once(stdout, "line");
+  stdout.close();
+  assert.match(port, /^\d+$/);
+  const unauthorized = openReplayControl(`http://${local}:${port}`, "wrong-token", 1);
+  try { await assert.rejects(unauthorized.request({ operation: "finish" }), /returned 401/); }
+  finally { await unauthorized.close(); }
+  let connections = 0;
+  const access = await listenForwarded(() => {
+    connections++;
+    if (connections === 1) return spawn(process.execPath, ["-e", "console.error('earlier exec failed'); process.exit(1)"]);
+    return spawn(process.execPath, [entry, "tunnel", local, port]);
+  });
+  const client = openReplayControl(access.url, token, 1);
+  t.after(async () => { await client.close(); await access.close(); });
+  const send = <T,>(input: ReplayCommand) => client.request<T>(input, signal);
   const credentials = {
     AWS_ACCESS_KEY_ID: "fixture-id", AWS_SECRET_ACCESS_KEY: "fixture-secret",
     AWS_SESSION_TOKEN: "fixture-session", AWS_EC2_METADATA_DISABLED: "true",
   };
   const certificate = await makeReplayTLS(directory, 2, signal);
-  const { host, providers, proxy } = await send<ReplayPorts>({ operation: "start", providers: ["anthropic", "bedrock", "openai"], credentials, lanes: 2, tls: certificate.tls });
+  const start = { operation: "start", providers: ["anthropic", "bedrock", "openai"], credentials, lanes: 2, tls: certificate.tls } satisfies ReplayCommand;
+  const { host, providers, proxy } = await client.start(start, signal, access.lastError);
+  assert.equal(access.lastError(), "earlier exec failed");
+  await assert.rejects(client.start(start, signal, access.lastError), {
+    message: "replay control returned 500: Error: replay sidecar already started",
+  });
   assert.equal(host, local);
   const activate = (provider: string, row: string, dir = join(import.meta.dirname, `../${provider}/recorded/simple-text`), instance = provider) => {
     const fixture = loadReplayFixture({ provider, dir, name: row });
@@ -148,6 +172,7 @@ test("bundled sidecar replays native OpenAI over TLS and requires Bedrock signat
   }
   const finished = await send<ReplayFinish>({ operation: "finish" });
   assert.deepEqual(finished.errors, []);
+  assert.equal(connections, 2, "after the initial failed tunnel, all control operations should reuse one connection");
   assert.deepEqual(finished.stray, [
     "anthropic replay received POST /v1/messages outside its row (after typescript)",
     "anthropic replay received POST /v1/messages outside its row (after incomplete)",
@@ -164,13 +189,25 @@ test("host loopback tunnel streams the response before backend close and tears d
   t.after(() => { backend.close(); backend.closeAllConnections(); });
   const address = backend.address();
   assert.ok(address && typeof address !== "string");
-  const access = await listenForGrafana(() => spawn(process.execPath, [entry, "tunnel", local, String(address.port)]));
+  const access = await listenForwarded(() => spawn(process.execPath, [entry, "tunnel", local, String(address.port)]));
   try {
     assert.equal(new URL(access.url).hostname, local);
     const response = await fetch(access.url);
     const reader = response.body!.getReader();
     assert.equal(new TextDecoder().decode((await reader.read()).value), "first event\n");
   } finally { await access.close(); }
+});
+
+test("control tunnel retains diagnostics when Docker exec exits", async () => {
+  const access = await listenForwarded(() => spawn(process.execPath, ["-e", "console.error('exec failed'); process.exit(1)"]));
+  const client = openReplayControl(access.url, "test-token", 1);
+  try {
+    await assert.rejects(client.request({ operation: "finish" }));
+  } finally {
+    await client.close();
+    await access.close();
+  }
+  assert.equal(access.lastError(), "exec failed");
 });
 
 test("ambiguous replay creation removes the sidecar before its internal network", async () => {

@@ -5,12 +5,13 @@ import { createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
-import { command, commandEnvironment, type Run } from "./gateway-command.mts";
+import { command, commandEnvironment, maxLogBytes, type Run } from "./gateway-command.mts";
 import { imageArgs, type Image } from "./gateway-image.mts";
 import { grafanaHost, grafanaPort, removeContainer, replayHost } from "./gateway-runtime.mts";
 import { nativeProxyCertificate, type BedrockReplayCredentials } from "./gateway-native-replay.mts";
 import { nativeReplayAuthority } from "./gateway-lanes.mts";
-import type { ReplayCommand, ReplayFinish, ReplayPorts } from "./gateway-replay-sidecar.mts";
+import { openReplayControl, replayControlPort } from "./gateway-replay-control.mts";
+import type { ReplayFinish } from "./gateway-replay-sidecar.mts";
 import type { ReplayFixture, ReplaySession } from "./replay.mts";
 
 export const replayImage = "node:24-alpine";
@@ -30,22 +31,27 @@ export async function stageReplay(directory: string) {
   return join(directory, entry);
 }
 
-export async function listenForGrafana(dial: () => ChildProcessWithoutNullStreams) {
+export async function listenForwarded(dial: () => ChildProcessWithoutNullStreams) {
   const connections = new Set<Promise<void>>();
   const sockets = new Set<Socket>();
+  let lastError = "";
   const server = createServer({ allowHalfOpen: true }, socket => {
     sockets.add(socket);
     const child = dial();
+    let stderr = Buffer.alloc(0);
+    child.stderr.on("data", (chunk: Buffer) => { stderr = Buffer.concat([stderr, chunk]).subarray(-maxLogBytes); });
     const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
     connections.add(closed);
     void closed.then(() => {
       connections.delete(closed);
-      if (child.exitCode !== 0) socket.destroy();
+      if (child.exitCode !== 0) {
+        if (stderr.length) lastError = stderr.toString("utf8").trim();
+        socket.destroy();
+      }
     });
-    child.on("error", () => socket.destroy());
+    child.on("error", error => { lastError = String(error); socket.destroy(); });
     child.stdin.on("error", () => socket.destroy());
     child.stdout.on("error", () => socket.destroy());
-    child.stderr.resume();
     socket.on("error", () => socket.destroy());
     socket.once("close", () => {
       sockets.delete(socket);
@@ -61,6 +67,7 @@ export async function listenForGrafana(dial: () => ChildProcessWithoutNullStream
   const { port } = server.address() as AddressInfo;
   return {
     url: `http://127.0.0.1:${port}`,
+    lastError: () => lastError,
     async close() {
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
@@ -81,16 +88,21 @@ export async function makeReplayTLS(directory: string, lanes: number, signal: Ab
   } finally { rmSync(keyFile, { force: true }); }
 }
 
-export async function startReplayStack(options: { image: Image; providers: string[]; lanes?: number; credentials: BedrockReplayCredentials; signal: AbortSignal; run?: Run }) {
+export async function startReplayStack(options: { image: Image; providers: string[]; lanes?: number; credentials: BedrockReplayCredentials; signal: AbortSignal; protect?: (value: string) => void; run?: Run }) {
   const run = options.run ?? command;
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "gateway-conformance-replay-")));
+  const staged = join(directory, "sidecar");
   const network = `conformance-${randomUUID()}`;
   const name = `${network}-replay`;
-  const args = (mode: string, ...rest: string[]) => ["exec", "-i", name, "node", `${mount}/${entry}`, mode, ...rest];
-  const send = async <T,>(input: ReplayCommand, signal?: AbortSignal) => JSON.parse(await run("docker", args("send"), { input, signal })) as T;
+  const token = randomUUID();
+  const forward = (target: string, port: number) => listenForwarded(() => spawn("docker", [
+    "exec", "-i", name, "node", `${mount}/${entry}`, "tunnel", target, String(port),
+  ], { env: commandEnvironment() }));
   let creatingNetwork = false;
   let creatingSidecar = false;
-  let access: Awaited<ReturnType<typeof listenForGrafana>> | undefined;
+  let access: Awaited<ReturnType<typeof listenForwarded>> | undefined;
+  let controlForward: Awaited<ReturnType<typeof listenForwarded>> | undefined;
+  let control: ReturnType<typeof openReplayControl> | undefined;
   let ready = false;
   const close = async (): Promise<ReplayFinish> => {
     const errors: string[] = [];
@@ -99,13 +111,17 @@ export async function startReplayStack(options: { image: Image; providers: strin
       try { await access.close(); }
       catch (error) { errors.push(`Grafana loopback cleanup: ${error}`); }
     }
-    if (ready) {
+    if (ready && control) {
       try {
-        const result = await send<ReplayFinish>({ operation: "finish" });
+        const result = await control.request<ReplayFinish>({ operation: "finish" });
         stray = result.stray;
         errors.push(...result.errors);
       } catch (error) { errors.push(`replay evidence and cleanup: ${error}`); }
     }
+    try { await control?.close(); }
+    catch (error) { errors.push(`replay control connection cleanup: ${error}`); }
+    try { await controlForward?.close(); }
+    catch (error) { errors.push(`replay control loopback cleanup: ${error}`); }
     if (creatingSidecar) {
       try { await removeContainer(name, run); }
       catch (error) { errors.push(`replay container cleanup: ${error}`); }
@@ -118,7 +134,10 @@ export async function startReplayStack(options: { image: Image; providers: strin
     return { stray, errors };
   };
   try {
-    await stageReplay(directory);
+    options.protect?.(token);
+    mkdirSync(staged);
+    await stageReplay(staged);
+    writeFileSync(join(staged, "control-token"), token, { mode: 0o644 });
     const lanes = options.lanes ?? 1;
     const override = lanes > 1 && options.providers.includes("bedrock") ? await makeReplayTLS(directory, lanes, options.signal, run) : undefined;
     options.signal.throwIfAborted();
@@ -126,12 +145,14 @@ export async function startReplayStack(options: { image: Image; providers: strin
     await run("docker", ["network", "create", "--driver", "bridge", "--internal", "--opt", "com.docker.network.bridge.gateway_mode_ipv4=isolated", network], { signal: options.signal });
     creatingSidecar = true;
     await run("docker", ["run", "--detach", "--name", name, "--init", "--user", "node", ...imageArgs(options.image),
-      "--network", network, "--network-alias", replayHost, "--volume", `${directory}:${mount}:ro,z`,
+      "--network", network, "--network-alias", replayHost, "--volume", `${staged}:${mount}:ro,z`,
       ...["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"].flatMap(key => ["--env", `${key}=`]),
-      options.image.id, "node", `${mount}/${entry}`, "serve", "0.0.0.0"], { signal: options.signal });
-    const ports = await send<ReplayPorts>({ operation: "start", providers: options.providers, credentials: options.credentials, lanes, tls: override?.tls }, options.signal);
+      options.image.id, "node", `${mount}/${entry}`, "serve", "0.0.0.0", String(replayControlPort), `${mount}/control-token`], { signal: options.signal });
+    controlForward = await forward("127.0.0.1", replayControlPort);
+    const client = control = openReplayControl(controlForward.url, token, lanes);
+    const ports = await client.start({ operation: "start", providers: options.providers, credentials: options.credentials, lanes, tls: override?.tls }, options.signal, controlForward.lastError);
     ready = true;
-    access = await listenForGrafana(() => spawn("docker", args("tunnel", grafanaHost, String(grafanaPort)), { env: commandEnvironment() }));
+    access = await forward(grafanaHost, grafanaPort);
     const native = ports.proxy ? {
       proxy: `http://${replayHost}:${ports.proxy}`,
       ca: override?.certificate ?? nativeProxyCertificate,
@@ -139,8 +160,8 @@ export async function startReplayStack(options: { image: Image; providers: strin
     } : undefined;
     return {
       network, url: access.url, ports: ports.providers, native, close,
-      activate: (provider: string, row: string, fixture: ReplayFixture) => send<null>({ operation: "activate", provider, row, fixture: { unary: fixture.unary, responses: fixture.responses.map(response => response.toString("base64")) } }, options.signal),
-      deactivate: (provider: string) => send<ReplaySession>({ operation: "deactivate", provider }),
+      activate: (provider: string, row: string, fixture: ReplayFixture) => client.request<null>({ operation: "activate", provider, row, fixture: { unary: fixture.unary, responses: fixture.responses.map(response => response.toString("base64")) } }, options.signal),
+      deactivate: (provider: string) => client.request<ReplaySession>({ operation: "deactivate", provider }),
     };
   } catch (error) {
     const cleanup = await close();

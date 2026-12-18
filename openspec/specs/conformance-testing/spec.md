@@ -1110,13 +1110,18 @@ Gateway conformance SHALL target the candidate plugin package loaded by one Graf
 
 ### Requirement: Independent bounded gateway attempts
 
-The harness SHALL isolate replay counters, request capture and tool state by assigning row `i` to lane `i % N` and binding each listener to its one active fixture. It SHALL bound startup, readiness, execution and teardown, and SHALL NOT terminate unrelated rows on provider setup or scenario failure.
+The harness SHALL isolate replay counters, request capture and tool state by distributing each client’s rows round-robin across lanes and binding each listener to its one active fixture. It SHALL bound startup, readiness, execution and teardown, and SHALL NOT terminate unrelated rows on provider setup or scenario failure.
 
 #### Scenario: Concurrent packaged replay
 - **WHEN** the full packaged matrix runs with `N` lanes
 - **THEN** up to `N` rows SHALL execute concurrently, but a lane SHALL start its next row only after its current row has settled
 - **AND** different lanes SHALL retain independent provider destinations and preserve native TLS and Bedrock SigV4 validation
 - **AND** results SHALL reconcile against the full fixture/client inventory in its original order
+
+#### Scenario: Reuse isolated replay control
+- **WHEN** the runner starts, activates, deactivates or finishes provider replay
+- **THEN** it SHALL use authenticated HTTP over reusable host-loopback connections to the sidecar
+- **AND** control operations SHALL require a credential unique to the run without publishing a container port or changing the isolated network
 
 #### Scenario: Missing backend support
 - **WHEN** the plugin exits at startup with an explicit unsupported-type reason for a configured provider instance
