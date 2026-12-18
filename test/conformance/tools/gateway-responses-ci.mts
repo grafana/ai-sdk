@@ -234,14 +234,17 @@ export function verifyPublishedResponsesEvidence(raw: unknown, candidate: Candid
     check(matches.length === 1 && result.outcome === "passed" && result.invoked === true && result.client === row.client &&
       result.clientVersion === pins[row.client] && result.publicTransport === "https" && result.refusalNativeRequestCount === 0 &&
       isDeepStrictEqual(result.refusals, refusals), `${row.id}: missing or incorrect published SDK execution`);
-    check(isDeepStrictEqual(result.inputs, recordedInputs(row).inputs), `${row.id}: published input digests do not match`);
+    const { inputs, outcomes } = fixtureWitness(row);
+    check(isDeepStrictEqual(result.inputs, inputs), `${row.id}: published input digests do not match`);
+    const observations = outcomes.map(({ trace, outcomes }, i) => ({
+      events: trace.length + 3, interim: trace.filter(event => event.delta !== undefined).length,
+      functionCalls: outcomes.filter(item => item.type === "function_call").length,
+      sdkRequestMatched: true, terminalStatus: "completed", toolContinuation: i > 0,
+    }));
     for (const leg of ["direct", "mounted"]) {
       const side = object(result[leg], `${row.id}: missing published ${leg} leg`);
       check(side.transport === "https" && side.sdkInvocations === row.turns && side.nativeRequests === row.turns && side.credentialMatched === true &&
-        Array.isArray(side.observations) && side.observations.length === row.turns && side.observations.every((raw, i) => {
-          const observed = object(raw, "invalid published SDK observation");
-          return observed.sdkRequestMatched === true && observed.terminalStatus === "completed" && observed.toolContinuation === (i > 0);
-        }), `${row.id}: incorrect published ${leg} leg`);
+        isDeepStrictEqual(side.observations, observations), `${row.id}: incorrect published ${leg} leg`);
     }
   }
   const terminals = object(proof.terminals, "missing published terminal evidence");
