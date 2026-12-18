@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,8 +21,12 @@ import (
 )
 
 type responsesDelta struct {
-	Sequence int64  `json:"sequence"`
-	Value    string `json:"value"`
+	Type        string `json:"type"`
+	Sequence    int64  `json:"sequence"`
+	OutputIndex int64  `json:"outputIndex"`
+	ItemID      string `json:"itemID"`
+	PartIndex   *int64 `json:"partIndex,omitempty"`
+	Value       string `json:"value"`
 }
 
 type responsesCall struct {
@@ -31,11 +36,12 @@ type responsesCall struct {
 }
 
 type responsesCapture struct {
-	Call    *responsesCall    `json:"call,omitempty"`
-	Events  []json.RawMessage `json:"events"`
-	Interim []responsesDelta  `json:"interim"`
-	Final   json.RawMessage   `json:"final"`
-	Text    string            `json:"text"`
+	Calls       []responsesCall   `json:"calls"`
+	Events      []json.RawMessage `json:"events"`
+	Interim     []responsesDelta  `json:"interim"`
+	Final       json.RawMessage   `json:"final"`
+	Text        string            `json:"text"`
+	SentRequest json.RawMessage   `json:"sentRequest"`
 }
 
 func runResponses() error {
@@ -60,23 +66,40 @@ func runResponses() error {
 	httpClient := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	client := openai.NewClient(option.WithBaseURL(in.BaseURL), option.WithAPIKey(in.Token), option.WithMaxRetries(0), option.WithHTTPClient(httpClient))
+	out := responsesCapture{Events: []json.RawMessage{}, Interim: []responsesDelta{}, Calls: []responsesCall{}}
+	client := openai.NewClient(option.WithBaseURL(in.BaseURL), option.WithAPIKey(in.Token), option.WithMaxRetries(0), option.WithHTTPClient(httpClient),
+		option.WithMiddleware(func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+			if req.GetBody == nil || out.SentRequest != nil {
+				return nil, errors.New("responses driver requires one outbound JSON request")
+			}
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, err
+			}
+			out.SentRequest, err = io.ReadAll(body)
+			if err := errors.Join(err, body.Close()); err != nil {
+				return nil, err
+			}
+			return next(req)
+		}),
+	)
 	stream := client.Responses.NewStreaming(ctx, responses.ResponseNewParams{}, option.WithRequestBody("application/json", []byte(in.Request)))
-	out := responsesCapture{Events: []json.RawMessage{}, Interim: []responsesDelta{}}
 	for stream.Next() {
 		chunk := stream.Current()
 		out.Events = append(out.Events, json.RawMessage(chunk.RawJSON()))
 		switch event := chunk.AsAny().(type) {
 		case responses.ResponseTextDeltaEvent:
-			out.Interim = append(out.Interim, responsesDelta{event.SequenceNumber, event.Delta})
+			out.Interim = append(out.Interim, responsesDelta{string(event.Type), event.SequenceNumber, event.OutputIndex, event.ItemID, &event.ContentIndex, event.Delta})
 		case responses.ResponseFunctionCallArgumentsDeltaEvent:
-			out.Interim = append(out.Interim, responsesDelta{event.SequenceNumber, event.Delta})
+			out.Interim = append(out.Interim, responsesDelta{string(event.Type), event.SequenceNumber, event.OutputIndex, event.ItemID, nil, event.Delta})
+		case responses.ResponseReasoningSummaryTextDeltaEvent:
+			out.Interim = append(out.Interim, responsesDelta{string(event.Type), event.SequenceNumber, event.OutputIndex, event.ItemID, &event.SummaryIndex, event.Delta})
 		case responses.ResponseCompletedEvent:
 			out.Final = json.RawMessage(event.Response.RawJSON())
 			out.Text = event.Response.OutputText()
 			for _, output := range event.Response.Output {
 				if call, ok := output.AsAny().(responses.ResponseFunctionToolCall); ok {
-					out.Call = &responsesCall{CallID: call.CallID, Name: call.Name, Arguments: call.Arguments}
+					out.Calls = append(out.Calls, responsesCall{CallID: call.CallID, Name: call.Name, Arguments: call.Arguments})
 				}
 			}
 		}
