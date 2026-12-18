@@ -26,6 +26,7 @@ const (
 	filesAPIBeta                   = anthropic.AnthropicBeta("files-api-2025-04-14")
 	midConversationSystemBeta      = anthropic.AnthropicBeta("mid-conversation-system-2026-04-07")
 	midConversationToolChangesBeta = anthropic.AnthropicBeta("mid-conversation-tool-changes-2026-07-01")
+	inlineToolsBeta                = anthropic.AnthropicBeta("inline-tools-2026-09-15")
 	serverSideFallbackDefaultBeta  = anthropic.AnthropicBeta("server-side-fallback-2026-07-01")
 	serverSideFallbackExplicitBeta = anthropic.AnthropicBeta("server-side-fallback-2026-06-01")
 	dangerousToolUseBeta           = anthropic.AnthropicBeta("dangerous-tool-use-2026-09-03")
@@ -214,7 +215,15 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 		return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, fmt.Errorf("anthropic: invalid provider options: %w", err)
 	}
 	v := &cacheControlValidator{}
-	mapping := newToolNameMapping(opts.Tools)
+	inlineTools, err := inlineToolsFromPrompt(opts.Prompt)
+	if err != nil {
+		return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, err
+	}
+	if !providerCaps.supportsDirectBetaFeatures {
+		inlineTools = nil
+	}
+	mapping := newToolNameMapping(append(inlineTools, opts.Tools...))
+	var emittedInlineTools []inlineToolDefinition
 	if err := validateAdvisorResultContent(opts.Prompt, mapping); err != nil {
 		return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, err
 	}
@@ -269,7 +278,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 	}
 
 	var toolBetas []string
-	if len(tools) > 0 {
+	if len(tools) > 0 && len(inlineTools) == 0 {
 		var toolWarnings []provider.Warning
 		var err error
 		p.Tools, toolWarnings, toolBetas, err = convertToolsWithStrictTools(v, tools, defaultEagerInputStreaming, supportsStrictTools)
@@ -296,6 +305,8 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 			var systemContent []anthropic.BetaTextBlockParam
 			var messageContent []anthropic.BetaSystemMessageParamContentUnion
 			toolChangeCount := 0
+			var blockInlineTools []inlineToolDefinition
+			var blockToolBetas []anthropic.AnthropicBeta
 			for _, msg := range block.messages {
 				systemOpts, err := resolveAnthropicSystemMessageOptions(msg.ProviderOptions)
 				if err != nil {
@@ -312,6 +323,9 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 					toolChanges = nil
 				}
 
+				messageStart := len(messageContent)
+				inlineStart := len(blockInlineTools)
+				changeStart := toolChangeCount
 				text := systemMessageText(msg)
 				if text != "" || !hadToolChanges {
 					textBlock := anthropic.BetaTextBlockParam{
@@ -322,6 +336,29 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 					messageContent = append(messageContent, anthropic.BetaSystemMessageParamContentUnion{OfText: &textBlock})
 				}
 				for _, change := range toolChanges {
+					if change.Tool != nil {
+						if isInlineComputerTool(*change.Tool) {
+							warnings = append(warnings, provider.Warning{Type: provider.WarnOther, Message: fmt.Sprintf("The tool '%s' cannot be added by value in a tool change. Declare it in the tools option and add it by reference with toolName. The tool change has been ignored.", change.Tool.Name)})
+							continue
+						}
+						definition, toolWarnings, betas, err := convertInlineTool(v, *change.Tool, supportsStrictTools)
+						if err != nil {
+							return anthropic.BetaMessageNewParams{}, mapping, warnings, buildResult{}, err
+						}
+						warnings = append(warnings, toolWarnings...)
+						for _, beta := range betas {
+							p.Betas = appendBetaUnique(p.Betas, anthropic.AnthropicBeta(beta))
+						}
+						if definition == nil {
+							continue
+						}
+						messageContent = append(messageContent, anthropic.BetaSystemMessageParamContentUnion{OfToolAddition: &anthropic.BetaRequestToolAdditionBlockParam{
+							Tool: anthropic.BetaRequestToolAdditionBlockToolUnionParam{OfToolDefinition: &anthropic.BetaToolChangeToolDefinitionParam{Definition: definition.definition}},
+						}})
+						blockInlineTools = append(blockInlineTools, *definition)
+						toolChangeCount++
+						continue
+					}
 					ref := &anthropic.BetaToolChangeToolReferenceParam{Name: mapping.toProviderToolName(change.ToolName)}
 					switch change.Type {
 					case ToolAddition:
@@ -338,6 +375,24 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 						})
 					}
 					toolChangeCount++
+				}
+				if len(blockInlineTools) > inlineStart {
+					blockToolBetas = appendBetaUnique(blockToolBetas, inlineToolsBeta)
+					if text == "" && len(messageContent) > messageStart {
+						last := &messageContent[len(messageContent)-1]
+						ownsCache := last.OfToolAddition != nil && last.OfToolAddition.Tool.OfToolDefinition != nil && blockInlineTools[len(blockInlineTools)-1].hasCacheControl
+						if !ownsCache {
+							cc := v.getCacheControl(msg.ProviderOptions, true)
+							if last.OfToolAddition != nil {
+								last.OfToolAddition.CacheControl = cc
+							}
+							if last.OfToolRemoval != nil {
+								last.OfToolRemoval.CacheControl = cc
+							}
+						}
+					}
+				} else if toolChangeCount > changeStart {
+					blockToolBetas = appendBetaUnique(blockToolBetas, midConversationToolChangesBeta)
 				}
 			}
 
@@ -361,8 +416,9 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 				OfSystem: &anthropic.BetaSystemMessageParam{Content: messageContent},
 			})
 			p.Betas = appendBetaUnique(p.Betas, midConversationSystemBeta)
-			if toolChangeCount > 0 {
-				p.Betas = appendBetaUnique(p.Betas, midConversationToolChangesBeta)
+			emittedInlineTools = append(emittedInlineTools, blockInlineTools...)
+			for _, beta := range blockToolBetas {
+				p.Betas = appendBetaUnique(p.Betas, beta)
 			}
 		case promptBlockKindUser:
 			var content []anthropic.BetaContentBlockParamUnion
@@ -415,6 +471,16 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 				}
 			}
 		}
+	}
+
+	if len(tools) > 0 && len(inlineTools) > 0 {
+		var toolWarnings []provider.Warning
+		var err error
+		p.Tools, toolWarnings, toolBetas, err = convertToolsWithStrictTools(v, tools, defaultEagerInputStreaming, supportsStrictTools)
+		if err != nil {
+			return anthropic.BetaMessageNewParams{}, toolNameMapping{}, nil, buildResult{}, err
+		}
+		warnings = append(warnings, toolWarnings...)
 	}
 
 	warnings = append(warnings, v.warnings...)
@@ -552,7 +618,7 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 			switch {
 			case tc.Type == provider.ToolChoiceNone:
 				// Keeping tool definitions on none preserves the prompt cache prefix.
-				if len(p.Tools) > 0 {
+				if len(p.Tools) > 0 || len(inlineTools) > 0 {
 					p.ToolChoice = convertToolChoice(*tc, mapping)
 				}
 			case (caps.rejectsForcedToolUse || p.Thinking.OfEnabled != nil) &&
@@ -565,12 +631,12 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 					tools = providerToolsNamed(tools, name)
 				}
 			default:
-				if tc.Type != provider.ToolChoiceAuto || len(opts.Tools) > 0 {
+				if tc.Type != provider.ToolChoiceAuto || len(opts.Tools) > 0 || len(inlineTools) > 0 {
 					p.ToolChoice = convertToolChoice(*tc, mapping)
 				}
 			}
 		}
-		applyDisableParallelToolUse(&p, anthropicOpts.DisableParallelToolUse, len(p.Tools) > 0)
+		applyDisableParallelToolUse(&p, anthropicOpts.DisableParallelToolUse, len(p.Tools) > 0 || len(inlineTools) > 0)
 	}
 	br.markCodeExecutionDynamic = hasDynamicFilteringWebToolWithoutCodeExecution(p.Tools)
 	if len(p.Tools) > 0 {
@@ -587,6 +653,9 @@ func buildParamsWithCapabilities(modelID string, opts provider.CallOptions, stre
 			(br.usesJsonResponseTool && (tc.Type == provider.ToolChoiceTool || tc.Type == provider.ToolChoiceNone))) {
 		for i := range p.MCPServers {
 			p.MCPServers[i].ToolConfiguration.Enabled = anthropic.Bool(false)
+		}
+		if err := validateInlineToolChoice(emittedInlineTools, *tc, opts.Tools, mapping, br.usesJsonResponseTool); err != nil {
+			return anthropic.BetaMessageNewParams{}, mapping, warnings, buildResult{}, err
 		}
 	}
 	if len(safeguards) > 0 {
@@ -752,17 +821,6 @@ func resolveAnthropicSystemMessageOptions(opts provider.ProviderOptions) (Anthro
 			if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 				return AnthropicSystemMessageOptions{}, fmt.Errorf("toolChanges must be an array")
 			}
-			var changes []struct {
-				ToolName *string `json:"toolName"`
-			}
-			if err := json.Unmarshal(raw, &changes); err != nil {
-				return AnthropicSystemMessageOptions{}, fmt.Errorf("decoding toolChanges: %w", err)
-			}
-			for i, change := range changes {
-				if change.ToolName == nil {
-					return AnthropicSystemMessageOptions{}, fmt.Errorf("toolChanges[%d].toolName is required", i)
-				}
-			}
 		}
 		var err error
 		result, _, err = provider.ResolveOption[AnthropicSystemMessageOptions](opts, "anthropic")
@@ -773,9 +831,22 @@ func resolveAnthropicSystemMessageOptions(opts provider.ProviderOptions) (Anthro
 		return AnthropicSystemMessageOptions{}, fmt.Errorf("unexpected anthropic option type %T", value)
 	}
 
+	result.ToolChanges = slices.Clone(result.ToolChanges)
 	for i, change := range result.ToolChanges {
 		if change.Type != ToolAddition && change.Type != ToolRemoval {
 			return AnthropicSystemMessageOptions{}, fmt.Errorf("toolChanges[%d].type %q is not supported", i, change.Type)
+		}
+		if change.ToolName != "" {
+			result.ToolChanges[i].Tool = nil
+			continue
+		}
+		if change.Tool != nil {
+			if change.Type != ToolAddition {
+				return AnthropicSystemMessageOptions{}, fmt.Errorf("toolChanges[%d].tool is only supported for additions", i)
+			}
+			if err := validateInlineTool(*change.Tool); err != nil {
+				return AnthropicSystemMessageOptions{}, fmt.Errorf("toolChanges[%d].tool: %w", i, err)
+			}
 		}
 	}
 	return result, nil
