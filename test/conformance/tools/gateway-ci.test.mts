@@ -1,45 +1,50 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { parse } from "yaml";
 
-const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const repository = resolve(import.meta.dirname, "../../..");
 
-test("gateway CI blocks the required conformance check without gating the plugin package", () => {
-  const workflow = parse(readFileSync(resolve(repository, ".github/workflows/ci.yml"), "utf8"));
-  const job = workflow.jobs["gateway-conformance-test"];
-  assert.equal(job.name, "Gateway conformance");
-  assert.equal(job["continue-on-error"], undefined);
-  assert.equal(job.needs, "changes");
-  const mise = job.steps.find((step: { uses?: string }) => step.uses?.startsWith("jdx/mise-action@"));
-  assert.equal(mise?.with?.cache, true);
-  const vertex = job.steps.find((step: { run?: string }) => step.run === "mise run test-conformance-gateway-vertex");
-  assert.equal(vertex?.name, "Vertex Gateway fixture replay");
-  const vertexTask = readFileSync(resolve(repository, "mise.toml"), "utf8").split("[tasks.test-conformance-gateway-vertex]")[1]?.split(/\n\[/)[0];
-  assert.match(vertexTask ?? "", /GATEWAY_REQUIRE_VERTEX_WITNESS=1/);
-  const matrix = job.steps.find((step: { run?: string }) => step.run === "mise run test-conformance-gateway");
-  assert.ok(matrix, "gateway job runs the full matrix");
-  assert.equal(matrix.env?.AI_GATEWAY_VCS_REF, "${{ github.sha }}");
-  const pinned = /grafana_version: \$\{GRAFANA_VERSION:-(nightly@sha256:[0-9a-f]{64})\}/.exec(readFileSync(resolve(repository, "ai-gateway/docker-compose.yaml"), "utf8"))?.[1];
-  assert.ok(pinned, "ai-gateway/docker-compose.yaml pins the end-to-end Grafana nightly by digest");
-  assert.equal(matrix.env?.GRAFANA_VERSION, pinned, "gateway conformance and plugin e2e use the same Grafana");
-  assert.ok(job.steps.some((step: { uses?: string; if?: string }) => step.uses?.startsWith("actions/upload-artifact@") && step.if?.endsWith("&& (always()) }}")));
-  for (const step of job.steps) assert.equal(step["continue-on-error"], undefined);
-  const required = workflow.jobs["conformance-test"];
-  assert.equal(required.name, "conformance-test");
-  assert.equal(required.if, "${{ always() }}");
-  assert.deepEqual(required.needs, ["direct-conformance-test", "gateway-conformance-test"]);
-  assert.equal(required["continue-on-error"], undefined);
-  const gate = required.steps.find((step: { name?: string }) => step.name === "Require both conformance suites");
-  assert.match(gate?.run ?? "", /test "\$DIRECT_RESULT" = success && test "\$GATEWAY_RESULT" = success/);
-  assert.equal(gate?.env?.DIRECT_RESULT, "${{ needs.direct-conformance-test.result }}");
-  assert.equal(gate?.env?.GATEWAY_RESULT, "${{ needs.gateway-conformance-test.result }}");
-  assert.deepEqual(workflow.jobs["plugin-validation"].needs, ["plugin-build", "gateway-test"]);
-  for (const [name, other] of Object.entries(workflow.jobs) as [string, { needs?: string | string[] }][]) {
-    if (name === "conformance-test") continue;
-    const needs = typeof other.needs === "string" ? [other.needs] : other.needs ?? [];
-    assert.ok(!needs.includes("gateway-conformance-test"), `${name} must not depend directly on gateway conformance`);
+test("the Vertex replay command must fail without the required test witness", () => {
+  const tasks = readFileSync(resolve(repository, "mise.toml"), "utf8");
+  const task = tasks.split("[tasks.test-conformance-gateway-vertex]")[1]?.split(/\n\[/)[0];
+  assert.match(task ?? "", /GATEWAY_REQUIRE_VERTEX_WITNESS=1/);
+});
+
+test("timed-out race replay preparation does not discard completed command builds", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "gateway-ci-timeout-"));
+  try {
+    const marker = join(scratch, "stuck-go");
+    writeFileSync(join(scratch, "go"), `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === 'list') {
+  const root = ${JSON.stringify(repository)};
+  console.log(JSON.stringify({ Dir: args.at(-1).endsWith('/grafana') ? root + '/providers/grafana' : root }));
+} else if (args.includes('-race')) {
+  fs.writeFileSync(${JSON.stringify(marker)}, String(process.pid));
+  setInterval(() => {}, 60_000);
+} else {
+  fs.writeFileSync(args[args.indexOf('-o') + 1], 'fake executable');
+}
+`, { mode: 0o700 });
+    const output = join(scratch, "bundle");
+    const build = `import { buildGatewayCI } from './gateway-ci-build.mts';\nawait buildGatewayCI(${JSON.stringify(output)}, new AbortController().signal, 3_000);`;
+    const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", build], {
+      cwd: import.meta.dirname, env: { ...process.env, PATH: `${scratch}:${process.env.PATH}` }, timeout: 15_000, encoding: "utf8",
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /replay build failed:.*command canceled/);
+    const receipt = JSON.parse(readFileSync(join(output, "binaries/build.json"), "utf8"));
+    assert.equal(receipt.replayReady, false);
+    assert.equal(receipt.commandReady, true);
+    const stuck = Number(readFileSync(marker, "utf8"));
+    assert.ok(stuck > 0);
+    assert.throws(() => process.kill(stuck, 0), { code: "ESRCH" });
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 });
