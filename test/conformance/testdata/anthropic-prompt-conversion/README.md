@@ -11,6 +11,6 @@ oracle. Each line holds the captured request snapshot and the call warnings.
 Regenerate with `mise run generate-conformance`.
 
 The Go comparison checks the request snapshot in full and compares warnings by
-type and message. For the cases listed in `anthropicMCPResultFallthroughWarnings`,
+type and message, plus feature and details for unsupported warnings. For the cases listed in `anthropicMCPResultFallthroughWarnings`,
 it first verifies the upstream warning registered as
 `anthropic-mcp-result-fallthrough-warning`, then removes it before comparing.

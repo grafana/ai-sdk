@@ -775,5 +775,148 @@
         ]
       }
     ]
+  },
+  {
+    "name": "cache-warning-thinking",
+    "description": "SYNTHETIC: non-cacheable reasoning preserves request and reports the exact pinned upstream warning.",
+    "prompt": [
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "thinking content",
+            "providerOptions": {
+              "anthropic": {
+                "cacheControl": {
+                  "type": "ephemeral"
+                },
+                "signature": "test-sig"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "cache-warning-redacted-thinking",
+    "description": "SYNTHETIC: non-cacheable reasoning preserves request and reports the exact pinned upstream warning.",
+    "prompt": [
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "thinking content",
+            "providerOptions": {
+              "anthropic": {
+                "cacheControl": {
+                  "type": "ephemeral"
+                },
+                "redactedData": "abc123"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "cache-warning-breakpoint-limit",
+    "description": "SYNTHETIC: six prompt annotations retain the first four and report both rejected attempt counts.",
+    "prompt": [
+      {
+        "role": "system",
+        "content": "system",
+        "providerOptions": {
+          "anthropic": {
+            "cacheControl": {
+              "type": "ephemeral"
+            }
+          }
+        }
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "0",
+            "providerOptions": {
+              "anthropic": {
+                "cacheControl": {
+                  "type": "ephemeral"
+                }
+              }
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "1",
+            "providerOptions": {
+              "anthropic": {
+                "cacheControl": {
+                  "type": "ephemeral"
+                }
+              }
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "2",
+            "providerOptions": {
+              "anthropic": {
+                "cacheControl": {
+                  "type": "ephemeral"
+                }
+              }
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "3",
+            "providerOptions": {
+              "anthropic": {
+                "cacheControl": {
+                  "type": "ephemeral"
+                }
+              }
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "4",
+            "providerOptions": {
+              "anthropic": {
+                "cacheControl": {
+                  "type": "ephemeral"
+                }
+              }
+            }
+          }
+        ]
+      }
+    ]
   }
 ]

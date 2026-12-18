@@ -51,12 +51,19 @@ type promptConversionExpectation struct {
 type projectedWarning struct {
 	Type    provider.WarningType
 	Message string
+	Feature string
+	Details string
 }
 
 func projectWarnings(warnings []provider.Warning) []projectedWarning {
 	projected := []projectedWarning{}
 	for _, warning := range warnings {
-		projected = append(projected, projectedWarning{Type: warning.Type, Message: warning.Message})
+		w := projectedWarning{Type: warning.Type, Message: warning.Message}
+		if warning.Type == provider.WarnUnsupported {
+			w.Feature = warning.Feature
+			w.Details = warning.Details
+		}
+		projected = append(projected, w)
 	}
 	return projected
 }
