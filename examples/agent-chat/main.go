@@ -73,7 +73,7 @@ func newChatHandler(agent aisdk.Agent) http.Handler {
 		}
 		for _, message := range body.Messages {
 			switch message.Role {
-			case aisdk.RoleSystem, aisdk.RoleUser, aisdk.RoleAssistant:
+			case aisdk.RoleUser, aisdk.RoleAssistant:
 			default:
 				http.Error(w, "invalid messages", http.StatusBadRequest)
 				return

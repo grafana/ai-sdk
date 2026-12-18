@@ -14,8 +14,14 @@ The codec SHALL accept a `POST /v1/responses` JSON body with only these fields: 
 - **AND** `prompt_cache_key` and `client_metadata` SHALL NOT change the provider call
 
 #### Scenario: Refused fields
-- **WHEN** a request carries `previous_response_id`, `store: true`, `instructions`, `max_output_tokens` or any other unlisted field
+- **WHEN** a request carries `previous_response_id`, `store: true`, `instructions` or any other unlisted field
 - **THEN** the codec SHALL respond `400` with the fixed `invalid_request` document and SHALL NOT call a provider
+
+#### Scenario: Output token limit
+- **WHEN** a request supplies `max_output_tokens` as an integer between 1 and 2147483647 inclusive
+- **THEN** the codec SHALL pass the same limit in the provider call options
+- **AND** the codec SHALL leave the override unset when the field is omitted or `null`
+- **AND** an out-of-range integer or a non-integer value other than `null` SHALL receive the fixed `400` error document with a null `param`, without a provider call
 
 ### Requirement: Responses input items
 The codec SHALL accept `input` as a string or as a list of `message`, `function_call`, `function_call_output` and `reasoning` items. Message content SHALL be `input_text`, `output_text` or `input_image` parts; an `input_image` `detail` of `auto`, `low`, `high` or `original` SHALL be accepted and not applied, a message `phase` and a function call `namespace` SHALL be accepted and ignored, and reasoning `content` SHALL be accepted and dropped. A `function_call_output` `output` SHALL be a string or a list of `input_text` parts, which the codec joins. `system` and `developer` messages SHALL become provider system messages in their input position. Every `function_call_output` SHALL answer an earlier `function_call` of the same `call_id`. Other items and parts SHALL be refused.
@@ -69,11 +75,16 @@ A streaming response SHALL be SSE whose events follow the OpenAI API order: `res
 - **AND** the item SHALL carry no `encrypted_content`
 
 ### Requirement: Responses terminal events
-A stream SHALL end in `response.completed` for a stop or tool-calls finish, `response.incomplete` with `incomplete_details.reason` of `max_output_tokens` for a length finish or `content_filter` for a content-filter finish, and `response.failed` for any failure while the request context is live. The terminal response SHALL carry the complete output and, when known, its `usage`.
+A stream SHALL end in `response.completed` for stop or tool-calls, `response.incomplete` with reason `max_output_tokens` for length or `content_filter` for content filter, and `response.failed` for a failure while the request context is live. A provider error part SHALL terminate the response without consuming a later finish. A response finalized from a provider finish SHALL carry complete output and its reported usage.
 
 #### Scenario: Length finish
 - **WHEN** the provider finishes with a length reason
 - **THEN** the last event SHALL be `response.incomplete` with `incomplete_details.reason: "max_output_tokens"`
+
+#### Scenario: Stream error precedes a length finish
+- **WHEN** the provider emits a recognized native error part after output, even when its message is empty, and a later finish reports length and usage
+- **THEN** the stream SHALL end with a single `response.failed` using the existing public classification and SHALL NOT emit `response.incomplete`
+- **AND** no usage from the later finish SHALL be projected
 
 #### Scenario: Failure after a finish
 - **WHEN** the provider finishes and then fails before it closes the stream

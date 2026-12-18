@@ -27,11 +27,15 @@ func TestMapRequest_Accepted(t *testing.T) {
 			assert.Equal(t, provider.RoleUser, r.options.Prompt[0].Role)
 			assert.Equal(t, "hello", r.options.Prompt[0].Content[0].Text)
 		}},
-		{"codex fields", body(`,"store":false,"include":["reasoning.encrypted_content"],"prompt_cache_key":"k","client_metadata":{"x":"y"},"stream":true,"parallel_tool_calls":false,"tools":[` + weatherTool + `],"tool_choice":"auto"`), func(t *testing.T, r mappedRequest) {
-			assert.True(t, boolValue(r.Stream))
-			assert.Nil(t, r.options.ProviderOptions)
-			require.Len(t, r.options.Tools, 1)
-			assert.Equal(t, provider.ToolChoiceAuto, r.options.ToolChoice.Type)
+		{"codex fields", body(`,"include":["reasoning.encrypted_content"],"prompt_cache_key":"k","client_metadata":{"x":"y"}`), func(t *testing.T, r mappedRequest) {
+			minimal, err := mapRequest([]byte(body("")))
+			require.NoError(t, err)
+			target := execution.Target{Type: execution.TargetOpenAI}
+			want, err := translator(minimal)(target, minimal.options)
+			require.NoError(t, err)
+			got, err := translator(r)(target, r.options)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
 		}},
 		{"developer and system messages", `{"model":"alias","store":false,"input":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"be "},{"type":"input_text","text":"brief"}]},{"role":"user","content":"hi"},{"role":"system","content":"later"}]}`, func(t *testing.T, r mappedRequest) {
 			require.Len(t, r.options.Prompt, 3)
@@ -49,25 +53,39 @@ func TestMapRequest_Accepted(t *testing.T) {
 			assert.Equal(t, "sunny", r.options.Prompt[2].Content[0].Output.Text)
 			assert.Equal(t, "Sunny.", r.options.Prompt[3].Content[0].Text)
 		}},
-		{"absent tool strict stays unset", body(`,"tools":[` + weatherTool + `]`), func(t *testing.T, r mappedRequest) {
+		{"absent tool strict stays unset", body(`,"tools":[` + weatherTool + `],"tool_choice":"auto"`), func(t *testing.T, r mappedRequest) {
 			require.Len(t, r.options.Tools, 1)
 			assert.Nil(t, r.options.Tools[0].Strict)
+			assert.Equal(t, provider.ToolChoiceAuto, r.options.ToolChoice.Type)
 		}},
 		{"codex item fields", `{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA","detail":"high"}]},{"type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"x"}]},{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"ok","annotations":[]}]},{"type":"function_call","namespace":"ns","call_id":"c1","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":[{"type":"input_text","text":"a"},{"type":"input_text","text":"b"}]}],"tools":[` + weatherTool + `]}`, func(t *testing.T, r mappedRequest) {
-			last := r.options.Prompt[len(r.options.Prompt)-1]
-			assert.Equal(t, "ab", last.Content[0].Output.Text)
+			assert.Equal(t, []provider.Message{
+				{Role: provider.RoleUser, Content: []provider.ContentPart{provider.FilePart("image/png", provider.Base64DataContent("AAAA"))}},
+				{Role: provider.RoleAssistant, Content: []provider.ContentPart{provider.TextPart("ok"), provider.ToolCallPart("c1", "weather", json.RawMessage(`{}`))}},
+				{Role: provider.RoleTool, Content: []provider.ContentPart{provider.ToolResultPart("c1", "weather", &provider.ToolResultOutput{Type: provider.ToolOutputText, Text: "ab"})}},
+			}, r.options.Prompt)
+		}},
+		{"minimum token limit", body(`,"max_output_tokens":1`), func(t *testing.T, r mappedRequest) {
+			assert.Equal(t, ptr(1), r.options.MaxOutputTokens)
+		}},
+		{"maximum token limit", body(`,"max_output_tokens":2147483647`), func(t *testing.T, r mappedRequest) {
+			assert.Equal(t, ptr(2147483647), r.options.MaxOutputTokens)
+		}},
+		{"null token limit", body(`,"max_output_tokens":null`), func(t *testing.T, r mappedRequest) {
+			assert.Nil(t, r.options.MaxOutputTokens)
 		}},
 		{"sampling and token limit", body(`,"max_output_tokens":256,"temperature":0.5,"top_p":0.9`), func(t *testing.T, r mappedRequest) {
 			assert.Equal(t, 256, *r.options.MaxOutputTokens)
 			assert.Equal(t, 0.5, *r.options.Temperature)
 			assert.Equal(t, 0.9, *r.options.TopP)
 		}},
-		{"images", `{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"},{"type":"input_image","image_url":"https://example.com/a.png","detail":"auto"}]}]}`, func(t *testing.T, r mappedRequest) {
-			parts := r.options.Prompt[0].Content
-			require.Len(t, parts, 2)
-			assert.Equal(t, "image/png", parts[0].MediaType)
-			assert.Equal(t, "AAAA", parts[0].Data.Base64)
-			assert.Equal(t, "https://example.com/a.png", parts[1].Data.URL)
+		{"images", `{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"},{"type":"input_image","image_url":"https://example.com/a.png","detail":"auto"},{"type":"input_image","image_url":"http://example.com/a.png","detail":"low"},{"type":"input_image","image_url":"https://example.com/a.png","detail":"original"}]}]}`, func(t *testing.T, r mappedRequest) {
+			assert.Equal(t, []provider.ContentPart{
+				provider.FilePart("image/png", provider.Base64DataContent("AAAA")),
+				provider.FilePart("image/*", provider.URLDataContent("https://example.com/a.png")),
+				provider.FilePart("image/*", provider.URLDataContent("http://example.com/a.png")),
+				provider.FilePart("image/*", provider.URLDataContent("https://example.com/a.png")),
+			}, r.options.Prompt[0].Content)
 		}},
 		{"reasoning and text settings", body(`,"reasoning":{"effort":"high","summary":"auto"},"text":{"verbosity":"low","format":{"type":"json_schema","name":"answer","strict":true,"schema":{"type":"object"}}}`), func(t *testing.T, r mappedRequest) {
 			assert.Equal(t, provider.ReasoningHigh, r.options.Reasoning)
@@ -76,6 +94,15 @@ func TestMapRequest_Accepted(t *testing.T) {
 			assert.True(t, r.strictOutput)
 			require.NotNil(t, r.options.ResponseFormat)
 			assert.Equal(t, "answer", *r.options.ResponseFormat.Name)
+		}},
+		{"text format and no tools", body(`,"tools":[` + weatherTool + `],"tool_choice":"none","text":{"format":{"type":"text"}}`), func(t *testing.T, r mappedRequest) {
+			assert.Equal(t, provider.ToolChoiceNone, r.options.ToolChoice.Type)
+			assert.Nil(t, r.options.ResponseFormat)
+		}},
+		{"JSON object and required tool", body(`,"tools":[` + weatherTool + `],"tool_choice":"required","text":{"format":{"type":"json_object"}}`), func(t *testing.T, r mappedRequest) {
+			assert.Equal(t, provider.ToolChoiceRequired, r.options.ToolChoice.Type)
+			assert.True(t, r.jsonOutput)
+			assert.Equal(t, &provider.ResponseFormat{Type: provider.ResponseFormatJSON}, r.options.ResponseFormat)
 		}},
 		{"named tool choice", body(`,"tools":[` + weatherTool + `],"tool_choice":{"type":"function","name":"weather"}`), func(t *testing.T, r mappedRequest) {
 			assert.Equal(t, provider.ToolChoiceTool, r.options.ToolChoice.Type)
@@ -94,8 +121,11 @@ func TestMapRequest_Refused(t *testing.T) {
 	for _, raw := range []string{
 		`null`,
 		body(`,"previous_response_id":"resp_1"`),
+		`{"model":"alias","store":false,"input":[{"type":"item_reference","id":"item_1"}]}`,
 		body(`,"store":true`),
 		body(`,"max_output_tokens":0`),
+		body(`,"max_output_tokens":2147483648`),
+		body(`,"max_output_tokens":1.5`),
 		body(`,"temperature":3`),
 		body(`,"top_p":-0.1`),
 		`{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://a/b.png","detail":"sharp"}]}]}`,
@@ -119,6 +149,7 @@ func TestMapRequest_Refused(t *testing.T) {
 		`{"model":"alias","store":false,"input":[{"type":"custom_tool_call","call_id":"c","name":"apply_patch","input":"x"}]}`,
 		`{"model":"alias","store":false,"input":[{"type":"custom_tool_call_output","call_id":"c","output":"x"}]}`,
 		`{"model":"alias","store":false,"input":[{"type":"function_call_output","call_id":"orphan","output":"x"}]}`,
+		`{"model":"alias","store":false,"input":[{"type":"function_call_output","call_id":"c","output":"x"},{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"}]}`,
 		`{"model":"alias","store":false,"input":[{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"}]}`,
 		`{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"input_file","file_id":"f"}]}]}`,
 		`{"model":"alias","store":false,"input":[{"role":"user","content":[{"type":"output_text","text":"x"}]}]}`,

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -180,8 +181,9 @@ func TestCatalogRoutes_UnlistedModels(t *testing.T) {
 	}))
 	writer := h.serviceToken(t, testInternalService)
 	user := session(h.host.AddSession(types.TypeUser, "catalog-user", testNamespace))
+	const fixedModel = `{"fixed":{"name":"Fixed model","aliases":["fixed-alias"],"primary":{"provider":"claude","model":"claude-sonnet"}}}`
 	status, body := sendObject(t, t.Context(), http.MethodPost, catalogURL(h.server.URL, ""), writer,
-		`{"metadata":{"name":"team"},"spec":{"providers":{"claude":{"type":"anthropic","serveAllModels":true,"modelBlocklist":["org/blocked"]},"`+instance+`":{"type":"anthropic","serveAllModels":true}},"models":{}},"secure":{"claude":{"create":"`+routeCatalogKey+`"},"`+instance+`":{"create":"`+editedCatalogKey+`"}}}`)
+		`{"metadata":{"name":"team"},"spec":{"providers":{"claude":{"type":"anthropic","serveAllModels":true,"modelBlocklist":["org/blocked"]},"`+instance+`":{"type":"anthropic","serveAllModels":true}},"models":`+fixedModel+`},"secure":{"claude":{"create":"`+routeCatalogKey+`"},"`+instance+`":{"create":"`+editedCatalogKey+`"}}}`)
 	require.Equal(t, http.StatusCreated, status, body)
 	response, err := http.DefaultClient.Do(discoveryRequest(t, h.catalogURL("config"), user))
 	require.NoError(t, err)
@@ -192,7 +194,7 @@ func TestCatalogRoutes_UnlistedModels(t *testing.T) {
 	require.NoError(t, err)
 	ids := validDiscoveryIDs(t, document)
 	assert.Equal(t, []string{
-		"claude/" + longBackendID, "claude/" + versioned, "claude/model+v2", "claude/org/new",
+		"claude/" + longBackendID, "claude/" + versioned, "claude/model+v2", "claude/org/new", "fixed",
 		instance + "/" + longBackendID, instance + "/" + versioned, instance + "/model+v2", instance + "/org/blocked", instance + "/org/new",
 	}, ids)
 	assert.Len(t, instance+"/"+longBackendID, config.MaxPublicIDBytes)
@@ -227,13 +229,20 @@ func TestCatalogRoutes_UnlistedModels(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, body)
 	assert.Contains(t, body, `"id":"claude/org/new"`)
 	assert.EqualValues(t, 2, probes.Load(), "the platform-supplied revision enables cache hits")
-	response, models := doWithoutRedirects(t, anthropicModelsRequest(t, h.catalogURL("v1/models")+"?limit=1000", user))
-	require.Equal(t, http.StatusOK, response.StatusCode, models)
-	assert.Equal(t, ids, modelIDs(t, models), "the model list serves the IDs that discovery lists")
-	assert.EqualValues(t, 2, probes.Load(), "the model list shares discovery's inventory cache")
+	wantIDs := append(ids, "fixed-alias")
+	slices.Sort(wantIDs)
+	for _, request := range []*http.Request{
+		anthropicModelsRequest(t, h.catalogURL("v1/models")+"?limit=1000", user),
+		discoveryRequest(t, h.catalogURL("v1/models")+"?limit=1", user),
+	} {
+		response, models := doWithoutRedirects(t, request)
+		require.Equal(t, http.StatusOK, response.StatusCode, models)
+		assert.Equal(t, wantIDs, modelIDs(t, models), "the model list serves discovery IDs and aliases")
+		assert.EqualValues(t, 2, probes.Load(), "the model list shares discovery's inventory cache")
+	}
 
 	status, body = sendObject(t, t.Context(), http.MethodPut, catalogURL(h.server.URL, testCatalogName), writer,
-		`{"metadata":{"name":"team"},"spec":{"providers":{"claude":{"type":"anthropic","serveAllModels":true,"modelBlocklist":["org/blocked"]},"`+instance+`":{"type":"anthropic","serveAllModels":true}},"models":{}},"secure":{"claude":{"create":"`+editedCatalogKey+`"}}}`)
+		`{"metadata":{"name":"team"},"spec":{"providers":{"claude":{"type":"anthropic","serveAllModels":true,"modelBlocklist":["org/blocked"]},"`+instance+`":{"type":"anthropic","serveAllModels":true}},"models":`+fixedModel+`},"secure":{"claude":{"create":"`+editedCatalogKey+`"}}}`)
 	require.Equal(t, http.StatusOK, status, body)
 	status, body = do(t, discoveryRequest(t, h.catalogURL("config"), user))
 	require.Equal(t, http.StatusOK, status, body)

@@ -81,6 +81,54 @@ func TestCompareScenario_RequiresRegisteredProviderPartsGolden(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
+func TestCompareScenario_GatewayFixedProviderError(t *testing.T) {
+	for _, tc := range []struct {
+		name, direct string
+		gateway      bool
+		change       func(part, fields map[string]any)
+		matches      bool
+	}{
+		{name: "exact public error matches local oracle", gateway: true, matches: true},
+		{name: "direct lane retains error details"},
+		{name: "native oracle retains error details", gateway: true, direct: `{"message":"native failure","code":"native_code"}`},
+		{name: "wrong code", gateway: true, change: func(_, fields map[string]any) { fields["code"] = "other" }},
+		{name: "wrong message", gateway: true, change: func(_, fields map[string]any) { fields["message"] = "private" }},
+		{name: "wrong type", gateway: true, change: func(_, fields map[string]any) { fields["type"] = "rate_limit_exceeded" }},
+		{name: "extra error field", gateway: true, change: func(_, fields map[string]any) { fields["statusCode"] = 500 }},
+		{name: "structured oracle must not hide added Gateway status", gateway: true, direct: `{"type":"internal_server_error","message":"provider stream error","code":"provider_error"}`, change: func(_, fields map[string]any) { fields["statusCode"] = 500 }},
+		{name: "structured oracle must not hide added Gateway retryability", gateway: true, direct: `{"type":"internal_server_error","message":"provider stream error","code":"provider_error"}`, change: func(_, fields map[string]any) { fields["isRetryable"] = true }},
+		{name: "extra part field", gateway: true, change: func(part, _ map[string]any) { part["metadata"] = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			want := `{"type":"error"}`
+			if tc.direct != "" {
+				want = `{"type":"error","error":` + tc.direct + `}`
+			}
+			for file, contents := range map[string]string{
+				"config.yaml": "model: test\n", "expected.jsonl": "", "expected-requests.jsonl": "",
+				providerPartsFile: `{"parts":[` + want + `]}` + "\n",
+			} {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(contents), 0o600))
+			}
+			fields := map[string]any{"type": "internal_server_error", "message": "provider stream error", "code": "provider_error"}
+			part := map[string]any{"type": "error", "error": fields}
+			if tc.change != nil {
+				tc.change(part, fields)
+			}
+			result := ScenarioResult{ProviderParts: []providerPartsCall{{part}}}
+			mismatches, err := CompareScenario(TestCase{Dir: dir, Provider: "openai"}, result, nil, tc.gateway)
+			require.NoError(t, err)
+			if tc.matches {
+				assert.Empty(t, mismatches)
+			} else {
+				require.Len(t, mismatches, 1)
+				assert.Contains(t, mismatches[0], "provider parts differ")
+			}
+		})
+	}
+}
+
 func TestCompareScenario_ExpectedSchemaRejection(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

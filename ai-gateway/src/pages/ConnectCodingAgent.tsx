@@ -27,6 +27,7 @@ import {
   UsageTracking,
   useUsageTrackingAvailability,
 } from '../components/ConnectAgent/UsageTracking';
+import { useCatalogModels } from '../components/ConnectAgent/useCatalogModels';
 import { useCodingAgentKey } from '../components/ConnectAgent/useCodingAgentKey';
 import { AccountUnusableAlert, YourKey } from '../components/ConnectAgent/YourKey';
 import { SetupStep } from '../components/SetupStep/SetupStep';
@@ -79,6 +80,13 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
   const [selectedMode, setSelectedMode] = useState<CaptureMode>('gateway');
   const trackingAvailable = useUsageTrackingAvailability();
   const { state, initialLoading, credential, setCredential, pending, failure, retry, change } = useCodingAgentKey();
+  const isOpenCode = agent === 'opencode';
+  const isPi = agent === 'pi';
+  const needsModelList = isOpenCode || isPi;
+  const { result: modelList, retry: retryModels } = useCatalogModels(
+    catalog?.name,
+    needsModelList && state.kind !== 'denied'
+  );
 
   if (state.kind === 'denied') {
     return <NoInvokeAccess />;
@@ -91,11 +99,9 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
   const token = credential?.kind === 'existing' ? credential.token.trim() : credential?.token;
   const credentialLabel = unsupported ? 'token' : 'key';
   const catalogURL = catalog && catalogBaseURL(gatewayEndpoint(config.appUrl, config.namespace), catalog.name);
-  const isOpenCode = agent === 'opencode';
-  const isPi = agent === 'pi';
   const agentName = isOpenCode ? 'OpenCode' : isPi ? 'Pi' : 'Claude Code';
-  const missingModels = (isOpenCode || isPi) && catalog?.models.length === 0;
-  const canConfigure = Boolean(catalog && !missingModels);
+  const models = modelList?.kind === 'ready' ? modelList.models : [];
+  const canConfigure = Boolean(catalog && (!needsModelList || models.length > 0));
   const checkingTracking = canConfigure && trackingAvailable === undefined;
   const catalogAllowsCLI = catalog?.allowsClientObservabilityOptOut === true;
   const canUseCLI = catalogAllowsCLI && CLI_SUPPORTED_AGENTS.has(agent);
@@ -216,9 +222,15 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
               catalogAllowsCLI={catalogAllowsCLI}
             />
           )}
-          {checkingTracking ? (
-            <LoadingPlaceholder text="Checking usage tracking…" />
-          ) : missingModels ? (
+          {needsModelList && catalog && !modelList ? (
+            <LoadingPlaceholder text="Loading catalog models…" />
+          ) : needsModelList && modelList?.kind === 'error' ? (
+            <Alert severity="error" title="Could not load catalog models" topSpacing={0} bottomSpacing={0}>
+              <Button variant="secondary" size="sm" onClick={retryModels}>
+                Try again
+              </Button>
+            </Alert>
+          ) : needsModelList && modelList?.kind === 'ready' && models.length === 0 ? (
             <>
               <Text color="secondary">
                 This catalog has no configured model to copy;{' '}
@@ -229,11 +241,13 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
               </Text>
               {isPi && token && <PiTokenExport token={token} />}
             </>
+          ) : checkingTracking ? (
+            <LoadingPlaceholder text="Checking usage tracking…" />
           ) : catalog && catalogURL && token ? (
             isOpenCode ? (
-              <OpenCodeSetup catalogURL={catalogURL} models={catalog.models} token={token} captureMode={captureMode} />
+              <OpenCodeSetup catalogURL={catalogURL} models={models} token={token} captureMode={captureMode} />
             ) : isPi ? (
-              <PiSetup catalogURL={catalogURL} models={catalog.models} token={token} captureMode={captureMode} />
+              <PiSetup catalogURL={catalogURL} models={models} token={token} captureMode={captureMode} />
             ) : (
               <ClaudeCodeSetup
                 catalog={catalog.name}
@@ -250,7 +264,7 @@ function Setup({ permissions }: { permissions: CatalogPermissions }) {
           )}
         </SetupStep>
         <SetupStep index={5} title={`Start ${agentName}`} headingElement="h2">
-          {catalogURL && token && !missingModels && !checkingTracking ? (
+          {canConfigure && token && !checkingTracking ? (
             <>
               {captureMode === 'cli' && <CLIRecordingSetup />}
               {isOpenCode ? (

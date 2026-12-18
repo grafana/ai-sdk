@@ -31,6 +31,7 @@ const (
 type responseStreamItem struct {
 	event       *responses.ResponseStreamEventUnion
 	err         error
+	startupErr  error
 	recoverable bool
 	rawValue    json.RawMessage
 	hasRaw      bool
@@ -100,9 +101,13 @@ func pumpResponseStream(ctx context.Context, response *http.Response, requestErr
 				Error json.RawMessage `json:"error"`
 			}
 			if json.Unmarshal(frame.Data, &envelope) == nil && len(envelope.Error) > 0 && string(envelope.Error) != "null" {
-				item.err = &ssestream.StreamError{Message: "received error while streaming: " + string(envelope.Error), Event: ssestream.Event{Type: frame.Type, Data: frame.Data}}
-				send(item)
-				return
+				streamErr := &ssestream.StreamError{Message: "received error while streaming: " + string(envelope.Error), Event: ssestream.Event{Type: frame.Type, Data: frame.Data}}
+				if event.Type != "error" {
+					item.err = streamErr
+					send(item)
+					return
+				}
+				item.startupErr = streamErr
 			}
 			item.event = &event
 			if !send(item) {
@@ -148,7 +153,11 @@ func preflightResponseStream(ctx context.Context, items <-chan responseStreamIte
 			if errors.Is(item.err, context.Canceled) || errors.Is(item.err, context.DeadlineExceeded) || errors.Is(item.err, streamrecover.ErrPanic) {
 				return nil, item.err
 			}
-			return nil, wrapStreamTransportError(item.err, requestBody, response)
+			return nil, wrapStreamTransportError(item.err, requestBody, response, false)
+		}
+		if item.startupErr != nil {
+			drainResponseStream(items)
+			return nil, wrapStreamTransportError(item.startupErr, requestBody, response, false)
 		}
 		if item.event != nil {
 			if apiErr := openAIStreamEventError(*item.event, requestBody, response); apiErr != nil {
@@ -191,14 +200,15 @@ func drainResponseStream(items <-chan responseStreamItem) {
 	}()
 }
 
-func wrapStreamTransportError(err error, requestBody responses.ResponseNewParams, response *http.Response) error {
-	if errors.Is(err, streamrecover.ErrPanic) {
-		return streamrecover.Error()
-	}
+func wrapStreamTransportError(err error, requestBody responses.ResponseNewParams, response *http.Response, handedOff bool) *provider.APICallError {
 	var streamErr *ssestream.StreamError
 	if errors.As(err, &streamErr) {
-		if apiErr := openAIStreamRawError(streamErr.Event.Data, "error", requestBody, response); apiErr != nil {
-			return apiErr
+		if opts, ok := openAIStreamErrorOptions(streamErr.Event.Data, "error", requestBody, response); ok {
+			if handedOff {
+				apiErr, _ := classifyLateOpenAIStreamError(streamErr.Event.Data, "error", opts)
+				return apiErr
+			}
+			return provider.NewAPICallError(opts)
 		}
 	}
 	wrapped := wrapAPIError(err, requestBody)
@@ -214,14 +224,19 @@ func wrapStreamTransportError(err error, requestBody responses.ResponseNewParams
 		}
 	}
 	retryable := !errors.Is(err, sse.ErrEventTooLarge)
-	return provider.NewAPICallError(provider.APICallErrorOptions{
+	opts := provider.APICallErrorOptions{
 		Message:           err.Error(),
 		URL:               responseURL,
 		RequestBodyValues: requestJSON,
 		ResponseHeaders:   headers,
 		IsRetryable:       &retryable,
 		Cause:             err,
-	})
+	}
+	if handedOff && streamErr != nil {
+		apiErr, _ := classifyLateOpenAIStreamError(streamErr.Event.Data, "error", opts)
+		return apiErr
+	}
+	return provider.NewAPICallError(opts)
 }
 
 func openAIStreamEventError(event responses.ResponseStreamEventUnion, requestBody responses.ResponseNewParams, response *http.Response) *provider.APICallError {
@@ -232,9 +247,19 @@ func openAIStreamEventError(event responses.ResponseStreamEventUnion, requestBod
 }
 
 func openAIStreamRawError(raw json.RawMessage, eventType string, requestBody responses.ResponseNewParams, response *http.Response) *provider.APICallError {
-	var frame map[string]any
-	if err := json.Unmarshal(raw, &frame); err != nil {
+	opts, ok := openAIStreamErrorOptions(raw, eventType, requestBody, response)
+	if !ok {
 		return nil
+	}
+	return provider.NewAPICallError(opts)
+}
+
+func openAIStreamErrorOptions(raw json.RawMessage, eventType string, requestBody responses.ResponseNewParams, response *http.Response) (provider.APICallErrorOptions, bool) {
+	var frame map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&frame); err != nil {
+		return provider.APICallErrorOptions{}, false
 	}
 	if value, ok := frame["type"].(string); ok && value != "" {
 		eventType = value
@@ -249,11 +274,11 @@ func openAIStreamRawError(raw json.RawMessage, eventType string, requestBody res
 		details = frame
 	}
 	if details == nil {
-		return nil
+		return provider.APICallErrorOptions{}, false
 	}
 	message, _ := details["message"].(string)
 	if message == "" {
-		return nil
+		return provider.APICallErrorOptions{}, false
 	}
 
 	code, errorType := details["code"], details["type"]
@@ -263,7 +288,7 @@ func openAIStreamRawError(raw json.RawMessage, eventType string, requestBody res
 	}
 	requestJSON, _ := json.Marshal(requestBody)
 	url, headers := openAIResponseContext(response)
-	return provider.NewAPICallError(provider.APICallErrorOptions{
+	return provider.APICallErrorOptions{
 		Message:           message,
 		URL:               url,
 		RequestBodyValues: requestJSON,
@@ -272,7 +297,7 @@ func openAIStreamRawError(raw json.RawMessage, eventType string, requestBody res
 		ResponseBody:      string(raw),
 		IsRetryable:       retryable,
 		Data:              append(json.RawMessage(nil), raw...),
-	})
+	}, true
 }
 
 func openAIResponseContext(response *http.Response) (string, map[string][]string) {
@@ -314,11 +339,12 @@ func openAIStreamErrorStatus(code, errorType any) int {
 func numericHTTPStatus(value any) (int, bool) {
 	var status int
 	switch value := value.(type) {
-	case float64:
-		status = int(value)
-		if float64(status) != value {
+	case json.Number:
+		n, err := value.Float64()
+		if err != nil || n < 400 || n > 599 || float64(int(n)) != n {
 			return 0, false
 		}
+		status = int(n)
 	case string:
 		parsed, err := strconv.Atoi(value)
 		if err != nil || len(value) != 3 {

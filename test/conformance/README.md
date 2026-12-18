@@ -95,7 +95,8 @@ output against the same checks. This does not establish live Vertex acceptance.
 ## Evidence Limits
 
 Each kind of evidence proves a specific thing. Passing one does not establish
-the others, and no check claims exhaustive parity.
+the others, and no check claims exhaustive parity. The [public Responses coverage map](gateway-responses-coverage.md)
+separately indexes the Gateway's route and codec contracts.
 
 - **Recorded inputs** (`recorded/`) show what the live provider sent at
   recording time. **Imported inputs** (`upstream/`) show upstream's own fixtures.
@@ -318,9 +319,9 @@ pnpm --filter @ai-sdk/conformance-tools gateway:compatibility-preview \
 
 Use `--format json` for the versioned projection (Markdown is the default).
 Use an extracted `report.json` with its original sibling row artifacts, from
-one recorded inbound invocation or one standalone packaged ProviderWire
-invocation. Other report layouts (including combined-lane reports) are not
-accepted. Preview paths are relative to the calling directory. Save Markdown
+a recorded Chat/Messages inbound invocation or one standalone packaged
+ProviderWire invocation. Other report layouts (including combined-lane
+reports and the opt-in legacy-tape Responses report) are not accepted. Preview paths are relative to the calling directory. Save Markdown
 beside the source report if using its relative row evidence links; those links
 point to diagnostic artifacts, not to public or permanently hosted evidence.
 The preview does not read `summary.md`, publish artifacts, or determine CI
@@ -583,6 +584,66 @@ actual local result. These are evidence requirements, not scripted replies.
 The recorder still takes provider output, argument values and call IDs from
 the real SDK. A different stop reason, missing call or premature text reply
 does not satisfy a declared case.
+
+## Mounted OpenAI Responses replay
+
+The required conformance workflow separately replays the [registered six
+Responses rows](tools/gateway-responses-ci-inventory.json): pinned official Go
+and Node SDKs against native OpenAI fixtures directly and through the
+Gateway's authenticated public **namespace** route. This runs in the existing
+direct conformance job, in parallel with the Gateway conformance job. It runs
+on candidate-source PR, main, and merge-group CI, except positively classified
+docs-only PRs. The
+existing packaged ProviderWire and Chat/Messages inbound selections are
+unchanged. To select these rows locally:
+
+```bash
+mise run gateway-conformance -- --lane inbound --backend openai-responses
+mise run gateway-conformance -- --row inbound/tool-call/openai-responses/openai-node
+```
+
+The text, two-turn tool, and structured JSON cases use the original
+`openai/recorded/` event payloads unchanged. They are Vercel adapter acquisitions:
+legacy JSONL carries native events, not original HTTP/SSE bytes or a live
+acquisition by either official SDK. The runner uses the existing legacy replay
+framing. Each selected row observes the pinned SDK independently against direct
+and mounted replay; no checked-in SDK golden is written. The request oracle is
+the fixture's existing normalized Vercel request snapshot, not original
+request bytes. The Gateway route requires explicit `store: false`, so both
+replay legs send it even when the original request snapshot omitted it. The
+authenticated caller uses a public model alias; the native POST must use the
+configured backend model and backend-only key. The direct replay, public
+platform test host, and mounted native replay each use verified loopback HTTPS
+with a per-run test certificate (`openssl` required). The SDKs trust that
+certificate explicitly. Only the Responses run builds the plugin with the
+existing `gatewaytest` trust hook for its native TLS connection; there is no
+production, global trust, or proxy change.
+
+A completed tool response supplies the actual SDK-observed call and ID for the
+next request; both the tool result and the native continuation are checked.
+
+The report records native requests, event order and correlation, Go typed
+deltas, Node accumulated snapshots, and terminal payload/usage. Node's raw
+frames are also inspected with a bounded capture so SDK recovery cannot hide
+missing wire fields. The event checks describe this selected corpus, not all
+Responses item shapes. The runner also checks that anonymous, wrong-method,
+and disallowed-storage probes send no
+native request. A local platform test host is not a packaged Grafana deployment
+or a real Codex run. This inventory does not prove the model-catalog
+route, original HTTP timing, unary behavior, or live Responses access.
+The selected native tapes all terminate with `response.completed`. In
+particular, `structured-json-output-length` is not evidence of
+`response.incomplete`. The pinned upstream quota-error fixture and focused
+codec failure tests are separate evidence; neither is a mounted SDK failure
+result. Fresh official-client acquisition is required for an official live
+acquisition claim.
+
+CI matches the exact registered IDs and per-row turn counts, and uploads
+`gateway-recorded-responses-<candidate-sha>-<attempt>`. Its `evidence.json`
+identifies the tested checkout, event, run and attempt, recorded-input digests,
+and the SDK/native and refusal checks. Only this allowlisted summary is
+uploaded, not SDK payloads, native request bodies, or process logs. An incomplete
+or failed run cannot satisfy the gate; failed runs may publish bounded diagnostics.
 
 ## Structure
 

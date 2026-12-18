@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -89,17 +90,22 @@ func TestDoStream_NestedSSEErrorReturnsStructuredError(t *testing.T) {
 
 func TestDoStream_LateSSEErrorEmitsErrorAndFinish(t *testing.T) {
 	for _, tc := range []struct {
-		name, frame, metadata string
+		name, frame, tail, metadata, kind string
+		finishReason                      provider.UnifiedFinishReason
+		disposition                       provider.StreamDisposition
 	}{
 		{
 			name:     "nested error",
 			frame:    `{"type":"error","sequence_number":2,"error":{"message":"late quota error","type":"insufficient_quota","code":"insufficient_quota"}}`,
-			metadata: `{"responseId":null}`,
+			tail:     `{"type":"response.failed","sequence_number":3,"response":{"id":"resp_1","status":"failed","error":{"message":"late quota error","code":"insufficient_quota"},"incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6}}}`,
+			metadata: `{"responseId":"resp_1"}`,
+			kind:     "insufficient_quota", finishReason: provider.FinishReasonLength, disposition: provider.StreamNativeFailedFinish,
 		},
 		{
 			name:     "response.failed",
 			frame:    `{"type":"response.failed","sequence_number":2,"response":{"id":"resp_1","status":"failed","error":{"message":"late quota error","code":"insufficient_quota"}}}`,
 			metadata: `{"responseId":"resp_1"}`,
+			kind:     "response.failed", finishReason: provider.FinishReasonError, disposition: provider.StreamNativeFailedFinish,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -115,6 +121,9 @@ func TestDoStream_LateSSEErrorEmitsErrorAndFinish(t *testing.T) {
 					return
 				}
 				_, _ = w.Write([]byte("data: " + tc.frame + "\n\n"))
+				if tc.tail != "" {
+					_, _ = w.Write([]byte("data: " + tc.tail + "\n\n"))
+				}
 			}))
 			defer srv.Close()
 
@@ -143,8 +152,20 @@ func TestDoStream_LateSSEErrorEmitsErrorAndFinish(t *testing.T) {
 			assert.Equal(t, "late quota error", apiErr.Message)
 			assert.JSONEq(t, tc.frame, apiErr.ResponseBody)
 			assert.JSONEq(t, tc.frame, string(apiErr.Data))
+			require.NotNil(t, apiErr.Stream)
+			assert.Equal(t, provider.StreamErrorProvider, apiErr.Stream.Origin)
+			assert.Equal(t, new(tc.kind), apiErr.Stream.Type)
+			assert.Equal(t, json.RawMessage(`"insufficient_quota"`), apiErr.Stream.Code)
+			assert.Equal(t, http.StatusTooManyRequests, apiErr.Stream.StatusCode)
+			assert.False(t, apiErr.Stream.IsRetryable)
 			require.NotNil(t, parts[1].FinishReason)
-			assert.Equal(t, provider.FinishReasonError, parts[1].FinishReason.Unified)
+			assert.Empty(t, parts[0].Disposition)
+			assert.Equal(t, tc.disposition, parts[1].Disposition)
+			assert.Equal(t, tc.finishReason, parts[1].FinishReason.Unified)
+			if tc.tail != "" {
+				require.NotNil(t, parts[1].Usage)
+				assert.Equal(t, new(4), parts[1].Usage.InputTokens.Total)
+			}
 			assert.JSONEq(t, tc.metadata, string(parts[1].ProviderMetadata["openai"]))
 		})
 	}

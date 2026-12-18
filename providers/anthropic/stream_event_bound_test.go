@@ -57,13 +57,13 @@ func TestDoStream_EventSize(t *testing.T) {
 			result, err := model.DoStream(ctx, provider.CallOptions{IncludeRawChunks: true, Prompt: []provider.Message{provider.UserText("hello")}})
 			require.NoError(t, err)
 			var rawSizes []int
-			var errors []*provider.APICallError
+			var failures []provider.StreamPart
 			var text string
 			var finish *provider.StreamPart
 			for part := range result.Stream {
 				switch part.Type {
 				case provider.PartError:
-					errors = append(errors, part.APICallError)
+					failures = append(failures, part)
 				case provider.PartRaw:
 					rawSizes = append(rawSizes, len(part.RawValue))
 				case provider.PartTextDelta:
@@ -80,15 +80,19 @@ func TestDoStream_EventSize(t *testing.T) {
 			}
 			assert.Equal(t, int32(1), body.closes.Load())
 			if tc.wantError {
-				require.Len(t, errors, 1)
-				require.ErrorIs(t, errors[0], sse.ErrEventTooLarge)
-				assert.False(t, errors[0].IsRetryable)
+				require.Len(t, failures, 1)
+				failure := failures[0]
+				assert.Equal(t, provider.StreamFatalFailure, failure.Disposition)
+				require.ErrorIs(t, failure.APICallError, sse.ErrEventTooLarge)
+				assert.False(t, failure.APICallError.IsRetryable)
+				require.NotNil(t, failure.APICallError.Stream)
+				assert.Equal(t, provider.StreamErrorTransport, failure.APICallError.Stream.Origin)
 				assert.Len(t, rawSizes, 1)
 				assert.Empty(t, text)
 				assert.Nil(t, finish)
 				return
 			}
-			assert.Empty(t, errors)
+			assert.Empty(t, failures)
 			require.Len(t, rawSizes, len(transportEvents))
 			assert.Equal(t, wantStartSize, rawSizes[0])
 			assert.Equal(t, "hello", text)

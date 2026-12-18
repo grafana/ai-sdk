@@ -38,9 +38,13 @@ func TestConsumeStream_MultilineEventOverflow(t *testing.T) {
 	}
 	require.Len(t, parts, 2)
 	assert.Equal(t, provider.PartStreamStart, parts[0].Type)
-	assert.Equal(t, provider.PartError, parts[1].Type)
-	require.ErrorIs(t, parts[1].APICallError, sse.ErrEventTooLarge)
-	assert.False(t, parts[1].APICallError.IsRetryable)
+	failure := parts[1]
+	assert.Equal(t, provider.PartError, failure.Type)
+	assert.Equal(t, provider.StreamFatalFailure, failure.Disposition)
+	require.ErrorIs(t, failure.APICallError, sse.ErrEventTooLarge)
+	assert.False(t, failure.APICallError.IsRetryable)
+	require.NotNil(t, failure.APICallError.Stream)
+	assert.Equal(t, provider.StreamErrorTransport, failure.APICallError.Stream.Origin)
 	assert.Equal(t, int32(1), body.closes.Load())
 }
 

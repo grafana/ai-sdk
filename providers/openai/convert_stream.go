@@ -64,20 +64,32 @@ func consumeStreamParts(items <-chan responseStreamItem, buffered []responseStre
 		if item.recoverable {
 			retryable := false
 			adapter.recordStreamError("")
-			ch <- provider.StreamPart{Type: provider.PartError, APICallError: provider.NewAPICallError(provider.APICallErrorOptions{Message: item.err.Error(), Cause: item.err, IsRetryable: &retryable})}
+			ch <- provider.StreamPart{Type: provider.PartError, APICallError: provider.NewAPICallError(provider.APICallErrorOptions{
+				Message: item.err.Error(), Cause: item.err, IsRetryable: &retryable,
+				Stream: &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode},
+			})}
 			return true
 		}
 		if item.err != nil {
-			wrapped := wrapStreamTransportError(item.err, requestBody, response)
-			apiErr, ok := wrapped.(*provider.APICallError)
-			if !ok {
-				apiErr = provider.NewAPICallError(provider.APICallErrorOptions{Message: wrapped.Error(), Cause: wrapped})
+			if errors.Is(item.err, streamrecover.ErrPanic) {
+				ch <- streamrecover.Part()
+				return false
 			}
+			apiErr := wrapStreamTransportError(item.err, requestBody, response, true)
 			adapter.recordStreamError("error")
-			ch <- provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
-			return !errors.Is(item.err, streamrecover.ErrPanic) && !errors.Is(item.err, sse.ErrEventTooLarge)
+			part := provider.StreamPart{Type: provider.PartError, APICallError: apiErr}
+			if apiErr.Stream == nil {
+				apiErr.Stream = &provider.StreamErrorDetails{Origin: provider.StreamErrorTransport}
+			}
+			if apiErr.Stream.Origin != provider.StreamErrorProvider {
+				part.Disposition = provider.StreamFatalFailure
+			}
+			ch <- part
+			return !errors.Is(item.err, sse.ErrEventTooLarge)
 		}
-		if item.event != nil {
+		if item.startupErr != nil {
+			adapter.emitErrorEvent(wrapStreamTransportError(item.startupErr, requestBody, response, true), ch)
+		} else if item.event != nil {
 			adapter.handleEvent(*item.event, ch)
 		}
 		return true
