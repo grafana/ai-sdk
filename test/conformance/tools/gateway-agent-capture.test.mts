@@ -10,7 +10,7 @@ import { agentContainerArgs, publishAgentRecording, terminateOnAbort } from "./g
 import { readFrames, type AgentRun } from "./gateway-agent-profiles.mts";
 import { createAgentRecorder } from "./gateway-agent-recording.mts";
 import { agentHTTPError, agentResponseProjection, checkAgentReplay, differencePaths, loadAgentCapture } from "./gateway-agent-replay.mts";
-import { listenLocal, readBytes } from "./inbound-record-transport.mts";
+import { listenLocal, readBytes, screenHTTPBody } from "./inbound-record-transport.mts";
 import { prepareRecordingOutput } from "./inbound-record.mts";
 
 const input: AgentRun = { agent: "claude", model: "claude-main", small: "claude-small", dummy: "local-only", sha256: "0".repeat(64) };
@@ -95,6 +95,19 @@ test("agent capture refuses unknown targets, unexpected keys, excess tokens and 
   });
   assert.equal(uploads, 1);
   assert.throws(() => recorder.finish(), /complete admitted/);
+});
+
+test("agent SSE screening reports safe paths without exposing malformed data", () => {
+  const screen = (data: string) => screenHTTPBody("messages", "sse", 200, Buffer.from(`data: ${data}\n\n`), false, new Set(), false);
+  assert.throws(() => screen('{"type":"message_stop","text":"a@b.io"}'), {
+    message: "recording failed sensitive-content screening (response, email, $.events[0].text)",
+  });
+  assert.throws(() => screen("a@b.io"), {
+    message: "recording failed sensitive-content screening (response, email, $.body)",
+  });
+  assert.throws(() => screen("opaque malformed content"), {
+    message: "invalid native response JSON at $.events[0]",
+  });
 });
 
 test("OpenRouter title capture preserves an omitted cap, reasoning and billing without routing overrides", async t => {

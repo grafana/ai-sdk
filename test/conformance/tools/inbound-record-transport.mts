@@ -136,6 +136,14 @@ export interface NativeExchange {
   framing: "json" | "sse" | "eventstream";
 }
 
+function parseResponseJSON(text: string, path: string, onInvalid?: () => void) {
+  try { return JSON.parse(text); }
+  catch {
+    onInvalid?.();
+    throw new RecordingError(`invalid native response JSON at ${path}`);
+  }
+}
+
 export function screenExchange(c: RecordingCase, { bytes, framing, http, request }: NativeExchange, streamError: boolean, secrets: Set<string>) {
   screenPublic({ request }, secrets, "request");
   screenPublic({ http }, secrets, "response");
@@ -153,7 +161,8 @@ export function screenExchange(c: RecordingCase, { bytes, framing, http, request
     const frame = codec.decode(bytes.subarray(offset, offset += length));
     const path = `$.frames[${index++}]`;
     screenPublic(frame.headers, secrets, "response", `${path}.headers`);
-    screenPublic(JSON.parse(utf8.decode(frame.body)), secrets, "response", `${path}.body`);
+    const body = parseResponseJSON(utf8.decode(frame.body), `${path}.body`, () => screenPublic(bytes.toString("latin1"), secrets, "response", "$.body"));
+    screenPublic(body, secrets, "response", `${path}.body`);
     const name = frame.headers[":event-type"]?.value;
     const kind = frame.headers[":message-type"]?.value;
     if (name === "metadata" && terminal === "messageStop") continue;
@@ -175,7 +184,7 @@ export function screenHTTPBody(api: "chat" | "messages" | "responses" | "bedrock
   const text = utf8.decode(bytes);
   if (framing === "json") {
     screenPublic(text, secrets, "response", "$.body");
-    const body = JSON.parse(text);
+    const body = parseResponseJSON(text, "$.body");
     if (sdkResult && status === 200) checkSDKResult(api, body);
     return;
   }
@@ -186,8 +195,9 @@ export function screenHTTPBody(api: "chat" | "messages" | "responses" | "bedrock
     const data = lines.filter(line => /^data(?::|$)/.test(line)).map(line => line.slice(5).replace(/^ /, "")).join("\n");
     if (!data) return [];
     if (data === "[DONE]") return [data];
-    const value = JSON.parse(data);
-    screenPublic(value, secrets, "response", `$.events[${index}]`);
+    const path = `$.events[${index}]`;
+    const value = parseResponseJSON(data, path, () => screenPublic(text, secrets, "response", "$.body"));
+    screenPublic(value, secrets, "response", path);
     return [lines.some(line => /^event: ?error$/.test(line)) || ((api === "chat" || api === "responses") && value.error) || value.type === "response.failed" ? "error" : value.type];
   });
   screenPublic(text, secrets, "response", "$.body");
