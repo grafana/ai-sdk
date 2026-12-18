@@ -354,6 +354,7 @@ type uiMessageStreamConfig struct {
 	sendFinish          *bool
 	sendStart           *bool
 	onError             func(error) string
+	onWarning           func(provider.Warning)
 	redactToolErrors    *bool
 }
 
@@ -448,6 +449,17 @@ func WithUIMessageStreamStart(send bool) UIMessageStreamOption {
 func OnUIMessageStreamError(fn func(error) string) UIMessageStreamOption {
 	return uiMessageStreamOptionFunc(func(cfg *uiMessageStreamConfig) {
 		cfg.onError = fn
+	})
+}
+
+// OnUIMessageStreamWarning configures a synchronous warning callback for
+// ToUIMessageStream, including its HTTP and agent helpers. It runs before the
+// triggering chunk is forwarded. Warnings are not sent to the client or added
+// to generation result warnings. Without a callback, no warning is logged.
+// Standalone UI chunks cannot detect model/UI error-text mismatches.
+func OnUIMessageStreamWarning(fn func(provider.Warning)) UIMessageStreamOption {
+	return uiMessageStreamOptionFunc(func(cfg *uiMessageStreamConfig) {
+		cfg.onWarning = fn
 	})
 }
 

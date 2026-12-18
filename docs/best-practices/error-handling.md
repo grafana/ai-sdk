@@ -71,6 +71,15 @@ details from both the model and the client, return a safe error from the tool.
 Use `WithUIMessageStreamRedactToolErrors(false)` to limit the callback to stream
 errors, or `true` to redact tool errors without one.
 
+Register [OnUIMessageStreamWarning](https://pkg.go.dev/github.com/grafana/ai-sdk#OnUIMessageStreamWarning)
+to observe a warning when a changed tool error is followed by reasoning from a
+later step. It fires once per UI stream, names the first mismatched tool call,
+and includes neither the original nor the redacted error text. No warning is
+reported when reasoning is hidden, stays in the same step, or the texts match.
+The callback runs synchronously before the reasoning chunk is forwarded; it
+does not change the chunks or repair the history. Go does not log this warning
+globally, so configure the callback when monitoring redacted streams.
+
 Never expose provider response bodies, credentials, internal URLs, or policy
 details to an untrusted client. The same callback on `CreateUIMessageStream`
 also receives panics recovered from `Execute`, whose text can carry internal
