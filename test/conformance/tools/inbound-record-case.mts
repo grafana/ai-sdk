@@ -57,27 +57,52 @@ export function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new RecordingError(message);
 }
 
-export function screenPublic(value: unknown, secrets: ReadonlySet<string> = new Set(), depth = 0) {
-  check(depth < 64, "recording data exceeds the screening depth");
-  if (typeof value === "string") {
-    check(![...secrets].some(secret => secret && value.includes(secret)) &&
-      !/(?:\$\{[A-Z][A-Z0-9_]*\}|sk-(?:proj-|svcacct-)?[\w-]{16,}|eyJ[\w-]+\.[\w-]+\.[\w-]+|-----BEGIN [ A-Z]*PRIVATE KEY-----|(?:AKIA|ASIA)[A-Z0-9]{16})/i.test(value) &&
-      !(value.includes("@") && /[\w.+-]{1,64}@[\w.-]{1,253}\.[a-z]{2,}/i.test(value)),
-    "recording failed sensitive-content screening");
-    if (/^\s*[\[{]/.test(value)) {
-      let decoded: unknown;
-      try { decoded = JSON.parse(value); }
-      catch { return; }
-      screenPublic(decoded, secrets, depth + 1);
-    }
-  } else if (value && typeof value === "object") {
-    for (const [key, item] of Object.entries(value)) {
-      check(!/^(?:authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|x-amz-security-token|client[_-]?secret|private[_-]?key)$/i.test(key),
-        "recording data contains a credential field");
-      screenPublic(key, secrets, depth + 1);
-      screenPublic(item, secrets, depth + 1);
+type ScreeningStage = "plan" | "request" | "response" | "SDK observation" | "publication";
+
+const screeningFields = new Set([
+  "cases", "turns", "request", "requests", "response", "observations", "result", "events", "frames", "headers", "body", "metadata", "http",
+  "input", "output", "item", "delta", "messages", "message", "choices", "content", "content_block", "encrypted_content", "thinking", "signature",
+  "text", "refusal", "summary", "arguments", "tool_calls", "toolResults", "error", "type", "code", "data",
+]);
+const credentialField = /^(?:authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|x-amz-security-token|client[_-]?secret|private[_-]?key)$/i;
+const detectors = [
+  ["environment-placeholder", /\$\{[A-Z][A-Z0-9_]*\}/i],
+  ["openai-key", /sk-(?:proj-|svcacct-)?[\w-]{16,}/i],
+  ["jwt", /eyJ[\w-]+\.[\w-]+\.[\w-]+/i],
+  ["private-key", /-----BEGIN [ A-Z]*PRIVATE KEY-----/i],
+  ["aws-access-key", /(?:AKIA|ASIA)[A-Z0-9]{16}/i],
+  ["email", /[\w.+-]{1,64}@[\w.-]{1,253}\.[a-z]{2,}/i],
+] as const;
+
+export function screenPublic(value: unknown, secrets: ReadonlySet<string> = new Set(), stage: ScreeningStage = "plan", path = "$") {
+  const configured = [...secrets].filter(Boolean);
+  const reject = (detector: string, location: string) => {
+    throw new RecordingError(`recording failed sensitive-content screening (${stage}, ${detector}, ${location})`);
+  };
+  function visit(item: unknown, location: string, depth: number) {
+    if (depth >= 64) reject("depth-limit", location);
+    if (typeof item === "string") {
+      if (/^\s*[\[{]/.test(item)) {
+        let decoded: unknown;
+        try { decoded = JSON.parse(item); } catch { decoded = undefined; }
+        if (decoded !== undefined) visit(decoded, location, depth + 1);
+      }
+      if (configured.some(secret => item.includes(secret))) reject("configured-secret", location);
+      for (const [name, pattern] of detectors) {
+        if ((name !== "email" || item.includes("@")) && pattern.test(item)) reject(name, location);
+      }
+    } else if (item && typeof item === "object") {
+      for (const [key, field] of Object.entries(item)) {
+        const wildcard = `${location}.*`;
+        if (credentialField.test(key)) reject("credential-field", wildcard);
+        visit(key, wildcard, depth + 1);
+        const child = Array.isArray(item) && /^\d{1,10}$/.test(key) ? `${location}[${key}]`
+          : screeningFields.has(key) ? `${location}.${key}` : wildcard;
+        visit(field, child, depth + 1);
+      }
     }
   }
+  visit(value, path, 0);
 }
 
 export function tokenLimit(api: API, request: NativeBody) {

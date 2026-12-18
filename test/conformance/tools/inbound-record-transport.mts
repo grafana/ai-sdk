@@ -137,18 +137,20 @@ export interface NativeExchange {
 }
 
 export function screenExchange(c: RecordingCase, { bytes, framing, http, request }: NativeExchange, streamError: boolean, secrets: Set<string>) {
-  screenPublic({ http, request }, secrets);
+  screenPublic({ request }, secrets, "request");
+  screenPublic({ http }, secrets, "response");
   const api = nativeAPI(c);
   if (framing === "eventstream") {
-    screenPublic(bytes.toString("latin1"), secrets);
     let terminal: string | undefined;
+    let index = 0;
     for (let offset = 0; offset < bytes.length;) {
       check(bytes.length - offset >= 16, "incomplete Bedrock frame");
       const length = bytes.readUInt32BE(offset);
       check(length >= 16 && length <= bytes.length - offset, "invalid Bedrock frame length");
       const frame = codec.decode(bytes.subarray(offset, offset += length));
-      screenPublic(frame.headers, secrets);
-      screenPublic(JSON.parse(utf8.decode(frame.body)), secrets);
+      const path = `$.frames[${index++}]`;
+      screenPublic(frame.headers, secrets, "response", `${path}.headers`);
+      screenPublic(JSON.parse(utf8.decode(frame.body)), secrets, "response", `${path}.body`);
       const name = frame.headers[":event-type"]?.value;
       const kind = frame.headers[":message-type"]?.value;
       if (name === "metadata" && terminal === "messageStop") continue;
@@ -157,27 +159,29 @@ export function screenExchange(c: RecordingCase, { bytes, framing, http, request
       if (kind === "exception" && exception?.type === "string" && exception.value.trim()) terminal = "error";
       else if (kind === "event" && name === "messageStop") terminal = name;
     }
+    screenPublic(bytes.toString("latin1"), secrets, "response", "$.body");
     check(terminal === (streamError ? "error" : "messageStop"), "Bedrock stream lacks the declared terminal event");
     return;
   }
   const text = utf8.decode(bytes);
-  screenPublic(text, secrets);
   if (framing === "json") {
+    screenPublic(text, secrets, "response", "$.body");
     const body = JSON.parse(text);
     if (http.status === 200) checkSDKResult(api, body);
     return;
   }
   const blocks = text.replace(/\r\n?/g, "\n").split("\n\n");
   check(!blocks.pop()?.trim(), "incomplete native SSE event");
-  const events = blocks.flatMap(block => {
+  const events = blocks.flatMap((block, index) => {
     const lines = block.split("\n");
     const data = lines.filter(line => /^data(?::|$)/.test(line)).map(line => line.slice(5).replace(/^ /, "")).join("\n");
     if (!data) return [];
     if (data === "[DONE]") return [data];
     const value = JSON.parse(data);
-    screenPublic(value, secrets);
+    screenPublic(value, secrets, "response", `$.events[${index}]`);
     return [lines.some(line => /^event: ?error$/.test(line)) || ((api === "chat" || api === "responses") && value.error) || value.type === "response.failed" ? "error" : value.type];
   });
+  screenPublic(text, secrets, "response", "$.body");
   const terminal = streamError && api === "chat" && events.at(-1) === "[DONE]" ? events.at(-2) : events.at(-1);
   const successes = api === "chat" ? ["[DONE]"] : api === "messages" ? ["message_stop"] : ["response.completed", "response.incomplete"];
   check(streamError ? terminal === "error" : successes.includes(terminal) && !events.includes("error"), "native SSE lacks the declared terminal event");
@@ -232,7 +236,7 @@ export function startTap(c: RecordingCase, target: URL, token: string, credentia
     headers.host = nativeHost(c);
     headers["content-length"] = String(bytes.length);
     const request = { method: "POST" as const, path, body, headers: selectHeaders(headers, name => requestHeaders.has(name)) };
-    screenPublic(request, secrets);
+    screenPublic(request, secrets, "request");
     const upstream = await send(target, path, headers, bytes, signal);
     const status = upstream.statusCode ?? 0;
     const http = { status, headers: selectHeaders(upstream.headers, replayHeaderAllowed) };

@@ -10,7 +10,7 @@ import { replayBedrockFixture } from "./bedrock-framing.mts";
 import { bedrockReplayCredentials, checkBedrockRequest } from "./gateway-native-replay.mts";
 import { prepareInboundRecording, runInboundRecording } from "./inbound-record.mts";
 import { listenLocal, screenExchange, startTap, withRecordingEndpoint } from "./inbound-record-transport.mts";
-import { loadRecordingCases, transportFailure } from "./inbound-record-case.mts";
+import { loadRecordingCases, screenPublic, transportFailure } from "./inbound-record-case.mts";
 import { continueRequest, observeSDK } from "./inbound-record-sdk.mts";
 
 const limits = { maxOutputTokens: 2048, maxRequestBytes: 65_536, estimatedUSD: 0.01 };
@@ -210,6 +210,37 @@ test("transport diagnostics keep only safe connection causes", async t => {
   const tap = startTap(c, new URL(backend.origin), "dummy", { key: "dummy", env: {} }, new Set(), AbortSignal.timeout(5_000));
   tap.begin(request, 200, false);
   assert.throws(() => tap.finish(undefined, 400), /SDK HTTP 400/);
+});
+
+test("screening diagnoses the stage, detector and safe field path without exempting opaque items", () => {
+  const fixture = join(import.meta.dirname, "..", "openai", "upstream", "reasoning-encrypted-content", "input.chunks.txt");
+  const events = readFileSync(fixture, "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+  const reasoning = events.find(event => event.type === "response.output_item.done" && event.item?.type === "reasoning")?.item;
+  assert.ok(reasoning?.encrypted_content);
+  const input = [{ role: "user", content: "Use the local tool" }, reasoning];
+  assert.doesNotThrow(() => screenPublic({ body: JSON.stringify({ input }) }, new Set(), "request"));
+  const credential = "sk-" + "x".repeat(32);
+  assert.throws(() => screenPublic({ input: [input[0], { ...reasoning, encrypted_content: credential }] }, new Set(), "request"),
+    { message: "recording failed sensitive-content screening (request, openai-key, $.input[1].encrypted_content)" });
+  assert.throws(() => screenPublic({ result: { content: [{ signature: "local-test-credential" }] } }, new Set(["local-test-credential"]), "SDK observation"),
+    { message: "recording failed sensitive-content screening (SDK observation, configured-secret, $.result.content[0].signature)" });
+  assert.throws(() => screenPublic({ "fixture@example.invalid": "x" }, new Set(), "response"),
+    { message: "recording failed sensitive-content screening (response, email, $.*)" });
+  assert.throws(() => screenPublic({ signature: "opaque" }, new Set(["signature"]), "response"),
+    { message: "recording failed sensitive-content screening (response, configured-secret, $.*)" });
+});
+
+test("publication retains the SDK observation nesting limit", async t => {
+  const root = output(t);
+  let deep: unknown = "leaf";
+  for (let i = 0; i < 60; i++) deep = { child: deep };
+  const backend = await fake(t, () => ({ body: JSON.stringify({ ...message, deep }) }));
+  const request = { model: "claude-fixture", messages, max_tokens: 32 };
+  const raw = JSON.stringify({ cases: [{ ...anthropic, turns: [{ request }] }] });
+  await assert.rejects(runInboundRecording(raw, root, async () => true, { env, localTargets: { "api.anthropic.com": backend.url } }),
+    /SDK observation, depth-limit, \$\.observations\[0\]\.result/);
+  assert.equal(backend.requests.length, 1);
+  assert.deepEqual(readdirSync(join(root, "..")), []);
 });
 
 test("native HTTP mismatch diagnostics report only the approved and safe observed facts", async t => {

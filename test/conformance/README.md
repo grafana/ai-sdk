@@ -465,7 +465,10 @@ Pass the approved digest unchanged or omit `--approve-plan` and type `record`
 in a terminal. A mismatch fails before credential use or provider I/O. Supply
 `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, explicit AWS access credentials, or
 `VERTEX_SERVICE_ACCOUNT_KEY` only in the approved process environment. Case
-files need public inputs, not credentials or endpoint overrides.
+files need public inputs, not credentials or endpoint overrides. Screening errors
+report the stage, detector and field path, using `*` for untrusted keys, without
+printing values. Encrypted reasoning and thinking signatures are screened like
+other values; the recorder does not reject data for high entropy alone.
 
 After screening, the recorder publishes verbatim native responses, native
 requests (`recorded-requests.jsonl`), SDK observations (`recorded-sdk.json`),

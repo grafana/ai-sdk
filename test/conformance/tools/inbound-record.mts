@@ -131,7 +131,7 @@ async function acquire(c: RecordingCase, settings: Settings, credentials: Creden
       try {
         if (index > 0) request = continueRequest(request, observations[index - 1].result, later[index - 1]);
         checkRequest(c, request);
-        screenPublic(request, secrets);
+        screenPublic(request, secrets, "request");
         const streamError = turn.expect?.streamError ?? false;
         tap.begin(request, turn.expect?.nativeStatus ?? 200, streamError);
         let sdkFailure: RecordingError | undefined;
@@ -147,7 +147,7 @@ async function acquire(c: RecordingCase, settings: Settings, credentials: Creden
         const outcome = status >= 400 ? observed.error?.status === status : streamError ? failedResult || observed.error?.body != null
           : observed.result && !failedResult && !observed.error;
         check(outcome, "official SDK outcome differs from the declared expectation");
-        screenPublic(observed, secrets);
+        screenPublic(observed, secrets, "SDK observation");
         native.push(exchange);
         observations.push(observed);
       } catch (error) {
@@ -263,8 +263,9 @@ export async function runInboundRecording(raw: string, output: string, approve: 
     const metadata = { api: c.api, mode: c.mode, backend: c.backend, sdk: clientSDK(c.api), tool: { name: "record-conformance", version },
       inputs, http: native.map(exchange => exchange.http) };
     const requests = native.map(exchange => JSON.stringify(exchange.request)).join("\n") + "\n";
-    screenPublic({ metadata, requests, observations }, secrets);
     native.forEach((exchange, index) => screenExchange(c, exchange, c.turns[index].expect?.streamError ?? false, secrets));
+    screenPublic({ observations }, secrets, "SDK observation");
+    screenPublic({ metadata, requests }, secrets, "publication");
     return { name: c.name, files: { ...Object.fromEntries(inputs.map((name, index) => [name, native[index].bytes])),
       [acquisitionMetadataFile]: JSON.stringify(metadata, null, 2) + "\n",
       [acquisitionRequestFile]: requests, [acquisitionSDKFile]: JSON.stringify(observations, null, 2) + "\n",
