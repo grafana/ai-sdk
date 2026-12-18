@@ -309,8 +309,7 @@ func TestParallelToolCall_UnaryAndFallbackStream(t *testing.T) {
 		`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_parallel","delta":"JSON"}`,
 		`{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_parallel","call_id":"call_parallel","name":"parallel","arguments":"not JSON"}}`,
 	)
-	require.Len(t, parts, 6)
-	assert.Equal(t, []provider.StreamPartType{provider.PartStreamStart, provider.PartToolInputStart, provider.PartToolInputDelta, provider.PartToolInputDelta, provider.PartToolInputEnd, provider.PartToolCall}, partTypes(parts))
+	require.Equal(t, []provider.StreamPartType{provider.PartStreamStart, provider.PartToolInputStart, provider.PartToolInputDelta, provider.PartToolInputDelta, provider.PartToolInputEnd, provider.PartToolCall, provider.PartFinish}, partTypes(parts))
 	assert.Equal(t, "not ", parts[2].Delta)
 	assert.Equal(t, "JSON", parts[3].Delta)
 	assert.Equal(t, "parallel", parts[5].ToolName)

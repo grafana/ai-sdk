@@ -187,7 +187,7 @@ func (s *streamState) finish(p provider.StreamPart, r mappedRequest) (string, *u
 }
 
 func (h *handler) serveStream(ctx context.Context, w http.ResponseWriter, call *execution.Call, r mappedRequest, id, modelID string, created int64) {
-	stream, err := call.Stream()
+	stream, err := call.Stream(execution.WithInterruptedBlocks())
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			WriteError(w, categoryStatus(execution.ClassifyProvider(err)))
@@ -305,6 +305,10 @@ func (h *handler) serveStream(ctx context.Context, w http.ResponseWriter, call *
 			return
 		}
 		if part.Type == provider.PartFinish {
+			if part.FinishReason.Unified == provider.FinishReasonInterrupted {
+				fail(http.StatusBadGateway)
+				return
+			}
 			f, u, err := state.finish(part, r)
 			if err != nil {
 				fail(502)

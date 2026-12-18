@@ -162,9 +162,11 @@ A `StreamTextResult` has one underlying stream consumer. Do not call
 `FullStream`, `ToUIMessageStream`, and an HTTP writer on the same result.
 Whichever path you choose must drain the stream or cancel its context.
 
-Use `r.Context()` so client disconnects stop provider calls and tools. Configure
-total, step, and chunk timeouts for stalled connections. Verify streaming in the
-deployed path, including reverse proxies that may buffer SSE.
+Use `r.Context()` so client disconnects stop provider calls and tools. Use model
+output timeouts to detect gaps between content chunks. If the provider sends a
+finish or error but leaves the stream open, use an operation or step timeout
+or a caller deadline to bound that wait. Verify streaming in the deployed path,
+including reverse proxies that may buffer SSE.
 
 ## Resume an assembled message
 

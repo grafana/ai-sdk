@@ -48,6 +48,36 @@ func TestExtract_ChatCompletions(t *testing.T) {
 	}
 }
 
+func TestExtract_Responses(t *testing.T) {
+	const (
+		marker  = "X-Grafana-Coding-Agent"
+		session = "Session-Id"
+		id      = "019c12c5-aa00-7bef-bc9f-aa5fb44de237"
+	)
+	for _, tc := range []struct {
+		name    string
+		headers http.Header
+		want    Hints
+	}{
+		{"Codex", http.Header{"x-grafana-coding-agent": {"codex"}, "session-id": {id}}, Hints{Agent: Codex, SessionID: id}},
+		{"Session alone", http.Header{session: {id}}, Hints{}},
+		{"Marker alone", http.Header{marker: {"codex"}}, Hints{}},
+		{"Wrong agent case", http.Header{marker: {"Codex"}, session: {id}}, Hints{}},
+		{"Thread alone", http.Header{marker: {"codex"}, "Thread-Id": {id}}, Hints{}},
+		{"Invalid session", http.Header{marker: {"codex"}, session: {id + ",other"}}, Hints{}},
+		{"Repeated marker", http.Header{marker: {"codex", "codex"}, session: {id}}, Hints{}},
+		{"Repeated session", http.Header{marker: {"codex"}, session: {id, id}}, Hints{}},
+		{"Repeated session keys", http.Header{marker: {"codex"}, session: {id}, "session-id": {id}}, Hints{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, extract(Responses, tc.headers))
+			assert.Equal(t, Hints{}, extract(Messages, tc.headers))
+			assert.Equal(t, Hints{}, extract(ChatCompletions, tc.headers))
+			assert.Equal(t, Hints{}, extract(ProviderWire, tc.headers))
+		})
+	}
+}
+
 func TestHints_Attribution(t *testing.T) {
 	const principal, catalog, id = "service-account:uid", "team", "session-id"
 	h := Hints{Agent: ClaudeCode, SessionID: id}
@@ -65,6 +95,7 @@ func TestHints_Attribution(t *testing.T) {
 		{"service-account:other", catalog, h},
 		{principal, "team-other", h},
 		{principal, catalog, Hints{Agent: Pi, SessionID: id}},
+		{principal, catalog, Hints{Agent: Codex, SessionID: id}},
 		{principal, catalog, Hints{Agent: ClaudeCode, SessionID: "other-session"}},
 	} {
 		other, _ := tc.h.Attribution(tc.principal, tc.catalog)

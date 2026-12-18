@@ -530,7 +530,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 	// Convert messages
 	var msgs []provider.Message
 	if cfg.modelMessages != nil {
-		msgs = cfg.modelMessages
+		msgs = slices.Clone(cfg.modelMessages)
 	} else if cfg.messages != nil {
 		var err error
 		msgs, err = ConvertToModelMessages(cfg.messages, WithTools(cfg.tools))
@@ -540,6 +540,10 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		}
 	}
 
+	if err := cfg.validateConversationMessages(msgs); err != nil {
+		r.emitError(err, cfg.onError)
+		return
+	}
 	initialMessages := cloneMessages(msgs)
 
 	// Prepend system messages
@@ -604,7 +608,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 				Steps:            r.steps,
 				StepNumber:       stepNum,
 				Model:            currentModel,
-				Messages:         currentMsgs,
+				Messages:         slices.Clone(currentMsgs),
 				InitialMessages:  initialMessages,
 				ResponseMessages: collectResponseMessages(r.initialResponseMessages, r.steps),
 				Context:          currentRuntimeContext,
@@ -625,7 +629,13 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 				if result.Model != nil {
 					currentModel = result.Model
 				}
-				if result.System != nil {
+				if result.Messages != nil {
+					currentMsgs = slices.Clone(result.Messages)
+					if err := cfg.validateConversationMessages(currentMsgs); err != nil {
+						r.emitError(err, cfg.onError)
+						return
+					}
+				} else if result.System != nil {
 					sysMsgs := systemToMessages(result.System)
 					var nonSys []provider.Message
 					for _, m := range currentMsgs {
@@ -641,9 +651,6 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 				if result.ActiveTools != nil {
 					activeTools = result.ActiveTools
 					activeToolsSet = true
-				}
-				if result.Messages != nil {
-					currentMsgs = result.Messages
 				}
 				if result.ProviderOptions != nil {
 					providerOpts, err = provideroptions.MergeRaw(providerOpts, result.ProviderOptions)
@@ -1082,26 +1089,11 @@ func (r *StreamTextResult) processStep(
 	}
 	r.lastPartialJSON = ""
 
-	firstChunkTimeout := cfg.timeout.FirstChunk
-	var firstChunkTimer *time.Timer
-	if firstChunkTimeout > 0 {
-		firstChunkTimer = time.AfterFunc(firstChunkTimeout, opCancel)
-		defer func() {
-			if firstChunkTimer != nil {
-				firstChunkTimer.Stop()
-			}
-		}()
+	outputTimer := modelOutputTimer{cancel: opCancel}
+	if cfg.timeout.FirstChunk > 0 {
+		outputTimer.reset(cfg.timeout.FirstChunk)
 	}
-
-	chunkTimeout := cfg.timeout.Chunk
-	var chunkTimer *time.Timer
-	if chunkTimeout > 0 {
-		defer func() {
-			if chunkTimer != nil {
-				chunkTimer.Stop()
-			}
-		}()
-	}
+	defer outputTimer.stop()
 
 	// Read from provider stream with context cancellation support.
 loop:
@@ -1138,19 +1130,17 @@ loop:
 			step.Warnings = part.Warnings
 			continue
 		}
+		if part.Type == provider.PartFinish || part.Type == provider.PartError {
+			outputTimer.stop()
+		}
 		if isSemanticOutputStreamPart(part) {
-			hasOutput = true
-			if firstChunkTimer != nil {
-				firstChunkTimer.Stop()
-				firstChunkTimer = nil
-			}
-			if chunkTimeout > 0 {
-				if chunkTimer == nil {
-					chunkTimer = time.AfterFunc(chunkTimeout, opCancel)
-				} else {
-					chunkTimer.Reset(chunkTimeout)
+			if cfg.timeout.Chunk > 0 || (!hasOutput && cfg.timeout.FirstChunk > 0) {
+				outputTimer.reset(cfg.timeout.Chunk)
+				if ctx.Err() != nil {
+					break loop
 				}
 			}
+			hasOutput = true
 		}
 
 		if !started {
@@ -1549,6 +1539,7 @@ loop:
 		}
 	}
 
+	outputTimer.stop()
 	terminated := completed || pendingError != nil
 	partialCompleted := !terminated && ctx.Err() == nil && hasOutput
 	if output != nil && outputTextChunk.Len() > 0 && (completed || partialCompleted) {
@@ -2026,7 +2017,7 @@ func (r *StreamTextResult) executeTools(
 	}
 
 	outcomes := make([]toolExecOutcome, len(executable))
-	r.runToolsEmitOnCompletion(ctx, cfg, outcomes, func(i int, emit func(TextStreamPart) error) {
+	r.runToolsEmitOnCompletion(ctx, cfg, outcomes, func(i int, emit func(context.Context, TextStreamPart) error) {
 		et := executable[i]
 		r.executeSingleTool(ctx, step.StepNumber, step.Model, cfg, et.tc, et.tool, stepContext, currentMsgs, outcomes, i, emit)
 	})
@@ -2047,7 +2038,7 @@ func (r *StreamTextResult) executeTools(
 
 // runToolsEmitOnCompletion serializes tool events and OnChunk calls while
 // tools execute concurrently.
-func (r *StreamTextResult) runToolsEmitOnCompletion(ctx context.Context, cfg *streamConfig, outcomes []toolExecOutcome, exec func(int, func(TextStreamPart) error)) {
+func (r *StreamTextResult) runToolsEmitOnCompletion(ctx context.Context, cfg *streamConfig, outcomes []toolExecOutcome, exec func(int, func(context.Context, TextStreamPart) error)) {
 	workers := len(outcomes)
 	if cfg.toolCallConcurrency != nil {
 		workers = min(workers, *cfg.toolCallConcurrency)
@@ -2057,7 +2048,7 @@ func (r *StreamTextResult) runToolsEmitOnCompletion(ctx context.Context, cfg *st
 	}
 
 	events := make(chan TextStreamPart, len(outcomes))
-	emitPreliminary := func(part TextStreamPart) error {
+	emitPreliminary := func(ctx context.Context, part TextStreamPart) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -2135,6 +2126,39 @@ func (r *StreamTextResult) emitToolApprovalResponse(cfg *streamConfig, resp Tool
 	r.callOnChunk(cfg, tsp)
 }
 
+func runLocalTool(ctx context.Context, timeout TimeoutConfig, tc ToolCall, tool Tool, opts ToolExecutionOptions, emit func(context.Context, TextStreamPart) error) (json.RawMessage, error) {
+	budget, overridden := timeout.Tools[tc.ToolName]
+	if !overridden {
+		budget = timeout.Tool
+	}
+	if overridden || budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
+	if tool.ExecuteStream == nil {
+		return tool.Execute(ctx, tc.Input, opts)
+	}
+
+	var output json.RawMessage
+	err := tool.ExecuteStream(ctx, tc.Input, opts, func(value json.RawMessage) error {
+		preliminary := append(json.RawMessage(nil), value...)
+		if err := emit(ctx, StreamToolResult{
+			ToolCallID: tc.ToolCallID, ToolName: tc.ToolName, Input: tc.Input,
+			Output: preliminary, Preliminary: true, Dynamic: tc.Dynamic,
+			Title: tc.Title, ProviderMetadata: tc.ProviderMetadata,
+		}); err != nil {
+			return err
+		}
+		output = preliminary
+		return nil
+	})
+	if err == nil {
+		err = ctx.Err()
+	}
+	return output, err
+}
+
 func (r *StreamTextResult) executeSingleTool(
 	ctx context.Context,
 	stepNumber int,
@@ -2146,7 +2170,7 @@ func (r *StreamTextResult) executeSingleTool(
 	currentMsgs []provider.Message,
 	outcomes []toolExecOutcome,
 	index int,
-	emit func(TextStreamPart) error,
+	emit func(context.Context, TextStreamPart) error,
 ) {
 	if len(cfg.transforms) > 0 && ctx.Err() != nil {
 		return
@@ -2163,28 +2187,8 @@ func (r *StreamTextResult) executeSingleTool(
 		return
 	}
 	start := time.Now()
-	opts := ToolExecutionOptions{ToolCallID: tc.ToolCallID, Messages: currentMsgs, Context: stepContext}
-	var output json.RawMessage
-	var err error
-	if tool.ExecuteStream != nil {
-		err = tool.ExecuteStream(ctx, tc.Input, opts, func(value json.RawMessage) error {
-			preliminary := append(json.RawMessage(nil), value...)
-			if emitErr := emit(StreamToolResult{
-				ToolCallID: tc.ToolCallID, ToolName: tc.ToolName, Input: tc.Input,
-				Output: preliminary, Preliminary: true, Dynamic: tc.Dynamic,
-				Title: tc.Title, ProviderMetadata: tc.ProviderMetadata,
-			}); emitErr != nil {
-				return emitErr
-			}
-			output = preliminary
-			return nil
-		})
-		if err == nil {
-			err = ctx.Err()
-		}
-	} else {
-		output, err = tool.Execute(ctx, tc.Input, opts)
-	}
+	opts := ToolExecutionOptions{ToolCallID: tc.ToolCallID, Messages: slices.Clone(currentMsgs), Context: stepContext}
+	output, err := runLocalTool(ctx, cfg.timeout, tc, tool, opts, emit)
 	durationMs := time.Since(start).Milliseconds()
 
 	if err != nil {
@@ -2518,7 +2522,7 @@ func (r *StreamTextResult) resolveToolApprovals(ctx context.Context, cfg *stream
 	})
 
 	outcomes := make([]toolExecOutcome, len(executable))
-	r.runToolsEmitOnCompletion(ctx, cfg, outcomes, func(i int, emit func(TextStreamPart) error) {
+	r.runToolsEmitOnCompletion(ctx, cfg, outcomes, func(i int, emit func(context.Context, TextStreamPart) error) {
 		et := executable[i]
 		r.executeSingleTool(ctx, approvalResumeStepNumber, StepModel{}, cfg, et.tc, et.tool, cfg.runtimeContext, msgs, outcomes, i, emit)
 	})
@@ -2741,6 +2745,20 @@ func cloneMessages(msgs []provider.Message) []provider.Message {
 	result := make([]provider.Message, len(msgs))
 	copy(result, msgs)
 	return result
+}
+
+const systemMessagesNotAllowed = "System messages are not allowed in the prompt or messages fields. Use the instructions option instead."
+
+func (cfg *baseConfig) validateConversationMessages(msgs []provider.Message) error {
+	if cfg.allowSystemInMessages != nil && *cfg.allowSystemInMessages {
+		return nil
+	}
+	for _, msg := range msgs {
+		if msg.Role == provider.RoleSystem {
+			return fmt.Errorf("aisdk: invalid prompt: %s", systemMessagesNotAllowed)
+		}
+	}
+	return nil
 }
 
 func sanitizePromptForProvider(msgs []provider.Message) ([]provider.Message, error) {
@@ -3156,6 +3174,7 @@ func isApprovalNeeded(tool Tool, input json.RawMessage, opts ToolExecutionOption
 		return false, nil
 	}
 	if tool.NeedsApproval.Check != nil {
+		opts.Messages = slices.Clone(opts.Messages)
 		return tool.NeedsApproval.Check(input, opts)
 	}
 	return tool.NeedsApproval.Required, nil
@@ -3164,12 +3183,13 @@ func isApprovalNeeded(tool Tool, input json.RawMessage, opts ToolExecutionOption
 func resolveToolApprovalDecision(cfg *streamConfig, tool Tool, tc ToolCall, opts ToolExecutionOptions) (ToolApprovalDecision, error) {
 	if cfg != nil {
 		if cfg.toolApproval.generic != nil {
-			decision, err := cfg.toolApproval.generic(ToolApprovalOptions{ToolCall: tc, Tools: cfg.tools, Messages: opts.Messages, Context: opts.Context})
+			decision, err := cfg.toolApproval.generic(ToolApprovalOptions{ToolCall: tc, Tools: cfg.tools, Messages: slices.Clone(opts.Messages), Context: opts.Context})
 			return normalizeToolApprovalDecision(decision), err
 		}
 		if cfg.toolApproval.tools != nil {
 			if policy, ok := cfg.toolApproval.tools[tc.ToolName]; ok {
 				if policy.Check != nil {
+					opts.Messages = slices.Clone(opts.Messages)
 					decision, err := policy.Check(tc.Input, opts)
 					return normalizeToolApprovalDecision(decision), err
 				}

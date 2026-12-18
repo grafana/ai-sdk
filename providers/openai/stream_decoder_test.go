@@ -64,6 +64,42 @@ func TestDoStream_CancelWithoutConsumer(t *testing.T) {
 	}
 }
 
+func TestConsumeStreamParts_CanceledAtEOF(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	items := make(chan responseStreamItem)
+	endStream := sync.OnceFunc(func() {
+		cancel()
+		close(items)
+	})
+	defer endStream()
+	ch := make(chan provider.StreamPart, 8)
+	start := unmarshalEvent(t, transportEvents[0])
+	delta := unmarshalEvent(t, transportEvents[1])
+	go func() {
+		defer close(ch)
+		consumeStreamParts(ctx, items, []responseStreamItem{{event: &start}, {event: &delta}}, ch, nil, buildResult{}, responses.ResponseNewParams{}, nil, seqIDGen(), "openai")
+	}()
+
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for _, want := range []provider.StreamPartType{provider.PartStreamStart, provider.PartResponseMeta, provider.PartTextDelta} {
+		select {
+		case part, ok := <-ch:
+			require.True(t, ok, "stream closed before %s", want)
+			require.Equal(t, want, part.Type)
+		case <-timer.C:
+			require.FailNow(t, "stream did not emit "+string(want))
+		}
+	}
+	endStream()
+	select {
+	case _, ok := <-ch:
+		assert.False(t, ok, "cancellation cannot produce a finish")
+	case <-timer.C:
+		require.FailNow(t, "stream did not close after cancellation")
+	}
+}
+
 func TestConsumeStream_CancelStalledConsumer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

@@ -65,11 +65,11 @@ The system SHALL provide unexported `getModelCapabilities(modelID string)` retur
 - **WHEN** an ID contains `claude-sonnet-5-5`
 - **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling rejected, xhigh effort supported, disabled thinking rejected above high effort, disabled and budget thinking rejected, forced tool use rejected, `between_tools` thinking supported, known; boolean capabilities not enabled here SHALL be false
 
-#### Scenario: Opus 5.5 does not inherit the Opus 5 budget-thinking rejection
+#### Scenario: Opus 5.5 capability classification
 
-- **WHEN** an ID contains `claude-opus-5-5`
-- **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling rejected, xhigh effort supported, disabled thinking rejected above high effort, known
-- **AND** budget-based thinking and forced tool use SHALL NOT be rejected
+- **WHEN** an ID names `claude-opus-5-5`, `claude-fable-5-1`, or `claude-fable-5-2`, including dated and provider-prefixed IDs
+- **THEN** metadata SHALL report 128000 max output, adaptive and structured output, sampling rejected, xhigh effort supported, disabled and budget thinking rejected, forced tool use rejected, and known
+- **AND** it SHALL NOT report support for between-tools thinking
 
 #### Scenario: Opus 5 capability classification
 
@@ -301,8 +301,7 @@ For direct Anthropic and Vertex without a JSON response tool, the provider SHALL
 
 #### Scenario: Opus 5.5 budget thinking keeps automatic tool choice
 - **WHEN** `claude-opus-5-5` is called with a function tool, tool choice `required`, and `thinking: {type: "enabled", budgetTokens: 1024}`
-- **THEN** the request SHALL keep `thinking` type `enabled` with that budget and `tool_choice` type `auto`
-- **AND** the request SHALL NOT send `tool_choice` type `any`
+- **THEN** the request SHALL send adaptive thinking without a budget, use `tool_choice` type `auto`, and warn about both substitutions
 
 #### Scenario: Adaptive thinking does not downgrade a forced choice
 - **WHEN** a model accepts forced choices and the effective thinking type is `adaptive`, whether requested explicitly or normalized from budget-based thinking

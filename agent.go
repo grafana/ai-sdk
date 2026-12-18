@@ -367,6 +367,9 @@ func mergeBaseConfig(dst *baseConfig, call *baseConfig) {
 	if call.system != nil {
 		dst.system = cloneSystemMessages(call.system)
 	}
+	if call.allowSystemInMessages != nil {
+		dst.allowSystemInMessages = call.allowSystemInMessages
+	}
 	if call.tools != nil {
 		dst.tools = cloneToolSet(call.tools)
 	}

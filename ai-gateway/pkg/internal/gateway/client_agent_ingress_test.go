@@ -59,6 +59,7 @@ func TestClientAgentIngress_MountedBoundary(t *testing.T) {
 		name, route string
 		method      string
 		values      []string
+		codexIDs    []string
 		class       string
 		auth        credential
 		status      int
@@ -70,7 +71,9 @@ func TestClientAgentIngress_MountedBoundary(t *testing.T) {
 		{name: "ordinary", route: "modelcatalogs/team/v1/messages", method: http.MethodPost, auth: user, status: 204, access: gatewayauth.CatalogAccounts},
 		{name: "namespace Messages", route: "v1/messages", method: http.MethodPost, values: []string{sessionHintSentinel}, class: "subagent", auth: user, status: 204, access: gatewayauth.RequestBYOK},
 		{name: "catalog Chat", route: "modelcatalogs/team/v1/chat/completions", method: http.MethodPost, values: []string{sessionHintSentinel}, class: "subagent", auth: user, status: 204, access: gatewayauth.CatalogAccounts},
-		{name: "catalog Responses", route: "modelcatalogs/team/v1/responses", method: http.MethodPost, values: []string{sessionHintSentinel}, class: "subagent", auth: user, status: 204, access: gatewayauth.CatalogAccounts},
+		{name: "Claude headers on catalog Responses", route: "modelcatalogs/team/v1/responses", method: http.MethodPost, values: []string{sessionHintSentinel}, class: "subagent", auth: user, status: 204, access: gatewayauth.CatalogAccounts},
+		{name: "Codex duplicate on catalog Responses", route: "modelcatalogs/team/v1/responses", method: http.MethodPost, codexIDs: []string{sessionHintSentinel, sessionHintSentinel}, auth: user, status: 204, access: gatewayauth.CatalogAccounts},
+		{name: "Codex pair on namespace Responses", route: "v1/responses", method: http.MethodPost, codexIDs: []string{sessionHintSentinel}, auth: user, status: 204, access: gatewayauth.RequestBYOK},
 		{name: "catalog ProviderWire", route: "modelcatalogs/team/language-model", method: http.MethodPost, values: []string{sessionHintSentinel}, class: "subagent", auth: user, status: 204, access: gatewayauth.CatalogAccounts},
 		{name: "catalog discovery", route: "modelcatalogs/team/config", method: http.MethodGet, values: []string{sessionHintSentinel}, class: "subagent", auth: user, status: 204, access: gatewayauth.CatalogAccounts},
 		{name: "denied", route: "modelcatalogs/team/v1/messages", method: http.MethodPost, values: []string{sessionHintSentinel}, class: "subagent", auth: anonymous, status: 403},
@@ -85,6 +88,10 @@ func TestClientAgentIngress_MountedBoundary(t *testing.T) {
 			}
 			if tc.class != "" {
 				request.Header.Set(claudeClassHeader, tc.class)
+			}
+			for _, id := range tc.codexIDs {
+				request.Header.Set("X-Grafana-Coding-Agent", "codex")
+				request.Header.Add("Session-Id", id)
 			}
 			status, body := do(t, request)
 			require.Equal(t, tc.status, status, body)

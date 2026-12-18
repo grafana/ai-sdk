@@ -140,6 +140,17 @@ async function copy(name: string, expected: string) {
   await waitFor(() => expect(clipboard).toHaveBeenLastCalledWith(expected));
 }
 
+function codexTOML(model: string, catalogURL = TEAM_URL) {
+  return `model = "${model}"
+model_provider = "grafana-ai-gateway"
+
+[model_providers.grafana-ai-gateway]
+name = "Grafana AI Gateway"
+base_url = "${catalogURL}/v1"
+env_key = "GRAFANA_AI_GATEWAY_TOKEN"
+wire_api = "responses"`;
+}
+
 function yourKey() {
   return screen.getByRole('region', { name: 'Your key' });
 }
@@ -253,6 +264,54 @@ describe('usage tracking', () => {
         )
       );
     }
+  });
+
+  test('copies the selected served model in the exact Codex TOML for both recording modes', async () => {
+    listModels
+      .mockResolvedValueOnce(modelPage([{ id: 'anthropic/claude-sonnet-5', display_name: 'Sonnet' }], true))
+      .mockResolvedValueOnce(modelPage([{ id: 'anthropic/claude-haiku-4-5', display_name: 'Haiku' }]));
+    render(<ConnectCodingAgent />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Codex' }));
+    await selectCatalog();
+    await createKey();
+
+    const headers = '\n\n[model_providers.grafana-ai-gateway.http_headers]';
+    const gateway = `${headers}\n"X-Grafana-Coding-Agent-Capture" = "gateway"\n"X-Grafana-Coding-Agent" = "codex"`;
+    const cli = `${headers}\n"X-Grafana-Coding-Agent-Capture" = "cli"`;
+    const model = await screen.findByRole('combobox', { name: 'Default model' });
+    expect(screen.getByRole('radio', { name: 'Gateway records' })).toBeChecked();
+    expect(screen.getByText('codex', { exact: true })).toBeInTheDocument();
+    await copy('Codex configuration', codexTOML('anthropic/claude-sonnet-5') + gateway);
+
+    fireEvent.click(model);
+    fireEvent.change(model, { target: { value: 'Haiku' } });
+    fireEvent.keyDown(model, { key: 'ArrowDown' });
+    fireEvent.keyDown(model, { key: 'Enter' });
+    await copy('Codex configuration', codexTOML('anthropic/claude-haiku-4-5') + gateway);
+
+    fireEvent.click(screen.getByRole('radio', { name: 'agento11y CLI' }));
+    expectCLIInstructions('agento11y codex');
+    expect(screen.getByText('/hooks', { exact: true })).toBeInTheDocument();
+    await copy('Codex configuration', codexTOML('anthropic/claude-haiku-4-5') + cli);
+    await copy('Codex token export', `export GRAFANA_AI_GATEWAY_TOKEN='${ISSUED_TOKEN}'`);
+
+    await selectCatalog('sandbox');
+    await screen.findByRole('button', { name: 'Copy Codex configuration' });
+    expect(screen.queryByRole('radio', { name: 'agento11y CLI' })).not.toBeInTheDocument();
+    expect(screen.queryByText('/hooks', { exact: true })).not.toBeInTheDocument();
+    await copy(
+      'Codex configuration',
+      codexTOML('sandbox/review', `https://grafana.example${CATALOGS_URL}/sandbox`) + gateway
+    );
+    await copy('Codex token export', `export GRAFANA_AI_GATEWAY_TOKEN='${ISSUED_TOKEN}'`);
+
+    expect(listModels.mock.calls).toEqual([
+      [modelsURL('team'), { limit: 1000 }],
+      [modelsURL('team'), { limit: 1000, after_id: 'anthropic/claude-sonnet-5' }],
+      [modelsURL('sandbox'), { limit: 1000 }],
+    ]);
+    expect(backend.post).toHaveBeenCalledTimes(1);
+    expect(backend.delete).not.toHaveBeenCalled();
   });
 
   test('copies the exact Pi provider, with session affinity only for Gateway recording', async () => {
@@ -406,7 +465,7 @@ test('creates a key and copies the exact Claude Code configuration for the selec
   expect(screen.getByRole('radio', { name: 'Claude Code' })).toBeChecked();
   expect(screen.getByRole('radio', { name: 'OpenCode' })).toBeEnabled();
   expect(screen.getByRole('radio', { name: 'Pi' })).toBeEnabled();
-  expect(screen.getByRole('radio', { name: 'Codex' })).toBeDisabled();
+  expect(screen.getByRole('radio', { name: 'Codex' })).toBeEnabled();
   expect(await within(yourKey()).findByText('You have no key.')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Create key' })).not.toBeInTheDocument();
 
@@ -713,9 +772,24 @@ test('retries from the first page when a later model listing request fails', asy
   ]);
 });
 
+test('copies the Codex recipe without headers when usage tracking is unavailable', async () => {
+  view.mockRejectedValue(UNSUPPORTED);
+  render(<ConnectCodingAgent />);
+  fireEvent.click(screen.getByRole('radio', { name: 'Codex' }));
+  await selectCatalog();
+  fireEvent.change(await screen.findByLabelText('Service account token'), { target: { value: 'example-token' } });
+  await screen.findByRole('button', { name: 'Copy Codex configuration' });
+
+  await copy('Codex configuration', codexTOML('team-sonnet'));
+  await copy('Codex token export', "export GRAFANA_AI_GATEWAY_TOKEN='example-token'");
+  expect(screen.queryByRole('heading', { name: 'Usage tracking' })).not.toBeInTheDocument();
+  expect(screen.getByText('codex', { exact: true })).toBeInTheDocument();
+});
+
 test.each([
   ['OpenCode', 'add-a-served-model-id-manually'],
   ['Pi', 'add-a-served-model-id-manually-in-pi'],
+  ['Codex', 'add-a-served-model-id-manually-in-codex'],
 ])('links to manual %s setup when the catalog listing is empty', async (agent, anchor) => {
   setAgentObservabilityEnabled(true);
   view.mockRejectedValue(UNSUPPORTED);
@@ -733,8 +807,9 @@ test.each([
     expect.stringMatching(new RegExp(`connect-coding-agents\\.md#${anchor}$`))
   );
   expect(screen.queryByRole('button', { name: `Copy ${agent} configuration` })).not.toBeInTheDocument();
-  if (agent === 'Pi') {
-    await copy('Pi token export', "export GRAFANA_AI_GATEWAY_TOKEN='example-token'");
+  expect(screen.queryByRole('combobox', { name: 'Default model' })).not.toBeInTheDocument();
+  if (agent !== 'OpenCode') {
+    await copy(`${agent} token export`, "export GRAFANA_AI_GATEWAY_TOKEN='example-token'");
   }
 
   fireEvent.click(screen.getByRole('radio', { name: 'Claude Code' }));

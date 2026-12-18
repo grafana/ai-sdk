@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { officialResponseLimit } from "./official-profile.mts";
+
+export const responsesWireLimit = 256 * 1024;
 
 export async function captureResponsesWire(response: Response) {
   assert.ok(response.body, "Responses SSE body missing");
@@ -11,7 +12,7 @@ export async function captureResponsesWire(response: Response) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      assert.ok(size <= officialResponseLimit, "Responses wire exceeded the capture limit");
+      assert.ok(size <= responsesWireLimit, "Responses wire exceeded the capture limit");
       chunks.push(value);
     }
     return responsesWireEvents(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size)));
