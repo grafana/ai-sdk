@@ -1539,7 +1539,7 @@ loop:
 			if ctx.Err() != nil {
 				break loop
 			}
-			if fatalError == nil && nativeFailure == nil {
+			if fatalError == nil && nativeFailure == nil && !pendingErrorAtFinish {
 				return step, stepStreamOutcome{hasOutput: hasOutput}, processingErr
 			}
 			r.reportStreamError(cfg, processingErr)

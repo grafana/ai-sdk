@@ -202,6 +202,61 @@ func TestStreamError_FatalPrecedesLaterToolResultConversionFailure(t *testing.T)
 	assert.Equal(t, new(4), result.Usage().InputTokens.Total)
 }
 
+func TestStreamError_UnrecoveredFinishPrecedesLaterFileFailure(t *testing.T) {
+	failure := provider.NewAPICallError(provider.APICallErrorOptions{Message: "confirmed stream failure"})
+	for _, tc := range []struct {
+		name   string
+		filter bool
+	}{
+		{name: "without transform"},
+		{name: "with filtered file error", filter: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			finish := provider.FinishReason{Unified: provider.FinishReasonError, Raw: "error"}
+			model := streamErrorModel(
+				provider.StreamPart{Type: provider.PartTextStart, ID: "text"},
+				provider.StreamPart{Type: provider.PartTextDelta, ID: "text", Delta: "partial"},
+				provider.StreamPart{Type: provider.PartTextEnd, ID: "text"},
+				provider.StreamPart{Type: provider.PartError, APICallError: failure},
+				provider.StreamPart{Type: provider.PartFinish, FinishReason: &finish, Usage: &provider.Usage{InputTokens: provider.InputTokenUsage{Total: new(5)}}},
+				provider.StreamPart{Type: provider.PartFile, MediaType: "image/png", Data: &provider.StreamFileData{Type: provider.StreamFileDataTypeURL}},
+			)
+			var events, callbacks []error
+			opts := []StreamOption{WithModelMessages(provider.UserText("hi")), OnError(func(err error) { callbacks = append(callbacks, err) })}
+			if tc.filter {
+				opts = append(opts, WithStreamTransforms(func(StreamTextTransformOptions) StreamTextTransformer {
+					return StreamTextTransformer{Transform: func(_ context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
+						if e, ok := part.(StreamError); !ok || e.Error == failure {
+							emit(part)
+						}
+						return nil
+					}}
+				}))
+			}
+			result := StreamText(t.Context(), model, opts...)
+			for part := range result.FullStream() {
+				if e, ok := part.(StreamError); ok {
+					events = append(events, e.Error)
+				}
+			}
+			assert.Same(t, failure, result.Err())
+			assert.Equal(t, events, callbacks)
+			if tc.filter {
+				require.Len(t, events, 1)
+			} else {
+				require.Len(t, events, 2)
+				assert.ErrorContains(t, events[1], "invalid generated file data")
+			}
+			assert.Same(t, failure, events[0])
+			require.Len(t, result.Steps(), 1)
+			assert.Equal(t, finish, result.FinishReason())
+			assert.Equal(t, new(5), result.Usage().InputTokens.Total)
+			assert.Equal(t, "partial", result.Text())
+			assert.Empty(t, result.Files())
+		})
+	}
+}
+
 func TestStreamError_CancelDuringPartConversionDoesNotReportAnotherError(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
