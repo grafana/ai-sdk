@@ -188,15 +188,6 @@ knownGaps:
       upstream. Adjacent user messages left after an omitted unsigned-only
       assistant message remain separate unless the earlier one carries tool
       results, matching upstream.
-  - id: bedrock-converse-premature-eof
-    surface: provider-bedrock
-    status: intentional-deviation
-    description: Go rejects clean frame-boundary EOF before messageStop with a
-      retryable APICallError and no finish or synthesized incomplete tool call.
-      The registered upstream reference emits finish with interrupted and
-      no raw reason instead. EOF after messageStop remains valid without
-      metadata, including empty or unmapped stop reasons. Synthetic HTTP and
-      frame tests cover this transport failure; no provider recording is claimed.
   - id: bedrock-converse-validated-exception-cutoff
     surface: provider-bedrock
     status: intentional-deviation
@@ -425,14 +416,12 @@ knownGaps:
       unary and streaming request tests cover exact namespaces, pre-I/O errors,
       media independence, ordering, metadata and input immutability. No recorded
       or imported fixture establishes live server acceptance of user file IDs.
-  - id: openai-incomplete-stream
+  - id: openai-legacy-stream-error-envelope
     surface: provider-openai
     status: intentional-deviation
-    description: Legacy nested-error envelopes terminate stream consumption. A
-      plain EOF without a terminal or error event does not synthesize a provider
-      finish, preserving Go's incomplete-stream distinction, where the registered
-      upstream reference emits finish with interrupted; complete upstream EOF
-      parity is not claimed.
+    description: The Go Responses adapter stops reading after a legacy nested
+      error envelope that lacks the type error discriminator. A typed error
+      frame can be followed by more Responses events, as at the registered pin.
   - id: openai-responses-error-envelope-compatibility
     surface: provider-openai
     status: intentional-deviation

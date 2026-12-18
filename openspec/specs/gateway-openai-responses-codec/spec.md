@@ -127,6 +127,11 @@ A tool call whose arguments are not a JSON object SHALL fail the response, inclu
 - **WHEN** the runtime refuses a stream part that breaks an output lifecycle rule, such as a finish while text is open
 - **THEN** the stream SHALL end in `response.failed` with the code for the runtime's category, `internal_error`
 
+#### Scenario: Interrupted provider finish
+- **WHEN** the provider emits an otherwise valid `interrupted` finish, with or without open content blocks
+- **THEN** the codec SHALL retain emitted partial output and end in one `response.failed` with `upstream_error`, not `response.completed` or `response.incomplete`
+- **AND** an inspection denial SHALL still produce its permission failure, and a malformed interrupted finish SHALL still produce `internal_error`
+
 ### Requirement: Responses unary response
 A request without `stream: true` SHALL return one `response` object with `status`, the complete `output` items in provider order, `incomplete_details` for a length or content-filter finish, and `usage` when known, using the same item shapes as the stream's `response.output_item.done` events, so each provider text block is its own `message` item.
 

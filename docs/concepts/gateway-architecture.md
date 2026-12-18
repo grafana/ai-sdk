@@ -504,6 +504,7 @@ flowchart TD
   commit -->|flush failure| cleanup
   read -->|valid part, including a finish| frame[Check representation, encode complete SSE frame and flush]
   frame -->|continue| read
+  frame -->|representation rejected or native cutoff| terminal
   read -->|provider close after a finish or right after a provider error event| cleanup[Cancel model context and bounded drain]
   read -->|terminal failure, premature close, idle, deadline or cancellation| terminal[Attempt terminal SSE error]
   terminal --> cleanup
@@ -538,10 +539,17 @@ ProviderWire preserves an `interrupted` finish after partial text, reasoning or
 tool input without adding block ends. Only this finish reason may end a segment
 with open blocks, and an unfinished tool result preview still makes any finish
 invalid. A later segment may reuse text and reasoning IDs, but it cannot resume
-or reuse an abandoned tool input ID. Native adapters still reject a finish
-with open blocks. Extension inspection and observation use the same call policy
+or reuse an abandoned tool input ID. Native Chat Completions, Messages, and
+Responses report a provider cutoff as an upstream failure without a success
+terminator. Responses emits `response.failed` with `upstream_error`. An
+interruption with open blocks always fails on these routes. With closed
+blocks, Messages can still render a healthy later segment; Chat and Responses
+do not support multiple segments. Other finishes with open blocks remain
+invalid. Extension inspection and observation use the same call policy
 as the shared lifecycle validator. A finish rejected by that validator is not
-inspected; adapter-specific representation checks still run separately.
+inspected; adapter-specific representation checks still run separately. A
+valid interruption can reach a response inspector even when the native
+adapter ultimately reports it as an upstream failure.
 
 ProviderWire also forwards a text block that a provider leaves open when it
 starts another one with a new ID, as the pinned Bedrock provider does for its

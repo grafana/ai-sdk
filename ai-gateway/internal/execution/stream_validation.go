@@ -50,6 +50,7 @@ type StreamValidator struct {
 	allowSupersededText    bool
 	started                bool
 	segmentFinished        bool
+	abandonedOpenBlocks    bool
 	trailingError          bool
 	activeText             string
 	textIDs                map[string]struct{}
@@ -114,6 +115,7 @@ func NewStreamValidator(ctx context.Context, history ToolHistory) *StreamValidat
 // Check validates the next part and, when it is valid, records it. It returns
 // [ErrInvalidOutput] for a part that breaks a rule.
 func (v *StreamValidator) Check(part provider.StreamPart) error {
+	v.abandonedOpenBlocks = false
 	if !v.check(part) {
 		return ErrInvalidOutput
 	}
@@ -226,10 +228,12 @@ func (v *StreamValidator) canEndSegment(allowOpenBlocks bool) bool {
 }
 
 func (v *StreamValidator) abandonOpenBlocks() {
+	v.abandonedOpenBlocks = v.activeText != "" || len(v.reasoning) != 0
 	v.activeText = ""
 	clear(v.reasoning)
 	for id, tool := range v.tools {
 		if tool.phase == toolInputOpen {
+			v.abandonedOpenBlocks = true
 			tool.phase = toolInputAbandoned
 			v.tools[id] = tool
 		}

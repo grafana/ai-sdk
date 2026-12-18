@@ -906,6 +906,69 @@ export function registerBedrockCommandTests(harness: Harness) {
       } finally { await close(); }
     });
 
+    it("projects clean Bedrock cutoffs as native upstream failures and ProviderWire interruptions", async () => {
+      const { host, fake, fallback, close } = await harness.start();
+      try {
+        for (const scenario of ["cut-open", "cut-closed", "cut-frame"]) {
+          fake.state.scenario = scenario;
+          const corrupt = scenario === "cut-frame";
+          const wire = await collect((await client(host)("primary-alias").doStream(options)).stream);
+          assert.ok(wire.some(part => part.type === "text-delta" && part.delta === "bedrock ok"));
+          assert.equal(wire.some(part => part.type === "text-end"), scenario === "cut-closed");
+          assert.equal(wire.some(part => part.type === "error"), corrupt);
+          const last = wire.at(-1);
+          if (corrupt) {
+            assert.equal(last?.type, "error");
+            assert.match(JSON.stringify(last), /unexpected EOF/);
+          } else {
+            assert.equal(last?.type, "finish");
+            assert.deepEqual(last.finishReason, { unified: "interrupted" });
+          }
+
+          for (const route of ["chat/completions", "messages", "responses"]) {
+            const input = route === "responses"
+              ? { input: "hi", store: false, max_output_tokens: 64 }
+              : {
+                  messages: [{ role: "user", content: "hi" }],
+                  ...(route === "messages" ? { max_tokens: 64 } : { max_completion_tokens: 64 }),
+                };
+            const response = await fetch(`${host.baseURL}/v1/${route}`, {
+              method: "POST", headers,
+              body: JSON.stringify({ model: "primary-alias", stream: true, ...input }),
+              signal: AbortSignal.timeout(10_000),
+            }).catch(cause => {
+              throw new Error(`${scenario} on ${route} did not return headers (${fake.requests.length} native requests)`, { cause });
+            });
+            const body = await response.text().catch(cause => {
+              throw new Error(`${scenario} on ${route} returned HTTP ${response.status} but did not finish (${fake.requests.length} native requests)`, { cause });
+            });
+            assert.equal(response.status, 200, body);
+            assert.match(body, /bedrock ok/);
+            const events = ssePayloads(body);
+            if (route === "responses") {
+              const terminal = events.filter(event => ["response.failed", "response.completed", "response.incomplete"].includes(event.type));
+              assert.equal(terminal.length, 1, body);
+              assert.equal(terminal[0].type, "response.failed");
+              assert.equal(terminal[0].response.error.code, "upstream_error");
+              assert.ok(events.some(event => event.type === "response.output_text.delta" && event.delta === "bedrock ok"));
+              continue;
+            }
+            const errors = events.filter(part => part.error).map(part => part.error);
+            assert.equal(errors.length, 1, body);
+            if (route === "messages") {
+              assert.equal(errors[0].message, corrupt ? "internal error" : "upstream failure");
+              assert.doesNotMatch(body, /event: message_(?:delta|stop)/);
+            } else {
+              assert.equal(errors[0].code, corrupt ? "internal_error" : "upstream_error");
+              assert.doesNotMatch(body, /\[DONE\]|"finish_reason":"[^"]+"/);
+            }
+          }
+        }
+        assert.equal(fake.requests.length, 12);
+        assert.equal(fallback.requests.length, 0);
+      } finally { await close(); }
+    });
+
     it("serves mapped functions, tool history, and usage over both compatibility routes", async () => {
       const { host, fake, fallback, close } = await harness.start();
       try {

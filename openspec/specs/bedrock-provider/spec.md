@@ -830,10 +830,9 @@ For `DoStream`, the provider SHALL decode the AWS Smithy event-stream binary res
 
 #### Scenario: Clean EOF before messageStop
 
-- **WHEN** the response body ends on a complete frame boundary before a `messageStop` event, including an empty body or a stream containing metadata only
-- **THEN** the channel emits exactly one final `PartError` carrying a retryable `*provider.APICallError` whose message states that the stream ended before `messageStop`
-- **AND** the channel closes without a `PartFinish` or a synthesized `PartToolCall` for an unclosed tool block
-- **AND** this intentionally differs from the registered `@ai-sdk/amazon-bedrock` 5.0.105 behavior, which emits a finish with `other` and an absent raw reason on clean EOF without `messageStop`
+- **WHEN** the response body ends cleanly on a complete frame boundary before a `messageStop` event and no stream error was emitted, including an empty body or a stream containing metadata only
+- **THEN** the channel emits exactly one final `PartFinish` with unified reason `interrupted`, no raw reason, and any accumulated usage or provider metadata
+- **AND** emitted text, reasoning, tool input and complete tool calls are preserved without a synthetic block end, unfinished tool call, or error
 
 #### Scenario: Clean EOF after messageStop
 
@@ -843,8 +842,14 @@ For `DoStream`, the provider SHALL decode the AWS Smithy event-stream binary res
 
 #### Scenario: Stream-level exception
 
-- **WHEN** the stream emits a frame whose `:exception-type` is `throttlingException`
-- **THEN** the channel receives a `PartError` carrying a `*provider.APICallError` with `IsRetryable = true`, and is then closed
+- **WHEN** the stream emits a frame whose `:exception-type` is `throttlingException` with a valid exception object
+- **THEN** the channel emits a retryable native `PartError`, followed by one finish with unified reason `error`, no raw reason, and disposition `native-failed-finish`, then closes
+
+#### Scenario: Malformed exception payload
+
+- **WHEN** a complete exception frame contains a malformed exception payload
+- **THEN** the channel emits a recoverable decode error rather than a native exception
+- **AND** a later `messageStop` retains its normal finish mapping; EOF without one does not report a clean interruption
 
 #### Scenario: Mid-stream transport failure
 
