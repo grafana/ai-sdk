@@ -39,6 +39,7 @@ Other records have their own homes:
 | Provider stream parts | Provider implementation | automated | `expected-parts.jsonl` for streaming `recorded/` and `upstream/` cases, `testdata/anthropic-*` |
 | Unary provider results | Provider implementation | mixed | `<provider>/upstream/*/expected-generate.json`, `testdata/anthropic-unary/` |
 | Provider adapters | Provider implementation | mixed | `<provider>/recorded/`, `<provider>/upstream/`, `testdata/anthropic-prompt-conversion`, provider module tests |
+| OpenAI-compatible multipart tool results | Provider implementation | mixed | Pinned unary and streaming request snapshots in `testdata/openai-compatible-tool-results/`; no live acceptance |
 | Bedrock Mantle Responses | Provider implementation | mixed | `providers/bedrock/mantle` request tests |
 | Anthropic on Google Vertex AI | Provider implementation | mixed | `vertex_anthropic_test.go` (required offline differential); no live Vertex acceptance |
 | Anthropic on Microsoft Foundry | Provider implementation | mixed | `providers/azure` HTTP tests |
