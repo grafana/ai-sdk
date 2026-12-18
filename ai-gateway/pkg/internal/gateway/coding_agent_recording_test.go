@@ -23,12 +23,13 @@ import (
 
 func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 	const (
-		accountID   = 710028
-		accountUID  = "service-identity-canary"
-		nativeID    = "native-session-canary"
-		openSession = "X-Opencode-Session-Id"
-		piMarker    = "X-Grafana-Coding-Agent"
-		piSession   = "X-Session-Affinity"
+		accountID    = 710028
+		accountUID   = "service-identity-canary"
+		nativeID     = "native-session-canary"
+		openSession  = "X-Opencode-Session-Id"
+		agentMarker  = "X-Grafana-Coding-Agent"
+		piSession    = "X-Session-Affinity"
+		codexSession = "Session-Id"
 	)
 	var mu sync.Mutex
 	reads := map[string]int{}
@@ -80,7 +81,7 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 	claude := http.Header{claudeSessionHeader: {nativeID}}
 	subagent := http.Header{claudeSessionHeader: {nativeID}, claudeClassHeader: {"subagent"}}
 	open := http.Header{openSession: {nativeID}, "X-Opencode-Parent-Session-Id": {"parent-canary"}}
-	pi := http.Header{piMarker: {"pi"}, piSession: {nativeID}}
+	pi := http.Header{agentMarker: {"pi"}, piSession: {nativeID}}
 	request := func(ctx context.Context, stack, catalog string, auth credential, headers http.Header, chat, stream bool) *http.Request {
 		path, limit := "v1/messages", "max_tokens"
 		if chat {
@@ -124,6 +125,15 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 		assert.Equal(t, h.anthropic.headers[first], h.anthropic.headers[first+1])
 		assert.Equal(t, h.anthropic.headers[first], h.anthropic.headers[first+2])
 		h.anthropic.mu.Unlock()
+	}
+	for _, stream := range []bool{false, true} {
+		url := namespacedURL(h.server.URL, "stacks-1", "modelcatalogs/team/v1/responses")
+		body := fmt.Sprintf(`{"model":"logical","input":"test","store":false,"stream":%t,"max_output_tokens":16}`, stream)
+		req := chatRequest(t, url, body, primary)
+		req.Header.Set(agentMarker, "codex")
+		req.Header.Set(codexSession, nativeID)
+		status, response := do(t, req)
+		require.Equal(t, http.StatusOK, status, response)
 	}
 	wire := func(hints http.Header) string {
 		req := catalogLanguageRequest(t, h.catalogURL("language-model"), "logical", streamedCatalogBody, false, primary)
@@ -170,7 +180,7 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 		flushRecording(t, h, "1")
 		recv.mu.Lock()
 		defer recv.mu.Unlock()
-		return len(recv.spans["1"]) == 18
+		return len(recv.spans["1"]) == 20
 	}, 5*time.Second, 20*time.Millisecond)
 	flushRecording(t, h, "2")
 	select {
@@ -196,6 +206,7 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(raw), &metadata))
 			assert.NotContains(t, raw, "canary")
 			assert.NotContains(t, span.String(), fmt.Sprint(accountID))
+			assert.NotContains(t, span.String(), nativeID)
 			id := attrs["agento11y.generation.id"].GetStringValue()
 			assert.NotEmpty(t, id)
 			assert.False(t, ids[id])
@@ -242,6 +253,7 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 		{"1", "team", accountUID, "alice_UID", clientagent.Hints{Agent: clientagent.ClaudeCode, Class: clientagent.Subagent}, 1},
 		{"1", "team", accountUID, "alice_UID", clientagent.Hints{Agent: clientagent.OpenCode}, 2},
 		{"1", "team", accountUID, "alice_UID", clientagent.Hints{Agent: clientagent.Pi}, 2},
+		{"1", "team", accountUID, "alice_UID", clientagent.Hints{Agent: clientagent.Codex}, 2},
 		{"1", "other", accountUID, "alice_UID", clientagent.Hints{Agent: clientagent.ClaudeCode}, 1},
 		{"1", "team", "wrong-uid-canary", "", clientagent.Hints{Agent: clientagent.ClaudeCode}, 1},
 		{"1", "team", "miss-uid-canary", "", clientagent.Hints{Agent: clientagent.ClaudeCode}, 1},
@@ -288,6 +300,7 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 				{"claude-code", "input"}: {8, 8}, {"claude-code", "output"}: {7, 8},
 				{"opencode", "input"}: {2, 2}, {"opencode", "output"}: {2, 3},
 				{"pi", "input"}: {2, 2}, {"pi", "output"}: {2, 3},
+				{"codex", "input"}: {2, 2}, {"codex", "output"}: {2, 3},
 			}
 		}
 		assert.Equal(t, want, got, "measured tokens for stack %s", stack)
@@ -300,7 +313,7 @@ func TestGateway_CodingAgentCustomerRecording(t *testing.T) {
 	h.anthropic.mu.Lock()
 	defer h.anthropic.mu.Unlock()
 	for i, headers := range h.anthropic.headers {
-		for _, name := range []string{claudeSessionHeader, claudeClassHeader, openSession, "X-Opencode-Parent-Session-Id", piMarker, piSession} {
+		for _, name := range []string{claudeSessionHeader, claudeClassHeader, openSession, "X-Opencode-Parent-Session-Id", agentMarker, piSession, codexSession} {
 			assert.NotContains(t, headers, name)
 		}
 		assert.NotContains(t, h.anthropic.bodies[i], nativeID)
