@@ -14,6 +14,77 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestOpenAIResponseStorage_FallbackKeepsCredentialSource(t *testing.T) {
+	type attempt struct {
+		Authorization string
+		Store         *bool
+	}
+	var mu sync.Mutex
+	var attempts []attempt
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var wire struct{ Store *bool }
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&wire)) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		attempts = append(attempts, attempt{auth, wire.Store})
+		mu.Unlock()
+		switch auth {
+		case "Bearer operator-primary", "Bearer caller-primary":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "Bearer operator-fallback", "Bearer caller-fallback":
+			writeOpenAIEndpointResponse(w)
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	upstream.TLS = &tls.Config{Certificates: []tls.Certificate{endpointCertificate}}
+	upstream.StartTLS()
+	t.Cleanup(upstream.Close)
+	endpoint := upstream.URL + "/v1"
+	operatorCatalog := fmt.Sprintf(`providers:
+  first: {type: openai, apiKeyEnv: OPENAI_FIRST, baseURL: %q}
+  second: {type: openai, apiKeyEnv: OPENAI_SECOND, baseURL: %q}
+models:
+  public:
+    name: Public
+    primary: {provider: first, model: gpt-4.1}
+    fallback: [{provider: second, model: gpt-4.1}]
+`, endpoint, endpoint)
+	h := newHarnessWithOptions(t, platformhost.TopologyCloud, harnessOptions{env: map[string]string{
+		"GF_PLUGIN_MODEL_CATALOG":    operatorCatalog,
+		"GF_PLUGIN_CUSTOM_ENDPOINTS": endpoint,
+		"OPENAI_FIRST":               "operator-primary",
+		"OPENAI_SECOND":              "operator-fallback",
+	}})
+	configured := accessToken(h.serviceToken(t, testInternalService))
+	byok := bearer(h.host.AddServiceAccount("byok-storage-fallback", testNamespace))
+	accounts := fmt.Sprintf(`"byok":{"openai":[{"apiKey":"caller-primary","baseURL":%q},{"apiKey":"caller-fallback","baseURL":%q}]}`, endpoint, endpoint)
+	for _, tc := range []struct {
+		name, model, body string
+		auth              credential
+		status            int
+		want              []attempt
+	}{
+		{"operator chain", "public", unaryBody, configured, http.StatusOK, []attempt{{"Bearer operator-primary", new(false)}, {"Bearer operator-fallback", new(false)}}},
+		{"request account chain", "openai/gpt-4.1", `{"prompt":[],"providerOptions":{"openai":{"store":true},"gateway":{` + accounts + `}}}`, byok, http.StatusOK, []attempt{{"Bearer caller-primary", new(true)}, {"Bearer caller-fallback", new(true)}}},
+		{"operator cannot fall back to request accounts", "public", `{"prompt":[],"providerOptions":{"gateway":{"models":["openai/gpt-4.1"],` + accounts + `}}}`, configured, http.StatusBadRequest, nil},
+		{"request accounts cannot fall back to operator model", "openai/gpt-4.1", `{"prompt":[],"providerOptions":{"openai":{"store":true},"gateway":{"models":["public"],` + accounts + `}}}`, byok, http.StatusBadRequest, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, body := do(t, catalogLanguageRequest(t, h.url("language-model"), tc.model, tc.body, false, tc.auth))
+			mu.Lock()
+			observed := attempts
+			attempts = nil
+			mu.Unlock()
+			assert.Equal(t, tc.status, status, body)
+			assert.Equal(t, tc.want, observed)
+		})
+	}
+}
+
 func TestOpenAIResponseStorage_ByCredentialSourceAndRoute(t *testing.T) {
 	type upstreamRequest struct {
 		Store        *bool
