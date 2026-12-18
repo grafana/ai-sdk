@@ -135,6 +135,14 @@ func TestMessagesToAgento11y_UnsupportedFileData(t *testing.T) {
 		{name: "credential URL", data: provider.DataContent{URL: "https://user:pass@cdn.example.com/image.png"}},
 		{name: "non-HTTP URL", data: provider.DataContent{URL: "file:///tmp/image.png"}},
 		{name: "malformed data URL header", data: provider.DataContent{URL: "data:image/png;invalid,AQID"}},
+		{name: "missing data delimiter", data: provider.URLDataContent("data:image/png")},
+		{name: "empty data URL", data: provider.URLDataContent("data:image/png,")},
+		{name: "empty base64 data URL", data: provider.URLDataContent("data:image/png;base64,")},
+		{name: "malformed percent payload", data: provider.URLDataContent("data:image/png,%GG")},
+		{name: "malformed escaped base64", data: provider.URLDataContent("data:image/png;base64,AQ%25D")},
+		{name: "malformed base64 with spaced marker", data: provider.URLDataContent("data:image/png; BASE64 ,***")},
+		{name: "conflicting data URL MIME type", data: provider.URLDataContent("data:image/jpeg;base64,AQID")},
+		{name: "missing data URL MIME type", data: provider.URLDataContent("data:,AQID")},
 		{name: "multiple sources", data: provider.DataContent{Base64: "AQID", URL: "https://cdn.example.com/image.png"}},
 	}
 
@@ -145,6 +153,29 @@ func TestMessagesToAgento11y_UnsupportedFileData(t *testing.T) {
 			}
 			_, msgs := messagesToAgento11y(prompt)
 			assert.Nil(t, msgs)
+		})
+	}
+}
+
+func TestMessagesToAgento11y_DataURLPreservesOriginal(t *testing.T) {
+	for _, tc := range []struct {
+		url      string
+		wantType string
+	}{
+		{"DATA:IMAGE/PNG;name=preview;BASE64,AQI%3D", "image/png"},
+		{"data:image/png;base64=yes,Hello+World,%00", "image/png"},
+		{"data:image/png; BASE64 ,AQID", "image/png"},
+		{"https://cdn.example.com/preview.png?value=A%2bB", "image/png"},
+	} {
+		t.Run(tc.url, func(t *testing.T) {
+			part := provider.FilePart("image/*", provider.URLDataContent(tc.url))
+			_, msgs := messagesToAgento11y([]provider.Message{provider.NewUserMessage(part)})
+			require.Len(t, msgs, 1)
+			require.Len(t, msgs[0].Parts, 1)
+			media := msgs[0].Parts[0].Media
+			require.NotNil(t, media)
+			assert.Equal(t, tc.url, media.URL)
+			assert.Equal(t, tc.wantType, media.MIMEType)
 		})
 	}
 }

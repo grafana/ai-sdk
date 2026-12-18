@@ -105,6 +105,38 @@ func TestStreamPart_PartError_CarriesAPICallError(t *testing.T) {
 	assert.Equal(t, "rate limit", decoded.APICallError.Message)
 }
 
+func TestStreamPart_Disposition(t *testing.T) {
+	for _, tc := range []struct {
+		partType    StreamPartType
+		disposition StreamDisposition
+		wire        string
+		valid       bool
+	}{
+		{PartError, StreamFatalFailure, `{"type":"error","disposition":"fatal-stream-failure"}`, true},
+		{PartFinish, StreamNativeFailedFinish, `{"type":"finish","disposition":"native-failed-finish"}`, true},
+		{PartFinish, StreamFatalFailure, `{"type":"finish","disposition":"fatal-stream-failure"}`, false},
+		{PartError, StreamNativeFailedFinish, `{"type":"error","disposition":"native-failed-finish"}`, false},
+		{PartError, "unknown", `{"type":"error","disposition":"unknown"}`, false},
+		{PartTextEnd, "", `{"type":"text-end"}`, true},
+	} {
+		t.Run(tc.wire, func(t *testing.T) {
+			part := StreamPart{Type: tc.partType, Disposition: tc.disposition}
+			b, encodeErr := json.Marshal(part)
+			var decoded StreamPart
+			decodeErr := json.Unmarshal([]byte(tc.wire), &decoded)
+			if tc.valid {
+				require.NoError(t, encodeErr)
+				require.NoError(t, decodeErr)
+				assert.JSONEq(t, tc.wire, string(b))
+				assert.Equal(t, part, decoded)
+			} else {
+				require.Error(t, encodeErr)
+				require.Error(t, decodeErr)
+			}
+		})
+	}
+}
+
 func TestStreamPart_BytesFileData_RoundTrip(t *testing.T) {
 	p := StreamPart{
 		Type:      PartReasoningFile,

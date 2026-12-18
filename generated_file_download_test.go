@@ -27,6 +27,13 @@ func TestGeneratedFileDownload_DataAndValidation(t *testing.T) {
 		{"base64", "data:text/plain;base64,SGVsbG8=", "Hello"},
 		{"unpadded base64", "data:text/plain;base64,SGVsbG8", "Hello"},
 		{"percent encoded", "data:text/plain,Hello%20World", "Hello World"},
+		{"percent bytes keep plus and comma", "data:text/plain;charset=utf-8,A+B,C%00%FF", "A+B,C\x00\xff"},
+		{"uppercase and escaped base64", "DATA:text/plain;charset=utf-8;BASE64,SGVsbG8%3D", "Hello"},
+		{"base64 parameter is not a marker", "data:text/plain;base64=yes,SGVsbG8=", "SGVsbG8="},
+		{"download does not interpret MIME headers", "data:bad-header;not-a-param,Hello", "Hello"},
+		{"omitted media type", "data:,Hello", "Hello"},
+		{"empty percent payload", "data:text/plain,", ""},
+		{"empty base64 payload", "data:text/plain;base64,", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := downloadGeneratedFile(context.Background(), tc.url)
@@ -41,6 +48,7 @@ func TestGeneratedFileDownload_DataAndValidation(t *testing.T) {
 	require.ErrorContains(t, err, "multiple data sources")
 
 	for _, raw := range []string{
+		"data:text/plain", "data:text/plain,%GG", "data:text/plain;base64,%%", "data:text/plain;base64,***",
 		"ftp://example.com/file", "http://localhost/file", "http://localhost./file",
 		"https://name.local/file", "http://127.0.0.1/file", "http://169.254.169.254/file",
 		"http://[::1]/file", "http://[::ffff:127.0.0.1]/file", "http://[64:ff9b::7f00:1]/file",
@@ -56,6 +64,30 @@ func TestGeneratedFileDownload_DataAndValidation(t *testing.T) {
 	}
 	for _, ip := range []string{"::ffff:127.0.0.1", "::ffff:0:127.0.0.1", "::7f00:1", "64:ff9b:1::7f00:1", "2001:db8::1", "198.51.100.2"} {
 		assert.False(t, isPublicGeneratedFileAddress(netip.MustParseAddr(ip)), ip)
+	}
+}
+
+func TestGeneratedFileDownload_DataURLBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name, url, want string
+	}{
+		{"percent exactly at limit", "data:,%61%62", "ab"},
+		{"base64 exactly at limit", "DATA:;BASE64,%59%57%49%3D", "ab"},
+		{"percent wire bound before unescape", "data:,%%%%%%%", ""},
+		{"base64 wire bound before unescape", "data:;base64,%%%%%%%%%%%%%", ""},
+		{"percent decoded bound", "data:,abc", ""},
+		{"base64 decoded bound", "data:;base64,YWJj", ""},
+		{"noncanonical marker does not relax wire bound", "data:; base64 ,%59%57%49%3D", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := decodeGeneratedFileDataURL(tc.url, 2)
+			if tc.want == "" {
+				require.ErrorContains(t, err, "maximum size of 2 bytes")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(got))
+		})
 	}
 }
 
@@ -265,4 +297,66 @@ func TestGeneratedFileDownload_StreamAndGenerate(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, generated.Files, 1)
 	assert.Equal(t, "Hello", string(generated.Files[0].Data))
+}
+
+func TestGeneratedFileDownload_RedirectSchemes(t *testing.T) {
+	const (
+		httpStart  = "http://files.example.invalid/start"
+		httpsStart = "https://files.example.invalid/start"
+		httpFile   = "http://files.example.invalid/file"
+		httpsFile  = "https://files.example.invalid/file"
+	)
+	for _, tc := range []struct {
+		name           string
+		urls           []string
+		redirectStatus int
+		blocked        bool
+	}{
+		{"301 downgrade", []string{httpsStart, httpFile}, http.StatusMovedPermanently, true},
+		{"302 downgrade", []string{httpsStart, httpFile}, http.StatusFound, true},
+		{"303 downgrade", []string{httpsStart, httpFile}, http.StatusSeeOther, true},
+		{"307 downgrade", []string{httpsStart, httpFile}, http.StatusTemporaryRedirect, true},
+		{"308 downgrade", []string{httpsStart, httpFile}, http.StatusPermanentRedirect, true},
+		{"downgrade after upgrade", []string{httpStart, httpsStart, httpFile}, http.StatusFound, true},
+		{"direct HTTP", []string{httpFile}, 0, false},
+		{"HTTP to HTTP", []string{httpStart, httpFile}, http.StatusFound, false},
+		{"HTTP to HTTPS", []string{httpStart, httpsFile}, http.StatusFound, false},
+		{"HTTPS to HTTPS", []string{httpsStart, httpsFile}, http.StatusFound, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requested []string
+			client := newGeneratedFileClient(nil, nil)
+			client.Transport = generatedFileRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requested = append(requested, req.URL.String())
+				if next := len(requested); next < len(tc.urls) {
+					return &http.Response{
+						StatusCode: tc.redirectStatus,
+						Header:     http.Header{"Location": {tc.urls[next]}},
+						Body:       http.NoBody,
+					}, nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("file bytes"))}, nil
+			})
+
+			data, err := downloadGeneratedFileWithClient(context.Background(), tc.urls[0], client)
+			if tc.blocked {
+				assert.Equal(t, tc.urls[:len(tc.urls)-1], requested)
+				require.ErrorContains(t, err, "generated file redirect from HTTPS to HTTP was blocked")
+				var redirectErr *url.Error
+				assert.ErrorAs(t, err, &redirectErr)
+				assert.ErrorContains(t, err, "fetching generated file:")
+				assert.Nil(t, data)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.urls, requested)
+			assert.Equal(t, "file bytes", string(data))
+		})
+	}
+}
+
+type generatedFileRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f generatedFileRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }

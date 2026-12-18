@@ -7,6 +7,7 @@
 
 anthropic-advisor-20250301.1: advisor
 anthropic-advisor-stop-reasons: advisor-stop-reasons
+anthropic-advisor-cache-1h: advisor-cache-1h
 anthropic-text: text-generation
 anthropic-tool-no-args: tool-call-no-args
 anthropic-clear-thinking.1: clear-thinking
@@ -40,6 +41,7 @@ anthropic-web-search-tool.1: web-search-tool
 
 # Non-streaming fixtures not yet imported:
 decision: null
+extraction: null
 anthropic-advisor-20260301.1: null
 anthropic-advisor-stop-reasons.json: null
 anthropic-claude-opus-5-reasoning-high.1: null
@@ -51,8 +53,9 @@ anthropic-web-fetch-tool.2: null
 anthropic-web-fetch-tool.error: null
 
 # Non-streaming counterparts to imported streaming fixtures:
+anthropic-advisor-cache-1h.json: null
 anthropic-clear-thinking.1.json: null
-anthropic-clear-tool-uses.1.json: null
+anthropic-clear-tool-uses.1.json: unary-clear-tool-uses
 anthropic-code-execution-20250825.1.json: null
 anthropic-code-execution-20250825.2.json: null
 anthropic-code-execution-20250825.pptx-skill.json: null
@@ -62,11 +65,11 @@ anthropic-compaction.1.json: null
 anthropic-fallback.json: null
 anthropic-json-other-tool.1.json: null
 anthropic-json-output-format.1.json: null
-anthropic-json-tool.1.json: null
+anthropic-json-tool.1.json: unary-json-tool
 anthropic-mcp.1.json: null
 anthropic-programmatic-tool-calling.1.json: null
 anthropic-refusal.json: null
-anthropic-text.json: null
+anthropic-text.json: unary-text-generation
 anthropic-tool-no-args.json: null
 anthropic-tool-search-bm25.1.json: null
 anthropic-tool-search-regex.1.json: null

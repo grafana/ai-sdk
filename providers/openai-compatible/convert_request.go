@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"mime"
+	"net/url"
 	"sort"
 	"strings"
+	"unicode"
 
+	"github.com/grafana/ai-sdk/internal/dataurl"
 	"github.com/grafana/ai-sdk/internal/mediatype"
+	"github.com/grafana/ai-sdk/internal/toolhistory"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -26,7 +30,8 @@ func (m *model) buildRequest(opts provider.CallOptions, streaming bool) (map[str
 		return nil, warnings, err
 	}
 
-	messages, err := convertPrompt(opts.Prompt, providerOptionsName(m.providerName))
+	metadataKey := resolveMetadataKey(opts.ProviderOptions, m.providerName)
+	messages, err := m.convertPrompt(opts.Prompt, metadataKey)
 	if err != nil {
 		return nil, warnings, err
 	}
@@ -77,7 +82,8 @@ func (m *model) buildRequest(opts provider.CallOptions, streaming bool) (map[str
 		warnings = append(warnings, rfWarnings...)
 	}
 
-	if effort := reasoningEffort(opts.Reasoning, openAIOpts); effort != "" {
+	effort, hasEffort := resolvedReasoningEffort(opts.Reasoning, openAIOpts)
+	if hasEffort {
 		body["reasoning_effort"] = effort
 	}
 	if openAIOpts.TextVerbosity != "" {
@@ -106,7 +112,7 @@ func (m *model) buildRequest(opts provider.CallOptions, streaming bool) (map[str
 	// degrading it, and the body is the only other place a caller could see it.
 	skipped := make([]string, 0, len(openAIOpts.extraFields))
 	for k, v := range openAIOpts.extraFields {
-		if _, protected := protectedRequestFields[k]; protected {
+		if _, protected := protectedRequestFields[k]; protected || (k == "reasoning_effort" && hasEffort) {
 			skipped = append(skipped, k)
 			continue
 		}
@@ -122,7 +128,7 @@ func (m *model) buildRequest(opts provider.CallOptions, streaming bool) (map[str
 	}
 
 	if m.transformRequestBody != nil {
-		transformed, err := m.transformRequestBody(body)
+		transformed, transformedWarnings, err := m.transformRequestBody(body, warnings)
 		if err != nil {
 			return nil, warnings, fmt.Errorf("openai: transforming request body: %w", err)
 		}
@@ -130,6 +136,7 @@ func (m *model) buildRequest(opts provider.CallOptions, streaming bool) (map[str
 			return nil, warnings, fmt.Errorf("openai: transforming request body returned nil")
 		}
 		body = transformed
+		warnings = transformedWarnings
 	}
 
 	return body, warnings, nil
@@ -138,19 +145,19 @@ func (m *model) buildRequest(opts provider.CallOptions, streaming bool) (map[str
 // protectedRequestFields are the body fields a provider option cannot set.
 // Matches the registered @ai-sdk/openai-compatible getArgs ordering
 // (test/conformance/upstream.yaml): unknown option fields are spread before
-// reasoning_effort, verbosity, messages, tools and tool_choice, and its
+// messages, tools and tool_choice, and its
 // doStream writes stream and stream_options after that. Upstream's doGenerate
 // writes neither stream key, so there a caller's stream and stream_options
-// survive; this package drops them on both paths, so an option can never flip
+// survive; this package also protects verbosity regardless of its typed value.
+// Stream fields are dropped on both paths, so an option can never flip
 // the transport under a reader expecting the other one.
 var protectedRequestFields = map[string]struct{}{
-	"reasoning_effort": {},
-	"verbosity":        {},
-	"messages":         {},
-	"tools":            {},
-	"tool_choice":      {},
-	"stream":           {},
-	"stream_options":   {},
+	"verbosity":      {},
+	"messages":       {},
+	"tools":          {},
+	"tool_choice":    {},
+	"stream":         {},
+	"stream_options": {},
 }
 
 func readOpenAIOptions(opts provider.ProviderOptions, providerName string) (OpenAIOptions, error) {
@@ -306,7 +313,7 @@ func mergeOpenAIOptions(dst *OpenAIOptions, src OpenAIOptions) {
 	if src.User != "" {
 		dst.User = src.User
 	}
-	if src.ReasoningEffort != "" {
+	if src.ReasoningEffort.kind != effortUnset {
 		dst.ReasoningEffort = src.ReasoningEffort
 	}
 	if src.TextVerbosity != "" {
@@ -325,7 +332,8 @@ func mergeOpenAIOptions(dst *OpenAIOptions, src OpenAIOptions) {
 	}
 }
 
-func convertPrompt(prompt []provider.Message, providerName string) ([]chatMessage, error) {
+func (m *model) convertPrompt(prompt []provider.Message, metadataKey string) ([]chatMessage, error) {
+	providerName := providerOptionsName(m.providerName)
 	messages := make([]chatMessage, 0, len(prompt))
 	for _, msg := range prompt {
 		switch msg.Role {
@@ -346,13 +354,13 @@ func convertPrompt(prompt []provider.Message, providerName string) ([]chatMessag
 			}
 			messages = append(messages, chatMessage{Role: "user", Content: converted, ExtraFields: extra})
 		case provider.RoleAssistant:
-			converted, err := convertAssistantMessage(msg.Content, msg.ProviderOptions)
+			converted, err := convertAssistantMessage(msg.Content, msg.ProviderOptions, metadataKey)
 			if err != nil {
 				return nil, err
 			}
 			messages = append(messages, converted)
 		case provider.RoleTool:
-			converted, err := convertToolMessages(msg.Content)
+			converted, err := convertToolMessages(msg.Content, providerName, m.supportsMultipartToolContent)
 			if err != nil {
 				return nil, err
 			}
@@ -375,7 +383,7 @@ func collectText(parts []provider.ContentPart, role string) (string, error) {
 	return b.String(), nil
 }
 
-func convertUserContent(parts []provider.ContentPart, messageOptions provider.ProviderOptions, providerName string) (any, map[string]any, error) {
+func convertUserContent(parts []provider.ContentPart, messageOptions provider.ProviderOptions, providerName string) (any, map[string]json.RawMessage, error) {
 	if len(parts) == 1 && parts[0].Type == provider.ContentPartTypeText {
 		extra, err := openAICompatibleMetadata(parts[0].ProviderOptions)
 		return parts[0].Text, extra, err
@@ -394,9 +402,9 @@ func convertUserContent(parts []provider.ContentPart, messageOptions provider.Pr
 		}
 		switch part.Type {
 		case provider.ContentPartTypeText:
-			out = append(out, chatContentPart{Type: "text", Text: part.Text, ExtraFields: partExtra})
+			out = append(out, chatContentPart{Type: "text", Text: new(part.Text), ExtraFields: partExtra})
 		case provider.ContentPartTypeFile:
-			converted, err := convertFileContent(part, providerName)
+			converted, err := convertFileContent(part, providerName, provider.RoleUser)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -409,7 +417,7 @@ func convertUserContent(parts []provider.ContentPart, messageOptions provider.Pr
 	return out, messageExtra, nil
 }
 
-func convertAssistantMessage(parts []provider.ContentPart, messageOptions provider.ProviderOptions) (chatMessage, error) {
+func convertAssistantMessage(parts []provider.ContentPart, messageOptions provider.ProviderOptions, metadataKey string) (chatMessage, error) {
 	var text strings.Builder
 	var reasoning strings.Builder
 	var toolCalls []chatToolCall
@@ -438,7 +446,7 @@ func convertAssistantMessage(parts []provider.ContentPart, messageOptions provid
 				Type: "function",
 				Function: toolCallFunction{
 					Name:      part.ToolName,
-					Arguments: input,
+					Arguments: toolhistory.Arguments(input),
 				},
 			}
 			partExtra, err := openAICompatibleMetadata(part.ProviderOptions)
@@ -446,7 +454,7 @@ func convertAssistantMessage(parts []provider.ContentPart, messageOptions provid
 				return chatMessage{}, err
 			}
 			toolCall.ExtraFields = partExtra
-			thoughtSignature, err := googleThoughtSignature(part.ProviderOptions)
+			thoughtSignature, err := googleThoughtSignature(part.ProviderOptions, metadataKey)
 			if err != nil {
 				return chatMessage{}, err
 			}
@@ -478,13 +486,10 @@ func convertAssistantMessage(parts []provider.ContentPart, messageOptions provid
 	return msg, nil
 }
 
-func openAICompatibleMetadata(opts provider.ProviderOptions) (map[string]any, error) {
-	meta, ok, err := provider.ResolveOption[map[string]any](opts, "openaiCompatible")
+func openAICompatibleMetadata(opts provider.ProviderOptions) (map[string]json.RawMessage, error) {
+	meta, _, err := provider.ResolveOption[map[string]json.RawMessage](opts, "openaiCompatible")
 	if err != nil {
 		return nil, fmt.Errorf("openai: reading openaiCompatible provider metadata: %w", err)
-	}
-	if !ok || len(meta) == 0 {
-		return nil, nil
 	}
 	return meta, nil
 }
@@ -493,7 +498,16 @@ type googleOptions struct {
 	ThoughtSignature string `json:"thoughtSignature,omitempty"`
 }
 
-func googleThoughtSignature(opts provider.ProviderOptions) (string, error) {
+func googleThoughtSignature(opts provider.ProviderOptions, metadataKey string) (string, error) {
+	if metadataKey != "" && metadataKey != "google" {
+		configured, err := configuredThoughtSignature(opts[metadataKey])
+		if err != nil {
+			return "", fmt.Errorf("openai: reading %s provider options: %w", metadataKey, err)
+		}
+		if configured != nil {
+			return *configured, nil
+		}
+	}
 	google, ok, err := provider.ResolveOption[googleOptions](opts, "google")
 	if err != nil {
 		return "", fmt.Errorf("openai: reading google provider options: %w", err)
@@ -504,7 +518,33 @@ func googleThoughtSignature(opts provider.ProviderOptions) (string, error) {
 	return google.ThoughtSignature, nil
 }
 
-func convertToolMessages(parts []provider.ContentPart) ([]chatMessage, error) {
+func configuredThoughtSignature(opt provider.ProviderOption) (*string, error) {
+	var raw []byte
+	switch opt := opt.(type) {
+	case nil:
+		return nil, nil
+	case provider.RawProviderOption:
+		if len(opt.Raw) == 0 {
+			return nil, nil
+		}
+		raw = opt.Raw
+	default:
+		var err error
+		raw, err = json.Marshal(opt)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var configured struct {
+		ThoughtSignature *string `json:"thoughtSignature,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &configured); err != nil {
+		return nil, err
+	}
+	return configured.ThoughtSignature, nil
+}
+
+func convertToolMessages(parts []provider.ContentPart, providerName string, multipart bool) ([]chatMessage, error) {
 	messages := make([]chatMessage, 0, len(parts))
 	for _, part := range parts {
 		if part.Type == provider.ContentPartTypeToolApprovalResponse {
@@ -513,7 +553,7 @@ func convertToolMessages(parts []provider.ContentPart) ([]chatMessage, error) {
 		if part.Type != provider.ContentPartTypeToolResult {
 			return nil, fmt.Errorf("openai: tool messages do not support content part %q", part.Type)
 		}
-		content, err := toolResultOutputString(part.Output)
+		content, err := convertToolResultOutput(part.Output, providerName, multipart)
 		if err != nil {
 			return nil, err
 		}
@@ -531,7 +571,7 @@ func convertToolMessages(parts []provider.ContentPart) ([]chatMessage, error) {
 	return messages, nil
 }
 
-func convertFileContent(part provider.ContentPart, providerName string) (chatContentPart, error) {
+func convertFileContent(part provider.ContentPart, providerName string, role provider.Role) (chatContentPart, error) {
 	if part.Data == nil {
 		return chatContentPart{}, fmt.Errorf("openai: file part has no data")
 	}
@@ -549,33 +589,46 @@ func convertFileContent(part provider.ContentPart, providerName string) (chatCon
 		}
 		return chatContentPart{Type: "file", File: &filePart{FileID: &id}}, nil
 	}
-	var err error
-	part, err = normalizeDataURLFilePart(part)
-	if err != nil {
-		return chatContentPart{}, err
+	mt := part.MediaType
+	if role == provider.RoleUser {
+		var err error
+		part, err = normalizeDataURLFilePart(part)
+		if err != nil {
+			return chatContentPart{}, err
+		}
+		mt = mediaType(part.MediaType)
 	}
 
-	topLevel := topLevelMediaType(part.MediaType)
+	topLevel, _, _ := strings.Cut(mt, "/")
+	if role == provider.RoleTool && part.Data.IsText() && topLevel != "text" {
+		return chatContentPart{}, fmt.Errorf("openai: inline text file parts are not supported for media type %q", part.MediaType)
+	}
 	switch topLevel {
-	case "image":
-		resolvedMediaType := mediaType(part.MediaType)
+	case "image", "video":
+		if topLevel == "video" && role != provider.RoleTool {
+			return chatContentPart{}, fmt.Errorf("openai: unsupported file media type %q", part.MediaType)
+		}
 		if !part.Data.IsURL() {
 			var err error
-			resolvedMediaType, err = resolveFullMediaType(part)
+			mt, err = resolveFullMediaType(part, mt, role)
 			if err != nil {
 				return chatContentPart{}, err
 			}
 		}
-		url, err := dataURL(resolvedMediaType, part.Data)
+		url, err := dataURL(mt, part.Data)
 		if err != nil {
 			return chatContentPart{}, err
 		}
-		return chatContentPart{Type: "image_url", ImageURL: &imageURLPart{URL: url}}, nil
+		media := &mediaURLPart{URL: url}
+		if topLevel == "video" {
+			return chatContentPart{Type: "video_url", VideoURL: media}, nil
+		}
+		return chatContentPart{Type: "image_url", ImageURL: media}, nil
 	case "audio":
 		if part.Data.IsURL() {
 			return chatContentPart{}, fmt.Errorf("openai: audio file URL parts are not supported")
 		}
-		resolvedMediaType, err := resolveFullMediaType(part)
+		resolvedMediaType, err := resolveFullMediaType(part, mt, role)
 		if err != nil {
 			return chatContentPart{}, err
 		}
@@ -592,7 +645,7 @@ func convertFileContent(part provider.ContentPart, providerName string) (chatCon
 		if part.Data.IsURL() {
 			return chatContentPart{}, fmt.Errorf("openai: PDF file URL parts are not supported")
 		}
-		resolvedMediaType, err := resolveFullMediaType(part)
+		resolvedMediaType, err := resolveFullMediaType(part, mt, role)
 		if err != nil {
 			return chatContentPart{}, err
 		}
@@ -612,50 +665,96 @@ func convertFileContent(part provider.ContentPart, providerName string) (chatCon
 			File: &filePart{Filename: &filename, FileData: "data:application/pdf;base64," + data},
 		}, nil
 	case "text":
-		text, err := textFileContent(part.Data)
+		text, err := textFileContent(part.Data, role)
 		if err != nil {
 			return chatContentPart{}, err
 		}
-		return chatContentPart{Type: "text", Text: text}, nil
+		return chatContentPart{Type: "text", Text: &text}, nil
 	default:
 		return chatContentPart{}, fmt.Errorf("openai: unsupported file media type %q", part.MediaType)
 	}
-}
-
-func topLevelMediaType(value string) string {
-	mt := mediaType(value)
-	before, _, _ := strings.Cut(mt, "/")
-	return before
 }
 
 func normalizeDataURLFilePart(part provider.ContentPart) (provider.ContentPart, error) {
 	if part.Data == nil {
 		return part, nil
 	}
-	rawURL := strings.TrimSpace(part.Data.URL)
-	if !strings.HasPrefix(strings.ToLower(rawURL), "data:") {
+	rawURL := strings.TrimLeftFunc(part.Data.URL, unicode.IsSpace)
+	if !dataurl.HasScheme(rawURL) {
 		return part, nil
 	}
-	mediaType, base64Content, ok := splitDataURL(rawURL)
-	if !ok || mediaType == "" || base64Content == "" {
+
+	parsed, ok := dataurl.Parse(rawURL)
+	mediaHeader, _, _ := strings.Cut(parsed.MediaHeader, ";")
+	legacyPayload := strings.TrimRightFunc(parsed.Payload, unicode.IsSpace)
+	if !ok || mediaHeader == "" || legacyPayload == "" {
 		return provider.ContentPart{}, fmt.Errorf("openai: invalid data URL in file part")
 	}
-	part.MediaType = mediaType
-	part.Data = &provider.DataContent{Base64: base64Content}
-	return part, nil
+	part.MediaType = mediaHeader
+
+	mt := mediaType(mediaHeader)
+	topLevel, _, _ := strings.Cut(mt, "/")
+	if topLevel == "image" {
+		if !isFullMediaType(mt) {
+			payload := parsed.Payload
+			marked := parsed.IsBase64()
+			if marked {
+				payload = legacyPayload
+			}
+			if mediatype.DetectTextPrefix(topLevel, marked, func(limit int) (string, bool) {
+				return unescapePayloadPrefix(payload, limit)
+			}) == "" {
+				return provider.ContentPart{}, undetectedFileMediaType(mediaHeader)
+			}
+		}
+		return part, nil
+	}
+
+	data := provider.Base64DataContent(legacyPayload)
+	inline := part
+	inline.Data = &data
+	switch topLevel {
+	case "audio":
+		if isFullMediaType(mt) && audioFormat(mt) == "" {
+			return inline, nil
+		}
+	case "application":
+		if isFullMediaType(mt) && mt != "application/pdf" {
+			return inline, nil
+		}
+	case "text":
+	default:
+		return part, nil
+	}
+
+	if parsed.IsBase64() {
+		if payload, err := url.PathUnescape(legacyPayload); err == nil {
+			data = provider.Base64DataContent(payload)
+		}
+	} else {
+		payload, err := url.PathUnescape(parsed.Payload)
+		if err != nil {
+			return provider.ContentPart{}, fmt.Errorf("openai: invalid data URL in file part: %w", err)
+		}
+		data = provider.BytesDataContent([]byte(payload))
+	}
+	return inline, nil
 }
 
-func splitDataURL(value string) (mediaType string, base64Content string, ok bool) {
-	header, content, found := strings.Cut(value, ",")
-	if !found {
-		return "", "", false
+func unescapePayloadPrefix(payload string, limit int) (string, bool) {
+	end := 0
+	for n := 0; n < limit && end < len(payload); n++ {
+		if payload[end] == '%' && len(payload)-end >= 3 {
+			end += 3
+		} else {
+			end++
+		}
 	}
-	prefix, mediaType, found := strings.Cut(header, ":")
-	if !found || strings.ToLower(prefix) != "data" {
-		return "", "", false
+	prefix, err := url.PathUnescape(payload[:end])
+	if err != nil {
+		return "", false
 	}
-	mediaType, _, _ = strings.Cut(mediaType, ";")
-	return mediaType, content, true
+	return prefix, end < len(payload)
 }
 
 func mediaType(value string) string {
@@ -666,31 +765,41 @@ func mediaType(value string) string {
 	return strings.ToLower(mt)
 }
 
-func resolveFullMediaType(part provider.ContentPart) (string, error) {
-	mt := mediaType(part.MediaType)
+func resolveFullMediaType(part provider.ContentPart, mt string, role provider.Role) (string, error) {
 	if isFullMediaType(mt) {
 		return mt, nil
 	}
 	if part.Data == nil || part.Data.IsURL() {
 		return "", fmt.Errorf("openai: file of media type %q must specify subtype since it is not passed as inline bytes", part.MediaType)
 	}
-	if detected := detectMediaType(part.Data, topLevelMediaType(part.MediaType)); detected != "" {
-		return detected, nil
+	topLevel, _, _ := strings.Cut(mt, "/")
+	var detected string
+	if role == provider.RoleTool {
+		var err error
+		detected, err = sniffToolMediaType(part.Data, topLevel)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		detected = mediatype.Detect(part.Data.Bytes, part.Data.Base64, topLevel)
 	}
-	return "", fmt.Errorf("openai: file of media type %q must specify subtype since it could not be auto-detected", part.MediaType)
+	if detected == "" {
+		return "", undetectedFileMediaType(part.MediaType)
+	}
+	return detected, nil
+}
+
+func undetectedFileMediaType(mediaType string) error {
+	return fmt.Errorf("openai: file of media type %q must specify subtype since it could not be auto-detected", mediaType)
 }
 
 func isFullMediaType(value string) bool {
-	_, subtype, ok := strings.Cut(mediaType(value), "/")
+	_, subtype, ok := strings.Cut(value, "/")
 	return ok && subtype != "" && subtype != "*"
 }
 
-func detectMediaType(data *provider.DataContent, topLevel string) string {
-	return mediatype.Detect(data.Bytes, data.Base64, topLevel)
-}
-
 func audioFormat(value string) string {
-	switch mediaType(value) {
+	switch value {
 	case "audio/wav":
 		return "wav"
 	case "audio/mp3", "audio/mpeg":
@@ -722,8 +831,13 @@ func base64Data(data *provider.DataContent) (string, error) {
 	}
 }
 
-func textFileContent(data *provider.DataContent) (string, error) {
+func textFileContent(data *provider.DataContent, role provider.Role) (string, error) {
+	if role == provider.RoleTool && data.IsData() {
+		return decodeToolTextFile(data)
+	}
 	switch {
+	case data.IsText():
+		return data.Text, nil
 	case data.IsURL():
 		return data.URL, nil
 	case data.Bytes != nil:
@@ -739,7 +853,7 @@ func textFileContent(data *provider.DataContent) (string, error) {
 	}
 }
 
-func toolResultOutputString(output *provider.ToolResultOutput) (string, error) {
+func convertToolResultOutput(output *provider.ToolResultOutput, providerName string, multipart bool) (any, error) {
 	if output == nil {
 		return "null", nil
 	}
@@ -757,6 +871,9 @@ func toolResultOutputString(output *provider.ToolResultOutput) (string, error) {
 		}
 		return string(output.JSON), nil
 	case provider.ToolOutputContent:
+		if multipart {
+			return convertMultipartToolContent(output.Content, providerName)
+		}
 		b, err := json.Marshal(output.Content)
 		if err != nil {
 			return "", fmt.Errorf("openai: marshaling tool result content: %w", err)
@@ -765,6 +882,33 @@ func toolResultOutputString(output *provider.ToolResultOutput) (string, error) {
 	default:
 		return "", fmt.Errorf("openai: unsupported tool result output type %q", output.Type)
 	}
+}
+
+func convertMultipartToolContent(parts []provider.ToolResultContentValue, providerName string) ([]chatContentPart, error) {
+	content := make([]chatContentPart, 0, len(parts))
+	for i, part := range parts {
+		var converted chatContentPart
+		switch part.Type {
+		case provider.ToolContentText:
+			converted = chatContentPart{Type: "text", Text: new(part.Text)}
+		case provider.ToolContentFile, provider.ToolContentFileData, provider.ToolContentFileURL, provider.ToolContentFileReference:
+			file := provider.ContentPart{Data: part.Data, MediaType: part.MediaType, Filename: part.Filename}
+			var err error
+			converted, err = convertFileContent(file, providerName, provider.RoleTool)
+			if err != nil {
+				return nil, fmt.Errorf("openai: tool content part %d: %w", i, err)
+			}
+		default:
+			return nil, fmt.Errorf("openai: unsupported tool content part %q at index %d", part.Type, i)
+		}
+		extra, err := openAICompatibleMetadata(part.ProviderOptions)
+		if err != nil {
+			return nil, err
+		}
+		converted.ExtraFields = extra
+		content = append(content, converted)
+	}
+	return content, nil
 }
 
 func prepareTools(tools []provider.Tool, choice *provider.ToolChoice) ([]chatTool, any, []provider.Warning) {
@@ -868,14 +1012,13 @@ func (m *model) convertResponseFormat(format *provider.ResponseFormat, opts Open
 	}, nil
 }
 
-func reasoningEffort(reasoning provider.ReasoningEffort, opts OpenAIOptions) string {
-	if opts.ReasoningEffort != "" {
-		return opts.ReasoningEffort
-	}
-	switch reasoning {
-	case provider.ReasoningProviderDefault, provider.ReasoningNone:
-		return ""
+func resolvedReasoningEffort(reasoning provider.ReasoningEffort, opts OpenAIOptions) (any, bool) {
+	switch opts.ReasoningEffort.kind {
+	case effortNull:
+		return nil, true
+	case effortString:
+		return opts.ReasoningEffort.text, true
 	default:
-		return string(reasoning)
+		return string(reasoning), reasoning != provider.ReasoningProviderDefault
 	}
 }

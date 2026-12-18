@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,8 +13,8 @@ import (
 	"time"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/responses"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -131,6 +132,45 @@ func TestDoStream_RawInitialError(t *testing.T) {
 	var apiErr *provider.APICallError
 	require.ErrorAs(t, err, &apiErr)
 	assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+	assert.False(t, apiErr.IsRetryable)
+}
+
+func TestOpenAIStreamRawError_QuotaMatching(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, code string
+		status          int
+		override        bool
+	}{
+		{name: "preserve explicit status", raw: `{"type":"error","error":{"code":503,"type":"insufficient_quota","message":"busy"}}`, code: `503`, status: 503, override: true},
+		{name: "string status", raw: `{"type":"error","code":"503","message":"busy"}`, code: `"503"`, status: 503},
+		{name: "large numeric code", raw: `{"type":"error","code":9007199254740993,"message":"busy"}`, code: `9007199254740993`, status: 500},
+		{name: "code suffix", raw: `{"type":"error","code":"insufficient_quota_pending","message":"busy"}`, code: `"insufficient_quota_pending"`},
+		{name: "code casing", raw: `{"type":"error","code":"INSUFFICIENT_QUOTA","message":"busy"}`, code: `"INSUFFICIENT_QUOTA"`},
+		{name: "unrecognized nested response.failed type", raw: `{"type":"response.failed","response":{"error":{"code":429,"type":"insufficient_quota","message":"busy"}}}`, code: `429`},
+		{name: "message only", raw: `{"type":"error","code":"rate_limit_exceeded","message":"busy: insufficient_quota field unavailable"}`, code: `"rate_limit_exceeded"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := openAIStreamRawError([]byte(tc.raw), "error", responses.ResponseNewParams{}, nil)
+			require.NotNil(t, err)
+			status := tc.status
+			if status == 0 {
+				status = http.StatusTooManyRequests
+			}
+			assert.Equal(t, status, err.StatusCode)
+			assert.Equal(t, !tc.override, err.IsRetryable)
+			assert.Contains(t, err.Message, "busy")
+			assert.Equal(t, tc.raw, err.ResponseBody)
+			assert.Equal(t, tc.raw, string(err.Data))
+			assert.Nil(t, err.Stream)
+			eventType := unmarshalEvent(t, tc.raw).Type
+			details, detailErr := normalizedOpenAIStreamError(json.RawMessage(tc.raw), eventType)
+			require.NoError(t, detailErr)
+			require.NotNil(t, details)
+			assert.Equal(t, json.RawMessage(tc.code), details.Code)
+			assert.Equal(t, status, details.StatusCode)
+			assert.Equal(t, !tc.override, details.IsRetryable)
+		})
+	}
 }
 
 func TestPreflightResponseStream(t *testing.T) {
@@ -175,7 +215,7 @@ func TestPreflightResponseStream(t *testing.T) {
 		var apiErr *provider.APICallError
 		require.True(t, errors.As(err, &apiErr))
 		assert.Equal(t, 429, apiErr.StatusCode)
-		assert.True(t, apiErr.IsRetryable)
+		assert.False(t, apiErr.IsRetryable)
 		assert.JSONEq(t, `{"type":"error","sequence_number":2,"message":"quota exhausted","code":"insufficient_quota"}`, apiErr.ResponseBody)
 		assert.NotEmpty(t, apiErr.RequestBodyValues)
 	})
@@ -198,7 +238,7 @@ func TestPreflightResponseStream(t *testing.T) {
 		parts := make(chan provider.StreamPart, 8)
 		go func() {
 			defer close(parts)
-			consumeStream(context.Background(), items, buffered, parts, nil, buildResult{}, requestBody, nil, seqIDGen(), "openai")
+			consumeStream(context.Background(), items, buffered, parts, nil, buildResult{}, requestBody, nil, seqIDGen(), "openai", nil)
 		}()
 		var got []provider.StreamPart
 		for part := range parts {

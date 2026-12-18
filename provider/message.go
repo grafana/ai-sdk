@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -38,7 +37,6 @@ type Message struct {
 // system message's content is emitted as a plain JSON string (the concatenation
 // of its text parts), matching `LanguageModelV4Message` where system content is
 // a `string`. All other roles emit content as the canonical part array.
-// Decoding remains tolerant of both shapes (see [Message.UnmarshalJSON]).
 func (m Message) MarshalJSON() ([]byte, error) {
 	type alias Message
 	if m.Role != RoleSystem {
@@ -57,17 +55,8 @@ func (m Message) MarshalJSON() ([]byte, error) {
 	}{Role: m.Role, Content: sb.String(), ProviderOptions: m.ProviderOptions})
 }
 
-// UnmarshalJSON decodes a [Message] from either the legacy Go JSON form or the
-// upstream Vercel AI SDK LanguageModelV4 shape where a system message's content
-// is a bare JSON string (`{"role":"system","content":"..."}`). A string
-// content is wrapped into a single [ContentPartTypeText] part so the in-memory
-// representation is uniform. Marshaling emits the upstream string form for
-// system messages.
-//
-// String content is accepted only for the system role, matching the upstream
-// dialect (`LanguageModelV4Message` types system content as `string` and all
-// other roles as content arrays). A string content on any other role fails
-// closed rather than silently widening the accepted input.
+// UnmarshalJSON decodes the LanguageModelV4 message shape. System content is
+// a string on the wire and a text part in memory.
 func (m *Message) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		Role            Role            `json:"role"`
@@ -81,28 +70,20 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 	m.ProviderOptions = raw.ProviderOptions
 	m.Content = nil
 
-	trimmed := bytes.TrimSpace(raw.Content)
-	if len(trimmed) == 0 || string(trimmed) == "null" {
+	if len(raw.Content) == 0 {
 		return nil
 	}
-	// Upstream system messages carry content as a JSON string.
-	if trimmed[0] == '"' {
-		if raw.Role != RoleSystem {
-			return fmt.Errorf("provider: string message content is only valid for the system role, got role %q", raw.Role)
+	if raw.Role == RoleSystem {
+		var content *string
+		if err := json.Unmarshal(raw.Content, &content); err != nil {
+			return fmt.Errorf("provider: decoding system message content: %w", err)
 		}
-		var s string
-		if err := json.Unmarshal(trimmed, &s); err != nil {
-			return err
+		if content != nil {
+			m.Content = []ContentPart{TextPart(*content)}
 		}
-		m.Content = []ContentPart{{Type: ContentPartTypeText, Text: s}}
 		return nil
 	}
-	var parts []ContentPart
-	if err := json.Unmarshal(trimmed, &parts); err != nil {
-		return err
-	}
-	m.Content = parts
-	return nil
+	return json.Unmarshal(raw.Content, &m.Content)
 }
 
 // NewSystemMessage creates a system-role [Message] containing a single

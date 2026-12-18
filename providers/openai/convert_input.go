@@ -4,7 +4,7 @@ import (
 	"slices"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 )
 
 // convertInput converts the prompt messages into the Responses input item
@@ -77,7 +77,7 @@ func convertInput(prompt []provider.Message, systemMode string, popts OpenAIResp
 		}
 	}
 
-	return input, warnings, nil
+	return input, ctx.additionalTools.appendDroppedWarning(warnings), nil
 }
 
 var unstoredReasoningWithoutEncryptedContentWarning = provider.Warning{

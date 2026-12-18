@@ -3,11 +3,12 @@ package openai
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/packages/param"
-	"github.com/openai/openai-go/v3/responses"
-	"github.com/openai/openai-go/v3/shared"
+	"github.com/openai/openai-go/v4/packages/param"
+	"github.com/openai/openai-go/v4/responses"
+	"github.com/openai/openai-go/v4/shared"
 )
 
 // buildResult threads conversion metadata from buildParams out to the response
@@ -44,6 +45,7 @@ func buildParamsForProvider(modelID string, opts provider.CallOptions, providerO
 }
 
 func buildParamsWithConfig(modelID string, opts provider.CallOptions, providerOptionsName string, webSearchSourcesIncludeSupported bool, defaultReasoningSummary string) (responses.ResponseNewParams, []provider.Warning, buildResult, error) {
+	// The legacy Azure fallback for call options must not change the model identity used by function tools.
 	toolOptionsName := providerOptionsName
 	if toolOptionsName == "" {
 		toolOptionsName = providerName
@@ -99,17 +101,12 @@ func buildParamsWithConfig(modelID string, opts provider.CallOptions, providerOp
 		Model: shared.ResponsesModel(modelID),
 	}
 
-	resolvedEffort := popts.ReasoningEffort
-	if resolvedEffort == "" && opts.Reasoning != provider.ReasoningProviderDefault {
-		resolvedEffort = string(opts.Reasoning)
-	}
-	if reason := unsupportedReasoningEffortReason(modelID, caps, resolvedEffort); reason != "" {
-		warnings = append(warnings, provider.Warning{Type: provider.WarnUnsupported, Feature: "reasoningEffort", Details: reason})
-		resolvedEffort = ""
-	}
+	resolvedEffort, effortWarnings := resolveReasoningEffort(popts.ReasoningEffort, opts.Reasoning, caps.supportedReasoningEfforts)
+	warnings = append(warnings, effortWarnings...)
 
 	// Input conversion.
 	inputCtx := newInputConversionContext(opts.Tools, br.toolNameMapping, store, poptsName, toolOptionsName, popts.Conversation != "", popts.PreviousResponseID != "")
+	inputCtx.additionalTools = newAdditionalToolResolver(opts.Tools, toolOptionsName, popts.AllowedTools, br.toolNameMapping)
 	inputCtx.isReasoningModel = isReasoning
 	inputCtx.configurationUpdateUnsupportedReason = configurationUpdateUnsupportedReason(caps, popts)
 	input, inputWarnings, err := convertInput(opts.Prompt, systemMode, popts, inputCtx)
@@ -128,7 +125,7 @@ func buildParamsWithConfig(modelID string, opts provider.CallOptions, providerOp
 	body.Input = responses.ResponseNewParamsInputUnion{OfInputItemList: input}
 
 	restrictSampling := isReasoning && (effectiveReasoningEffort(input, resolvedEffort) != "none" || !caps.supportsNonReasoningParameters)
-	restrictLogprobs := restrictSampling && caps.supportedReasoningEfforts != nil
+	restrictLogprobs := restrictSampling && caps.logprobsRequireNonReasoning
 
 	// Scalar params + unsupported-param warnings.
 	warnings = append(warnings, applyScalarParams(&body, opts, restrictSampling)...)
@@ -154,6 +151,49 @@ func buildParamsWithConfig(modelID string, opts provider.CallOptions, providerOp
 	warnings = append(warnings, applyIncludeAndReasoning(&body, popts, resolvedEffort, isReasoning, restrictLogprobs, store, webSearchSourcesIncludeSupported, defaultReasoningSummary, &br)...)
 
 	return body, warnings, br, nil
+}
+
+var positiveReasoningLevels = [...]string{
+	string(provider.ReasoningMinimal), string(provider.ReasoningLow), string(provider.ReasoningMedium),
+	string(provider.ReasoningHigh), string(provider.ReasoningXHigh), string(provider.ReasoningMax),
+}
+
+func resolveReasoningEffort(override string, reasoning provider.ReasoningEffort, supported []string) (string, []provider.Warning) {
+	if override != "" {
+		return override, nil
+	}
+	effort := string(reasoning)
+	if reasoning == provider.ReasoningProviderDefault || supported == nil || slices.Contains(supported, effort) {
+		return effort, nil
+	}
+
+	levels := positiveReasoningLevels[:]
+	index := slices.Index(levels, effort)
+	var mapped string
+	for _, candidate := range slices.Backward(levels[:max(index, 0)]) {
+		if slices.Contains(supported, candidate) {
+			mapped = candidate
+			break
+		}
+	}
+	if mapped == "" {
+		for _, candidate := range levels[index+1:] {
+			if slices.Contains(supported, candidate) {
+				mapped = candidate
+				break
+			}
+		}
+	}
+	if mapped == "" {
+		return "", []provider.Warning{{
+			Type: provider.WarnUnsupported, Feature: "reasoning",
+			Details: fmt.Sprintf("reasoning %q is not supported by this model.", reasoning),
+		}}
+	}
+	return mapped, []provider.Warning{{
+		Type: provider.WarnCompatibility, Feature: "reasoning",
+		Details: fmt.Sprintf("reasoning %q is not directly supported by this model. mapped to effort %q.", reasoning, mapped),
+	}}
 }
 
 func approvalRequestToolCallIDMapping(prompt []provider.Message, providerOptionsName string) map[string]string {

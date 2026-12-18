@@ -44,10 +44,9 @@ func (e *GatewayError) Error() string { return "grafana: " + e.Message }
 func (e *GatewayError) Unwrap() error { return e.cause }
 
 type wireError struct {
-	Message *string              `json:"message"`
-	Type    GatewayErrorCategory `json:"type"`
-	Code    string               `json:"code"`
-	Param   json.RawMessage      `json:"param"`
+	Message *string               `json:"message"`
+	Type    *GatewayErrorCategory `json:"type"`
+	Code    *string               `json:"code"`
 }
 
 func readGatewayError(ctx context.Context, resp *http.Response, limit int64) error {
@@ -56,26 +55,41 @@ func readGatewayError(ctx context.Context, resp *http.Response, limit int64) err
 		return protocolError("grafana: invalid Gateway error response", resp.StatusCode, err)
 	}
 	var envelope struct {
-		Error wireError `json:"error"`
+		Error *wireError `json:"error"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return protocolError("grafana: invalid Gateway error envelope", resp.StatusCode, err)
 	}
-	return mapGatewayError(&envelope.Error, resp.StatusCode, string(body), body)
+	var grafana struct {
+		Error   json.RawMessage `json:"error"`
+		Message string          `json:"message"`
+	}
+	// body already decoded into envelope, so an error here only means a non-string message, left empty.
+	_ = json.Unmarshal(body, &grafana)
+	if grafana.Error == nil {
+		message := "grafana: error from Grafana, not the Gateway"
+		if validPublicText(grafana.Message) {
+			message += ": " + grafana.Message
+		}
+		apiErr := protocolError(message, resp.StatusCode, nil)
+		apiErr.ResponseBody = string(body)
+		return apiErr
+	}
+	return mapGatewayError(envelope.Error, resp.StatusCode, string(body), body)
 }
 
 const statusLessStreamErrorCode = "provider_error"
 
 func (value *wireError) validPublicFields() bool {
-	return value.Message != nil && validPublicText(*value.Message) && string(value.Param) == "null"
+	return value != nil && value.Type != nil && value.Code != nil && value.Message != nil && validPublicText(*value.Message)
 }
 
 func mapGatewayError(value *wireError, status int, responseBody string, data json.RawMessage) error {
-	if !value.validPublicFields() || !registeredError(value.Type, value.Code, status) {
+	if !value.validPublicFields() || !registeredError(*value.Type, *value.Code, status) {
 		return protocolError("grafana: invalid Gateway error fields", status, nil)
 	}
 	cause := provider.NewAPICallError(provider.APICallErrorOptions{Message: *value.Message, StatusCode: status, ResponseBody: responseBody, Data: data})
-	return &GatewayError{Category: value.Type, Code: value.Code, Message: *value.Message, StatusCode: status, IsRetryable: cause.IsRetryable, cause: cause}
+	return &GatewayError{Category: *value.Type, Code: *value.Code, Message: *value.Message, StatusCode: status, IsRetryable: cause.IsRetryable, cause: cause}
 }
 
 type wireStreamError struct {
@@ -87,12 +101,15 @@ type wireStreamError struct {
 
 func decodeStreamError(data []byte) (*provider.APICallError, error) {
 	var envelope struct {
-		Error wireStreamError `json:"error"`
+		Error *wireStreamError `json:"error"`
 	}
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return nil, err
 	}
 	value := envelope.Error
+	if value == nil {
+		return nil, protocolError("grafana: missing stream error", 0, nil)
+	}
 	status := 0
 	if value.StatusCode != nil {
 		status = *value.StatusCode
@@ -101,7 +118,7 @@ func decodeStreamError(data []byte) (*provider.APICallError, error) {
 		return nil, protocolError("grafana: missing stream error retryability", status, nil)
 	}
 	if value.StatusCode == nil {
-		return decodeStatusLessStreamError(&value)
+		return decodeStatusLessStreamError(value)
 	}
 	gateway, ok := mapGatewayError(&value.wireError, status, "", value.Data).(*GatewayError)
 	if !ok || gateway.IsRetryable != *value.Retryable {
@@ -111,7 +128,7 @@ func decodeStreamError(data []byte) (*provider.APICallError, error) {
 }
 
 func decodeStatusLessStreamError(value *wireStreamError) (*provider.APICallError, error) {
-	if !value.validPublicFields() || value.Type != GatewayInternalServer || value.Code != statusLessStreamErrorCode || *value.Retryable {
+	if !value.validPublicFields() || *value.Type != GatewayInternalServer || *value.Code != statusLessStreamErrorCode || *value.Retryable {
 		return nil, protocolError("grafana: invalid stream error fields", 0, nil)
 	}
 	retryable := false
@@ -133,7 +150,7 @@ func registeredError(category GatewayErrorCategory, code string, status int) boo
 	case GatewayFailedDependency:
 		return status == 424 && code == "failed_dependency"
 	case GatewayInternalServer:
-		return status == 500 && code == "internal_error" || status == 502 && code == "upstream_error" || status == 503 && code == "overloaded" || status == 504 && code == "timeout" || status == 499 && code == "canceled"
+		return status == 500 && code == "internal_error" || status == 502 && code == "upstream_error" || status == 503 && code == "overloaded" || status == 503 && code == "unavailable" || status == 504 && code == "timeout" || status == 499 && code == "canceled"
 	}
 	return false
 }

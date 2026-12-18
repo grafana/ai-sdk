@@ -98,6 +98,10 @@ func TestStreamingSegments_UpstreamFixtureReplay(t *testing.T) {
 		{path: "anthropic/upstream/tool-search-deferred-regex", adjust: dropFalseIsError},
 		{path: "openai/upstream/reasoning-encrypted-content"},
 		{path: "openai/upstream/shell"},
+		{path: "bedrock/upstream/json-tool-with-preamble"},
+		{path: "bedrock/upstream/json-tool-with-multiple-preamble-blocks"},
+		{path: "bedrock/upstream/json-with-tool"},
+		{path: "bedrock/upstream/json-with-tools"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			parts, expected := readUpstreamProviderParts(t, tc.path)

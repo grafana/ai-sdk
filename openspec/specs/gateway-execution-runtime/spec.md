@@ -17,15 +17,20 @@ Every Gateway API adapter SHALL execute language-model requests through the shar
 - **THEN** neither SHALL require changes to the runtime, the selector or the other adapter
 
 ### Requirement: Runtime construction and limits
-Runtime construction SHALL require a non-nil selector and positive stream idle and drain durations, and SHALL fail otherwise. Production SHALL use fixed defaults of 30 seconds idle and 1 second drain, which SHALL NOT be operator settings. The runtime SHALL NOT take a total duration or any request, response, frame or part-count limit.
+Runtime construction SHALL require a non-nil selector and positive stream idle and drain durations, and SHALL fail otherwise. Production SHALL use fixed defaults of 30 seconds idle and 1 second drain, which SHALL NOT be operator settings. The runtime SHALL accept a total inference budget. It SHALL NOT accept request, response, frame or part-count limits.
 
 #### Scenario: Invalid construction
-- **WHEN** the selector is nil or a duration is zero or negative
+- **WHEN** the selector is nil, stream idle or drain time is non-positive, or the budget is negative
 - **THEN** construction SHALL fail before any request is served
 
 #### Scenario: Settings do not construct a handler
 - **WHEN** the plugin validates its settings
 - **THEN** validation SHALL NOT construct a runtime or an adapter, and no setting SHALL change the idle or drain duration
+
+#### Scenario: Production and test budgets
+- **WHEN** the Gateway constructs its production runtime
+- **THEN** it SHALL supply the positive configured inference budget
+- **AND** a test runtime with a zero budget SHALL use only the incoming deadline without adding one
 
 ### Requirement: Call-level host controls
 At the start of a call, the runtime SHALL remove the call-level `gateway` provider-option namespace from the mapped options and pass its raw JSON to the selector, so it never reaches native models, middleware or telemetry. The runtime SHALL NOT reserve any other namespace, or `gateway` at any other scope.
@@ -133,11 +138,15 @@ Closing a stream SHALL cancel the model context and start one asynchronous drain
 - **THEN** no second drain SHALL start
 
 ### Requirement: Closed failure classification
-The runtime SHALL classify every failure into one closed category: invalid request, BYOK credentials, BYOK selector, unsupported gateway control, model not found, permission, rate limit, overload, failed dependency, upstream, provider stream, timeout, cancellation or internal. Invalid request MAY carry a closed reason: reserved provider options, protected call header, routing controls, no candidates or attempt bound. Model not found MAY carry the fallback-model reason.
+Every failure SHALL be classified into one closed category: invalid request, BYOK credentials, BYOK selector, unsupported gateway control, catalog configuration, model not found, permission, rate limit, overload, failed dependency, upstream, provider stream, timeout, cancellation, unavailable or internal. Invalid request MAY carry a reason: reserved provider options, protected call header, routing controls, no candidates or attempt bound. Model not found MAY carry the fallback-model reason.
 
 #### Scenario: Selection errors
 - **WHEN** selection fails with account access denied, invalid BYOK credentials, an invalid BYOK selector, an unsupported gateway control, reserved provider options or an unknown model
 - **THEN** the category SHALL be permission, BYOK credentials, BYOK selector, unsupported gateway control, invalid request with the reserved reason, or model not found respectively, and any other error SHALL be classified as a provider error
+
+#### Scenario: Stack-catalog configuration error
+- **WHEN** selection fails because a stored stack catalog fails its checks or a catalog provider has no decrypted key
+- **THEN** the category SHALL be catalog configuration with no reason, before the provider-error fallback
 
 #### Scenario: Routing selection errors
 - **WHEN** selection fails with malformed routing controls, a filter that excludes every candidate, a composed chain above the attempt bound or an unknown fallback model
@@ -157,7 +166,7 @@ The runtime SHALL classify every failure into one closed category: invalid reque
 
 #### Scenario: Adapter documents
 - **WHEN** ProviderWire encodes a failure
-- **THEN** it SHALL choose its fixed document from the category and reason alone, and every document other than the unsupported-gateway-control message, the new routing documents and the provider-stream document SHALL equal those written before this change
+- **THEN** it SHALL choose its fixed document from the category and reason alone, and every document other than the unsupported-gateway-control message, the new routing documents, the provider-stream document and the catalog configuration document SHALL equal those written before this change
 - **AND** provider stream SHALL use the fixed status-less stream document defined by providerwire-v4-streaming-runtime
 
 #### Scenario: Inconsistent tool history
@@ -168,8 +177,46 @@ The runtime SHALL classify every failure into one closed category: invalid reque
 - **WHEN** a stream wait or a unary call reports invalid output
 - **THEN** provider classification SHALL return internal
 
+#### Scenario: Extension outcomes
+- **WHEN** invocation, setup or an in-band stream error part carries an extension denial or an extension unavailable outcome, alone or wrapped in a status-less provider error
+- **THEN** provider, selection and stream-part classification SHALL return permission or unavailable respectively, before any other rule
+- **AND** no other error SHALL be classified as unavailable
+
+### Requirement: Aggregate chain-failure classification
+The runtime SHALL classify a chain failure that joins two or more attempt failures, or attempt failures with the call-level context error, as one failure: a call-level cancellation or expired deadline SHALL win; otherwise the newest attempt failure that is not a refusal SHALL decide by the single-error rules; only when every attempt refused SHALL it be invalid request. A refusal is an attempt failure that is invalid request through `ErrUnsupportedRequest` or `ErrUnsupportedFunctionality`.
+
+#### Scenario: Refusal next to a provider failure
+- **WHEN** a chain aggregate joins a refusal (`catalog.ErrUnsupportedRequest` or `provider.ErrUnsupportedFunctionality`) and a provider failure, in either order, such as a refusing primary and a fallback that returns 503, a 503 primary and a refusing fallback, or a refusing primary and a fallback that returns 429, and the aggregate carries no call-level cancellation or expired deadline
+- **THEN** the category SHALL be that of the provider failure (overload, overload and rate limit respectively), not invalid request
+
+#### Scenario: Most recent non-refusal failure decides
+- **WHEN** a chain aggregate joins several provider failures and refusals, or joins a refusal with an error that has no other category, and the aggregate carries no call-level cancellation or expired deadline
+- **THEN** the most recent attempt failure that is not a refusal SHALL decide the category through the single-error rules, so a refusal next to an unknown error, in either order, SHALL be internal
+- **AND** an earlier attempt-level timeout SHALL NOT outrank a newer 503
+
+#### Scenario: Call canceled after a refusal
+- **WHEN** a chain aggregate joins one or more attempt failures, including a refusal, with the call-level cancellation or expired deadline
+- **THEN** the category SHALL be cancellation or timeout respectively
+- **AND** the call-level context error SHALL be the last element of the top-level join and identical to the context cancellation or deadline error; an attempt failure that merely wraps one of them SHALL NOT count as call-level
+
+#### Scenario: Every attempt refused
+- **WHEN** every attempt in a chain aggregate is a refusal, through either error, and the aggregate carries no call-level cancellation or expired deadline
+- **THEN** the category SHALL be invalid request
+
+#### Scenario: Single refusal
+- **WHEN** a failure is a single refusal, not joined with another attempt failure or a call-level context error
+- **THEN** the category SHALL remain invalid request
+
+#### Scenario: Every Gateway chain
+- **WHEN** configured fallback, routed or BYOK chains of any provider fail with an aggregate
+- **THEN** the aggregate rule SHALL apply to each of them, through every adapter that classifies provider errors
+
+#### Scenario: API error wrapping the unsupported-functionality error
+- **WHEN** an attempt failure is an API call error or transport error that wraps the unsupported-functionality error
+- **THEN** it SHALL NOT count as a refusal and SHALL keep its API call or transport category
+
 ### Requirement: Request-local attempt capture
-Every selection SHALL get its own attempt capture, scoped to the call's context. Attempts observed after the capture is sealed SHALL be ignored. Configured and BYOK selections SHALL carry the attempt expected at each chain position, with its destination and the requested ID or `models` entry it belongs to, and SHALL publish an overview checked against them. Selections with no attribution SHALL NOT publish an overview.
+Every selection SHALL get its own attempt capture, scoped to the call's context. Attempts observed after the capture is sealed SHALL be ignored. Configured and BYOK selections SHALL carry the attempt expected at each chain position, with its destination and the requested ID or `models` entry it belongs to, and SHALL publish an overview checked against them. The served model SHALL be recorded as gateway-execution-overview defines. Selections with no attribution SHALL NOT publish an overview.
 
 #### Scenario: Concurrent calls are isolated
 - **WHEN** two calls run concurrently on one runtime with different fallback outcomes
@@ -191,6 +238,10 @@ Every selection SHALL get its own attempt capture, scoped to the call's context.
 - **WHEN** an attempt is observed after the call's outcome was decided
 - **THEN** it SHALL NOT appear in the overview
 
+#### Scenario: Served model after sealing
+- **WHEN** a selected stream emits an `anthropic.fallback` marker after its first part sealed the capture
+- **THEN** the overview SHALL carry that marker's served model on the selected attempt, and the attempts list and its check against the expected attempts SHALL be unchanged
+
 #### Scenario: Selection without attribution
 - **WHEN** a selector returns a valid selection with neither configured nor request-account attribution and its model reports fallback attempts
 - **THEN** the attempts SHALL be captured and sealed, and no overview SHALL appear in the response
@@ -199,16 +250,24 @@ Every selection SHALL get its own attempt capture, scoped to the call's context.
 - **WHEN** the test-only adapter and ProviderWire run the same BYOK fake-model scenarios
 - **THEN** both SHALL report the same attempt view, including omitted canonical identity
 
+#### Scenario: Test adapter sees the served model
+- **WHEN** the test-only adapter and ProviderWire run the same configured fake-model scenario whose output carries an `anthropic.fallback` marker
+- **THEN** both SHALL report the same attempt view, including `servedModelId`
+
 ### Requirement: Test-only adapter evidence
-Tests SHALL include a minimal HTTP adapter, not ProviderWire, built only on the runtime and the host contract, with its own response and host-error format. For identical fake models, it SHALL show the same deadline, cancellation, drain, classification, policy, attempt-view and invalid-output outcomes as ProviderWire, with invalid output at the same part. It SHALL NOT be shipped.
+Tests SHALL include a minimal HTTP adapter, not ProviderWire, built only on the runtime and the host contract, with its own response and host-error format. For identical fake models under the same stream validation policy, it SHALL show the same deadline, cancellation, drain, classification, policy, attempt-view and invalid-output outcomes as ProviderWire, with invalid output at the same part. It SHALL NOT be shipped.
 
 #### Scenario: Matching outcomes
-- **WHEN** the same fake model scenarios run through the test adapter and ProviderWire
+- **WHEN** the same fake model scenarios run through the test adapter and ProviderWire under the same stream validation policy
 - **THEN** both SHALL report the same category, reason, model-call count, drains and attempt view for every scenario
 
 #### Scenario: Invalid output at the same part
-- **WHEN** the same fake model emits a part that violates a stream lifecycle rule of any class, or returns a unary result that violates a unary rule
+- **WHEN** the same fake model emits a part that violates a stream lifecycle rule of any class under both policies, or returns a unary result that violates a unary rule
 - **THEN** the test adapter SHALL receive invalid output after as many accepted parts as the provider parts ProviderWire processed before its internal terminal error, or SHALL receive the unary invalid-output error
+
+#### Scenario: ProviderWire opt-in policies
+- **WHEN** a fake model emits a finish with unified reason `interrupted` while text is open, or a text start with an unused ID while another text block is open
+- **THEN** ProviderWire SHALL forward the output under its opt-in policies, and the test adapter, which uses the strict default policy, SHALL receive invalid output at the first part the strict policy rejects
 
 #### Scenario: Stream end through the test adapter
 - **WHEN** the fake model closes after a finish, closes after a later response-metadata, or stalls after a finish until the request is canceled
@@ -344,23 +403,35 @@ As the first step of a call, before host policy, the context check and selection
 - **THEN** it SHALL write the same fixed 400 invalid-request document as before this change
 
 ### Requirement: Shared stream output validation
-The runtime SHALL validate each provider part before an adapter receives it. The rules are: the start position, response segments, text and reasoning IDs, the tool input, call, preview, result and approval phases (including calls seeded from history), finish preconditions and a registered finish reason. A violation SHALL end the stream with the invalid-output outcome. The rules SHALL be those ProviderWire enforced before this change, including response segments.
+The runtime SHALL validate each provider part before an adapter receives it. The rules are: the start position, response segments, text and reasoning IDs, the tool input, call, preview, result and approval phases (including calls seeded from history), finish preconditions and a registered finish reason. A violation SHALL end the stream with the invalid-output outcome. Each adapter SHALL retain its own representation checks and protocol mappings.
 
 #### Scenario: Start position
 - **WHEN** a `stream-start` part arrives after any other part
 - **THEN** the wait SHALL return invalid output, and a first `stream-start` SHALL be accepted
 
 #### Scenario: Response segments
-- **WHEN** a `response-metadata` or `finish` part arrives while text, reasoning or tool input is open or a preview is pending, in the stream or in history
+- **WHEN** a `response-metadata` or a non-interrupted `finish` arrives while text, reasoning or tool input is open, or any `response-metadata` or `finish` arrives while a tool preview is pending, in the stream or in history
 - **THEN** the wait SHALL return invalid output, while an accepted `response-metadata` SHALL open a new segment, at the start of the stream, after content or after a `finish`
+
+#### Scenario: Interrupted finish with open blocks
+- **WHEN** a finish with unified reason `interrupted` meets all finish preconditions other than having open text, reasoning or tool-input blocks
+- **THEN** ProviderWire SHALL receive it unchanged; the runtime SHALL end the segment and discard active text and reasoning state without synthesizing any parts
+- **AND** every open tool input SHALL be abandoned, with its ID still reserved for the whole stream; it SHALL NOT resume or yield a tool call in a later segment
+- **AND** extension validation SHALL use the same policy as the adapter for inspection and observation: ProviderWire SHALL receive the interruption unless a response inspector denies it, and native adapter streams SHALL get the invalid-output outcome without passing that finish to a response inspector
 
 #### Scenario: Parts after a finish
 - **WHEN** a part other than `response-metadata`, raw or provider error arrives after an accepted `finish`, including a second `finish`
 - **THEN** the wait SHALL return invalid output
 
 #### Scenario: Text and reasoning IDs
-- **WHEN** a text start has an empty ID, overlaps an active text or reuses an ID within its segment, a text delta or end names an inactive ID, a reasoning start has an empty ID or reuses one within its segment, or a reasoning delta or end names an inactive ID
+- **WHEN** a text start has an empty ID, overlaps an active text (unless the call accepts superseded text) or reuses an ID within its segment, a text delta or end names an inactive ID, a reasoning start has an empty ID or reuses one within its segment, or a reasoning delta or end names an inactive ID
 - **THEN** the wait SHALL return invalid output, while concurrent reasoning blocks with distinct IDs, and text or reasoning IDs reused in a later segment, SHALL be accepted
+
+#### Scenario: Superseded text
+- **WHEN** ProviderWire opts into superseded text and a text start with an unused, nonempty ID arrives while another text block is open
+- **THEN** the part SHALL be accepted without synthesizing any part, the new block SHALL be the active text block, and the earlier ID SHALL stay reserved for its segment without accepting any later delta or end
+- **AND** a finish or response metadata SHALL still require the active block to have ended, and an interrupted finish SHALL still discard it
+- **AND** extension validation SHALL use the same policy as the adapter: ProviderWire SHALL receive the retired block unless a response inspector denies it, and native adapter streams SHALL get the invalid-output outcome at that text start
 
 #### Scenario: Tool phases
 - **WHEN** a tool part has an empty ID or a missing tool name, skips or repeats a phase, changes the tool name, reuses a tool ID in any segment, starts input for an ID seeded from history in any phase, carries a forbidden provider-executed, dynamic or preliminary flag, re-emits a history call without the provider-executed flag or a second time, or has an empty, invalid or `null` result
@@ -470,3 +541,40 @@ Adapters SHALL NOT own or evaluate output lifecycle rules; they SHALL act on the
 #### Scenario: Agreement at the same part
 - **WHEN** the runtime returns invalid output at a stream part, for any lifecycle rule class, or for a unary result
 - **THEN** ProviderWire SHALL write the same response as for a content rejection it owns at that part or result: the frames of the earlier parts and then one internal terminal error, or the 500 internal-error document, with the same execution metadata
+
+### Requirement: Model entry at the selected model
+The runtime SHALL record that a call entered its model only when the selected model itself is invoked, beneath every per-call layer composed around it. A call that a per-call layer ends before invoking the selected model SHALL record no entry, observe no attempt and synthesize none.
+
+#### Scenario: Denied before the model
+- **WHEN** a per-call layer refuses a single-candidate configured call before invoking the selected model
+- **THEN** the call's view SHALL have no attempt and no overview, and zero provider calls SHALL occur
+
+#### Scenario: No per-call layer
+- **WHEN** no composer is configured and a single-candidate configured call succeeds
+- **THEN** the view SHALL report the one selected attempt, as before this change
+
+### Requirement: Attempt view after an extension response refusal
+An extension denial or unavailable outcome returned after the selected model was entered SHALL leave the attempt view equal to the view of a successful call, because the provider attempt succeeded and only its output was refused.
+
+#### Scenario: Single candidate output denied
+- **WHEN** a single-candidate configured call's output is denied by a response inspector
+- **THEN** the call SHALL fail with the permission category, and its overview SHALL report the one selected attempt
+
+### Requirement: Call facts for composed layers
+The selection the runtime passes to its composer SHALL expose the call's requested model ID as sent, its canonical ID (empty for request accounts), a copy of its expected attempts, and its attempts so far, projected and redacted like its overview for a given outcome. That read SHALL NOT seal the capture and SHALL still see attempts observed before sealing. Attempts observed after sealing SHALL stay ignored.
+
+#### Scenario: Read after the adapter sealed
+- **WHEN** a fallback stream's adapter projects its overview at the first part and a composed layer reads the attempts when the stream ends
+- **THEN** the layer SHALL see the same failed and selected attempts as the overview
+
+#### Scenario: Read does not seal
+- **WHEN** a composed layer reads a unary call's attempts before the adapter projects its view
+- **THEN** the adapter's overview SHALL be unchanged, and a second view SHALL still project nothing
+
+#### Scenario: Read before entry
+- **WHEN** a composed layer refuses a call before invoking the selected model and reads the attempts
+- **THEN** it SHALL see none
+
+#### Scenario: Selection outside a composer
+- **WHEN** a selector's selection is read before the runtime selects it
+- **THEN** it SHALL report no requested ID and no attempts

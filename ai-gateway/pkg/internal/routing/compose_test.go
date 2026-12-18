@@ -3,6 +3,7 @@ package routing
 import (
 	"testing"
 
+	"github.com/grafana/ai-sdk/ai-gateway/catalog"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -75,6 +76,15 @@ func TestCompose(t *testing.T) {
 			only:   []string{"openai", "vertex"}, filter: true,
 			order: []string{"bedrock"},
 			want:  []Placement{{0, 0}},
+		},
+		{
+			name: "publisher distinguishes destinations without changing routing slug",
+			groups: []Group{
+				{Key: "a", Candidates: []Candidate{{Provider: "vertex", Destination: "same", Publisher: catalog.VertexPublisherAnthropic}}},
+				{Key: "b", Candidates: []Candidate{{Provider: "vertex", Destination: "same", Publisher: catalog.VertexPublisherAnthropic}, {Provider: "vertex", Destination: "same", Publisher: catalog.VertexPublisher("future-publisher")}, candidate("anthropic", "direct")}},
+			},
+			only: []string{"vertex"}, filter: true,
+			want: []Placement{{0, 0}, {1, 1}},
 		},
 		{
 			name: "repeated model is skipped",

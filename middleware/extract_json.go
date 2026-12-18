@@ -54,7 +54,8 @@ func ExtractJSON(opts ExtractJSONOptions) Middleware {
 				case provider.PartTextDelta:
 					if b := buffers[part.ID]; b != nil {
 						b.text.WriteString(part.Delta)
-						if b.phase == jsonTextPhaseBuffering {
+						if b.phase == jsonTextPhaseBuffering ||
+							(b.phase == jsonTextPhaseStreaming && trimJSONFenceSpace(part.Delta) == "") {
 							return
 						}
 						if b.phase == jsonTextPhasePrefix {
@@ -68,7 +69,6 @@ func ExtractJSON(opts ExtractJSONOptions) Middleware {
 									if prefix := jsonFencePrefixPattern.FindString(buffered); prefix != "" {
 										b.text.Reset()
 										b.text.WriteString(buffered[len(prefix):])
-										b.prefixStripped = true
 									}
 									b.phase = jsonTextPhaseStreaming
 									emit(b.start)
@@ -78,13 +78,14 @@ func ExtractJSON(opts ExtractJSONOptions) Middleware {
 								emit(b.start)
 							}
 						}
-						if b.phase == jsonTextPhaseStreaming && b.text.Len() > jsonSuffixBufferSize {
+						if b.phase == jsonTextPhaseStreaming {
 							buffered := b.text.String()
-							toStream := buffered[:len(buffered)-jsonSuffixBufferSize]
-							remaining := buffered[len(buffered)-jsonSuffixBufferSize:]
-							b.text.Reset()
-							b.text.WriteString(remaining)
-							emit(provider.StreamPart{Type: provider.PartTextDelta, ID: part.ID, Delta: toStream})
+							confirmed := beforePotentialJSONFenceSuffix(buffered)
+							if confirmed != "" {
+								b.text.Reset()
+								b.text.WriteString(buffered[len(confirmed):])
+								emit(provider.StreamPart{Type: provider.PartTextDelta, ID: part.ID, Delta: confirmed})
+							}
 						}
 					} else {
 						emit(part)
@@ -95,15 +96,11 @@ func ExtractJSON(opts ExtractJSONOptions) Middleware {
 							emit(b.start)
 						}
 						text := b.text.String()
-						switch {
-						case b.phase == jsonTextPhaseBuffering:
-							text = transform(text)
-						case b.prefixStripped:
+						switch b.phase {
+						case jsonTextPhaseStreaming:
 							text = stripJSONFenceSuffix(text)
-						case b.phase == jsonTextPhasePrefix:
-							text = transform(text)
 						default:
-							text = stripJSONFenceSuffix(text)
+							text = transform(text)
 						}
 						if text != "" {
 							emit(provider.StreamPart{Type: provider.PartTextDelta, ID: part.ID, Delta: text})
@@ -122,10 +119,9 @@ func ExtractJSON(opts ExtractJSONOptions) Middleware {
 }
 
 type jsonTextBuffer struct {
-	start          provider.StreamPart
-	phase          jsonTextPhase
-	text           strings.Builder
-	prefixStripped bool
+	start provider.StreamPart
+	phase jsonTextPhase
+	text  strings.Builder
 }
 
 type jsonTextPhase string
@@ -134,7 +130,6 @@ const (
 	jsonTextPhasePrefix    jsonTextPhase = "prefix"
 	jsonTextPhaseStreaming jsonTextPhase = "streaming"
 	jsonTextPhaseBuffering jsonTextPhase = "buffering"
-	jsonSuffixBufferSize                 = 12
 )
 
 var (
@@ -149,6 +144,30 @@ func stripJSONFences(text string) string {
 	return strings.TrimSpace(trimmed)
 }
 
+func beforePotentialJSONFenceSuffix(text string) string {
+	trimmed := trimJSONFenceSpace(text)
+	end := len(trimmed)
+	for ticks := 0; ticks < len("```") && end > 0 && trimmed[end-1] == '`'; ticks++ {
+		end--
+	}
+	if end < len(trimmed) {
+		return trimJSONFenceSpace(trimmed[:end])
+	}
+	return trimmed
+}
+
 func stripJSONFenceSuffix(text string) string {
-	return strings.TrimRight(jsonFenceSuffixPattern.ReplaceAllString(text, ""), " \t\r\n")
+	trimmed := trimJSONFenceSpace(text)
+	return trimJSONFenceSpace(strings.TrimSuffix(trimmed, "```"))
+}
+
+func trimJSONFenceSpace(text string) string {
+	return strings.TrimRightFunc(text, func(r rune) bool {
+		switch r {
+		case '\t', '\n', '\v', '\f', '\r', ' ', '\u00a0', '\u1680', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff':
+			return true
+		default:
+			return r >= '\u2000' && r <= '\u200a'
+		}
+	})
 }

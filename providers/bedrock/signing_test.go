@@ -145,6 +145,56 @@ func TestSignRequest_BearerTokenSkipsSigV4(t *testing.T) {
 	assert.Empty(t, req.Header.Get("X-Amz-Date"), "no SigV4 headers when bearer token is set")
 }
 
+func TestSignRequest_SigV4Only(t *testing.T) {
+	t.Setenv(bearerTokenEnv, "dummy-ambient-bearer")
+	var callbackCalls int
+	dynamic := WithBearerTokenFunc(func(context.Context) (string, error) {
+		callbackCalls++
+		return "  dummy-dynamic-bearer  ", nil
+	})
+	for _, tc := range []struct {
+		name          string
+		opts          []Option
+		wantBearer    string
+		wantCallbacks int
+	}{
+		{name: "ordinary ambient bearer", wantBearer: "dummy-ambient-bearer"},
+		{name: "ordinary explicit bearer", opts: []Option{WithBearerToken("dummy-explicit-bearer")}, wantBearer: "dummy-explicit-bearer"},
+		{name: "ambient ignored", opts: []Option{WithSigV4Only()}},
+		{name: "explicit ignored before mode", opts: []Option{WithBearerToken("dummy-explicit-bearer"), WithSigV4Only()}},
+		{name: "explicit ignored after mode", opts: []Option{WithSigV4Only(), WithBearerToken("dummy-explicit-bearer")}},
+		{name: "dynamic bearer preferred and trimmed", opts: []Option{dynamic}, wantBearer: "dummy-dynamic-bearer", wantCallbacks: 1},
+		{name: "dynamic ignored before mode", opts: []Option{dynamic, WithSigV4Only()}},
+		{name: "dynamic ignored after mode", opts: []Option{WithSigV4Only(), dynamic}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			callbackCalls = 0
+			opts := append([]Option{
+				WithRegion("us-east-2"),
+				WithCredentials(credentials.NewStaticCredentialsProvider("DUMMYACCESS", "dummy-secret", "dummy-session")),
+			}, tc.opts...)
+			m := newSigningTestModel(opts...)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://bedrock-runtime.us-east-2.amazonaws.com/model/test/converse", strings.NewReader("{}"))
+			require.NoError(t, err)
+			require.NoError(t, m.signRequest(t.Context(), req))
+			assert.Equal(t, tc.wantCallbacks, callbackCalls)
+			if tc.wantBearer != "" {
+				assert.Equal(t, "Bearer "+tc.wantBearer, req.Header.Get("Authorization"))
+				assert.Empty(t, req.Header.Get("X-Amz-Security-Token"))
+				return
+			}
+			assert.Contains(t, req.Header.Get("Authorization"), "Credential=DUMMYACCESS/")
+			assert.Contains(t, req.Header.Get("Authorization"), "/us-east-2/bedrock/aws4_request")
+			assert.Equal(t, "dummy-session", req.Header.Get("X-Amz-Security-Token"))
+		})
+	}
+	m := newSigningTestModel(WithSigV4Only(), WithCredentials(stubCredentialsProvider{err: errors.New("missing test credentials")}))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://bedrock-runtime.us-east-2.amazonaws.com/model/test/converse", strings.NewReader("{}"))
+	require.NoError(t, err)
+	require.Error(t, m.signRequest(t.Context(), req))
+	assert.Empty(t, req.Header.Get("Authorization"))
+}
+
 func TestSignRequest_GETIsUnsigned(t *testing.T) {
 	m := newSigningTestModel(
 		WithCredentials(credentials.NewStaticCredentialsProvider("AKID", "SECRET", "")),

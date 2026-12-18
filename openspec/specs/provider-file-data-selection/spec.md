@@ -20,19 +20,11 @@ The provider package SHALL expose constructors for bytes, base64, URL, provider-
 
 ### Requirement: Ambiguous file data fails closed
 
-Shared validation SHALL reject unselected data, conflicting arms or bytes/base64 forms and malformed references. References SHALL be string-value objects without reserved `type`; empty objects SHALL remain structurally valid. Explicit selection plus its payload SHALL count as one arm. Marshaling/native conversion SHALL NOT choose a populated field over conflicting selection. Supported unambiguous legacy forms SHALL remain decodable.
+Shared validation SHALL reject unselected data, conflicting arms or bytes/base64 forms and malformed references. References SHALL be string-value objects without reserved `type`; empty objects SHALL remain structurally valid. Explicit selection plus its payload SHALL count as one arm. Marshaling/native conversion SHALL NOT choose a populated field over conflicting selection. Local provider JSON decoding SHALL use the tagged union.
 
 #### Scenario: Selected empty text conflicts with a URL
 - **WHEN** a caller selects empty text and then adds a URL payload
 - **THEN** validation and marshaling SHALL fail, and direct provider calls SHALL issue zero external provider requests
-
-#### Scenario: Tagged decoding cannot erase conflicts
-- **WHEN** SDK JSON decoding receives `{"type":"text","text":"","url":""}`, another inactive arm with a null value, or a tagged payload combined with a legacy payload alias
-- **THEN** decoding SHALL fail rather than discard the inactive member and return valid selected data
-
-#### Scenario: Unambiguous legacy decoding remains supported
-- **WHEN** SDK decoding receives an existing supported legacy file-data form with one payload source
-- **THEN** it SHALL map to the corresponding canonical selected arm without accepting mixed tagged and legacy payloads
 
 #### Scenario: Invalid provider reference
 - **WHEN** a reference is null, malformed JSON, a non-object, contains non-string values, or contains the reserved `type` member
@@ -44,7 +36,7 @@ Shared validation SHALL reject unselected data, conflicting arms or bytes/base64
 
 ### Requirement: Tagged file decoding retains conflict detection
 
-SDK tagged decoding SHALL reject other-arm members, including empty/null values and legacy payload aliases, before discarding them. This focused check SHALL NOT require Gateway schemas.
+SDK tagged decoding SHALL reject other-arm members of the current tagged union, including empty or null values, before discarding them. This focused check SHALL NOT require Gateway schemas.
 
 #### Scenario: Tagged file decoding retains conflict detection
 - **WHEN** a tagged text payload also contains an empty URL member
@@ -57,6 +49,16 @@ Anthropic/shared Vertex, Bedrock, OpenAI Responses and OpenAI-compatible SHALL i
 #### Scenario: Empty inline text document
 - **WHEN** an Anthropic or Bedrock request uses an explicitly selected empty text file supported by that converter
 - **THEN** native request conversion SHALL retain the text-document representation and empty content
+
+#### Scenario: OpenAI-compatible inline user text
+- **WHEN** an OpenAI-compatible user file part selects inline text and its normalized top-level media type is `text`
+- **THEN** request conversion SHALL emit a text content part with the selected text verbatim, including an explicitly empty string, and apply the file part's `openaiCompatible` metadata to that content part using existing overlay precedence
+
+#### Scenario: OpenAI-compatible rejects inline text for non-text media
+- **WHEN** an OpenAI-compatible user file part selects inline text and its normalized top-level media type is not `text`
+- **THEN** request conversion SHALL reject the part before HTTP transport
+
+Go uses its existing case-insensitive MIME routing for inline text so media classification stays consistent across file-data arms. Coverage for these OpenAI-compatible cases establishes request projection and rejection before transport, not live endpoint acceptance.
 
 #### Scenario: Nullish filename defaults
 - **WHEN** OpenAI Responses receives otherwise equivalent PDF inputs with absent and explicit empty filenames

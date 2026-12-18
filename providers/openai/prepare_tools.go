@@ -5,9 +5,9 @@ import (
 	"fmt"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/openai/openai-go/v3/packages/param"
-	"github.com/openai/openai-go/v3/responses"
-	"github.com/openai/openai-go/v3/shared"
+	"github.com/openai/openai-go/v4/packages/param"
+	"github.com/openai/openai-go/v4/responses"
+	"github.com/openai/openai-go/v4/shared"
 )
 
 // Provider tool ids recognized by the OpenAI Responses provider.
@@ -198,29 +198,28 @@ func namespaceFunctionTool(t provider.Tool, options OpenAIToolOptions, caps mode
 
 func providerTool(t provider.Tool, caps modelCapabilities, br *buildResult) (responses.ToolUnionParam, []provider.Warning, bool, error) {
 	switch t.ID {
-	case toolIDWebSearch:
+	case toolIDWebSearch, toolIDWebSearchPreview:
+		tool, err := prepareWebSearchTool(t)
+		if err != nil {
+			return responses.ToolUnionParam{}, nil, false, err
+		}
 		if br.webSearchToolName == "" {
 			br.webSearchToolName = t.Name
 		}
 		br.hasWebSearchTool = true
-		return webSearchTool(t), nil, true, nil
-
-	case toolIDWebSearchPreview:
-		if br.webSearchToolName == "" {
-			br.webSearchToolName = t.Name
-		}
-		br.hasWebSearchTool = true
-		return responses.ToolUnionParam{OfWebSearchPreview: webSearchPreviewTool(t)}, nil, true, nil
+		return tool, nil, true, nil
 
 	case toolIDCodeInterpreter:
 		br.hasCodeInterpreterTool = true
-		return codeInterpreterTool(t), nil, true, nil
+		tool, err := codeInterpreterTool(t)
+		return tool, nil, err == nil, err
 
 	case toolIDFileSearch:
 		return fileSearchTool(t), nil, true, nil
 
 	case toolIDMCP:
-		return responses.ToolUnionParam{OfMcp: mcpTool(t)}, nil, true, nil
+		tool, err := mcpTool(t)
+		return responses.ToolUnionParam{OfMcp: tool}, nil, err == nil, err
 
 	case toolIDCustom:
 		tool, warnings, err := customTool(t, caps)
@@ -273,53 +272,6 @@ func toolOptions(t provider.Tool, name string) (OpenAIToolOptions, error) {
 	return options, err
 }
 
-func webSearchTool(t provider.Tool) responses.ToolUnionParam {
-	ws := responses.WebSearchToolParam{Type: "web_search"}
-	var explicitFilters map[string]any
-	if size := stringArg(t.Args, "searchContextSize"); size != "" {
-		ws.SearchContextSize = responses.WebSearchToolSearchContextSize(size)
-	}
-	if rawFilters, ok := rawArg(t.Args, "filters"); ok {
-		var values map[string]json.RawMessage
-		if json.Unmarshal(rawFilters, &values) == nil {
-			allowedDomains, allowedSet := stringSliceArgPresent(values, "allowedDomains")
-			blockedDomains, blockedSet := stringSliceArgPresent(values, "blockedDomains")
-			explicitFilters = map[string]any{}
-			if allowedSet {
-				explicitFilters["allowed_domains"] = allowedDomains
-			}
-			if blockedSet {
-				explicitFilters["blocked_domains"] = blockedDomains
-			}
-		}
-	}
-	if loc, ok := userLocationArg[responses.WebSearchToolUserLocationParam](t.Args); ok {
-		ws.UserLocation = loc
-	}
-	if externalWebAccess, ok := boolArg(t.Args, "externalWebAccess"); ok {
-		ws.SetExtraFields(map[string]any{"external_web_access": externalWebAccess})
-	}
-	if explicitFilters != nil {
-		data, _ := json.Marshal(ws)
-		var fields map[string]any
-		_ = json.Unmarshal(data, &fields)
-		fields["filters"] = explicitFilters
-		return param.Override[responses.ToolUnionParam](fields)
-	}
-	return responses.ToolUnionParam{OfWebSearch: &ws}
-}
-
-func webSearchPreviewTool(t provider.Tool) *responses.WebSearchPreviewToolParam {
-	ws := responses.WebSearchPreviewToolParam{Type: "web_search_preview"}
-	if size := stringArg(t.Args, "searchContextSize"); size != "" {
-		ws.SearchContextSize = responses.WebSearchPreviewToolSearchContextSize(size)
-	}
-	if loc, ok := userLocationArg[responses.WebSearchPreviewToolUserLocationParam](t.Args); ok {
-		ws.UserLocation = loc
-	}
-	return &ws
-}
-
 func fileSearchTool(t provider.Tool) responses.ToolUnionParam {
 	fs := responses.FileSearchToolParam{
 		VectorStoreIDs: stringSliceArg(t.Args, "vectorStoreIds"),
@@ -336,26 +288,152 @@ func fileSearchTool(t provider.Tool) responses.ToolUnionParam {
 	return responses.ToolUnionParam{OfFileSearch: &fs}
 }
 
-func codeInterpreterTool(t provider.Tool) responses.ToolUnionParam {
+func codeInterpreterTool(t provider.Tool) (responses.ToolUnionParam, error) {
 	var tool responses.ToolCodeInterpreterParam
+	container := &responses.ToolCodeInterpreterContainerCodeInterpreterContainerAutoParam{}
+	tool.Container.OfCodeInterpreterToolAuto = container
+	result := responses.ToolUnionParam{OfCodeInterpreter: &tool}
 	raw, ok := rawArg(t.Args, "container")
 	if !ok {
-		tool.Container.OfCodeInterpreterToolAuto = &responses.ToolCodeInterpreterContainerCodeInterpreterContainerAutoParam{}
-		return responses.ToolUnionParam{OfCodeInterpreter: &tool}
+		return result, nil
 	}
-	var containerID string
-	if err := json.Unmarshal(raw, &containerID); err == nil {
-		tool.Container.OfString = param.NewOpt(containerID)
-		return responses.ToolUnionParam{OfCodeInterpreter: &tool}
+	var containerID *string
+	if json.Unmarshal(raw, &containerID) == nil && containerID != nil {
+		tool.Container = responses.ToolCodeInterpreterContainerUnionParam{OfString: param.NewOpt(*containerID)}
+		return result, nil
 	}
-	var container struct {
-		FileIDs []string `json:"fileIds"`
+	args, err := decodeHostedToolArg[struct {
+		FileIDs       json.RawMessage `json:"fileIds"`
+		MemoryLimit   json.RawMessage `json:"memoryLimit"`
+		NetworkPolicy json.RawMessage `json:"networkPolicy"`
+	}](raw, "codeInterpreter.container")
+	if err != nil {
+		return responses.ToolUnionParam{}, err
 	}
-	_ = json.Unmarshal(raw, &container)
-	tool.Container.OfCodeInterpreterToolAuto = &responses.ToolCodeInterpreterContainerCodeInterpreterContainerAutoParam{
-		FileIDs: container.FileIDs,
+	if args.FileIDs != nil {
+		container.FileIDs, err = hostedToolStringArray(args.FileIDs, "codeInterpreter.container.fileIds")
+		if err != nil {
+			return responses.ToolUnionParam{}, err
+		}
 	}
-	return responses.ToolUnionParam{OfCodeInterpreter: &tool}
+	if args.MemoryLimit != nil {
+		const path = "codeInterpreter.container.memoryLimit"
+		memory, err := decodeHostedToolArg[responses.ContainerAutoMemoryLimit](args.MemoryLimit, path)
+		if err != nil {
+			return responses.ToolUnionParam{}, err
+		}
+		switch memory {
+		case responses.ContainerAutoMemoryLimit1g, responses.ContainerAutoMemoryLimit4g,
+			responses.ContainerAutoMemoryLimit16g, responses.ContainerAutoMemoryLimit64g:
+			container.MemoryLimit = string(memory)
+		default:
+			return responses.ToolUnionParam{}, fmt.Errorf("openai: %s must be one of 1g, 4g, 16g, or 64g", path)
+		}
+	}
+	if args.NetworkPolicy != nil {
+		container.NetworkPolicy, err = codeInterpreterNetworkPolicy(args.NetworkPolicy)
+		if err != nil {
+			return responses.ToolUnionParam{}, err
+		}
+	}
+	return result, nil
+}
+
+type codeInterpreterNetworkPolicyType string
+
+const (
+	codeInterpreterNetworkDisabled  codeInterpreterNetworkPolicyType = "disabled"
+	codeInterpreterNetworkAllowlist codeInterpreterNetworkPolicyType = "allowlist"
+)
+
+func codeInterpreterNetworkPolicy(raw json.RawMessage) (responses.ResponseToolSearchOutputItemParamToolCodeInterpreterContainerCodeInterpreterToolAutoNetworkPolicyUnion, error) {
+	const path = "codeInterpreter.container.networkPolicy"
+	var result responses.ResponseToolSearchOutputItemParamToolCodeInterpreterContainerCodeInterpreterToolAutoNetworkPolicyUnion
+	policy, err := decodeHostedToolArg[struct {
+		Type           codeInterpreterNetworkPolicyType `json:"type"`
+		AllowedDomains json.RawMessage                  `json:"allowedDomains"`
+		DomainSecrets  json.RawMessage                  `json:"domainSecrets"`
+	}](raw, path)
+	if err != nil {
+		return result, err
+	}
+	switch policy.Type {
+	case codeInterpreterNetworkDisabled:
+		result.OfDisabled = &responses.ContainerNetworkPolicyDisabledParam{}
+	case codeInterpreterNetworkAllowlist:
+		domains, err := hostedToolStringArray(policy.AllowedDomains, path+".allowedDomains")
+		if err != nil {
+			return result, err
+		}
+		allowlist := &responses.ContainerNetworkPolicyAllowlistParam{AllowedDomains: domains}
+		if policy.DomainSecrets != nil {
+			allowlist.DomainSecrets, err = codeInterpreterDomainSecrets(policy.DomainSecrets, path+".domainSecrets")
+			if err != nil {
+				return result, err
+			}
+		}
+		result.OfAllowlist = allowlist
+	default:
+		return result, fmt.Errorf("openai: %s.type must be disabled or allowlist", path)
+	}
+	return result, nil
+}
+
+func codeInterpreterDomainSecrets(raw json.RawMessage, path string) ([]responses.ContainerNetworkPolicyDomainSecretParam, error) {
+	entries, err := decodeHostedToolArg[[]json.RawMessage](raw, path)
+	if err != nil {
+		return nil, err
+	}
+	secrets := make([]responses.ContainerNetworkPolicyDomainSecretParam, len(entries))
+	for i, entry := range entries {
+		entryPath := fmt.Sprintf("%s[%d]", path, i)
+		secret, err := decodeHostedToolArg[struct {
+			Domain json.RawMessage `json:"domain"`
+			Name   json.RawMessage `json:"name"`
+			Value  json.RawMessage `json:"value"`
+		}](entry, entryPath)
+		if err != nil {
+			return nil, err
+		}
+		domain, err := decodeHostedToolArg[string](secret.Domain, entryPath+".domain")
+		if err != nil {
+			return nil, err
+		}
+		name, err := decodeHostedToolArg[string](secret.Name, entryPath+".name")
+		if err != nil {
+			return nil, err
+		}
+		value, err := decodeHostedToolArg[string](secret.Value, entryPath+".value")
+		if err != nil {
+			return nil, err
+		}
+		secrets[i] = responses.ContainerNetworkPolicyDomainSecretParam{Domain: domain, Name: name, Value: value}
+	}
+	return secrets, nil
+}
+
+func hostedToolStringArray(raw json.RawMessage, path string) ([]string, error) {
+	entries, err := decodeHostedToolArg[[]*string](raw, path)
+	if err != nil {
+		return nil, err
+	}
+	values := make([]string, len(entries))
+	for i, entry := range entries {
+		if entry == nil {
+			return nil, fmt.Errorf("openai: %s[%d] must be a string", path, i)
+		}
+		values[i] = *entry
+	}
+	return values, nil
+}
+
+func decodeHostedToolArg[T any](raw json.RawMessage, path string) (T, error) {
+	var value *T
+	if json.Unmarshal(raw, &value) != nil || value == nil {
+		var zero T
+		return zero, fmt.Errorf("openai: invalid %s", path)
+	}
+	return *value, nil
 }
 
 func imageGenerationTool(t provider.Tool) *responses.ToolImageGenerationParam {
@@ -436,34 +514,96 @@ func supportedAsyncToolOption(value *bool, caps modelCapabilities, name string) 
 	}
 }
 
-func mcpTool(t provider.Tool) *responses.ToolMcpParam {
+func mcpTool(t provider.Tool) (*responses.ToolMcpParam, error) {
 	mcp := responses.ToolMcpParam{ServerLabel: stringArg(t.Args, "serverLabel")}
-	if url := stringArg(t.Args, "serverUrl"); url != "" {
-		mcp.ServerURL = param.NewOpt(url)
+	_, hasURL := rawArg(t.Args, "serverUrl")
+	_, hasConnector := rawArg(t.Args, "connectorId")
+	_, hasTunnel := rawArg(t.Args, "tunnelId")
+	if !hasURL && !hasConnector && !hasTunnel {
+		return nil, fmt.Errorf("openai: mcp requires one of serverUrl, connectorId, or tunnelId")
 	}
-	if auth := stringArg(t.Args, "authorization"); auth != "" {
-		mcp.Authorization = param.NewOpt(auth)
+	if hasTunnel && (hasURL || hasConnector) {
+		return nil, fmt.Errorf("openai: mcp.tunnelId cannot be combined with serverUrl or connectorId")
 	}
-	if connectorID := stringArg(t.Args, "connectorId"); connectorID != "" {
-		mcp.SetExtraFields(map[string]any{"connector_id": connectorID})
+	if hasURL {
+		value, err := decodeHostedToolArg[string](t.Args["serverUrl"], "mcp.serverUrl")
+		if err != nil {
+			return nil, err
+		}
+		mcp.ServerURL = param.NewOpt(value)
+	}
+	if hasConnector {
+		value, err := decodeHostedToolArg[string](t.Args["connectorId"], "mcp.connectorId")
+		if err != nil {
+			return nil, err
+		}
+		mcp.SetExtraFields(map[string]any{"connector_id": value})
+	}
+	if hasTunnel {
+		if err := setMCPTunnelArgs(&mcp, t.Args); err != nil {
+			return nil, err
+		}
+	} else {
+		if auth := stringArg(t.Args, "authorization"); auth != "" {
+			mcp.Authorization = param.NewOpt(auth)
+		}
+		if headers := stringMapArg(t.Args, "headers"); len(headers) > 0 {
+			mcp.Headers = headers
+		}
 	}
 	if desc := stringArg(t.Args, "serverDescription"); desc != "" {
 		mcp.ServerDescription = param.NewOpt(desc)
 	}
-	if headers := stringMapArg(t.Args, "headers"); len(headers) > 0 {
-		mcp.Headers = headers
-	}
 	if allowedTools, ok := mcpAllowedToolsArg(t.Args); ok {
 		mcp.AllowedTools = allowedTools
 	}
-	if requireApproval, ok := mcpRequireApprovalArg(t.Args); ok {
+	if hasTunnel {
+		requireApproval, err := mcpTunnelRequireApproval(t.Args)
+		if err != nil {
+			return nil, err
+		}
+		mcp.RequireApproval = requireApproval
+	} else if requireApproval, ok := mcpRequireApprovalArg(t.Args); ok {
 		mcp.RequireApproval = requireApproval
 	} else {
 		mcp.RequireApproval = responses.ToolMcpRequireApprovalUnionParam{
 			OfMcpToolApprovalSetting: param.NewOpt("never"),
 		}
 	}
-	return &mcp
+	return &mcp, nil
+}
+
+func setMCPTunnelArgs(mcp *responses.ToolMcpParam, args map[string]json.RawMessage) error {
+	tunnelID, err := decodeHostedToolArg[string](args["tunnelId"], "mcp.tunnelId")
+	if err != nil {
+		return err
+	}
+	mcp.TunnelID = param.NewOpt(tunnelID)
+	mcp.ServerLabel, err = decodeHostedToolArg[string](args["serverLabel"], "mcp.serverLabel")
+	if err != nil {
+		return err
+	}
+	if raw, ok := args["authorization"]; ok {
+		auth, err := decodeHostedToolArg[string](raw, "mcp.authorization")
+		if err != nil {
+			return err
+		}
+		mcp.Authorization = param.NewOpt(auth)
+	}
+	if raw, ok := args["headers"]; ok {
+		headers, err := decodeHostedToolArg[map[string]*string](raw, "mcp.headers")
+		if err != nil {
+			return err
+		}
+		mcp.Headers = make(map[string]string, len(headers))
+		for key, value := range headers {
+			if value == nil {
+				return fmt.Errorf("openai: invalid mcp.headers")
+			}
+			mcp.Headers[key] = *value
+		}
+	}
+	return nil
 }
 
 func shellTool(t provider.Tool) *responses.FunctionShellToolParam {
@@ -593,21 +733,6 @@ func int64Arg(args map[string]json.RawMessage, key string) (int64, bool) {
 	return 0, false
 }
 
-func boolArg(args map[string]json.RawMessage, key string) (bool, bool) {
-	if args == nil {
-		return false, false
-	}
-	raw, ok := args[key]
-	if !ok {
-		return false, false
-	}
-	var b bool
-	if err := json.Unmarshal(raw, &b); err != nil {
-		return false, false
-	}
-	return b, true
-}
-
 func float64Arg(args map[string]json.RawMessage, key string) (float64, bool) {
 	if args == nil {
 		return 0, false
@@ -650,19 +775,6 @@ func fileSearchRankingArg(args map[string]json.RawMessage) (responses.FileSearch
 		ranking.ScoreThreshold = param.NewOpt(score)
 	}
 	return ranking, true
-}
-
-func userLocationArg[T any](args map[string]json.RawMessage) (T, bool) {
-	var zero T
-	raw, ok := rawArg(args, "userLocation")
-	if !ok {
-		return zero, false
-	}
-	var loc T
-	if err := json.Unmarshal(raw, &loc); err != nil {
-		return zero, false
-	}
-	return loc, true
 }
 
 func imageGenerationMaskArg(args map[string]json.RawMessage) (responses.ToolImageGenerationInputImageMaskParam, bool) {
@@ -708,6 +820,50 @@ func mcpAllowedToolsArg(args map[string]json.RawMessage) (responses.ToolMcpAllow
 		paramFilter.ReadOnly = param.NewOpt(*filter.ReadOnly)
 	}
 	return responses.ToolMcpAllowedToolsUnionParam{OfMcpToolFilter: &paramFilter}, true
+}
+
+func mcpTunnelRequireApproval(args map[string]json.RawMessage) (responses.ToolMcpRequireApprovalUnionParam, error) {
+	const path = "mcp.requireApproval"
+	result := responses.ToolMcpRequireApprovalUnionParam{
+		OfMcpToolApprovalSetting: param.NewOpt(string(responses.ToolMcpRequireApprovalMcpToolApprovalSettingNever)),
+	}
+	raw, supplied := args["requireApproval"]
+	if !supplied {
+		return result, nil
+	}
+	if setting, err := decodeHostedToolArg[responses.ToolMcpRequireApprovalMcpToolApprovalSetting](raw, path); err == nil {
+		switch setting {
+		case responses.ToolMcpRequireApprovalMcpToolApprovalSettingAlways, responses.ToolMcpRequireApprovalMcpToolApprovalSettingNever:
+			result.OfMcpToolApprovalSetting = param.NewOpt(string(setting))
+			return result, nil
+		default:
+			return responses.ToolMcpRequireApprovalUnionParam{}, fmt.Errorf("openai: invalid %s", path)
+		}
+	}
+	fields, err := decodeHostedToolArg[map[string]json.RawMessage](raw, path)
+	if err != nil {
+		return responses.ToolMcpRequireApprovalUnionParam{}, err
+	}
+	never, supplied := fields["never"]
+	if !supplied {
+		return result, nil
+	}
+	filter, err := decodeHostedToolArg[map[string]json.RawMessage](never, path+".never")
+	if err != nil {
+		return responses.ToolMcpRequireApprovalUnionParam{}, err
+	}
+	wire := responses.ToolMcpRequireApprovalMcpToolApprovalFilterNeverParam{}
+	if names, supplied := filter["toolNames"]; supplied {
+		wire.ToolNames, err = hostedToolStringArray(names, path+".never.toolNames")
+		if err != nil {
+			return responses.ToolMcpRequireApprovalUnionParam{}, err
+		}
+	} else {
+		wire = param.Override[responses.ToolMcpRequireApprovalMcpToolApprovalFilterNeverParam](json.RawMessage(`{}`))
+	}
+	return responses.ToolMcpRequireApprovalUnionParam{
+		OfMcpToolApprovalFilter: &responses.ToolMcpRequireApprovalMcpToolApprovalFilterParam{Never: wire},
+	}, nil
 }
 
 func mcpRequireApprovalArg(args map[string]json.RawMessage) (responses.ToolMcpRequireApprovalUnionParam, bool) {

@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,7 +30,7 @@ func TestWebSearchError_Continuation(t *testing.T) {
 			params, _, _, _, err := buildParams("claude-sonnet-4-6", provider.CallOptions{Prompt: []provider.Message{provider.NewAssistantMessage(part)}}, false)
 			require.NoError(t, err)
 			require.Len(t, params.Messages, 1)
-			encoded, err := json.Marshal(params.Messages[0].Content)
+			encoded, err := json.Marshal(requestMessageContent(t, params.Messages[0]))
 			require.NoError(t, err)
 			assert.JSONEq(t, `[{"type":"web_search_tool_result","tool_use_id":"search_1","content":{"type":"web_search_tool_result_error","error_code":"invalid_tool_input"},"caller":{"type":"code_execution_20260120","tool_id":"program_1"}}]`, string(encoded))
 		})

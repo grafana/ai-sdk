@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/stretchr/testify/assert"
@@ -186,6 +186,57 @@ func TestDoStream_PostOutputSSEError(t *testing.T) {
 			assert.Equal(t, tc.streamStatus, apiErr.StatusCode)
 			assert.Equal(t, tc.retry, apiErr.IsRetryable)
 			assert.Equal(t, "failed", apiErr.Message)
+			require.NotNil(t, apiErr.Stream)
+			assert.Equal(t, provider.StreamErrorProvider, apiErr.Stream.Origin)
+			assert.Equal(t, new(tc.errorType), apiErr.Stream.Type)
+			assert.Equal(t, tc.streamStatus, apiErr.Stream.StatusCode)
+			assert.Equal(t, tc.retry, apiErr.Stream.IsRetryable)
+		})
+	}
+}
+
+func TestDoStream_ExplicitStreamErrorMetadata(t *testing.T) {
+	const native = `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded","code":17,"statusCode":418,"isRetryable":false,"data":"provider canary"}}`
+	for _, tc := range []struct {
+		name   string
+		events []string
+		setup  bool
+	}{
+		{"setup", []string{native}, true},
+		{"established", []string{transportEvents[0], native}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+				response := transportResponse(r, true)
+				response.Body = io.NopCloser(strings.NewReader(transportSSE(tc.events)))
+				return response, nil
+			})}
+			model := New("test-key", "claude-sonnet-4-6", WithRequestOptions(option.WithMaxRetries(0), option.WithHTTPClient(client)))
+			result, err := model.DoStream(t.Context(), provider.CallOptions{})
+			if tc.setup {
+				api := requireAPICallError(t, err, "overloaded_error")
+				assert.Equal(t, 529, api.StatusCode)
+				assert.True(t, api.IsRetryable)
+				assert.Nil(t, api.Stream)
+				return
+			}
+			require.NoError(t, err)
+			var api *provider.APICallError
+			for part := range result.Stream {
+				if part.Type == provider.PartError {
+					api = part.APICallError
+					assert.Empty(t, part.Disposition)
+				}
+			}
+			require.NotNil(t, api)
+			require.NotNil(t, api.Stream)
+			assert.Equal(t, 529, api.StatusCode)
+			assert.True(t, api.IsRetryable)
+			assert.JSONEq(t, native, string(api.Data))
+			assert.Equal(t, 418, api.Stream.StatusCode)
+			assert.False(t, api.Stream.IsRetryable)
+			assert.Equal(t, json.RawMessage(`17`), api.Stream.Code)
+			assert.JSONEq(t, `"provider canary"`, string(api.Stream.Data))
 		})
 	}
 }
@@ -275,6 +326,8 @@ func TestDoStream_ErrorFrames(t *testing.T) {
 		name         string
 		events       []string
 		wantCallErr  bool
+		wantDecode   bool
+		wantFatal    bool
 		wantTypes    []provider.StreamPartType
 		wantFinishes int
 	}{
@@ -295,9 +348,15 @@ func TestDoStream_ErrorFrames(t *testing.T) {
 			wantCallErr: true,
 		},
 		{
+			name:       "malformed first event fails setup without provider classification",
+			events:     []string{`not JSON`, start, stop},
+			wantDecode: true,
+		},
+		{
 			name:      "undecodable frame after an error frame stays terminal",
 			events:    []string{start, errorFrame, `not JSON`, stop},
 			wantTypes: []provider.StreamPartType{provider.PartStreamStart, provider.PartResponseMeta, provider.PartCustom, provider.PartError, provider.PartError},
+			wantFatal: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -312,19 +371,34 @@ func TestDoStream_ErrorFrames(t *testing.T) {
 			if tc.wantCallErr {
 				var apiErr *provider.APICallError
 				require.ErrorAs(t, err, &apiErr)
+				assert.Nil(t, apiErr.Stream)
+				return
+			}
+			if tc.wantDecode {
+				var apiErr *provider.APICallError
+				require.ErrorContains(t, err, "decoding stream event")
+				assert.NotErrorAs(t, err, &apiErr)
+				assert.Nil(t, result)
 				return
 			}
 			require.NoError(t, err)
 			var types []provider.StreamPartType
+			fatal := false
 			finishes := 0
 			for part := range result.Stream {
 				types = append(types, part.Type)
 				if part.Type == provider.PartFinish {
 					finishes++
 				}
+				if part.Disposition == provider.StreamFatalFailure {
+					require.NotNil(t, part.APICallError.Stream)
+					assert.Equal(t, provider.StreamErrorDecode, part.APICallError.Stream.Origin)
+					fatal = true
+				}
 			}
 			assert.Equal(t, tc.wantTypes, types)
 			assert.Equal(t, tc.wantFinishes, finishes)
+			assert.Equal(t, tc.wantFatal, fatal)
 		})
 	}
 }

@@ -7,55 +7,62 @@ import (
 	"github.com/grafana/ai-sdk/provider"
 )
 
+type wireSource struct {
+	wirePartMetadata
+	ID *string `json:"id"`
+}
+
 func decodeSource(data []byte) (*provider.SourceInfo, error) {
-	var value struct {
-		SourceType       provider.SourceType       `json:"sourceType"`
-		ID               *string                   `json:"id"`
-		URL              *string                   `json:"url"`
-		Title            *string                   `json:"title"`
-		MediaType        *string                   `json:"mediaType"`
-		Filename         *string                   `json:"filename"`
-		ProviderMetadata provider.ProviderMetadata `json:"providerMetadata"`
-	}
-	if !validJSON(data) || decodeFields(data, &value, "sourceType", "id", "url", "title", "mediaType", "filename", "providerMetadata") != nil || value.ID == nil {
+	invalid := func() (*provider.SourceInfo, error) {
 		return nil, errors.New("grafana: invalid source")
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(data, &fields) != nil {
-		return nil, errors.New("grafana: invalid source")
+	var discriminator struct {
+		Type       *provider.GenerateContentType `json:"type"`
+		SourceType *provider.SourceType          `json:"sourceType"`
 	}
-	if _, present := fields["providerMetadata"]; present && value.ProviderMetadata == nil {
-		return nil, errors.New("grafana: invalid source metadata")
+	if json.Unmarshal(data, &discriminator) != nil || discriminator.Type == nil || *discriminator.Type != provider.ContentSource || discriminator.SourceType == nil {
+		return invalid()
 	}
-	if err := validateMetadataNamespaces(value.ProviderMetadata); err != nil {
-		return nil, err
-	}
-	source := &provider.SourceInfo{SourceType: value.SourceType, ID: *value.ID, ProviderMetadata: value.ProviderMetadata}
-	switch value.SourceType {
+	source := &provider.SourceInfo{SourceType: *discriminator.SourceType}
+	var base wireSource
+	switch source.SourceType {
 	case provider.SourceTypeURL:
-		if _, present := fields["title"]; present && value.Title == nil {
-			return nil, errors.New("grafana: invalid source title")
-		}
-		if value.URL == nil {
-			return nil, errors.New("grafana: missing source URL")
+		value := struct {
+			*wireSource
+			URL   *string                 `json:"url"`
+			Title optionalNonNull[string] `json:"title"`
+		}{wireSource: &base}
+		if json.Unmarshal(data, &value) != nil || value.URL == nil || !value.Title.valid() {
+			return invalid()
 		}
 		source.URL = *value.URL
-		if value.Title != nil {
-			source.Title = *value.Title
+		if value.Title.value != nil {
+			source.Title = *value.Title.value
 		}
 	case provider.SourceTypeDocument:
-		if _, present := fields["filename"]; present && value.Filename == nil {
-			return nil, errors.New("grafana: invalid source filename")
-		}
-		if value.MediaType == nil || value.Title == nil {
-			return nil, errors.New("grafana: missing document source fields")
+		value := struct {
+			*wireSource
+			MediaType *string                 `json:"mediaType"`
+			Title     *string                 `json:"title"`
+			Filename  optionalNonNull[string] `json:"filename"`
+		}{wireSource: &base}
+		if json.Unmarshal(data, &value) != nil || value.MediaType == nil || value.Title == nil || !value.Filename.valid() {
+			return invalid()
 		}
 		source.MediaType, source.Title = *value.MediaType, *value.Title
-		if value.Filename != nil {
-			source.Filename = *value.Filename
+		if value.Filename.value != nil {
+			source.Filename = *value.Filename.value
 		}
 	default:
-		return nil, errors.New("grafana: unsupported source type")
+		return invalid()
 	}
+	if base.ID == nil {
+		return invalid()
+	}
+	metadata, err := decodeProviderMetadata(base.Metadata)
+	if err != nil {
+		return invalid()
+	}
+	source.ID, source.ProviderMetadata = *base.ID, metadata
 	return source, nil
 }

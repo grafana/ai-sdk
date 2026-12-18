@@ -71,6 +71,16 @@ discriminators are discarded also fail closed rather than becoming ordinary
 tool calls. The client adds available conversation and trace correlation to hook
 requests; media remains excluded.
 
+Recording and hook requests normalize tool-call inputs and tool input schemas
+without rounding numbers. When matching retained tools and parts, whitespace
+outside strings and object member order can differ. Numbers in the decoded
+values are compared by their original spelling: `1` does not match `1.0` or
+`1e0`. A match keeps the original payload and provider fields. When the hook
+client discards a tool-call discriminator, only ordinary calls can be rebuilt
+from the normalized response. The mapper copies opaque bytes unchanged.
+Original signed-reasoning metadata still requires one non-empty signature and
+no other members.
+
 ## Record media
 
 Recording maps provider `file` and `reasoning-file` content to Agent
@@ -134,13 +144,66 @@ Ordering determines whether another middleware sees denied attempts,
 transformed parameters, or only calls that passed policy. Test both allowed and
 denied paths.
 
-## Export protocol scope
+## Export generations over OpenTelemetry
 
-The integration's recording and privacy tests cover the agento11y HTTP/gRPC
-generation-export paths. Experimental OTel generation export is not enabled or
-validated by this integration. In that upstream mode, `full_with_metadata_spans`
-resolves to full capture, so do not assume it preserves the HTTP/gRPC split
-between content export and metadata-only spans.
+Choose the transport when you construct the client returned by
+`ClientResolver`. Direct HTTP and gRPC clients use their existing generation
+endpoint. With the experimental OTel protocol, the SDK exports each valid
+sampled generation as one client span marked with `agento11y.record="true"`
+and `agento11y.generation.id`. Configure a trace destination that can ingest
+that schema. A generic OTLP receiver can accept the span without storing an
+Agent Observability generation.
+
+For example, given an OTLP trace exporter and an application-owned meter
+provider, create a tracer provider with an explicit sampling decision:
+
+```go
+tp := sdktrace.NewTracerProvider(
+    sdktrace.WithBatcher(traceExporter),
+    sdktrace.WithSampler(sdktrace.AlwaysSample()),
+)
+cfg := agento11y.DefaultConfig()
+cfg.EnableExperimentalFeatures = new(true)
+cfg.GenerationExport.Protocol = agento11y.GenerationExportProtocolOTel
+cfg.TracerProvider = tp
+cfg.MeterProvider = meterProvider
+cfg.Flusher = tp
+cfg.ContentCapture = agento11y.ContentCaptureModeMetadataOnly
+client := agento11y.NewClient(cfg)
+```
+
+Here `sdktrace` is `go.opentelemetry.io/otel/sdk/trace`. The sampler records a
+generation even under an unsampled parent while retaining the parent trace ID.
+A dropping sampler can omit the entire generation. The meter provider can
+still record duration and usage. Use an explicit no-op meter provider if those
+metrics are unwanted. Instrument selection and dimension filtering belong to
+the application. In particular, first-chunk timing can include non-text output.
+
+Select capture before starting the generation. Metadata-only omits the message,
+system instruction, and tool-definition documents from the generation span.
+Approved metadata, tags, identity and request controls can still be exported.
+For a restricted recording, use `ContextProvidedOnly`, return only approved
+fields from `ContextProvider`, and configure trusted client defaults and
+resource attributes. A final `GenerationFilter` cannot retract values seen by
+the sampler or inherited from the generation start.
+
+If a provider rejects a call before returning a result or stream, the SDK's
+default capture mode (`no_tool_content`) can export the failed request's
+prompt and tool definitions through HTTP, gRPC, or OTel. That mode limits
+content on separate tool-execution spans. Choose `metadata_only` to omit the
+content documents from a generation span. If the rejected request cannot be
+represented as a valid generation, the middleware passes a minimal record
+through the final filter and records the provider error with its original
+generation and conversation IDs. In OTel mode `full_with_metadata_spans`
+resolves to full capture because the span carries the generation.
+
+Wait for active recordings to finish, then call `client.Shutdown(ctx)` with
+a bounded context. The client calls the configured flusher. The application
+shuts down its tracer and meter providers after all clients using them have
+finished. Exporter failures are reported by the OTel pipeline and leave the
+model result or provider error intact. Sampling, queues, attribute limits and
+downstream rejection can affect delivery. To verify storage, query the
+generation by ID.
 
 ## Reference
 

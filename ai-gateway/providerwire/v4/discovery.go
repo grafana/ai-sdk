@@ -25,9 +25,10 @@ type configuredRoute struct {
 }
 
 type configuredCandidate struct {
-	ProviderInstance string `json:"providerInstance"`
-	Provider         string `json:"provider"`
-	ProviderModelID  string `json:"providerModelId"`
+	ProviderInstance string                  `json:"providerInstance"`
+	Provider         string                  `json:"provider"`
+	ProviderModelID  string                  `json:"providerModelId"`
+	Publisher        catalog.VertexPublisher `json:"publisher,omitempty"`
 }
 
 type discoverySpecification struct {
@@ -79,7 +80,7 @@ func discoveryRow(info catalog.ModelInfo) discoveryModel {
 		}
 		candidates := make([]configuredCandidate, len(info.Candidates))
 		for index, candidate := range info.Candidates {
-			candidates[index] = configuredCandidate{ProviderInstance: candidate.ProviderInstance, Provider: candidate.Provider, ProviderModelID: candidate.ModelID}
+			candidates[index] = configuredCandidate{ProviderInstance: candidate.ProviderInstance, Provider: candidate.Provider, ProviderModelID: candidate.ModelID, Publisher: candidate.Publisher}
 		}
 		value.Gateway = &configuredRoute{Aliases: aliases, Primary: candidates[0], Fallbacks: candidates[1:]}
 	}

@@ -1,0 +1,32 @@
+{
+  "completed": true,
+  "message": {
+    "model": "claude-haiku-4-5-20251001",
+    "id": "msg_011ChrhTHzaWUyufPiLSqYZp",
+    "role": "assistant",
+    "stopReason": "stop_sequence",
+    "stopSequence": "END_BOOKMARK",
+    "usage": [
+      24,
+      23,
+      0,
+      0
+    ],
+    "content": [
+      {
+        "type": "text",
+        "text": "A bookmark is a useful tool that helps readers quickly return to their place in a book.\n"
+      }
+    ]
+  },
+  "events": [],
+  "requests": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "credential": "bearer",
+      "status": 200,
+      "model": "claude-haiku-4-5-20251001"
+    }
+  ]
+}

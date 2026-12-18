@@ -19,7 +19,6 @@ REPOSITORY_ID = 1315458055
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 LIBRARY_BRANCH = "release-please--branches--main"
 COMBINED_TITLE = "chore: release main"
-GATEWAY = "ai-gateway"
 COMBINED_DETAILS = re.compile(
     r"<details><summary>(?:(?P<component>[^:<]+): )?(?P<version>[^<]+)</summary>\n\n(?P<notes>.*?)\n</details>", re.S)
 
@@ -197,8 +196,6 @@ def verify_clean_checkout():
 
 def verify_release_files(components, files, entries=None):
     allowed = {MANIFEST} | {changelog_path(component) for component in components}
-    if GATEWAY in components:
-        allowed.add("ai-gateway/package.json")
     if not all(path in allowed or path == "go.mod" or path.endswith("/go.mod") for path in files) or MANIFEST not in files:
         raise ValueError("release candidate may only update its generated changelogs, module requirements and version manifest")
     if entries is not None and any(not entries[path].startswith("100644 blob ") for path in files):
@@ -248,8 +245,6 @@ def verify_tagged(root, version, base):
 
 
 def verify_requirements(component, components, versions, base):
-    if component == GATEWAY:
-        raise ValueError("Gateway application readiness awaits a versioned plugin publication workflow and Gateway release attribution; versioned publication remains disabled")
     manifest = json.loads(run("go", "mod", "edit", "-json", str(Path(component, "go.mod"))))
     requirements = []
     for requirement in manifest.get("Require") or []:

@@ -29,6 +29,21 @@ Use `WithPrepareStep` when later steps need different active tools, messages,
 model settings, or runtime context. Keep ordinary loops simple; step preparation
 is most useful for staged workflows and policy enforcement.
 
+### Migrate step-indexed telemetry
+
+Model step numbers now start at `0`, matching Vercel's SDK and Go's existing
+`PrepareStep` numbering. If you filter for the first model step, change `== 1`
+to `== 0`. Add `1` only for human-readable step labels. When comparing persisted
+telemetry across versions, subtract `1` from old model step numbers; leave
+`StepCountIs(n)` unchanged.
+
+An approved tool from input history can execute before the first model call.
+Go's `OnToolCallStart` and `OnToolCallFinish` report `-1` (formerly `0`) and an
+empty model for that execution. Use a separate resume bucket: `-1` is not a
+valid index into the recorded steps. Vercel's tool execution callbacks do not
+carry a step number. These changes do not affect the UI stream or provider
+requests.
+
 ## Create a reusable agent
 
 ```go
@@ -85,6 +100,37 @@ provider-tool schemas are not validated. History validation does not call
 See [`CreateAgentUIStream`](https://pkg.go.dev/github.com/grafana/ai-sdk#CreateAgentUIStream)
 and the [validation contract](../../openspec/specs/agent-tool-loop/spec.md#requirement-static-tool-schemas-use-pinned-agent-normalization-gates)
 for terminal-state rules.
+
+## Limit concurrent tool execution
+
+Set [`WithToolCallConcurrency`](https://pkg.go.dev/github.com/grafana/ai-sdk#WithToolCallConcurrency)
+to cap local tool work within each model step or when resuming approved calls.
+Use a limit of one for tools that must execute sequentially in model-call order,
+even if approval responses arrived out of order. Without a limit, local tool
+calls run concurrently and their outputs stream as the tools finish.
+
+Set the limit on a direct generation or on reusable agent settings. An agent
+call can override its configured limit. The cap applies per generation, not
+globally across requests or to provider-executed tools.
+
+## Continue after a step that ran no tools
+
+Local tools run only when a model call finishes with `stop` or `tool-calls`. A
+call that hits the output limit, for example, can still contain a complete tool
+call. That call keeps no result, and sending the conversation again fails with
+[`MissingToolResultsError`](https://pkg.go.dev/github.com/grafana/ai-sdk#MissingToolResultsError).
+
+Before your loop continues, pass the conversation to
+[`CloseUnresolvedToolCalls`](https://pkg.go.dev/github.com/grafana/ai-sdk#CloseUnresolvedToolCalls)
+with text that tells the model why the call did not run. The helper gives each
+such call an error result, so the model can call the tool again. Calls that wait
+for approval and provider-executed calls stay unchanged.
+
+```go
+messages = append(messages, result.ResponseMessages()...)
+messages = aisdk.CloseUnresolvedToolCalls(messages,
+    "This call did not run because the reply hit the output limit. Call it again if you still need it.")
+```
 
 ## Design bounded agents
 

@@ -35,12 +35,11 @@ func TestToolCallers_Validation(t *testing.T) {
 
 func TestToolCallers_AbsentAndEmptyTools(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		tools   ToolSet
-		wantNil bool
+		name  string
+		tools ToolSet
 	}{
-		{name: "absent", wantNil: true},
-		{name: "explicitly empty", tools: ToolSet{}, wantNil: false},
+		{name: "absent"},
+		{name: "explicitly empty", tools: ToolSet{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got []provider.Tool
@@ -53,12 +52,7 @@ func TestToolCallers_AbsentAndEmptyTools(t *testing.T) {
 			for range result.FullStream() {
 			}
 			require.NoError(t, result.Err())
-			if tc.wantNil {
-				assert.Nil(t, got)
-			} else {
-				assert.NotNil(t, got)
-				assert.Empty(t, got)
-			}
+			assert.Nil(t, got)
 		})
 	}
 }

@@ -1,6 +1,7 @@
 package aisdk
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/grafana/ai-sdk/internal/provideroptions"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -49,7 +51,7 @@ type StreamTextResult struct {
 	provMeta                provider.ProviderMetadata
 	lastResponse            ResponseMetadata
 	firstError              error
-	abortCause              error
+	abortErr                error
 
 	outputValue any
 	outputErr   error
@@ -195,20 +197,28 @@ func (r *StreamTextResult) Stream() <-chan TextStreamPart {
 func (r *StreamTextResult) ToUIMessageStream(opts ...UIMessageStreamOption) <-chan UIMessageChunk {
 	cfg := buildUIMessageStreamConfig(opts)
 	cfg.toolTypes = r.toolTypes
+	cfg = cfg.withCallbackHistorySnapshot()
 	out := make(chan UIMessageChunk, defaultStreamBuffer)
 	go func() {
 		defer close(out)
 
 		messageID := responseUIMessageID(cfg)
-
-		var assembledChunks []UIMessageChunk
-		var finishReason provider.FinishReason
-		var isAborted bool
+		assembly := cfg.newCallbackAssembly(messageID)
+		invalidToolCallIDs := make(map[string]struct{})
 		for part := range r.consumeStream() {
 			metadata := messageMetadataForPart(part, cfg)
-			chunks := translateToChunksWithMetadata(part, cfg, metadata)
+			var chunks []UIMessageChunk
+			if !isInvalidToolCallError(part, invalidToolCallIDs) {
+				chunks = translateToChunksWithMetadata(part, cfg, metadata)
+			}
 			if metadata != nil && !isStreamMessageMetadataCarrier(part) {
-				chunks = append(chunks, UIMessageChunk{Type: ChunkMessageMetadata, MessageMetadata: metadata})
+				metadataChunk := UIMessageChunk{Type: ChunkMessageMetadata, MessageMetadata: metadata}
+				switch part.(type) {
+				case StreamFinishStep:
+					chunks = append([]UIMessageChunk{metadataChunk}, chunks...)
+				default:
+					chunks = append(chunks, metadataChunk)
+				}
 			}
 			for _, chunk := range chunks {
 				if chunk.Type == ChunkStart && messageID != "" && chunk.MessageID == "" {
@@ -217,19 +227,11 @@ func (r *StreamTextResult) ToUIMessageStream(opts ...UIMessageStreamOption) <-ch
 				if !shouldSendChunk(chunk, cfg) {
 					continue
 				}
-				if chunk.Type == ChunkFinish && chunk.FinishReason != "" {
-					finishReason = provider.FinishReason{Unified: provider.UnifiedFinishReason(chunk.FinishReason)}
-				}
-				if chunk.Type == ChunkAbort {
-					isAborted = true
-				}
-				assembledChunks = append(assembledChunks, chunk)
+				assembly.beforeForward(chunk, cfg)
 				out <- chunk
 			}
 		}
-		if cfg.onFinish != nil {
-			cfg.onFinish(buildUIMessageStreamFinishState(messageID, assembledChunks, cfg, finishReason, isAborted))
-		}
+		assembly.finish(cfg)
 	}()
 	return out
 }
@@ -260,39 +262,6 @@ func lastOriginalAssistantMessage(cfg uiMessageStreamConfig) *UIMessage {
 		return nil
 	}
 	return &last
-}
-
-func assembleResponseMessageForFinish(messageID string, chunks []UIMessageChunk, cfg uiMessageStreamConfig) (UIMessage, error) {
-	if last := lastOriginalAssistantMessage(cfg); last != nil {
-		return assembleResponseMessageWithInitial(messageID, chunks, last)
-	}
-	return assembleResponseMessage(messageID, chunks)
-}
-
-// buildUIMessageStreamFinishState assembles the OnFinish state for a UI message
-// stream, replacing the last original message when the response continues it.
-func buildUIMessageStreamFinishState(messageID string, chunks []UIMessageChunk, cfg uiMessageStreamConfig, finishReason provider.FinishReason, isAborted bool) UIMessageStreamOnFinishState {
-	respMsg, assembleErr := assembleResponseMessageForFinish(messageID, chunks, cfg)
-	isContinuation := false
-	if last := lastOriginalAssistantMessage(cfg); last != nil {
-		isContinuation = respMsg.ID == last.ID
-	}
-	messages := append([]UIMessage{}, cfg.originalMessages...)
-	// A continuation implies a last original assistant message, so messages is
-	// never empty here.
-	if isContinuation {
-		messages = append(messages[:len(messages)-1], respMsg)
-	} else {
-		messages = append(messages, respMsg)
-	}
-	return UIMessageStreamOnFinishState{
-		Messages:        messages,
-		IsContinuation:  isContinuation,
-		IsAborted:       isAborted,
-		ResponseMessage: respMsg,
-		FinishReason:    finishReason,
-		AssemblyError:   assembleErr,
-	}
 }
 
 func messageMetadataForPart(part TextStreamPart, cfg uiMessageStreamConfig) json.RawMessage {
@@ -360,11 +329,15 @@ func translateToChunksWithMetadata(part TextStreamPart, cfg uiMessageStreamConfi
 	case StreamToolCall:
 		dynamic := uiToolDynamic(p.ToolName, p.Dynamic, cfg.toolTypes)
 		if p.Invalid {
-			return []UIMessageChunk{{Type: ChunkToolInputError, ToolCallID: p.ToolCallID, ToolName: p.ToolName, Input: p.Input, ErrorText: errorText(p.Error, cfg), ProviderExecuted: p.ProviderExecuted, Dynamic: dynamic, Title: p.Title, ProviderMetadata: p.ProviderMetadata, ToolMetadata: toolMetadataFromProviderMetadata(p.ProviderMetadata)}}
+			errText := toolErrorText(p.Error, cfg)
+			if p.ProviderExecuted {
+				errText = errorText(p.Error, cfg)
+			}
+			return []UIMessageChunk{{Type: ChunkToolInputError, ToolCallID: p.ToolCallID, ToolName: p.ToolName, Input: p.Input, ErrorText: errText, ProviderExecuted: p.ProviderExecuted, Dynamic: dynamic, Title: p.Title, ProviderMetadata: p.ProviderMetadata, ToolMetadata: toolMetadataFromProviderMetadata(p.ProviderMetadata)}}
 		}
 		return []UIMessageChunk{{Type: ChunkToolInputAvailable, ToolCallID: p.ToolCallID, ToolName: p.ToolName, Input: p.Input, ProviderExecuted: p.ProviderExecuted, Dynamic: dynamic, Title: p.Title, ProviderMetadata: p.ProviderMetadata, ToolMetadata: toolMetadataFromProviderMetadata(p.ProviderMetadata)}}
 	case StreamToolApprovalRequest:
-		return []UIMessageChunk{{Type: ChunkToolApprovalRequest, ApprovalID: p.ApprovalID, ToolCallID: p.ToolCallID, IsAutomatic: p.IsAutomatic, Signature: p.Signature}}
+		return []UIMessageChunk{{Type: ChunkToolApprovalRequest, ApprovalID: p.ApprovalID, ToolCallID: p.ToolCallID, IsAutomatic: p.IsAutomatic, Signature: p.Signature, Reason: p.Reason}}
 	case StreamToolApprovalResponse:
 		approved := p.Approved
 		return []UIMessageChunk{{Type: ChunkToolApprovalResponse, ApprovalID: p.ApprovalID, Approved: approved, Reason: p.Reason, ProviderExecuted: p.ProviderExecuted, ProviderMetadata: p.ProviderMetadata}}
@@ -373,7 +346,7 @@ func translateToChunksWithMetadata(part TextStreamPart, cfg uiMessageStreamConfi
 	case StreamToolResult:
 		return []UIMessageChunk{{Type: ChunkToolOutputAvailable, ToolCallID: p.ToolCallID, Output: p.Output, ProviderExecuted: p.ProviderExecuted, Dynamic: uiToolDynamic(p.ToolName, p.Dynamic, cfg.toolTypes), Preliminary: p.Preliminary, ProviderMetadata: p.ProviderMetadata}}
 	case StreamToolError:
-		errText := errorText(p.Error, cfg)
+		errText := toolErrorText(p.Error, cfg)
 		if p.ProviderExecuted {
 			errText = p.Error.Error()
 		}
@@ -405,6 +378,34 @@ func errorText(err error, cfg uiMessageStreamConfig) string {
 		return cfg.onError(err)
 	}
 	return "An error occurred."
+}
+
+// toolErrorText returns the UI error text of a failed application tool call.
+// Unless tool errors are redacted, it is the text the model receives as the
+// tool result, so converting the UI message back keeps the history unchanged.
+func toolErrorText(err error, cfg uiMessageStreamConfig) string {
+	if sendOption(cfg.redactToolErrors, cfg.onError != nil) || err == nil {
+		return errorText(err, cfg)
+	}
+	return err.Error()
+}
+
+// isInvalidToolCallError reports whether part is the tool error StreamText
+// emits after an invalid application tool call so the model receives a tool
+// result. Its tool-input-error chunk already reports the failure to the UI.
+func isInvalidToolCallError(part TextStreamPart, invalidToolCallIDs map[string]struct{}) bool {
+	switch p := part.(type) {
+	case StreamToolCall:
+		if p.Invalid && !p.ProviderExecuted {
+			invalidToolCallIDs[p.ToolCallID] = struct{}{}
+		}
+	case StreamToolError:
+		if _, invalid := invalidToolCallIDs[p.ToolCallID]; invalid && !p.ProviderExecuted {
+			delete(invalidToolCallIDs, p.ToolCallID)
+			return true
+		}
+	}
+	return false
 }
 
 func toolMetadataFromProviderMetadata(meta provider.ProviderMetadata) json.RawMessage {
@@ -452,6 +453,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		defer totalCancel()
 	}
 
+	callerContext := ctx
 	var opCancel context.CancelFunc
 	ctx, opCancel = context.WithCancel(ctx)
 	defer opCancel()
@@ -468,6 +470,10 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		cfg.onStart(OnStartState{})
 	}
 
+	if cfg.toolCallConcurrency != nil && *cfg.toolCallConcurrency < 1 {
+		r.emitError(fmt.Errorf("aisdk: toolCallConcurrency must be >= 1, got %d", *cfg.toolCallConcurrency), cfg.onError)
+		return
+	}
 	if err := validateToolRoutes(cfg.tools, cfg.toolRoutes); err != nil {
 		r.emitError(err, cfg.onError)
 		return
@@ -486,7 +492,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 	// Convert messages
 	var msgs []provider.Message
 	if cfg.modelMessages != nil {
-		msgs = cfg.modelMessages
+		msgs = slices.Clone(cfg.modelMessages)
 	} else if cfg.messages != nil {
 		var err error
 		msgs, err = ConvertToModelMessages(cfg.messages, WithTools(cfg.tools))
@@ -496,6 +502,10 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		}
 	}
 
+	if err := cfg.validateConversationMessages(msgs); err != nil {
+		r.emitError(err, cfg.onError)
+		return
+	}
 	initialMessages := cloneMessages(msgs)
 
 	// Prepend system messages
@@ -513,6 +523,10 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 	r.mu.Lock()
 	r.initialResponseMessages = cloneMessages(msgs[preApprovalMessageCount:])
 	r.mu.Unlock()
+	if ctx.Err() != nil {
+		r.abort(ctx, cfg, nil)
+		return
+	}
 
 	// Stop conditions default
 	stopWhen := cfg.stopWhen
@@ -521,11 +535,10 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 	}
 
 	retryCfg := buildRetryConfig(&cfg.baseConfig)
-	stepNum := 0
 	currentRuntimeContext := cfg.runtimeContext
 
 	for {
-		stepNum++
+		stepNum := len(r.steps)
 		currentModel := model
 		currentMsgs := msgs
 		toolChoice := cfg.toolChoice
@@ -550,16 +563,21 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		if cfg.prepareStep != nil {
 			result, err := cfg.prepareStep(PrepareStepState{
 				Steps:            r.steps,
-				StepNumber:       len(r.steps),
+				StepNumber:       stepNum,
 				Model:            currentModel,
-				Messages:         currentMsgs,
+				Messages:         slices.Clone(currentMsgs),
 				InitialMessages:  initialMessages,
 				ResponseMessages: collectResponseMessages(r.initialResponseMessages, r.steps),
 				Context:          currentRuntimeContext,
 			})
 			if err != nil {
-				if ctx.Err() != nil && cfg.onAbort != nil {
-					cfg.onAbort(OnAbortState{Steps: r.steps})
+				if ctx.Err() != nil {
+					r.abort(ctx, cfg, err)
+					return
+				}
+				if callerContext.Err() != nil {
+					r.abort(callerContext, cfg, err)
+					return
 				}
 				r.emitError(err, cfg.onError)
 				return
@@ -568,7 +586,13 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 				if result.Model != nil {
 					currentModel = result.Model
 				}
-				if result.System != nil {
+				if result.Messages != nil {
+					currentMsgs = slices.Clone(result.Messages)
+					if err := cfg.validateConversationMessages(currentMsgs); err != nil {
+						r.emitError(err, cfg.onError)
+						return
+					}
+				} else if result.System != nil {
 					sysMsgs := systemToMessages(result.System)
 					var nonSys []provider.Message
 					for _, m := range currentMsgs {
@@ -585,11 +609,8 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 					activeTools = result.ActiveTools
 					activeToolsSet = true
 				}
-				if result.Messages != nil {
-					currentMsgs = result.Messages
-				}
 				if result.ProviderOptions != nil {
-					providerOpts, err = mergeStepProviderOptions(providerOpts, result.ProviderOptions)
+					providerOpts, err = provideroptions.MergeRaw(providerOpts, result.ProviderOptions)
 					if err != nil {
 						r.emitError(fmt.Errorf("aisdk: merging prepareStep provider options: %w", err), cfg.onError)
 						return
@@ -645,9 +666,9 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 
 		// Build provider tools (sorted for deterministic order)
 		stepTools := toolSearch.prepare(cfg.tools, activeTools, activeToolsSet, stepContext)
-		stepTools = resolveToolDescriptions(stepTools, stepContext, activeTools, activeToolsSet)
-		executionTools, modelTools, callerMessages := prepareToolsForCallers(stepTools, cfg.toolRoutes, activeTools, activeToolsSet)
-		modelTools = resolveToolDescriptions(modelTools, stepContext, activeTools, activeToolsSet)
+		stepTools = resolveToolDescriptions(stepTools, stepContext)
+		executionTools, modelTools, callerMessages := prepareToolsForCallers(stepTools, cfg.toolRoutes)
+		modelTools = resolveToolDescriptions(modelTools, stepContext)
 		if err := validateToolExecutors(executionTools); err != nil {
 			r.emitError(err, cfg.onError)
 			return
@@ -655,8 +676,8 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		currentMsgs = appendToolCallerMessages(currentMsgs, callerMessages)
 		provTools, toolWarnings := toolSetToProviderTools(modelTools)
 		r.allWarnings = append(r.allWarnings, toolWarnings...)
-		if cfg.toolRoutes == nil && activeToolsSet {
-			provTools = filterProviderTools(provTools, activeTools)
+		if cfg.toolRoutes == nil && activeToolsSet && len(provTools) == 0 {
+			provTools = nil
 		}
 		if toolChoice == nil {
 			auto := provider.ToolChoice{Type: provider.ToolChoiceAuto}
@@ -708,8 +729,9 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 			if stepTimer != nil {
 				stepTimer.Stop()
 			}
-			if ctx.Err() != nil && cfg.onAbort != nil {
-				cfg.onAbort(OnAbortState{Steps: r.steps})
+			if ctx.Err() != nil {
+				r.abort(ctx, cfg, err)
+				return
 			}
 			r.emitStreamError(err, cfg.onError)
 			return
@@ -718,7 +740,11 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		stepCfg := *cfg
 		stepCfg.tools = executionTools
 		stepCfg.toolChoice = toolChoice
-		step, outcome, err := r.processStep(ctx, stepNum, stepModel, streamResult, &stepCfg, stepContext, currentMsgs, opCancel)
+		providerResultTools := executionTools
+		if toolSearch == nil && cfg.toolRoutes == nil {
+			providerResultTools = cfg.tools
+		}
+		step, outcome, err := r.processStep(ctx, stepNum, stepModel, streamResult, &stepCfg, providerResultTools, stepContext, currentMsgs, opCancel)
 		if stepTimer != nil {
 			stepTimer.Stop()
 		}
@@ -733,18 +759,17 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		if ctx.Err() != nil {
 			if outcome.completed {
 				r.mu.Lock()
-				r.steps = append(r.steps, step)
+				r.steps = append(r.steps, step.StepResult)
 				r.lastStep = &r.steps[len(r.steps)-1]
 				r.lastResponse = step.Response
 				r.provMeta = step.ProviderMetadata
 				r.allWarnings = append(r.allWarnings, step.Warnings...)
 				r.mu.Unlock()
 				if cfg.onStepFinish != nil {
-					cfg.onStepFinish(OnStepFinishState{StepResult: step})
+					cfg.onStepFinish(OnStepFinishState{StepResult: step.StepResult})
 				}
 			}
-			r.totalUsage = aggregateUsage(r.steps)
-			r.abort(ctx, cfg)
+			r.abort(ctx, cfg, nil)
 			return
 		}
 
@@ -754,15 +779,18 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		}
 
 		r.mu.Lock()
-		r.steps = append(r.steps, step)
+		r.steps = append(r.steps, step.StepResult)
 		r.lastStep = &r.steps[len(r.steps)-1]
 		r.lastResponse = step.Response
 		r.provMeta = step.ProviderMetadata
 		r.allWarnings = append(r.allWarnings, step.Warnings...)
+		if outcome.failure != nil && r.firstError == nil {
+			r.firstError = outcome.failure
+		}
 		r.mu.Unlock()
 
 		if cfg.onStepFinish != nil {
-			cfg.onStepFinish(OnStepFinishState{StepResult: step})
+			cfg.onStepFinish(OnStepFinishState{StepResult: step.StepResult})
 		}
 
 		// Check if we should continue — only count client (non-provider-executed)
@@ -771,8 +799,8 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		// follow-up request.
 		hasClientToolCalls := false
 		hasUnresolvedClientToolCalls := false
-		toolResultsByID := make(map[string]bool, len(step.ToolResults))
-		for _, tr := range step.ToolResults {
+		toolResultsByID := make(map[string]bool, len(step.toolOutcomes))
+		for _, tr := range step.toolOutcomes {
 			toolResultsByID[tr.ToolCallID] = true
 		}
 		for _, tc := range step.ToolCalls {
@@ -793,7 +821,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		}
 
 		interrupted := step.FinishReason.Unified == provider.FinishReasonInterrupted
-		if interrupted || outcome.toolChoiceViolated || !hasClientToolCalls || stopped || hasUnresolvedClientToolCalls {
+		if interrupted || outcome.failure != nil || outcome.toolChoiceViolated || !hasClientToolCalls || stopped || hasUnresolvedClientToolCalls {
 			if cfg.output != nil && (cfg.parseOutputOnAllFinishes || step.FinishReason.Unified == provider.FinishReasonStop ||
 				(step.FinishReason.Unified != provider.FinishReasonToolCalls && step.Text != "")) {
 				outputVal, outputErr := cfg.output.ParseComplete(step.Text)
@@ -826,7 +854,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		}
 
 		// Append tool results to messages for next step
-		msgs = appendToolResults(currentMsgs, step)
+		msgs = appendToolResults(currentMsgs, step.StepResult, step.toolOutcomes)
 	}
 }
 
@@ -862,6 +890,17 @@ type stepStreamOutcome struct {
 	terminated         bool
 	hasOutput          bool
 	toolChoiceViolated bool
+	failure            error
+}
+
+type stepDraft struct {
+	StepResult
+	toolOutcomes []ToolResult
+}
+
+func (s *stepDraft) recordToolResult(result ToolResult) {
+	s.toolOutcomes = append(s.toolOutcomes, result)
+	s.ToolResults = append(s.ToolResults, result)
 }
 
 func (r *StreamTextResult) processStep(
@@ -870,20 +909,21 @@ func (r *StreamTextResult) processStep(
 	stepModel StepModel,
 	streamResult *provider.StreamResult,
 	cfg *streamConfig,
+	providerResultTools ToolSet,
 	stepContext any,
 	currentMsgs []provider.Message,
 	opCancel context.CancelFunc,
-) (StepResult, stepStreamOutcome, error) {
-	step := StepResult{
+) (stepDraft, stepStreamOutcome, error) {
+	step := stepDraft{StepResult: StepResult{
 		StepNumber: stepNum,
 		StepType:   StepTypeInitial,
 		Model:      stepModel,
-	}
-	if stepNum > 1 {
+	}}
+	if stepNum > 0 {
 		step.StepType = StepTypeToolResult
 	}
 
-	var warnings []provider.Warning
+	var started bool
 	responseMeta := provider.ResponseMetadata{ID: generateConfigID(cfg), ModelID: stepModel.ModelID}
 	var responseHeaders map[string]string
 	// Step text joins each text block in the order it first appeared, as
@@ -907,9 +947,10 @@ func (r *StreamTextResult) processStep(
 	}
 	activeReasoning := make(map[string]*activeReasoningBlock)
 	var completed bool
-	var terminated bool
 	var hasOutput bool
-	var providerFailed bool
+	var pendingError, nativeFailure, fatalError error
+	withholdToolParts := cfg.toolChoice.Type == provider.ToolChoiceNone
+	var sawWithheldToolCall bool
 	toolNameByID := make(map[string]string)
 	toolTitleByID := make(map[string]string)
 	responseTextIndex := make(map[string]int)
@@ -921,8 +962,6 @@ func (r *StreamTextResult) processStep(
 	var outputTextChunk strings.Builder
 	var outputTextMeta provider.ProviderMetadata
 	r.lastPartialJSON = ""
-
-	r.emit(StreamStartStep{Warnings: warnings, Request: streamResult.Request})
 
 	firstChunkTimeout := cfg.timeout.FirstChunk
 	var firstChunkTimer *time.Timer
@@ -958,25 +997,45 @@ loop:
 			if ctx.Err() != nil {
 				break loop
 			}
-			if isSemanticOutputStreamPart(part) {
-				if firstChunkTimer != nil {
-					firstChunkTimer.Stop()
-					firstChunkTimer = nil
-				}
-				if chunkTimeout > 0 {
-					if chunkTimer == nil {
-						chunkTimer = time.AfterFunc(chunkTimeout, opCancel)
-					} else {
-						chunkTimer.Reset(chunkTimeout)
-					}
-				}
-			}
 		case <-ctx.Done():
 			break loop
 		}
 
+		// Withheld parts must not start a step, count as output, or satisfy or
+		// extend content deadlines.
+		if withholdToolParts {
+			switch part.Type {
+			case provider.PartToolCall:
+				sawWithheldToolCall = true
+				continue
+			case provider.PartToolInputStart, provider.PartToolInputDelta, provider.PartToolInputEnd,
+				provider.PartToolResult, provider.PartToolApprovalRequest:
+				continue
+			}
+		}
+
+		if part.Type == provider.PartStreamStart {
+			step.Warnings = part.Warnings
+			continue
+		}
 		if isSemanticOutputStreamPart(part) {
 			hasOutput = true
+			if firstChunkTimer != nil {
+				firstChunkTimer.Stop()
+				firstChunkTimer = nil
+			}
+			if chunkTimeout > 0 {
+				if chunkTimer == nil {
+					chunkTimer = time.AfterFunc(chunkTimeout, opCancel)
+				} else {
+					chunkTimer.Reset(chunkTimeout)
+				}
+			}
+		}
+
+		if !started {
+			started = true
+			r.emit(StreamStartStep{Warnings: step.Warnings, Request: streamResult.Request})
 		}
 
 		switch part.Type {
@@ -989,11 +1048,8 @@ loop:
 			part.ID = remapStreamPartID(part, reasoningPartIDs, r.usedReasoningIDs, cfg)
 		}
 
+		var processingErr error
 		switch part.Type {
-		case provider.PartStreamStart:
-			warnings = part.Warnings
-			step.Warnings = warnings
-
 		case provider.PartTextStart:
 			responseTextIndex[part.ID] = len(step.responseContent)
 			step.responseContent = append(step.responseContent, provider.ContentPart{
@@ -1170,12 +1226,13 @@ loop:
 			}
 
 		case provider.PartToolResult:
-			if err := r.handleToolResult(part, &step, cfg); err != nil {
-				return step, stepStreamOutcome{hasOutput: hasOutput}, err
+			if err := r.handleToolResult(part, &step, cfg, providerResultTools); err != nil {
+				processingErr = err
+				break
 			}
 			preliminary := part.Preliminary != nil && *part.Preliminary
-			if !preliminary && len(step.ToolResults) > 0 {
-				tr := step.ToolResults[len(step.ToolResults)-1]
+			if !preliminary && len(step.toolOutcomes) > 0 {
+				tr := step.toolOutcomes[len(step.toolOutcomes)-1]
 				if tr.ProviderExecuted && !tr.Preliminary {
 					step.responseContent = append(step.responseContent, provider.ContentPart{
 						Type:             provider.ContentPartTypeToolResult,
@@ -1218,7 +1275,8 @@ loop:
 		case provider.PartFile:
 			gf, err := resolveGeneratedFile(ctx, part.Data, part.MediaType)
 			if err != nil {
-				return step, stepStreamOutcome{hasOutput: hasOutput}, err
+				processingErr = err
+				break
 			}
 			step.Files = append(step.Files, gf)
 			step.responseContent = append(step.responseContent, provider.ContentPart{
@@ -1234,7 +1292,8 @@ loop:
 		case provider.PartReasoningFile:
 			gf, err := resolveGeneratedFile(ctx, part.Data, part.MediaType)
 			if err != nil {
-				return step, stepStreamOutcome{hasOutput: hasOutput}, err
+				processingErr = err
+				break
 			}
 			reasoningBlocks = append(reasoningBlocks, ReasoningFileOutput{File: gf, ProviderMetadata: part.ProviderMetadata})
 			step.responseContent = append(step.responseContent, provider.ContentPart{
@@ -1258,12 +1317,20 @@ loop:
 
 		case provider.PartFinish:
 			completed = true
-			terminated = true
 			if part.Usage != nil {
 				step.Usage = *part.Usage
 			}
+			if part.Disposition == provider.StreamNativeFailedFinish && nativeFailure == nil {
+				nativeFailure = pendingError
+			}
 			if part.FinishReason != nil {
 				step.FinishReason = *part.FinishReason
+				if part.Disposition != provider.StreamNativeFailedFinish {
+					switch part.FinishReason.Unified {
+					case provider.FinishReasonStop, provider.FinishReasonLength, provider.FinishReasonContentFilter, provider.FinishReasonToolCalls, provider.FinishReasonOther:
+						pendingError = nil
+					}
+				}
 			}
 			step.ProviderMetadata = part.ProviderMetadata
 
@@ -1320,8 +1387,6 @@ loop:
 			r.callOnChunk(cfg, tsp)
 
 		case provider.PartError:
-			terminated = true
-			providerFailed = true
 			step.FinishReason.Unified = provider.FinishReasonError
 			// Synthesize a non-retryable APICallError when a producer emits
 			// a PartError without a populated APICallError. Wire boundaries
@@ -1334,21 +1399,26 @@ loop:
 					Message: "PartError received without APICallError details (provider bug or wire decoding issue)",
 				})
 			}
-			var partErrAsError error = partErr
-			r.mu.Lock()
-			if r.firstError == nil {
-				r.firstError = partErrAsError
+			if pendingError == nil {
+				pendingError = partErr
 			}
-			r.mu.Unlock()
-			tsp := StreamError{Error: partErrAsError}
-			r.emit(tsp)
-			r.callOnChunk(cfg, tsp)
-			if cfg.onError != nil {
-				cfg.onError(partErrAsError)
+			if fatalError == nil && part.Disposition == provider.StreamFatalFailure {
+				fatalError = partErr
 			}
+			r.reportStreamError(cfg, partErr)
+		}
+		if processingErr != nil {
+			if ctx.Err() != nil {
+				break loop
+			}
+			if fatalError == nil && nativeFailure == nil {
+				return step, stepStreamOutcome{hasOutput: hasOutput}, processingErr
+			}
+			r.reportStreamError(cfg, processingErr)
 		}
 	}
 
+	terminated := completed || pendingError != nil
 	partialCompleted := !terminated && ctx.Err() == nil && hasOutput
 	if cfg.output != nil && outputTextChunk.Len() > 0 && (completed || partialCompleted) {
 		tsp := StreamTextDelta{ID: outputTextChunkID, Text: outputTextChunk.String(), ProviderMetadata: outputTextMeta}
@@ -1382,20 +1452,15 @@ loop:
 	if partialCompleted {
 		step.FinishReason = provider.FinishReason{Unified: provider.FinishReasonOther}
 	}
-	if terminated && !completed {
-		step.FinishReason = provider.FinishReason{Unified: provider.FinishReasonError}
-		step.Content = buildContent(step)
-		step.Response.Messages = ToResponseMessages(buildResponseContent(step))
-		r.emit(StreamFinishStep{
-			Response:         &responseMeta,
-			Usage:            &step.Usage,
-			FinishReason:     step.FinishReason,
-			ProviderMetadata: step.ProviderMetadata,
-		})
-	}
+	failure := cmp.Or(fatalError, nativeFailure, pendingError)
 	var choiceViolation error
-	if completed && !providerFailed && ctx.Err() == nil && step.FinishReason.Unified != provider.FinishReasonInterrupted {
-		choiceViolation = validateToolChoice(*cfg.toolChoice, step.ToolCalls)
+	if completed && failure == nil && ctx.Err() == nil {
+		switch {
+		case sawWithheldToolCall:
+			choiceViolation = errors.New("aisdk: model response contained a tool call even though tool choice was none")
+		case !withholdToolParts && step.FinishReason.Unified != provider.FinishReasonInterrupted:
+			choiceViolation = validateToolChoice(*cfg.toolChoice, step.ToolCalls)
+		}
 		if choiceViolation != nil {
 			step.FinishReason.Unified = provider.FinishReasonError
 			r.emitStreamError(choiceViolation, nil)
@@ -1405,19 +1470,19 @@ loop:
 			}
 		}
 	}
-	if completed || partialCompleted {
-		if choiceViolation == nil {
+	if completed || partialCompleted || (terminated && ctx.Err() == nil) {
+		if choiceViolation == nil && failure == nil && ctx.Err() == nil {
 			if err := r.executeTools(ctx, &step, cfg, stepContext, currentMsgs); err != nil {
 				return step, stepStreamOutcome{hasOutput: hasOutput}, err
 			}
 		}
 		sortToolResultsByCall(&step)
-		step.Content = buildContent(step)
+		step.Content = buildContent(step.StepResult, step.toolOutcomes)
 		// Populate Response.Messages with the next-call message tail
 		// (mirrors upstream result.response.messages). The same ordering
 		// is used by appendToolResults, so the orchestration loop and the
 		// surfaced field stay in lockstep.
-		step.Response.Messages = ToResponseMessages(buildResponseContent(step))
+		step.Response.Messages = ToResponseMessages(buildResponseContent(step.StepResult, step.toolOutcomes))
 		r.emit(StreamFinishStep{
 			Response:         &responseMeta,
 			Usage:            &step.Usage,
@@ -1428,8 +1493,17 @@ loop:
 
 	return step, stepStreamOutcome{
 		completed: completed, terminated: terminated, hasOutput: hasOutput,
-		toolChoiceViolated: choiceViolation != nil,
+		toolChoiceViolated: choiceViolation != nil, failure: failure,
 	}, nil
+}
+
+func (r *StreamTextResult) reportStreamError(cfg *streamConfig, err error) {
+	part := StreamError{Error: err}
+	r.emit(part)
+	r.callOnChunk(cfg, part)
+	if cfg.onError != nil {
+		cfg.onError(err)
+	}
 }
 
 func validateToolChoice(choice provider.ToolChoice, calls []ToolCall) error {
@@ -1468,24 +1542,44 @@ func isSemanticOutputStreamPart(part provider.StreamPart) bool {
 
 func (r *StreamTextResult) handleToolCall(
 	part provider.StreamPart,
-	step *StepResult,
+	step *stepDraft,
 	cfg *streamConfig,
 	toolTitleByID map[string]string,
 	stepContext any,
 ) {
-	var parsedInput json.RawMessage
-	if strings.TrimSpace(part.Input) == "" {
+	t, toolExists := cfg.tools[part.ToolName]
+	unavailable := !toolExists && !part.ProviderExecuted
+	parsedInput := json.RawMessage(part.Input)
+	if !unavailable && strings.TrimSpace(part.Input) == "" {
 		parsedInput = json.RawMessage(`{}`)
-	} else {
-		if !json.Valid([]byte(part.Input)) {
-			input, _ := json.Marshal(string(part.Input))
-			r.rejectToolCall(part, json.RawMessage(input), step, cfg, toolTitleByID, fmt.Errorf("invalid JSON input for tool %q", part.ToolName))
-			return
-		}
-		parsedInput = json.RawMessage(part.Input)
+	}
+	validJSON := json.Valid(parsedInput)
+	if !validJSON {
+		parsedInput, _ = json.Marshal(part.Input)
 	}
 
-	if t, ok := cfg.tools[part.ToolName]; ok {
+	if unavailable {
+		availableTools := make([]string, 0, len(cfg.tools))
+		for name := range cfg.tools {
+			availableTools = append(availableTools, name)
+		}
+		sort.Strings(availableTools)
+		// Prefix matches upstream `NoSuchToolError`'s default error message
+		// format in @ai-sdk/provider. Keeping it byte-identical lets
+		// conformance fixtures compare without per-provider patching.
+		errMsg := fmt.Sprintf("AI_NoSuchToolError: Model tried to call unavailable tool '%s'. Available tools: %s.", part.ToolName, strings.Join(availableTools, ", "))
+		if cfg.tools == nil {
+			errMsg = fmt.Sprintf("AI_NoSuchToolError: Model tried to call unavailable tool '%s'. No tools are available.", part.ToolName)
+		}
+		r.rejectToolCall(part, parsedInput, step, cfg, toolTitleByID, errors.New(errMsg))
+		return
+	}
+
+	if !validJSON {
+		r.rejectToolCall(part, parsedInput, step, cfg, toolTitleByID, fmt.Errorf("invalid JSON input for tool %q", part.ToolName))
+		return
+	}
+	if toolExists {
 		if t.InputSchema.Compiled() != nil {
 			if err := t.InputSchema.Validate(parsedInput); err != nil {
 				r.rejectToolCall(part, parsedInput, step, cfg, toolTitleByID, fmt.Errorf("invalid input for tool %s: %w", part.ToolName, err))
@@ -1498,21 +1592,6 @@ func (r *StreamTextResult) handleToolCall(
 				return
 			}
 		}
-	}
-
-	_, toolExists := cfg.tools[part.ToolName]
-	if !toolExists && !part.ProviderExecuted {
-		availableTools := make([]string, 0, len(cfg.tools))
-		for name := range cfg.tools {
-			availableTools = append(availableTools, name)
-		}
-		sort.Strings(availableTools)
-		// Prefix matches upstream `NoSuchToolError`'s default error message
-		// format in @ai-sdk/provider. Keeping it byte-identical lets
-		// conformance fixtures compare without per-provider patching.
-		errMsg := fmt.Sprintf("AI_NoSuchToolError: Model tried to call unavailable tool '%s'. Available tools: %s.", part.ToolName, strings.Join(availableTools, ", "))
-		r.rejectToolCall(part, parsedInput, step, cfg, toolTitleByID, errors.New(errMsg))
-		return
 	}
 
 	title := part.Title
@@ -1541,15 +1620,16 @@ func (r *StreamTextResult) handleToolCall(
 	r.emit(tsp)
 	r.callOnChunk(cfg, tsp)
 
-	if t, ok := cfg.tools[part.ToolName]; ok && t.OnInputAvailable != nil {
+	if toolExists && t.OnInputAvailable != nil {
 		t.OnInputAvailable(parsedInput, ToolExecutionOptions{ToolCallID: part.ToolCallID, Context: stepContext})
 	}
 }
 
 func (r *StreamTextResult) handleToolResult(
 	part provider.StreamPart,
-	step *StepResult,
+	step *stepDraft,
 	cfg *streamConfig,
+	providerResultTools ToolSet,
 ) error {
 	preliminary := part.Preliminary != nil && *part.Preliminary
 	dynamic := part.Dynamic
@@ -1575,7 +1655,7 @@ func (r *StreamTextResult) handleToolResult(
 	if part.IsError {
 		tr.Error = toolResultError(part.Result)
 		if !preliminary {
-			step.ToolResults = append(step.ToolResults, tr)
+			step.toolOutcomes = append(step.toolOutcomes, tr)
 		}
 		tsp := StreamToolError{
 			ToolCallID: part.ToolCallID, ToolName: part.ToolName,
@@ -1590,7 +1670,7 @@ func (r *StreamTextResult) handleToolResult(
 	tsp := StreamToolResult{
 		ToolCallID: part.ToolCallID, ToolName: part.ToolName,
 		Input: input, Output: part.Result, ProviderExecuted: true,
-		Dynamic: dynamic, ProviderMetadata: part.ProviderMetadata,
+		Dynamic: dynamic, Preliminary: preliminary, ProviderMetadata: part.ProviderMetadata,
 	}
 	r.emit(tsp)
 	r.callOnChunk(cfg, tsp)
@@ -1598,7 +1678,7 @@ func (r *StreamTextResult) handleToolResult(
 		return nil
 	}
 
-	if tool, ok := cfg.tools[part.ToolName]; ok && tool.ToModelOutput != nil {
+	if tool, ok := providerResultTools[part.ToolName]; ok && tool.ToModelOutput != nil {
 		modelOutput, err := tool.ToModelOutput(ToolOutputContext{
 			ToolCallID: part.ToolCallID,
 			Input:      input,
@@ -1609,20 +1689,18 @@ func (r *StreamTextResult) handleToolResult(
 		}
 		tr.ModelOutput = modelOutput
 	}
-	step.ToolResults = append(step.ToolResults, tr)
+	step.recordToolResult(tr)
 	return nil
 }
 
-// sortToolResultsByCall puts step.ToolResults in step.ToolCalls order. Results
-// are appended as each kind is handled: provider-executed and rejected calls
-// while the model stream is read, denied approvals before any tool starts, and
-// executed calls after they all finish, so a step mixing them otherwise lists
-// results in handling order. Upstream keeps arrival order here; Go keeps call
-// order, as recorded in test/conformance/upstream.yaml. A result for a call
-// outside this step keeps its relative position ahead of this step's results,
-// and results for the same call keep their order.
-func sortToolResultsByCall(step *StepResult) {
-	if len(step.ToolResults) < 2 {
+// sortToolResultsByCall puts both published results and complete tool outcomes
+// in step.ToolCalls order. Outcomes are collected during model streaming
+// (provider-executed and rejected calls), before execution (denied calls), and
+// after execution (local tools). Upstream exposes arrival order; Go exposes
+// call order, as recorded in test/conformance/upstream.yaml. Results with no
+// call in this step sort first, and results for the same call keep their order.
+func sortToolResultsByCall(step *stepDraft) {
+	if len(step.toolOutcomes) < 2 {
 		return
 	}
 	position := make(map[string]int, len(step.ToolCalls))
@@ -1637,9 +1715,9 @@ func sortToolResultsByCall(step *StepResult) {
 		}
 		return -1
 	}
-	slices.SortStableFunc(step.ToolResults, func(a, b ToolResult) int {
-		return cmp.Compare(rank(a), rank(b))
-	})
+	byCall := func(a, b ToolResult) int { return cmp.Compare(rank(a), rank(b)) }
+	slices.SortStableFunc(step.toolOutcomes, byCall)
+	slices.SortStableFunc(step.ToolResults, byCall)
 }
 
 // toolExecOutcome holds the result of a single tool execution, including
@@ -1653,7 +1731,7 @@ type toolExecOutcome struct {
 func (r *StreamTextResult) rejectToolCall(
 	part provider.StreamPart,
 	input json.RawMessage,
-	step *StepResult,
+	step *stepDraft,
 	cfg *streamConfig,
 	toolTitleByID map[string]string,
 	err error,
@@ -1693,7 +1771,7 @@ func (r *StreamTextResult) rejectToolCall(
 		return
 	}
 
-	step.ToolResults = append(step.ToolResults, ToolResult{
+	step.toolOutcomes = append(step.toolOutcomes, ToolResult{
 		ToolCallID: part.ToolCallID,
 		ToolName:   part.ToolName,
 		Input:      input,
@@ -1731,15 +1809,14 @@ func (r *StreamTextResult) rejectToolCall(
 // chunk identity (the documented contract) remain compatible.
 func (r *StreamTextResult) executeTools(
 	ctx context.Context,
-	step *StepResult,
+	step *stepDraft,
 	cfg *streamConfig,
 	stepContext any,
 	currentMsgs []provider.Message,
 ) error {
 	type executableTool struct {
-		index int
-		tc    ToolCall
-		tool  Tool
+		tc   ToolCall
+		tool Tool
 	}
 
 	var executable []executableTool
@@ -1766,6 +1843,7 @@ func (r *StreamTextResult) executeTools(
 		case ToolApprovalUserApproval:
 			approvalID := generateConfigID(cfg)
 			req := newToolApprovalRequest(approvalID, tc, false)
+			req.Reason = decision.Reason
 			if err := maybeSignToolApproval(cfg.toolApprovalSecret, &req); err != nil {
 				return err
 			}
@@ -1786,22 +1864,16 @@ func (r *StreamTextResult) executeTools(
 		case ToolApprovalDenied:
 			approvalID := generateConfigID(cfg)
 			req := newToolApprovalRequest(approvalID, tc, true)
-			if err := maybeSignToolApproval(cfg.toolApprovalSecret, &req); err != nil {
-				return err
-			}
+			// Left unsigned, as upstream does: the signature does not bind the
+			// decision, so a signed denial could be replayed as approved.
 			resp := newToolApprovalResponse(approvalID, tc, false, decision.Reason)
 			step.ToolApprovalRequests = append(step.ToolApprovalRequests, req)
 			step.ToolApprovalResponses = append(step.ToolApprovalResponses, resp)
-			// Auto-deny stores the synthetic execution-denied result on the
-			// step (so appendToolResults can surface it in the next prompt and
-			// Content() consumers see it), but does NOT stream a
-			// tool-output-denied event. Upstream
-			// create-execute-tools-transformation.ts only emits the request +
-			// response chunks for in-step auto-deny; tool-output-denied is
-			// reserved for the resume-from-prior-message flow in
-			// resolveToolApprovals.
+			// Keep the synthetic execution-denied outcome in history and
+			// Content, not ToolResults. The Go stream emits only approval
+			// request/response here, unlike the resume-from-history flow.
 			if !tc.ProviderExecuted {
-				step.ToolResults = append(step.ToolResults, ToolResult{ToolCallID: tc.ToolCallID, ToolName: tc.ToolName, Input: tc.Input, ModelOutput: &provider.ToolResultOutput{Type: provider.ToolOutputExecutionDenied, Reason: denialReason(decision.Reason)}, Dynamic: tc.Dynamic, Title: tc.Title, ProviderMetadata: tc.ProviderMetadata})
+				step.toolOutcomes = append(step.toolOutcomes, ToolResult{ToolCallID: tc.ToolCallID, ToolName: tc.ToolName, Input: tc.Input, ModelOutput: &provider.ToolResultOutput{Type: provider.ToolOutputExecutionDenied, Reason: denialReason(decision.Reason)}, Dynamic: tc.Dynamic, Title: tc.Title, ProviderMetadata: tc.ProviderMetadata})
 			}
 			r.emitToolApprovalRequest(cfg, req)
 			r.emitToolApprovalResponse(cfg, resp)
@@ -1812,11 +1884,7 @@ func (r *StreamTextResult) executeTools(
 		if tc.ProviderExecuted || !isExecutableTool(tool) {
 			continue
 		}
-		executable = append(executable, executableTool{
-			index: len(executable),
-			tc:    tc,
-			tool:  tool,
-		})
+		executable = append(executable, executableTool{tc: tc, tool: tool})
 	}
 
 	executionAllowed := step.FinishReason.Unified == provider.FinishReasonStop || step.FinishReason.Unified == provider.FinishReasonToolCalls
@@ -1827,12 +1895,19 @@ func (r *StreamTextResult) executeTools(
 	outcomes := make([]toolExecOutcome, len(executable))
 	r.runToolsEmitOnCompletion(ctx, cfg, outcomes, func(i int, emit func(TextStreamPart) error) {
 		et := executable[i]
-		r.executeSingleTool(ctx, step, cfg, et.tc, et.tool, stepContext, currentMsgs, outcomes, et.index, emit)
+		r.executeSingleTool(ctx, step.StepNumber, step.Model, cfg, et.tc, et.tool, stepContext, currentMsgs, outcomes, i, emit)
 	})
 
 	// Events went out as each tool completed; results stay in call order.
 	for _, out := range outcomes {
-		step.ToolResults = append(step.ToolResults, out.result)
+		switch out.event.(type) {
+		case nil:
+			continue
+		case StreamToolResult:
+			step.recordToolResult(out.result)
+		default:
+			step.toolOutcomes = append(step.toolOutcomes, out.result)
+		}
 	}
 	return nil
 }
@@ -1840,38 +1915,48 @@ func (r *StreamTextResult) executeTools(
 // runToolsEmitOnCompletion serializes tool events and OnChunk calls while
 // tools execute concurrently.
 func (r *StreamTextResult) runToolsEmitOnCompletion(ctx context.Context, cfg *streamConfig, outcomes []toolExecOutcome, exec func(int, func(TextStreamPart) error)) {
-	type toolEvent struct {
-		index int
-		part  TextStreamPart
-		final bool
+	workers := len(outcomes)
+	if cfg.toolCallConcurrency != nil {
+		workers = min(workers, *cfg.toolCallConcurrency)
 	}
-	events := make(chan toolEvent, len(outcomes))
-	for i := range outcomes {
-		go func(i int) {
-			exec(i, func(part TextStreamPart) error {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				select {
-				case events <- toolEvent{part: part}:
-					return nil
-				case <-ctx.Done():
-					return ctx.Err()
-				}
-			})
-			events <- toolEvent{index: i, final: true}
-		}(i)
+	if workers == 0 {
+		return
 	}
-	for completed := 0; completed < len(outcomes); {
-		event := <-events
-		if event.final {
-			completed++
-			event.part = outcomes[event.index].event
+
+	events := make(chan TextStreamPart, len(outcomes))
+	emitPreliminary := func(part TextStreamPart) error {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if event.part != nil {
-			r.emit(event.part)
-			r.callOnChunk(cfg, event.part)
+		select {
+		case events <- part:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
 		}
+	}
+
+	var next atomic.Uint64
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(outcomes) || ctx.Err() != nil {
+					return
+				}
+				exec(i, emitPreliminary)
+				events <- outcomes[i].event
+			}
+		})
+	}
+	go func() {
+		wg.Wait()
+		close(events)
+	}()
+	for event := range events {
+		r.emit(event)
+		r.callOnChunk(cfg, event)
 	}
 }
 
@@ -1917,7 +2002,8 @@ func (r *StreamTextResult) emitToolApprovalResponse(cfg *streamConfig, resp Tool
 
 func (r *StreamTextResult) executeSingleTool(
 	ctx context.Context,
-	step *StepResult,
+	stepNumber int,
+	model StepModel,
 	cfg *streamConfig,
 	tc ToolCall,
 	tool Tool,
@@ -1929,14 +2015,14 @@ func (r *StreamTextResult) executeSingleTool(
 ) {
 	if cfg.onToolCallStart != nil {
 		cfg.onToolCallStart(OnToolCallStartState{
-			StepNumber: step.StepNumber,
-			Model:      step.Model,
+			StepNumber: stepNumber,
+			Model:      model,
 			ToolCall:   tc,
 		})
 	}
 
 	start := time.Now()
-	opts := ToolExecutionOptions{ToolCallID: tc.ToolCallID, Messages: currentMsgs, Context: stepContext}
+	opts := ToolExecutionOptions{ToolCallID: tc.ToolCallID, Messages: slices.Clone(currentMsgs), Context: stepContext}
 	var output json.RawMessage
 	var err error
 	if tool.ExecuteStream != nil {
@@ -1985,8 +2071,8 @@ func (r *StreamTextResult) executeSingleTool(
 
 		if cfg.onToolCallFinish != nil {
 			cfg.onToolCallFinish(OnToolCallFinishState{
-				StepNumber: step.StepNumber,
-				Model:      step.Model,
+				StepNumber: stepNumber,
+				Model:      model,
 				ToolCall:   tc,
 				DurationMs: durationMs,
 				Success:    false,
@@ -2028,8 +2114,8 @@ func (r *StreamTextResult) executeSingleTool(
 
 			if cfg.onToolCallFinish != nil {
 				cfg.onToolCallFinish(OnToolCallFinishState{
-					StepNumber: step.StepNumber,
-					Model:      step.Model,
+					StepNumber: stepNumber,
+					Model:      model,
 					ToolCall:   tc,
 					DurationMs: durationMs,
 					Success:    false,
@@ -2061,8 +2147,8 @@ func (r *StreamTextResult) executeSingleTool(
 
 	if cfg.onToolCallFinish != nil {
 		cfg.onToolCallFinish(OnToolCallFinishState{
-			StepNumber: step.StepNumber,
-			Model:      step.Model,
+			StepNumber: stepNumber,
+			Model:      model,
 			ToolCall:   tc,
 			DurationMs: durationMs,
 			Success:    true,
@@ -2094,17 +2180,22 @@ func (r *StreamTextResult) emit(part TextStreamPart) {
 	}
 }
 
-func (r *StreamTextResult) abort(ctx context.Context, cfg *streamConfig) {
+func (r *StreamTextResult) abort(ctx context.Context, cfg *streamConfig, startupErr error) {
+	r.totalUsage = aggregateUsage(r.steps)
 	if cfg.onAbort != nil {
 		cfg.onAbort(OnAbortState{Steps: r.steps})
 	}
 	part := StreamAbort{}
-	if cause := context.Cause(ctx); cause != nil {
-		r.mu.Lock()
-		r.abortCause = cause
-		r.mu.Unlock()
+	cause := context.Cause(ctx)
+	if cause != nil {
 		part.Reason = cause.Error()
 	}
+	if startupErr == nil {
+		startupErr = cause
+	}
+	r.mu.Lock()
+	r.abortErr = startupErr
+	r.mu.Unlock()
 	r.emit(part)
 	r.callOnChunk(cfg, part)
 }
@@ -2159,15 +2250,17 @@ func (r *StreamTextResult) emitPartialOutput(out Output, text string) bool {
 }
 
 func canonicalPartialJSON(data json.RawMessage) (string, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
 	var value any
-	if err := json.Unmarshal(data, &value); err != nil {
+	if err := decoder.Decode(&value); err != nil {
 		return "", err
+	}
+	if len(bytes.Trim(data[decoder.InputOffset():], " \t\r\n")) != 0 {
+		return "", errors.New("aisdk: trailing data after partial JSON value")
 	}
 	canonical, err := json.Marshal(value)
-	if err != nil {
-		return "", err
-	}
-	return string(canonical), nil
+	return string(canonical), err
 }
 
 func (r *StreamTextResult) emitError(err error, onError func(error)) {
@@ -2191,8 +2284,11 @@ type collectedToolApproval struct {
 	request               provider.ContentPart
 	response              provider.ContentPart
 	toolCall              provider.ContentPart
+	toolCallOrder         int
 	hasExistingToolResult bool
 }
+
+const approvalResumeStepNumber = -1
 
 func (r *StreamTextResult) resolveToolApprovals(ctx context.Context, cfg *streamConfig, msgs []provider.Message) ([]provider.Message, error) {
 	approved, denied, err := collectToolApprovals(msgs)
@@ -2225,9 +2321,9 @@ func (r *StreamTextResult) resolveToolApprovals(ctx context.Context, cfg *stream
 	}
 
 	type executableApproval struct {
-		index int
 		tc    ToolCall
 		tool  Tool
+		order int
 	}
 	var executable []executableApproval
 	for _, approval := range approved {
@@ -2241,28 +2337,23 @@ func (r *StreamTextResult) resolveToolApprovals(ctx context.Context, cfg *stream
 			Input:            approval.toolCall.Input,
 			ProviderExecuted: approval.toolCall.ProviderExecuted,
 		}
-		executable = append(executable, executableApproval{
-			index: len(executable),
-			tc:    tc,
-			tool:  tool,
-		})
+		executable = append(executable, executableApproval{tc: tc, tool: tool, order: approval.toolCallOrder})
 	}
+	slices.SortStableFunc(executable, func(a, b executableApproval) int {
+		return cmp.Compare(a.order, b.order)
+	})
 
-	// Resume tool execution mirrors upstream's Promise.all fan-out:
-	// approved tools run concurrently and each event is emitted as its tool
-	// completes. The synthetic StepResult uses
-	// StepNumber 0 to signal "pre-step resume execution"; consumers that bucket
-	// telemetry by step should treat it as a resume bucket, not as the first
-	// model step (which uses StepNumber 1).
 	outcomes := make([]toolExecOutcome, len(executable))
-	resumeStep := &StepResult{StepNumber: 0, Model: StepModel{}}
 	r.runToolsEmitOnCompletion(ctx, cfg, outcomes, func(i int, emit func(TextStreamPart) error) {
 		et := executable[i]
-		r.executeSingleTool(ctx, resumeStep, cfg, et.tc, et.tool, cfg.runtimeContext, msgs, outcomes, et.index, emit)
+		r.executeSingleTool(ctx, approvalResumeStepNumber, StepModel{}, cfg, et.tc, et.tool, cfg.runtimeContext, msgs, outcomes, i, emit)
 	})
 
 	approvedToolParts := make([]provider.ContentPart, 0, len(executable))
 	for _, out := range outcomes {
+		if out.event == nil {
+			continue
+		}
 		approvedToolParts = append(approvedToolParts, provider.ContentPart{
 			Type:       provider.ContentPartTypeToolResult,
 			ToolCallID: out.result.ToolCallID,
@@ -2398,8 +2489,13 @@ func collectToolApprovals(msgs []provider.Message) ([]collectedToolApproval, []c
 		return nil, nil, nil
 	}
 	last := msgs[len(msgs)-1]
-	toolCallsByID := make(map[string]provider.ContentPart)
+	type orderedToolCall struct {
+		part  provider.ContentPart
+		order int
+	}
+	toolCallsByID := make(map[string]orderedToolCall)
 	requestsByApprovalID := make(map[string]provider.ContentPart)
+	nextToolCallIndex := 0
 	for _, msg := range msgs {
 		if msg.Role != provider.RoleAssistant {
 			continue
@@ -2407,7 +2503,8 @@ func collectToolApprovals(msgs []provider.Message) ([]collectedToolApproval, []c
 		for _, part := range msg.Content {
 			switch part.Type {
 			case provider.ContentPartTypeToolCall:
-				toolCallsByID[part.ToolCallID] = part
+				toolCallsByID[part.ToolCallID] = orderedToolCall{part: part, order: nextToolCallIndex}
+				nextToolCallIndex++
 			case provider.ContentPartTypeToolApprovalRequest:
 				requestsByApprovalID[part.ApprovalID] = part
 			}
@@ -2453,7 +2550,8 @@ func collectToolApprovals(msgs []provider.Message) ([]collectedToolApproval, []c
 		approval := collectedToolApproval{
 			request:               request,
 			response:              response,
-			toolCall:              toolCall,
+			toolCall:              toolCall.part,
+			toolCallOrder:         toolCall.order,
 			hasExistingToolResult: hasExistingResult,
 		}
 		if *response.Approved {
@@ -2469,6 +2567,20 @@ func cloneMessages(msgs []provider.Message) []provider.Message {
 	result := make([]provider.Message, len(msgs))
 	copy(result, msgs)
 	return result
+}
+
+const systemMessagesNotAllowed = "System messages are not allowed in the prompt or messages fields. Use the instructions option instead."
+
+func (cfg *baseConfig) validateConversationMessages(msgs []provider.Message) error {
+	if cfg.allowSystemInMessages != nil && *cfg.allowSystemInMessages {
+		return nil
+	}
+	for _, msg := range msgs {
+		if msg.Role == provider.RoleSystem {
+			return fmt.Errorf("aisdk: invalid prompt: %s", systemMessagesNotAllowed)
+		}
+	}
+	return nil
 }
 
 func sanitizePromptForProvider(msgs []provider.Message) ([]provider.Message, error) {
@@ -2523,7 +2635,7 @@ func sanitizePromptForProvider(msgs []provider.Message) ([]provider.Message, err
 			previous := &result[len(result)-1]
 			if len(previous.Content) > 0 && previous.ProviderOptions != nil {
 				last := &previous.Content[len(previous.Content)-1]
-				merged, err := mergeStepProviderOptions(previous.ProviderOptions, last.ProviderOptions)
+				merged, err := provideroptions.MergeRaw(previous.ProviderOptions, last.ProviderOptions)
 				if err != nil {
 					return nil, fmt.Errorf("aisdk: merging tool message provider options: %w", err)
 				}
@@ -2638,7 +2750,7 @@ func (r *StreamTextResult) ToolCalls() []ToolCall {
 	return r.toolCalls()
 }
 
-// ToolResults returns the tool results from all recorded steps in step order.
+// ToolResults concatenates each recorded step's [StepResult.ToolResults] in step order.
 // The returned slice is newly allocated. Blocks until the stream completes.
 func (r *StreamTextResult) ToolResults() []ToolResult {
 	r.Wait()
@@ -2804,20 +2916,25 @@ func (r *StreamTextResult) PartialOutputStream() <-chan json.RawMessage {
 // during streaming. Only produces values when the Output is in array mode.
 // Elements are delivered exactly once and in order. The count carries over
 // between steps: a later step delivers only the elements of its array past the
-// number already delivered, as upstream does. The channel is closed after
-// the stream finishes and all elements are delivered. When the Output reports a
-// maximum through BoundedArrayOutput, the channel closes as soon as the model
-// produces an element past it, in any step, and ElementStreamError reports why.
+// number already delivered, as upstream does. The channel closes after
+// generation ends and queued elements have been sent. If a BoundedArrayOutput
+// maximum is exceeded in any step, the stream stops accepting new elements
+// and closes after sending queued elements, without waiting for generation
+// to end. ElementStreamError reports the overflow.
+//
+// Use one element consumer per result. Repeated calls (including those made by
+// typed wrappers) read from the same channel, not independent copies.
 func (r *StreamTextResult) ElementStream() <-chan json.RawMessage {
 	return r.elementStream.stream()
 }
 
-// ElementStreamError reports why ElementStream closed: an error wrapping
-// ErrInvalidOutputText when the model produced more elements than the
-// maximum, or nil after a normal close. It blocks until the element stream
-// closes, which happens at the overflow or when the stream finishes. Like
-// ElementStream, it needs a concurrent FullStream consumer. The final output
-// is validated separately and reported by OutputError.
+// ElementStreamError reports an error wrapping [ErrInvalidOutputText] when the
+// model produces more schema-validated elements than the maximum, and nil
+// otherwise. If output is configured, it waits for overflow or the end of
+// generation, not for the consumer to drain ElementStream. Like ElementStream,
+// it needs a concurrent FullStream consumer. It does not report cancellation
+// or errors converting elements to consumer-chosen types. Final output
+// validation is reported separately by OutputError.
 func (r *StreamTextResult) ElementStreamError() error {
 	<-r.elementStream.done
 	r.mu.Lock()
@@ -2825,8 +2942,8 @@ func (r *StreamTextResult) ElementStreamError() error {
 	return r.elementStreamErr
 }
 
-// Err returns the first error encountered during streaming, or nil.
-// Blocks until the stream completes.
+// Err waits for completion and returns the invocation failure, if any.
+// Recovered error events are observable on FullStream and OnError, not Err.
 func (r *StreamTextResult) Err() error {
 	r.Wait()
 	return r.firstError
@@ -2836,7 +2953,7 @@ func (r *StreamTextResult) abortError() error {
 	r.Wait()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.abortCause
+	return r.abortErr
 }
 
 // Helpers
@@ -2865,23 +2982,6 @@ func collectResponseMessages(initial []provider.Message, steps []StepResult) []p
 	return messages
 }
 
-func filterProviderTools(tools []provider.Tool, activeNames []string) []provider.Tool {
-	nameSet := make(map[string]bool, len(activeNames))
-	for _, n := range activeNames {
-		nameSet[n] = true
-	}
-	var filtered []provider.Tool
-	for _, t := range tools {
-		if t.Type != provider.ToolTypeFunction && t.Type != provider.ToolTypeProvider {
-			continue
-		}
-		if nameSet[t.Name] {
-			filtered = append(filtered, t)
-		}
-	}
-	return filtered
-}
-
 func generateConfigID(cfg *streamConfig) string {
 	if cfg != nil && cfg.generateID != nil {
 		return cfg.generateID()
@@ -2894,6 +2994,7 @@ func isApprovalNeeded(tool Tool, input json.RawMessage, opts ToolExecutionOption
 		return false, nil
 	}
 	if tool.NeedsApproval.Check != nil {
+		opts.Messages = slices.Clone(opts.Messages)
 		return tool.NeedsApproval.Check(input, opts)
 	}
 	return tool.NeedsApproval.Required, nil
@@ -2902,12 +3003,13 @@ func isApprovalNeeded(tool Tool, input json.RawMessage, opts ToolExecutionOption
 func resolveToolApprovalDecision(cfg *streamConfig, tool Tool, tc ToolCall, opts ToolExecutionOptions) (ToolApprovalDecision, error) {
 	if cfg != nil {
 		if cfg.toolApproval.generic != nil {
-			decision, err := cfg.toolApproval.generic(ToolApprovalOptions{ToolCall: tc, Tools: cfg.tools, Messages: opts.Messages, Context: opts.Context})
+			decision, err := cfg.toolApproval.generic(ToolApprovalOptions{ToolCall: tc, Tools: cfg.tools, Messages: slices.Clone(opts.Messages), Context: opts.Context})
 			return normalizeToolApprovalDecision(decision), err
 		}
 		if cfg.toolApproval.tools != nil {
 			if policy, ok := cfg.toolApproval.tools[tc.ToolName]; ok {
 				if policy.Check != nil {
+					opts.Messages = slices.Clone(opts.Messages)
 					decision, err := policy.Check(tc.Input, opts)
 					return normalizeToolApprovalDecision(decision), err
 				}
@@ -2973,10 +3075,10 @@ func addTokenCounts(a, b *int) *int {
 // orchestration loop and external multi-step consumers share one
 // implementation. Reasoning blocks (with their ProviderMetadata, including
 // Anthropic's extended-thinking signature) are preserved across rounds.
-func appendToolResults(msgs []provider.Message, step StepResult) []provider.Message {
+func appendToolResults(msgs []provider.Message, step StepResult, toolOutcomes []ToolResult) []provider.Message {
 	result := make([]provider.Message, len(msgs))
 	copy(result, msgs)
-	result = append(result, ToResponseMessages(buildResponseContent(step))...)
+	result = append(result, ToResponseMessages(buildResponseContent(step, toolOutcomes))...)
 	return result
 }
 
@@ -2987,7 +3089,7 @@ func appendToolResults(msgs []provider.Message, step StepResult) []provider.Mess
 // Otherwise, manually constructed step state uses deterministic grouped order.
 // Invalid tool-call inputs with non-object payloads are collapsed to {} so the
 // model sees syntactically valid JSON on the next call.
-func buildResponseContent(step StepResult) []provider.ContentPart {
+func buildResponseContent(step StepResult, toolOutcomes []ToolResult) []provider.ContentPart {
 	if len(step.responseContent) > 0 {
 		existingApprovalRequests := make(map[string]bool, len(step.ToolApprovalRequests))
 		for _, part := range step.responseContent {
@@ -2996,7 +3098,7 @@ func buildResponseContent(step StepResult) []provider.ContentPart {
 			}
 		}
 
-		parts := make([]provider.ContentPart, 0, len(step.responseContent)+len(step.ToolApprovalRequests)+len(step.Files)+len(step.ToolApprovalResponses)+len(step.ToolResults))
+		parts := make([]provider.ContentPart, 0, len(step.responseContent)+len(step.ToolApprovalRequests)+len(step.Files)+len(step.ToolApprovalResponses)+len(toolOutcomes))
 		parts = append(parts, step.responseContent...)
 		for _, ar := range step.ToolApprovalRequests {
 			if existingApprovalRequests[ar.ApprovalID] {
@@ -3008,6 +3110,7 @@ func buildResponseContent(step StepResult) []provider.ContentPart {
 				ToolCallID:      ar.ToolCallID,
 				ToolName:        ar.ToolName,
 				Signature:       ar.Signature,
+				Reason:          ar.Reason,
 				IsAutomatic:     ar.IsAutomatic,
 				ProviderOptions: providerMetadataToOptions(ar.ProviderMetadata),
 			})
@@ -3038,7 +3141,7 @@ func buildResponseContent(step StepResult) []provider.ContentPart {
 				ProviderOptions:  providerMetadataToOptions(ar.ProviderMetadata),
 			})
 		}
-		for _, tr := range step.ToolResults {
+		for _, tr := range toolOutcomes {
 			if tr.ProviderExecuted || tr.Preliminary {
 				continue
 			}
@@ -3095,7 +3198,7 @@ func buildResponseContent(step StepResult) []provider.ContentPart {
 	// we re-establish call/result adjacency here rather than relying on
 	// [ToResponseMessages] to rewrite the input.
 	inlineResults := make(map[string]ToolResult)
-	for _, tr := range step.ToolResults {
+	for _, tr := range toolOutcomes {
 		if tr.ProviderExecuted && !tr.Preliminary {
 			inlineResults[tr.ToolCallID] = tr
 		}
@@ -3125,6 +3228,7 @@ func buildResponseContent(step StepResult) []provider.ContentPart {
 				ToolCallID:      ar.ToolCallID,
 				ToolName:        ar.ToolName,
 				Signature:       ar.Signature,
+				Reason:          ar.Reason,
 				IsAutomatic:     ar.IsAutomatic,
 				ProviderOptions: providerMetadataToOptions(ar.ProviderMetadata),
 			})
@@ -3159,7 +3263,7 @@ func buildResponseContent(step StepResult) []provider.ContentPart {
 			ProviderOptions:  providerMetadataToOptions(ar.ProviderMetadata),
 		})
 	}
-	for _, tr := range step.ToolResults {
+	for _, tr := range toolOutcomes {
 		if tr.ProviderExecuted || tr.Preliminary {
 			continue
 		}
@@ -3257,20 +3361,20 @@ func isDynamic(toolName string, providerDynamic *bool, tools map[string]Tool) *b
 	return nil
 }
 
-func buildContent(step StepResult) []ContentPart {
+func buildContent(step StepResult, toolOutcomes []ToolResult) []ContentPart {
 	if len(step.responseContent) > 0 {
-		return buildRecordedContent(step)
+		return buildRecordedContent(step, toolOutcomes)
 	}
-	return buildGroupedContent(step)
+	return buildGroupedContent(step, toolOutcomes)
 }
 
-func buildRecordedContent(step StepResult) []ContentPart {
+func buildRecordedContent(step StepResult, toolOutcomes []ToolResult) []ContentPart {
 	toolCalls := make(map[string]ToolCall, len(step.ToolCalls))
 	for _, call := range step.ToolCalls {
 		toolCalls[call.ToolCallID] = call
 	}
-	toolResults := make(map[string][]ToolResult, len(step.ToolResults))
-	for _, result := range step.ToolResults {
+	toolResults := make(map[string][]ToolResult, len(toolOutcomes))
+	for _, result := range toolOutcomes {
 		if !result.Preliminary {
 			toolResults[result.ToolCallID] = append(toolResults[result.ToolCallID], result)
 		}
@@ -3282,7 +3386,7 @@ func buildRecordedContent(step StepResult) []ContentPart {
 
 	var parts []ContentPart
 	seenCalls := make(map[string]bool, len(step.ToolCalls))
-	seenResults := make(map[string]int, len(step.ToolResults))
+	seenResults := make(map[string]int, len(toolOutcomes))
 	seenRequests := make(map[string]bool, len(step.ToolApprovalRequests))
 	for index, recorded := range step.responseContent {
 		switch recorded.Type {
@@ -3353,7 +3457,7 @@ func buildRecordedContent(step StepResult) []ContentPart {
 	for _, response := range step.ToolApprovalResponses {
 		parts = append(parts, ToolApprovalResponseContent{ToolApprovalResponse: response})
 	}
-	for _, result := range step.ToolResults {
+	for _, result := range toolOutcomes {
 		if result.Preliminary {
 			continue
 		}
@@ -3367,7 +3471,7 @@ func buildRecordedContent(step StepResult) []ContentPart {
 	return parts
 }
 
-func buildGroupedContent(step StepResult) []ContentPart {
+func buildGroupedContent(step StepResult, toolOutcomes []ToolResult) []ContentPart {
 	var parts []ContentPart
 	for _, output := range step.Reasoning {
 		switch reasoning := output.(type) {
@@ -3388,8 +3492,8 @@ func buildGroupedContent(step StepResult) []ContentPart {
 	for _, ar := range step.ToolApprovalResponses {
 		responsesByToolCallID[ar.ToolCallID] = append(responsesByToolCallID[ar.ToolCallID], ar)
 	}
-	resultsByToolCallID := make(map[string][]ToolResult, len(step.ToolResults))
-	for _, tr := range step.ToolResults {
+	resultsByToolCallID := make(map[string][]ToolResult, len(toolOutcomes))
+	for _, tr := range toolOutcomes {
 		if !tr.Preliminary {
 			resultsByToolCallID[tr.ToolCallID] = append(resultsByToolCallID[tr.ToolCallID], tr)
 		}
@@ -3420,7 +3524,7 @@ func buildGroupedContent(step StepResult) []ContentPart {
 		}
 		parts = append(parts, ToolApprovalResponseContent{ToolApprovalResponse: ar})
 	}
-	for _, tr := range step.ToolResults {
+	for _, tr := range toolOutcomes {
 		if tr.Preliminary || seenToolCallID[tr.ToolCallID] {
 			continue
 		}

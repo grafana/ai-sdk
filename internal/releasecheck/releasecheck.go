@@ -2,7 +2,7 @@
 //
 // release-please owns version calculation, changelog generation, tagging, and
 // GitHub Releases. Library publication readiness is validated separately from
-// this configuration inventory and from Gateway application readiness.
+// this configuration inventory.
 package releasecheck
 
 import (
@@ -35,27 +35,19 @@ type Config struct {
 
 // PackageConfig is the per-package release-please configuration.
 type PackageConfig struct {
-	Component             string      `json:"component"`
-	IncludeComponentInTag *bool       `json:"include-component-in-tag"`
-	PrereleaseType        string      `json:"prerelease-type"`
-	InitialVersion        string      `json:"initial-version"`
-	ExcludePaths          []string    `json:"exclude-paths"`
-	ExtraFiles            []ExtraFile `json:"extra-files"`
-	SeparatePullRequests  *bool       `json:"separate-pull-requests"`
-}
-
-// ExtraFile is a release-please file whose version field follows the component.
-type ExtraFile struct {
-	Type     string `json:"type"`
-	Path     string `json:"path"`
-	JSONPath string `json:"jsonpath"`
+	Component             string            `json:"component"`
+	IncludeComponentInTag *bool             `json:"include-component-in-tag"`
+	PrereleaseType        string            `json:"prerelease-type"`
+	InitialVersion        string            `json:"initial-version"`
+	ExcludePaths          []string          `json:"exclude-paths"`
+	ExtraFiles            []json.RawMessage `json:"extra-files"`
+	SeparatePullRequests  *bool             `json:"separate-pull-requests"`
 }
 
 // Module is a release component with a Go module build boundary.
 type Module struct {
-	Directory   string
-	ModulePath  string
-	Application bool
+	Directory  string
+	ModulePath string
 }
 
 // LoadConfig reads the release-please configuration from the repository root.
@@ -86,7 +78,7 @@ func LoadManifest(root string) (map[string]string, error) {
 
 var moduleDeclaration = regexp.MustCompile(`(?m)^module[ \t]+(\S+)`)
 
-// ReleaseComponents discovers library modules and the Gateway application.
+// ReleaseComponents discovers published Go modules.
 // Example programs and test harnesses are excluded.
 func ReleaseComponents(root string) ([]Module, error) {
 	var modules []Module
@@ -120,7 +112,7 @@ func ReleaseComponents(root string) ([]Module, error) {
 		if err != nil {
 			return err
 		}
-		modules = append(modules, Module{Directory: filepath.ToSlash(directory), ModulePath: modulePath, Application: modulePath == CorePath+"/ai-gateway"})
+		modules = append(modules, Module{Directory: filepath.ToSlash(directory), ModulePath: modulePath})
 		return nil
 	})
 	if err != nil {

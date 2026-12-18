@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -20,6 +21,9 @@ import (
 	"github.com/grafana/authlib/authn"
 	"github.com/grafana/authlib/types"
 	"github.com/hashicorp/go-hclog"
+
+	"github.com/grafana/grafana-app-sdk/app"
+	"github.com/grafana/grafana-app-sdk/routes"
 
 	"github.com/grafana/ai-sdk/ai-gateway/test/platformhost"
 )
@@ -44,12 +48,40 @@ func run() error {
 	serviceAccount := flag.String("service-account-token", "", "service account token to register")
 	logLevel := flag.String("log-level", "info", "level at which plugin log records are relayed")
 	routeDeadline := flag.Duration("route-deadline", 0, "deadline of each forwarded route call, as a platform route deadline; 0 disables it")
+	manifest := flag.String("manifest", "", "app manifest JSON describing served kinds and operations")
+	honorLongRunning := flag.Bool("honor-long-running", false, "skip the simulated route deadline for marked manifest operations")
+	certFile := flag.String("tls-cert", "", "loopback server certificate PEM")
+	keyFile := flag.String("tls-key", "", "loopback server key PEM")
 	flag.Parse()
 	if *binary == "" {
 		return errors.New("--plugin is required")
 	}
-
-	host, err := platformhost.New(platformhost.Config{Topology: platformhost.Topology(*topology), PluginID: pluginID, Group: group, Version: version, RouteDeadline: *routeDeadline})
+	if *honorLongRunning && *manifest == "" {
+		return errors.New("--honor-long-running requires --manifest")
+	}
+	if (*certFile == "") != (*keyFile == "") {
+		return errors.New("--tls-cert and --tls-key must be set together")
+	}
+	var certificate tls.Certificate
+	if *certFile != "" {
+		var err error
+		certificate, err = tls.LoadX509KeyPair(*certFile, *keyFile)
+		if err != nil {
+			return fmt.Errorf("loading loopback TLS key pair: %w", err)
+		}
+	}
+	served, err := manifestVersion(*manifest)
+	if err != nil {
+		return err
+	}
+	config := platformhost.Config{Topology: platformhost.Topology(*topology), PluginID: pluginID, Group: group, Version: version, RouteDeadline: *routeDeadline, Kinds: served.Kinds}
+	if *honorLongRunning {
+		config.IsLongRunning, err = longRunningOperations(served)
+		if err != nil {
+			return err
+		}
+	}
+	host, err := platformhost.New(config)
 	if err != nil {
 		return err
 	}
@@ -106,9 +138,14 @@ func run() error {
 		return err
 	}
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	scheme := "http"
+	if *certFile != "" {
+		scheme = "https"
+		listener = tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12})
+	}
 	go func() { _ = server.Serve(listener) }()
 	ready := map[string]string{
-		"url":         "http://" + listener.Addr().String(),
+		"url":         scheme + "://" + listener.Addr().String(),
 		"routePrefix": "/apis/" + group + "/" + version + "/namespaces/" + *namespace,
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(ready); err != nil {
@@ -125,6 +162,54 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return server.Shutdown(ctx)
+}
+
+func manifestVersion(path string) (app.ManifestVersion, error) {
+	if path == "" {
+		return app.ManifestVersion{}, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return app.ManifestVersion{}, fmt.Errorf("reading the manifest: %w", err)
+	}
+	var manifest struct {
+		Spec struct {
+			Versions []app.ManifestVersion `json:"versions"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return app.ManifestVersion{}, fmt.Errorf("decoding the manifest: %w", err)
+	}
+	for _, served := range manifest.Spec.Versions {
+		if served.Name == version && served.Served {
+			return served, nil
+		}
+	}
+	return app.ManifestVersion{}, fmt.Errorf("the manifest does not serve %s", version)
+}
+
+type longRunningOperation bool
+
+func (longRunningOperation) ServeHTTP(http.ResponseWriter, *http.Request) {}
+
+func longRunningOperations(served app.ManifestVersion) (func(*http.Request) bool, error) {
+	declared, problems := routes.Parse(served, routes.Options{})
+	if len(problems) != 0 {
+		return nil, fmt.Errorf("parsing manifest operations: %w", problems[0])
+	}
+	mux := http.NewServeMux()
+	root := "/apis/" + group + "/" + served.Name + "/"
+	for _, route := range declared {
+		for method, operation := range routes.Operations(&route.Operations) {
+			marked := operation.Extensions["x-grafana-long-running"] == true
+			mux.Handle(method+" "+root+route.Pattern, longRunningOperation(marked))
+		}
+	}
+	return func(r *http.Request) bool {
+		handler, _ := mux.Handler(r)
+		marked, ok := handler.(longRunningOperation)
+		return ok && bool(marked)
+	}, nil
 }
 
 type credentialKind string
@@ -144,12 +229,16 @@ type credentialRequest struct {
 	IdentityType types.IdentityType `json:"identityType"`
 	UID          string             `json:"uid"`
 	Subject      string             `json:"subject"`
+	Namespace    string             `json:"namespace"`
 }
 
 func credential(ctx context.Context, host *platformhost.Host, namespace string, body io.Reader) (string, error) {
 	var request credentialRequest
 	if err := json.NewDecoder(body).Decode(&request); err != nil {
 		return "", err
+	}
+	if request.Namespace != "" {
+		namespace = request.Namespace
 	}
 	switch request.Kind {
 	case credentialService:

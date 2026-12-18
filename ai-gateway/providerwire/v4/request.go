@@ -1,10 +1,12 @@
 package v4
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
 
+	"github.com/grafana/ai-sdk/ai-gateway/internal/host"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -21,6 +23,7 @@ const (
 	routingNoCandidates           requestFailureReason = "routing-no-candidates"
 	routingAttemptBound           requestFailureReason = "routing-attempt-bound"
 	routingFallbackModel          requestFailureReason = "routing-fallback-model"
+	byokBedrockSessionToken       requestFailureReason = "byok-bedrock-session-token"
 )
 
 type wireRequest struct {
@@ -92,10 +95,6 @@ func mapWireRequest(body []byte) (provider.CallOptions, *requestFailure) {
 		return provider.CallOptions{}, invalidMappingFailure()
 	}
 
-	return mapRequest(request)
-}
-
-func mapRequest(request wireRequest) (provider.CallOptions, *requestFailure) {
 	options := provider.CallOptions{
 		MaxOutputTokens:  request.MaxOutputTokens,
 		Temperature:      request.Temperature,
@@ -313,7 +312,7 @@ func mapWireHeaders(headers map[string]string) (map[string]string, *requestFailu
 		// The HTTP contract round-trips protocol names in the body, so they are
 		// accepted, but they address this runtime rather than a backend and are
 		// not forwarded to one.
-		if strings.HasPrefix(lower, "ai-language-model-") || strings.HasPrefix(lower, "ai-o11y-") {
+		if strings.HasPrefix(lower, "ai-language-model-") || strings.HasPrefix(lower, "ai-o11y-") || strings.EqualFold(name, host.CodingAgentCaptureHeader) {
 			continue
 		}
 		mapped[name] = value
@@ -326,30 +325,20 @@ func mapWireHeaders(headers map[string]string) (map[string]string, *requestFailu
 
 // mapWireProviderOptions converts namespaces to opaque provider options, the
 // call-level gateway controls included, which the execution runtime removes. Each
-// namespace value must be a JSON object; nested contents are preserved byte for
-// byte, including null, false, zero, empty string, empty object and array.
+// namespace value is already decoded JSON. Require an object and preserve its
+// contents byte for byte.
 func mapWireProviderOptions(options map[string]json.RawMessage) (provider.ProviderOptions, *requestFailure) {
 	if len(options) == 0 {
 		return nil, nil
 	}
 	mapped := make(provider.ProviderOptions, len(options))
 	for namespace, raw := range options {
-		if _, ok := jsonObject(raw); !ok {
+		if value := bytes.TrimSpace(raw); len(value) == 0 || value[0] != '{' {
 			return nil, invalidMappingFailure()
 		}
 		mapped[namespace] = provider.RawProviderOption{Key: namespace, Raw: raw}
 	}
 	return mapped, nil
-}
-
-// jsonObject decodes raw as a JSON object and reports whether it is one. A JSON
-// null decodes into a nil map without error, so the nil check is what rejects it.
-func jsonObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &object); err != nil || object == nil {
-		return nil, false
-	}
-	return object, true
 }
 
 // providerOptionsEmpty reports whether every namespace is an empty object.

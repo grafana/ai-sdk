@@ -1,0 +1,74 @@
+{
+  "reference": {
+    "client": "openai-node",
+    "version": "7.65.0"
+  },
+  "inputs": {
+    "config.yaml": "8842b3ada1cbaef6ef5aa22d6115a244d3c10631b8e6e5669f4a1305d2341bc7",
+    "input.chunks.txt": "029e8902f5f0c267c88e5264dff02c3ab81d556a0472ab85b02288f029e76d43",
+    "recorded-requests.jsonl": "3cfba497e1cc53f976a49ff95421b408b269d1d741dd8a6df060d31ebc9dca2f",
+    "recorded-sdk.json": "c46649caeaf5d04a1022f1c0db78b74d40780ccc0b6b865eadd180e3e11aecf0",
+    "recording.json": "f6ae63d15929a149ef7aaa90d024021e371a65524670a9d8f5151386d7684fd2"
+  },
+  "capture": {
+    "id": "chatcmpl-EtB6LpQPWAtdfuTQfEmfLHdRhChW6",
+    "model": "gpt-4.1-mini-2025-04-14",
+    "created": 1796819421,
+    "choices": [
+      {
+        "index": 0,
+        "text": "Blue tulips",
+        "tools": []
+      }
+    ],
+    "finishes": [
+      {
+        "index": 0,
+        "reason": "stop"
+      }
+    ],
+    "usage": [
+      {
+        "prompt": 55,
+        "completion": 3,
+        "total": 58
+      }
+    ],
+    "completed": true
+  },
+  "nativeRequest": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "headers": {
+      "authorization": "<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "gpt-4.1-mini",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Keep the answer to one short phrase."
+        },
+        {
+          "role": "user",
+          "content": "My imaginary garden has blue tulips."
+        },
+        {
+          "role": "assistant",
+          "content": "I have noted the flower and its color."
+        },
+        {
+          "role": "user",
+          "content": "Name the flower and its color in a short phrase."
+        }
+      ],
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "store": false,
+      "max_tokens": 32
+    }
+  }
+}

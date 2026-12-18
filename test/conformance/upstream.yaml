@@ -1,18 +1,19 @@
 upstream:
   repository: https://github.com/vercel/ai
-  commit: 028a025398782f4938303f48fbeee45c79af544b
+  commit: 2c6308e770ace7cbce9d83e953e123571b5119ba
   packageSource: npm
-  verifiedAt: 2026-11-04
+  verifiedAt: 2026-12-17
 packages:
-  ai: 7.0.159
-  "@ai-sdk/anthropic": 4.0.94
-  "@ai-sdk/amazon-bedrock": 5.0.130
-  "@ai-sdk/gateway": 4.0.132
-  "@ai-sdk/openai": 4.0.106
-  "@ai-sdk/openai-compatible": 3.0.82
-  "@ai-sdk/provider": 4.0.35
-  "@ai-sdk/provider-utils": 5.0.72
-  "@ai-sdk/react": 4.0.163
+  ai: 7.1.5
+  "@ai-sdk/anthropic": 4.0.120
+  "@ai-sdk/amazon-bedrock": 5.0.161
+  "@ai-sdk/gateway": 4.0.167
+  "@ai-sdk/google-vertex": 5.0.161
+  "@ai-sdk/openai": 4.0.134
+  "@ai-sdk/openai-compatible": 3.0.105
+  "@ai-sdk/provider": 4.0.40
+  "@ai-sdk/provider-utils": 5.0.92
+  "@ai-sdk/react": 4.0.201
 verification:
   status: enforced
   conformanceScope: full
@@ -21,6 +22,20 @@ verification:
     conformance: mise run test-conformance
     regenerate: mise run generate-conformance
 knownGaps:
+  - id: openai-compatible-chat-completion-metadata
+    surface: provider-openai-compatible
+    status: intentional-deviation
+    description: Go offers WithChatCompletionMetadata on the model constructor
+      rather than the upstream generic metadataExtractor hook. It retains
+      first-choice refusal and both logprob channels under chatCompletion in the
+      resolved provider namespace. Streams concatenate refusal and append logprobs
+      at finish without custom content parts; native accounting remains Usage.Raw.
+      Invalid extensions are dropped with unary warnings or non-retryable
+      recoverable stream errors, preserving content and later chunks. Synthetic
+      HTTP and frontend tests cover this extension; no live provider recording
+      or provider-boundary conformance is claimed. The extension does not change
+      default normalization, which returns refusals as text content, or
+      provider-option passthrough.
   - id: agent-ui-validation-schemas
     surface: core-agent
     status: gap
@@ -88,15 +103,6 @@ knownGaps:
       rejected) are implemented and included in the registered targets. Coverage
       remains focused unit tests plus manual live checks; no recorded fixture
       establishes these request boundaries. Tracked by grafana/ai-sdk#278.
-  - id: anthropic-tool-choice-none
-    surface: provider-anthropic
-    status: intentional-deviation
-    description: Ordinary tool choice none now preserves definitions in both
-      Go and upstream, retaining the prompt cache prefix. Without tools,
-      tool_choice is omitted. The remaining intentional difference is the JSON
-      response tool fallback, where Go sends only the JSON tool and upstream also
-      sends the caller's tools under a forced choice. Converter and HTTP request
-      tests cover this narrower boundary.
   - id: anthropic-vertex-native-json-output
     surface: provider-anthropic
     status: intentional-deviation
@@ -107,6 +113,22 @@ knownGaps:
       tests cover supported models, streaming and non-streaming requests, and
       the absence of forced tool choice and synthetic tools. Organization policy
       must enable structured outputs; no live Vertex recording is claimed.
+  - id: anthropic-vertex-live-acceptance
+    surface: provider-anthropic
+    status: gap
+    description: The required offline differential exercises the public Go and
+      TypeScript Vertex Anthropic routes with shared Anthropic Messages input.
+      It has no Vertex recording and does not establish live Google auth,
+      model availability, or Vertex acceptance of requests and options.
+  - id: anthropic-vertex-service-account-key
+    surface: provider-anthropic
+    status: intentional-deviation
+    description: The pinned Vertex Anthropic Node adapter delegates token
+      creation to google-auth-library with GoogleAuthOptions or a custom token
+      generator. Go separates ADC in NewVertex from NewVertexWithCredentials,
+      which validates a trusted service_account key at setup, never falls back
+      to ambient credentials or quota configuration, and uses the configured
+      HTTP client for lazy token exchange. Synthetic tests cover these boundaries.
   - id: array-element-stream-overflow
     surface: core-streamtext
     status: documented-deviation
@@ -161,6 +183,15 @@ knownGaps:
       no raw reason instead. EOF after messageStop remains valid without
       metadata, including empty or unmapped stop reasons. Synthetic HTTP and
       frame tests cover this transport failure; no provider recording is claimed.
+  - id: bedrock-converse-validated-exception-cutoff
+    surface: provider-bedrock
+    status: intentional-deviation
+    description: Go stops reading Converse after a validated exception frame,
+      emits its native error, and reports a failed finish. The pinned upstream
+      transformer could process subsequent frames and a later messageStop.
+      A malformed exception payload at an intact frame boundary is a local
+      decode error, not a native exception or a cutoff. Synthetic frame tests
+      cover this policy; no assertion is made about later frames from AWS.
   - id: bedrock-mantle-chat-provider
     surface: provider-bedrock
     status: gap
@@ -171,14 +202,11 @@ knownGaps:
   - id: bedrock-sonnet-5-5-reasoning-none
     surface: provider-bedrock
     status: documented-deviation
-    description: Go sends thinking type between_tools for reasoning none on
-      claude-sonnet-5-5, the model's lowest setting, matching the Anthropic
-      provider. Historical @ai-sdk/amazon-bedrock 5.0.99 omitted the thinking
-      field instead; the registered reference now also substitutes
-      between_tools, so the remaining deviation is that Go also accepts
-      reasoningConfig.type between_tools, which the registered option schema
-      rejects, and lowers xhigh or max effort to high for it, as the Anthropic
-      provider does.
+    description: Like the registered reference, Go substitutes between_tools
+      for portable none on claude-sonnet-5-5 and warns compatibility. Go also
+      accepts explicit reasoningConfig.type between_tools, which the registered
+      option schema rejects, and lowers explicit xhigh or max effort to high
+      for that extension.
   - id: bedrock-tool-result-file-urls
     surface: provider-bedrock
     status: intentional-deviation
@@ -212,6 +240,18 @@ knownGaps:
       because Go ToolSet maps have no insertion order; upstream ties preserve
       object insertion order. Context-dependent descriptions use the shared Go
       runtime context, not upstream's per-tool context or sandbox-session surface.
+  - id: default-settings-go-representation
+    surface: core-middleware
+    status: intentional-deviation
+    description: Go DefaultSettings also accepts a Reasoning default, which the
+      upstream settings type omits although mergeObjects would merge it; an
+      explicit provider-default caller value equals the Go zero value and
+      receives the default. Response format merges only members of the caller's
+      active type, so text formats take no default schema, name or description,
+      and a caller JSON schema replaces the default schema whole instead of
+      deep-merging. A caller tool choice replaces the default whole, so a
+      non-named choice carries no default tool name. Go adapters ignore those
+      inactive members and the Grafana client rejects them.
   - id: embedding-and-decision-model-surfaces
     surface: provider-contract
     status: gap
@@ -220,6 +260,21 @@ knownGaps:
       and decision lifecycle hooks. The Go port currently scopes provider parity
       to LanguageModel calls and does not expose these model families or their
       conformance coverage.
+  - id: extraction-model-surface
+    surface: provider-contract
+    status: gap
+    description: Upstream provider v4 and ai expose the experimental extraction
+      model contract and extract API, with OpenAI and Anthropic extraction
+      models. The Go port scopes provider parity to LanguageModel calls and
+      does not expose extraction models, extract orchestration or their
+      conformance coverage.
+  - id: files-and-skills-surfaces
+    surface: provider-contract
+    status: gap
+    description: Upstream provider v4 exposes Files and Skills provider
+      interfaces, including Anthropic file upload, metadata, download and
+      deletion. Go accepts uploaded file and skill references in prompts and
+      provider options but does not expose file or skill management APIs.
   - id: foundry-anthropic-provider
     surface: provider-azure
     status: intentional-deviation
@@ -230,12 +285,50 @@ knownGaps:
       preempts ambient authentication and supports per-attempt API-key rotation.
       Hosting-specific capability restrictions, approved deployments and
       residency policy belong to consumers. No live Foundry recording is claimed.
+  - id: grafana-static-token-sources
+    surface: provider-grafana
+    status: intentional-deviation
+    description: Grafana's token-exchange client resolves an access token per
+      call and may reuse a valid exchanged token. Direct access-token and
+      service-account constructors take fixed strings; unlike Vercel Gateway
+      apiKey, those Grafana flows do not accept a credential callback.
+  - id: gateway-execution-overview-metadata
+    surface: conformance-gateway
+    status: documented-deviation
+    description: The AI Gateway plugin adds a compact execution overview under
+      providerMetadata.gateway.execution to unary results and streamed finish
+      parts, together with its routing summary under providerMetadata.gateway.routing,
+      as specified by gateway-execution-overview. Direct goldens cannot contain
+      them, so the gateway conformance lane removes only those two keys from
+      unary results and finish parts that carry the overview. All other gateway
+      keys, native provider metadata, and content remain compared exactly. The
+      direct suite is unaffected.
+  - id: gateway-statusless-stream-error-projection
+    surface: conformance-gateway
+    status: documented-deviation
+    description: A direct SDK parser or validation error may have no native
+      structured details, while ProviderWire projects it as the fixed status-less
+      provider_error envelope. Only in the Gateway candidate comparison, an
+      exact fixed projection (provider stream error, internal_server_error,
+      provider_error) is equivalent to a position-only error on the direct
+      oracle. All other details and both direct provider-parts lanes remain
+      compared, and the public projection is tested separately.
   - id: generate-text-collects-stream
     surface: core-streamtext
     status: documented-deviation
     description: GenerateText and Agent.Generate collect StreamText, while
       upstream generateText calls doGenerate. Provider DoGenerate tests therefore
-      do not prove the high-level generation paths.
+      do not prove the high-level generation paths. Go also applies the system-role
+      validation to explicit PrepareStep message overrides in GenerateText;
+      upstream standardizes only the initial prompt in unary generation.
+  - id: generated-file-dns-pinning
+    surface: core-streamtext
+    status: intentional-deviation
+    description: Go downloads generated-file URLs with resolved-address
+      validation and connection pinning, rejecting private and reserved
+      networks. The registered upstream default download no longer validates
+      or pins DNS results and leaves that protection to an application-supplied
+      fetch. Go keeps the stricter default.
   - id: image-model-surface
     surface: provider-contract
     status: gap
@@ -251,6 +344,14 @@ knownGaps:
       validation. Completed tool-choice violations therefore bypass new local
       approvals and execution; already streamed provider events and prior-message
       approvals keep their existing handling.
+  - id: local-approval-revalidation-order
+    surface: core-streamtext
+    status: gap
+    description: For resumed local approvals, upstream sorts approved responses
+      into model-call order before revalidating them. Go revalidates in response
+      order so a stateful approval policy cannot change which tools it authorizes
+      when adopting the scheduler. Only executable calls that pass revalidation
+      are sorted into model-call order.
   - id: mantle-luna-reasoning-summary
     surface: provider-openai
     status: intentional-deviation
@@ -260,6 +361,14 @@ knownGaps:
       on both endpoints. Automatic adaptation remains Luna-only. Synthetic HTTP
       tests cover unary and streaming requests; no live SDK Mantle conformance
       recording is claimed.
+  - id: no-such-tool-available-order
+    surface: core-streamtext
+    status: documented-deviation
+    description: The unavailable-tool error lists available tools by name because
+      Go ToolSet maps have no insertion order; upstream NoSuchToolError lists
+      them in object insertion order. The text reaches the model as the tool
+      result and, unless tool errors are redacted, the UI. The UI comparator
+      sorts only that list; names and all other text stay exact.
   - id: openai-apply-patch-aliases
     surface: provider-openai
     status: documented-deviation
@@ -287,6 +396,13 @@ knownGaps:
       targets /chat/completions only, so completion prompt conversion, its
       validation errors and completion response parsing are outside the current
       supported provider surface.
+  - id: openai-compatible-multipart-tool-content-live-acceptance
+    surface: provider-openai-compatible
+    status: gap
+    description: Pinned upstream unary and streaming request snapshots verify
+      opt-in multipart tool message conversion. They use an offline transport
+      and do not establish live acceptance of native content arrays, media
+      formats or provider file IDs on tool messages.
   - id: openai-compatible-user-file-reference-evidence
     surface: provider-openai-compatible
     status: gap
@@ -294,8 +410,7 @@ knownGaps:
       namespace and emit file.file_id, including empty identifiers. Synthetic
       unary and streaming request tests cover exact namespaces, pre-I/O errors,
       media independence, ordering, metadata and input immutability. No recorded
-      or imported fixture establishes live server acceptance of file IDs;
-      multipart tool-result support remains separate.
+      or imported fixture establishes live server acceptance of user file IDs.
   - id: openai-incomplete-stream
     surface: provider-openai
     status: intentional-deviation
@@ -304,6 +419,55 @@ knownGaps:
       finish, preserving Go's incomplete-stream distinction, where the registered
       upstream reference emits finish with interrupted; complete upstream EOF
       parity is not claimed.
+  - id: openai-responses-error-envelope-compatibility
+    surface: provider-openai
+    status: intentional-deviation
+    description: Go accepts numeric error codes in Responses stream frames
+      in addition to the baseline schema's string codes, and continues to
+      accept an omitted sequence number from compatible backends. Present
+      sequence numbers must be numeric for native error evidence. Codes retain
+      their JSON scalar type. Existing setup classification and fallback
+      eligibility are unchanged.
+  - id: pre-model-approval-tool-step-attribution
+    surface: core-streamtext
+    status: documented-deviation
+    description: Pinned upstream tool execution callbacks have no step number
+      or model. Go reports the originating model step for in-loop tool execution
+      and -1 with an empty model when executing approved tools from input history
+      before the first model call. The resume execution is not a recorded step
+      in either implementation.
+  - id: prepare-step-instructions-separation
+    surface: core-streamtext
+    status: gap
+    description: Upstream PrepareStep keeps instructions separate from model
+      messages and can override both independently. Go exposes the assembled
+      provider prompt in PrepareStepState.Messages; non-nil result Messages
+      replaces the whole prompt, taking precedence over configured instructions
+      and PrepareStepResult.System. A replacement containing system messages
+      requires an explicit trust opt-in.
+  - id: provider-stream-ping
+    surface: provider-contract
+    status: gap
+    description: Go does not yet expose upstream's opt-in provider stream keep-alive
+      part. Tracked by grafana/ai-sdk#810.
+    providerShapeException:
+      version: 4.0.40
+      check: stream part
+      direction: upstream-only
+      value: ping
+  - id: realtime-model-surface
+    surface: provider-contract
+    status: gap
+    description: Upstream provider v4 and ai expose realtime models, including
+      provider-owned and server-side realtime transports and the Gateway
+      realtime client secret flow. The Go port scopes provider parity to
+      LanguageModel calls and does not expose realtime models or sessions.
+  - id: reranking-model-surface
+    surface: provider-contract
+    status: gap
+    description: Upstream provider v4 exposes reranking models and reranking
+      capability metadata. The Go port scopes provider parity to LanguageModel
+      calls and does not expose reranking models or their conformance coverage.
   - id: sdk-final-outbound-request-body
     surface: provider-contract
     status: documented-deviation
@@ -334,11 +498,11 @@ knownGaps:
   - id: step-tool-results-call-order
     surface: core-streamtext
     status: documented-deviation
-    description: Upstream step.toolResults lists results in arrival order. Go
-      orders StepResult.ToolResults by the step's tool calls for every mix of
-      provider-executed, rejected, denied and executed calls, so the field is
-      deterministic across runs. UI chunks, step content and the next provider
-      request keep their existing order.
+    description: Upstream step.toolResults lists final tool-result outcomes in
+      arrival order. Go orders the same included outcomes by the step's tool
+      calls when completing the step. This is an order deviation only. UI
+      chunks, step content and the next provider request keep their existing
+      order.
   - id: telemetry-integration-surface
     surface: core-streamtext
     status: gap
@@ -349,6 +513,15 @@ knownGaps:
       surface or its event payloads. Go provider middleware such as Agent
       Observability, Prometheus and logger is a separate Go extension and is not
       evidence of upstream telemetry parity.
+  - id: tool-error-text-format
+    surface: core-streamtext
+    status: documented-deviation
+    description: A failed application tool call reaches the model as the Go
+      error's Error() text. Upstream getErrorMessage uses the JavaScript error's
+      toString(), which prefixes the error name, for example "Error:". Go errors
+      have no such name. Unless tool errors are redacted, the UI receives the
+      same text the model received in both implementations; unavailable-tool
+      errors keep the upstream AI_NoSuchToolError prefix.
   - id: transcription-model-surface
     surface: provider-contract
     status: gap
@@ -363,6 +536,14 @@ knownGaps:
       unrepresentable consumed field types rather than duplicating upstream's
       untyped response passthrough. Unrelated variant fields are ignored, and
       optional null flags normalize to Go absence or zero.
+  - id: ui-empty-system-message-conversion
+    surface: core-ui
+    status: documented-deviation
+    description: Go UI conversion omits system messages with neither text nor
+      provider metadata. Upstream retains such empty system messages and rejects
+      them by default in conversation history. Go validates the converted history
+      and still rejects system-role model messages in conversation inputs unless
+      the caller opts in.
   - id: ui-optional-presence
     surface: core-ui
     status: documented-deviation

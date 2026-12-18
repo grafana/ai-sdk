@@ -11,3 +11,5 @@ test/conformance/**/expected-usage.json linguist-generated=true
 test/conformance/**/expected-generate.json linguist-generated=true
 test/conformance/**/expected-parts.jsonl linguist-generated=true
 test/conformance/**/expected-results.jsonl linguist-generated=true
+
+test/conformance/**/input*.sse -text

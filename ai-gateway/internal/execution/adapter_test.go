@@ -262,6 +262,7 @@ type scenario struct {
 	selector   func([]*probe) execution.RequestSelector
 	want       outcome
 	attempts   []fallback.AttemptOutcome
+	served     string
 	calls      []int32
 	drained    bool
 }
@@ -414,6 +415,10 @@ func streamed(name string, want outcome, parts ...provider.StreamPart) scenario 
 // invalidStream is a stream the runtime refuses after accepted parts.
 func invalidStream(name string, accepted int, parts ...provider.StreamPart) scenario {
 	return streamed(name, outcome{Category: execution.CategoryInternal, Committed: true, InvalidOutput: true, Parts: accepted}, parts...)
+}
+
+func fallbackMarkerMetadata(to string) provider.ProviderMetadata {
+	return provider.ProviderMetadata{"anthropic": json.RawMessage(`{"type":"fallback","from":{"model":"claude-a"},"to":{"model":"` + to + `"}}`)}
 }
 
 func streamPart(kind provider.StreamPartType, id string) provider.StreamPart {
@@ -591,7 +596,7 @@ func TestTestAdapter_MatchesProviderWire(t *testing.T) {
 		invalidStream("content after finish", 3, streamPart(provider.PartTextStart, "t"), streamPart(provider.PartTextEnd, "t"), finishPart(), streamPart(provider.PartTextStart, "late")),
 		invalidStream("second finish", 2, finishPart(), provider.StreamPart{Type: provider.PartRaw}, finishPart()),
 		invalidStream("text delta first", 0, streamPart(provider.PartTextDelta, "t")),
-		invalidStream("overlapping text", 1, streamPart(provider.PartTextStart, "t"), streamPart(provider.PartTextStart, "u")),
+		invalidStream("reused text ID", 2, streamPart(provider.PartTextStart, "t"), streamPart(provider.PartTextEnd, "t"), streamPart(provider.PartTextStart, "t")),
 		invalidStream("reasoning delta first", 0, streamPart(provider.PartReasoningDelta, "r")),
 		invalidStream("reused reasoning ID", 2, streamPart(provider.PartReasoningStart, "r"), streamPart(provider.PartReasoningEnd, "r"), streamPart(provider.PartReasoningStart, "r")),
 		invalidStream("tool result first", 0, toolResult("c")),
@@ -651,6 +656,20 @@ func TestTestAdapter_MatchesProviderWire(t *testing.T) {
 					return &provider.GenerateResult{FinishReason: provider.FinishReason{Unified: "future"}}, nil
 				}
 			})},
+		{name: "unary server-side fallback marker", configured: true, calls: []int32{1}, attempts: []fallback.AttemptOutcome{fallback.AttemptSelected}, served: "claude-b",
+			models: one(func(p *probe) {
+				p.generate = func(context.Context) (*provider.GenerateResult, error) {
+					result := validResult()
+					result.Content = append(result.Content, provider.GenerateContentPart{Type: provider.ContentCustom, Kind: "anthropic.fallback", ProviderMetadata: fallbackMarkerMetadata("claude-b")})
+					return result, nil
+				}
+			})},
+		func() scenario {
+			sc := streamed("stream server-side fallback marker", outcome{Committed: true},
+				provider.StreamPart{Type: provider.PartResponseMeta}, provider.StreamPart{Type: provider.PartCustom, Kind: "anthropic.fallback", ProviderMetadata: fallbackMarkerMetadata("claude-b")}, finishPart())
+			sc.served = "claude-b"
+			return sc
+		}(),
 	} {
 		t.Run(sc.name, func(t *testing.T) {
 			models := sc.models()
@@ -671,6 +690,9 @@ func TestTestAdapter_MatchesProviderWire(t *testing.T) {
 				}
 			}
 			assert.Equal(t, sc.attempts, attempts)
+			if got.Overview != nil {
+				assert.Equal(t, sc.served, got.Overview.Attempts[len(got.Overview.Attempts)-1].ServedModelID)
+			}
 			if sc.accounts && got.Overview != nil {
 				assert.Empty(t, got.Overview.CanonicalModelID)
 				for _, attempt := range got.Overview.Attempts {
@@ -688,6 +710,62 @@ func TestTestAdapter_MatchesProviderWire(t *testing.T) {
 			if got.InvalidOutput && got.Committed {
 				frames := strings.Split(strings.TrimSuffix(response.Body.String(), "\n\n"), "\n\n")
 				assert.Len(t, frames, providerWireFrames(sc.parts, got.Parts), "ProviderWire stops at the same part")
+			}
+		})
+	}
+}
+
+func TestTestAdapter_OptInPoliciesOnlyForProviderWire(t *testing.T) {
+	interrupted := finishPart()
+	interrupted.FinishReason = &provider.FinishReason{Unified: provider.FinishReasonInterrupted}
+	for _, tc := range []struct {
+		name     string
+		parts    []provider.StreamPart
+		accepted int
+		frames   []string
+		absent   []string
+	}{
+		{
+			name: "superseded text",
+			parts: []provider.StreamPart{
+				streamPart(provider.PartTextStart, "t"), streamPart(provider.PartTextDelta, "t"),
+				streamPart(provider.PartTextStart, "u"), streamPart(provider.PartTextEnd, "u"), finishPart(),
+			},
+			accepted: 2,
+			frames:   []string{`"type":"text-start","id":"u"`, `"type":"finish"`},
+			absent:   []string{`"type":"error"`, `"type":"text-end","id":"t"`},
+		},
+		{
+			name: "interrupted finish with open text",
+			parts: []provider.StreamPart{
+				streamPart(provider.PartTextStart, "t"), streamPart(provider.PartTextDelta, "t"), interrupted,
+			},
+			accepted: 2,
+			frames:   []string{`"type":"text-delta","id":"t"`, `"unified":"interrupted"`},
+			absent:   []string{`"type":"error"`, `"type":"text-end"`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sc := streamed(tc.name, outcome{Committed: true}, tc.parts...)
+
+			models := sc.models()
+			native := testadapter.New(sc.runtime(t, models), nil).Run(sc.context(t), "alias", sc.callOptions(), sc.streaming)
+			assert.True(t, native.InvalidOutput)
+			assert.Equal(t, execution.CategoryInternal, native.Category)
+			assert.Equal(t, tc.accepted, native.Parts, "the strict test adapter stops at the first part ProviderWire's opt-in policies accept")
+
+			models = sc.models()
+			handler, err := v4.New(sc.runtime(t, models))
+			require.NoError(t, err)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, sc.request(t, sc.context(t)))
+			require.Equal(t, http.StatusOK, response.Code)
+			body := response.Body.String()
+			for _, frame := range tc.frames {
+				assert.Contains(t, body, frame)
+			}
+			for _, frame := range tc.absent {
+				assert.NotContains(t, body, frame)
 			}
 		})
 	}
