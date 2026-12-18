@@ -1,0 +1,3 @@
+## Decisions
+
+Keep the six native OpenAI exchanges verbatim. The pinned official OpenAI Node SDK (7.65.0) reproduces direct observations; mounted assertions compare the native requests and a bounded projection of Responses output, terminal state and usage. The registered Vercel baseline is unchanged. Reuse the loopback native test proxy and its test-only trust hook. Because the native OpenAI preflight waits for `response.in_progress`, send only the two lifecycle events before holding output. Chat Completions captures cannot be used to replay a Responses backend; use mounted request-only checks for its rejections and keep direct Chat proof separate.

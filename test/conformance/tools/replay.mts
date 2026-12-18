@@ -30,6 +30,7 @@ export interface ReplayFixture {
   responses: Buffer[];
   unary: boolean;
   http?: (ReplayHTTP | null)[];
+  holdAfter?: "response.in_progress";
 }
 
 interface StreamObservation {
@@ -181,9 +182,9 @@ export async function startReplayServer(provider: string, host = "127.0.0.1", ch
         const timer = setTimeout(() => settle(timeoutError), timeout);
         current.held.set(observation.exchange, settle);
         res.once("close", onClose);
-      });
+      }, current.fixture.holdAfter);
       if (!started) {
-        observation.error = "native SSE fixture contains no complete data event to hold";
+        observation.error = "native SSE fixture does not contain the required hold boundary";
         res.destroy();
       }
     });

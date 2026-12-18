@@ -20,6 +20,16 @@ test("enrolled Anthropic captures retain their ten native exchanges and named ga
   assert.ok(error?.fixture.http?.[0]?.headers?.["request-id"]);
 });
 
+test("enrolled OpenAI captures retain six exchanges and named gaps", () => {
+  const captures = loadCapturedInbound(root).filter(c => c.plan.backend.provider === "openai");
+  assert.equal(captures.length, 4);
+  assert.equal(captures.reduce((count, c) => count + c.fixture.responses.length, 0), 6);
+  assert.deepEqual(captures.filter(c => c.knownGap).map(c => c.knownGap), [1349, 1348, 1330]);
+  const error = captures.find(c => c.plan.name === "openai-chat-invalid-request-error");
+  assert.equal(error?.fixture.http?.[0]?.status, 400);
+  assert.ok(error?.fixture.http?.[0]?.headers?.["x-request-id"]);
+});
+
 test("malformed capture HTTP metadata fails before opening a replay listener", t => {
   const isolated = mkdtempSync(join(tmpdir(), "capture-metadata-test-"));
   t.after(() => rmSync(isolated, { recursive: true, force: true }));

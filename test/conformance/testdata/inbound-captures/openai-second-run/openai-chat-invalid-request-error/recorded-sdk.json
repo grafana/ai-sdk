@@ -1,0 +1,23 @@
+[
+  {
+    "request": {
+      "path": "/v1/chat/completions",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"model\":\"gpt-4.1-mini\",\"store\":false,\"max_completion_tokens\":16,\"messages\":[]}"
+    },
+    "status": 400,
+    "events": [],
+    "error": {
+      "name": "Error",
+      "status": 400,
+      "body": {
+        "message": "Invalid 'messages': empty array. Expected an array with minimum length 1, but got an empty array instead.",
+        "type": "invalid_request_error",
+        "param": "messages",
+        "code": "empty_array"
+      }
+    }
+  }
+]

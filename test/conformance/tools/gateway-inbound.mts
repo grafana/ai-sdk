@@ -171,7 +171,8 @@ export async function runInbound(
       else verifyChatReferenceVersion(row.referenceVersion);
     }
     const started = performance.now();
-    await command("bash", ["scripts/build-command-contract.sh", binaries], { cwd: gateway, signal, timeout: 300_000 });
+    await command("bash", ["scripts/build-command-contract.sh", binaries, ...(captureRoot ? ["gatewaytest"] : [])],
+      { cwd: gateway, signal, timeout: 300_000 });
     metadata.pluginHostBuildMs = performance.now() - started;
     const needsGo = rows.some(row => row.driver.endsWith("-go"));
     if (needsGo) {

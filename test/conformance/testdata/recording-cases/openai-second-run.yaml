@@ -1,0 +1,132 @@
+cases:
+  - name: responses-max-output-tokens
+    api: responses
+    mode: direct
+    backend:
+      provider: openai
+      model: gpt-4.1-mini
+    limits:
+      maxOutputTokens: 16
+      maxRequestBytes: 4096
+      estimatedUSD: 0.001
+    turns:
+      - request:
+          model: gpt-4.1-mini
+          input:
+            - role: user
+              content:
+                - type: input_text
+                  text: Write a numbered list of 100 different colors, one color per line. Do not
+                    summarize or stop early.
+          stream: true
+          store: false
+          max_output_tokens: 16
+  - name: responses-encrypted-reasoning-tool-loop
+    api: responses
+    mode: direct
+    backend:
+      provider: openai
+      model: gpt-5.4-mini
+    limits:
+      maxOutputTokens: 1024
+      maxRequestBytes: 65536
+      estimatedUSD: 0.015
+    turns:
+      - request:
+          model: gpt-5.4-mini
+          input: Work out which is larger, 37 times 18 or 46 times 13. Use lookup_color
+            exactly once with item "paper kite" to retrieve its color. After the
+            tool result, give the larger number and the color in a short
+            sentence.
+          stream: true
+          store: false
+          max_output_tokens: 1024
+          reasoning:
+            effort: medium
+          include:
+            - reasoning.encrypted_content
+          tool_choice: required
+          parallel_tool_calls: false
+          tools:
+            - type: function
+              name: lookup_color
+              description: Look up the color of a fictional catalog object.
+              strict: true
+              parameters:
+                type: object
+                properties:
+                  item:
+                    type: string
+                required:
+                  - item
+                additionalProperties: false
+      - toolResults:
+          - name: lookup_color
+            output:
+              color: blue
+        options:
+          tool_choice: none
+  - name: chat-native-tool-loop
+    api: chat
+    mode: direct
+    backend:
+      provider: openai
+      model: gpt-4.1-mini
+    limits:
+      maxOutputTokens: 128
+      maxRequestBytes: 4096
+      estimatedUSD: 0.003
+    turns:
+      - request:
+          model: gpt-4.1-mini
+          stream: true
+          stream_options:
+            include_usage: true
+          store: false
+          max_completion_tokens: 128
+          tool_choice: required
+          parallel_tool_calls: false
+          tools:
+            - type: function
+              function:
+                name: lookup_color
+                description: Look up the color of a fictional catalog object.
+                parameters:
+                  type: object
+                  properties:
+                    item:
+                      type: string
+                  required:
+                    - item
+                  additionalProperties: false
+          messages:
+            - role: user
+              content: Call lookup_color once with item "paper kite". After receiving the
+                result, answer with a short sentence naming the object and its
+                color.
+      - toolResults:
+          - name: lookup_color
+            output:
+              color: blue
+        options:
+          tool_choice: none
+  - name: openai-chat-invalid-request-error
+    api: chat
+    mode: direct
+    backend:
+      provider: openai
+      model: gpt-4.1-mini
+    limits:
+      maxOutputTokens: 16
+      maxRequestBytes: 1024
+      estimatedUSD: 0.001
+    turns:
+      - request:
+          model: gpt-4.1-mini
+          store: false
+          max_completion_tokens: 16
+          messages: []
+        expect:
+          nativeStatus: 400
+          clientStatus: 400
+          streamError: false

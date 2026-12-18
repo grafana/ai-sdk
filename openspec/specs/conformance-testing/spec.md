@@ -1425,6 +1425,12 @@ Mounted Chat Completions and Messages streaming exchanges SHALL replay complete 
 - **WHEN** the Gateway or another transport layer buffers the whole response
 - **THEN** replay fails the streaming check rather than releasing the remaining events and accepting the final SDK result
 
+
+#### Scenario: Mounted OpenAI Responses startup
+- **WHEN** an OpenAI Responses capture replays through the mounted Gateway
+- **THEN** replay releases `response.created` and `response.in_progress` to satisfy the native provider's startup preflight, then holds before the first output event until the official client consumes an event
+- **AND** failure to observe incremental delivery fails the replay
+
 ### Requirement: Fixture-declared HTTP response metadata
 
 Shared Gateway replay SHALL serve each fixture body's declared HTTP status and replay only recorded content type, retry-after, request identity, rate-limit headers and the Bedrock error type. Existing fixtures without metadata SHALL keep HTTP 200 and the transport's default content type. Replay SHALL NOT rewrite the entity to match the selected status.
@@ -1497,3 +1503,9 @@ The existing mounted inbound conformance job SHALL replay enrolled capture bundl
 - **WHEN** a replay includes a tracked compatibility gap
 - **THEN** it must observe the specific linked deviation without accepting unrelated mismatches, and an unexpected pass fails the pin
 - **AND** the report distinguishes the expected failure from passing compatibility evidence
+
+#### Scenario: Replay direct OpenAI captures
+
+- **WHEN** the suite replays Responses output limits or encrypted reasoning continuation
+- **THEN** it verifies native requests, ordered output, terminal state and usage through the mounted route
+- **AND** Chat captures without matching Responses provider bytes use direct replay plus a mounted request-only rejection check with no native calls; a matched positive request control may contact the replay backend

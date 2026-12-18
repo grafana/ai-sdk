@@ -1,10 +1,10 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
-import { nativeProxyCertificate, startNativeProviderProxy } from "../../../ai-gateway/test/providerwire-v4/native-provider-proxy.ts";
+import { nativeProxyCertificate, nativeProxyEnvironment, startNativeProviderProxy } from "../../../ai-gateway/test/providerwire-v4/native-provider-proxy.ts";
 import { verifiesConverseSignature } from "../../../ai-gateway/test/providerwire-v4/native-bedrock.ts";
 import { bedrockAuthority, bedrockRegion, openAIAuthority } from "./gateway-runtime.mts";
 
-export { nativeProxyCertificate };
+export { nativeProxyCertificate, nativeProxyEnvironment };
 
 export function redactReplaySecrets(value: string, secrets: string[]) {
   return secrets.reduce((text, secret) => secret ? text.replaceAll(secret, "<redacted>") : text, value);
