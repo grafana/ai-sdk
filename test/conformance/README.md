@@ -151,6 +151,61 @@ pnpm exec tsx ../ui/generated-files/data-and-url/generate.mts
 cd .. && go test -run TestUIConformance_ReasoningFiles ./...
 ```
 
+## Gateway adapter mapping replay
+
+`mise run test-ai-gateway` runs `TestAdapterMapping_Goldens`: 154 provider
+fixtures (174 streaming calls and one upstream setup failure) through Chat
+Completions, Messages, Responses and ProviderWire. The native APIs are read
+with the pinned official Go SDKs. ProviderWire is checked against its stream
+schema and the ordered V4 parts, and its request is checked at the model
+boundary. The fake model serves committed goldens read-only and respects the
+request's raw-chunk opt-in. The empty OpenAI golden is a pre-stream quota
+error; its unchanged upstream trace exercises the real setup failure.
+
+Expected values come from the V4 parts and the client API contracts, not from
+Gateway responses. These are the intended projections:
+
+| Chat Completions | Reason |
+| --- | --- |
+| One choice with concatenated text and client JSON functions | Chat has no equivalent to V4 text block boundaries, provider tools, and subsequent native response segments. Unsupported output fails safely. |
+| Reasoning text and signatures are not sent | Chat has no portable reasoning delta or continuation field. |
+| Cache reads and reasoning tokens, not cache writes or raw usage | Only the former counts have Chat usage fields. Inconsistent inclusive totals are refused. |
+| Native identity when available, otherwise generated/catalog fallbacks | V4 identity is optional; a Chat chunk needs identity. |
+
+| Anthropic Messages | Reason |
+| --- | --- |
+| Text and client `tool_use` blocks | The adapter subset does not accept server, built-in or non-JSON tools. |
+| No thinking blocks or signatures | The adapter does not support native thinking continuation; signatures and encrypted reasoning are provider-specific. |
+| Uncached input, cache reads and cache writes are separate counts | `input_tokens` excludes cached input in the Messages contract. |
+| Canonical model and a generated ID when the provider supplies none | The Messages model names the configured route and the message needs an ID. |
+
+| OpenAI Responses | Reason |
+| --- | --- |
+| Consecutive reasoning blocks become summaries; no encrypted content | Summaries have a portable output representation, whereas signed or encrypted continuation state does not. |
+| Provider tool IDs are retained as `call_id`; response and item IDs are generated | Function correlation is distinct from Responses item identity. |
+| Cache reads, cache writes and reasoning counts, not raw usage | Native accounting is not a Responses field. Inconsistent inclusive totals are refused. |
+| One response with client JSON functions | The codec subset cannot carry hosted or custom tools or a second native response segment. |
+
+| ProviderWire | Reason |
+| --- | --- |
+| Errors preserve order but emit safe classifications instead of provider payloads | Raw errors can contain private provider or request data. |
+| Timestamps encode the same instant in UTC | ProviderWire normalizes timestamp spelling. |
+| Explicit `isError: false` in the golden is omitted | The golden normalizer supplies false; the wire treats false and absence equivalently. |
+
+The native adapters safely reject superseded text blocks and deferred provider
+results that need pending provider-owned history; ProviderWire represents both.
+Named `expected-failure` checks pin known defects, not compatible behavior:
+Messages exposes provider-specific tools, omits thinking-token usage, or drops
+compaction state; Chat and Responses can expose undeclared tool deltas before
+failing. Remove each exception when its product fix lands. The tool fixtures
+are defense in depth: these requests cannot declare the native tool types.
+
+This suite does not retest provider request conversion, strict function
+schemas, SDK continuation or the packaged plugin. Those remain separate checks.
+The [provider replay](#request-input-assertions) compares the actual native
+requests; the [packaged matrix](#gateway-compatibility-matrix-required-for-merging)
+continues to exercise plugin routing and the native provider boundary.
+
 ## Gateway compatibility matrix (required for merging)
 
 The same provider fixtures also run through two clients against the AI Gateway
