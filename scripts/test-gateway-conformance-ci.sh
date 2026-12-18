@@ -4,9 +4,10 @@ set -m
 
 logs=$(mktemp -d "${RUNNER_TEMP:?}/gateway-conformance-phases-XXXXXX")
 evidence=$(mktemp -d "$RUNNER_TEMP/recorded-inbound-XXXXXX")
+binaries=$(mktemp -d "$RUNNER_TEMP/gateway-inbound-build-XXXXXX")
 : "${GITHUB_OUTPUT:?}" "${GITHUB_STEP_SUMMARY:?}"
 pids=()
-trap 'rm -rf "$logs"' EXIT
+trap 'rm -rf "$logs" "$binaries"' EXIT
 
 cancel() {
   trap '' INT TERM
@@ -36,7 +37,6 @@ phase() {
 
 packaged() {
   unset SCENARIO CLIENT
-  phase packaged-build mise run build-ai-gateway-conformance-plugin || return
   AI_GATEWAY_PLUGIN_DIR="$PWD/ai-gateway/dist" phase packaged-replay mise run test-conformance-gateway
 }
 
@@ -47,7 +47,7 @@ freshness() {
 }
 
 replay_inbound() {
-  mise run gateway-conformance -- --lane inbound --output "$evidence" || return
+  GATEWAY_INBOUND_BINARIES="$binaries" mise run gateway-conformance -- --lane inbound --output "$evidence" || return
   local reports=("$evidence"/conformance-*/report.json)
   if [[ "${#reports[@]}" != 1 || ! -s "${reports[0]}" ]]; then
     echo 'Recorded inbound replay did not produce exactly one nonempty report.' >&2
@@ -63,7 +63,7 @@ inbound() {
 }
 
 report_phases() {
-  local phases=(harness vertex packaged-build packaged-replay inbound-freshness inbound-replay)
+  local phases=(packaged-build inbound-build vertex harness packaged-replay inbound-freshness inbound-replay)
   local name seconds result
   {
     printf '### Gateway conformance phases\n\n| Phase | Seconds | Exit status |\n| --- | ---: | ---: |\n'
@@ -87,15 +87,26 @@ report_phases() {
   done
 }
 
-trap cancel INT TERM
-phase harness pnpm --filter @ai-sdk/conformance-tools test:gateway & pids+=("$!")
-phase vertex mise run test-conformance-gateway-vertex & pids+=("$!")
-packaged & pids+=("$!")
-inbound & pids+=("$!")
-
 status=0
-for pid in "${pids[@]}"; do
-  wait "$pid" || { result=$?; ((status != 0)) || status=$result; }
-done
+keep_failure() { ((status != 0)) || status=$1; }
+
+trap cancel INT TERM
+GOMAXPROCS=2 phase packaged-build mise run build-ai-gateway-conformance-plugin & packaged_pid=$!; pids+=("$packaged_pid")
+GOMAXPROCS=2 phase inbound-build pnpm --filter @ai-sdk/conformance-tools exec tsx gateway-inbound.mts "$binaries" & inbound_pid=$!; pids+=("$inbound_pid")
+packaged_ready=true
+inbound_ready=true
+wait "$packaged_pid" || { keep_failure "$?"; packaged_ready=false; }
+wait "$inbound_pid" || { keep_failure "$?"; inbound_ready=false; }
+
+phase vertex mise run test-conformance-gateway-vertex & pids=("$!")
+wait "${pids[0]}" || keep_failure "$?"
+
+phase harness pnpm --filter @ai-sdk/conformance-tools test:gateway & pids=("$!")
+wait "${pids[0]}" || keep_failure "$?"
+
+pids=()
+if $packaged_ready; then packaged & pids+=("$!"); fi
+if $inbound_ready; then inbound & pids+=("$!"); fi
+for pid in "${pids[@]}"; do wait "$pid" || keep_failure "$?"; done
 report_phases
 exit "$status"

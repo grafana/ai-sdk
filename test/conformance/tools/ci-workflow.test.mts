@@ -472,6 +472,8 @@ describe("candidate-source workflow gates", () => {
     assert.doesNotMatch(runner, /install|mise run generate-conformance/);
     assert.match(runner, /mise run gateway-conformance -- --lane inbound --output "\$evidence" \|\| return/);
     assert.match(runner, /phase inbound-replay replay_inbound/);
+    assert.match(runner, /^GOMAXPROCS=2 phase packaged-build /m);
+    assert.match(runner, /^GOMAXPROCS=2 phase inbound-build /m);
     assert.doesNotMatch(runner, /--(?:row|scenario|backend|client|inbound-api)\b|secrets\.|record-conformance/);
 
     const upload = steps(job).find(step => step.with?.name === "gateway-inbound-platform-host");
@@ -510,9 +512,27 @@ describe("candidate-source workflow gates", () => {
 
   it("propagates check and replay failures and rejects missing or multiple reports", () => {
     const script = readFileSync(resolve(root, "scripts/test-gateway-conformance-ci.sh"), "utf8");
-    const stubs = `pnpm() {
-  if [[ "$*" == '--filter @ai-sdk/conformance-tools test:gateway' ]]; then return 0; fi
-  [[ "$*" == '--filter @ai-sdk/conformance-tools generate' ]] || return 99
+    const stubs = `build_phase() {
+  [[ "$GOMAXPROCS" == 2 ]] || return 99
+  touch "$RUNNER_TEMP/$1-started"
+  for ((i=0; i<100; i++)); do
+    if [[ -e "$RUNNER_TEMP/$2-started" ]]; then touch "$RUNNER_TEMP/$1-done"; return; fi
+    sleep 0.02
+  done
+  return 99
+}
+pnpm() {
+  if [[ "$*" == '--filter @ai-sdk/conformance-tools exec tsx gateway-inbound.mts '* ]]; then
+    printf '%s\\n' "$6" > "$RUNNER_TEMP/prebuilt-dir"
+    build_phase inbound packaged
+    return
+  fi
+  if [[ "$*" == '--filter @ai-sdk/conformance-tools test:gateway' ]]; then
+    [[ -e "$RUNNER_TEMP/vertex-done" ]] || return 99
+    touch "$RUNNER_TEMP/harness-done"
+    return
+  fi
+  [[ -e "$RUNNER_TEMP/harness-done" && "$*" == '--filter @ai-sdk/conformance-tools generate' ]] || return 99
   [[ "$CONFORMANCE_CHECK:${"$"}{SCENARIO+x}:${"$"}{ANTHROPIC_API_KEY+x}:${"$"}{ANTHROPIC_AUTH_TOKEN+x}:${"$"}{OPENAI_API_KEY+x}:${"$"}{OPENAI_COMPATIBLE_API_KEY+x}" == 1::::: ]] || return 99
   printf '%s\\n' "$CONFORMANCE_PROFILE" >> "$RUNNER_TEMP/trace"
   case "$CONFORMANCE_PROFILE" in
@@ -523,8 +543,13 @@ describe("candidate-source workflow gates", () => {
 }
 mise() {
   case "$*" in
-    'run test-conformance-gateway-vertex'|'run build-ai-gateway-conformance-plugin'|'run test-conformance-gateway') return 0;;
+    'run build-ai-gateway-conformance-plugin') build_phase packaged inbound; return;;
+    'run test-conformance-gateway-vertex')
+      [[ -e "$RUNNER_TEMP/packaged-done" && -e "$RUNNER_TEMP/inbound-done" ]] || return 99
+      touch "$RUNNER_TEMP/vertex-done"; return;;
+    'run test-conformance-gateway') [[ -e "$RUNNER_TEMP/harness-done" ]]; return;;
   esac
+  [[ "$GATEWAY_INBOUND_BINARIES" == "$(< "$RUNNER_TEMP/prebuilt-dir")" ]] || return 99
   [[ "$*" == "run gateway-conformance -- --lane inbound --output $7" ]] || return 99
   echo replay >> "$RUNNER_TEMP/trace"
   if [[ "$REPLAY_EXIT" != 0 ]]; then return "$REPLAY_EXIT"; fi

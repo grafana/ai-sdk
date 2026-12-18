@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { stringify } from "yaml";
 import { rowResult, type Identity, type Result } from "./gateway-conformance-report.mts";
@@ -37,6 +37,12 @@ export function buildInboundGoDriver(gateway: string, file: string, signal: Abor
   const tags = responses ? [] : ["-tags=conformance_legacy"];
   return command("go", ["build", "-mod=readonly", ...tags, "-o", file, "./test/conformance-driver"], {
     cwd: gateway, signal, timeout: inboundGoPrerequisiteTimeoutMs,
+  });
+}
+
+function buildInboundHost(gateway: string, binaries: string, signal: AbortSignal, responses = false) {
+  return command("bash", ["scripts/build-command-contract.sh", binaries, ...(responses ? ["--replay-tls"] : [])], {
+    cwd: gateway, signal, timeout: 300_000,
   });
 }
 
@@ -150,7 +156,8 @@ export async function runInbound(
   save: (path: string, value: unknown) => void, record: (row: Result) => void, protect: (secret: string) => void,
   requiredResponsesTerminals = false,
 ) {
-  const binaries = mkdtempSync(join(tmpdir(), "gateway-inbound-"));
+  const prebuilt = process.env.GATEWAY_INBOUND_BINARIES || undefined;
+  const binaries = prebuilt ?? mkdtempSync(join(tmpdir(), "gateway-inbound-"));
   protect(binaries);
   const driverFile = join(binaries, "sdk-driver");
   const metadata: Record<string, unknown> = { host: "platform-test-host", image: null, buildMode: "race plugin/host; GOWORK=off" };
@@ -165,25 +172,41 @@ export async function runInbound(
       else if (row.inboundAPI !== responsesAPI || row.driver === "openai-node") verifyChatReferenceVersion(row.referenceVersion);
     }
     const hasResponses = rows.some(row => row.inboundAPI === responsesAPI);
+    if (prebuilt) assert.ok(isAbsolute(prebuilt) && !hasResponses, "prebuilt inbound binaries are only for legacy replay from an absolute directory");
     if (hasResponses) {
       responsesTLS = await prepareResponsesReplayTLS(binaries, signal);
       metadata.buildMode = "race plugin/host; gatewaytest trust for loopback Responses replay; GOWORK=off";
     }
-    const started = performance.now();
-    await command("bash", ["scripts/build-command-contract.sh", binaries, ...(hasResponses ? ["--replay-tls"] : [])], { cwd: gateway, signal, timeout: 300_000 });
-    metadata.pluginHostBuildMs = performance.now() - started;
     const needsGo = rows.some(row => row.driver.endsWith("-go"));
     const responsesGo = rows.find(row => row.inboundAPI === responsesAPI && row.driver === "openai-go");
-    if (needsGo) {
-      const driverStarted = performance.now();
-      await buildInboundGoDriver(gateway, driverFile, signal, !!responsesGo);
-      metadata.goDriverBuildMs = performance.now() - driverStarted;
+    if (!prebuilt) {
+      const started = performance.now();
+      await buildInboundHost(gateway, binaries, signal, hasResponses);
+      metadata.pluginHostBuildMs = performance.now() - started;
+      if (needsGo) {
+        const driverStarted = performance.now();
+        await buildInboundGoDriver(gateway, driverFile, signal, !!responsesGo);
+        metadata.goDriverBuildMs = performance.now() - driverStarted;
+      }
     }
     const buildInfo = async (name: string) => buildModuleEvidence(await command("go", ["version", "-m", join(binaries, name)], { signal }));
-    metadata.pluginBuildInfo = await buildInfo("gateway");
-    metadata.hostBuildInfo = await buildInfo("plugin-host");
+    const pluginBuild = await buildInfo("gateway");
+    const hostBuild = await buildInfo("plugin-host");
+    metadata.pluginBuildInfo = pluginBuild;
+    metadata.hostBuildInfo = hostBuild;
+    const revision = prebuilt ? (await command("git", ["rev-parse", "HEAD"], { cwd: gateway, signal })).trim() : undefined;
+    const belongsToCandidate = (build: string[]) => build.includes(`\tbuild\tvcs.revision=${revision}`) && build.includes("\tbuild\tvcs.modified=false");
+    if (prebuilt) {
+      for (const [build, path] of [[pluginBuild, "pkg"], [hostBuild, "test/platformhost/cmd/plugin-host"]] as const) {
+        assert.ok(build.includes(`\tpath\tgithub.com/grafana/ai-sdk/ai-gateway/${path}`) && build.includes("\tbuild\t-race=true") && belongsToCandidate(build), "prebuilt inbound host and plugin must be clean race builds of the checkout");
+      }
+    }
     if (needsGo) {
       const goDriver = await buildInfo("sdk-driver");
+      if (prebuilt) {
+        assert.ok(goDriver.includes("\tpath\tgithub.com/grafana/ai-sdk/ai-gateway/test/conformance-driver") &&
+          goDriver.includes("\tbuild\t-tags=conformance_legacy") && belongsToCandidate(goDriver), "prebuilt inbound driver must be a clean legacy build of the checkout");
+      }
       const responsesDep = goDriver.find(line => line.startsWith(`\tdep\t${responsesGoModule}\t`));
       if (responsesGo) {
         assert.ok(responsesDep?.startsWith(`\tdep\t${responsesGoModule}\t${responsesGo.clientVersion}\t`), "built Responses driver does not use the pinned OpenAI Go SDK");
@@ -205,8 +228,10 @@ export async function runInbound(
     errors.push(...result.errors);
     if (requiredResponsesTerminals) await recordTerminalGroup();
   } finally {
-    try { rmSync(binaries, { recursive: true, force: true }); }
-    catch (error) { errors.push(`build directory cleanup: ${error}`); }
+    if (!prebuilt) {
+      try { rmSync(binaries, { recursive: true, force: true }); }
+      catch (error) { errors.push(`build directory cleanup: ${error}`); }
+    }
   }
   if (signal.aborted) errors.push("inbound run canceled");
   return { rows: results, metadata, errors, stage };
@@ -331,4 +356,14 @@ export async function runInbound(
       ...(finished.errors.length && host ? { hostLogs: host.logs() } : {}),
     });
   }
+}
+
+if (import.meta.main) {
+  const [binaries, ...extra] = process.argv.slice(2);
+  assert.ok(binaries && isAbsolute(binaries) && extra.length === 0, "supply an absolute inbound build output directory");
+  const gateway = resolve(import.meta.dirname, "../../../ai-gateway");
+  const controller = new AbortController();
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => controller.abort(new Error(signal)));
+  await buildInboundHost(gateway, binaries, controller.signal);
+  await buildInboundGoDriver(gateway, join(binaries, "sdk-driver"), controller.signal);
 }

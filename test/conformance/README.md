@@ -357,9 +357,11 @@ CI runs direct and gateway conformance independently. The existing required
 even if one was skipped or failed. The gateway job builds the plugin package
 from the checkout and uses the same pinned Grafana image as the plugin
 end-to-end tests; it is not a prerequisite of plugin package validation.
-The amd64 package build, inbound race build and harness/Vertex checks can start
-concurrently within that job. The job reports preparation and replay times
-separately. Existing direct parity commands remain unchanged.
+The amd64 package and inbound race binaries build concurrently within that job.
+The Vertex and harness checks run after the build barrier so their deadlines do
+not compete with the big compiles. The packaged and prebuilt inbound replays
+then run concurrently. The job reports build, check and replay times separately.
+Existing direct parity commands remain unchanged.
 
 For a single report covering ProviderWire and recorded inbound Chat and
 Messages, run `GRAFANA_VERSION=nightly@sha256:... mise run gateway-conformance`

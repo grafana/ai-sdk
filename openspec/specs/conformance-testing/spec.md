@@ -1483,7 +1483,8 @@ Packaged ProviderWire and recorded inbound conformance SHALL record phase durati
 
 #### Scenario: Parallel Gateway conformance preparation
 - **WHEN** the existing Gateway conformance job runs
-- **THEN** the conformance package build, inbound race build and independent harness and Vertex checks SHALL be able to overlap, while all existing checks remain required
+- **THEN** the conformance package and inbound race binaries SHALL build concurrently with bounded compiler concurrency
+- **AND** timing-sensitive checks SHALL run after the compilation barrier, while all existing checks remain required
 - **AND** the job SHALL record phase durations separately without changing the release package build
 
 #### Scenario: Failure diagnostics
