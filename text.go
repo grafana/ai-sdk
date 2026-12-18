@@ -179,7 +179,7 @@ type StepResult struct {
 	IsContinued           bool                      `json:"isContinued,omitempty"`
 	Usage                 provider.Usage            `json:"usage"`
 	Warnings              []provider.Warning        `json:"warnings,omitempty"`
-	Request               provider.RequestMetadata  `json:"request,omitempty"`
+	Request               RequestMetadata           `json:"request,omitempty"`
 	Response              ResponseMetadata          `json:"response,omitempty"`
 	ProviderMetadata      provider.ProviderMetadata `json:"providerMetadata,omitempty"`
 }

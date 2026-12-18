@@ -57,6 +57,11 @@ when a continuation call has no top-level provider options. For compatibility,
 the existing `NewResponses` path with the default `"openai"` identity retains
 its per-call OpenAI-first, Azure-fallback option resolution.
 
+Responses streaming uses standard SSE framing, including with a preconfigured
+client. If you previously registered a custom `ssestream` decoder in the OpenAI
+SDK, change the endpoint to return standard SSE or adapt the body in the client's
+HTTP transport. The client still controls the HTTP exchange.
+
 ## Configure a call
 
 Set request-scoped headers with `aisdk.WithHeaders`. Headers configured through
@@ -64,9 +69,10 @@ Set request-scoped headers with `aisdk.WithHeaders`. Headers configured through
 a configured header with the same name. When a credential callback is configured,
 it supplies `Authorization` instead of either header value.
 
-Ordinary native calls retain final outbound JSON and HTTP response headers for
-diagnostics. Raw streaming events are opt-in and precede their normalized
-content or errors. Calls with recognized code interpreter or Secure MCP
+Ordinary provider-level results retain final outbound JSON and HTTP response
+headers for diagnostics. Core step results omit request bodies by default; see
+[how to opt in](../guides/agent-loops.md#inspect-a-steps-model-request).
+Raw streaming events are opt-in and precede their normalized content or errors. Calls with recognized code interpreter or Secure MCP
 credentials omit raw captures even when requested and restrict diagnostic
 headers to safe retry hints. Treat ordinary captures as sensitive; they are not
 automatically projected into frontend UI streams or the Gateway's public transport.

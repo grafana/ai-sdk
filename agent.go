@@ -397,6 +397,9 @@ func mergeBaseConfig(dst *baseConfig, call *baseConfig) {
 	if len(call.stopWhen) > 0 {
 		dst.stopWhen = append([]StopCondition(nil), call.stopWhen...)
 	}
+	if call.include != nil {
+		dst.include = call.include
+	}
 	if call.toolApproval.generic != nil || call.toolApproval.tools != nil {
 		dst.toolApproval = cloneToolApprovalConfig(call.toolApproval)
 	}

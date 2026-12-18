@@ -73,6 +73,7 @@ func TestStreamText_EffectiveToolChoiceViolation(t *testing.T) {
 					}
 				}),
 				OnError(func(error) { errors++; errorCallbacks = append(errorCallbacks, "error") }),
+				WithInclude(Include{RequestBody: true}),
 				OnStepFinish(func(state OnStepFinishState) { stepFinishes++; callbackStep = state }),
 				OnFinish(func(state OnFinishState) { finishes++; callbackFinish = state }),
 			)

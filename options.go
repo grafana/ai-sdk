@@ -61,6 +61,7 @@ type baseConfig struct {
 	repairToolCall        ToolCallRepairFunc
 	refineToolInput       map[string]RefineToolInputFunc
 	stopWhen              []StopCondition
+	include               *Include
 	toolApproval          toolApprovalConfig
 	toolApprovalSecret    []byte
 
