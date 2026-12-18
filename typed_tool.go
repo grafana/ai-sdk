@@ -16,8 +16,11 @@ import (
 type TypedToolDef[I, O any] struct {
 	Name        string
 	Description string
-	Title       string
-	Execute     func(ctx context.Context, input I, opts ToolExecutionOptions) (O, error)
+	// Metadata must contain a valid JSON object. It is carried in tool events
+	// and UI parts, never sent to the model.
+	Metadata json.RawMessage
+	Title    string
+	Execute  func(ctx context.Context, input I, opts ToolExecutionOptions) (O, error)
 
 	OutputSchema    schema.Schema
 	InputExamples   []I
@@ -62,6 +65,7 @@ func TypedTool[I, O any](def TypedToolDef[I, O]) (tool Tool, err error) {
 
 	tool = Tool{
 		Description:     def.Description,
+		Metadata:        def.Metadata,
 		Title:           def.Title,
 		InputSchema:     inputSchema,
 		OutputSchema:    def.OutputSchema,

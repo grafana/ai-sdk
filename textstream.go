@@ -139,6 +139,7 @@ type StreamToolInputStart struct {
 	Dynamic          *bool
 	Title            string
 	ProviderMetadata provider.ProviderMetadata
+	ToolMetadata     json.RawMessage
 }
 
 func (StreamToolInputStart) textStreamPart() {}
@@ -194,6 +195,7 @@ type StreamToolCall struct {
 	Dynamic          *bool
 	Title            string
 	ProviderMetadata provider.ProviderMetadata
+	ToolMetadata     json.RawMessage
 }
 
 func (StreamToolCall) textStreamPart() {}
@@ -251,6 +253,7 @@ type StreamToolResult struct {
 	Preliminary      bool
 	Title            string
 	ProviderMetadata provider.ProviderMetadata
+	ToolMetadata     json.RawMessage
 }
 
 func (StreamToolResult) textStreamPart() {}
@@ -265,6 +268,7 @@ type StreamToolError struct {
 	Dynamic          *bool
 	Title            string
 	ProviderMetadata provider.ProviderMetadata
+	ToolMetadata     json.RawMessage
 }
 
 func (StreamToolError) textStreamPart() {}
