@@ -288,6 +288,10 @@ func (h *handler) serveStream(ctx context.Context, w http.ResponseWriter, call *
 			}
 			if !opened {
 				native.apply(&id, &modelID, &created)
+				if (native.ID != "" || native.Model != "" || native.Created != nil) && !open() {
+					fail(502)
+					return
+				}
 			} else {
 				if pending == nil {
 					pending = &diagnostics{}
