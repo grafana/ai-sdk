@@ -18,7 +18,7 @@ import (
 
 func TestManagedIssuer_AccountAndTokenOperations(t *testing.T) {
 	const prefix = "/grafana%20team/api"
-	var profileCalls atomic.Int32
+	var profileCalls, roleListCalls atomic.Int32
 	mux := http.NewServeMux()
 	respond := func(pattern, document string) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, document) })
@@ -32,6 +32,10 @@ func TestManagedIssuer_AccountAndTokenOperations(t *testing.T) {
 		_, _ = io.WriteString(w, `{"totalCount":2,"serviceAccounts":[{"id":8,"name":"coding-agent-alice-else","role":"None"},{"id":9,"name":"coding-agent-alice","role":"None"}]}`)
 	})
 	respond("GET "+prefix+"/access-control/users/9/roles", fmt.Sprintf(`[{"name":%q},{"name":%q}]`, testInvoker, testAccess))
+	mux.HandleFunc("GET "+prefix+"/access-control/roles", func(w http.ResponseWriter, _ *http.Request) {
+		roleListCalls.Add(1)
+		_, _ = io.WriteString(w, `[]`)
+	})
 	respond("GET "+prefix+"/serviceaccounts/9/tokens", `[{"id":3,"created":"2026-10-01T12:04:00Z","lastUsedAt":"2026-10-01T12:05:00Z"}]`)
 	respond("DELETE "+prefix+"/serviceaccounts/9/tokens/3", `{"message":"deleted"}`)
 	mux.HandleFunc("POST "+prefix+"/serviceaccounts/9/tokens", func(w http.ResponseWriter, r *http.Request) {
@@ -60,6 +64,7 @@ func TestManagedIssuer_AccountAndTokenOperations(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, testSecret, token)
 	assert.EqualValues(t, 1, profileCalls.Load())
+	assert.Zero(t, roleListCalls.Load())
 }
 
 func TestGrafanaClient_RolesUnsupported(t *testing.T) {
@@ -94,7 +99,7 @@ func TestGrafanaClient_RolesUnsupported(t *testing.T) {
 			require.NoError(t, err)
 			api := newGrafanaClient(root, NewHTTPClient(), nil)
 			if tc.addRole {
-				err = api.AddRole(t.Context(), 4, roleUID(testInvoker))
+				err = api.AddRole(t.Context(), 4, testInvokerUID)
 			} else {
 				_, err = api.Roles(t.Context(), 4)
 			}
