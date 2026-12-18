@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -419,8 +420,11 @@ func TestNewAgentObservabilityRuntime_RejectedHTTPBatchIsOneFailOpenFailure(t *t
 	result, err := model.DoGenerate(context.Background(), provider.CallOptions{})
 	require.NoError(t, err)
 	assert.Same(t, expected, result)
-	require.Eventually(t, func() bool {
-		return strings.Contains(testMetrics(t, telemetry), `grafana_ai_gateway_agento11y_export_failures_total{class="rejected"} 1`)
+	// The exporter increments the counter before writing its warning. Observing
+	// the counter alone does not synchronize the subsequent log read.
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		assert.Contains(collect, testMetrics(t, telemetry), `grafana_ai_gateway_agento11y_export_failures_total{class="rejected"} 1`)
+		assert.Equal(collect, 1, strings.Count(logs.String(), "agent observability export failed"))
 	}, time.Second, 10*time.Millisecond)
 	metrics := testMetrics(t, telemetry)
 	assert.NotContains(t, metrics, `class="transport"`)
@@ -528,10 +532,12 @@ func TestFilterAgentGeneration_ClosedMetadataAndIdentityPolicy(t *testing.T) {
 		ParentGenerationIDs: []string{"parent-private"},
 		Tags:                map[string]string{"private": "tag-private"},
 		Metadata: map[string]any{
-			"gateway.correlation_id": "correlation",
-			"gateway.namespace":      "verified-namespace",
-			"provider.private":       "provider-option-private",
-			"gateway.caller_service": strings.Repeat("x", maxObservationValueLen+1),
+			"gateway.correlation_id":  "correlation",
+			"gateway.namespace":       "verified-namespace",
+			"gateway.catalog":         "team-catalog",
+			"provider.private":        "provider-option-private",
+			"gateway.caller_service":  strings.Repeat("x", maxObservationValueLen+1),
+			"gateway.caller_identity": "user:u1",
 		},
 		SystemPrompt: "content preserved for metadata-only stripping",
 		Usage:        agento11y.TokenUsage{InputTokens: 2, OutputTokens: 3},
@@ -546,8 +552,10 @@ func TestFilterAgentGeneration_ClosedMetadataAndIdentityPolicy(t *testing.T) {
 	assert.Equal(t, agento11y.TokenUsage{InputSemantics: agento11y.TokenInputSemanticsInclusive, InputTokens: 2, OutputTokens: 3}, filtered.Usage)
 	assert.Equal(t, generation.SystemPrompt, filtered.SystemPrompt)
 	assert.Equal(t, map[string]any{
-		"gateway.correlation_id": "correlation",
-		"gateway.namespace":      "verified-namespace",
+		"gateway.correlation_id":  "correlation",
+		"gateway.namespace":       "verified-namespace",
+		"gateway.catalog":         "team-catalog",
+		"gateway.caller_identity": "user:u1",
 	}, filtered.Metadata)
 	assert.Empty(t, filtered.ResponseID)
 	assert.Empty(t, filtered.ResponseModel)
@@ -712,7 +720,7 @@ func TestNewModelObservabilityFactory_AgentExportIsCanonicalMetadataOnly(t *test
 	model, err := factory("grafana/assistant", lower)
 	require.NoError(t, err)
 	state := &telemetryState{}
-	state.observation.Store(&requestObservation{correlationID: "correlation", callerService: "caller", namespace: "namespace"})
+	state.observation.Store(&requestObservation{correlationID: "correlation", callerService: "caller", namespace: "namespace", callerIdentity: "user:u1"})
 	ctx := context.WithValue(context.Background(), telemetryStateKey{}, state)
 	maxTokens := 64
 	got, err := model.DoGenerate(ctx, provider.CallOptions{
@@ -744,6 +752,7 @@ func TestNewModelObservabilityFactory_AgentExportIsCanonicalMetadataOnly(t *test
 	assert.Equal(t, "correlation", metadata["gateway.correlation_id"])
 	assert.Equal(t, "caller", metadata["gateway.caller_service"])
 	assert.Equal(t, "namespace", metadata["gateway.namespace"])
+	assert.Equal(t, "user:u1", metadata["gateway.caller_identity"])
 	assert.Equal(t, "stop", generation["stop_reason"])
 	assert.Equal(t, "TOKEN_INPUT_SEMANTICS_INCLUSIVE", testkit.StringValue(t, generation, "usage", "input_semantics"))
 	assert.Equal(t, "60", testkit.StringValue(t, generation, "usage", "input_tokens"))
@@ -993,6 +1002,13 @@ func TestNewModelObservabilityFactory_CanceledStreamsCloseWithinBoundedDrain(t *
 				<-producerDone
 			}
 			env.Shutdown(t)
+			// Cancellation lets the Agent observer finish while the logger and
+			// Prometheus observers independently drain. Neither its exported
+			// request nor its closed output is a barrier for those observers.
+			require.EventuallyWithT(t, func(collect *assert.CollectT) {
+				assert.Equal(collect, 1, countModelLogEvent(t, logs.String(), terminalEvent))
+				assert.Equal(collect, 1, strings.Count(testMetrics(t, telemetry), "aisdk_model_requests_total{"))
+			}, time.Second, time.Millisecond)
 			assert.Equal(t, 1, countModelLogEvent(t, logs.String(), terminalEvent))
 			metrics := testMetrics(t, telemetry)
 			assert.Equal(t, 1, strings.Count(metrics, "aisdk_model_requests_total{"))
@@ -1231,18 +1247,26 @@ func TestModelObservationChain_SequentialSegments(t *testing.T) {
 	inputFirst, outputFirst, inputSecond, outputSecond := 7, 2, 4, 9
 	toolCalls := provider.FinishReason{Unified: provider.FinishReasonToolCalls}
 	stop := provider.FinishReason{Unified: provider.FinishReasonStop}
-	segments := []provider.StreamPart{
+	firstSegment := []provider.StreamPart{
 		{Type: provider.PartResponseMeta, ResponseID: "msg_1"},
 		{Type: provider.PartTextStart, ID: "0"},
 		{Type: provider.PartTextDelta, ID: "0", Delta: "one"},
 		{Type: provider.PartTextEnd, ID: "0"},
 		{Type: provider.PartFinish, FinishReason: &toolCalls, Usage: &provider.Usage{InputTokens: provider.InputTokenUsage{Total: &inputFirst}, OutputTokens: provider.OutputTokenUsage{Total: &outputFirst}}},
-		{Type: provider.PartResponseMeta, ResponseID: "msg_2"},
-		{Type: provider.PartTextStart, ID: "0"},
-		{Type: provider.PartTextDelta, ID: "0", Delta: "two"},
-		{Type: provider.PartTextEnd, ID: "0"},
-		{Type: provider.PartFinish, FinishReason: &stop, Usage: &provider.Usage{InputTokens: provider.InputTokenUsage{Total: &inputSecond}, OutputTokens: provider.OutputTokenUsage{Total: &outputSecond}}},
 	}
+	prefix := append(firstSegment,
+		provider.StreamPart{Type: provider.PartResponseMeta, ResponseID: "msg_2"},
+		provider.StreamPart{Type: provider.PartTextStart, ID: "0"},
+		provider.StreamPart{Type: provider.PartTextDelta, ID: "0", Delta: "two"},
+	)
+	usage := &provider.Usage{InputTokens: provider.InputTokenUsage{Total: &inputSecond}, OutputTokens: provider.OutputTokenUsage{Total: &outputSecond}}
+	segments := append(slices.Clone(prefix),
+		provider.StreamPart{Type: provider.PartTextEnd, ID: "0"},
+		provider.StreamPart{Type: provider.PartFinish, FinishReason: &stop, Usage: usage},
+	)
+	interrupted := append(prefix, provider.StreamPart{
+		Type: provider.PartFinish, FinishReason: &provider.FinishReason{Unified: provider.FinishReasonInterrupted}, Usage: usage,
+	})
 	providerError := provider.StreamPart{Type: provider.PartError, APICallError: provider.NewAPICallError(provider.APICallErrorOptions{Message: "upstream overloaded", StatusCode: http.StatusServiceUnavailable})}
 	for _, tc := range []struct {
 		name            string
@@ -1260,9 +1284,10 @@ func TestModelObservationChain_SequentialSegments(t *testing.T) {
 		generationError string
 	}{
 		{name: "normal close", parts: segments, idle: 5 * time.Second, logEvent: "aisdk.model.stream.finish", logOutcome: "success", metricLabels: `error_type="none",finish_reason="stop"`, usageIn: inputSecond, usageOut: outputSecond, generationStop: provider.FinishReasonStop},
-		{name: "deadline stall after finish", parts: segments[:5], stall: true, idle: 5 * time.Second, deadline: 100 * time.Millisecond, wireErrors: 1, logEvent: "aisdk.model.stream.error", logOutcome: "timeout", metricLabels: `error_type="context_deadline_exceeded"`, usageIn: inputFirst, usageOut: outputFirst, generationStop: provider.FinishReasonToolCalls},
-		{name: "idle stall after finish", parts: segments[:5], stall: true, idle: 50 * time.Millisecond, wireErrors: 1, logEvent: "aisdk.model.stream.cancelled", logOutcome: "cancelled", metricLabels: `error_type="context_canceled"`, usageIn: inputFirst, usageOut: outputFirst, generationStop: provider.FinishReasonToolCalls},
-		{name: "provider error before finish, then deadline stall", parts: append([]provider.StreamPart{providerError}, segments[:5]...), stall: true, idle: 5 * time.Second, deadline: 100 * time.Millisecond, wireErrors: 2, logEvent: "aisdk.model.stream.error", logOutcome: "error", metricLabels: `error_type="context_deadline_exceeded"`, usageIn: inputFirst, usageOut: outputFirst, generationStop: provider.FinishReasonToolCalls, generationError: "server_error"},
+		{name: "interrupted close with open text", parts: interrupted, idle: 5 * time.Second, logEvent: "aisdk.model.stream.finish", logOutcome: "success", metricLabels: `error_type="none",finish_reason="interrupted"`, usageIn: inputSecond, usageOut: outputSecond, generationStop: provider.FinishReasonInterrupted},
+		{name: "deadline stall after finish", parts: firstSegment, stall: true, idle: 5 * time.Second, deadline: 100 * time.Millisecond, wireErrors: 1, logEvent: "aisdk.model.stream.error", logOutcome: "timeout", metricLabels: `error_type="context_deadline_exceeded"`, usageIn: inputFirst, usageOut: outputFirst, generationStop: provider.FinishReasonToolCalls},
+		{name: "idle stall after finish", parts: firstSegment, stall: true, idle: 50 * time.Millisecond, wireErrors: 1, logEvent: "aisdk.model.stream.cancelled", logOutcome: "cancelled", metricLabels: `error_type="context_canceled"`, usageIn: inputFirst, usageOut: outputFirst, generationStop: provider.FinishReasonToolCalls},
+		{name: "provider error before finish, then deadline stall", parts: append([]provider.StreamPart{providerError}, firstSegment...), stall: true, idle: 5 * time.Second, deadline: 100 * time.Millisecond, wireErrors: 2, logEvent: "aisdk.model.stream.error", logOutcome: "error", metricLabels: `error_type="context_deadline_exceeded"`, usageIn: inputFirst, usageOut: outputFirst, generationStop: provider.FinishReasonToolCalls, generationError: "server_error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := testkit.NewEnv(t, func(configuration *agento11y.Config) {
@@ -1312,6 +1337,9 @@ func TestModelObservationChain_SequentialSegments(t *testing.T) {
 			}
 			assert.Equal(t, finishes, strings.Count(body, `"type":"finish"`))
 			assert.Equal(t, tc.wireErrors, strings.Count(body, `"type":"error"`))
+			if !tc.stall {
+				assert.Contains(t, body, `"unified":"`+string(tc.generationStop)+`"`)
+			}
 			if tc.stall {
 				assert.Contains(t, body, `"code":"timeout"`)
 				assert.Less(t, strings.LastIndex(body, `"type":"finish"`), strings.LastIndex(body, `"type":"error"`))
@@ -1330,9 +1358,13 @@ func TestModelObservationChain_SequentialSegments(t *testing.T) {
 			assert.Equal(t, float64(tc.usageIn), finish["ai_sdk.usage.input_tokens.total"])
 			assert.Equal(t, float64(tc.usageOut), finish["ai_sdk.usage.output_tokens.total"])
 			if !tc.stall {
-				assert.Equal(t, string(provider.FinishReasonStop), finish["ai_sdk.finish_reason"])
+				assert.Equal(t, string(tc.generationStop), finish["ai_sdk.finish_reason"])
 			}
-			metrics := testMetrics(t, telemetry)
+			var metrics string
+			require.Eventually(t, func() bool {
+				metrics = testMetrics(t, telemetry)
+				return strings.Contains(metrics, "aisdk_model_requests_total{")
+			}, time.Second, time.Millisecond)
 			assert.Equal(t, 1, strings.Count(metrics, "aisdk_model_requests_total{"))
 			assert.Contains(t, metrics, tc.metricLabels)
 			status := `status="success"`

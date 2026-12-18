@@ -53,6 +53,38 @@ func TestValidateEndpoint(t *testing.T) {
 	}
 }
 
+func TestNewProbeTransport_UsesFreshHTTP1Connections(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "HTTP/1.1", r.Proto)
+		assert.True(t, r.Close)
+		if requests.Add(1) == 1 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if assert.NoError(t, err) {
+			_ = conn.Close()
+		}
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	transport := NewProbeTransport(time.Second)
+	assert.Equal(t, time.Second, transport.ResponseHeaderTimeout)
+	transport.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+	require.NoError(t, err)
+	resp, err := transport.RoundTrip(request)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
+	resp, err = transport.RoundTrip(request.Clone(t.Context()))
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.EqualValues(t, 2, requests.Load(), "one successful probe and one failed probe, without a replay")
+}
+
 func TestNewClients_IndependentExactTransports(t *testing.T) {
 	first, err := NewModelClient(5*time.Second, 1024)
 	require.NoError(t, err)
@@ -61,7 +93,8 @@ func TestNewClients_IndependentExactTransports(t *testing.T) {
 	firstBounded := requireBoundedTransport(t, first)
 	secondBounded := requireBoundedTransport(t, second)
 	assert.NotSame(t, firstBounded, secondBounded)
-	assert.NotSame(t, firstBounded.base, secondBounded.base)
+	assert.NotSame(t, firstBounded.base.stream, secondBounded.base.stream)
+	assert.NotSame(t, firstBounded.base.unary, secondBounded.base.unary)
 	assert.Equal(t, int64(1024), firstBounded.limit)
 	assert.Equal(t, int64(2048), secondBounded.limit)
 	assert.Zero(t, first.Timeout)
@@ -69,24 +102,29 @@ func TestNewClients_IndependentExactTransports(t *testing.T) {
 
 	for _, tc := range []struct {
 		name      string
-		transport *http.Transport
+		transport http.RoundTripper
 		header    time.Duration
+		http2     bool
 	}{
-		{name: "first", transport: firstBounded.base.(*http.Transport), header: 5 * time.Second},
-		{name: "second", transport: secondBounded.base.(*http.Transport), header: 10 * time.Second},
+		{name: "first stream", transport: firstBounded.base.stream, header: 5 * time.Second, http2: true},
+		{name: "second stream", transport: secondBounded.base.stream, header: 10 * time.Second, http2: true},
+		{name: "unary", transport: firstBounded.base.unary, http2: true},
+		{name: "Bedrock stream", transport: firstBounded.bedrock.stream, header: 5 * time.Second},
+		{name: "Bedrock unary", transport: firstBounded.bedrock.unary},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.NotNil(t, tc.transport.Proxy)
-			assert.NotNil(t, tc.transport.DialContext)
-			assert.True(t, tc.transport.ForceAttemptHTTP2)
-			assert.False(t, tc.transport.DisableCompression)
-			assert.Equal(t, outboundMaxIdleConns, tc.transport.MaxIdleConns)
-			assert.Equal(t, outboundMaxIdleConnsPerHost, tc.transport.MaxIdleConnsPerHost)
-			assert.Equal(t, outboundMaxConnsPerHost, tc.transport.MaxConnsPerHost)
-			assert.Equal(t, outboundIdleConnTimeout, tc.transport.IdleConnTimeout)
-			assert.Equal(t, outboundTLSHandshakeTimeout, tc.transport.TLSHandshakeTimeout)
-			assert.Equal(t, outboundExpectContinueTimeout, tc.transport.ExpectContinueTimeout)
-			assert.Equal(t, tc.header, tc.transport.ResponseHeaderTimeout)
+			transport := tc.transport.(*http.Transport)
+			assert.NotNil(t, transport.Proxy)
+			assert.NotNil(t, transport.DialContext)
+			assert.Equal(t, tc.http2, transport.ForceAttemptHTTP2)
+			assert.False(t, transport.DisableCompression)
+			assert.Equal(t, outboundMaxIdleConns, transport.MaxIdleConns)
+			assert.Equal(t, outboundMaxIdleConnsPerHost, transport.MaxIdleConnsPerHost)
+			assert.Equal(t, outboundMaxConnsPerHost, transport.MaxConnsPerHost)
+			assert.Equal(t, outboundIdleConnTimeout, transport.IdleConnTimeout)
+			assert.Equal(t, outboundTLSHandshakeTimeout, transport.TLSHandshakeTimeout)
+			assert.Equal(t, outboundExpectContinueTimeout, transport.ExpectContinueTimeout)
+			assert.Equal(t, tc.header, transport.ResponseHeaderTimeout)
 		})
 	}
 }
@@ -186,6 +224,65 @@ func TestBoundedTransport_DecompressedResponseBoundaries(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestBoundedTransport_TracksCurrentErrorResponseRead(t *testing.T) {
+	ctx, readError := TrackErrorResponseRead(t.Context())
+	otherCtx, otherReadError := TrackErrorResponseRead(t.Context())
+	const limit = 4
+	var body *trackedResponseBody
+	transport := &boundedTransport{limit: limit, base: modelTransports{stream: responseTransport(func(r *http.Request) (*http.Response, error) {
+		status := http.StatusBadGateway
+		payload := "12345"
+		if r.URL.Path == "/exact" {
+			payload = "1234"
+		}
+		if r.URL.Path == "/success" {
+			status = http.StatusOK
+		}
+		body = &trackedResponseBody{Reader: strings.NewReader(payload)}
+		return &http.Response{StatusCode: status, Body: body}, nil
+	})}}
+	read := func(ctx context.Context, path string) (string, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://fixture.invalid"+path, nil)
+		require.NoError(t, err)
+		res, err := transport.RoundTrip(req)
+		require.NoError(t, err)
+		assert.False(t, body.closed)
+		raw, err := io.ReadAll(res.Body)
+		assert.Equal(t, errors.Is(err, ErrResponseTooLarge), body.closed)
+		require.NoError(t, res.Body.Close())
+		return string(raw), err
+	}
+
+	raw, err := read(ctx, "/overflow")
+	require.ErrorIs(t, err, ErrResponseTooLarge)
+	assert.Equal(t, "1234", raw)
+	require.ErrorIs(t, readError(), ErrResponseTooLarge)
+	require.NoError(t, otherReadError())
+
+	raw, err = read(ctx, "/exact")
+	require.NoError(t, err)
+	assert.Equal(t, "1234", raw)
+	require.NoError(t, readError())
+
+	_, err = read(otherCtx, "/success")
+	require.ErrorIs(t, err, ErrResponseTooLarge)
+	require.NoError(t, otherReadError())
+}
+
+type responseTransport func(*http.Request) (*http.Response, error)
+
+func (rt responseTransport) RoundTrip(req *http.Request) (*http.Response, error) { return rt(req) }
+
+type trackedResponseBody struct {
+	*strings.Reader
+	closed bool
+}
+
+func (body *trackedResponseBody) Close() error {
+	body.closed = true
+	return nil
 }
 
 func TestBoundedTransport_CountsDecompressedBytes(t *testing.T) {
@@ -291,7 +388,7 @@ func TestClients_HostileServersTerminateWithinBounds(t *testing.T) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
-		client := &http.Client{Transport: &boundedTransport{base: transport, limit: 1024}, CheckRedirect: rejectRedirect}
+		client := &http.Client{Transport: &boundedTransport{base: modelTransports{stream: transport}, limit: 1024}, CheckRedirect: rejectRedirect}
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://dial.invalid", nil)

@@ -277,6 +277,12 @@ The provider package SHALL define `PartReasoningFile StreamPartType = "reasoning
 - **AND** HTTP(S) downloads SHALL have a 2 GiB maximum, reject unsafe endpoints and redirect targets, validate and pin DNS results at connection time, send no provider credentials, and respect context cancellation
 - **AND** a rejected URL, HTTP failure, or oversized body SHALL fail the operation rather than emitting a malformed file URL
 
+#### Scenario: Generated-file redirects cannot downgrade HTTPS
+- **WHEN** an HTTPS download hop redirects to an HTTP URL, even if the download originally started on HTTP
+- **THEN** the download SHALL fail without requesting the HTTP target
+- **AND** it SHALL report a redirect downgrade error if the hop is within the redirect limit, or the redirect-limit error otherwise
+- **AND** initial HTTP URLs, redirects that keep the same scheme, and HTTP-to-HTTPS redirects SHALL remain allowed subject to the existing download checks
+
 #### Scenario: Validated generated-file DNS fallback
 
 - **WHEN** a generated-file host resolves to multiple public addresses and the first connection fails
@@ -439,3 +445,22 @@ The Anthropic provider's assistant-content conversion SHALL produce a warning an
 #### Scenario: Reasoning-file-typed ContentPart in assistant message to Anthropic
 - **WHEN** the conversion encounters a `ContentPart{Type: ContentPartTypeReasoningFile}`
 - **THEN** the provider SHALL add a warning with `Type: "unsupported"` and skip the part
+
+### Requirement: Streamed tool calls serialize a string input
+
+A provider stream part with type `tool-call` SHALL serialize its `input` as a JSON string, including when the input is empty.
+
+#### Scenario: Empty tool-call input
+
+- **WHEN** a streamed tool call carries an empty input string
+- **THEN** the serialized part SHALL include `"input": ""`
+- **AND** unrelated stream part types SHALL NOT gain an input field as a result of this rule
+
+### Requirement: Generated data URLs decode under caller-owned bounds
+
+Generated-file resolution SHALL decode data URLs without interpreting their MIME header. It SHALL unescape payloads and, for a terminal case-insensitive bare `;base64` marker, accept standard padded or unpadded base64. Decoded files SHALL be capped at 2 GiB. Before unescaping, the encoded payload SHALL be capped at three times the decoded limit for literal bytes, or four times the decoded limit plus four bytes for base64.
+
+#### Scenario: Generated data URL exceeds its limit
+
+- **WHEN** either the encoded payload or decoded body exceeds its applicable limit
+- **THEN** resolution SHALL fail without returning the file

@@ -14,6 +14,7 @@ import (
 
 	clientv3 "github.com/grafana/grafana-app-sdk/plugin/client/v3"
 	"github.com/grafana/grafana-app-sdk/plugin/grpcplugin"
+	pluginauth "github.com/grafana/grafana-plugin-sdk-go/backend/auth"
 )
 
 const bufferSize = 1 << 20
@@ -33,7 +34,11 @@ func (h *Host) ServeInProcess(opts grpcplugin.ServeOpts) (*InProcess, error) {
 	if opts.Authenticator == nil || opts.PluginID == "" {
 		return nil, errors.New("platformhost: the plugin authenticator and plugin ID are required")
 	}
-	server := grpc.NewServer()
+	requestAuth := pluginauth.NewRequestAuthenticator(pluginauth.Settings{Authenticator: opts.Authenticator})
+	server := grpc.NewServer(
+		grpc.UnaryInterceptor(requestAuth.UnaryServerInterceptor()),
+		grpc.StreamInterceptor(requestAuth.StreamServerInterceptor()),
+	)
 	for name, registration := range opts.PluginSet() {
 		grpcPlugin, ok := registration.(plugin.GRPCPlugin)
 		if !ok {

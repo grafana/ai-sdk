@@ -7,21 +7,27 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/grafana/ai-sdk/provider"
 )
 
 type blockState struct {
-	blockType        string
-	toolCallID       string
-	toolName         string
-	accumulatedInput string
-	providerExecuted bool
-	callerType       string
-	callerToolID     string
-	firstDelta       bool
-	providerToolName string
-	citations        []json.RawMessage
+	blockType          string
+	toolCallID         string
+	toolName           string
+	accumulatedInput   string
+	providerExecuted   bool
+	callerType         string
+	callerToolID       string
+	codeInput          *codeExecutionInput
+	citations          []json.RawMessage
+	heldBackText       *strings.Builder
+	compactionComplete bool
+}
+
+type heldBackTextBlock struct {
+	index int64
+	state *blockState
 }
 
 type mcpToolCallInfo struct {
@@ -36,6 +42,7 @@ type streamAdapter struct {
 	mcpToolCalls           map[string]mcpToolCallInfo
 	usesJsonResponseTool   bool
 	isJsonResponseFromTool bool
+	heldBackText           []heldBackTextBlock
 	usage                  anthropicUsage
 	metadataFields         map[string]json.RawMessage
 	finishReason           provider.FinishReason
@@ -43,11 +50,8 @@ type streamAdapter struct {
 	activeMessageID        string
 	invalidMessageSequence bool
 
-	// markCodeExecutionDynamic mirrors upstream
-	// hasWebTool20260209WithoutCodeExecution: when set, code_execution
-	// server_tool_use blocks are flagged with dynamic: true on the
-	// tool-input-start and tool-call events, so the strict tool-validation
-	// layer accepts them when a 20260209 web tool implicitly triggers them.
+	// markCodeExecutionDynamic marks implicit code_execution calls as
+	// dynamic on tool-input-start and tool-call events for tool validation.
 	markCodeExecutionDynamic bool
 
 	citationDocuments    []citationDocument
@@ -130,6 +134,9 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 		if err := a.carryMessageStartMetadata(msg.RawJSON()); err != nil {
 			return err
 		}
+		if err := a.resetServiceTier(msg.Usage.RawJSON(), msg.RawJSON()); err != nil {
+			return err
+		}
 		if msg.StopReason != "" {
 			a.finishReason = a.mapStopReason(msg.StopReason)
 		}
@@ -154,7 +161,16 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 		ch <- provider.StreamPart{Type: provider.PartCustom, Kind: "anthropic.message_start", ProviderMetadata: provider.ProviderMetadata{"anthropic": metadata}}
 
 		for _, block := range msg.Content {
+			if block.Type == "mcp_tool_use" {
+				if err := a.emitMCPToolUse(block.AsMCPToolUse(), ch); err != nil {
+					return err
+				}
+				continue
+			}
 			if block.Type != "tool_use" {
+				if err := a.emitToolResultBlock(block.Type, block, ch); err != nil {
+					return err
+				}
 				continue
 			}
 			inputStr := "{}"
@@ -199,6 +215,9 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 	case anthropic.BetaRawContentBlockStartEvent:
 		idx := e.Index
 		cb := e.ContentBlock
+		if a.usesJsonResponseTool && cb.Type != "fallback" && !isTextOrThinkingBlock(cb.Type) {
+			a.heldBackText = nil
+		}
 		switch cb.Type {
 		case "fallback":
 			metadata, err := marshalFallbackMetadata(cb.AsFallback())
@@ -207,11 +226,17 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 			}
 			ch <- provider.StreamPart{Type: provider.PartCustom, Kind: anthropicFallbackKind, ProviderMetadata: metadata}
 		case "text":
-			if a.usesJsonResponseTool {
+			if a.isJsonResponseFromTool {
 				return nil
 			}
-			a.blocks[idx] = &blockState{blockType: "text"}
-			ch <- provider.StreamPart{Type: provider.PartTextStart, ID: blockID(idx)}
+			bs := &blockState{blockType: "text"}
+			a.blocks[idx] = bs
+			if a.usesJsonResponseTool {
+				bs.heldBackText = &strings.Builder{}
+				a.heldBackText = append(a.heldBackText, heldBackTextBlock{index: idx, state: bs})
+			} else {
+				ch <- provider.StreamPart{Type: provider.PartTextStart, ID: blockID(idx)}
+			}
 		case "thinking":
 			a.blocks[idx] = &blockState{blockType: "thinking"}
 			ch <- provider.StreamPart{Type: provider.PartReasoningStart, ID: blockID(idx)}
@@ -224,13 +249,21 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 			meta := provider.ProviderMetadata{"anthropic": metaJSON}
 			ch <- provider.StreamPart{Type: provider.PartReasoningStart, ID: blockID(idx), ProviderMetadata: meta}
 		case "compaction":
-			a.blocks[idx] = &blockState{blockType: "text"}
-			metaJSON, err := json.Marshal(map[string]string{"type": "compaction"})
+			compaction, err := decodeCompactionBlock(cb.RawJSON())
 			if err != nil {
-				return fmt.Errorf("marshaling compaction metadata: %w", err)
+				return err
 			}
-			meta := provider.ProviderMetadata{"anthropic": metaJSON}
-			ch <- provider.StreamPart{Type: provider.PartTextStart, ID: blockID(idx), ProviderMetadata: meta}
+			metadata, err := compaction.metadata()
+			if err != nil {
+				return err
+			}
+			complete := compaction.Signature != nil && compaction.Content != ""
+			a.blocks[idx] = &blockState{blockType: "text", compactionComplete: complete}
+			id := blockID(idx)
+			ch <- provider.StreamPart{Type: provider.PartTextStart, ID: id, ProviderMetadata: metadata}
+			if complete {
+				ch <- provider.StreamPart{Type: provider.PartTextDelta, ID: id, Delta: compaction.Content}
+			}
 		case "tool_use":
 			if a.usesJsonResponseTool && cb.Name == jsonResponseToolName {
 				a.isJsonResponseFromTool = true
@@ -243,7 +276,6 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 					toolCallID:       cb.ID,
 					toolName:         cb.Name,
 					accumulatedInput: initialInput,
-					firstDelta:       initialInput == "",
 				}
 				if cb.Caller.Type != "" {
 					bs.callerType = cb.Caller.Type
@@ -265,15 +297,11 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 				wireName = "code_execution"
 			}
 
-			initialInput := serializePrePopulatedInput(cb.Input)
 			bs := &blockState{
 				blockType:        "tool_use",
 				toolCallID:       cb.ID,
 				toolName:         wireName,
-				accumulatedInput: initialInput,
 				providerExecuted: true,
-				firstDelta:       true,
-				providerToolName: providerToolName,
 				callerType:       cb.Caller.Type,
 				callerToolID:     cb.Caller.ToolID,
 			}
@@ -294,82 +322,30 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 				startPart.Dynamic = ptrBool(true)
 			}
 			ch <- startPart
-		case "web_search_tool_result":
-			wsResult := cb.AsWebSearchToolResult()
-			if err := a.emitWebSearchResult(wsResult, ch); err != nil {
+			if wireName == "code_execution" {
+				bs.codeInput = &codeExecutionInput{wireName: providerToolName}
+				if input, ok := cb.Input.(map[string]any); ok && len(input) != 0 {
+					if delta := bs.codeInput.append(cb.JSON.Input.Raw()); delta != "" {
+						ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: bs.toolCallID, Delta: delta}
+					}
+				}
+			} else {
+				bs.accumulatedInput = serializePrePopulatedInput(cb.Input)
+			}
+		case "web_search_tool_result",
+			"web_fetch_tool_result",
+			"tool_search_tool_result",
+			"advisor_tool_result",
+			"code_execution_tool_result",
+			"bash_code_execution_tool_result",
+			"text_editor_code_execution_tool_result",
+			"mcp_tool_result":
+			if err := a.emitToolResultBlock(cb.Type, cb, ch); err != nil {
 				return err
 			}
-		case "web_fetch_tool_result":
-			wfResult := cb.AsWebFetchToolResult()
-			if err := a.emitWebFetchResult(wfResult, ch); err != nil {
-				return err
-			}
-		case "tool_search_tool_result":
-			tsResult := cb.AsToolSearchToolResult()
-			if err := a.emitToolSearchResult(tsResult, ch); err != nil {
-				return err
-			}
-		case "advisor_tool_result":
-			advisorResult := cb.AsAdvisorToolResult()
-			if err := a.emitAdvisorResult(advisorResult, ch); err != nil {
-				return err
-			}
-		case "code_execution_tool_result":
-			ceResult := cb.AsCodeExecutionToolResult()
-			if err := a.emitCodeExecutionResult(ceResult, ch); err != nil {
-				return err
-			}
-		case "bash_code_execution_tool_result":
-			bceResult := cb.AsBashCodeExecutionToolResult()
-			a.emitBashCodeExecutionResult(bceResult, ch)
-		case "text_editor_code_execution_tool_result":
-			teceResult := cb.AsTextEditorCodeExecutionToolResult()
-			a.emitTextEditorCodeExecutionResult(teceResult, ch)
 		case "mcp_tool_use":
-			mtu := cb.AsMCPToolUse()
-			inputJSON, err := json.Marshal(mtu.Input)
-			if err != nil {
-				return fmt.Errorf("marshaling mcp tool use input: %w", err)
-			}
-			mcpMeta, err := json.Marshal(map[string]string{
-				"type":       "mcp-tool-use",
-				"serverName": mtu.ServerName,
-			})
-			if err != nil {
-				return fmt.Errorf("marshaling mcp tool use metadata: %w", err)
-			}
-			meta := provider.ProviderMetadata{"anthropic": mcpMeta}
-			a.mcpToolCalls[mtu.ID] = mcpToolCallInfo{
-				ToolName:         mtu.Name,
-				ProviderMetadata: meta,
-			}
-			ch <- provider.StreamPart{
-				Type:             provider.PartToolCall,
-				ToolCallID:       mtu.ID,
-				ToolName:         mtu.Name,
-				Input:            string(inputJSON),
-				ProviderExecuted: true,
-				Dynamic:          ptrBool(true),
-				ProviderMetadata: meta,
-			}
-		case "mcp_tool_result":
-			mtr := cb.AsMCPToolResult()
-			contentJSON := json.RawMessage(mtr.Content.RawJSON())
-			info, ok := a.mcpToolCalls[mtr.ToolUseID]
-			var toolName string
-			var meta provider.ProviderMetadata
-			if ok {
-				toolName = info.ToolName
-				meta = info.ProviderMetadata
-			}
-			ch <- provider.StreamPart{
-				Type:             provider.PartToolResult,
-				ToolCallID:       mtr.ToolUseID,
-				ToolName:         toolName,
-				Result:           contentJSON,
-				IsError:          mtr.IsError,
-				Dynamic:          ptrBool(true),
-				ProviderMetadata: meta,
+			if err := a.emitMCPToolUse(cb.AsMCPToolUse(), ch); err != nil {
+				return err
 			}
 		}
 
@@ -380,12 +356,13 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 		if delta.Type == "citations_delta" {
 			return a.handleCitationDelta(ch, bs, delta.AsCitationsDelta().Citation)
 		}
-		if bs == nil {
+		if bs == nil || (bs.compactionComplete && (delta.Type == "text_delta" || delta.Type == "compaction_delta")) {
 			return nil
 		}
 		switch delta.Type {
 		case "text_delta":
-			if a.usesJsonResponseTool {
+			if bs.heldBackText != nil {
+				bs.heldBackText.WriteString(delta.Text)
 				return nil
 			}
 			ch <- provider.StreamPart{
@@ -413,11 +390,15 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 				}
 			}
 		case "compaction_delta":
-			if delta.Content != "" {
+			content, err := decodeCompactionContent(json.RawMessage(delta.JSON.Content.Raw()))
+			if err != nil {
+				return err
+			}
+			if content != "" {
 				ch <- provider.StreamPart{
 					Type:  provider.PartTextDelta,
 					ID:    blockID(idx),
-					Delta: delta.Content,
+					Delta: content,
 				}
 			}
 		case "input_json_delta":
@@ -432,17 +413,11 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 				}
 			} else {
 				partialJSON := delta.PartialJSON
-				if bs.firstDelta && partialJSON != "" &&
-					(bs.providerToolName == "bash_code_execution" || bs.providerToolName == "text_editor_code_execution") {
-					partialJSON = fmt.Sprintf(`{"type": "%s",%s`, bs.providerToolName, partialJSON[1:])
-					bs.firstDelta = false
-				} else if bs.firstDelta && partialJSON != "" && bs.providerToolName == "code_execution" {
-					partialJSON = injectProgrammaticToolCallTypeIntoDelta(partialJSON)
-					bs.firstDelta = false
-				} else if partialJSON != "" {
-					bs.firstDelta = false
+				if bs.codeInput != nil {
+					partialJSON = bs.codeInput.append(partialJSON)
+				} else {
+					bs.accumulatedInput += partialJSON
 				}
-				bs.accumulatedInput += partialJSON
 				if partialJSON == "" {
 					return nil
 				}
@@ -462,26 +437,31 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 		}
 		switch bs.blockType {
 		case "text":
-			citations, metadata, err := textCitations(bs.citations, a.citationDocuments)
-			if err != nil {
-				return err
+			if bs.heldBackText == nil {
+				end, err := a.textEnd(idx, bs)
+				if err != nil {
+					return err
+				}
+				ch <- end
 			}
-			ch <- provider.StreamPart{Type: provider.PartTextEnd, ID: blockID(idx), Citations: citations, ProviderMetadata: metadata}
 		case "thinking", "reasoning":
 			ch <- provider.StreamPart{Type: provider.PartReasoningEnd, ID: blockID(idx)}
 		case "json_response":
 			ch <- provider.StreamPart{Type: provider.PartTextEnd, ID: blockID(idx)}
 		case "tool_use":
+			input := bs.accumulatedInput
+			if bs.codeInput != nil {
+				var delta string
+				delta, input = bs.codeInput.finish()
+				if delta != "" {
+					ch <- provider.StreamPart{Type: provider.PartToolInputDelta, ID: bs.toolCallID, Delta: delta}
+				}
+			} else if input == "" {
+				input = "{}"
+			}
 			ch <- provider.StreamPart{
 				Type: provider.PartToolInputEnd,
 				ID:   bs.toolCallID,
-			}
-			input := bs.accumulatedInput
-			if input == "" {
-				input = "{}"
-			}
-			if bs.providerExecuted && bs.providerToolName == "code_execution" {
-				input = injectProgrammaticToolCallType(input)
 			}
 			toolName := bs.toolName
 			if bs.providerExecuted {
@@ -563,6 +543,21 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 			}
 		}
 		a.fallbackWebCitations = nil
+		if !isContinuationStopReason(fr.Raw) && !a.isJsonResponseFromTool {
+			for _, block := range a.heldBackText {
+				if block.state.heldBackText.Len() == 0 {
+					continue
+				}
+				end, err := a.textEnd(block.index, block.state)
+				if err != nil {
+					return err
+				}
+				ch <- provider.StreamPart{Type: provider.PartTextStart, ID: end.ID}
+				ch <- provider.StreamPart{Type: provider.PartTextDelta, ID: end.ID, Delta: block.state.heldBackText.String()}
+				ch <- end
+			}
+		}
+		a.heldBackText = nil
 		ch <- provider.StreamPart{
 			Type:             provider.PartFinish,
 			FinishReason:     &fr,
@@ -571,6 +566,14 @@ func (a *streamAdapter) handleEvent(event anthropic.BetaRawMessageStreamEventUni
 		}
 	}
 	return nil
+}
+
+func (a *streamAdapter) textEnd(idx int64, bs *blockState) (provider.StreamPart, error) {
+	citations, metadata, err := textCitations(bs.citations, a.citationDocuments)
+	if err != nil {
+		return provider.StreamPart{}, err
+	}
+	return provider.StreamPart{Type: provider.PartTextEnd, ID: blockID(idx), Citations: citations, ProviderMetadata: metadata}, nil
 }
 
 // carryMessageStartMetadata applies what upstream reads from message_start
@@ -594,11 +597,107 @@ func (a *streamAdapter) carryMessageStartMetadata(raw string) error {
 	return nil
 }
 
+// resetServiceTier starts each message with the tier its message_start
+// reports. A later non-null usage.service_tier in message_delta overrides it
+// through the merged usage.
+func (a *streamAdapter) resetServiceTier(usageRaw, messageRaw string) error {
+	tier, ok := resolveServiceTier(json.RawMessage(usageRaw), messageMetadataFields(messageRaw)["service_tier"])
+	if !ok {
+		delete(a.metadataFields, "service_tier")
+		return nil
+	}
+	encoded, err := json.Marshal(tier)
+	if err != nil {
+		return fmt.Errorf("marshaling service tier: %w", err)
+	}
+	a.metadataFields["service_tier"] = encoded
+	return nil
+}
+
 func (a *streamAdapter) mapStopReason(reason anthropic.BetaStopReason) provider.FinishReason {
 	if a.isJsonResponseFromTool && reason == anthropic.BetaStopReasonToolUse {
 		return provider.FinishReason{Unified: provider.FinishReasonStop, Raw: string(reason)}
 	}
 	return mapFinishReason(reason)
+}
+
+type toolResultContentBlock interface {
+	AsWebSearchToolResult() anthropic.BetaWebSearchToolResultBlock
+	AsWebFetchToolResult() anthropic.BetaWebFetchToolResultBlock
+	AsToolSearchToolResult() anthropic.BetaToolSearchToolResultBlock
+	AsAdvisorToolResult() anthropic.BetaAdvisorToolResultBlock
+	AsCodeExecutionToolResult() anthropic.BetaCodeExecutionToolResultBlock
+	AsBashCodeExecutionToolResult() anthropic.BetaBashCodeExecutionToolResultBlock
+	AsTextEditorCodeExecutionToolResult() anthropic.BetaTextEditorCodeExecutionToolResultBlock
+	AsMCPToolResult() anthropic.BetaMCPToolResultBlock
+}
+
+func (a *streamAdapter) emitMCPToolUse(mtu anthropic.BetaMCPToolUseBlock, ch chan<- provider.StreamPart) error {
+	inputJSON, err := json.Marshal(mtu.Input)
+	if err != nil {
+		return fmt.Errorf("marshaling mcp tool use input: %w", err)
+	}
+	mcpMeta, err := json.Marshal(map[string]string{
+		"type":       "mcp-tool-use",
+		"serverName": mtu.ServerName,
+	})
+	if err != nil {
+		return fmt.Errorf("marshaling mcp tool use metadata: %w", err)
+	}
+	meta := provider.ProviderMetadata{"anthropic": mcpMeta}
+	a.mcpToolCalls[mtu.ID] = mcpToolCallInfo{
+		ToolName:         mtu.Name,
+		ProviderMetadata: meta,
+	}
+	ch <- provider.StreamPart{
+		Type:             provider.PartToolCall,
+		ToolCallID:       mtu.ID,
+		ToolName:         mtu.Name,
+		Input:            string(inputJSON),
+		ProviderExecuted: true,
+		Dynamic:          ptrBool(true),
+		ProviderMetadata: meta,
+	}
+	return nil
+}
+
+func (a *streamAdapter) emitToolResultBlock(blockType string, block toolResultContentBlock, ch chan<- provider.StreamPart) error {
+	switch blockType {
+	case "web_search_tool_result":
+		return a.emitWebSearchResult(block.AsWebSearchToolResult(), ch)
+	case "web_fetch_tool_result":
+		return a.emitWebFetchResult(block.AsWebFetchToolResult(), ch)
+	case "tool_search_tool_result":
+		return a.emitToolSearchResult(block.AsToolSearchToolResult(), ch)
+	case "advisor_tool_result":
+		return a.emitAdvisorResult(block.AsAdvisorToolResult(), ch)
+	case "code_execution_tool_result":
+		return a.emitCodeExecutionResult(block.AsCodeExecutionToolResult(), ch)
+	case "bash_code_execution_tool_result":
+		a.emitBashCodeExecutionResult(block.AsBashCodeExecutionToolResult(), ch)
+	case "text_editor_code_execution_tool_result":
+		a.emitTextEditorCodeExecutionResult(block.AsTextEditorCodeExecutionToolResult(), ch)
+	case "mcp_tool_result":
+		mtr := block.AsMCPToolResult()
+		contentJSON := json.RawMessage(mtr.Content.RawJSON())
+		info, ok := a.mcpToolCalls[mtr.ToolUseID]
+		var toolName string
+		var meta provider.ProviderMetadata
+		if ok {
+			toolName = info.ToolName
+			meta = info.ProviderMetadata
+		}
+		ch <- provider.StreamPart{
+			Type:             provider.PartToolResult,
+			ToolCallID:       mtr.ToolUseID,
+			ToolName:         toolName,
+			Result:           contentJSON,
+			IsError:          mtr.IsError,
+			Dynamic:          ptrBool(true),
+			ProviderMetadata: meta,
+		}
+	}
+	return nil
 }
 
 func (a *streamAdapter) emitWebSearchResult(block anthropic.BetaWebSearchToolResultBlock, ch chan<- provider.StreamPart) error {
@@ -928,31 +1027,6 @@ func injectProgrammaticToolCallType(input string) string {
 		return input
 	}
 	return string(b)
-}
-
-func injectProgrammaticToolCallTypeIntoDelta(input string) string {
-	if len(input) == 0 || input[0] != '{' {
-		return input
-	}
-	var parsed map[string]any
-	if json.Unmarshal([]byte(input), &parsed) == nil {
-		if _, hasCode := parsed["code"]; !hasCode {
-			return input
-		}
-		if _, hasType := parsed["type"]; hasType {
-			return input
-		}
-		return fmt.Sprintf(`{"type": "programmatic-tool-call",%s`, input[1:])
-	}
-	if !partialObjectStartsWithField(input, "code") {
-		return input
-	}
-	return fmt.Sprintf(`{"type": "programmatic-tool-call",%s`, input[1:])
-}
-
-func partialObjectStartsWithField(input, field string) bool {
-	rest := strings.TrimLeft(input[1:], " \t\r\n")
-	return strings.HasPrefix(rest, strconv.Quote(field)+":")
 }
 
 type webSearchResult struct {

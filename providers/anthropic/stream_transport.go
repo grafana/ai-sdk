@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"sync"
 
-	sdk "github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/packages/ssestream"
+	sdk "github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/packages/ssestream"
 	"github.com/grafana/ai-sdk/internal/streamrecover"
 	"github.com/grafana/ai-sdk/provider"
 )
@@ -26,20 +26,11 @@ type messageStreamItem struct {
 	// errorFrame marks an Anthropic error event: it is reported and reading
 	// continues, unlike transport and decoding failures which end the stream.
 	errorFrame bool
+	decodeErr  bool
 	rawValue   json.RawMessage
 	hasRaw     bool
 	frameBytes int
 }
-
-type messageFrameDecoder struct {
-	frame   ssestream.Event
-	pending bool
-}
-
-func (d *messageFrameDecoder) Next() bool             { pending := d.pending; d.pending = false; return pending }
-func (d *messageFrameDecoder) Event() ssestream.Event { return d.frame }
-func (d *messageFrameDecoder) Err() error             { return nil }
-func (d *messageFrameDecoder) Close() error           { return nil }
 
 func pumpMessageStream(ctx context.Context, response *http.Response, includeRaw bool) <-chan messageStreamItem {
 	items := make(chan messageStreamItem, 64)
@@ -93,13 +84,15 @@ func pumpMessageStream(ctx context.Context, response *http.Response, includeRaw 
 				}
 				continue
 			}
-			stream := ssestream.NewStream[sdk.BetaRawMessageStreamEventUnion](&messageFrameDecoder{frame: frame, pending: true}, nil)
-			if stream.Next() {
-				event := stream.Current()
-				item.event = &event
-			}
-			if err := stream.Err(); err != nil {
-				item.err = fmt.Errorf("anthropic: decoding stream event: %w", err)
+			switch frame.Type {
+			case "message", "message_start", "message_delta", "message_stop", "content_block_start", "content_block_delta", "content_block_stop":
+				var event sdk.BetaRawMessageStreamEventUnion
+				if err := json.Unmarshal(frame.Data, &event); err != nil {
+					item.err = fmt.Errorf("anthropic: decoding stream event: %w", err)
+					item.decodeErr = true
+				} else {
+					item.event = &event
+				}
 			}
 			if !send(item) || item.err != nil {
 				return

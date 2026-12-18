@@ -87,8 +87,10 @@ mutually exclusive and fail closed when combined.
 
 A custom `Config.BaseURL` must include the intended API prefix, such as
 `https://proxy.example.com/v1` or `https://proxy.example.com/openai/v1`. HTTP
-clients, retry settings, and static headers can be passed using `openai-go`
-request options.
+clients, retry settings, and static headers can be passed using OpenAI Go v4
+request options. If your code imports the SDK's Bedrock configuration or token
+provider types directly, use the v4 `bedrock` package with this constructor;
+v3 clients and request options are not interchangeable.
 
 The model reports provider identity `bedrock-mantle.responses`; Responses call
 options and continuation metadata remain under the `openai` namespace. Mantle
@@ -98,6 +100,18 @@ The root `bedrock` package remains a Converse provider. Although it can infer
 the `bedrock-mantle` signing service for a Mantle host, it still emits
 Converse-shaped requests and must not be used for the Mantle OpenAI-compatible
 surface.
+
+## Tag requests for cost attribution
+
+Set `BedrockOptions.RequestMetadata` on a call to attach string tags for Bedrock
+invocation-log filtering and cost attribution. Both Converse and ConverseStream
+send these tags at the request top level. A nil map omits metadata; an empty
+non-nil map sends an empty object. Raw provider options use the same string-only
+contract and reject null or non-string values before HTTP. Modern
+`amazonBedrock` options take precedence over the legacy `bedrock` namespace as a
+whole, so an empty modern object does not inherit legacy metadata. See the
+[Bedrock package reference](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/bedrock#BedrockOptions)
+for the typed options.
 
 ## Protect selected Converse content
 
@@ -119,9 +133,31 @@ when its ID and request options do not identify it. JSON schema requests can
 use automatic, native output-format, or synthetic JSON-tool routing; automatic
 routing accounts for Bedrock's model-specific native-output reliability and
 uses a system JSON instruction for unknown Claude IDs and for Claude models
-without strict-tool support when caller tools are present.
+without strict-tool support when caller tools are present. Native output is
+skipped for schemas it cannot represent: recursive references, open objects
+such as maps, and more than ten optional properties.
 Reasoning, structured output, cache controls, and other provider options may be
 supported by one family and ignored with a warning by another.
+
+When portable reasoning and an explicit Bedrock reasoning configuration are both
+supplied, explicit effort or budget takes precedence. Only missing values are
+derived, so warnings describe the settings actually used. Explicit disabled
+thinking suppresses portable reasoning; on provider-default calls, explicit
+effort still applies unless the model requires a cap. Both the `amazonBedrock`
+namespace and legacy `bedrock` namespace follow these rules without mutating
+the caller's options.
+
+For Claude models that accept it, portable `none` or explicit disabled thinking
+sends `thinking: {type: "disabled"}`. Claude 3.5 and earlier omit the field.
+Models that reject disabled thinking use a supported mode instead: Sonnet 5.5
+uses `between_tools`, and base Fable 5 uses adaptive thinking. Fable 5.1,
+Fable 5.2 and Opus 5.5 still omit the generated field. The substitution warns
+`compatibility` for portable `none` and `unsupported` for explicit disabled
+thinking. Only portable `none` defaults adaptive effort to `low` when no
+explicit effort is available.
+
+On gpt-oss, portable `none` maps to `low` with a warning. Other OpenAI models
+receive `none` unchanged. Nova 2 Lite adds no effort for portable `none`.
 
 Cache points can be set on a message or on a single content part, and remain
 attached only when that message or part contributes content to the Converse
@@ -131,11 +167,10 @@ become empty; the result includes a `toolContent` warning. Approval bookkeeping
 and unsigned reasoning also cannot create cache-only messages. A synthetic JSON
 response tool counts as an active tool.
 
-Claude Sonnet 5.5 rejects disabled thinking and forced tool use. For
-`claude-sonnet-5-5` IDs, root reasoning `none` sends `between_tools` thinking,
-a `required` or named tool choice is sent as `auto` with a warning, and a JSON
-schema response uses a system-prompt instruction instead of the forced JSON
-tool.
+Claude Sonnet 5.5 also rejects forced tool use. A `required` or named tool
+choice is sent as `auto` with a warning, and a JSON
+schema response that native output cannot represent, or that selects the JSON
+tool, uses a system-prompt instruction instead of the forced JSON tool.
 
 ## Handle unsupported content
 

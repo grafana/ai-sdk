@@ -1,9 +1,12 @@
 package config
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
+	"github.com/grafana/ai-sdk/ai-gateway/pkg/internal/outbound"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -17,8 +20,9 @@ func TestParseSettings_Defaults(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	assert.Equal(t, Settings{
-		ModelCatalog: minimalConfigYAML,
-		Access:       auth.AccessPolicy{Mode: auth.AccessModeCloud},
+		ModelCatalog:           minimalConfigYAML,
+		InferenceRequestBudget: 270 * time.Second,
+		Access:                 auth.AccessPolicy{Mode: auth.AccessModeCloud},
 		AgentObservability: AgentObservabilitySettings{
 			Enabled:  true,
 			Protocol: AgentObservabilityGRPC,
@@ -35,6 +39,7 @@ func TestParseSettings_EnvironmentBindings(t *testing.T) {
 		check func(*testing.T, Settings)
 	}{
 		{env: "GF_PLUGIN_MODEL_CATALOG", value: "models: {}\n", check: func(t *testing.T, s Settings) { assert.Equal(t, "models: {}\n", s.ModelCatalog) }},
+		{env: "GF_PLUGIN_INFERENCE_REQUEST_BUDGET", value: "3m15s", check: func(t *testing.T, s Settings) { assert.Equal(t, 195*time.Second, s.InferenceRequestBudget) }},
 		{env: "GF_PLUGIN_ACCESS_MODE", value: "self-hosted", check: func(t *testing.T, s Settings) { assert.Equal(t, auth.AccessModeSelfHosted, s.Access.Mode) }},
 		{env: "GF_PLUGIN_AGENTO11Y_PROTOCOL", value: "http", check: func(t *testing.T, s Settings) {
 			assert.Equal(t, AgentObservabilityHTTP, s.AgentObservability.Protocol)
@@ -64,6 +69,10 @@ func TestParseSettings_InvalidValuesNameTheSetting(t *testing.T) {
 	for _, tc := range []struct{ env, value string }{
 		{env: "GF_PLUGIN_AGENTO11Y_ENABLED", value: "private-value"},
 		{env: "GF_PLUGIN_AGENTO11Y_TLS", value: "private-value"},
+		{env: "GF_PLUGIN_INFERENCE_REQUEST_BUDGET", value: "private-value"},
+		{env: "GF_PLUGIN_INFERENCE_REQUEST_BUDGET", value: "0s"},
+		{env: "GF_PLUGIN_INFERENCE_REQUEST_BUDGET", value: "-1s"},
+		{env: "GF_PLUGIN_INFERENCE_REQUEST_BUDGET", value: "9223372036854775808ns"},
 	} {
 		t.Run(tc.env, func(t *testing.T) {
 			environment := baseSettingsEnvironment()
@@ -77,9 +86,40 @@ func TestParseSettings_InvalidValuesNameTheSetting(t *testing.T) {
 func TestParseSettings_EmptyValuesSelectDefaults(t *testing.T) {
 	environment := baseSettingsEnvironment()
 	environment["GF_PLUGIN_AGENTO11Y_TLS"] = ""
+	environment["GF_PLUGIN_INFERENCE_REQUEST_BUDGET"] = ""
 	settings, err := ParseSettings(mapLookup(environment))
 	require.NoError(t, err)
 	assert.True(t, settings.AgentObservability.TLS)
+	assert.Equal(t, 270*time.Second, settings.InferenceRequestBudget)
+}
+
+func TestParseSettings_CustomEndpoints(t *testing.T) {
+	t.Run("unset lists none", func(t *testing.T) {
+		settings, err := ParseSettings(mapLookup(baseSettingsEnvironment()))
+		require.NoError(t, err)
+		assert.Equal(t, outbound.CustomEndpoints{}, settings.Endpoints)
+	})
+	t.Run("listed endpoints", func(t *testing.T) {
+		environment := baseSettingsEnvironment()
+		environment["GF_PLUGIN_CUSTOM_ENDPOINTS"] = "https://llm.corp.example/v1, http://10.20.0.5:8080"
+		settings, err := ParseSettings(mapLookup(environment))
+		require.NoError(t, err)
+		want, err := outbound.ParseCustomEndpoints("https://llm.corp.example/v1, http://10.20.0.5:8080")
+		require.NoError(t, err)
+		assert.Equal(t, want, settings.Endpoints)
+		_, err = settings.Endpoints.Check("https://llm.corp.example/v1/team", "")
+		require.NoError(t, err)
+	})
+	for _, value := range []string{"https://private-entry.example,,", "https://user:private@llm.example", "https://private-entry.example,https://private-entry.example", " "} {
+		t.Run(value, func(t *testing.T) {
+			environment := baseSettingsEnvironment()
+			environment["GF_PLUGIN_CUSTOM_ENDPOINTS"] = value
+			_, err := ParseSettings(mapLookup(environment))
+			require.Error(t, err)
+			assert.True(t, strings.HasPrefix(err.Error(), "config: GF_PLUGIN_CUSTOM_ENDPOINTS has an invalid entry: "), err.Error())
+			assert.NotContains(t, err.Error(), "private")
+		})
+	}
 }
 
 func TestParseSettings_RemovedSettingsAreIgnored(t *testing.T) {
@@ -91,6 +131,9 @@ func TestParseSettings_RemovedSettingsAreIgnored(t *testing.T) {
 		{env: "GF_PLUGIN_MAX_REQUEST_BYTES", value: "private-value"},
 		{env: "GF_PLUGIN_MAX_MODEL_DURATION", value: "20s"},
 		{env: "GF_PLUGIN_MAX_MODEL_DURATION", value: "private-value"},
+		{env: "GF_PLUGIN_CUSTOM_ENDPOINT_ALLOW", value: "10.0.0.0/8"},
+		{env: "GF_PLUGIN_CUSTOM_ENDPOINT_DENY", value: "private-value,"},
+		{env: "GF_PLUGIN_STACK_CATALOG_EGRESS_ALLOW", value: "10.0.0.0/8"},
 	} {
 		t.Run(tc.env+"="+tc.value, func(t *testing.T) {
 			environment := baseSettingsEnvironment()
@@ -110,7 +153,7 @@ func TestSettingsValidate_BoundsAndRelationships(t *testing.T) {
 		name   string
 		mutate func(*Settings)
 	}{
-		{name: "model catalog", mutate: func(s *Settings) { s.ModelCatalog = " \n" }},
+		{name: "oversized model catalog", mutate: func(s *Settings) { s.ModelCatalog = strings.Repeat(" ", MaxModelCatalogBytes+1) }},
 		{name: "agento11y protocol", mutate: func(s *Settings) { s.AgentObservability.Protocol = "other" }},
 		{name: "agento11y endpoint", mutate: func(s *Settings) { s.AgentObservability.Endpoint = "" }},
 		{name: "agento11y endpoint credentials", mutate: func(s *Settings) {
@@ -128,6 +171,29 @@ func TestSettingsValidate_BoundsAndRelationships(t *testing.T) {
 			settings := valid
 			tc.mutate(&settings)
 			require.Error(t, settings.Validate())
+		})
+	}
+}
+
+func TestSettings_HasModelCatalog(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		document string
+		want     bool
+	}{
+		{name: "unset"},
+		{name: "whitespace", document: " \n\t"},
+		{name: "document", document: minimalConfigYAML, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			environment := baseSettingsEnvironment()
+			delete(environment, "GF_PLUGIN_MODEL_CATALOG")
+			if tc.document != "" {
+				environment["GF_PLUGIN_MODEL_CATALOG"] = tc.document
+			}
+			settings, err := ParseSettings(mapLookup(environment))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, settings.HasModelCatalog())
 		})
 	}
 }
@@ -301,7 +367,8 @@ func TestParseSettings_AccessPolicy(t *testing.T) {
 		{name: "missing mode", wantErr: "access mode is required"},
 		{name: "unknown mode", mode: "hybrid", wantErr: "cloud or self-hosted"},
 		{name: "mode case", mode: "Cloud", wantErr: "cloud or self-hosted"},
-		{name: "allowlist in self-hosted", mode: "self-hosted", services: "svc-a", wantErr: "requires cloud access mode"},
+		{name: "self-hosted allowlist", mode: "self-hosted", services: "plugin:example-app", want: auth.AccessPolicy{Mode: auth.AccessModeSelfHosted, InternalServices: []string{"plugin:example-app"}}},
+		{name: "self-hosted empty entry", mode: "self-hosted", services: "svc-a,", wantErr: "must not be empty"},
 		{name: "surrounding whitespace is trimmed", mode: "cloud", services: " svc-a , svc-b ", want: auth.AccessPolicy{Mode: auth.AccessModeCloud, InternalServices: []string{"svc-a", "svc-b"}}},
 		{name: "empty entry", mode: "cloud", services: "svc-a,,svc-b", wantErr: "must not be empty"},
 		{name: "trailing comma", mode: "cloud", services: "svc-a,", wantErr: "must not be empty"},

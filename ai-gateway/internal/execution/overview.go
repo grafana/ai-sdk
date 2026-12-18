@@ -17,10 +17,15 @@ type Overview struct {
 }
 
 // Attempt identifies an observed candidate and its selection outcome.
+// ServedModelID is set only on the selected attempt, when its output reported
+// an Anthropic server-side fallback to another model; ModelID remains the
+// configured or requested destination.
 type Attempt struct {
 	Provider         string                  `json:"provider"`
 	ModelID          string                  `json:"modelId"`
+	ServedModelID    string                  `json:"servedModelId,omitempty"`
 	ProviderInstance string                  `json:"providerInstance,omitempty"`
+	Publisher        catalog.VertexPublisher `json:"publisher,omitempty"`
 	Outcome          fallback.AttemptOutcome `json:"outcome"`
 	Error            *Failure                `json:"error,omitempty"`
 
@@ -29,6 +34,7 @@ type Attempt struct {
 	// attempt of the requested model.
 	fallbackModel     string
 	fallbackCanonical string
+	routingProvider   string
 }
 
 // Failure contains optional candidate-local native error fields.
@@ -81,7 +87,12 @@ func projectExpected(requested, canonical string, decisions []fallback.Attempt, 
 			}
 		} else {
 			attempt.Provider, attempt.ModelID, attempt.ProviderInstance = want.Destination.Provider, want.Destination.ModelID, want.Destination.ProviderInstance
+			if want.Destination.AttemptProvider != "" {
+				attempt.routingProvider = attempt.Provider
+				attempt.Provider = want.Destination.AttemptProvider
+			}
 		}
+		attempt.Publisher = want.Destination.Publisher
 		if want.ModelID != requested {
 			attempt.fallbackModel, attempt.fallbackCanonical = want.ModelID, want.CanonicalID
 		}
@@ -97,19 +108,7 @@ func project(requested, canonical string, decisions []fallback.Attempt, identify
 	}
 	overview := &Overview{RequestedModelID: requested, CanonicalModelID: canonical, Attempts: make([]Attempt, 0, len(decisions))}
 	for i, decision := range decisions {
-		if decision.Index != i+1 {
-			return nil
-		}
-		switch decision.Outcome {
-		case fallback.AttemptFailed:
-			if decision.WillFallback != (i < len(decisions)-1) {
-				return nil
-			}
-		case fallback.AttemptSelected, fallback.AttemptCanceled:
-			if i != len(decisions)-1 || decision.WillFallback {
-				return nil
-			}
-		default:
+		if !validDecision(decision, i, len(decisions)) {
 			return nil
 		}
 		attempt := Attempt{Provider: decision.Provider, ModelID: decision.ModelID, Outcome: decision.Outcome}
@@ -125,4 +124,19 @@ func project(requested, canonical string, decisions []fallback.Attempt, identify
 		overview.Attempts = append(overview.Attempts, attempt)
 	}
 	return overview
+}
+
+func validDecision(decision fallback.Attempt, i, count int) bool {
+	if decision.Index != i+1 {
+		return false
+	}
+	last := i == count-1
+	switch decision.Outcome {
+	case fallback.AttemptFailed:
+		return decision.WillFallback != last
+	case fallback.AttemptSelected, fallback.AttemptCanceled:
+		return last && !decision.WillFallback
+	default:
+		return false
+	}
 }

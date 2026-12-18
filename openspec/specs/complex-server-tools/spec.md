@@ -96,64 +96,35 @@ The Anthropic provider SHALL support the following bash provider-defined tool ID
 - **THEN** it produces a tool with `type: "bash_20250124"` and `name: "bash"`
 - **AND** returns beta `"computer-use-2025-01-24"`
 
-### Requirement: Code execution delta rewriting in streaming
+### Requirement: Code execution preview and completed input
 
-For server_tool_use names bash_code_execution/text_editor_code_execution, the adapter SHALL replace the opening `{` of the first nonempty input_json_delta with `{"type": "<providerToolName>",` using the original wire name. blockState SHALL track firstDelta bool/providerToolName string per block, skip zero-length deltas to find the first, and set firstDelta=false after rewriting. Emitted names SHALL map through code_execution, not the subtype wire name, matching upstream.
+Bash and text editor wire names SHALL map through `code_execution` and supply
+the default input `type`. Generic `code_execution` SHALL add the default
+`programmatic-tool-call` type for a complete JSON object with a top-level `code`
+member and no `type`. An explicit `type`, including null, takes precedence under
+ordinary last-key-wins decoding.
 
-#### Scenario: First non-empty delta rewritten for bash_code_execution
+#### Scenario: Known early preview discriminator
 
-- **WHEN** a `server_tool_use` block starts with wire name `bash_code_execution`
-- **AND** the first non-empty `input_json_delta` arrives with value `{"code": "ls -la"}`
-- **THEN** the delta is rewritten to `{"type": "bash_code_execution","code": "ls -la"}`
-- **AND** the emitted `PartToolInputStart` and `PartToolCall` use `mapping.toCustomToolName("code_execution")` as the tool name
+- **WHEN** a bash or text editor block streams an object, or a generic block's first nonempty fragment starts with the ordinary `{"code":` prefix after leading whitespace
+- **THEN** the adapter emits the default discriminator with the initial preview and streams subsequent input incrementally
 
-#### Scenario: First non-empty delta rewritten for text_editor_code_execution
+#### Scenario: Ambiguous generic preview
 
-- **WHEN** a `server_tool_use` block starts with wire name `text_editor_code_execution`
-- **AND** the first non-empty `input_json_delta` arrives with value `{"command": "view", "path": "/tmp"}`
-- **THEN** the delta is rewritten to `{"type": "text_editor_code_execution","command": "view", "path": "/tmp"}`
+- **WHEN** the generic code key is split, escaped, or follows another member
+- **THEN** the adapter forwards the fragments unchanged and may add a default only to the final call after decoding the complete object
+- **AND** final projection preserves other argument bytes and does not repair malformed input
 
-#### Scenario: Empty deltas skipped before first rewrite
+### Requirement: Non-streaming programmatic tool call type injection
 
-- **WHEN** a `server_tool_use` block starts with wire name `bash_code_execution`
-- **AND** the first `input_json_delta` has an empty string value
-- **AND** the second `input_json_delta` has value `{"code": "echo hi"}`
-- **THEN** only the second delta is rewritten with the type injection
-- **AND** the empty delta is not emitted as `PartToolInputDelta`
+For unary server_tool_use with wire name `code_execution`, the provider SHALL
+inject `"type":"programmatic-tool-call"` if the input object contains `code`
+but not `type`.
 
-#### Scenario: Subsequent deltas not rewritten
+#### Scenario: Unary input has code but no type
 
-- **WHEN** a `server_tool_use` block with wire name `bash_code_execution` has already received its first non-empty delta
-- **AND** another `input_json_delta` arrives
-- **THEN** it is emitted as-is without rewriting
-
-### Requirement: Programmatic tool call type injection
-
-For server_tool_use wire name code_execution, the provider SHALL inspect accumulated JSON at streaming content_block_stop or the full unary input. If code exists but type does not, it SHALL inject "type":"programmatic-tool-call" so downstream consumers can identify API {code:...} calls.
-
-#### Scenario: Streaming programmatic tool call injection
-
-- **WHEN** a `content_block_stop` event arrives for a `server_tool_use` block with wire name `code_execution`
-- **AND** the accumulated input JSON is `{"code": "print('hello')"}`
-- **THEN** the emitted `PartToolCall` input is `{"type":"programmatic-tool-call","code":"print('hello')"}`
-
-#### Scenario: Streaming code_execution with existing type field
-
-- **WHEN** a `content_block_stop` event arrives for a `server_tool_use` block with wire name `code_execution`
-- **AND** the accumulated input JSON is `{"type": "bash", "code": "ls"}`
-- **THEN** the emitted `PartToolCall` input is unchanged (no injection)
-
-#### Scenario: Non-streaming programmatic tool call injection
-
-- **WHEN** `convertResponse` encounters a `server_tool_use` block with name `code_execution`
-- **AND** the input object has a `code` field but no `type` field
-- **THEN** the serialized input includes `"type": "programmatic-tool-call"` merged with the original input
-
-#### Scenario: Streaming code_execution with malformed JSON
-
-- **WHEN** a `content_block_stop` event arrives for a `server_tool_use` block with wire name `code_execution`
-- **AND** the accumulated input JSON is malformed
-- **THEN** the input is emitted as-is without injection (error silently ignored)
+- **WHEN** a unary `code_execution` tool has a `code` member but no `type`
+- **THEN** the call contains the original input with `"type":"programmatic-tool-call"` added
 
 ### Requirement: Non-streaming input wrapping for code execution sub-tools
 
@@ -173,23 +144,22 @@ When `convertResponse` encounters a `server_tool_use` block with wire name `bash
 
 ### Requirement: Dynamic flag for implicit code execution
 
-After tool preparation, markCodeExecutionDynamic SHALL be true when tools contain type web_fetch_20260209 or web_search_20260209 and none has name code_execution. When true, server_tool_use wire name code_execution SHALL emit Dynamic:true in streaming PartToolInputStart/PartToolCall and unary GenerateContentPart.
+The adapter SHALL derive the dynamic flag from the prepared request tools, regardless of response format. It SHALL be true for any `web_fetch` or `web_search` tool dated `20260209` or `20260318` unless a prepared tool has type `code_execution_20250522`, `code_execution_20250825`, or `code_execution_20260120`.
 
-#### Scenario: Dynamic flag set when web_search_20260209 without code_execution
+#### Scenario: Implicit code execution from a dynamic web tool
 
-- **WHEN** the prepared tools contain a tool with `type: "web_search_20260209"` and no tool has `name: "code_execution"`
-- **THEN** `markCodeExecutionDynamic` is `true`
-- **AND** `server_tool_use` blocks with name `code_execution` are emitted with `Dynamic: true`
+- **WHEN** an ordinary or JSON-tool fallback request retains a February or March dynamic web tool and no explicit code-execution provider tool
+- **THEN** a `server_tool_use` block for `code_execution` SHALL emit `Dynamic: true` in streaming tool-input-start and tool-call parts and in the unary tool-call part
 
-#### Scenario: Dynamic flag not set when code_execution present
+#### Scenario: Dynamic flag not set when explicit code execution is retained
 
-- **WHEN** the prepared tools contain both a tool with `type: "web_search_20260209"` and a tool with `name: "code_execution"`
-- **THEN** `markCodeExecutionDynamic` is `false`
+- **WHEN** the prepared tools contain a dynamic web tool and an explicit code-execution provider tool
+- **THEN** code-execution call parts SHALL NOT be marked dynamic by the web-tool rule
 
-#### Scenario: Dynamic flag not set without web 20260209 tools
+#### Scenario: Older web tool alone does not set the flag
 
-- **WHEN** the prepared tools contain only `web_search_20250305` and no 20260209 web tools
-- **THEN** `markCodeExecutionDynamic` is `false`
+- **WHEN** the prepared tools contain only `web_search_20250305`
+- **THEN** code-execution call parts SHALL NOT be marked dynamic by the web-tool rule
 
 ### Requirement: Code execution result block handling
 
@@ -285,3 +255,44 @@ Only text_editor_20250728 SHALL extract `maxCharacters` from Args as a numeric v
 
 - **WHEN** anthropic.text_editor_20250728 has maxCharacters:50000
 - **THEN** the native tool SHALL contain max_characters:50000, without a beta
+
+### Requirement: Anthropic container skills request mapping
+When `AnthropicOptions.Container.Skills` is non-empty, the request SHALL send `container` with `id` (when set) and each skill's `type`, `skill_id` and `version` (when non-empty). Skill `type` SHALL be `anthropic` or `custom`; any other type SHALL fail request building. An `anthropic` skill SHALL use `skillId`.
+
+#### Scenario: Unknown skill type
+- **WHEN** a skill has a type other than `anthropic` or `custom`
+- **THEN** request building SHALL return an error and SHALL send no request
+
+### Requirement: Anthropic custom skill reference resolution
+A `custom` skill SHALL take its `skill_id` only from `providerReference["anthropic"]`. A custom skill without `providerReference`, or whose reference has no `anthropic` entry, SHALL fail request building and list the available providers. A custom skill whose `anthropic` entry is empty or `null` SHALL fail request building with an empty-reference error instead of sending an empty `skill_id`.
+
+#### Scenario: Custom skill provider reference
+- **WHEN** a request sends `{type: custom, providerReference: {anthropic: "skill_01X"}}` beside `{type: anthropic, skillId: pptx}`
+- **THEN** the body SHALL contain `skills: [{type: anthropic, skill_id: pptx}, {type: custom, skill_id: skill_01X}]`
+
+#### Scenario: Reference without anthropic entry
+- **WHEN** a custom skill's `providerReference` has only an `openai` entry
+- **THEN** request building SHALL return an error naming provider `anthropic` and the available providers, and SHALL send no request
+
+#### Scenario: Custom skill without providerReference
+- **WHEN** a custom skill sets `skillId` and no `providerReference`
+- **THEN** request building SHALL return the same error as a reference without an `anthropic` entry, and SHALL send no request
+
+#### Scenario: Empty anthropic reference
+- **WHEN** a custom skill sends `providerReference: {anthropic: ""}` or `providerReference: {anthropic: null}`
+- **THEN** request building SHALL return an empty-reference error for provider `anthropic`, and SHALL send no request
+
+### Requirement: Anthropic container skills betas and warning
+A non-empty skills list SHALL add the `code-execution-2025-08-25`, `skills-2025-10-02` and `files-api-2025-04-14` betas, deduplicated with tool and explicit betas. When no `anthropic.code_execution_20250825` or `anthropic.code_execution_20260120` tool is declared, the call SHALL return an `other` warning with message `code execution tool is required when using skills` and SHALL still send the request.
+
+#### Scenario: Skills without a code-execution tool
+- **WHEN** a request has skills and no code-execution provider tool
+- **THEN** the `anthropic-beta` header SHALL contain all three betas once and the warnings SHALL contain the code-execution message
+
+#### Scenario: Skills with code execution 20250825
+- **WHEN** a request has skills and the `anthropic.code_execution_20250825` tool
+- **THEN** the header SHALL contain `code-execution-2025-08-25` once and no code-execution warning SHALL be returned
+
+#### Scenario: Skills with code execution 20260120
+- **WHEN** a request has skills and the `anthropic.code_execution_20260120` tool
+- **THEN** the header SHALL contain `code-execution-2025-08-25` once and no code-execution warning SHALL be returned

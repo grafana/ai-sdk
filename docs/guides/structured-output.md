@@ -115,19 +115,38 @@ triage, err := result.Object()
 The full orchestration stream and partial-output stream are independent. Drain
 the full stream concurrently whenever you consume partial output directly.
 Partial JSON is incomplete by definition; use it for previews, not database
-writes or irreversible actions. For array output, `output.TypedElementStream`
-can emit completed elements while the full result is still being generated; it
-also needs a concurrent `FullStream` consumer.
+writes or irreversible actions.
+
+For array output, use [`output.TypedElementStream`](https://pkg.go.dev/github.com/grafana/ai-sdk/output#TypedElementStream)
+when a best-effort view is enough. With `output.Array[json.RawMessage]` and a
+schema that allows both integers and strings, the raw stream and final array
+preserve all of `[1, "bad", 3]`, but `output.TypedElementStream[int]` yields only
+`1` and `3`. The helper's conversion failure does not set a result error.
+If you need to handle each conversion failure, range over
+`result.ElementStream()` instead and call `json.Unmarshal` yourself.
+Do not read both views on the same result: the typed helper consumes the raw
+channel, not a copy.
+
+Drain `FullStream` concurrently with either element view. Canceling generation
+stops the run, not a blocked send to the element consumer. Keep draining the
+element channel until it closes; it may still have queued values. Handle
+cancellation through the run context or the full stream's abort event, not
+through `ElementStreamError`.
 
 `output.WithMinItems` and `output.WithMaxItems` bound an array. They apply
 only to `output.Array`, so passing them to another output does not compile. The
-bounds are sent to the provider in the schema and checked on the final result. With a
-maximum, the element stream closes as soon as the model produces one element
-too many in any step, and `ElementStreamError` reports the overflow. The
-element count carries over between steps, so a later step's array only adds the
-elements past those already delivered. The final
-result is checked separately: `OutputError` reports a final array outside the
-bounds, and is nil when `WithRepairText` accepts a repaired array within them.
+bounds are sent to the provider in the schema and checked on the final result.
+If any step exceeds the maximum number of schema-valid elements, the element
+stream stops accepting new elements, and `ElementStreamError` reports the
+overflow without waiting for queued elements to be sent. The channel closes
+after sending those elements. An element that the typed helper skips still
+counts toward the maximum. The count carries over between steps, so a later
+step's array only adds elements past those already delivered. Schema-invalid
+items are omitted from the element stream. `OutputError` separately reports
+final schema, bounds, or decode failures for the type chosen in `output.Array`,
+not for the type chosen in `TypedElementStream`. A successful `WithRepairText`
+repair can clear the final output error without changing the streamed elements
+or overflow report.
 
 ## Stream JSON to `useObject`
 

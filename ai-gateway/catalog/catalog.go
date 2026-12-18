@@ -39,11 +39,21 @@ type ResolvedModel struct {
 // ModelCapability identifies behavior guaranteed by a public model route.
 type ModelCapability string
 
+// VertexPublisher identifies a publisher on a Vertex model target.
+type VertexPublisher string
+
+// VertexPublisherAnthropic identifies Anthropic Claude models on Vertex.
+const VertexPublisherAnthropic VertexPublisher = "anthropic"
+
 // ConfiguredCandidate describes an explicitly configured invocation destination.
 type ConfiguredCandidate struct {
 	ProviderInstance string
 	Provider         string
 	ModelID          string
+	Publisher        VertexPublisher
+	// AttemptProvider replaces Provider only in execution attempt attribution.
+	// Discovery and routing continue to use Provider.
+	AttemptProvider string `json:"-"`
 }
 
 // ModelInfo describes a canonical public model route.

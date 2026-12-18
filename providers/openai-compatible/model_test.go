@@ -24,18 +24,77 @@ func TestReasoningEffort(t *testing.T) {
 		want      string
 	}{
 		{name: "provider default", reasoning: provider.ReasoningProviderDefault},
-		{name: "none", reasoning: provider.ReasoningNone},
+		{name: "none", reasoning: provider.ReasoningNone, want: "none"},
 		{name: "minimal", reasoning: provider.ReasoningMinimal, want: "minimal"},
 		{name: "low", reasoning: provider.ReasoningLow, want: "low"},
 		{name: "medium", reasoning: provider.ReasoningMedium, want: "medium"},
 		{name: "high", reasoning: provider.ReasoningHigh, want: "high"},
 		{name: "xhigh", reasoning: provider.ReasoningXHigh, want: "xhigh"},
-		{name: "provider option precedence", reasoning: provider.ReasoningLow, opts: OpenAIOptions{ReasoningEffort: "high"}, want: "high"},
+		{name: "typed empty overrides root", reasoning: provider.ReasoningHigh, opts: OpenAIOptions{ReasoningEffort: EffortValue("")}},
+		{name: "provider option precedence", reasoning: provider.ReasoningLow, opts: OpenAIOptions{ReasoningEffort: EffortValue("high")}, want: "high"},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, reasoningEffort(tc.reasoning, tc.opts))
+			effort, present := resolvedReasoningEffort(tc.reasoning, tc.opts)
+			assert.Equal(t, tc.want, effort)
+			assert.Equal(t, tc.want != "" || tc.opts.ReasoningEffort != (Effort{}), present)
+		})
+	}
+}
+
+func TestPrepareRequest_ReasoningEffort(t *testing.T) {
+	m := &model{modelID: "test-model", providerName: defaultProviderName, baseURL: defaultBaseURL}
+	const optionsKey = "openaiCompatible"
+	raw := provider.RawProviderOption{Key: optionsKey, Raw: json.RawMessage(`{"reasoning_effort":"low"}`)}
+	tests := []struct {
+		name      string
+		reasoning provider.ReasoningEffort
+		option    provider.ProviderOption
+		want      string
+		warnRaw   bool
+	}{
+		{name: "none", reasoning: provider.ReasoningNone, want: "none"},
+		{name: "typed override", reasoning: provider.ReasoningNone, option: OpenAIOptions{ReasoningEffort: EffortValue("high")}, want: "high"},
+		{name: "provider default", reasoning: provider.ReasoningProviderDefault},
+		{name: "raw field cannot override none", reasoning: provider.ReasoningNone, option: raw, want: "none", warnRaw: true},
+		{name: "raw field sets default", reasoning: provider.ReasoningProviderDefault, option: raw, want: "low"},
+	}
+	for _, mode := range []struct {
+		name      string
+		streaming bool
+	}{{name: "generate"}, {name: "stream", streaming: true}} {
+		t.Run(mode.name, func(t *testing.T) {
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					opts := provider.CallOptions{Prompt: []provider.Message{provider.UserText("hi")}, Reasoning: tc.reasoning}
+					if tc.option != nil {
+						opts.ProviderOptions = provider.ProviderOptions{optionsKey: tc.option}
+					}
+					warnings, request, _, err := m.prepareRequest(opts, mode.streaming)
+					require.NoError(t, err)
+					var body map[string]any
+					require.NoError(t, json.Unmarshal(request, &body))
+					if mode.streaming {
+						assert.Equal(t, true, body["stream"])
+					} else {
+						assert.NotContains(t, body, "stream")
+					}
+					if tc.want == "" {
+						assert.NotContains(t, body, "reasoning_effort")
+					} else {
+						assert.Equal(t, tc.want, body["reasoning_effort"])
+					}
+					assert.NotContains(t, body, "reasoningEffort")
+					if tc.warnRaw {
+						require.Len(t, warnings, 1)
+						assert.Equal(t, provider.WarnUnsupported, warnings[0].Type)
+						assert.Equal(t, "providerOptions.reasoning_effort", warnings[0].Feature)
+					} else {
+						assert.Empty(t, warnings)
+					}
+				})
+			}
 		})
 	}
 }
@@ -721,40 +780,46 @@ func TestInvalidDirectFileInputs(t *testing.T) {
 	}
 }
 
-func TestFileSelectedEmptyDataAndUnsupportedText(t *testing.T) {
+func TestBuildRequest_SelectedFileData(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		mediaType string
-		data      provider.DataContent
-		wantType  string
-		wantData  string
-		invalid   bool
+		name         string
+		mediaType    string
+		data         provider.DataContent
+		partMetadata json.RawMessage
+		want         string
+		wantError    string
 	}{
-		{name: "PDF empty data", mediaType: "application/pdf", data: provider.Base64DataContent(""), wantType: "file", wantData: "data:application/pdf;base64,"},
-		{name: "plain text empty data", mediaType: "text/plain", data: provider.BytesDataContent(nil), wantType: "text", wantData: ""},
-		{name: "text arm unsupported", mediaType: "text/plain", data: provider.TextDataContent(""), invalid: true},
+		{name: "PDF empty data", mediaType: "application/pdf", data: provider.Base64DataContent(""), want: `{"type":"file","file":{"filename":"document.pdf","file_data":"data:application/pdf;base64,"}}`},
+		{name: "plain text empty data", mediaType: "text/plain", data: provider.BytesDataContent(nil), want: `{"type":"text","text":""}`},
+		{
+			name:         "inline text with part metadata",
+			mediaType:    "text/plain",
+			data:         provider.TextDataContent("Résumé: café, 日本語"),
+			partMetadata: json.RawMessage(`{"cache_control":{"type":"ephemeral"}}`),
+			want:         `{"type":"text","text":"Résumé: café, 日本語","cache_control":{"type":"ephemeral"}}`,
+		},
+		{name: "empty inline text", mediaType: "text/plain", data: provider.TextDataContent(""), want: `{"type":"text","text":""}`},
+		{name: "inline text with uppercase media type", mediaType: "TEXT/PLAIN", data: provider.TextDataContent("hello"), want: `{"type":"text","text":"hello"}`},
+		{name: "inline text rejected for PDF", mediaType: "application/pdf", data: provider.TextDataContent("not a PDF"), wantError: "expected binary data"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			part := provider.FilePart(tc.mediaType, tc.data)
+			if tc.partMetadata != nil {
+				part.ProviderOptions = provider.ProviderOptions{
+					"openaiCompatible": provider.RawProviderOption{Key: "openaiCompatible", Raw: tc.partMetadata},
+				}
+			}
 			body, _, err := (&model{modelID: "test-model"}).buildRequest(provider.CallOptions{
-				Prompt: []provider.Message{provider.NewUserMessage(provider.FilePart(tc.mediaType, tc.data))},
+				Prompt: []provider.Message{provider.NewUserMessage(part)},
 			}, false)
-			if tc.invalid {
-				require.Error(t, err)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
 				return
 			}
 			require.NoError(t, err)
-			encoded, err := json.Marshal(body)
+			encoded, err := json.Marshal(body["messages"])
 			require.NoError(t, err)
-			var native map[string]any
-			require.NoError(t, json.Unmarshal(encoded, &native))
-			message := native["messages"].([]any)[0].(map[string]any)
-			content := message["content"].([]any)[0].(map[string]any)
-			assert.Equal(t, tc.wantType, content["type"])
-			if tc.wantType == "file" {
-				assert.Equal(t, tc.wantData, content["file"].(map[string]any)["file_data"])
-			} else {
-				assert.Equal(t, tc.wantData, content["text"])
-			}
+			assert.JSONEq(t, `[{"role":"user","content":[`+tc.want+`]}]`, string(encoded))
 		})
 	}
 }
@@ -1245,7 +1310,7 @@ func TestDoStreamUsageIgnoresTotalTokensForGenericReasoningAccounting(t *testing
 	require.Equal(t, 10, *finish.Usage.OutputTokens.Reasoning)
 }
 
-func TestDoStreamProcessesFinalDataLineAtEOF(t *testing.T) {
+func TestDoStreamDiscardsUnterminatedFinishAtEOF(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1265,10 +1330,12 @@ func TestDoStreamProcessesFinalDataLineAtEOF(t *testing.T) {
 	parts := collectStreamParts(result)
 	finish := parts[len(parts)-1]
 	require.Equal(t, provider.PartFinish, finish.Type)
-	require.Equal(t, provider.FinishReasonStop, finish.FinishReason.Unified)
-	require.NotNil(t, finish.Usage)
-	require.Equal(t, 2, *finish.Usage.InputTokens.Total)
-	require.Equal(t, 3, *finish.Usage.OutputTokens.Total)
+	require.Equal(t, provider.FinishReasonError, finish.FinishReason.Unified)
+	require.Nil(t, finish.Usage.InputTokens.Total)
+	require.Nil(t, finish.Usage.OutputTokens.Total)
+	require.Equal(t, provider.PartError, parts[len(parts)-2].Type)
+	require.ErrorContains(t, parts[len(parts)-2].APICallError, "response stream ended without a finish reason")
+	require.Contains(t, parts, provider.StreamPart{Type: provider.PartTextDelta, ID: "txt-0", Delta: "hello"})
 }
 
 func TestDoStreamStructuredError(t *testing.T) {
@@ -1278,16 +1345,31 @@ func TestDoStreamStructuredError(t *testing.T) {
 		name        string
 		errorJSON   string
 		wantMessage string
+		wantStream  *provider.StreamErrorDetails
 	}{
 		{
 			name:        "custom error without message",
 			errorJSON:   `{"status":"failed","details":{"errorMessage":"blocked","extra":true},"note":"vendor"}`,
 			wantMessage: "openai: stream error:",
+			wantStream:  &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode},
 		},
 		{
 			name:        "OpenAI error preserves unknown fields",
 			errorJSON:   `{"message":"rate limited","type":"rate_limit","code":"slow_down","unknown":{"retryAfter":5}}`,
 			wantMessage: "openai: rate limited",
+			wantStream:  &provider.StreamErrorDetails{Origin: provider.StreamErrorProvider, Message: "rate limited", Type: new("rate_limit"), Code: json.RawMessage(`"slow_down"`), Data: json.RawMessage(`{"message":"rate limited","type":"rate_limit","code":"slow_down"}`)},
+		},
+		{
+			name:        "inferred retry does not change API call status",
+			errorJSON:   `{"message":"slow down","code":429,"isRetryable":false}`,
+			wantMessage: "openai: slow down",
+			wantStream:  &provider.StreamErrorDetails{Origin: provider.StreamErrorProvider, Message: "slow down", Code: json.RawMessage(`429`), StatusCode: 429, IsRetryable: true, Data: json.RawMessage(`{"message":"slow down","code":429}`)},
+		},
+		{
+			name:        "schema invalid code does not infer retry",
+			errorJSON:   `{"message":"Overloaded","code":{}}`,
+			wantMessage: "openai: Overloaded",
+			wantStream:  &provider.StreamErrorDetails{Origin: provider.StreamErrorDecode},
 		},
 	}
 
@@ -1316,7 +1398,18 @@ func TestDoStreamStructuredError(t *testing.T) {
 			require.NotNil(t, errors[0].APICallError)
 			apiErr := errors[0].APICallError
 			require.Contains(t, apiErr.Message, tc.wantMessage)
+			require.NotNil(t, apiErr.Stream)
+			details, want := *apiErr.Stream, *tc.wantStream
+			if len(want.Data) != 0 {
+				assert.JSONEq(t, string(want.Data), string(details.Data))
+			} else {
+				assert.Empty(t, details.Data)
+				assert.Error(t, apiErr.Unwrap())
+			}
+			details.Data, want.Data = nil, nil
+			assert.Equal(t, want, details)
 			require.Equal(t, server.URL+"/chat/completions", apiErr.URL)
+			require.Zero(t, apiErr.StatusCode)
 			require.False(t, apiErr.IsRetryable)
 			require.Equal(t, []string{"test"}, apiErr.ResponseHeaders["X-Provider"])
 			require.JSONEq(t, tc.errorJSON, string(apiErr.Data))

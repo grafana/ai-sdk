@@ -1,0 +1,9 @@
+model: gpt-4.1-mini
+system: Keep the answer to one short phrase.
+messages:
+  - role: user
+    content: My imaginary garden has blue tulips.
+  - role: assistant
+    content: I have noted the flower and its color.
+  - role: user
+    content: Name the flower and its color in a short phrase.

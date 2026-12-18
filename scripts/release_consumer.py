@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -25,14 +26,16 @@ SCENARIOS = {
 }
 
 
+GATEWAY = "ai-gateway"
+GATEWAY_CHECKOUT_TESTS = "^(TestStreamingSegments_UpstreamFixtureReplay|TestStreamingSegments_SyntheticAnthropicReplay)$"
 POLL_SECONDS = 30
-TAG = re.compile(r"^(?:(?P<root>(?:providers|middleware)/[a-z0-9-]+)/)?(?P<version>v" + VERSION + r")$")
+TAG = re.compile(r"^(?:(?P<root>ai-gateway|(?:providers|middleware)/[a-z0-9-]+)/)?(?P<version>v" + VERSION + r")$")
 
 
 def parse_tag(tag):
     match = TAG.fullmatch(tag)
     if not match:
-        raise ValueError(f"not a library release tag: {tag}")
+        raise ValueError(f"not a Go module release tag: {tag}")
     return match.group("root") or ".", match.group("version")
 
 
@@ -84,10 +87,36 @@ def verify_graph(graph, path, version, cache):
     if (not candidate or candidate.get("Main") or candidate.get("Version") != version
             or not Path(candidate.get("Dir", "/")).resolve().is_relative_to(cache.resolve())):
         raise ValueError(f"consumer did not select the published {path}@{version} from its module cache")
+    return candidate
+
+
+def verify_gateway(consumer, path, version, cache, env):
+    package = f"{path}/pkg/gateway"
+    (consumer / "main.go").write_text(f'package main\n\nimport _ "{package}"\n\nfunc main() {{}}\n')
+    run("go", "get", f"{package}@{version}", cwd=consumer, env=env)
+    selected = list(json_stream(run("go", "list", "-m", "-json", "all", cwd=consumer, env=env)))
+    gateway = verify_graph(selected, path, version, cache)
+    subprocess.run(["go", "build", "./..."], cwd=consumer, env=env, check=True)
+
+    source = Path(gateway["Dir"])
+    copy = consumer.parent / "gateway"
+    shutil.copytree(source, copy)
+    (copy / "go.mod").chmod(0o644)
+    if (copy / "go.sum").exists():
+        (copy / "go.sum").chmod(0o644)
+    manifest = json.loads(run("go", "mod", "edit", "-json", cwd=copy, env=env))
+    for replacement in manifest.get("Replace") or []:
+        old = replacement["Old"]
+        target = old["Path"] + ("@" + old["Version"] if old.get("Version") else "")
+        run("go", "mod", "edit", f"-dropreplace={target}", cwd=copy, env=env)
+    subprocess.run(["go", "build", "./..."], cwd=copy, env=env, check=True)
+    subprocess.run(["go", "test", "-short", "-tags=ci_separate_chat_completions_contract",
+                    "-skip", GATEWAY_CHECKOUT_TESTS, "./..."],
+                   cwd=copy, env=env, check=True)
 
 
 def verify_published(root, version):
-    if root != "." and root not in SCENARIOS:
+    if root not in {".", GATEWAY} and root not in SCENARIOS:
         raise ValueError(f"no consumer regression registered for {root}")
     harness = Path(__file__).resolve().parent.parent
     path = PREFIX if root == "." else f"{PREFIX}/{root}"
@@ -98,6 +127,10 @@ def verify_published(root, version):
         consumer.mkdir()
         env = proxy_env(cache)
         run("go", "mod", "init", "releasecheck.local/consumer", cwd=consumer, env=env)
+        if root == GATEWAY:
+            verify_gateway(consumer, path, version, cache, env)
+            print(f"Published version verified: {path}@{version}")
+            return
         run("go", "get", f"{path}@{version}", cwd=consumer, env=env)
         packages = list(json_stream(run("go", "list", "-json", f"{path}/...", cwd=consumer, env=env)))
         imports = [p["ImportPath"] for p in packages if p.get("Module", {}).get("Path") == path

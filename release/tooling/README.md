@@ -1,7 +1,7 @@
 # Release proposal preview
 
-This tool builds proposals using locked release-please 17.6.0, matching the
-pinned GitHub Action. It does not create pull requests, tags, or releases.
+This tool builds proposals using the release-please version pinned in
+`package-lock.json`. It does not create pull requests, tags, or releases.
 The HTTP transport permits GitHub reads and GraphQL queries only.
 
 From the repository root:
@@ -27,18 +27,19 @@ Individual requests have a 30-second timeout.
 
 This is proposal evidence, not publication approval. It does not run library
 readiness checks or prove that the release App can create signed commits and
-trigger required checks. Release automation remains disabled.
+trigger required checks. The preview does not require or enable `RELEASE_MODE=all`.
 
 The exported `prepareCandidates` function uses the pinned manifest API's
-component filter. The pinned Action's `path` input does **not** filter manifest
-releases; do not use that input to limit an App write test to root.
+component filter. The Release Please Action's `path` input does **not** filter
+manifest releases; do not use that input to limit an App write test to root.
 Any future write path must retain its own authorization checks.
 
 ## Commit parsing
 
-Release-please parses the full squash commit message. A valid Conventional
-Commit title can still be discarded when a copied dependency changelog in the
-body fails parsing. Review parser diagnostics before creating release PRs.
+Release-please parses the full squash commit message. The pinned parser can
+recover from some malformed scope-like lines in the body while preserving valid
+footers. If parsing still fails, the commit can be discarded even with a valid
+Conventional Commit title. Review parser diagnostics before creating release PRs.
 
 Release-please supports a `BEGIN_COMMIT_OVERRIDE` / `END_COMMIT_OVERRIDE`
 section in the merged PR body to correct the release message without rewriting
@@ -56,5 +57,6 @@ For read-only decisions about already merged library candidates, see
 [merged library authorization](AUTHORIZATION.md). It verifies exact revision evidence
 and selected readiness without creating tags or releases.
 
-For the disabled writer and partial-failure recovery contract, see
-[library publication integration](PUBLICATION.md). See the [activation rollout](ACTIVATION.md) for the explicit mode and settings.
+For the writer and partial-failure recovery contract, see
+[Go module publication](PUBLICATION.md). See the [activation runbook](ACTIVATION.md)
+for the explicit mode and settings.

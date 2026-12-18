@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"sync/atomic"
 
+	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -34,6 +35,8 @@ type Telemetry struct {
 	accessDecisions       *prometheus.CounterVec
 	agentExportFailures   *prometheus.CounterVec
 	physicalDrops         *prometheus.CounterVec
+	customerOmissions     *prometheus.CounterVec
+	inferenceTerminations *prometheus.CounterVec
 	generateCorrelationID func() string
 }
 
@@ -61,6 +64,14 @@ func NewTelemetry(logger *slog.Logger, options ...TelemetryOptions) (*Telemetry,
 			Name:      "agento11y_export_failures_total",
 			Help:      "Agent Observability export failures by fixed class.",
 		}, []string{"class"}),
+		customerOmissions: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "grafana_ai_gateway", Name: "customer_recording_omissions_total",
+			Help: "Customer recordings omitted at lookup or signal acquisition by fixed reason.",
+		}, []string{"signal", "reason"}),
+		inferenceTerminations: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "grafana_ai_gateway", Name: "inference_terminations_total",
+			Help: "Inference execution context endings observed before or during teardown, by reason.",
+		}, []string{"reason"}),
 		physicalDrops: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "grafana_ai_gateway", Name: "physical_attempt_dropped_total",
 			Help: "Dropped private physical attempt records by fixed class.",
@@ -70,12 +81,29 @@ func NewTelemetry(logger *slog.Logger, options ...TelemetryOptions) (*Telemetry,
 		telemetry.accessDecisions,
 		telemetry.agentExportFailures,
 		telemetry.physicalDrops,
+		telemetry.customerOmissions,
+		telemetry.inferenceTerminations,
 	} {
 		if err := registerer.Register(collector); err != nil {
 			return nil, fmt.Errorf("gateway service: registering metrics: %w", err)
 		}
 	}
 	return telemetry, nil
+}
+
+// ObserveInferenceTermination counts and logs an observed inference context ending.
+func (telemetry *Telemetry) ObserveInferenceTermination(ctx context.Context, reason execution.Termination) {
+	telemetry.inferenceTerminations.WithLabelValues(string(reason)).Inc()
+	level := slog.LevelInfo
+	if reason == execution.TerminationCanceled {
+		level = slog.LevelDebug
+	}
+	telemetry.logger.Log(ctx, level, "inference request ended", "reason", string(reason))
+}
+
+// ObserveCustomerOmission counts the recording controller's bounded signal and reason.
+func (telemetry *Telemetry) ObserveCustomerOmission(signal, reason string) {
+	telemetry.customerOmissions.WithLabelValues(signal, reason).Inc()
 }
 
 func (telemetry *Telemetry) observePhysicalDrop(class physicalDropClass) {
@@ -129,6 +157,7 @@ func (telemetry *Telemetry) ObserveAccess(ctx context.Context, caller gatewayaut
 		current := observationFromContext(ctx)
 		current.callerService = boundedObservationValue(caller.AttributedService())
 		current.namespace = boundedObservationValue(caller.Namespace)
+		current.callerIdentity = boundedObservationValue(caller.Identity)
 		state.observation.Store(&current)
 	}
 }

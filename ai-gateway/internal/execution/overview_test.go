@@ -14,6 +14,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestProjectExpected_VertexPublisherFollowsMatchedAccount(t *testing.T) {
+	const requested = "vertex/anthropic/claude"
+	want := []ExpectedAttempt{{ModelID: requested, Destination: catalog.ConfiguredCandidate{
+		Provider: "vertex", Publisher: catalog.VertexPublisherAnthropic, ModelID: "claude",
+	}}}
+	decisions := []fallback.Attempt{{Index: 1, Provider: "vertex", ModelID: "claude", Outcome: fallback.AttemptSelected}}
+	got := projectExpected(requested, "", decisions, attributionAccounts, want)
+	require.NotNil(t, got)
+	require.Len(t, got.Attempts, 1)
+	assert.Equal(t, "vertex", got.Attempts[0].Provider)
+	assert.Equal(t, catalog.VertexPublisherAnthropic, got.Attempts[0].Publisher)
+	assert.Equal(t, "claude", got.Attempts[0].ModelID)
+	assert.Empty(t, got.Attempts[0].ProviderInstance)
+	decisions[0].ModelID = "anthropic/claude"
+	assert.Nil(t, projectExpected(requested, "", decisions, attributionAccounts, want))
+}
+
 func TestProject_OrderedAttempts(t *testing.T) {
 	failure := provider.NewAPICallError(provider.APICallErrorOptions{Message: "overloaded", StatusCode: 503})
 	for _, outcome := range []fallback.AttemptOutcome{fallback.AttemptSelected, fallback.AttemptFailed, fallback.AttemptCanceled} {

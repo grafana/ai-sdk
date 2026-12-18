@@ -46,14 +46,17 @@ const defaultRegion = "us-east-1"
 // credential chain is guarded by credsOnce so concurrent DoStream/DoGenerate
 // calls on a shared model are race-free.
 type model struct {
-	modelID     string
-	modelFamily ModelFamily
-	region      string
-	baseURL     string
-	bearerToken string
-	headers     map[string]string
-	httpClient  *http.Client
-	generateID  func() string
+	modelID              string
+	modelFamily          ModelFamily
+	region               string
+	baseURL              string
+	bearerToken          string
+	sigV4Only            bool
+	protectMappedRequest bool
+	streamException      streamExceptionTransform
+	headers              map[string]string
+	httpClient           *http.Client
+	generateID           func() string
 
 	// signingService overrides the AWS service name used in the SigV4
 	// credential scope. When empty, the service is inferred from the endpoint
@@ -92,10 +95,10 @@ func New(modelID string, opts ...Option) provider.LanguageModel {
 	// Read AWS_BEARER_TOKEN_BEDROCK as a fallback when WithBearerToken is not
 	// used. We trim because the upstream provider also rejects whitespace-only
 	// values.
-	if m.bearerToken == "" {
-		if env := strings.TrimSpace(os.Getenv(bearerTokenEnv)); env != "" {
-			m.bearerToken = env
-		}
+	if m.sigV4Only {
+		m.bearerToken = ""
+	} else if m.bearerToken == "" {
+		m.bearerToken = strings.TrimSpace(os.Getenv(bearerTokenEnv))
 	}
 
 	return m

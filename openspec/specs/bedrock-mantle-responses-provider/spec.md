@@ -25,6 +25,14 @@ The system SHALL expose an error-returning Mantle Responses constructor acceptin
 - **WHEN** a caller supplies a generic request option that overrides the configured Mantle route
 - **THEN** the first model call returns a routing error without reaching network transport
 
+### Requirement: Mantle Go SDK type compatibility
+
+Mantle `Config` and `TokenProvider` SHALL alias `github.com/openai/openai-go/v4/bedrock` types, and `NewResponses` SHALL accept `github.com/openai/openai-go/v4/option.RequestOption`. These types do not change the Mantle routing or authentication requirements.
+
+#### Scenario: Compose a model with the current SDK
+- **WHEN** a consumer supplies a v4 Bedrock configuration or token provider and v4 request options
+- **THEN** the Mantle constructor SHALL accept those types directly without an adapter for older SDK majors
+
 ### Requirement: OpenAI-compatible Mantle routing
 
 Mantle SHALL use regional `https://bedrock-mantle.<region>.api.aws/v1` for generic models and exact documented model-specific `/openai/v1` exceptions, not unrelated-family inference. Requests SHALL use `/responses` beneath the selected base, preserve valid custom bases and carry the model ID verbatim, never Converse paths/shapes. Explicit region/profile SHALL be trimmed before endpoint resolution.

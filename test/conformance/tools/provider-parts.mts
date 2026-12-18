@@ -1,5 +1,3 @@
-import { writeFileSync } from "node:fs";
-
 export const PROVIDER_PARTS_FILE = "expected-provider-parts.jsonl";
 
 export const PROVIDER_PARTS_PROVIDERS = new Set(["anthropic", "openai", "bedrock", "openai-compatible"]);
@@ -46,17 +44,20 @@ export function normalizeProviderPart(part: Part, providerName: string): Part {
       };
     }
     case "error": {
-      const error = part.error as any;
-      return typeof error?.statusCode === "number"
-        ? {
-            type: "error",
-            error: {
-              message: String(error.message),
-              statusCode: error.statusCode,
-              isRetryable: error.isRetryable === true,
-            },
-          }
-        : { type: "error" };
+      if (typeof plain.error?.message !== "string" || Object.prototype.toString.call(part.error) === "[object Error]") {
+        return { type: "error" };
+      }
+      const { message, type, code, statusCode, isRetryable } = plain.error;
+      return {
+        type: "error",
+        error: {
+          message,
+          ...(typeof type === "string" ? { type } : {}),
+          ...(typeof code === "string" || typeof code === "number" ? { code } : {}),
+          ...(typeof statusCode === "number" ? { statusCode } : {}),
+          ...(typeof isRetryable === "boolean" ? { isRetryable } : {}),
+        },
+      };
     }
     case "tool-result":
       return { ...plain, isError: plain.isError === true };
@@ -87,10 +88,6 @@ export function normalizeCall(parts: Part[], providerName: string): Part[] {
   });
 }
 
-export function serializeProviderParts(calls: Part[][], providerName: string): string {
-  return calls.map(parts => JSON.stringify({ parts: normalizeCall(parts, providerName) })).join("\n") + "\n";
-}
-
-export function writeProviderParts(path: string, calls: Part[][], providerName: string): void {
-  writeFileSync(path, serializeProviderParts(calls, providerName));
+export function formatProviderParts(normalizedCalls: unknown[][]): string {
+  return normalizedCalls.map(parts => JSON.stringify({ parts })).join("\n") + "\n";
 }

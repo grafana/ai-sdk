@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -21,6 +22,30 @@ func TestToolApprovalSignature_InjectivePayload(t *testing.T) {
 		)
 		require.NoError(t, err)
 		assert.Equal(t, "VOMet8mr-T4bwRmGaKmegABRxv1Q_BnLlFZ-YqoU7cI", signature)
+	})
+
+	t.Run("preserves literal separator escapes", func(t *testing.T) {
+		approvalID, toolCallID, toolName := `apr<\u2028`, "call\t1", `name\\\u2029`
+		input := json.RawMessage(`{"b":2,"a":1}`)
+		payload, err := approvalPayload(approvalID, toolCallID, toolName, "QyWM_3g_5wNtikMDP4MK38YOwDc4JHNUisdCuIgpJ3c")
+		require.NoError(t, err)
+		assert.Equal(t, `["ai-sdk-tool-approval-v1","apr<\\u2028","call\t1","name\\\\\\u2029","QyWM_3g_5wNtikMDP4MK38YOwDc4JHNUisdCuIgpJ3c"]`, string(payload))
+
+		const corrected = "wYEsdgasjHLZ5kHP4XlVMAqDKQU7gYRquO8DQTEgErM"
+		got, err := signToolApproval([]byte("secret"), approvalID, toolCallID, toolName, input)
+		require.NoError(t, err)
+		assert.Equal(t, corrected, got)
+		valid, err := verifyToolApprovalSignature([]byte("secret"), corrected, approvalID, toolCallID, toolName, input)
+		require.NoError(t, err)
+		assert.True(t, valid)
+
+		const former = "2fJoSHyW-KE5ZWPzvtCd0dgPOQgGWFYKqQSxgHHKMcs"
+		valid, err = verifyToolApprovalSignature([]byte("secret"), former, approvalID, toolCallID, toolName, input)
+		require.NoError(t, err)
+		assert.False(t, valid)
+		valid, err = verifyToolApprovalSignature([]byte("secret"), corrected, "apr<\u2028", toolCallID, toolName, input)
+		require.NoError(t, err)
+		assert.False(t, valid)
 	})
 
 	t.Run("rejects retupled fields", func(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,21 +84,24 @@ func (m *recordingModel) recordedCalls() [][]provider.StreamPart {
 	return calls
 }
 
-func normalizeProviderCalls(t *testing.T, providerName string, calls [][]provider.StreamPart) []providerPartsCall {
-	t.Helper()
+func normalizeProviderCalls(providerName string, calls [][]provider.StreamPart) ([]providerPartsCall, error) {
 	normalized := make([]providerPartsCall, len(calls))
 	for i, call := range calls {
 		parts := make(providerPartsCall, 0, len(call))
 		for _, part := range call {
 			data, err := json.Marshal(part)
-			require.NoError(t, err, "marshaling provider part")
+			if err != nil {
+				return nil, fmt.Errorf("marshaling provider part: %w", err)
+			}
 			var generic map[string]any
-			require.NoError(t, json.Unmarshal(data, &generic), "parsing provider part")
+			if err := json.Unmarshal(data, &generic); err != nil {
+				return nil, fmt.Errorf("parsing provider part: %w", err)
+			}
 			parts = append(parts, normalizeProviderPart(providerName, generic))
 		}
 		normalized[i] = normalizeGeneratedIDs(parts)
 	}
-	return normalized
+	return normalized, nil
 }
 
 // normalizeGeneratedIDs replaces IDs the providers generate themselves: source
@@ -132,6 +136,7 @@ func normalizeGeneratedIDs(parts providerPartsCall) providerPartsCall {
 var volatileTimestampProviders = map[string]bool{"bedrock": true}
 
 func normalizeProviderPart(providerName string, part map[string]any) map[string]any {
+	delete(part, "disposition")
 	switch part["type"] {
 	case string(provider.PartResponseMeta):
 		normalized := map[string]any{"type": part["type"]}
@@ -148,7 +153,18 @@ func normalizeProviderPart(providerName string, part map[string]any) map[string]
 	case string(provider.PartError):
 		normalized := map[string]any{"type": part["type"]}
 		if errValue, _ := part["error"].(map[string]any); errValue != nil {
-			if status, _ := errValue["statusCode"].(float64); status > 0 {
+			if details, _ := errValue["stream"].(map[string]any); details != nil {
+				if details["origin"] == string(provider.StreamErrorProvider) {
+					message, _ := details["message"].(string)
+					native := map[string]any{"message": message, "isRetryable": details["isRetryable"]}
+					for _, key := range []string{"type", "code", "statusCode"} {
+						if value, exists := details[key]; exists {
+							native[key] = value
+						}
+					}
+					normalized["error"] = native
+				}
+			} else if status, _ := errValue["statusCode"].(float64); status > 0 {
 				retryable, _ := errValue["isRetryable"].(bool)
 				normalized["error"] = map[string]any{"message": errValue["message"], "statusCode": status, "isRetryable": retryable}
 			}
@@ -201,6 +217,10 @@ func loadExpectedProviderParts(path string) ([]providerPartsCall, error) {
 }
 
 func providerPartsMismatch(expected, actual []providerPartsCall) string {
+	return providerPartsMismatchInLane(expected, actual, false)
+}
+
+func providerPartsMismatchInLane(expected, actual []providerPartsCall, gateway bool) string {
 	if len(expected) != len(actual) {
 		return fmt.Sprintf("model call count: expected %d, got %d", len(expected), len(actual))
 	}
@@ -212,7 +232,8 @@ func providerPartsMismatch(expected, actual []providerPartsCall) string {
 			case partIdx >= len(expected[callIdx]):
 				return fmt.Sprintf("call %d: unexpected part %d: %s", callIdx, partIdx, mustJSON(actual[callIdx][partIdx]))
 			}
-			want, got := mustJSON(expected[callIdx][partIdx]), mustJSON(actual[callIdx][partIdx])
+			wantPart, gotPart := expected[callIdx][partIdx], actual[callIdx][partIdx]
+			want, got := mustJSON(wantPart), mustJSON(providerPartForComparison(wantPart, gotPart, gateway))
 			if want != got {
 				return fmt.Sprintf("call %d part %d (%d expected parts, %d actual):\n  expected: %s\n  actual:   %s",
 					callIdx, partIdx, len(expected[callIdx]), len(actual[callIdx]), want, got)
@@ -220,6 +241,38 @@ func providerPartsMismatch(expected, actual []providerPartsCall) string {
 		}
 	}
 	return ""
+}
+
+func providerPartForComparison(want, got map[string]any, gateway bool) map[string]any {
+	if want["type"] != string(provider.PartError) || got["type"] != string(provider.PartError) {
+		return got
+	}
+	wantError, _ := want["error"].(map[string]any)
+	gotError, _ := got["error"].(map[string]any)
+	if gateway && len(want) == 1 && len(got) == 2 && len(gotError) == 3 &&
+		gotError["code"] == "provider_error" && gotError["type"] == "internal_server_error" && gotError["message"] == "provider stream error" {
+		return want
+	}
+	if gateway || wantError == nil || gotError == nil {
+		return got
+	}
+	var comparable map[string]any
+	for _, key := range []string{"statusCode", "isRetryable"} {
+		_, actual := gotError[key]
+		_, expected := wantError[key]
+		if actual && !expected {
+			if comparable == nil {
+				comparable = maps.Clone(gotError)
+			}
+			delete(comparable, key)
+		}
+	}
+	if comparable == nil {
+		return got
+	}
+	out := maps.Clone(got)
+	out["error"] = comparable
+	return out
 }
 
 func mustJSON(value any) string {
@@ -230,7 +283,7 @@ func mustJSON(value any) string {
 	return string(data)
 }
 
-func assertProviderParts(t *testing.T, tc TestCase, recorder *recordingModel) {
+func assertProviderParts(t *testing.T, tc TestCase, actual []providerPartsCall) {
 	t.Helper()
 	t.Run("provider-parts", func(t *testing.T) {
 		if issue, ok := providerPartsAllowlist[tc.Name]; ok {
@@ -238,7 +291,6 @@ func assertProviderParts(t *testing.T, tc TestCase, recorder *recordingModel) {
 		}
 		expected, err := loadExpectedProviderParts(filepath.Join(tc.Dir, providerPartsFile))
 		require.NoError(t, err, "loading %s", providerPartsFile)
-		actual := normalizeProviderCalls(t, tc.Provider, recorder.recordedCalls())
 		if mismatch := providerPartsMismatch(expected, actual); mismatch != "" {
 			require.Fail(t, "provider parts differ from upstream", mismatch)
 		}

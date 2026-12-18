@@ -37,6 +37,11 @@
 //
 // # OpenTelemetry
 //
+// The resolved client selects direct HTTP, gRPC, or experimental OTel generation
+// export. For OTel, configure its experimental feature gate, TracerProvider,
+// MeterProvider, content capture and Flusher before constructing the client.
+// The caller owns sampling and provider shutdown.
+//
 // The underlying SDK owns the canonical generation span, including its
 // agento11y.generation.id attribute. This module opens only
 // [SpanNameHooksPreflight] for hook evaluation. That span's aisdk.hooks.*

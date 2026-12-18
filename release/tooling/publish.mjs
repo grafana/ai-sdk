@@ -6,13 +6,13 @@ import { readOnlyFetch } from './preview.mjs';
 import { discoverMerged, REPO, REPOSITORY_ID } from './merged-candidates.mjs';
 import { childEnvironment, libraryValidator } from './authorize.mjs';
 import { publishInventory } from './publication.mjs';
-import { activationContext, selectInventory, verifyProtections, waitForToolingCI,
+import { activationContext, verifyProtections, waitForToolingCI,
   preparationTransport, prepareLibraries } from './activation.mjs';
 
 export async function main(args, env = process.env) {
-  const mode = activationContext(env);
+  activationContext(env);
   const approval = JSON.parse(env.RELEASE_TAG_RULESET ?? 'null');
-  assert.equal(args.length, 0, 'usage: node publish.mjs (selection comes from RELEASE_LIBRARY_MODE)');
+  assert.equal(args.length, 0, 'usage: node publish.mjs (requires RELEASE_MODE=all)');
   assert.ok(env.GH_TOKEN && env.GH_READ_TOKEN, 'App write and Actions read credentials are required');
   const cwd = new URL('../..', import.meta.url);
   const git = args => execFileSync('git', args, { cwd, env: childEnvironment(env), encoding: 'utf8' }).trim();
@@ -33,15 +33,15 @@ export async function main(args, env = process.env) {
   assert.deepEqual(scope.repositories.map(repo => [repo.id, repo.full_name]), [[REPOSITORY_ID, 'grafana/ai-sdk']]);
   await verifyProtections(github, approval, app);
   await waitForToolingCI(github, toolingRevision);
-  const inventory = selectInventory(await discoverMerged(github, mode === 'root' ? '.' : undefined), mode);
+  const inventory = await discoverMerged(github);
   const report = await publishInventory({ github, inventory, toolingRevision, token: env.GH_TOKEN,
     validate: libraryValidator(inventory, env.GH_READ_TOKEN),
     fetchImpl: async (url, options) => { await verifyProtections(github, approval, app); return fetch(url, options); } });
   console.log(JSON.stringify(report, null, 2));
   const { data: current } = await github.octokit.repos.getCommit({ ...REPO, ref: 'main' });
-  if (mode === 'libraries' && current.sha !== toolingRevision) {
+  if (current.sha !== toolingRevision) {
     console.log(`::notice::main advanced to ${current.sha}; the release run for that push prepares the next release pull request`);
-  } else if (mode === 'libraries') {
+  } else {
     const beforeWrite = async () => {
       assert.equal(diagnostics.length, 0, 'resolve commit parsing diagnostics before preparation writes');
       await verifyProtections(github, approval, app);

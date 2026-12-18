@@ -48,6 +48,7 @@ func newAgent(model provider.LanguageModel) (*aisdk.ToolLoopAgent, error) {
 			aisdk.WithInstructions("You are a helpful assistant. Use the weather tool when the answer depends on current weather."),
 			aisdk.WithTools(aisdk.ToolSet{"get_weather": weather}),
 			aisdk.WithStopWhen(aisdk.StepCountIs(5)),
+			aisdk.OnError(func(err error) { log.Printf("agent stream: %v", err) }),
 		),
 	), nil
 }
@@ -72,7 +73,7 @@ func newChatHandler(agent aisdk.Agent) http.Handler {
 		}
 		for _, message := range body.Messages {
 			switch message.Role {
-			case aisdk.RoleSystem, aisdk.RoleUser, aisdk.RoleAssistant:
+			case aisdk.RoleUser, aisdk.RoleAssistant:
 			default:
 				http.Error(w, "invalid messages", http.StatusBadRequest)
 				return

@@ -1,0 +1,49 @@
+[
+  {
+    "input": [
+      {"role":"user","content":[{"type":"input_text","text":"Reserve and confirm slot one."}]}
+    ],
+    "response": [
+      {"type":"response.created","response":{"id":"resp_mixed_1","created_at":1760000000,"model":"gpt-5-mini","incomplete_details":null,"status":"in_progress","output":[]},"sequence_number":0},
+      {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_local","call_id":"call_local","name":"reserve","arguments":"","status":"in_progress"},"sequence_number":1},
+      {"type":"response.function_call_arguments.delta","item_id":"fc_local","output_index":0,"delta":"{\"slot\":\"one\"}","sequence_number":2},
+      {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_local","call_id":"call_local","name":"reserve","arguments":"{\"slot\":\"one\"}","status":"completed"},"sequence_number":3},
+      {"type":"response.output_item.done","output_index":1,"item":{"type":"mcp_approval_request","id":"mcpr_item_a","approval_request_id":"mcpr_approval_a","name":"confirm_slot","server_label":"calendar","arguments":"{\"slot\":\"one\"}"},"sequence_number":4},
+      {"type":"response.completed","response":{"id":"resp_mixed_1","created_at":1760000000,"model":"gpt-5-mini","incomplete_details":null,"status":"completed","output":[{"type":"function_call","id":"fc_local","call_id":"call_local","name":"reserve","arguments":"{\"slot\":\"one\"}","status":"completed"},{"type":"mcp_approval_request","id":"mcpr_item_a","approval_request_id":"mcpr_approval_a","name":"confirm_slot","server_label":"calendar","arguments":"{\"slot\":\"one\"}"}],"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":0},"output_tokens":2,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":12}},"sequence_number":5}
+    ]
+  },
+  {
+    "input": [
+      {"role":"user","content":[{"type":"input_text","text":"Reserve and confirm slot one."}]},
+      {"type":"function_call","call_id":"call_local","name":"reserve","arguments":"{\"slot\":\"one\"}"},
+      {"type":"function_call_output","call_id":"call_local","output":"{\"reserved\":\"one\"}"},
+      {"type":"item_reference","id":"mcpr_approval_a"},
+      {"type":"mcp_approval_response","approval_request_id":"mcpr_approval_a","approve":false}
+    ],
+    "response": [
+      {"type":"response.created","response":{"id":"resp_mixed_2","created_at":1760000000,"model":"gpt-5-mini","incomplete_details":null,"status":"in_progress","output":[]},"sequence_number":0},
+      {"type":"response.output_item.done","output_index":0,"item":{"type":"mcp_approval_request","id":"mcpr_item_b","approval_request_id":"mcpr_approval_b","name":"confirm_slot","server_label":"calendar","arguments":"{\"slot\":\"one\"}"},"sequence_number":1},
+      {"type":"response.completed","response":{"id":"resp_mixed_2","created_at":1760000000,"model":"gpt-5-mini","incomplete_details":null,"status":"completed","output":[{"type":"mcp_approval_request","id":"mcpr_item_b","approval_request_id":"mcpr_approval_b","name":"confirm_slot","server_label":"calendar","arguments":"{\"slot\":\"one\"}"}],"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":0},"output_tokens":2,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":12}},"sequence_number":2}
+    ]
+  },
+  {
+    "input": [
+      {"role":"user","content":[{"type":"input_text","text":"Reserve and confirm slot one."}]},
+      {"type":"function_call","call_id":"call_local","name":"reserve","arguments":"{\"slot\":\"one\"}"},
+      {"type":"function_call_output","call_id":"call_local","output":"{\"reserved\":\"one\"}"},
+      {"type":"item_reference","id":"mcpr_approval_a"},
+      {"type":"mcp_approval_response","approval_request_id":"mcpr_approval_a","approve":false},
+      {"type":"item_reference","id":"mcpr_approval_b"},
+      {"type":"mcp_approval_response","approval_request_id":"mcpr_approval_b","approve":true}
+    ],
+    "response": [
+      {"type":"response.created","response":{"id":"resp_mixed_3","created_at":1760000000,"model":"gpt-5-mini","incomplete_details":null,"status":"in_progress","output":[]},"sequence_number":0},
+      {"type":"response.output_item.added","output_index":0,"item":{"type":"mcp_call","id":"mcp_final","approval_request_id":"mcpr_approval_b","name":"confirm_slot","server_label":"calendar","arguments":"","output":null,"error":null,"status":"in_progress"},"sequence_number":1},
+      {"type":"response.output_item.done","output_index":0,"item":{"type":"mcp_call","id":"mcp_final","approval_request_id":"mcpr_approval_b","name":"confirm_slot","server_label":"calendar","arguments":"{\"slot\":\"one\"}","output":"confirmed one","error":null,"status":"completed"},"sequence_number":2},
+      {"type":"response.output_item.added","output_index":1,"item":{"type":"message","id":"msg_final","status":"in_progress","content":[],"role":"assistant"},"sequence_number":3},
+      {"type":"response.output_text.delta","item_id":"msg_final","output_index":1,"content_index":0,"delta":"Reservation confirmed.","logprobs":[],"sequence_number":4},
+      {"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"msg_final","status":"completed","content":[{"type":"output_text","text":"Reservation confirmed.","annotations":[],"logprobs":[]}],"role":"assistant"},"sequence_number":5},
+      {"type":"response.completed","response":{"id":"resp_mixed_3","created_at":1760000000,"model":"gpt-5-mini","incomplete_details":null,"status":"completed","output":[{"type":"mcp_call","id":"mcp_final","approval_request_id":"mcpr_approval_b","name":"confirm_slot","server_label":"calendar","arguments":"{\"slot\":\"one\"}","output":"confirmed one","error":null,"status":"completed"},{"type":"message","id":"msg_final","status":"completed","content":[{"type":"output_text","text":"Reservation confirmed.","annotations":[],"logprobs":[]}],"role":"assistant"}],"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":0},"output_tokens":2,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":12}},"sequence_number":6}
+    ]
+  }
+]

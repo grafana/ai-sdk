@@ -1,0 +1,26 @@
+{
+  "id": "chatcmpl-EtAVNYEblvi8nkkOTQ7IMHqISleVQ",
+  "model": "gpt-4.1-mini-2025-04-14",
+  "created": 1796817129,
+  "choices": [
+    {
+      "index": 0,
+      "text": "Hello",
+      "tools": []
+    }
+  ],
+  "finishes": [
+    {
+      "index": 0,
+      "reason": "stop"
+    }
+  ],
+  "usage": [
+    {
+      "prompt": 14,
+      "completion": 1,
+      "total": 15
+    }
+  ],
+  "completed": true
+}

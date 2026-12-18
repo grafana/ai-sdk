@@ -3,9 +3,13 @@ package anthropic
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"sort"
+	"strings"
 
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/grafana/ai-sdk/provider"
 )
 
@@ -17,6 +21,15 @@ func WithRequestOptions(opts ...option.RequestOption) Option {
 	return func(m *model) {
 		m.requestOpts = append(m.requestOpts, opts...)
 	}
+}
+
+// WithHTTPClient sets the HTTP client for model requests and, on Vertex, for
+// the OAuth token requests of key-based credentials. Metadata-server
+// credentials use their own client. On Vertex, authorization is layered onto
+// the client; passing a raw SDK client option through [WithRequestOptions]
+// instead can replace the authorized client.
+func WithHTTPClient(client *http.Client) Option {
+	return func(m *model) { m.httpClient = client }
 }
 
 // StructuredOutputMode controls how Anthropic JSON response formats are requested.
@@ -48,11 +61,25 @@ type AnthropicOptions struct {
 	// is treated as true, matching upstream's `?? true` semantics.
 	// Per-tool AnthropicToolOptions.EagerInputStreaming always wins over
 	// this model-level default.
-	ToolStreaming *bool           `json:"toolStreaming,omitempty"`
-	Fallbacks     *FallbackConfig `json:"fallbacks,omitempty"`
+	ToolStreaming *bool             `json:"toolStreaming,omitempty"`
+	Fallbacks     *FallbackConfig   `json:"fallbacks,omitempty"`
+	Compaction    *CompactionConfig `json:"compaction,omitempty"`
 }
 
 func (AnthropicOptions) ProviderKey() string { return "anthropic" }
+
+// CompactionType identifies an on-demand compaction operation.
+type CompactionType string
+
+// CompactionSummarize requests an authenticated conversation summary.
+const CompactionSummarize CompactionType = "summarize"
+
+// CompactionConfig requests on-demand compaction and adds the compact-2026-09-04
+// beta. It cannot be combined with the raw contextManagement call option.
+type CompactionConfig struct {
+	Type         CompactionType `json:"type"`
+	Instructions *string        `json:"instructions,omitempty"`
+}
 
 // AnthropicSafeguardType identifies an Anthropic safeguard classifier.
 type AnthropicSafeguardType string
@@ -224,11 +251,56 @@ type Container struct {
 	Skills []ContainerSkill `json:"skills,omitempty"`
 }
 
+// ContainerSkillType identifies who owns a container skill.
+type ContainerSkillType string
+
+const (
+	// ContainerSkillAnthropic is an Anthropic-provided skill, such as pptx.
+	ContainerSkillAnthropic ContainerSkillType = "anthropic"
+	// ContainerSkillCustom is a skill uploaded to the caller's Anthropic
+	// workspace, identified by a provider reference.
+	ContainerSkillCustom ContainerSkillType = "custom"
+)
+
 // ContainerSkill configures a skill loaded into an Anthropic container.
+// Skills require the code-execution tool; the request carries a warning when
+// no code_execution_20250825 or code_execution_20260120 tool is present.
+//
+// An [ContainerSkillAnthropic] skill sets SkillID. A [ContainerSkillCustom]
+// skill sets ProviderReference, whose "anthropic" entry is the skill ID.
+// An empty Version is omitted, which selects the latest version.
 type ContainerSkill struct {
-	Type    string `json:"type"`
-	SkillID string `json:"skillId"`
-	Version string `json:"version,omitempty"`
+	Type              ContainerSkillType `json:"type"`
+	SkillID           string             `json:"skillId,omitempty"`
+	ProviderReference map[string]string  `json:"providerReference,omitempty"`
+	Version           string             `json:"version,omitempty"`
+}
+
+// ResolveSkillID returns the Anthropic skill ID the request sends: SkillID for
+// an Anthropic skill, and the "anthropic" provider-reference entry for a
+// custom skill. It fails for a custom skill without a non-empty "anthropic"
+// entry and for an unknown type.
+func (s ContainerSkill) ResolveSkillID() (string, error) {
+	switch s.Type {
+	case ContainerSkillAnthropic:
+		return s.SkillID, nil
+	case ContainerSkillCustom:
+		id, ok := s.ProviderReference["anthropic"]
+		if !ok {
+			providers := make([]string, 0, len(s.ProviderReference))
+			for name := range s.ProviderReference {
+				providers = append(providers, name)
+			}
+			sort.Strings(providers)
+			return "", fmt.Errorf("no provider reference found for provider anthropic; available providers: %s", strings.Join(providers, ", "))
+		}
+		if id == "" {
+			return "", errors.New("empty provider reference for provider anthropic")
+		}
+		return id, nil
+	default:
+		return "", fmt.Errorf("unsupported type %q", s.Type)
+	}
 }
 
 // ThinkingType identifies the thinking/reasoning mode.

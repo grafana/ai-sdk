@@ -37,12 +37,19 @@ Other records have their own homes:
 | SDK provider transport context | Provider contract | mixed | Anthropic/OpenAI HTTP tests, `mantle_transport_test.go` |
 | ProviderWire request projection | Provider contract | automated | `ai-gateway/test/providerwire-v4` (`mise run test-providerwire-v4`) |
 | Provider stream parts | Provider implementation | automated | `expected-parts.jsonl` for streaming `recorded/` and `upstream/` cases, `testdata/anthropic-*` |
+| Unary provider results | Provider implementation | mixed | `<provider>/upstream/*/expected-generate.json`, `testdata/anthropic-unary/` |
 | Provider adapters | Provider implementation | mixed | `<provider>/recorded/`, `<provider>/upstream/`, `testdata/anthropic-prompt-conversion`, provider module tests |
 | Bedrock Mantle Responses | Provider implementation | mixed | `providers/bedrock/mantle` request tests |
+| Anthropic on Google Vertex AI | Provider implementation | mixed | `vertex_anthropic_test.go` (required offline differential); no live Vertex acceptance |
 | Anthropic on Microsoft Foundry | Provider implementation | mixed | `providers/azure` HTTP tests |
 | Buffered model fallback | Go extension | mixed | `fallback/` tests, `test/integration` |
 | Fallback observation | Go extension | mixed | `fallback/` and root tests |
 | Agent Observability integration | Go extension | mixed | `middleware/agentobservability` tests, Gateway export tests |
 | AI Gateway | Go extension | mixed | `openspec/specs/gateway-*` and `grafana-gateway-client` specs, `ai-gateway/` tests |
+| Gateway provider conformance matrix | Conformance harness | mixed | `mise run test-conformance-gateway`, [gateway matrix guide](README.md#gateway-compatibility-matrix-required-for-merging) |
+| Mounted inbound Chat Completions | Conformance harness | recorded matching-dialect SDK differential, not upstream UI parity | [Official SDK rows on the platform test host](README.md#mounted-inbound-api-conformance) |
+| Mounted inbound Anthropic Messages | Conformance harness | recorded matching-dialect text, unary history, stop reasons, and client-tool continuations; not upstream UI parity | [Official SDK acquisition and mounted replay](README.md#official-anthropic-messages-acquisition) |
+| Mounted inbound OpenAI Responses | Conformance harness | required SDK differential over six legacy native event replay rows; not upstream UI parity or live acquisition | [Namespace replay](README.md#mounted-openai-responses-replay) |
+| Gateway native Chat adapter | Go extension | mixed | `ai-gateway/openai/chatcompletions`, `ai-gateway/test/openai-chat-completions-adapter` (official clients; synthetic native backends, not UI conformance) |
 | Baseline and fixture inventory | Conformance harness | automated | `mise run validate-parity-baseline`, `mise run parity-coverage` |
 | Published module dependencies | Conformance harness | automated | `mise run verify-module-requirements`, post-publication verification in `scripts/release_consumer.py` |

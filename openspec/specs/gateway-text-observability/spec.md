@@ -38,8 +38,7 @@ BYOK SHALL receive one request-local logical observer outside ordered attempts, 
 - **THEN** the observer chain SHALL preserve them for protocol encoding independently of operator capture exclusions
 
 ### Requirement: One startup-composed logical middleware chain
-
-The Gateway SHALL wrap each configured canonical catalog entry's logical text model exactly once at startup with approved context enrichment, Agent Observability recording, structured logging, Prometheus model metrics, canonical public identity, and then the inner model in that request order. In WP8 the inner model SHALL be the direct provider; WP9 MAY replace it with fallback beneath the unchanged logical wrapper and SHALL NOT wrap physical candidates with WP8 observers.
+The Gateway SHALL build its observer chains at startup: context enrichment, Agent Observability, structured logging, then Prometheus metrics. Listed operator models SHALL get canonical identity at startup; unlisted operator and stack models when built for the request. After selection, the runtime SHALL apply the source's chain once per call, outside the logical identity and never to physical candidates.
 
 #### Scenario: Alias uses one canonical chain
 - **WHEN** an authenticated text request resolves an alias for a configured canonical model
@@ -51,20 +50,24 @@ The Gateway SHALL wrap each configured canonical catalog entry's logical text mo
 - **THEN** both calls SHALL invoke the direct model once with semantically identical call options
 - **AND** SHALL produce the same ProviderWire status, response events, event order, and clean-EOF behavior
 
+#### Scenario: Observers are not constructed per call
+- **WHEN** many configured, routed, stack-catalog and BYOK calls run
+- **THEN** observer middleware and metric collectors SHALL be the ones constructed at startup, and no call SHALL register collectors
+
 ### Requirement: Shared logical chain traversal and adapter isolation
 
-Response observation SHALL occur in reverse order. Alias and canonical resolution SHALL return the same composed model instance, and one invocation SHALL traverse each logical observer exactly once. The chain SHALL be shared service behavior below public API adapters. It SHALL NOT be constructed in ProviderWire request handling and SHALL NOT change ProviderWire validation, public bytes, error mapping, commitment, stream ordering, timeout, or cancellation precedence.
+Response observation SHALL occur in reverse order. Alias and canonical resolution SHALL return the same identity-wrapped model instance, and one invocation SHALL traverse each logical observer exactly once. The chain SHALL be shared service behavior below public API adapters. It SHALL NOT be constructed in ProviderWire request handling and SHALL NOT change ProviderWire validation, public bytes, error mapping, commitment, stream ordering, timeout, or cancellation precedence.
 
 #### Scenario: Shared logical chain traversal and adapter isolation
 - **WHEN** alias and canonical calls traverse the startup chain
-- **THEN** each SHALL use the same composed instance and reverse response-observation order without constructing observers in ProviderWire or changing public protocol behavior
+- **THEN** each SHALL use the same identity-wrapped instance and reverse response-observation order without constructing observers in ProviderWire or changing public protocol behavior
 
 ### Requirement: Canonical public identity on every logical surface
-Configured logical observations SHALL retain canonical public catalog identity. BYOK logical logs/exports SHALL retain requested provider/model identity, while metrics SHALL use a fixed BYOK bucket. Native response identity, aliases, configured provider instances and routing details SHALL not substitute for logical identity.
+Listed operator logical observations SHALL retain canonical public catalog identity. Unlisted operator exports SHALL use canonical qualified identity, as SHALL structured logs within their model ID limits; model metrics SHALL use a fixed class. BYOK logical logs/exports SHALL retain requested provider/model identity, while metrics SHALL use a fixed BYOK bucket. Native response identity, aliases, configured provider instances and routing details SHALL not substitute for logical identity.
 
 #### Scenario: Canonical public identity on every logical surface policy
 - **WHEN** the activated Gateway enforces this contract
-- **THEN** Configured-account logical model telemetry SHALL identify provider as `grafana` and model as the canonical public catalog ID from startup composition. Requested aliases, provider instance names, provider types, backend model IDs, provider response IDs, response-derived model identity, and routing topology SHALL NOT appear in logical logs, Prometheus labels, Agent Observability model fields, or Agent Observability metadata.
+- **THEN** Listed operator logical model telemetry SHALL identify provider as `grafana` and model as the canonical public catalog ID from startup composition. Requested aliases, provider instance names, provider types, backend model IDs, provider response IDs, response-derived model identity, and routing topology SHALL NOT appear in logical logs, Prometheus labels, Agent Observability model fields, or Agent Observability metadata.
 - **AND** Provider response metadata SHALL remain unmodified for the protocol adapter and later private physical-attempt observation. Logical observation SHALL ignore that metadata rather than rewriting the provider result or stream part.
 
 #### Scenario: Backend response identity differs
@@ -76,7 +79,10 @@ Configured logical observations SHALL retain canonical public catalog identity. 
 #### Scenario: Alias is requested
 - **WHEN** a caller invokes alias `assistant` for canonical model `grafana/assistant`
 - **THEN** no logical model telemetry SHALL use `assistant` as its model identity
-- **AND** logical model telemetry SHALL use `grafana/assistant`
+
+#### Scenario: Qualified ID exceeds the structured log bound
+- **WHEN** a valid unlisted canonical ID exceeds 128 bytes or contains characters outside printable non-space ASCII
+- **THEN** structured logs SHALL omit the model ID fields rather than altering the ID or substituting a backend identity
 
 ### Requirement: Unmodified native response metadata for adapters
 
@@ -88,12 +94,17 @@ Provider response metadata SHALL remain unmodified for the protocol adapter and 
 
 ### Requirement: Trusted bounded request observation context
 
-The Gateway SHALL create one private immutable observation view per accepted HTTP request. It SHALL contain only a bounded Gateway-generated opaque request correlation ID and the normalized verified caller service and namespace from the authenticated caller context. Empty optional values SHALL be omitted.
+The Gateway SHALL create one private immutable observation view per accepted HTTP request. It SHALL contain only a bounded Gateway-generated opaque request correlation ID, the normalized verified caller service, namespace and identity actor's typed UID from the authenticated caller context, and, for a stack-catalog call, the selected catalog's name. Empty or out-of-bound optional values SHALL be omitted.
 
 #### Scenario: Authenticated request is enriched
 - **WHEN** authentication stores a normalized caller
-- **THEN** logical logs and Agent Observability metadata SHALL contain the same request correlation ID, caller service and namespace under fixed keys
+- **THEN** logical logs and Agent Observability metadata SHALL contain the same request correlation ID, caller service, namespace and caller identity under fixed keys (`caller_identity` in logs, `gateway.caller_identity` in Agent Observability metadata)
 - **AND** the direct provider's call headers and provider options SHALL contain none of those values unless an independent future policy explicitly approves them
+
+#### Scenario: Stack-catalog call is enriched
+- **WHEN** a call selects from a stack catalog
+- **THEN** logical logs SHALL carry the catalog name as `catalog` and Agent Observability metadata as `gateway.catalog`
+- **AND** a name that fails the shared observation value bound of 128 printable ASCII bytes SHALL be omitted
 
 #### Scenario: Untrusted headers attempt enrichment
 - **WHEN** an authenticated request supplies arbitrary request, region, application, user, or tenant headers
@@ -101,8 +112,12 @@ The Gateway SHALL create one private immutable observation view per accepted HTT
 - **AND** none SHALL become logical metadata or provider-bound options through this capability
 
 #### Scenario: Optional deployment context is absent
-- **WHEN** the verified caller has no attributable service or namespace
+- **WHEN** the verified caller has no attributable service, namespace or identity actor
 - **THEN** the field SHALL be absent from logical telemetry rather than populated from request input or a placeholder
+
+#### Scenario: Caller identity outside the bound
+- **WHEN** the identity actor's typed UID exceeds the observation value bound or contains a non-printable character
+- **THEN** the caller identity SHALL be absent from logical telemetry
 
 #### Scenario: Existing clients require no change
 - **WHEN** the registered Vercel client or WP7 Go client performs a text call
@@ -159,12 +174,12 @@ Logs SHALL omit prompt/output/reasoning text, tools, files, raw parts, request/r
 - **THEN** logs SHALL omit those payloads and arbitrary provider values
 
 ### Requirement: Bounded-cardinality logical model metrics
-One shared service registry SHALL expose reusable model metrics. Configured metrics SHALL use canonical public identity; BYOK metrics SHALL use a fixed model class without requested-model caches. Caller/customer/response/topology values SHALL not become labels; registration collisions SHALL fail startup.
+One shared service registry SHALL expose reusable model metrics. Listed operator metrics SHALL use canonical public identity; unlisted operator and BYOK metrics SHALL use fixed model classes without requested-model caches. Caller/customer/response/topology values SHALL not become labels; registration collisions SHALL fail startup.
 
 #### Scenario: Bounded-cardinality logical model metrics policy
 - **WHEN** the activated Gateway enforces this contract
 - **THEN** The Gateway SHALL register the reusable Prometheus model middleware exactly once against the registerer the Gateway was constructed with, which in the plugin process is the default registry that the plugin host collects. Model metrics SHALL use requested identity mode.
-- **AND** For configured-account calls, labels SHALL be limited to operation, canonical configured public model identity, closed status and error classes, normalized status code (`100`–`599`, `none`, or `other`), unified finish reason, token type, and closed stream-part type. Caller, namespace, correlation ID, alias, region, application, provider instance, backend model, response ID, arbitrary error, and arbitrary stream values SHALL NOT be metric labels. Duplicate registration SHALL fail startup before readiness.
+- **AND** For configured-account calls, labels SHALL be limited to operation, canonical listed public model identity or the fixed model label `unlisted`, closed status and error classes, normalized status code (`100`–`599`, `none`, or `other`), unified finish reason, token type, and closed stream-part type. Caller, namespace, correlation ID, alias, region, application, provider instance, backend model, response ID, arbitrary error, and arbitrary stream values SHALL NOT be metric labels. Duplicate registration SHALL fail startup before readiness.
 
 #### Scenario: Unary and streaming text are scraped
 - **WHEN** authenticated unary and streaming calls complete and the plugin host collects metrics
@@ -180,6 +195,11 @@ BYOK requests SHALL use a fixed BYOK model class and, if exposed, only bounded s
 #### Scenario: Many BYOK model selectors
 - **WHEN** requests use many distinct native model names for one supported BYOK provider
 - **THEN** the model metric series count SHALL remain bounded independently of those names
+
+#### Scenario: Many unlisted operator selectors
+- **WHEN** configured-account calls select distinct unlisted operator models, with or without routing controls
+- **THEN** metrics SHALL use the fixed model label `unlisted` rather than the qualified IDs
+- **AND** execution and Agent Observability SHALL retain the canonical qualified identity; structured logs SHALL use it subject to their existing model ID limits
 
 ### Requirement: Metric privacy and duplicate-registration refusal
 
@@ -447,3 +467,24 @@ When upstream closure and downstream cancellation are both observable at finaliz
 - **WHEN** downstream cancellation is observable at finalization after a finish was observed
 - **THEN** logs and metrics SHALL select cancellation
 - **AND** the Agent Observability generation SHALL record the finished segments with the last finish's segment usage and no cancellation or timeout call error
+
+### Requirement: Stack-catalog logical observation
+Stack-catalog calls SHALL be observed by their own chain, built at startup from the shared middleware and picked by source. Logs and Agent Observability SHALL use provider `grafana` and the catalog's canonical model ID. Model metrics SHALL use the fixed model label `catalog`, through the one metrics registration. Keys, aliases, provider names and backend model IDs SHALL NOT appear on any logical surface. Agent Observability SHALL record these calls metadata-only, through the process-wide client.
+
+#### Scenario: Stack-catalog call is observed once
+- **WHEN** a stack-catalog call runs, unary or streaming
+- **THEN** each logical observer SHALL observe it once
+- **AND** its logs SHALL carry provider `grafana`, the canonical model ID and the catalog name
+- **AND** its metric series SHALL carry provider `grafana` and model `catalog`
+
+#### Scenario: Many catalogs and model IDs
+- **WHEN** calls run against 20 stack catalogs with 20 distinct model IDs each
+- **THEN** the model metric series count SHALL equal that of one catalog with one model, and no catalog name or model ID SHALL be a label value
+
+#### Scenario: Provider error echoes a catalog key
+- **WHEN** a provider fails with a message that contains the catalog's decrypted key
+- **THEN** the key SHALL NOT appear in logs, metrics or Agent Observability
+
+#### Scenario: Agent Observability records a stack-catalog call
+- **WHEN** a stack-catalog call succeeds with Agent Observability enabled
+- **THEN** the operator's process-wide client SHALL record one metadata-only generation with the canonical model ID and `gateway.catalog` metadata, and no per-catalog exporter SHALL exist

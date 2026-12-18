@@ -233,7 +233,7 @@ Silently diverging is the one option that is not available.
 ```bash
 mise run validate-parity-baseline   # metadata-only check of upstream.yaml
 mise run parity-coverage            # validate fixture inventory and imports
-mise run parity-provider-shape      # report provider API shape drift
+mise run parity-provider-shape      # reject unapproved provider discriminator drift
 mise run parity-check               # full check when changing committed parity behavior
 mise run test-conformance           # replay conformance fixtures
 mise run generate-conformance       # regenerate expected fixtures
@@ -347,6 +347,9 @@ mise run test-short        # skip integration/E2E
 mise run test-race         # short tests with the race detector, Gateway and stream-path modules
 mise run test-integration  # cross-language integration tests (Go server, Vitest client)
 mise run test-conformance  # replay upstream-recorded fixtures
+mise run gateway-conformance -- --lane inbound # offline mounted recorded Chat replay
+mise run test-openai-chat-completions-adapter # official OpenAI clients against the Gateway plugin
+mise run test-openai-responses-codec # recorded OpenAI inputs through the Responses codec with official clients
 ```
 
 Wire-format work needs a cross-language test. If you add or change a
@@ -506,10 +509,8 @@ maintainer to trigger CI.
 
 ## Releases and independent modules
 
-Core, providers, and middleware are released independently as Go libraries.
-Gateway is an independently versioned Grafana app plugin built from same-revision source.
-After #245 activates release automation, versions, changelogs, tags, and GitHub
-Releases will be produced by
+Core, providers, middleware and Gateway are independently
+versioned Go modules. Versions, changelogs, tags and GitHub Releases are produced by
 [release-please](https://github.com/googleapis/release-please) from the
 Conventional Commits that land on `main`. Pull requests are squash-merged with
 their title as the subject, so a pull request records its release intent by
@@ -520,9 +521,8 @@ using the right type in its title:
 - `feat!:` or a `BREAKING CHANGE:` footer produces a major release.
 - `chore:`, `ci:`, `docs:`, `test:`, and `build:` produce no release.
 
-A library change is attributed to its module by the files it touches. #245 will
-also attribute relevant SDK, provider, and middleware changes to the
-Gateway plugin release. While the modules are in the `alpha`
+A module change is attributed to its module by the files it touches. Gateway
+plugin delivery is independent of Go module releases. While modules are in the `alpha`
 channel, each release advances the prerelease counter
 (`v0.1.0-alpha.1` to `v0.1.0-alpha.2`).
 
@@ -533,12 +533,9 @@ mise run release-check      # configuration and readiness policy tests
 mise run release-preview    # dry-run of the next release pull request
 ```
 
-Library automation defaults off and requires the reviewed settings and explicit
-mode in the [activation rollout](release/tooling/ACTIVATION.md). Gateway work does
-not gate library activation.
-After activation, all pending libraries release from one release pull request;
-Gateway keeps its own. The complete workflow is in the
-[release runbook](release/README.md).
+Release automation requires `RELEASE_MODE=all` and the protections in the
+[activation runbook](release/tooling/ACTIVATION.md). Ready modules, including
+Gateway, release from one shared release PR. See the [release runbook](release/README.md).
 
 ## Dependency management
 
@@ -553,70 +550,65 @@ SDK's Go module dependency graph.
   client, and Gateway from the proposed source. It also verifies first-party
   requirements and dependency and license boundaries. See
   [CI](.github/workflows/ci.yml) for the seven required source checks. The `ci`
-  check requires both the parallel `build-test` and `lint` jobs to succeed. CI no
-  longer builds or publishes Gateway container images. The App Platform migration
-  and its plugin validation are tracked separately in #428.
+  check requires the parallel `build-test`, `lint`, `plugin-build` and
+  `gateway-test` jobs to succeed, so a Gateway plugin or Gateway source test
+  failure blocks merging without a separate required check. CI no longer builds
+  or publishes Gateway container images. The App Platform migration and its
+  plugin validation are tracked separately in #428.
+- **Merge queue:** A merge queue validates each entry on a temporary
+  `gh-readonly-queue/main/...` branch that combines the current tip of `main` with
+  the entries ahead of it. Every workflow that reports a required check therefore
+  also triggers on `merge_group`: a required check that never reports there stalls
+  the entry until the queue's check timeout. A merge group always runs the full
+  source checks, because the narrative-only path applies to pull requests only.
+  The title, OpenSpec and release readiness checks validate the pull request and
+  only report on a merge group; the CLA assistant app reports `license/cla`.
+  Release, publication and cache-saving jobs run on pushes to `main` only.
 - **Go module releases:** Libraries are released from one release pull request,
   whose CI is the release evidence. Readiness additionally checks current-base
   metadata and that first-party requirements are tagged or released together, and
   each published version is verified as an external consumer through the public
-  Go proxy; see the [release runbook](release/README.md). Publication requires
-  explicit activation under #245. `MODULE=providers/anthropic mise run verify-module`
+  Go proxy; see the [release runbook](release/README.md). `MODULE=providers/anthropic mise run verify-module`
   downloads, verifies, builds and tests one module; `mise run verify-modules` runs
   every module.
+- **Narrative-only pull requests:** The fast path keeps documentation lint and
+  the Gateway overview and plugin README link checks. It accepts root narrative
+  paths, the reviewed Gateway guides in the docs classifier, and content edits
+  to `ai-gateway/README.md`. Changes to the packaging README at
+  `ai-gateway/src/README.md`, fallback README additions/removals, and mixed or
+  uncertain changes run source checks.
+- **CI caches:** On canonical `main`, `build-test` saves the Go module downloads
+  from its ordinary successful checks on a manifest-keyed cache miss. The
+  archive can be partial; Go resolves missing modules normally. Native, race,
+  plugin and lint analysis caches retain their separate weekly keys. Pull
+  requests do not write these Go or lint caches or wait for producers. The
+  race, module-resolution and parity-baseline jobs restore the shared pnpm
+  download store before the frozen workspace install; they do not save it.
 - **Gateway plugin:** Gateway builds the plugin backend in `ai-gateway/pkg`, the
   standard plugin backend root, from same-revision SDK source through the
   replacements in `ai-gateway/go.mod`. `mage -v buildPlugin` builds the Linux
   backends into the built frontend package and adds the license inventory and
-  `SOURCE_REVISION`; `mise run build-ai-gateway-plugin` and the shared plugin
-  workflow both use it. `SOURCE_REVISION` is the checked-out commit in GitHub
+  `SOURCE_REVISION`; `mise run build-ai-gateway-plugin` uses it locally and in CI.
+  `SOURCE_REVISION` is the checked-out commit in GitHub
   Actions and `local-unverified` elsewhere. Plugin validation runs on pull
   requests and pushes: manifest regeneration, `mise run test-ai-gateway-frontend`,
   `mise run build-ai-gateway-plugin`, `mise run test-ai-gateway-e2e`,
   `mise run validate-ai-gateway-plugin` and the plugin test host suites. Eligible
   pushes keep the validated package, built from a clean checkout of the push
   revision, as a workflow artifact. Full Gateway Go source tests run in parallel
-  with the plugin build and checks. The `Validate AI Gateway plugin` check waits
+  with the plugin build and checks. The required `race` job runs the official
+  OpenAI Go and TypeScript Chat Completions contracts once. They share a
+  race-enabled candidate Gateway and host; the Go stack-catalog cases use a
+  separate test-only Gateway build with the same host. Run them locally with
+  `mise run test-openai-chat-completions-adapter`. The `Validate AI Gateway plugin` check waits
   for both jobs to succeed before retaining the validated package; the build
-  job hands off a separate, short-lived candidate artifact. Gateway is not published
-  as a standalone Go module. The plugin follows the create-plugin scaffold: `ai-gateway/.config/`
+  job hands off a separate, short-lived candidate artifact. Gateway Go module tags
+  do not start this plugin flow. The plugin follows the create-plugin scaffold: `ai-gateway/.config/`
   changes only through `create-plugin update`, and `ai-gateway/kinds/` holds
   the app manifest source for `pnpm generate:kinds`.
-- **Gateway dev publication:** for each push to `main`, the [publish
-  workflow](.github/workflows/publish-ai-gateway-dev.yml) waits until the push's
-  CI run shows every required source check and plugin validation succeeded, then
-  publishes the plugin to the dev plugin catalog through Grafana's shared plugin
-  CI/CD workflow, which is pinned to a release tag. The version is the
-  `ai-gateway/package.json` version followed by `+` and the full commit SHA, such
-  as `0.1.0-alpha.1+<sha>`, with the `grafana_cloud` scope, and its
-  `SOURCE_REVISION` is that commit. The shared workflow lints, tests, builds,
-  validates, scans and signs the package again before publishing. Publications run
-  one at a time in push order: a newer push replaces one that is still waiting, so
-  not every commit is published. The publish run's summary shows the published
-  version. Publication runs outside the CI workflow, so it never delays or changes
-  the CI evidence that release automation reads. The publish run waits about 20
-  minutes for CI. If CI passes only after a re-run past that window, re-run the
-  publish run by hand, but only while its commit is still the newest on `main`.
-  Publishing needs a `grafana-aigateway-app` plugin stub with the Grafana Labs
-  signature level in the dev catalog, which exists; the shared workflow brings its
-  own credentials and runners. Publication does not publish to the ops or prod
-  catalogs, or create tags or releases.
-- **Gateway dev rollout:** the deployment repository pins the plugin version that
-  each environment's plugin backend runs. After a successful dev publication, the
-  publish workflow opens an auto-merge pull request there that pins dev to exactly
-  the version just published; the pull request links back to the publish run. A
-  newer publication replaces a pin pull request that has not merged yet. Only a
-  commit that is still the head of `main` is pinned: a run whose commit was
-  superseded, including a rerun of an older run, skips the pin with a notice, so
-  it never moves dev back. Once the
-  pin merges and is applied, the dev plugin backend restarts on that version, so
-  dev runs a commit only after its pin pull request merged. Ops and prod pins are
-  not changed. The pin needs a one-time grant in the deployment repository that
-  lets this workflow open those pull requests, and an existing dev pin to update;
-  without the grant the pin job fails, and without the pin it opens no pull
-  request. To roll dev back, pin an earlier published `<version>+<sha>` in the
-  deployment repository. The next `main` publication replaces that pin, so also
-  revert the faulty commit on `main` to keep dev on a good version.
+- **Cloud delivery:** This repository validates and packages the open-source
+  Gateway plugin. Its workflows do not publish to Grafana Cloud catalogs or
+  request Cloud version pins.
 
 Every `go.mod` replaces each first-party module in its
 build graph with that module's directory, so builds in this repository always use
@@ -639,7 +631,37 @@ The pnpm test workspace is supply-chain hardened: `blockExoticSubdeps`,
 `strictDepBuilds`, and a `minimumReleaseAge` gate in
 `pnpm-workspace.yaml`. Do not bypass those settings to land a version bump.
 Third-party dependency updates are otherwise automated via Renovate
-([`renovate.json`](renovate.json)); first-party modules are excluded.
+([`renovate.json`](renovate.json)); first-party modules are excluded. Major
+updates of `typescript`, `eslint`, `@typescript-eslint/*`, `typescript-eslint`
+and `@stylistic/eslint-plugin` in `ai-gateway/package.json` arrive as one pull
+request that is not automerged, because the Gateway frontend lint toolchain
+must move together and needs human review.
+
+### Add notices to a custom Gateway distribution
+
+After building the plugin, run the Gateway notice packager from the module or
+workspace used for the backend build, with the same `GOWORK` setting:
+
+```bash
+bash "$UPSTREAM/ai-gateway/scripts/package-licenses.sh" \
+  --dist "$DIST" --frontend-root "$FRONTEND_WORKSPACE" \
+  --upstream-revision "$UPSTREAM_SHA"
+```
+
+`$UPSTREAM` is the Gateway source checkout; use its full Git SHA for
+`$UPSTREAM_SHA`. `$DIST` contains `plugin.json`, the webpack bundles and their
+JavaScript source maps, and the Linux amd64 and arm64 binaries named after
+`plugin.json`'s `executable` field. `$FRONTEND_WORKSPACE` is the repository root
+used to build the frontend (with `ai-gateway/src` and its pnpm install intact).
+It may be a separate copy of the same source.
+
+The helper replaces `dist/licenses` with Gateway and SDK notices, per-binary Go
+inventories, and notices for bundled frontend dependencies. It attributes local
+upstream modules to `$UPSTREAM_SHA`, leaves out the custom command's main module,
+and does not write or replace the distribution's own provenance. Add any
+first-party notice and the distribution's source revision separately.
+
+Run the synthetic distribution test with `mise run test-ai-gateway-packaging`.
 
 ## Reporting security issues
 

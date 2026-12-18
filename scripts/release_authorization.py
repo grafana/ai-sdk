@@ -70,8 +70,6 @@ def verify_merged(candidate, pr, record):
         raise ValueError("frozen commit identity differs from evidence")
     components = readiness.verify_release_metadata(pr, before, after, config)
     component = candidate["component"]
-    if readiness.GATEWAY in components:
-        raise ValueError("Gateway is unsupported by library authorization")
     if component not in components or candidate["version"] != after[component]:
         raise ValueError("frozen release differs from merged component/version")
     expected_tag = ("" if component == "." else component + "/") + "v" + after[component]

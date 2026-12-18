@@ -230,6 +230,43 @@ func TestDoGenerate(t *testing.T) {
 	})
 }
 
+func TestDoStream_ContextWindowVeto(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		message  string
+		data     json.RawMessage
+		status   int
+		wantNext bool
+	}{
+		{name: "real overflow", message: "maximum context length exceeded", status: 400},
+		{name: "unrelated message", message: "cannot change the context window setting", status: 400},
+		{name: "unrelated data", message: "unavailable", data: json.RawMessage(`{"unrelated":"prompt is too long"}`), status: 400},
+		{name: "no signal", message: "unavailable", status: 400, wantNext: true},
+		{name: "other status", message: "cannot change the context window setting", status: 429, wantNext: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			firstErr := provider.NewAPICallError(provider.APICallErrorOptions{
+				Message: tc.message, Data: tc.data, StatusCode: tc.status, IsRetryable: new(true),
+			})
+			first := &mockModel{doStream: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+				return nil, firstErr
+			}}
+			secondErr := errors.New("second candidate reached")
+			second := &mockModel{doStream: func(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+				return nil, secondErr
+			}}
+			result, err := mustNew(t, first, second).DoStream(t.Context(), provider.CallOptions{})
+			require.Nil(t, result)
+			if tc.wantNext {
+				require.ErrorIs(t, err, secondErr)
+				assert.ErrorIs(t, err, firstErr)
+			} else {
+				require.Same(t, firstErr, err)
+			}
+		})
+	}
+}
+
 func TestDefaultDecider(t *testing.T) {
 	tests := []struct {
 		name     string
