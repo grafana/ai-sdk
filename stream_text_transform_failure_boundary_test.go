@@ -105,19 +105,36 @@ func TestStreamText_InvocationFailureNotificationBoundary(t *testing.T) {
 
 func TestStreamText_TransformSuppliedFinishDoesNotConfirmPendingProviderError(t *testing.T) {
 	pending := provider.NewAPICallError(provider.APICallErrorOptions{Message: "provider may recover"})
+	projectionErr := errors.New("tool result conversion failed")
 	finish := provider.FinishReason{Unified: provider.FinishReasonStop}
-	for _, mode := range []string{"provider recovers without transform", "transform stops with supplied finish"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		stop           bool
+		failProjection bool
+	}{
+		{name: "provider recovers without transform"},
+		{name: "transform stops with supplied finish", stop: true},
+		{name: "projection fails after stop", stop: true, failProjection: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			model := streamErrorModel(
 				provider.StreamPart{Type: provider.PartError, APICallError: pending},
 				provider.StreamPart{Type: provider.PartFinish, FinishReason: &finish},
 			)
 			opts := []StreamOption{WithModelMessages(provider.UserText("hi"))}
-			if mode == "transform stops with supplied finish" {
+			if tc.failProjection {
+				opts = append(opts, WithTools(ToolSet{"lookup": {
+					ToModelOutput: func(ToolOutputContext) (*provider.ToolResultOutput, error) { return nil, projectionErr },
+				}}))
+			}
+			if tc.stop {
 				opts = append(opts, WithStreamTransforms(func(opts StreamTextTransformOptions) StreamTextTransformer {
 					return StreamTextTransformer{Transform: func(_ context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
 						if _, ok := part.(StreamError); ok {
 							opts.StopStream()
+							if tc.failProjection {
+								emit(StreamToolResult{ToolCallID: "call", ToolName: "lookup", Output: json.RawMessage(`42`)})
+							}
 							emit(StreamFinishStep{FinishReason: finish})
 							emit(StreamFinish{FinishReason: finish})
 							return nil
@@ -129,11 +146,17 @@ func TestStreamText_TransformSuppliedFinishDoesNotConfirmPendingProviderError(t 
 			}
 			result := StreamText(t.Context(), model, opts...)
 			parts := collectLifecycleParts(result)
+			assert.Equal(t, 1, model.callCount)
+			if tc.failProjection {
+				assert.ErrorIs(t, result.Err(), projectionErr)
+				assert.Empty(t, result.Steps())
+				assert.IsType(t, StreamError{}, parts[len(parts)-1])
+				return
+			}
 			assert.NoError(t, result.Err())
 			require.Len(t, result.Steps(), 1)
 			assert.Equal(t, finish, result.FinishReason())
 			assert.IsType(t, StreamFinish{}, parts[len(parts)-1])
-			assert.Equal(t, 1, model.callCount)
 		})
 	}
 }

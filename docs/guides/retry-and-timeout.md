@@ -49,6 +49,9 @@ before checking these timeouts. Withheld events neither satisfy `FirstChunk`
 nor reset `Chunk`. Finish, error, or stream closure clears these timers. If the
 provider sends more semantic output after a finish or error, `Chunk` can start
 again. Neither timer limits local tool execution after the provider stream closes.
+With [stream transforms](streaming-http.md#transform-generated-content-before-sending-it),
+these timers count only waits for provider parts, not time spent processing them
+downstream.
 
 Timeouts are disabled unless configured. Choose values from the calling
 endpoint's latency budget; the example values are illustrative.

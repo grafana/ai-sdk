@@ -817,7 +817,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		if transforms != nil && err == nil {
 			recorded, completed, err = transforms.endStep(step, outcome, providerResultTools)
 			if transforms.ctx.Err() == nil {
-				if outcome.confirmedFailure || (err != nil && transforms.err == nil && outcome.failure != nil) {
+				if outcome.confirmedFailure {
 					r.recordStreamError(outcome.failure)
 				}
 				if err != nil {
