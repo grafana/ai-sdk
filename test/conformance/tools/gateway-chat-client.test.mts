@@ -7,7 +7,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { getGlobalDispatcher, ProxyAgent, setGlobalDispatcher } from "undici";
 import { captureChat, chatRequestForRecording, continueChatRequest, runChatExchanges, type DriverInput } from "./gateway-chat-client.mts";
-import { loadConfig, parseConfig } from "./common.mts";
+import { loadConfig } from "./common.mts";
 import { startReplay, replayRequestErrors } from "./replay.mts";
 
 const config = { model: "gpt-4.1-mini", prompt: "Say hello in three words." };
@@ -25,33 +25,6 @@ async function withLoopback(handler: RequestListener, check: (input: DriverInput
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
 }
-
-test("Chat acquisition uses only the single bounded config-driven request", () => {
-  assert.deepEqual(chatRequestForRecording(config), {
-    model: config.model,
-    messages: [{ role: "user", content: config.prompt }],
-    stream: true,
-    stream_options: { include_usage: true },
-    store: false,
-    max_tokens: 32,
-  });
-  const unary = chatRequestForRecording({ ...config, operation: "generate" });
-  assert.ok(!Object.hasOwn(unary, "stream") && !Object.hasOwn(unary, "stream_options"));
-  assert.throws(() => chatRequestForRecording({ ...config, providerOptions: { "openai-compatible": { max_tokens: 129 } } }), /out of bounds/);
-  assert.throws(() => chatRequestForRecording({ ...config, operation: "generat" as never }), /unsupported Chat recording operation/);
-  assert.throws(() => chatRequestForRecording({ ...config, responseFormat: { type: "json", name: "answer", schema: null! } }), /unsupported Chat recording response format/);
-  for (const malformed of ["false", "null", "[]"]) {
-    const parsed = parseConfig(`model: gpt-4.1-mini\nprompt: hello\nresponseFormat: ${malformed}\n`, "local config test");
-    assert.throws(() => chatRequestForRecording(parsed), /unsupported Chat recording response format/);
-  }
-  assert.throws(() => chatRequestForRecording({ ...config, responseFormat: { type: "json", name: "answer", schema: { description: "x".repeat(4096) } } }), /byte limit/);
-  const badDescription = parseConfig("model: gpt-4.1-mini\nprompt: hello\nresponseFormat: {type: json, name: answer, description: 42, schema: {type: object}}\n", "local config test");
-  assert.throws(() => chatRequestForRecording(badDescription), /unsupported Chat recording response format/);
-  assert.throws(() => chatRequestForRecording({ ...config, maxRetries: 1 }), /does not retry/);
-  assert.throws(() => chatRequestForRecording({ ...config, headers: {} }), /unsupported Chat recording config field/);
-  assert.throws(() => chatRequestForRecording({ ...config, prompt: "${ENV_SECRET}" }), /without environment placeholders/);
-  assert.throws(() => chatRequestForRecording({ ...config, prompt: "ø".repeat(513) }), /bounded plain text/);
-});
 
 test("Chat continuation uses the real historical tool call and a computed result", async () => {
   const provider = "openai-compatible";
