@@ -173,10 +173,14 @@ describe("candidate-source workflow gates", () => {
         ? ["--grep", "@middleware-lifecycle"]
         : ["--grep-invert", "@middleware-lifecycle", "--shard", `${lane}/3`])]);
     }
-    const browsers = jobSteps.find(step => step.with?.path === "~/.cache/ms-playwright")!;
-    assert.equal(browsers.with?.key, "${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}");
-    assert.equal(browsers.with?.["restore-keys"], undefined);
-    assert.ok(jobSteps.indexOf(browsers) < jobSteps.indexOf(e2e));
+    const [browsers, seed] = jobSteps.filter(step => step.with?.path === "~/.cache/ms-playwright");
+    assert.match(browsers!.uses!, /^actions\/cache\/restore@[0-9a-f]{40}$/);
+    assert.equal(browsers!.with?.key, "${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}");
+    assert.equal(browsers!.with?.["restore-keys"], undefined);
+    assert.match(seed!.uses!, /^actions\/cache\/save@[0-9a-f]{40}$/);
+    assert.equal(seed!.if, pushGuard.replace(" }}", " && matrix.shard == 1 && steps.playwright-cache.outputs.cache-hit != 'true' }}"));
+    assert.equal(seed!.with?.key, "${{ steps.playwright-cache.outputs.cache-primary-key }}");
+    assert.ok(jobSteps.indexOf(browsers!) < jobSteps.indexOf(e2e) && jobSteps.indexOf(e2e) < jobSteps.indexOf(seed!));
     const report = jobSteps.at(-1)!;
     assert.equal(report.if, "${{ failure() }}");
     assert.match(report.uses!, /^actions\/upload-artifact@[0-9a-f]{40}$/);
@@ -436,7 +440,9 @@ describe("candidate-source workflow gates", () => {
 
     const main = "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'grafana/ai-sdk'";
     const saves = Object.keys(jobs).flatMap((job) => steps(job).filter((step) => step.uses?.startsWith("actions/cache/save@")).map((step) => ({ job, step })));
-    assert.deepEqual(saves.map(({ job, step }) => [job, step.with?.path]), [
+    assert.ok(saves.every(({ step }) => step.if?.includes(main)));
+    const goSaves = saves.filter(({ step }) => step.with?.path !== "~/.cache/ms-playwright");
+    assert.deepEqual(goSaves.map(({ job, step }) => [job, step.with?.path]), [
       ["build-test", "${{ steps.go-cache.outputs.module-path }}"],
       ["build-test", "${{ steps.go-cache.outputs.build-path }}"],
       ["lint", "${{ runner.temp }}/golangci-lint"],
@@ -453,7 +459,7 @@ describe("candidate-source workflow gates", () => {
     assert.deepEqual(lintSave.with, { path: lintRestore.with?.path, key: "${{ steps.lint-cache.outputs.cache-primary-key }}" });
     const lintIndex = steps("lint").findIndex((step) => step.run === "mise run lint");
     assert.ok(steps("lint").indexOf(lintRestore) < lintIndex && lintIndex < steps("lint").indexOf(lintSave));
-    for (const { job, step } of saves.filter(({ job }) => job !== "lint")) {
+    for (const { job, step } of goSaves.filter(({ job }) => job !== "lint")) {
       const kind = step.with?.path === "${{ steps.go-cache.outputs.module-path }}" ? "module" : "build";
       const checked = ({
         "build-test": "mise run test-short",
