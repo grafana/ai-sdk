@@ -2,8 +2,11 @@ name: Restore Go caches
 description: Restore shared Go modules and compatible compiled build results
 inputs:
   build-flavor:
-    description: Compatible Go build workload (native, race, or plugin)
+    description: Compatible Go build workload
     default: native
+  seed-flavor:
+    description: Compatible earlier workload used only when the primary seed is absent
+    default: ''
 outputs:
   module-key:
     description: Exact Go module cache key
@@ -36,6 +39,7 @@ runs:
         RUNNER_SCOPE: ${{ runner.os }}-${{ runner.arch }}
         MODULE_INPUTS: ${{ hashFiles('**/go.mod', '**/go.sum') }}
         BUILD_FLAVOR: ${{ inputs.build-flavor }}
+        SEED_FLAVOR: ${{ inputs.seed-flavor }}
       run: |
         : "${MODULE_INPUTS:?missing Go manifest hash}"
         scope="$RUNNER_SCOPE-$(go env GOVERSION)"
@@ -45,6 +49,9 @@ runs:
         echo "build-path=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
         echo "build-prefix=$build_prefix" >> "$GITHUB_OUTPUT"
         echo "build-key=$build_prefix$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+        if [[ -n "$SEED_FLAVOR" ]]; then
+          echo "seed-prefix=$scope-${ImageOS:-local}-build-v3-$SEED_FLAVOR-" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Restore Go modules
       id: modules
@@ -59,4 +66,6 @@ runs:
       with:
         path: ${{ steps.paths.outputs.build-path }}
         key: ${{ steps.paths.outputs.build-key }}
-        restore-keys: ${{ steps.paths.outputs.build-prefix }}
+        restore-keys: |
+          ${{ steps.paths.outputs.build-prefix }}
+          ${{ steps.paths.outputs.seed-prefix }}

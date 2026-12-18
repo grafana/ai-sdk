@@ -58,7 +58,7 @@ const tlsFixtureOrigins = new Set<string>();
 
 before(() => {
   buildDirectory = mkdtempSync(join(tmpdir(), "grafana-ai-gateway-build-"));
-  const bundle = nodeProcess.env.AI_GATEWAY_CI_BUILD_DIR;
+  const bundle = nodeProcess.env.AI_GATEWAY_CI_TEST_DIR;
   const binaries = bundle ? join(bundle, "binaries", "command") : buildDirectory;
   binaryPath = join(binaries, "grafana-ai-gateway");
   nativeProxyBinaryPath = join(binaries, "grafana-ai-gateway-native-proxy");
@@ -4303,7 +4303,7 @@ it("records two native ProviderWire exchanges per selected SDK and rejects corru
   assert.equal(rows.length, 2);
   const selected = rows.map((row, index) => ({ ...row, callerID: BigInt(index) }));
   const signal = AbortSignal.timeout(180_000);
-  const bundle = nodeProcess.env.AI_GATEWAY_CI_BUILD_DIR;
+  const bundle = nodeProcess.env.AI_GATEWAY_CI_TEST_DIR;
   const binary = bundle ? join(bundle, "binaries", "gateway-client") : join(buildDirectory, "conformance-gateway-client");
   if (!bundle) await command("go", ["build", "-mod=readonly", "-tags", "conformance", "-o", binary, "./cmd/gateway-client"], { cwd: root, signal, timeout: 120_000 });
   const fixture = loadReplayFixture(rows[0]);

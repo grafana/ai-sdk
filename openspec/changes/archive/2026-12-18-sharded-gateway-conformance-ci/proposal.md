@@ -4,7 +4,7 @@ Required Gateway replay currently puts independent builds and all cases on the s
 
 ## What Changes
 
-- Produce a same-candidate, digest-checked plugin package and Gateway replay binaries once for CI consumers.
+- Produce independent, same-candidate digest-checked archives for the plugin package and Gateway replay binaries.
 - Run the planned replay shards as a matrix and use the existing required `conformance-test` check for the reconciled verdict.
 - Keep direct conformance, harness assertions, recording freshness, Vertex, race, package validation, and release gates. Playwright sharding and splitting the plugin host suite are separate changes.
 
@@ -17,4 +17,4 @@ Required Gateway replay currently puts independent builds and all cases on the s
 
 ## Impact
 
-Build & Test gains an early build, replay shard matrix and updated aggregate. Eligible main pushes retain the same candidate and validated plugin artifacts.
+Build & Test gains independent early builds, a replay shard matrix and an updated aggregate. Eligible main pushes retain the same candidate and validated plugin artifacts.

@@ -18,13 +18,13 @@ When required source CI selects conformance work, it SHALL invoke the conformanc
 
 ## ADDED Requirements
 
-### Requirement: Single verified Gateway build handoff
+### Requirement: Verified Gateway build handoff
 
-Candidate-source CI SHALL build one shared archive containing the candidate's dual-architecture plugin package and Gateway replay helpers. Consumers SHALL verify the archive digest provided by the producer in the same workflow attempt before extracting it. Runtime loopback keys and certificates SHALL NOT be part of the archive.
+Candidate-source CI SHALL build the candidate's dual-architecture plugin package and Gateway replay helpers in independent jobs. Each producer SHALL publish a separate archive, and consumers SHALL verify its digest from the same workflow attempt before extraction. Package end-to-end tests SHALL NOT wait for replay helpers. Runtime loopback keys and certificates SHALL NOT be part of either archive.
 
 #### Scenario: Candidate plugin tests and offline replay use the shared build
 
-- **WHEN** a package or replay job consumes the archive
+- **WHEN** a package or replay job consumes one of the archives
 - **THEN** it SHALL reject the wrong candidate or attempt and a missing or incorrect digest before extraction
 - **AND** it SHALL retain the required package validation, SDK and replay assertions, and the distinction between tagged Responses trust and ordinary replay builds
 

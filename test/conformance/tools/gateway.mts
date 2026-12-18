@@ -150,7 +150,7 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
       metadata.plugin = { ...plugin, directory: pluginDirectory, backendModules: buildModuleEvidence(plugin.backendModules) };
       const sidecar = await selectImage(replayImage, undefined, signal);
       metadata.replayImage = sidecar;
-      const bundle = process.env.AI_GATEWAY_CI_BUILD_DIR;
+      const bundle = process.env.AI_GATEWAY_CI_TEST_DIR;
       binary = bundle ? join(bundle, "binaries", "gateway-client") : join(buildDirectory, "gateway-client");
       if (!bundle) await command("go", ["build", "-mod=readonly", "-tags", "conformance", "-o", binary, "./cmd/gateway-client"], { cwd: root, timeout: 180_000, signal });
       targets = await prepareWireRoutes(rows, signal, providers => startReplayStack({ image: sidecar, providers, credentials: bedrockCredentials, signal }));

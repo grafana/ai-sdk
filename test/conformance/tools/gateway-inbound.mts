@@ -171,7 +171,7 @@ export async function runInbound(
     }
     const needsGo = !!requiredResponses || rows.some(row => row.driver.endsWith("-go"));
     const responsesGo = requiredResponses?.pins["openai-go"] ?? rows.find(row => row.inboundAPI === responsesAPI && row.driver === "openai-go")?.clientVersion;
-    const bundle = process.env.AI_GATEWAY_CI_BUILD_DIR;
+    const bundle = process.env.AI_GATEWAY_CI_TEST_DIR;
     if (bundle) {
       const source = join(bundle, "binaries");
       const flavor = hasResponses ? "responses" : "legacy";
