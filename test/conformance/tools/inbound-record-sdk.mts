@@ -1,21 +1,46 @@
+import { Agent as HTTPAgent } from "node:http";
 import { createRequire } from "node:module";
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
+import AnthropicVertex from "@anthropic-ai/vertex-sdk";
+import { JWT } from "google-auth-library";
 import OpenAI from "openai";
 import type { ChatCompletion, ChatCompletionCreateParamsNonStreaming } from "openai/resources/chat/completions";
 import type { Response, ResponseCreateParamsNonStreaming } from "openai/resources/responses/responses";
 import { Agent, fetch as localFetch } from "undici";
-import { check, transportFailure, type API, type Followup, type NativeBody } from "./inbound-record-case.mts";
+import { check, transportFailure, type API, type Followup, type NativeBody, type RecordingCase } from "./inbound-record-case.mts";
 import { officialClientPin } from "./official-profile.mts";
 
-export const clientSDK = (api: API) => {
-  const name = api === "messages" ? "@anthropic-ai/sdk" : "openai";
+export const clientSDK = (api: API, directVertex = false) => {
+  const name = directVertex ? "@anthropic-ai/vertex-sdk" : api === "messages" ? "@anthropic-ai/sdk" : "openai";
   const version = officialClientPin(name);
   check(createRequire(import.meta.url)(`${name}/version`).VERSION === version, "installed official SDK differs from the recorded pin");
   return { name, version };
 };
 
 export const requestPath: Record<API, string> = { chat: "/v1/chat/completions", messages: "/v1/messages", responses: "/v1/responses" };
+
+type VertexBackend = Extract<RecordingCase["backend"], { provider: "vertex" }>;
+
+export const vertexOAuthHost = "oauth2.googleapis.com";
+
+export function vertexRecordingClient(backend: VertexBackend, document: string, origin: string, signal: AbortSignal) {
+  const { client_email, private_key, private_key_id } = JSON.parse(document);
+  const authClient = new JWT({
+    email: client_email, key: private_key, keyId: typeof private_key_id === "string" ? private_key_id : undefined, projectId: backend.project,
+    scopes: "https://www.googleapis.com/auth/cloud-platform", useAuthRequestParameters: false,
+    transporterOptions: {
+      agent: new HTTPAgent({ keepAlive: false }), retry: false,
+      adapter: (options, send) => {
+        check(options.url.href === `https://${vertexOAuthHost}/token` && options.method === "POST", "unexpected Vertex SDK OAuth target");
+        const headers = new Headers(options.headers);
+        headers.set("content-type", "application/x-www-form-urlencoded");
+        return send({ ...options, headers, url: new URL("/token", origin), redirect: "error", signal });
+      },
+    },
+  });
+  return { projectId: backend.project, region: backend.location, authClient };
+}
 
 type Result = ChatCompletion | BetaMessage | Response;
 
@@ -42,9 +67,11 @@ export interface Observation {
   error?: { name: string; status?: number; body: unknown };
 }
 
-export async function observeSDK(api: API, origin: string, prefix: string, token: string, request: NativeBody, signal: AbortSignal): Promise<Observation> {
+export async function observeSDK(api: API, origin: string, prefix: string, token: string, request: NativeBody, signal: AbortSignal,
+  vertex?: ReturnType<typeof vertexRecordingClient>): Promise<Observation> {
   const dispatcher = new Agent();
   const expected = origin + prefix + requestPath[api];
+  const vertexPath = vertex && `/v1/projects/${vertex.projectId}/locations/${vertex.region}/publishers/anthropic/models/${request.model}:${request.stream === true ? "streamRawPredict" : "rawPredict"}`;
   const options = { signal, maxRetries: 0 };
   const events: unknown[] = [];
   let sent: Observation["request"] | undefined;
@@ -52,19 +79,22 @@ export async function observeSDK(api: API, origin: string, prefix: string, token
   let result: Result | undefined;
   let failure: Observation["error"];
   const fetch: typeof globalThis.fetch = async (input, init) => {
-    const url = input.toString();
-    check(!sent && url === expected && init?.method === "POST" && typeof init.body === "string", "SDK sent an unexpected request");
+    const url = new URL(input.toString());
+    const approved = vertexPath ? url.origin === origin && !url.search && !url.hash && decodeURIComponent(url.pathname) === vertexPath : url.href === expected;
+    check(!sent && approved && init?.method === "POST" && typeof init.body === "string", "SDK sent an unexpected request");
     const wireHeaders = new Headers(init.headers);
     const headers = Object.fromEntries([...wireHeaders].filter(([key]) => ["content-type", "anthropic-version", "anthropic-beta"].includes(key)));
-    sent = { path: requestPath[api], headers, body: init.body };
+    sent = { path: vertex ? url.pathname : requestPath[api], headers, body: init.body };
     const response = await localFetch(url, { ...init as Parameters<typeof localFetch>[1], dispatcher, redirect: "error" });
     status = response.status;
     return response as unknown as globalThis.Response;
   };
   try {
     if (api === "messages") {
-      const sdk = new Anthropic({ baseURL: origin + prefix, apiKey: null, authToken: token, webhookKey: null, fetch,
-        logLevel: "off", openTelemetry: false });
+      const sdk = vertex ? new AnthropicVertex({ ...vertex, baseURL: origin + "/v1", webhookKey: null, fetch,
+        logLevel: "off", openTelemetry: false, defaultHeaders: { "anthropic-version": "vertex-2023-10-16" } })
+        : new Anthropic({ baseURL: origin + prefix, apiKey: null, authToken: token, webhookKey: null, fetch,
+          logLevel: "off", openTelemetry: false });
       const params = request as unknown as MessageCreateParamsNonStreaming;
       if (request.stream === true) {
         const stream = sdk.beta.messages.stream({ ...params, stream: true }, options);

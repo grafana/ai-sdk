@@ -209,14 +209,14 @@ export function startTap(c: RecordingCase, target: URL, token: string, credentia
     const provider = c.backend.provider;
     const { key, env } = credentials;
     const headers = endToEnd(req.headers);
-    if (c.mode === "direct") {
+    if (c.mode === "direct" && provider !== "vertex") {
       check(headers.authorization === `Bearer ${token}` && headers["x-api-key"] === undefined, "invalid local SDK credential");
       if (api === "messages") {
         delete headers.authorization;
         headers["x-api-key"] = key;
       } else headers.authorization = `Bearer ${key}`;
     } else {
-      check(headers.host === nativeHost(c), "Gateway did not use the approved native host");
+      if (c.mode === "gateway") check(headers.host === nativeHost(c), "Gateway did not use the approved native host");
       if (c.backend.provider === "bedrock") {
         checkBedrockRequest(req, bytes, { AWS_ACCESS_KEY_ID: env.AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY: env.AWS_SECRET_ACCESS_KEY,
           AWS_SESSION_TOKEN: env.AWS_SESSION_TOKEN }, c.backend.region);
@@ -224,7 +224,7 @@ export function startTap(c: RecordingCase, target: URL, token: string, credentia
       } else {
         check(provider === "anthropic" ? headers["x-api-key"] === key && headers.authorization === undefined
           : (provider !== "vertex" || oauthToken) && headers.authorization === `Bearer ${provider === "vertex" ? oauthToken : key}` && headers["x-api-key"] === undefined,
-        "Gateway did not use the approved backend credential");
+        "request did not use the approved backend credential");
       }
     }
     const tokens = api === "bedrock" ? (json.inferenceConfig as NativeBody | undefined)?.maxTokens : tokenLimit(api, json);

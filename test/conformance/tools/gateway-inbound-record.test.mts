@@ -380,6 +380,77 @@ test("mounted Gateway captures native requests using the verified binary snapsho
   assert.equal(observed.result.choices[0].message.content, "Done");
 });
 
+test("direct Vertex uses the pinned SDK and excludes OAuth from captures and logs", async t => {
+  const backend = { provider: "vertex", model: "claude-haiku-4-5@20251001", project: "fixture-project", location: "us-east5" };
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const privateKeyPEM = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+  const clientEmail = "vertex-fixture@example.invalid";
+  const accessToken = "dummy-direct-vertex-oauth-token";
+  let assertion = "";
+  let echoToken = false;
+  const native = await fake(t, (path, body, headers) => {
+    if (path === "/token") {
+      assert.equal(body.grant_type, "urn:ietf:params:oauth:grant-type:jwt-bearer");
+      assert.equal(typeof body.assertion, "string");
+      assertion = body.assertion;
+      return { body: JSON.stringify({ access_token: accessToken, token_type: "Bearer", expires_in: 3600 }) };
+    }
+    assert.equal(headers.host, "us-east5-aiplatform.googleapis.com");
+    assert.ok(headers.authorization === `Bearer ${accessToken}` && !headers["x-api-key"]);
+    assert.equal(body.anthropic_version, "vertex-2023-10-16");
+    assert.equal(body.model, undefined);
+    assert.equal(decodeURIComponent(path), `/v1/projects/${backend.project}/locations/us-east5/publishers/anthropic/models/${backend.model}:${body.stream ? "streamRawPredict" : "rawPredict"}`);
+    const events = echoToken ? thinking.map(event => event.delta?.type === "thinking_delta"
+      ? { ...event, delta: { type: "thinking_delta", thinking: accessToken } } : event) : thinking;
+    return body.stream ? { body: sse(events), media: "text/event-stream" } : { body: JSON.stringify(message) };
+  });
+  const logs: string[] = [];
+  for (const level of ["debug", "info", "log", "warn", "error"] as const) t.mock.method(console, level, (...values: unknown[]) => { logs.push(values.map(String).join(" ")); });
+  const root = output(t);
+  const c = { ...anthropic, name: "direct-vertex", backend, turns: [
+    { request: { ...anthropic.turns[0].request, model: backend.model } }, next,
+  ] };
+  const settings = {
+    env: { VERTEX_SERVICE_ACCOUNT_KEY: JSON.stringify({ type: "service_account", client_email: clientEmail, private_key: privateKeyPEM }) },
+    localTargets: { "us-east5-aiplatform.googleapis.com": native.url, "oauth2.googleapis.com": native.url },
+  };
+  const raw = JSON.stringify({ cases: [c] });
+  assert.equal(await runInboundRecording(raw, root, async summary => { logs.push(summary); return true; }, settings), true);
+  assert.ok(assertion.length > 0);
+  assert.equal(native.requests.length, 3);
+  assert.equal(native.requests.filter(request => request.path === "/token").length, 1);
+  assert.equal(native.requests[2].body.messages[1].content[0].signature, "fixture-signature");
+  const directory = join(root, c.name);
+  const saved = readdirSync(directory).map(file => readFileSync(join(directory, file), "utf8")).join("\n");
+  const metadata = JSON.parse(readFileSync(join(directory, "recording.json"), "utf8"));
+  assert.deepEqual(metadata.sdk, { name: "@anthropic-ai/vertex-sdk", version: "1.2.1" });
+  assert.doesNotMatch(saved, /grant_type|access_token|\/token\b/);
+  const originalAssertion = assertion;
+  echoToken = true;
+  const blocked = output(t);
+  await assert.rejects(runInboundRecording(raw, blocked, async () => true, settings), {
+    message: "direct-vertex turn 1: recording failed sensitive-content screening (response, configured-secret, $.events[2].delta.thinking)",
+  });
+  assert.deepEqual(readdirSync(join(blocked, "..")), []);
+  for (const secret of [originalAssertion, assertion, accessToken, privateKeyPEM, clientEmail]) {
+    assert.ok(!saved.includes(secret) && !logs.join("\n").includes(secret), "OAuth material escaped the recorder");
+  }
+});
+
+test("direct Vertex does not log OAuth material when Google Auth logging is enabled", () => {
+  const child = spawnSync(process.execPath, ["--import", "tsx", "--test", "--test-name-pattern=^direct Vertex uses the pinned SDK",
+    "gateway-inbound-record.test.mts"], {
+    cwd: import.meta.dirname, encoding: "utf8", timeout: 15_000,
+    env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, GOOGLE_SDK_NODE_LOGGING: "auth" },
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0);
+  assert.ok(child.stdout.includes("direct Vertex uses the pinned SDK and excludes OAuth from captures and logs"),
+    "the child did not run the direct Vertex recorder test");
+  assert.ok(!/dummy-direct-vertex-oauth-token|fixture@example\.invalid|BEGIN [A-Z ]*PRIVATE KEY|eyJ[\w-]+\.[\w-]+\.[\w-]+/.test(child.stdout + child.stderr),
+    "OAuth material escaped into process output");
+});
+
 test("mounted Messages captures verified Bedrock bytes and excludes Vertex OAuth", { skip: !process.env.GATEWAY_RECORD_BIN_DIR }, async t => {
   const region = "us-east-2";
   const aws = bedrockReplayCredentials();

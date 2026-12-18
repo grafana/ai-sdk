@@ -439,10 +439,13 @@ A final turn can declare `expect.nativeStatus` (400, 404 or 422), `clientStatus`
 (also 424 through Gateway), or `streamError: true` for a native in-stream failure.
 Transport interruptions do not qualify.
 
-`direct` uses the matching provider API. `gateway` mounts a local Gateway,
-uses `conformance` as the client model, and captures its native backend traffic.
+`direct` uses the matching official provider SDK, including the pinned Anthropic
+Vertex SDK for Messages on Vertex. `gateway` mounts a local Gateway, uses
+`conformance` as the client model, and captures its native backend traffic.
 Use a canonical native model ID in `backend.model`; Bedrock also needs `region`,
-and Vertex needs `project` and `location`. For Gateway mode, pass the same
+and Vertex needs `project` and `location`. Vertex uses service-account JSON in
+memory; the approved OAuth exchange is relayed separately and never recorded.
+The capture metadata identifies the SDK used by the client. For Gateway mode, pass the same
 absolute `--bin-dir` to preflight and recording, or set
 `GATEWAY_RECORD_BIN_DIR` as a fallback. Build `gateway` and `plugin-host`
 from the clean recording revision in `ai-gateway/` with

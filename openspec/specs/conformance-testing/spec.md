@@ -1461,6 +1461,13 @@ One recorder SHALL accept native Chat Completions, Messages and Responses cases 
 - **AND** transport diagnostics identify failure classes or codes without exposing URLs, raw headers or bodies; native HTTP mismatches report expected and observed status and recognized media, encoding and provider error values, omitting unrecognized or sensitive values
 - **AND** Gateway observations alone are not independent replay expectations
 
+#### Scenario: Direct Messages capture on Vertex
+
+- **WHEN** a direct Messages case declares a Vertex model, project and location
+- **THEN** the pinned official Anthropic Vertex SDK creates the native request for that destination
+- **AND** service-account OAuth is limited to the approved token endpoint and is not recorded as a model exchange or logged
+- **AND** capture metadata identifies the official Vertex SDK version
+
 ### Requirement: Existing mounted inbound replay
 
 Existing Chat and Messages fixtures SHALL retain their authentic inputs separately from independently regenerated offline SDK expectations.

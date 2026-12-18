@@ -9,12 +9,12 @@ import { stringify } from "yaml";
 import { startNativeProviderProxy } from "../../../ai-gateway/test/providerwire-v4/native-provider-proxy.ts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
 import { check, checkRequest, loadRecordingCases, RecordingError, screenPublic, transportFailure, type RecordingCase } from "./inbound-record-case.mts";
-import { checkSDKResult, clientSDK, continueRequest, observeSDK, type Observation } from "./inbound-record-sdk.mts";
+import { checkSDKResult, clientSDK, continueRequest, observeSDK, vertexOAuthHost, vertexRecordingClient, type Observation } from "./inbound-record-sdk.mts";
 import { listenLocal, nativeHost, screenExchange, startTap, withRecordingEndpoint, type NativeExchange } from "./inbound-record-transport.mts";
 import { acquisitionMetadataFile, acquisitionRequestFile, acquisitionSDKFile } from "./official-profile.mts";
 
 const gateway = resolve(import.meta.dirname, "../../../ai-gateway");
-const oauthHost = "oauth2.googleapis.com";
+const recordingSDK = (c: RecordingCase) => clientSDK(c.api, c.mode === "direct" && c.backend.provider === "vertex");
 
 interface Settings {
   env: NodeJS.ProcessEnv;
@@ -118,11 +118,15 @@ async function acquire(c: RecordingCase, settings: Settings, credentials: Creden
     return url;
   }
   const tap = startTap(c, target(host), token, credentials, secrets, signal);
-  const targets: Record<string, RequestListener> = { [host]: tap.handler };
-  if (c.backend.provider === "vertex") targets[oauthHost] = tap.oauth(target(oauthHost));
-  const endpoint = c.mode === "direct" ? { ...await listenLocal(tap.handler), prefix: "" }
-    : await openGateway(c, settings.binaries!, token, credentials, targets, signal);
+  const oauth = c.backend.provider === "vertex" ? tap.oauth(target(vertexOAuthHost)) : undefined;
+  const targets = { [host]: tap.handler, ...(oauth ? { [vertexOAuthHost]: oauth } : {}) };
+  const endpoint = c.mode === "direct" ? { ...await listenLocal((req, res) => {
+    if (req.url === "/token" && oauth) oauth(req, res);
+    else tap.handler(req, res);
+  }), prefix: "" } : await openGateway(c, settings.binaries!, token, credentials, targets, signal);
   return withRecordingEndpoint(endpoint.close, async () => {
+    const vertex = c.mode === "direct" && c.backend.provider === "vertex"
+      ? vertexRecordingClient(c.backend, credentials.env.VERTEX_SERVICE_ACCOUNT_KEY, endpoint.origin, signal) : undefined;
     const native: NativeExchange[] = [];
     const observations: Observation[] = [];
     const [first, ...later] = c.turns;
@@ -135,7 +139,7 @@ async function acquire(c: RecordingCase, settings: Settings, credentials: Creden
         const streamError = turn.expect?.streamError ?? false;
         tap.begin(request, turn.expect?.nativeStatus ?? 200, streamError);
         let sdkFailure: RecordingError | undefined;
-        const observed = await observeSDK(c.api, endpoint.origin, endpoint.prefix, token, request, signal).catch(error => {
+        const observed = await observeSDK(c.api, endpoint.origin, endpoint.prefix, token, request, signal, vertex).catch(error => {
           sdkFailure = transportFailure("official SDK", error);
           return undefined;
         });
@@ -162,7 +166,7 @@ async function acquire(c: RecordingCase, settings: Settings, credentials: Creden
 function approvalSummary(cases: RecordingCase[]) {
   const items = cases.map(c => {
     const scope = c.backend.provider === "vertex" ? `/projects/${c.backend.project}/locations/${c.backend.location}` : "";
-    const oauth = scope ? ` (OAuth: ${oauthHost}/token)` : "";
+    const oauth = scope ? ` (OAuth: ${vertexOAuthHost}/token)` : "";
     return `  ${c.name}: ${c.mode} ${c.api} → ${nativeHost(c)}${scope}/${c.backend.model}${oauth}; ${c.turns.length} turn(s), ≤${c.limits.maxOutputTokens} output tokens and ≤${c.limits.maxRequestBytes} request bytes/turn, estimated $${c.limits.estimatedUSD} USD`;
   });
   const total = cases.reduce((sum, c) => sum + c.limits.estimatedUSD, 0);
@@ -227,7 +231,7 @@ export function prepareInboundRecording(raw: string, output: string, binDir?: st
   const version = execFileSync("git", ["rev-parse", "HEAD"], {
     cwd: import.meta.dirname, encoding: "utf8", env: { PATH: process.env.PATH },
   }).trim();
-  const destinations = cases.map(c => ({ host: nativeHost(c), ...(c.backend.provider === "vertex" ? { oauth: `${oauthHost}/token` } : {}) }));
+  const destinations = cases.map(c => ({ host: nativeHost(c), ...(c.backend.provider === "vertex" ? { oauth: `${vertexOAuthHost}/token` } : {}) }));
   const digest = createHash("sha256").update(JSON.stringify({ version, root, identity, cases, destinations, binaries })).digest("hex");
   const summary = `${approvalSummary(cases)}\nOutput: ${root}${binaries ? `\nGateway binaries: ${binaries}` : ""}\nPlan SHA-256: ${digest}`;
   return { root, identity, cases, version, digest, summary, binaries };
@@ -241,7 +245,7 @@ export async function runInboundRecording(raw: string, output: string, approve: 
     check(!lstatSync(root, { throwIfNoEntry: false }), "recording output was created after preflight");
   };
   check(approvedPlan === undefined || approvedPlan === digest, "--approve-plan does not match the screened plan; run --preflight again");
-  for (const api of new Set(cases.map(c => c.api))) clientSDK(api);
+  for (const c of cases) recordingSDK(c);
   check(!["NODE_DEBUG", "NODE_DEBUG_NATIVE", "SSLKEYLOGFILE", "ANTHROPIC_CUSTOM_HEADERS", "OPENAI_CUSTOM_HEADERS"].some(name => process.env[name]) &&
     ![...process.execArgv, process.env.NODE_OPTIONS ?? ""].some(arg => /--(?:trace-tls|tls-keylog)/.test(arg)),
   "recording does not allow SDK header overrides or transport tracing");
@@ -260,7 +264,7 @@ export async function runInboundRecording(raw: string, output: string, approve: 
   }
   const files = captures.map(({ c, native, observations }) => {
     const inputs = native.map(({ framing }, i) => `input-${i + 1}.${framing}`);
-    const metadata = { api: c.api, mode: c.mode, backend: c.backend, sdk: clientSDK(c.api), tool: { name: "record-conformance", version },
+    const metadata = { api: c.api, mode: c.mode, backend: c.backend, sdk: recordingSDK(c), tool: { name: "record-conformance", version },
       inputs, http: native.map(exchange => exchange.http) };
     const requests = native.map(exchange => JSON.stringify(exchange.request)).join("\n") + "\n";
     native.forEach((exchange, index) => screenExchange(c, exchange, c.turns[index].expect?.streamError ?? false, secrets));

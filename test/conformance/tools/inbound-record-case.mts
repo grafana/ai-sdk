@@ -167,7 +167,7 @@ export function loadRecordingCases(raw: string) {
   check(new Set(cases.map(c => c.name)).size === cases.length, "duplicate recording case");
   for (const c of cases) {
     const [first, ...later] = c.turns;
-    check(c.mode === "gateway" || c.backend.provider === (c.api === "messages" ? "anthropic" : "openai"),
+    check(c.mode === "gateway" || (c.api === "messages" ? c.backend.provider === "anthropic" || c.backend.provider === "vertex" : c.backend.provider === "openai"),
       "direct recording requires a matching native API");
     const history = c.api === "responses" ? "input" : "messages";
     const initialHistory = first.request[history];
