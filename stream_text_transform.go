@@ -54,6 +54,7 @@ type streamTransforms struct {
 	sourceGate    sync.Once
 	result        *StreamTextResult
 	output        Output
+	include       *Include
 	stages        []StreamTextTransformer
 	publish       func(TextStreamPart)
 	projection    *transformedStep
@@ -67,7 +68,7 @@ type streamTransforms struct {
 
 func newStreamTransforms(ctx context.Context, cancelSource context.CancelFunc, r *StreamTextResult, cfg *streamConfig) *streamTransforms {
 	hookCtx, cancelHooks := context.WithCancel(ctx)
-	p := &streamTransforms{ctx: ctx, hookCtx: hookCtx, cancelHooks: cancelHooks, cancelSource: cancelSource, result: r, output: cfg.output}
+	p := &streamTransforms{ctx: ctx, hookCtx: hookCtx, cancelHooks: cancelHooks, cancelSource: cancelSource, result: r, output: cfg.output, include: cfg.include}
 	p.publish = func(part TextStreamPart) {
 		event, isError := part.(StreamError)
 		terminal := isError && p.terminalError != nil && hasTerminalErrorCause(event.Error, p.terminalError)
@@ -172,16 +173,19 @@ func (p *streamTransforms) flush() {
 }
 
 func (p *streamTransforms) record(part TextStreamPart) {
-	switch part := part.(type) {
+	switch event := part.(type) {
 	case nil:
 		p.fail(errors.New("aisdk: stream transform emitted a nil part"))
 		return
+	case StreamStartStep:
+		event.Request = p.include.filterStepRequest(event.Request)
+		part = event
 	case StreamFinish:
 		if p.finishPart != nil || (p.projection != nil && !p.projection.finished) {
 			p.fail(errors.New("aisdk: stream transform emitted an unexpected finish"))
 			return
 		}
-		p.finishPart = &part
+		p.finishPart = &event
 		return
 	}
 	if p.projection != nil {

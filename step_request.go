@@ -39,6 +39,20 @@ func (i *Include) requestMessages(messages []provider.Message) []provider.Messag
 	return cloneRequestMessages(messages)
 }
 
+func (i *Include) filterStepRequest(request *RequestMetadata) *RequestMetadata {
+	if i == nil || request == nil {
+		return nil
+	}
+	var retained RequestMetadata
+	if i.RequestBody {
+		retained.Body = request.Body
+	}
+	if i.RequestMessages {
+		retained.Messages = request.Messages
+	}
+	return retained.forStepStart()
+}
+
 func (r RequestMetadata) forStepStart() *RequestMetadata {
 	if r.Body == nil && r.Messages == nil {
 		return nil

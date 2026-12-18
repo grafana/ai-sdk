@@ -595,6 +595,14 @@ knownGaps:
       reference can observe provider stalls concurrently with downstream pacing.
       Go still applies the remaining wait budget when intake resumes; caller,
       total, step, and tool deadlines keep their own scopes.
+  - id: transform-step-request-retention
+    surface: core-streamtext
+    status: intentional-deviation
+    description: Go enforces request body and messages opt-ins after transforms
+      as well as before them. The published step start and recorded step share
+      the allowed transformed request. The registered reference spreads the
+      transformed request body into the result and separately takes recorded
+      request messages from the original step snapshot.
   - id: transform-stop-before-model-step
     surface: core-streamtext
     status: intentional-deviation
