@@ -579,3 +579,46 @@ func TestNewAnthropic_AmbientHeadersPreserveProtocolDefaults(t *testing.T) {
 		})
 	}
 }
+
+func TestNewAnthropic_MidConversationSystemMessages(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			var captured map[string]json.RawMessage
+			var beta string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&captured))
+				beta = r.Header.Get("anthropic-beta")
+				if stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = fmt.Fprint(w, foundrySyntheticStream)
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = fmt.Fprint(w, foundrySyntheticResponse)
+				}
+			}))
+			t.Cleanup(server.Close)
+			model, err := NewAnthropic(foundry.Config{BaseURL: server.URL, APIKey: "test-key"}, "claude-sonnet-4-6", "test-deployment")
+			require.NoError(t, err)
+			system := provider.NewSystemMessage("be concise")
+			system.ProviderOptions = provider.BuildProviderOptions(anthropic.CacheControl("ephemeral"))
+			opts := provider.CallOptions{
+				MaxOutputTokens: new(64),
+				Prompt:          []provider.Message{provider.UserText("hi"), system},
+				ProviderOptions: provider.BuildProviderOptions(anthropic.AnthropicOptions{MidConversationSystemMessages: new(true)}),
+			}
+			if stream {
+				result, err := model.DoStream(t.Context(), opts)
+				require.NoError(t, err)
+				for part := range result.Stream {
+					assert.NotEqual(t, provider.PartError, part.Type)
+				}
+			} else {
+				_, err := model.DoGenerate(t.Context(), opts)
+				require.NoError(t, err)
+			}
+			assert.NotContains(t, captured, "system")
+			assert.JSONEq(t, `[{"role":"user","content":[{"type":"text","text":"hi"}]},{"role":"system","content":[{"type":"text","text":"be concise","cache_control":{"type":"ephemeral"}}]}]`, string(captured["messages"]))
+			assert.Contains(t, beta, "mid-conversation-system-2026-04-07")
+		})
+	}
+}
