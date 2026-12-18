@@ -23,7 +23,13 @@ model := openaicompatible.New(
 ```
 
 Add `WithAPIKey` when the endpoint requires bearer authentication. It is
-optional so local servers do not need dummy credentials.
+optional so local servers do not need dummy credentials. When your application
+rotates a key, configure
+[`WithAPIKeyFunc`](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/openai-compatible#WithAPIKeyFunc)
+instead. The callback receives the request context on every attempt, including
+retries. If the callback fails or returns an empty key, the model does not send
+the request. When a callback is configured, it supplies Authorization even if
+a static or call header also sets it.
 
 The base URL normally includes `/v1`; the provider adds the Chat Completions
 path. Set a stable provider name so logs and metrics identify the actual
@@ -68,9 +74,23 @@ A missing entry fails before the request is sent, while an explicitly empty
 ID remains empty for the server to validate. Media type and filename do not
 change the reference representation.
 
-This supports user messages; it does not upload files or enable multipart tool
-results. Synthetic request tests cover conversion, but each target server must
-support the emitted file-ID format.
+The adapter does not upload files. Synthetic request tests cover conversion, but
+each target server must support the emitted file-ID format.
+
+## Send multipart tool results
+
+Enable [`WithMultipartToolContent`](https://pkg.go.dev/github.com/grafana/ai-sdk/providers/openai-compatible#WithMultipartToolContent)
+when the server accepts native content arrays on tool messages. Without the
+opt-in, the adapter sends those arrays as JSON strings. Scalar results, errors
+and denials are unaffected.
+
+Multipart results preserve part order and can include text, images, video,
+inline WAV or MP3 audio, inline PDFs and uploaded file references. References
+use the same provider namespace as user files. The adapter forwards supported
+URL strings as supplied. Audio and PDF URLs, including
+data URLs supplied as URLs, and custom parts fail before the request. Verify the
+part types you use against your server; offline request snapshots do not prove
+live acceptance.
 
 ## Adapt small request differences
 

@@ -14,6 +14,7 @@ export const LINKS = {
   claudeModelSelection: `${BLOB_URL}/docs/guides/anthropic-messages.md#claude-code`,
   openCodeManualModel: `${BLOB_URL}/docs/guides/connect-coding-agents.md#add-a-served-model-id-manually`,
   piManualModel: `${BLOB_URL}/docs/guides/connect-coding-agents.md#add-a-served-model-id-manually-in-pi`,
+  codexManualModel: `${BLOB_URL}/docs/guides/connect-coding-agents.md#add-a-served-model-id-manually-in-codex`,
   findGatewayURL: `${BLOB_URL}/docs/guides/gateway-authentication.md#find-your-gateway-url`,
   byok: `${BLOB_URL}/docs/guides/gateway-authentication.md#bring-your-own-provider-key-in-grafana-cloud`,
   grafanaService: `${BLOB_URL}/docs/guides/gateway-authentication.md#call-from-a-grafana-service-in-grafana-cloud`,

@@ -60,7 +60,7 @@ func allowedDimension(kv attribute.KeyValue) bool {
 		return kv.Value.AsString() == "inclusive"
 	case agentName:
 		switch clientagent.Agent(kv.Value.AsString()) {
-		case clientagent.ClaudeCode, clientagent.OpenCode, clientagent.Pi:
+		case clientagent.ClaudeCode, clientagent.OpenCode, clientagent.Pi, clientagent.Codex:
 			return true
 		default:
 			return false

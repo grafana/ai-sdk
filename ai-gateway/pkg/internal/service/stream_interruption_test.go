@@ -13,6 +13,7 @@ import (
 	"github.com/grafana/ai-sdk/ai-gateway/catalog"
 	"github.com/grafana/ai-sdk/ai-gateway/internal/execution"
 	"github.com/grafana/ai-sdk/ai-gateway/openai/chatcompletions"
+	"github.com/grafana/ai-sdk/ai-gateway/openai/responses"
 	"github.com/grafana/ai-sdk/ai-gateway/pkg/extension"
 	gatewayauth "github.com/grafana/ai-sdk/ai-gateway/pkg/internal/auth"
 	providerv4 "github.com/grafana/ai-sdk/ai-gateway/providerwire/v4"
@@ -62,7 +63,7 @@ func TestStreamInterruption_AdapterBoundary(t *testing.T) {
 			models, err := catalog.NewStatic([]catalog.StaticEntry{{Info: catalog.ModelInfo{ID: "model"}, Model: model}})
 			require.NoError(t, err)
 			selector := execution.CatalogSelector(models)
-			runtimeForAdapter := func(t *testing.T, acceptsOpenBlocks bool) *execution.Runtime {
+			runtimeForAdapter := func(t *testing.T, stopsAtInterruption bool) *execution.Runtime {
 				t.Helper()
 				if !tc.observe && !tc.denyOnFinish {
 					runtime, err := execution.New(execution.Config{Limits: execution.DefaultLimits, Selector: selector})
@@ -78,26 +79,28 @@ func TestStreamInterruption_AdapterBoundary(t *testing.T) {
 						host.Close(ctx)
 						assert.Empty(t, inspector.outcomes, "extra observations")
 					}()
-					wantOutcome, wantFinishes := extension.OutcomeInvalidOutput, int32(0)
-					if acceptsOpenBlocks || tc.balanced {
-						wantOutcome, wantFinishes = extension.OutcomeSuccess, 2
-						if tc.denyOnFinish {
-							wantOutcome, wantFinishes = extension.OutcomeDenied, 1
-						}
-					}
 					select {
 					case outcome := <-inspector.outcomes:
-						assert.Equal(t, wantOutcome, outcome)
+						switch {
+						case tc.denyOnFinish:
+							assert.Equal(t, extension.OutcomeDenied, outcome)
+							assert.Equal(t, int32(1), inspector.finishes.Load())
+						case stopsAtInterruption:
+							assert.Contains(t, []extension.Outcome{extension.OutcomeSuccess, extension.OutcomeCancelled}, outcome)
+							assert.GreaterOrEqual(t, inspector.finishes.Load(), int32(1))
+						default:
+							assert.Equal(t, extension.OutcomeSuccess, outcome)
+							assert.Equal(t, int32(2), inspector.finishes.Load())
+						}
 					case <-time.After(time.Second):
 						t.Fatal("extension observation not delivered")
 					}
-					assert.Equal(t, wantFinishes, inspector.finishes.Load())
 				})
 				return observed.runtime
 			}
 
 			t.Run("ProviderWire", func(t *testing.T) {
-				handler, err := providerv4.New(runtimeForAdapter(t, true))
+				handler, err := providerv4.New(runtimeForAdapter(t, false))
 				require.NoError(t, err)
 				req := httptest.NewRequest(http.MethodPost, providerv4.LanguageModelPath, strings.NewReader(`{"prompt":[]}`))
 				req.Header.Set(providerv4.HeaderSpecificationVersion, providerv4.SpecificationVersion)
@@ -119,7 +122,7 @@ func TestStreamInterruption_AdapterBoundary(t *testing.T) {
 			})
 
 			t.Run("Anthropic Messages", func(t *testing.T) {
-				handler, err := messages.New(runtimeForAdapter(t, false))
+				handler, err := messages.New(runtimeForAdapter(t, !tc.balanced))
 				require.NoError(t, err)
 				req := httptest.NewRequest(http.MethodPost, messages.Path, strings.NewReader(`{"model":"model","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"stream":true}`))
 				body := serveInterruption(t, handler, req)
@@ -131,30 +134,44 @@ func TestStreamInterruption_AdapterBoundary(t *testing.T) {
 				}
 				assert.NotContains(t, body, "later-answer")
 				assert.NotContains(t, body, "event: message_stop\n")
-				want := `{"type":"error","error":{"type":"api_error","message":"internal error"}}`
-				if tc.balanced {
+				want := `{"type":"error","error":{"type":"api_error","message":"upstream failure"}}`
+				if tc.denyOnFinish {
 					want = `{"type":"error","error":{"type":"permission_error","message":"permission denied"}}`
-				} else {
+				}
+				if !tc.balanced {
 					assert.NotContains(t, body, "event: content_block_stop\n")
 				}
 				assert.True(t, strings.HasSuffix(body, "event: error\ndata: "+want+"\n\n"), body)
 			})
 
 			t.Run("Chat Completions", func(t *testing.T) {
-				handler, err := chatcompletions.New(runtimeForAdapter(t, false))
+				handler, err := chatcompletions.New(runtimeForAdapter(t, true))
 				require.NoError(t, err)
 				req := httptest.NewRequest(http.MethodPost, chatcompletions.Path, strings.NewReader(`{"model":"model","messages":[{"role":"user","content":"hi"}],"stream":true}`))
 				body := serveInterruption(t, handler, req)
 				assert.NotContains(t, body, "later-answer")
 				assert.NotContains(t, body, "[DONE]")
-				want := `{"error":{"message":"internal error","type":"server_error","param":null,"code":"internal_error"}}`
-				switch {
-				case tc.balanced && tc.denyOnFinish:
+				want := `{"error":{"message":"upstream failure","type":"server_error","param":null,"code":"upstream_error"}}`
+				if tc.denyOnFinish {
 					want = `{"error":{"message":"permission denied","type":"permission_error","param":null,"code":"permission_denied"}}`
-				case tc.balanced:
-					want = `{"error":{"message":"upstream failure","type":"server_error","param":null,"code":"upstream_error"}}`
 				}
 				assert.True(t, strings.HasSuffix(body, "data: "+want+"\n\n"), body)
+			})
+
+			t.Run("OpenAI Responses", func(t *testing.T) {
+				handler, err := responses.New(runtimeForAdapter(t, true))
+				require.NoError(t, err)
+				req := httptest.NewRequest(http.MethodPost, responses.Path, strings.NewReader(`{"model":"model","input":"hi","store":false,"stream":true}`))
+				body := serveInterruption(t, handler, req)
+				assert.NotContains(t, body, "later-answer")
+				assert.NotContains(t, body, "event: response.completed\n")
+				assert.NotContains(t, body, "event: response.incomplete\n")
+				assert.Equal(t, 1, strings.Count(body, "event: response.failed\n"))
+				want := "upstream_error"
+				if tc.denyOnFinish {
+					want = "permission_denied"
+				}
+				assert.Contains(t, body, `"code":"`+want+`"`)
 			})
 		})
 	}

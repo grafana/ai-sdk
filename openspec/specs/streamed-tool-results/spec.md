@@ -42,7 +42,7 @@ Preliminary local results SHALL appear in full/UI streams with Preliminary true,
 
 ### Requirement: Streaming errors and cancellation retain completed preliminary events
 
-A streaming tool that fails after yielding preliminary values SHALL emit a terminal tool error, not a successful final value. Other concurrent tool executions SHALL continue independently. The tool SHALL receive the operation context, and a producer that honors cancellation SHALL terminate without synthesizing a successful final result. Preliminary events already delivered SHALL remain visible and SHALL not become continuation results.
+A streaming tool's context SHALL inherit operation cancellation and include any configured tool deadline. A failed streaming tool SHALL emit an error rather than a final value, without stopping sibling tools. Already delivered preliminary outputs SHALL remain visible and SHALL NOT become continuation results.
 
 #### Scenario: Error after preliminary output
 - **WHEN** a tool emits one preliminary value and then returns an error

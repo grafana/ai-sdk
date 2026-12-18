@@ -12,6 +12,7 @@ import type { Config, TestCase } from "./common.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
 import { attemptResponses, responsesAPI, responsesGoModule } from "./gateway-responses-inbound.mts";
 import { prepareResponsesReplayTLS } from "./gateway-responses-tls.mts";
+import { runResponsesTerminals } from "./gateway-responses-terminal-cases.mts";
 import { command } from "./gateway-runtime.mts";
 import { addRowErrors, invokeClient, measurePhase, runMatrix, type Execution, type RowTimings } from "./gateway-matrix.mts";
 import { runChatExchanges, verifyChatReferenceVersion, type ChatCapture, type DriverInput } from "./gateway-chat-client.mts";
@@ -147,6 +148,7 @@ function prepare(row: InboundRow) {
 export async function runInbound(
   rows: InboundRow[], gateway: string, tools: string, signal: AbortSignal,
   save: (path: string, value: unknown) => void, record: (row: Result) => void, protect: (secret: string) => void,
+  requiredResponsesTerminals = false,
 ) {
   const binaries = mkdtempSync(join(tmpdir(), "gateway-inbound-"));
   protect(binaries);
@@ -201,12 +203,30 @@ export async function runInbound(
     });
     results = result.rows;
     errors.push(...result.errors);
+    if (requiredResponsesTerminals) await recordTerminalGroup();
   } finally {
     try { rmSync(binaries, { recursive: true, force: true }); }
     catch (error) { errors.push(`build directory cleanup: ${error}`); }
   }
   if (signal.aborted) errors.push("inbound run canceled");
   return { rows: results, metadata, errors, stage };
+
+  async function recordTerminalGroup() {
+    const artifact = "responses-terminals.json";
+    try {
+      assert.ok(!unavailable && responsesTLS, "Responses terminal group cannot start without the invocation-owned TLS build");
+      const go = rows.find(row => row.inboundAPI === responsesAPI && row.driver === "openai-go")?.clientVersion;
+      const node = rows.find(row => row.inboundAPI === responsesAPI && row.driver === "openai-node")?.clientVersion;
+      assert.ok(go && node, "Responses terminal group requires both pinned SDKs");
+      const evidence = await runResponsesTerminals({ binaries, gateway, tools, driverFile, signal, tls: responsesTLS, pins: { "openai-go": go, "openai-node": node }, protect });
+      save(artifact, { started: true, ...evidence });
+      for (const row of evidence.rows) errors.push(...row.errors.map(error => `${row.id}: ${error}`));
+      errors.push(...evidence.errors);
+    } catch (error) {
+      errors.push(`Responses terminal group did not complete: ${String(error)}`);
+      save(artifact, { started: false, rows: [], errors: [String(error)] });
+    }
+  }
 
   async function attempt(row: InboundRow, execution: Execution<Stage>, index: number) {
     const { tc, driver, id } = row;

@@ -394,7 +394,7 @@ export function requiredOutputError(parsed?: ParsedOutput): Error | undefined {
   return new Error(`assertOutputValue requires non-null parsed output: ${parsed?.error ?? "none produced"}`);
 }
 
-export function buildOutput(cfg: Config, validation?: Parameters<typeof jsonSchema>[1]): unknown {
+export function buildOutput(cfg: Pick<Config, "responseFormat">, validation?: Parameters<typeof jsonSchema>[1]) {
   if (!cfg.responseFormat) return undefined;
 
   const opts = {

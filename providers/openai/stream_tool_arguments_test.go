@@ -16,7 +16,7 @@ func TestStream_CodeInterpreterItemDoneWithoutInputStart(t *testing.T) {
 	parts := collectParts(t,
 		`{"type":"response.output_item.done","output_index":0,"item":{"type":"code_interpreter_call","id":"ci","status":"completed","container_id":"ctr","code":"print(1)","outputs":[]}}`,
 	)
-	require.Equal(t, []provider.StreamPartType{provider.PartStreamStart, provider.PartToolCall, provider.PartToolResult}, partTypes(parts))
+	require.Equal(t, []provider.StreamPartType{provider.PartStreamStart, provider.PartToolCall, provider.PartToolResult, provider.PartFinish}, partTypes(parts))
 	assert.JSONEq(t, `{"containerId":"ctr","code":"print(1)"}`, parts[1].Input)
 }
 

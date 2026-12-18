@@ -465,7 +465,7 @@ The `metadata-only-v3` customer profile SHALL attribute authorized named-catalog
 
 #### Scenario: Stock agent evidence
 
-- **WHEN** catalog Messages receives a valid Claude Code session header or catalog Chat Completions receives a valid OpenCode session header or Pi session-affinity header with the exact Pi marker
+- **WHEN** catalog Messages receives a valid Claude Code session header or catalog Chat Completions receives a valid OpenCode session header or Pi session-affinity header with the exact Pi marker, or catalog Responses receives a valid singleton `Session-Id` with the exact singleton `X-Grafana-Coding-Agent: codex` marker
 - **THEN** customer generations carry a hashed session and closed agent name, with `claude-code/subagent` only for the recognized Claude subagent class
 - **AND** missing or invalid session evidence, or competing valid OpenCode and Pi profiles on the same call, leaves a generic call-only generation
 

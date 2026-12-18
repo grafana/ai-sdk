@@ -50,13 +50,11 @@ type streamConsumer struct {
 	warnings        []provider.Warning
 	blocks          map[int]*blockState
 	finish          provider.FinishReason
-	finishKnown     bool
 	usage           *provider.Usage
 	providerMD      provider.ProviderMetadata
 	jsonRespEmitted bool
 	jsonExtractor   *jsonObjectTextExtractor
 	stopSequence    *string
-	emittedFinish   bool
 	// includeRaw mirrors CallOptions.IncludeRawChunks: when set, a PartRaw is
 	// emitted for every decoded frame before it is interpreted (matching
 	// upstream's includeRawChunks behavior).
@@ -112,6 +110,7 @@ func (m *model) runStream(ctx context.Context, body io.Reader, responseHeaders m
 		modelID:         m.modelID,
 		warnings:        warnings,
 		blocks:          make(map[int]*blockState),
+		finish:          provider.FinishReason{Unified: provider.FinishReasonInterrupted},
 		includeRaw:      includeRaw,
 		streamException: m.streamException,
 	}
@@ -130,16 +129,11 @@ func (m *model) runStream(ctx context.Context, body io.Reader, responseHeaders m
 		}
 		return err
 	})
-	if err == nil && !c.finishKnown {
-		err = fmt.Errorf("stream ended before messageStop: %w", io.ErrUnexpectedEOF)
-	}
 	switch {
-	case err == nil:
-		// Stream completed normally; emit the finish event.
-		c.emitFinish(ctx, "")
 	case ctx.Err() != nil:
-		// Context cancelled mid-stream. Channel will be closed by the
-		// caller; emit nothing extra.
+		return
+	case err == nil:
+		c.emitFinish(ctx, "")
 	case err == errStreamTerminatedByException:
 		// Exception frame already emitted a PartError and set the finish
 		// reason to error. Upstream still emits a terminal finish chunk so
@@ -225,7 +219,6 @@ func (c *streamConsumer) handleFrame(hdr frameHeader, payload []byte) error {
 		// Match upstream: an error chunk flips the finish reason to "error".
 		// The terminal finish event is still emitted by runStream.
 		c.finish = provider.FinishReason{Unified: provider.FinishReasonError}
-		c.finishKnown = true
 		if err != nil {
 			return nil
 		}
@@ -501,7 +494,6 @@ func (c *streamConsumer) handleMessageStop(payload []byte) error {
 		return fmt.Errorf("decoding messageStop: %w", err)
 	}
 	c.finish = mapFinishReason(ev.StopReason, c.jsonRespEmitted)
-	c.finishKnown = true
 	if ev.AdditionalModelResponseFields != nil && ev.AdditionalModelResponseFields.Delta != nil {
 		c.stopSequence = ev.AdditionalModelResponseFields.Delta.StopSequence
 	}
@@ -567,11 +559,6 @@ func (c *streamConsumer) handleMetadata(payload []byte) error {
 // emitFinish flushes the final finish event with the accumulated finish
 // reason, usage, and provider metadata. Called once per stream.
 func (c *streamConsumer) emitFinish(ctx context.Context, disposition provider.StreamDisposition) {
-	c.emittedFinish = true
-	if !c.finishKnown {
-		c.finish = provider.FinishReason{Unified: provider.FinishReasonOther}
-	}
-
 	// JSON-response-tool collapse augments provider metadata with the marker
 	// so consumers know the text came from the synthetic json tool. Mirrors
 	// upstream's flush: when triggered, stopSequence is always written (null

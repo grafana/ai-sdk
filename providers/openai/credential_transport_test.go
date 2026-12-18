@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -28,13 +29,27 @@ func TestNewResponses_CredentialTransport(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 			}))
 			t.Cleanup(srv.Close)
-			model := NewResponses("dummy-api-key", "gpt-4o", WithRequestOptions(option.WithBaseURL(srv.URL), option.WithMaxRetries(0)))
-			params := provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}}
-			_, err := model.DoGenerate(t.Context(), params)
-			require.ErrorContains(t, err, tc.err)
-			_, err = model.DoStream(t.Context(), params)
-			require.ErrorContains(t, err, tc.err)
-			assert.Zero(t, calls.Load())
+			opts := WithRequestOptions(option.WithBaseURL(srv.URL), option.WithMaxRetries(0))
+			dynamic, err := NewResponsesWithAPIKeyFunc("gpt-4o", func(context.Context) (string, error) {
+				return "dummy-api-key", nil
+			}, opts)
+			require.NoError(t, err)
+			for _, auth := range []struct {
+				name  string
+				model provider.LanguageModel
+			}{
+				{name: "static", model: NewResponses("dummy-api-key", "gpt-4o", opts)},
+				{name: "callback", model: dynamic},
+			} {
+				t.Run(auth.name, func(t *testing.T) {
+					params := provider.CallOptions{Prompt: []provider.Message{provider.UserText("hello")}}
+					_, err := auth.model.DoGenerate(t.Context(), params)
+					require.ErrorContains(t, err, tc.err)
+					_, err = auth.model.DoStream(t.Context(), params)
+					require.ErrorContains(t, err, tc.err)
+					assert.Zero(t, calls.Load())
+				})
+			}
 		})
 	}
 }

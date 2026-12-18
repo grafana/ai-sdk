@@ -16,7 +16,7 @@ func consumeStream(ctx context.Context, items <-chan responseStreamItem, buffere
 	go func() {
 		defer close(parts)
 		defer streamrecover.Recover(func() { parts <- streamrecover.Part() })
-		consumeStreamParts(items, buffered, parts, warnings, br, requestBody, response, generateID, providerName)
+		consumeStreamParts(ctx, items, buffered, parts, warnings, br, requestBody, response, generateID, providerName)
 	}()
 	for {
 		select {
@@ -50,7 +50,7 @@ func consumeStream(ctx context.Context, items <-chan responseStreamItem, buffere
 	}
 }
 
-func consumeStreamParts(items <-chan responseStreamItem, buffered []responseStreamItem, ch chan<- provider.StreamPart, warnings []provider.Warning, br buildResult, requestBody responses.ResponseNewParams, response *http.Response, generateID func() string, providerName string) {
+func consumeStreamParts(ctx context.Context, items <-chan responseStreamItem, buffered []responseStreamItem, ch chan<- provider.StreamPart, warnings []provider.Warning, br buildResult, requestBody responses.ResponseNewParams, response *http.Response, generateID func() string, providerName string) {
 	adapter := newStreamAdapter(warnings, br, requestBody, response, generateID, providerName)
 
 	adapter.startEmitted = true
@@ -103,7 +103,9 @@ func consumeStreamParts(items <-chan responseStreamItem, buffered []responseStre
 			return
 		}
 	}
-	adapter.flush(ch)
+	if ctx.Err() == nil {
+		adapter.flush(ch)
+	}
 }
 
 func drainProviderStreamParts(parts <-chan provider.StreamPart) {

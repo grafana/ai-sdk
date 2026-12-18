@@ -188,6 +188,7 @@ func TestStream_LogprobsTerminalFinishPaths(t *testing.T) {
 		ch := make(chan provider.StreamPart, 16)
 		event := unmarshalEvent(t, delta)
 		consumeStreamParts(
+			t.Context(),
 			items,
 			[]responseStreamItem{{event: &event}},
 			ch,
@@ -429,9 +430,10 @@ func TestStream_FunctionCall(t *testing.T) {
 		provider.PartToolInputDelta,
 		provider.PartToolInputEnd,
 		provider.PartToolCall,
+		provider.PartFinish,
 	}, partTypes(parts))
 
-	call := parts[len(parts)-1]
+	call := parts[5]
 	assert.Equal(t, "call_1", call.ToolCallID)
 	assert.Equal(t, "getWeather", call.ToolName)
 	assert.Equal(t, `{"city":"SF"}`, call.Input)
@@ -472,7 +474,7 @@ func TestStream_ComputerCallPrefersExplicitActions(t *testing.T) {
 		`{"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"computer_call","id":"item_1","call_id":"call_1","status":"completed","actions":[],"action":{"type":"screenshot"},"pending_safety_checks":[]}}`,
 	)
 
-	require.Len(t, parts, 5)
+	require.Len(t, parts, 6)
 	assert.JSONEq(t, `{"actions":[],"pendingSafetyChecks":[],"status":"completed"}`, string(parts[4].Input))
 }
 
@@ -483,7 +485,7 @@ func TestStream_ComputerCallFallsBackFromNullActions(t *testing.T) {
 		`{"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"computer_call","id":"item_1","call_id":"call_1","status":"completed","actions":null,"action":{"type":"screenshot"},"pending_safety_checks":[]}}`,
 	)
 
-	require.Len(t, parts, 5)
+	require.Len(t, parts, 6)
 	assert.JSONEq(t, `{"actions":[{"type":"screenshot"}],"pendingSafetyChecks":[],"status":"completed"}`, string(parts[4].Input))
 }
 
@@ -499,6 +501,7 @@ func TestStream_LegacyComputerCall(t *testing.T) {
 		provider.PartToolInputEnd,
 		provider.PartToolCall,
 		provider.PartToolResult,
+		provider.PartFinish,
 	}, partTypes(parts))
 	assert.Equal(t, "computer", parts[1].ToolName)
 	assert.False(t, parts[1].ProviderExecuted)
@@ -601,7 +604,7 @@ func TestStream_Compaction(t *testing.T) {
 		`{"type":"response.output_item.done","sequence_number":1,"output_index":0,"item":{"type":"compaction","id":"cmp_1","encrypted_content":"ENC"}}`,
 	)
 
-	require.Len(t, parts, 2)
+	require.Len(t, parts, 3)
 	assert.Equal(t, provider.PartCustom, parts[1].Type)
 	assert.Equal(t, "openai.compaction", parts[1].Kind)
 	assert.JSONEq(t, `{"type":"compaction","itemId":"cmp_1","encryptedContent":"ENC"}`, string(parts[1].ProviderMetadata["openai"]))
@@ -644,15 +647,53 @@ func TestStream_MCPCallResultFieldPresence(t *testing.T) {
 }
 
 func TestStream_MCPCallResultConversionError(t *testing.T) {
-	parts := collectParts(t,
-		`{"type":"response.output_item.done","sequence_number":1,"output_index":0,"item":{"type":"mcp_call","id":"mcp_1","name":"do_thing","server_label":"srv","arguments":"{}","error":[]}}`,
-	)
-
-	require.Len(t, parts, 2)
-	assert.Equal(t, provider.PartStreamStart, parts[0].Type)
-	assert.Equal(t, provider.PartError, parts[1].Type)
-	require.NotNil(t, parts[1].APICallError)
-	assert.Contains(t, parts[1].APICallError.Message, "openai: decoding mcp call error")
+	const malformed = `{"type":"response.output_item.done","sequence_number":1,"output_index":1,"item":{"type":"mcp_call","id":"mcp_1","name":"do_thing","server_label":"srv","arguments":"{}","error":[]}}`
+	for _, tc := range []struct {
+		name       string
+		terminal   string
+		wantFinish provider.UnifiedFinishReason
+	}{
+		{name: "EOF"},
+		{
+			name:       "completion",
+			terminal:   `{"type":"response.completed","response":{"id":"resp_1","status":"completed"}}`,
+			wantFinish: provider.FinishReasonStop,
+		},
+		{
+			name:       "provider failure",
+			terminal:   `{"type":"response.failed","response":{"id":"resp_1","status":"failed","error":{"code":"insufficient_quota","message":"Quota exhausted"}}}`,
+			wantFinish: provider.FinishReasonError,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := []string{
+				`{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}`,
+				`{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"delta":"partial"}`,
+				malformed,
+			}
+			wantParts := []provider.StreamPartType{provider.PartStreamStart, provider.PartTextStart, provider.PartTextDelta, provider.PartError}
+			if tc.terminal != "" {
+				events = append(events, tc.terminal)
+				if tc.wantFinish == provider.FinishReasonError {
+					wantParts = append(wantParts, provider.PartError)
+				}
+				wantParts = append(wantParts, provider.PartFinish)
+			}
+			parts := collectParts(t, events...)
+			require.Equal(t, wantParts, partTypes(parts))
+			require.NotNil(t, parts[3].APICallError)
+			assert.Contains(t, parts[3].APICallError.Message, "openai: decoding mcp call error")
+			if tc.terminal != "" {
+				require.NotNil(t, parts[len(parts)-1].FinishReason)
+				assert.Equal(t, tc.wantFinish, parts[len(parts)-1].FinishReason.Unified)
+			}
+			if tc.wantFinish == provider.FinishReasonError {
+				require.NotNil(t, parts[4].APICallError)
+				assert.Equal(t, "Quota exhausted", parts[4].APICallError.Message)
+				assert.False(t, parts[4].APICallError.IsRetryable)
+			}
+		})
+	}
 }
 
 func TestStream_MCPCallUsesApprovalToolCallID(t *testing.T) {
@@ -788,6 +829,7 @@ func TestStream_CodeInterpreterCodeDoneEmitsToolCallBeforeResult(t *testing.T) {
 		provider.PartToolInputEnd,
 		provider.PartToolCall,
 		provider.PartToolResult,
+		provider.PartFinish,
 	}, partTypes(parts))
 	assert.Equal(t, ` <\n`, parts[3].Delta)
 	assert.JSONEq(t, `{"code":" <\n","containerId":"ctr_1"}`, parts[6].Input)
@@ -798,7 +840,7 @@ func TestStream_ImageGenerationPartialImage(t *testing.T) {
 		`{"type":"response.image_generation_call.partial_image","sequence_number":1,"output_index":0,"item_id":"ig_1","partial_image_b64":"BASE64","partial_image_index":0}`,
 	)
 
-	require.Len(t, parts, 2)
+	require.Len(t, parts, 3)
 	part := parts[1]
 	assert.Equal(t, provider.PartToolResult, part.Type)
 	assert.Equal(t, "ig_1", part.ToolCallID)
@@ -871,8 +913,7 @@ func TestStream_UnknownEventIgnored(t *testing.T) {
 	parts := collectParts(t,
 		`{"type":"response.audio.delta","sequence_number":1,"delta":"x"}`,
 	)
-	// Only the stream-start is emitted; the unknown event produces nothing.
-	assert.Equal(t, []provider.StreamPartType{provider.PartStreamStart}, partTypes(parts))
+	assert.Equal(t, []provider.StreamPartType{provider.PartStreamStart, provider.PartFinish}, partTypes(parts))
 }
 
 func TestStream_ReasoningSummary(t *testing.T) {
@@ -886,6 +927,7 @@ func TestStream_ReasoningSummary(t *testing.T) {
 		provider.PartReasoningStart,
 		provider.PartReasoningDelta,
 		provider.PartReasoningEnd,
+		provider.PartFinish,
 	}, partTypes(parts))
 	assert.Equal(t, "rs_1:0", parts[1].ID)
 	assert.Equal(t, "rs_1:0", parts[2].ID)
@@ -945,7 +987,7 @@ func TestStream_OrphanReasoningLifecycleEventsAreIgnored(t *testing.T) {
 		`{"type":"response.output_item.done","sequence_number":3,"output_index":0,"item":{"type":"reasoning","id":"rs_orphan","summary":[{"type":"summary_text","text":"orphan"}],"encrypted_content":null}}`,
 	)
 
-	assert.Equal(t, []provider.StreamPartType{provider.PartStreamStart}, partTypes(parts))
+	assert.Equal(t, []provider.StreamPartType{provider.PartStreamStart, provider.PartFinish}, partTypes(parts))
 }
 
 func TestStream_ReasoningSummaryPartsFollowStoreSemantics(t *testing.T) {
@@ -975,8 +1017,10 @@ func TestStream_ReasoningSummaryPartsFollowStoreSemantics(t *testing.T) {
 	require.NoError(t, json.Unmarshal(parts[3].ProviderMetadata["openai"], &priorMeta))
 	assert.NotContains(t, priorMeta, "reasoningEncryptedContent")
 
+	terminal := parts[len(parts)-2]
+	require.Equal(t, provider.PartReasoningEnd, terminal.Type)
 	var terminalMeta map[string]any
-	require.NoError(t, json.Unmarshal(parts[len(parts)-1].ProviderMetadata["openai"], &terminalMeta))
+	require.NoError(t, json.Unmarshal(terminal.ProviderMetadata["openai"], &terminalMeta))
 	assert.Equal(t, "enc", terminalMeta["reasoningEncryptedContent"])
 }
 
@@ -1029,7 +1073,7 @@ func TestStream_ReasoningEndUsesTerminalEncryptedContent(t *testing.T) {
 		`{"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":null}}`,
 	)
 
-	require.Len(t, parts, 3)
+	require.Len(t, parts, 4)
 	assert.Equal(t, provider.PartReasoningEnd, parts[2].Type)
 	var metadata map[string]any
 	require.NoError(t, json.Unmarshal(parts[2].ProviderMetadata["openai"], &metadata))
