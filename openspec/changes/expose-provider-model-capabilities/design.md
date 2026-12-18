@@ -41,7 +41,7 @@ type ModelCapabilitiesResult struct {
 
 type EndpointCapabilities struct {
     Operation       ModelOperation
-    Capabilities    ModelCapabilities
+    Capabilities    OperationCapabilities
     ProviderOptions map[string]ModelProviderOption
 }
 
@@ -51,7 +51,7 @@ type ModelProviderOption struct {
 }
 ```
 
-`ModelEndpoint` and `ModelOperation` are distinct named string types with constants preserving the upstream spellings (such as `EndpointMessages`, `EndpointLive`, `OperationLanguage`, and `OperationRealtime`). `ModelCapabilities` is a sealed interface with concrete value structs for the published operations: `LanguageCapabilities`, `EmbeddingCapabilities`, `ImageCapabilities`, `TranscriptionCapabilities`, `SpeechTranslationCapabilities`, `SpeechCapabilities`, `DecisionCapabilities`, and `RealtimeCapabilities`. A caller can select an endpoint by name and use a type switch on its capability value. Do not add types for operations absent from these public results just to mirror the full TypeScript contract.
+`ModelEndpoint` and `ModelOperation` are distinct named string types with constants preserving the upstream spellings (such as `EndpointMessages`, `EndpointLive`, `OperationLanguage`, and `OperationRealtime`). `OperationCapabilities` is a sealed interface with concrete value structs for the published operations: `LanguageCapabilities`, `EmbeddingCapabilities`, `ImageCapabilities`, `TranscriptionCapabilities`, `SpeechTranslationCapabilities`, `SpeechCapabilities`, `DecisionCapabilities`, and `RealtimeCapabilities`. A caller can select an endpoint by name and use a type switch on its capability value. Do not add types for operations absent from these public results just to mirror the full TypeScript contract.
 
 The language type has typed `Inputs`, `ObjectGeneration`, `Tools`, `Reasoning`, and `Sampling` sections. Optional fields capture the actual public extensions: Anthropic adds fields such as `Tools.ComputerUse`, `Reasoning.BetweenTools`, `Sampling.TopK`, `StructuredOutput.Native`, and `Compaction`; OpenAI adds fields such as `Tools.WithReasoning`, `ServiceTiers`, and `PromptCache`, with `Tools.Async`, `Tools.VideoRead`, and `ConfigurationUpdates` only on Responses. For example, `Tools.VideoRead` uses `*bool` so that `nil` on Chat differs from an explicit `false` on Responses. For image sizes, expose a typed value with a preset list or a description; preserve a missing numeric limit separately from zero. A nil effort slice means undeclared, not an explicitly empty list. Preserve order where the source returns arrays and provider option names exactly as keyed upstream.
 

@@ -71,6 +71,18 @@ describe("candidate-source workflow gates", () => {
     assert.equal(shape.env?.AI_SDK_UPSTREAM_ROOT, undefined);
   });
 
+  it("requires public catalog parity against the fetched pin", () => {
+    const jobSteps = steps("parity-baseline");
+    const source = jobSteps.find(step => step.run?.includes("catalogBaseline().commit"));
+    const check = jobSteps.find(step => step.run === "mise run parity-model-capabilities");
+    assert.ok(source && check);
+    assert.match(source.run!, /git .*fetch .*"\$catalog_commit"/);
+    assert.ok(jobSteps.indexOf(source) < jobSteps.indexOf(check));
+    assert.equal(check.env?.AI_SDK_UPSTREAM_ROOT, "${{ runner.temp }}/vercel-ai");
+    assert.equal(check.if, source.if);
+    assert.notEqual(check["continue-on-error"], true);
+  });
+
   it("keeps command coverage required and repeats it only for retained plugin packages", () => {
     const integration = steps("integration-test").find((step) => step.run === "mise run test-integration");
     assert.ok(integration);

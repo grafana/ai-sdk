@@ -38,6 +38,7 @@ Other records have their own homes:
 | ProviderWire request projection | Provider contract | automated | `ai-gateway/test/providerwire-v4` (`mise run test-providerwire-v4`) |
 | Provider stream parts | Provider implementation | automated | `expected-parts.jsonl` for streaming `recorded/` and `upstream/` cases, `testdata/anthropic-*` |
 | Unary provider results | Provider implementation | mixed | `<provider>/upstream/*/expected-generate.json`, `testdata/anthropic-unary/` |
+| Anthropic and OpenAI public model capabilities | Provider implementation | automated | `mise run parity-model-capabilities`: every published ID and unlisted-ID probes against the pinned public npm lookups; not live model or Go adapter support |
 | Provider adapters | Provider implementation | mixed | `<provider>/recorded/`, `<provider>/upstream/`, `testdata/anthropic-prompt-conversion`, provider module tests |
 | OpenAI-compatible multipart tool results | Provider implementation | mixed | Pinned unary and streaming request snapshots in `testdata/openai-compatible-tool-results/`; no live acceptance |
 | Bedrock Mantle Responses | Provider implementation | mixed | `providers/bedrock/mantle` request tests |

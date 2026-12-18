@@ -4,7 +4,7 @@
 
 ### Requirement: Public per-model catalog lookup
 
-The Anthropic and OpenAI packages SHALL each expose a synchronous lookup by exact model ID. A match SHALL return the provider name, the queried model ID, and each endpoint's operation and public capabilities, matching the registered upstream provider lookup. Lookup SHALL require no model instance, credentials, or network access.
+The Anthropic and OpenAI packages SHALL each expose a synchronous lookup by exact model ID. A match SHALL return the provider name, the queried model ID, and each endpoint's operation and typed public `OperationCapabilities`, matching the registered upstream provider lookup. Lookup SHALL require no model instance, credentials, or network access.
 
 #### Scenario: Public Claude catalog entry
 
