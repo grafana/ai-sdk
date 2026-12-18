@@ -32,17 +32,19 @@ export interface InboundRow extends Identity {
 }
 
 export const inboundGoPrerequisiteTimeoutMs = 180_000;
+const inboundHostBuildTimeoutMs = 300_000;
+const concurrentInboundBuildTimeoutMs = 600_000;
 
-export function buildInboundGoDriver(gateway: string, file: string, signal: AbortSignal, responses = false) {
+export function buildInboundGoDriver(gateway: string, file: string, signal: AbortSignal, responses = false, timeout = inboundGoPrerequisiteTimeoutMs) {
   const tags = responses ? [] : ["-tags=conformance_legacy"];
   return command("go", ["build", "-mod=readonly", ...tags, "-o", file, "./test/conformance-driver"], {
-    cwd: gateway, signal, timeout: inboundGoPrerequisiteTimeoutMs,
+    cwd: gateway, signal, timeout,
   });
 }
 
-function buildInboundHost(gateway: string, binaries: string, signal: AbortSignal, responses = false) {
+function buildInboundHost(gateway: string, binaries: string, signal: AbortSignal, responses = false, timeout = inboundHostBuildTimeoutMs) {
   return command("bash", ["scripts/build-command-contract.sh", binaries, ...(responses ? ["--replay-tls"] : [])], {
-    cwd: gateway, signal, timeout: 300_000,
+    cwd: gateway, signal, timeout,
   });
 }
 
@@ -364,6 +366,6 @@ if (import.meta.main) {
   const gateway = resolve(import.meta.dirname, "../../../ai-gateway");
   const controller = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => controller.abort(new Error(signal)));
-  await buildInboundHost(gateway, binaries, controller.signal);
-  await buildInboundGoDriver(gateway, join(binaries, "sdk-driver"), controller.signal);
+  await buildInboundHost(gateway, binaries, controller.signal, false, concurrentInboundBuildTimeoutMs);
+  await buildInboundGoDriver(gateway, join(binaries, "sdk-driver"), controller.signal, false, concurrentInboundBuildTimeoutMs);
 }
