@@ -54,9 +54,10 @@ Set request-scoped headers with `aisdk.WithHeaders`. Headers configured through
 `openai.WithRequestOptions` apply to every request; a per-call header overrides
 a configured header with the same name.
 
-Ordinary native calls retain final outbound JSON and HTTP response headers for
-diagnostics. Raw streaming events are opt-in and precede their normalized
-content or errors. Calls with recognized code interpreter or Secure MCP
+Ordinary provider-level results retain final outbound JSON and HTTP response
+headers for diagnostics. Core step results omit request bodies by default; see
+[how to opt in](../guides/agent-loops.md#inspect-a-steps-model-request).
+Raw streaming events are opt-in and precede their normalized content or errors. Calls with recognized code interpreter or Secure MCP
 credentials omit raw captures even when requested and restrict diagnostic
 headers to safe retry hints. Treat ordinary captures as sensitive; they are not
 automatically projected into frontend UI streams or the Gateway's public transport.

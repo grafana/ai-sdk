@@ -15,6 +15,7 @@ Recorded steps retain full provider request bodies even when callers only need g
 ### Modified Capabilities
 
 - `stream-text-lifecycle`: Define request retention for step starts and collected results, including their GenerateText and Agent projections.
+- `sdk-provider-transport-context`: Make native request bodies opt-in on core steps without changing adapter capture or response headers.
 
 ## Impact
 
