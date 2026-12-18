@@ -199,19 +199,39 @@ func TestAnthropicModel_HardenedErrorReadFailureFallback(t *testing.T) {
 }
 
 func TestAnthropicModel_HardenedTimeoutAndUnboundedStream(t *testing.T) {
-	t.Run("response-header timeout", func(t *testing.T) {
-		release := make(chan struct{})
+	t.Run("stream header timeout allows fallback within deadline", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
-			select {
-			case <-request.Context().Done():
-			case <-release:
-			}
+			_, _ = io.Copy(io.Discard, request.Body)
+			<-request.Context().Done()
 		}))
-		model := hardenedTestModel(t, server, 1024, 50*time.Millisecond, "anthropic")
-		_, err := model.DoGenerate(context.Background(), modelTestOptions())
-		require.Error(t, err)
-		close(release)
-		server.Close()
+		t.Cleanup(server.Close)
+		primary := hardenedTestModel(t, server, 1024, 50*time.Millisecond, "anthropic")
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		deadline, _ := ctx.Deadline()
+		backup := &observabilityTestModel{stream: func(ctx context.Context, _ provider.CallOptions) (*provider.StreamResult, error) {
+			got, _ := ctx.Deadline()
+			assert.Equal(t, deadline, got)
+			assert.NoError(t, ctx.Err())
+			return fallbackParts(provider.StreamPart{Type: provider.PartTextDelta, Delta: "backup"}), nil
+		}}
+		chain, err := composeCandidates([]provider.LanguageModel{primary, backup}, []config.Primary{{Model: "primary"}, {Model: "backup"}}, nil)
+		require.NoError(t, err)
+		var attempts []fallback.Attempt
+		ctx = fallback.WithAttemptObserver(ctx, func(_ context.Context, attempt fallback.Attempt) {
+			attempts = append(attempts, attempt)
+		})
+		result, err := chain.DoStream(ctx, modelTestOptions())
+		require.NoError(t, err)
+		var text string
+		for part := range result.Stream {
+			text += part.Delta
+		}
+		assert.Equal(t, "backup", text)
+		require.Len(t, attempts, 2)
+		assert.True(t, attempts[0].WillFallback)
+		assert.ErrorContains(t, attempts[0].Err, "timeout awaiting response headers")
+		assert.Equal(t, execution.CategoryTimeout, execution.ClassifyProvider(attempts[0].Err))
 	})
 
 	t.Run("stream above the response bound", func(t *testing.T) {

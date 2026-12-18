@@ -45,7 +45,7 @@ func newCodingAgentIssuer(mode gatewayauth.AccessMode, env config.LookupEnv, log
 }
 
 func newCodingAgentKeys(issuer codingagentkeys.Issuer, logger *slog.Logger) http.Handler {
-	return codingAgentKeysHandler{keys: codingagentkeys.New(issuer, manifestdata.LocalManifest().ManifestData.Group, PluginID, logger)}
+	return codingAgentKeysHandler{keys: codingagentkeys.New(issuer, manifestdata.LocalManifest().ManifestData.Group, PluginID, logger), logger: logger}
 }
 
 func codingAgentKeyRoutes(handler http.Handler) []route {
@@ -57,7 +57,10 @@ func codingAgentKeyRoutes(handler http.Handler) []route {
 	}
 }
 
-type codingAgentKeysHandler struct{ keys *codingagentkeys.Service }
+type codingAgentKeysHandler struct {
+	keys   *codingagentkeys.Service
+	logger *slog.Logger
+}
 
 func (h codingAgentKeysHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -68,9 +71,11 @@ func (h codingAgentKeysHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 	uid := info.GetIdentifier()
+	var operation string
 	var err error
 	switch r.Method {
 	case http.MethodGet:
+		operation = "view"
 		var key *codingagentkeys.Key
 		key, err = h.keys.View(ctx, caller.Namespace, uid)
 		if err == nil {
@@ -79,6 +84,7 @@ func (h codingAgentKeysHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 			}{key})
 		}
 	case http.MethodPost:
+		operation = "create"
 		var token string
 		token, err = h.keys.Create(ctx, caller.Namespace, uid)
 		if err == nil {
@@ -87,13 +93,26 @@ func (h codingAgentKeysHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 			}{token})
 		}
 	case http.MethodDelete:
+		operation = "revoke"
 		err = h.keys.Revoke(ctx, caller.Namespace, uid)
 		if err == nil {
 			w.WriteHeader(http.StatusNoContent)
 		}
 	}
 	if err != nil {
-		writeCodingAgentKeyError(w, err)
+		status := writeCodingAgentKeyError(w, err)
+		step, upstreamStatus := codingagentkeys.FailureDetails(err)
+		attrs := []slog.Attr{
+			slog.String("actor", "user:"+uid),
+			slog.String("namespace", caller.Namespace),
+			slog.String("operation", operation),
+			slog.String("step", step),
+			slog.Int("response_status", status),
+		}
+		if upstreamStatus != 0 {
+			attrs = append(attrs, slog.Int("upstream_status", upstreamStatus))
+		}
+		h.logger.LogAttrs(ctx, slog.LevelWarn, "coding agent key operation failed", attrs...)
 	}
 }
 
@@ -107,7 +126,7 @@ func (codingAgentKeyErrors) WriteHostError(w http.ResponseWriter, category host.
 	writeCodingAgentKeyError(w, nil)
 }
 
-func writeCodingAgentKeyError(w http.ResponseWriter, err error) {
+func writeCodingAgentKeyError(w http.ResponseWriter, err error) int {
 	status, code, message := http.StatusBadGateway, "grafana_error", "Grafana could not manage the coding-agent key"
 	switch {
 	case errors.Is(err, codingagentkeys.ErrPermissionDenied):
@@ -121,6 +140,7 @@ func writeCodingAgentKeyError(w http.ResponseWriter, err error) {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	}{code, message})
+	return status
 }
 
 func writeCodingAgentKeyJSON(w http.ResponseWriter, status int, body any) {
