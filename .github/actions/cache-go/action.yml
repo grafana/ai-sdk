@@ -2,11 +2,14 @@ name: Restore Go caches
 description: Restore shared Go modules and compatible compiled build results
 inputs:
   build-flavor:
-    description: Compatible Go build workload (native, race, or plugin)
+    description: Compatible Go build workload
     default: native
   build-shard:
     description: Optional independent writer within the build workload
     default: ""
+  seed-flavor:
+    description: Compatible earlier workload used only when the primary seed is absent
+    default: ''
 outputs:
   module-key:
     description: Exact Go module cache key
@@ -40,6 +43,7 @@ runs:
         MODULE_INPUTS: ${{ hashFiles('**/go.mod', '**/go.sum') }}
         BUILD_FLAVOR: ${{ inputs.build-flavor }}
         BUILD_SHARD: ${{ inputs.build-shard }}
+        SEED_FLAVOR: ${{ inputs.seed-flavor }}
       run: |
         : "${MODULE_INPUTS:?missing Go manifest hash}"
         scope="$RUNNER_SCOPE-$(go env GOVERSION)"
@@ -54,6 +58,9 @@ runs:
           echo "build-fallback=$build_fallback" >> "$GITHUB_OUTPUT"
         fi
         echo "build-key=$build_prefix$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+        if [[ -n "$SEED_FLAVOR" ]]; then
+          echo "seed-prefix=$scope-${ImageOS:-local}-build-v3-$SEED_FLAVOR-" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Restore Go modules
       id: modules
@@ -71,3 +78,4 @@ runs:
         restore-keys: |
           ${{ steps.paths.outputs.build-prefix }}
           ${{ steps.paths.outputs.build-fallback }}
+          ${{ steps.paths.outputs.seed-prefix }}

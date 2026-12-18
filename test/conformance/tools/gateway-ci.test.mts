@@ -13,7 +13,7 @@ test("the Vertex replay command must fail without the required test witness", ()
   assert.match(task ?? "", /GATEWAY_REQUIRE_VERTEX_WITNESS=1/);
 });
 
-for (const timeout of [true, false]) test(timeout ? "a timed-out replay build does not discard command builds"
+for (const timeout of [true, false]) test(timeout ? "a canceled replay build does not discard command builds"
   : "a failed ProviderWire build does not discard the independent Vertex build", () => {
   const scratch = mkdtempSync(join(tmpdir(), "gateway-ci-timeout-"));
   try {
@@ -25,7 +25,9 @@ if (args[0] === 'list') {
   const root = ${JSON.stringify(repository)};
   console.log(JSON.stringify({ Dir: args.at(-1).endsWith('/grafana') ? root + '/providers/grafana' : root }));
 } else if (${timeout} && args.includes('-race')) {
-  fs.writeFileSync(${JSON.stringify(marker)}, String(process.pid));
+  const marker = ${JSON.stringify(marker)};
+  fs.writeFileSync(marker + '.tmp', String(process.pid));
+  fs.renameSync(marker + '.tmp', marker);
   setInterval(() => {}, 60_000);
 } else if (${!timeout} && args.includes('./cmd/gateway-client')) {
   process.exit(23);
@@ -34,9 +36,22 @@ if (args[0] === 'list') {
 }
 `, { mode: 0o700 });
     const output = join(scratch, "bundle");
-    const build = `import { buildGatewayCI } from './gateway-ci-build.mts';\nawait buildGatewayCI(${JSON.stringify(output)}, new AbortController().signal, 3_000);`;
+    const build = `
+import { buildGatewayCI } from './gateway-ci-build.mts';
+import { watch } from 'node:fs';
+const replay = new AbortController();
+const other = new AbortController();
+const watchReplay = watch(${JSON.stringify(scratch)}, (_event, name) => {
+  if (name === 'stuck-go') replay.abort();
+});
+try {
+  await buildGatewayCI(${JSON.stringify(output)}, other.signal, name => name === 'replay' ? replay.signal : other.signal);
+} finally {
+  watchReplay.close();
+}
+`;
     const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", build], {
-      cwd: import.meta.dirname, env: { ...process.env, PATH: `${scratch}:${process.env.PATH}` }, timeout: 15_000, encoding: "utf8",
+      cwd: import.meta.dirname, env: { ...process.env, PATH: `${scratch}:${process.env.PATH}` }, timeout: 90_000, encoding: "utf8",
     });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);

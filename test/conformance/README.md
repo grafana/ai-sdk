@@ -295,8 +295,9 @@ contract decision defines an equivalence. Intentional metadata or privacy
 differences are not normalized away by the harness.
 
 CI starts direct conformance and the offline Gateway harness independently of
-the package build. The early build publishes a digest-verified archive shared
-by the replay shards, Vertex test, and plugin test job. Packaged replay uses
+the build jobs. Independent jobs publish digest-verified package and test-helper
+archives. The replay shards consume both, Vertex consumes only the test helpers,
+and the plugin end-to-end tests consume only the package. Packaged replay uses
 the same pinned Grafana image as the plugin end-to-end tests. The existing
 required `conformance-test` check requires all source checks and reconciled
 shard reports; it is not a prerequisite of plugin package validation or

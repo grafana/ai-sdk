@@ -16,13 +16,17 @@ async function measure(work: () => Promise<unknown>) {
   return performance.now() - start;
 }
 
-export async function buildGatewayCI(output: string, signal: AbortSignal, timeout = helperTimeout) {
+export async function buildGatewayCI(output: string, signal: AbortSignal, deadline = (_name: string) => AbortSignal.timeout(helperTimeout)) {
   mkdirSync(output);
   const binaries = join(output, "binaries");
   mkdirSync(binaries);
   const timings: Record<string, { pluginHostBuildMs: number; goDriverBuildMs: number }> = {};
-  const go = (signal: AbortSignal, cwd: string, directory: string, name: string, pkg: string, ...flags: string[]) =>
-    command("go", ["build", "-mod=readonly", ...flags, "-o", join(directory, name), pkg], { cwd, signal, timeout: buildTimeout });
+  async function go(signal: AbortSignal, cwd: string, directory: string, name: string, pkg: string, ...flags: string[]) {
+    const elapsed = await measure(() => command("go", ["build", "-mod=readonly", ...flags, "-o", join(directory, name), pkg], {
+      cwd, signal, timeout: buildTimeout,
+    }));
+    console.log(`Built ${name} ${flags.join(" ")} in ${Math.round(elapsed / 1000)}s`);
+  }
 
   async function inbound(scope: AbortSignal) {
     const { buildInboundGoDriver } = await import("./gateway-inbound.mts");
@@ -52,7 +56,7 @@ export async function buildGatewayCI(output: string, signal: AbortSignal, timeou
   }
 
   async function prepare(name: string, work: (scope: AbortSignal) => Promise<void>) {
-    const scope = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+    const scope = AbortSignal.any([signal, deadline(name)]);
     try {
       await work(scope);
       scope.throwIfAborted();
