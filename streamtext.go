@@ -1062,7 +1062,7 @@ func (r *StreamTextResult) processStep(
 	activeReasoning := make(map[string]*activeReasoningBlock)
 	var completed bool
 	var hasOutput bool
-	var pendingError, nativeFailure, fatalError error
+	var pendingError, nativeFailure, fatalError, lockedFailure error
 	var pendingErrorAtFinish, sourceClosed bool
 	withholdToolParts := cfg.toolChoice.Type == provider.ToolChoiceNone
 	var sawWithheldToolCall bool
@@ -1539,8 +1539,11 @@ loop:
 			if ctx.Err() != nil {
 				break loop
 			}
-			if fatalError == nil && nativeFailure == nil && !pendingErrorAtFinish {
-				return step, stepStreamOutcome{hasOutput: hasOutput}, processingErr
+			if lockedFailure == nil && fatalError == nil && nativeFailure == nil {
+				if !pendingErrorAtFinish {
+					return step, stepStreamOutcome{hasOutput: hasOutput}, processingErr
+				}
+				lockedFailure = pendingError
 			}
 			r.reportStreamError(cfg, processingErr)
 		}
@@ -1580,8 +1583,8 @@ loop:
 	if partialCompleted {
 		step.FinishReason = provider.FinishReason{Unified: provider.FinishReasonOther}
 	}
-	failure := cmp.Or(fatalError, nativeFailure, pendingError)
-	confirmedFailure := fatalError != nil || nativeFailure != nil || pendingErrorAtFinish || (sourceClosed && pendingError != nil)
+	failure := cmp.Or(lockedFailure, fatalError, nativeFailure, pendingError)
+	confirmedFailure := lockedFailure != nil || fatalError != nil || nativeFailure != nil || pendingErrorAtFinish || (sourceClosed && pendingError != nil)
 	if completed && failure == nil && ctx.Err() == nil {
 		switch {
 		case sawWithheldToolCall:

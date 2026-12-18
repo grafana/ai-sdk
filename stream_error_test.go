@@ -205,24 +205,44 @@ func TestStreamError_FatalPrecedesLaterToolResultConversionFailure(t *testing.T)
 func TestStreamError_UnrecoveredFinishPrecedesLaterFileFailure(t *testing.T) {
 	failure := provider.NewAPICallError(provider.APICallErrorOptions{Message: "confirmed stream failure"})
 	for _, tc := range []struct {
-		name   string
-		filter bool
+		name             string
+		filter           bool
+		recoveringFinish bool
 	}{
 		{name: "without transform"},
 		{name: "with filtered file error", filter: true},
+		{name: "cleanup stop does not recover after part failure", recoveringFinish: true},
+		{name: "cleanup stop does not recover after filtered part failure", filter: true, recoveringFinish: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			finish := provider.FinishReason{Unified: provider.FinishReasonError, Raw: "error"}
-			model := streamErrorModel(
-				provider.StreamPart{Type: provider.PartTextStart, ID: "text"},
-				provider.StreamPart{Type: provider.PartTextDelta, ID: "text", Delta: "partial"},
-				provider.StreamPart{Type: provider.PartTextEnd, ID: "text"},
-				provider.StreamPart{Type: provider.PartError, APICallError: failure},
-				provider.StreamPart{Type: provider.PartFinish, FinishReason: &finish, Usage: &provider.Usage{InputTokens: provider.InputTokenUsage{Total: new(5)}}},
-				provider.StreamPart{Type: provider.PartFile, MediaType: "image/png", Data: &provider.StreamFileData{Type: provider.StreamFileDataTypeURL}},
-			)
+			parts := []provider.StreamPart{
+				{Type: provider.PartTextStart, ID: "text"},
+				{Type: provider.PartTextDelta, ID: "text", Delta: "partial"},
+				{Type: provider.PartTextEnd, ID: "text"},
+				{Type: provider.PartError, APICallError: failure},
+				{Type: provider.PartFinish, FinishReason: &finish, Usage: &provider.Usage{InputTokens: provider.InputTokenUsage{Total: new(5)}}},
+				{Type: provider.PartFile, MediaType: "image/png", Data: &provider.StreamFileData{Type: provider.StreamFileDataTypeURL}},
+			}
+			wantFinish := finish
+			if tc.recoveringFinish {
+				wantFinish = provider.FinishReason{Unified: provider.FinishReasonStop}
+				parts = append(parts,
+					provider.StreamPart{Type: provider.PartToolCall, ToolCallID: "call", ToolName: "lookup", Input: `{}`},
+					provider.StreamPart{Type: provider.PartFinish, FinishReason: &wantFinish},
+				)
+			}
+			model := streamErrorModel(parts...)
 			var events, callbacks []error
-			opts := []StreamOption{WithModelMessages(provider.UserText("hi")), OnError(func(err error) { callbacks = append(callbacks, err) })}
+			var executions int
+			opts := []StreamOption{WithModelMessages(provider.UserText("hi")), OnError(func(err error) { callbacks = append(callbacks, err) }),
+				WithStopWhen(StepCountIs(2)), WithTools(ToolSet{"lookup": {
+					Execute: func(context.Context, json.RawMessage, ToolExecutionOptions) (json.RawMessage, error) {
+						executions++
+						return json.RawMessage(`null`), nil
+					},
+				}}),
+			}
 			if tc.filter {
 				opts = append(opts, WithStreamTransforms(func(StreamTextTransformOptions) StreamTextTransformer {
 					return StreamTextTransformer{Transform: func(_ context.Context, part TextStreamPart, emit func(TextStreamPart)) error {
@@ -240,6 +260,8 @@ func TestStreamError_UnrecoveredFinishPrecedesLaterFileFailure(t *testing.T) {
 				}
 			}
 			assert.Same(t, failure, result.Err())
+			assert.Zero(t, executions)
+			assert.Equal(t, 1, model.callCount)
 			assert.Equal(t, events, callbacks)
 			if tc.filter {
 				require.Len(t, events, 1)
@@ -249,7 +271,7 @@ func TestStreamError_UnrecoveredFinishPrecedesLaterFileFailure(t *testing.T) {
 			}
 			assert.Same(t, failure, events[0])
 			require.Len(t, result.Steps(), 1)
-			assert.Equal(t, finish, result.FinishReason())
+			assert.Equal(t, wantFinish, result.FinishReason())
 			assert.Equal(t, new(5), result.Usage().InputTokens.Total)
 			assert.Equal(t, "partial", result.Text())
 			assert.Empty(t, result.Files())
