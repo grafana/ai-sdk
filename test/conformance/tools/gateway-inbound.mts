@@ -11,9 +11,9 @@ import { chatAlias, chatAPI, chatDrivers, checkBackendBearer, checkChatExchanges
 import type { Config, TestCase } from "./common.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
 import { command } from "./gateway-runtime.mts";
-import { addRowErrors, invokeClient, runMatrix, type Execution } from "./gateway-matrix.mts";
+import { addRowErrors, invokeClient, measurePhase, runMatrix, type Execution, type RowTimings } from "./gateway-matrix.mts";
 import { runChatExchanges, verifyChatReferenceVersion, type ChatCapture, type DriverInput } from "./gateway-chat-client.mts";
-import { replayAdapter, replayRequestErrors, startReplayServer, type ReplaySession } from "./replay.mts";
+import { replayAdapter, replayRequestErrors, startReplayServer, type ReplayServer, type ReplaySession } from "./replay.mts";
 import { verifyMessagesReferenceVersion } from "./gateway-messages-client.mts";
 import { runMessagesExchanges } from "./gateway-messages-continuation.mts";
 import { checkMessagesCredential, checkMountedMessagesExchanges, checkMountedMessagesRequests, discoverMessagesCases, loadMessagesCase, loadMessagesExpectation,
@@ -84,6 +84,27 @@ export function compareMessagesInboundEvidence(
     catch (error) { addRowErrors(execution, "sdk-outcome", [String(error)]); }
   }
   return differences;
+}
+
+export async function closeInboundResources(
+  execution: Pick<Execution<Stage>, "errors" | "stage">, timings: RowTimings,
+  host: Pick<Awaited<ReturnType<typeof startPlatformHost>>, "close"> | undefined,
+  replay: Pick<ReplayServer, "deactivate" | "close" | "stray"> | undefined,
+) {
+  const errors: string[] = [];
+  const cleanup = async (fn: () => Promise<void>) => {
+    try { await fn(); }
+    catch (error) { errors.push(String(error)); }
+  };
+  if (host) await measurePhase(timings, "hostTeardownMs", () => cleanup(host.close));
+  if (replay) {
+    await measurePhase(timings, "replayTeardownMs", async () => {
+      replay.deactivate();
+      await cleanup(replay.close);
+    });
+    addRowErrors(execution, "native-request", replay.stray);
+  }
+  return errors;
 }
 
 export function buildModuleEvidence(output: string) {
@@ -173,7 +194,7 @@ export async function runInbound(
     const capturedTurns: unknown[] = [];
     let prepared: ReturnType<typeof prepare> | undefined;
     let messageWireDifferences: ReturnType<typeof checkMountedMessagesRequests> | undefined;
-    const timings: Record<string, number> = {};
+    const timings: RowTimings = {};
     const credentialCheckResults: boolean[] = [];
     const started = performance.now();
     const key = `backend-${randomUUID()}`;
@@ -218,7 +239,7 @@ export async function runInbound(
       try {
         const invoke = async (request: Record<string, unknown>) => {
           const input: DriverInput = { baseURL, token, request };
-          const options = { input, signal, timeout: 20_000, cwd: tools };
+          const options = { input, signal, timeout: 20_000, cwd: tools, timings };
           const script = api === "messages" ? "gateway-messages-node.mts" : "gateway-chat-node.mts";
           const output = driver.endsWith("-go")
             ? await captureInboundDriver(execution, driverFile, api === "messages" ? ["messages"] : [], options, capturedTurns)
@@ -234,25 +255,19 @@ export async function runInbound(
     } catch (error) {
       addRowErrors(execution, execution.stage, [String(error)]);
     }
-    const cleanupErrors: string[] = [];
-    const cleanup = async (fn: () => Promise<void>) => {
-      try { await fn(); }
-      catch (error) { cleanupErrors.push(String(error)); }
-    };
-    if (host) await cleanup(host.close);
-    if (replay) {
-      replay.deactivate();
-      await cleanup(replay.close);
-      addRowErrors(execution, "native-request", replay.stray);
-    }
+    const cleanupErrors = await closeInboundResources(execution, timings, host, replay);
     if (prepared) {
       const { expected, recording } = prepared;
       const observed = capture ?? (capturedTurns.length ? Array.isArray(expected.capture) ? capturedTurns : capturedTurns[0] : undefined);
       const native = execution.invoked || session?.requestCount ? session : undefined;
-      if (prepared.api === "messages") {
-        const prefix = host ? new URL(host.namespaceURL).pathname : "";
-        messageWireDifferences = compareMessagesInboundEvidence(execution, prepared.recording, prepared.expected, native, observed, prefix);
-      } else compareInboundEvidence(execution, prepared.expected, recording.config, native, observed);
+      if (native || observed !== undefined) {
+        const comparisonStarted = performance.now();
+        if (prepared.api === "messages") {
+          const prefix = host ? new URL(host.namespaceURL).pathname : "";
+          messageWireDifferences = compareMessagesInboundEvidence(execution, prepared.recording, prepared.expected, native, observed, prefix);
+        } else compareInboundEvidence(execution, prepared.expected, recording.config, native, observed);
+        timings.comparisonMs = performance.now() - comparisonStarted;
+      }
     }
     addRowErrors(execution, "cleanup", cleanupErrors);
     timings.totalMs = performance.now() - started;
