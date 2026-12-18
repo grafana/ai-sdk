@@ -92,23 +92,25 @@ func TestModel_CoreTransportContext(t *testing.T) {
 				assert.NoError(t, err)
 				return transportResponse(r, true), nil
 			})})))
+			include := aisdk.WithInclude(aisdk.Include{RequestBody: true})
+			agent := aisdk.NewToolLoopAgent(m, aisdk.WithToolLoopAgentOptions(include))
 			var steps []aisdk.StepResult
 			var response aisdk.ResponseMetadata
 			switch entry {
 			case "generate":
-				result, err := aisdk.GenerateText(t.Context(), m, aisdk.WithModelMessages(provider.UserText("hi")))
+				result, err := aisdk.GenerateText(t.Context(), m, aisdk.WithModelMessages(provider.UserText("hi")), include)
 				require.NoError(t, err)
 				steps, response = result.Steps, result.Response
 			case "agent-generate":
-				result, err := aisdk.NewToolLoopAgent(m).Generate(t.Context(), aisdk.WithAgentPrompt("hi"))
+				result, err := agent.Generate(t.Context(), aisdk.WithAgentPrompt("hi"))
 				require.NoError(t, err)
 				steps, response = result.Steps, result.Response
 			default:
 				var result *aisdk.StreamTextResult
 				if entry == "stream" {
-					result = aisdk.StreamText(t.Context(), m, aisdk.WithModelMessages(provider.UserText("hi")))
+					result = aisdk.StreamText(t.Context(), m, aisdk.WithModelMessages(provider.UserText("hi")), include)
 				} else {
-					result = aisdk.NewToolLoopAgent(m).Stream(t.Context(), aisdk.WithAgentPrompt("hi"))
+					result = agent.Stream(t.Context(), aisdk.WithAgentPrompt("hi"))
 				}
 				for range result.FullStream() {
 				}

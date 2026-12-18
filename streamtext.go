@@ -747,6 +747,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 			responseFormat = cfg.output.ResponseFormat()
 		}
 
+		stepRequest := RequestMetadata{Messages: cfg.include.requestMessages(currentMsgs)}
 		providerPrompt, err := sanitizePromptForProvider(currentMsgs)
 		if err != nil {
 			if messagesFromStep {
@@ -809,7 +810,7 @@ func (r *StreamTextResult) run(ctx context.Context, model provider.LanguageModel
 		if transforms != nil {
 			transforms.projection = newTransformedStep()
 		}
-		step, outcome, err := r.processStep(ctx, stepNum, stepModel, streamResult, &stepCfg, providerResultTools, stepContext, currentMsgs, cancelOnSourceTimeout)
+		step, outcome, err := r.processStep(ctx, stepNum, stepModel, streamResult, &stepCfg, providerResultTools, stepContext, currentMsgs, stepRequest, cancelOnSourceTimeout)
 		if stepTimer != nil {
 			stepTimer.Stop()
 		}
@@ -1049,12 +1050,14 @@ func (r *StreamTextResult) processStep(
 	providerResultTools ToolSet,
 	stepContext any,
 	currentMsgs []provider.Message,
+	request RequestMetadata,
 	opCancel context.CancelFunc,
 ) (stepDraft, stepStreamOutcome, error) {
 	step := stepDraft{StepResult: StepResult{
 		StepNumber: stepNum,
 		StepType:   StepTypeInitial,
 		Model:      stepModel,
+		Request:    request,
 	}}
 	if stepNum > 0 {
 		step.StepType = StepTypeToolResult
@@ -1174,7 +1177,10 @@ loop:
 
 		if !started {
 			started = true
-			r.emit(StreamStartStep{Warnings: step.Warnings, Request: streamResult.Request})
+			if cfg.include != nil && cfg.include.RequestBody && streamResult.Request != nil && len(streamResult.Request.Body) > 0 {
+				step.Request.Body = streamResult.Request.Body
+			}
+			r.emit(StreamStartStep{Warnings: step.Warnings, Request: step.Request.forStepStart()})
 			if r.transforms != nil && ctx.Err() != nil {
 				break loop
 			}
@@ -1596,10 +1602,6 @@ loop:
 		ResponseMetadata: responseMeta,
 		Headers:          responseHeaders,
 	}
-	if streamResult.Request != nil {
-		step.Request = *streamResult.Request
-	}
-
 	if partialCompleted {
 		step.FinishReason = provider.FinishReason{Unified: provider.FinishReasonOther}
 	}
