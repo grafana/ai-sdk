@@ -122,7 +122,7 @@ export function checkMountedMessagesExchanges(config: Config, value: unknown, re
     .map(({ type, index }) => ({ type, ...(index === undefined ? {} : { index }) }));
   assert.equal(captures.length, expected.length, "Messages mounted exchange count differs from direct SDK observation");
   for (const [i, capture] of captures.entries()) {
-    const message = { ...expected[i].message, model: catalogID, ...(config.operation === "generate" ? { stopSequence: null } : {}) };
+    const message = { ...expected[i].message, model: catalogID };
     assert.deepEqual(capture.message, message, `Messages mounted result differs from direct SDK observation at exchange ${i + 1}`);
     assert.deepEqual(lifecycle(capture), lifecycle(expected[i]), `Messages mounted lifecycle differs from direct SDK observation at exchange ${i + 1}`);
   }
