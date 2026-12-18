@@ -22,6 +22,7 @@ const (
 type webToolLimits struct {
 	maxUses                        param.Opt[int64]
 	allowedDomains, blockedDomains []string
+	allowedCallers                 []string
 }
 
 type webSearchArgs struct {
@@ -48,15 +49,15 @@ func convertWebTool(tool provider.Tool) (anthropic.BetaToolUnionParam, []string,
 		switch tool.ID {
 		case "anthropic.web_search_20250305":
 			return anthropic.BetaToolUnionParam{OfWebSearchTool20250305: &anthropic.BetaWebSearchTool20250305Param{
-				MaxUses: a.maxUses, AllowedDomains: a.allowedDomains, BlockedDomains: a.blockedDomains, UserLocation: a.location,
+				AllowedCallers: a.allowedCallers, MaxUses: a.maxUses, AllowedDomains: a.allowedDomains, BlockedDomains: a.blockedDomains, UserLocation: a.location,
 			}}, nil, nil
 		case "anthropic.web_search_20260209":
 			return anthropic.BetaToolUnionParam{OfWebSearchTool20260209: &anthropic.BetaWebSearchTool20260209Param{
-				MaxUses: a.maxUses, AllowedDomains: a.allowedDomains, BlockedDomains: a.blockedDomains, UserLocation: a.location,
+				AllowedCallers: a.allowedCallers, MaxUses: a.maxUses, AllowedDomains: a.allowedDomains, BlockedDomains: a.blockedDomains, UserLocation: a.location,
 			}}, []string{dynamicWebToolBeta}, nil
 		default:
 			return anthropic.BetaToolUnionParam{OfWebSearchTool20260318: &anthropic.BetaWebSearchTool20260318Param{
-				MaxUses: a.maxUses, AllowedDomains: a.allowedDomains, BlockedDomains: a.blockedDomains, UserLocation: a.location,
+				AllowedCallers: a.allowedCallers, MaxUses: a.maxUses, AllowedDomains: a.allowedDomains, BlockedDomains: a.blockedDomains, UserLocation: a.location,
 				ResponseInclusion: anthropic.BetaWebSearchTool20260318ResponseInclusion(a.responseInclusion),
 			}}, nil, nil
 		}
@@ -68,17 +69,17 @@ func convertWebTool(tool provider.Tool) (anthropic.BetaToolUnionParam, []string,
 		switch tool.ID {
 		case "anthropic.web_fetch_20250910":
 			return anthropic.BetaToolUnionParam{OfWebFetchTool20250910: &anthropic.BetaWebFetchTool20250910Param{
-				MaxUses: a.maxUses, AllowedDomains: a.allowedDomains, BlockedDomains: a.blockedDomains,
+				AllowedCallers: a.allowedCallers, MaxUses: a.maxUses, AllowedDomains: a.allowedDomains, BlockedDomains: a.blockedDomains,
 				MaxContentTokens: a.maxContentTokens, Citations: a.citations,
 			}}, []string{"web-fetch-2025-09-10"}, nil
 		case "anthropic.web_fetch_20260209":
 			return anthropic.BetaToolUnionParam{OfWebFetchTool20260209: &anthropic.BetaWebFetchTool20260209Param{
-				MaxUses: a.maxUses, AllowedDomains: a.allowedDomains, BlockedDomains: a.blockedDomains,
+				AllowedCallers: a.allowedCallers, MaxUses: a.maxUses, AllowedDomains: a.allowedDomains, BlockedDomains: a.blockedDomains,
 				MaxContentTokens: a.maxContentTokens, Citations: a.citations,
 			}}, []string{dynamicWebToolBeta}, nil
 		default:
 			return anthropic.BetaToolUnionParam{OfWebFetchTool20260318: &anthropic.BetaWebFetchTool20260318Param{
-				MaxUses: a.maxUses, AllowedDomains: a.allowedDomains, BlockedDomains: a.blockedDomains,
+				AllowedCallers: a.allowedCallers, MaxUses: a.maxUses, AllowedDomains: a.allowedDomains, BlockedDomains: a.blockedDomains,
 				MaxContentTokens: a.maxContentTokens, Citations: a.citations,
 				UseCache: a.useCache, ResponseInclusion: anthropic.BetaWebFetchTool20260318ResponseInclusion(a.responseInclusion),
 			}}, nil, nil
@@ -131,6 +132,7 @@ func decodeWebFetchArgs(fields map[string]json.RawMessage, latest bool) (webFetc
 func decodeWebToolLimits(fields map[string]json.RawMessage, err *error) webToolLimits {
 	return webToolLimits{
 		maxUses:        decodeWebToolNumber(fields, "maxUses", err),
+		allowedCallers: decodeWebToolCallers(fields, err),
 		allowedDomains: decodeWebToolDomains(fields, "allowedDomains", err),
 		blockedDomains: decodeWebToolDomains(fields, "blockedDomains", err),
 	}
@@ -191,4 +193,17 @@ func webToolOpt[T comparable](value *T) param.Opt[T] {
 		return param.Opt[T]{}
 	}
 	return anthropic.Opt(*value)
+}
+
+func decodeWebToolCallers(fields map[string]json.RawMessage, err *error) []string {
+	callers := decodeWebToolDomains(fields, "allowedCallers", err)
+	for _, caller := range callers {
+		switch caller {
+		case "direct", "code_execution_20250825", "code_execution_20260120":
+		default:
+			*err = errors.New("allowedCallers must contain direct, code_execution_20250825 or code_execution_20260120")
+			return nil
+		}
+	}
+	return callers
 }
