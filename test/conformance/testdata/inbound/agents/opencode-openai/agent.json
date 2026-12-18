@@ -1,0 +1,77 @@
+{
+  "agent": "opencode",
+  "version": "2.5.1",
+  "source": "api.openai.com",
+  "api": "chat",
+  "model": "gpt-4.1-mini",
+  "small": "gpt-4.1-nano",
+  "artifact": {
+    "platform": "linux/arm64",
+    "sha256": "4b96d3cd2390ee0479eb9214510a3885b144f7d61f25cbfe913afa12bb58efd3"
+  },
+  "checkoutRevision": "4cd5b67f48a7d903ec7eb71b934002c0e7e87269",
+  "planSHA256": "02f64f54f99db574b57ea91b09e41a0e5af4abd8c2cb90f1a5911bef4dad70b6",
+  "observation": {
+    "exit": 0,
+    "marker": true,
+    "requests": 4
+  },
+  "inputs": [
+    "input-1.sse",
+    "input-2.json",
+    "input-3.sse",
+    "input-4.sse"
+  ],
+  "http": [
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream; charset=utf-8",
+        "x-ratelimit-limit-requests": "30000",
+        "x-ratelimit-limit-tokens": "150000000",
+        "x-ratelimit-remaining-requests": "29999",
+        "x-ratelimit-remaining-tokens": "149999125",
+        "x-ratelimit-reset-requests": "2ms",
+        "x-ratelimit-reset-tokens": "0s",
+        "x-request-id": "req_ed05243b4758497b912328d83e7288f9"
+      },
+      "outputTokenCap": 4096
+    },
+    {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "x-request-id": "req_9b3860b6a2e748ac8b4f9a20c2865374"
+      },
+      "outputTokenCap": null
+    },
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream; charset=utf-8",
+        "x-ratelimit-limit-requests": "30000",
+        "x-ratelimit-limit-tokens": "150000000",
+        "x-ratelimit-remaining-requests": "29999",
+        "x-ratelimit-remaining-tokens": "149999485",
+        "x-ratelimit-reset-requests": "2ms",
+        "x-ratelimit-reset-tokens": "0s",
+        "x-request-id": "req_934d0ea199424314b8af9e026e58c792"
+      },
+      "outputTokenCap": null
+    },
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream; charset=utf-8",
+        "x-ratelimit-limit-requests": "30000",
+        "x-ratelimit-limit-tokens": "150000000",
+        "x-ratelimit-remaining-requests": "29999",
+        "x-ratelimit-remaining-tokens": "149999107",
+        "x-ratelimit-reset-requests": "2ms",
+        "x-ratelimit-reset-tokens": "0s",
+        "x-request-id": "req_f51d9f5acd7244f182e5a5a869700773"
+      },
+      "outputTokenCap": 4096
+    }
+  ]
+}

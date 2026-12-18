@@ -1,0 +1,34 @@
+[
+  {
+    "name": "read-reasoning-and-cost-metadata",
+    "exchange": 1,
+    "expectedFailure": {
+      "issues": [
+        1306,
+        1338
+      ],
+      "differences": [
+        "changed:response.reasoning:09b34acea3b98b2e->12ae32cb1ec02d01",
+        "removed:response.reasoningDetails:4e39a50439687de2",
+        "removed:response.usage.cost:591384207da270e0",
+        "removed:response.usage.cost_details:07ef0a0ba6de6c5e",
+        "removed:response.usage.is_byok:fcbcf165908dd18a"
+      ]
+    }
+  },
+  {
+    "name": "assistant-reasoning-continuation",
+    "exchange": 2,
+    "expectedFailure": {
+      "issues": [
+        1306
+      ],
+      "differences": [
+        "status:200->400",
+        "http-error:invalid_request_error/invalid_request",
+        "native-count:1->0"
+      ],
+      "control": "chat-reasoning-history"
+    }
+  }
+]

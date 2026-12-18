@@ -1,0 +1,10 @@
+[
+  {
+    "name": "read-tool",
+    "exchange": 1
+  },
+  {
+    "name": "read-continuation",
+    "exchange": 2
+  }
+]

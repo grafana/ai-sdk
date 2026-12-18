@@ -113,6 +113,7 @@ export function tokenLimit(api: API, request: NativeBody) {
 
 function checkExternalInputs(value: unknown) {
   if (!value || typeof value !== "object") return;
+  check(!("type" in value) || value.type !== "tool_addition", "recording cannot introduce inline tool definitions");
   for (const [key, item] of Object.entries(value)) {
     if (typeof item === "string" && /^(?:url|image_url|file_url)$/i.test(key)) {
       check(/^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(item), "recording permits only inline image data");
@@ -129,8 +130,12 @@ const requestKeys = {
   bedrock: "messages system inferenceConfig toolConfig additionalModelRequestFields additionalModelResponseFieldPaths requestMetadata performanceConfig serviceTier",
 };
 
-export function checkLocalRequest(request: NativeBody, api: API | "bedrock") {
-  check(Object.keys(request).every(key => requestKeys[api].split(" ").includes(key)), "request uses fields outside the stateless recording boundary");
+export function checkLocalRequest(request: NativeBody, api: API | "bedrock", profile?: {
+  extraFields?: string[];
+  allowedTool: (tool: NativeBody[string]) => boolean;
+}) {
+  const keys = new Set([...requestKeys[api].split(" "), ...profile?.extraFields ?? []]);
+  check(Object.keys(request).every(key => keys.has(key)), "request uses fields outside the stateless recording boundary");
   if (api === "responses" && Array.isArray(request.input)) {
     check(request.input.every(item => item && typeof item === "object" && !Array.isArray(item) &&
       [undefined, "message", "reasoning", "function_call", "function_call_output"].includes(item.type as string | undefined)),
@@ -138,7 +143,7 @@ export function checkLocalRequest(request: NativeBody, api: API | "bedrock") {
   }
   if (api === "bedrock" && request.additionalModelRequestFields) checkLocalRequest(request.additionalModelRequestFields as NativeBody, "messages");
   check(request.tools === undefined || (Array.isArray(request.tools) && request.tools.every(tool => tool && typeof tool === "object" && !Array.isArray(tool) &&
-    (api === "messages" ? (tool.type === undefined || tool.type === "custom") && typeof tool.name === "string" : tool.type === "function"))),
+    (profile ? profile.allowedTool(tool) : api === "messages" ? (tool.type === undefined || tool.type === "custom") && typeof tool.name === "string" : tool.type === "function"))),
   "recording runs only declared local function tools");
   checkExternalInputs(request);
 }

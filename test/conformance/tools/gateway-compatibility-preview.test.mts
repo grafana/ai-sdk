@@ -22,6 +22,8 @@ const git = (...args: string[]) => execFileSync("git", args, {
 const revision = git("rev-parse", "HEAD");
 const tree = git("rev-parse", "HEAD^{tree}");
 const inventory = discoverGatewayInventory(root, join(repository, "ai-gateway"), deps, { lane: "inbound" }).rows;
+const agentIDs = new Set(inventory.filter(row => row.lane === "inbound" && row.driver === "agent-http").map(row => row.id));
+const sdkCount = inventory.length - agentIDs.size;
 const build = [`\tbuild\tvcs.revision=${revision}`, "\tbuild\tvcs.modified=false"];
 const encoded = (object: unknown) => Buffer.from(JSON.stringify(object));
 const privateText = "[private](javascript:disallowed)";
@@ -46,6 +48,7 @@ function scenario(t: TestContext) {
   const provenance = { sourceRevision: revision, checkoutRevision: revision, checkoutTree: tree,
     runId: 1, jobId: 2, artifactId: 3, attempt: 1, verifiedAt: "2026-01-01T00:01:00Z", stepConclusion: "success" };
   const witness = (row: typeof fixture.rows[number]) => {
+    if (agentIDs.has(row.id)) return encoded({ result: row, observation: privateText });
     const requestCount = replayInputFiles(join(root, "testdata", "inbound", row.scenario)).length;
     const turn = row.inboundAPI === "anthropic-messages" ? { completed: true, message: {}, events: [] } : { completed: true, choices: [{}] };
     return encoded({ result: row, requestCount, requests: Array.from({ length: requestCount }, () => native), hostLogs: privateText,
@@ -75,7 +78,9 @@ test("preview binds a full inbound attempt to the source and sibling evidence wi
   assert.equal(result.schemaVersion, 1);
   assert.equal(result.completePass, true);
   assert.equal(result.ci?.binding, "same-commit");
-  assert.ok(result.counts.nativeRequests > fixture.rows.length);
+  assert.ok(result.counts.nativeRequests > sdkCount);
+  assert.equal(result.agentRegressionCount, agentIDs.size);
+  assert.equal(result.counts.passed, sdkCount);
   assert.equal(result.rows[0].clientVersion, fixture.rows[0].clientVersion);
   assert.equal(result.rows[0].evidence?.path, "./inbound-0.json");
   assert.match(markdown(result), /\[row\]\(\.\/inbound-0\.json\)/);
@@ -84,6 +89,24 @@ test("preview binds a full inbound attempt to the source and sibling evidence wi
   assert.equal(unbound.completePass, false);
   assert.equal(unbound.ci, null);
   assert.equal(unbound.reportedCheckoutRevision, revision);
+});
+
+test("agent-only and missing agent rows are not counted as SDK witnesses", t => {
+  const { fixture, project } = scenario(t);
+  const agent = fixture.rows.find(row => agentIDs.has(row.id));
+  assert.ok(agent);
+  const missing = project({ ...fixture, rows: fixture.rows.filter(row => row !== agent) });
+  assert.equal(missing.reportedCount, sdkCount);
+  assert.ok(missing.limitations.includes("row-reconciliation-errors"));
+  const only = project({ ...fixture, scope: "filtered", filter: { id: agent.id }, expectedRows: [agent.id], rows: [agent] });
+  assert.equal(only.reportedCount, 0);
+  assert.equal(only.agentRegressionCount, 1);
+  assert.ok(only.limitations.includes("no-sdk-witness-rows"));
+  assert.ok(!only.limitations.includes("row-reconciliation-errors"));
+  const sdk = fixture.rows.find(row => !agentIDs.has(row.id))!;
+  const unexpected = project({ ...fixture, scope: "filtered", filter: { id: sdk.id }, expectedRows: [sdk.id], rows: [sdk, agent] });
+  assert.equal(unexpected.reportedCount, 1);
+  assert.ok(unexpected.limitations.includes("row-reconciliation-errors"));
 });
 
 test("preview distinguishes commit and tree attribution and rejects contradictory provenance", t => {
@@ -223,7 +246,7 @@ test("a passing inbound row needs one successful native credential check per req
       const result = project();
       assert.equal(result.completePass, false);
       assert.ok(result.limitations.includes("missing-or-invalid-row-evidence"));
-      assert.equal(result.counts.evidence, fixture.rows.length - 1);
+      assert.equal(result.counts.evidence, sdkCount - 1);
       assert.equal(result.rows.find(result => result.id === row.id)?.evidence, null);
       assert.doesNotMatch(markdown(result) + JSON.stringify(result), /credential(Matched|CheckResults)/);
     });
@@ -242,7 +265,7 @@ test("preview preserves an invoked failure separately from uninvoked evidence", 
   assert.equal(result.completePass, false);
   assert.equal(result.counts.failed, 1);
   assert.equal(result.counts.notExecuted, 0);
-  assert.equal(result.counts.invoked, fixture.rows.length);
+  assert.equal(result.counts.invoked, sdkCount);
   assert.equal(result.rows[0].failedStage, "native-request");
   assert.ok((result.rows[0].evidence?.nativeRequests ?? 0) >= 1);
   assert.doesNotMatch(markdown(result), /private|javascript:|refused/);

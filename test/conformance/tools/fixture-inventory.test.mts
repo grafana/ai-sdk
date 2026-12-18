@@ -45,13 +45,13 @@ test("audits recorded inbound evidence without direct-provider golden names", as
       expected.capture.completed = false;
       writeFileSync(file, JSON.stringify(expected));
     }, /differs from the acquired SDK result/],
-  ] as const) await t.test(name, t => {
+  ] as const) await t.test(name, async t => {
     const root = mkdtempSync(join(tmpdir(), "inbound-inventory-"));
     t.after(() => rmSync(root, { force: true, recursive: true }));
     const dir = join(root, path);
     cpSync(join(import.meta.dirname, "..", path), dir, { recursive: true });
     mutate(dir);
-    const result = checkFixtureEvidence(root, version);
+    const result = await checkFixtureEvidence(root, version);
     assert.equal(result.inboundCount, 1);
     assert.equal(result.providerCounts.size, 0);
     if (expectation) assert.match(result.errors.join("\n"), expectation);
@@ -65,18 +65,18 @@ test("audits recorded inbound evidence without direct-provider golden names", as
   const dir = join(root, "testdata/inbound/unknown/recorded/partial");
   mkdirSync(dir, { recursive: true });
   cpSync(join(legitimate, "recording.json"), join(dir, "recording.json"));
-  assert.match(checkFixtureEvidence(root, version).errors.join("\n"), /no recognized inbound acquisition profile/);
+  assert.match((await checkFixtureEvidence(root, version)).errors.join("\n"), /no recognized inbound acquisition profile/);
   rmSync(join(root, "testdata/inbound/unknown"), { recursive: true });
   const recorded = dirname(legitimate);
   const displaced = join(root, "displaced");
   renameSync(recorded, displaced);
   symlinkSync(displaced, recorded, "dir");
-  const rejected = checkFixtureEvidence(root, version);
+  const rejected = await checkFixtureEvidence(root, version);
   assert.equal(rejected.inboundCount, 0);
   assert.match(rejected.errors.join("\n"), /recorded is a symlink in the inbound acquisition path/);
 });
 
-test("audit treats config-only Messages as a missing acquisition, not an unknown profile or a passing row", t => {
+test("audit treats config-only Messages as a missing acquisition, not an unknown profile or a passing row", async t => {
   const root = mkdtempSync(join(tmpdir(), "inbound-messages-audit-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));
   const chat = "testdata/inbound/openai-compatible/recorded/chat-text";
@@ -84,7 +84,7 @@ test("audit treats config-only Messages as a missing acquisition, not an unknown
   const path = join(root, "testdata/inbound/anthropic/recorded/messages-pending");
   mkdirSync(path, { recursive: true });
   writeFileSync(join(path, "config.yaml"), 'model: claude-haiku-4-5-20251001\nprompt: "Say hello in a short sentence."\n');
-  const result = checkFixtureEvidence(root, "7.65.0", "1.14.0");
+  const result = await checkFixtureEvidence(root, "7.65.0", "1.14.0");
   assert.equal(result.inboundCount, 1);
   assert.equal(result.messagesInboundCount, 1);
   assert.match(result.errors.join("\n"), /messages-pending:.*no replay inputs found/);
@@ -104,12 +104,12 @@ test("audits the genuine Messages acquisition independently of Chat", async t =>
       writeFileSync(file, JSON.stringify(expectation));
     }, /stale Messages acquisition digests/],
     ["changed native input", (dir: string) => appendFileSync(join(dir, "input.chunks.txt"), "\n"), /live acquisition inputs did not match/],
-  ] as const) await t.test(name, t => {
+  ] as const) await t.test(name, async t => {
     const root = mkdtempSync(join(tmpdir(), "messages-evidence-audit-"));
     t.after(() => rmSync(root, { force: true, recursive: true }));
     for (const file of [chat, messages]) cpSync(join(import.meta.dirname, "..", file), join(root, file), { recursive: true });
     mutate(join(root, messages));
-    const result = checkFixtureEvidence(root, "7.65.0", "1.14.0");
+    const result = await checkFixtureEvidence(root, "7.65.0", "1.14.0");
     assert.equal(result.inboundCount, 1);
     assert.equal(result.messagesInboundCount, 1);
     if (error) {
@@ -117,6 +117,36 @@ test("audits the genuine Messages acquisition independently of Chat", async t =>
       assert.match(result.errors[0], error);
     } else assert.deepEqual(result.errors, []);
   });
+});
+
+test("audits agent acquisition independently and refuses missing or extra evidence", async t => {
+  const root = mkdtempSync(join(tmpdir(), "agent-evidence-audit-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const chat = "testdata/inbound/openai-compatible/recorded/chat-text";
+  const agent = "testdata/inbound/agents/pi-openai";
+  for (const path of [chat, agent]) cpSync(join(import.meta.dirname, "..", path), join(root, path), { recursive: true });
+  const audit = () => checkFixtureEvidence(root, "7.65.0");
+  const intact = await audit();
+  assert.equal(intact.agentInboundCount, 1);
+  assert.deepEqual(intact.errors, []);
+  const extra = join(root, agent, "input-3.sse");
+  cpSync(join(root, agent, "input-2.sse"), extra);
+  assert.match((await audit()).errors.join("\n"), /unreferenced evidence/);
+  rmSync(extra);
+  const replay = join(root, agent, "replay.json");
+  renameSync(replay, join(root, "enrollment.json"));
+  symlinkSync(join(root, "enrollment.json"), replay);
+  assert.match((await audit()).errors.join("\n"), /invalid agent capture file: replay\.json/);
+  rmSync(replay);
+  assert.match((await audit()).errors.join("\n"), /ENOENT.*replay\.json/);
+  rmSync(join(root, agent), { recursive: true });
+  const refusal = "testdata/inbound/agents/codex-openai";
+  cpSync(join(import.meta.dirname, "..", refusal), join(root, refusal), { recursive: true });
+  const refusalFile = join(root, refusal, "replay.json");
+  const enrollment = JSON.parse(readFileSync(refusalFile, "utf8"));
+  delete enrollment[0].expectedFailure.control;
+  writeFileSync(refusalFile, JSON.stringify(enrollment));
+  assert.match((await audit()).errors.join("\n"), /pre-native refusal enrollment requires an admission control/);
 });
 
 test("Messages expectation readers fail closed on missing, stale or linked evidence", t => {
@@ -133,6 +163,15 @@ test("Messages expectation readers fail closed on missing, stale or linked evide
   renameSync(file, join(dir, "displaced.json"));
   symlinkSync("displaced.json", file);
   assert.throws(read, /not a regular Messages expectation file/);
+});
+
+test("CI can list pinned fixture refspecs with Node's native TypeScript stripping", () => {
+  const result = execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { providerFixtureReleases } from "./coverage-inventory.mts";
+    for (const { ref } of providerFixtureReleases("..")) console.log(\`\${ref}:\${ref}\`);
+  `], { cwd: import.meta.dirname, env: { ...process.env, NODE_OPTIONS: undefined }, encoding: "utf8" });
+  assert.deepEqual(result.trimEnd().split("\n").map(line => line.match(/^refs\/tags\/@ai-sdk\/([^@]+)@[^:]+:refs\/tags\/@ai-sdk\//)?.[1]),
+    ["anthropic", "amazon-bedrock", "openai", "openai-compatible"]);
 });
 
 test("checks the inventory and bytes at each registered provider release", async t => {

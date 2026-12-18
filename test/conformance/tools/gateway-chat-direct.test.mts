@@ -4,24 +4,22 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { checkBackendBearer, discoverChatCases, loadChatCase, loadChatExpectation } from "./gateway-inbound-scenarios.mts";
-import { captureInboundDriver, checkInboundRequests } from "./gateway-inbound.mts";
+import { buildInboundGoDriver, captureInboundDriver, checkInboundRequests } from "./gateway-inbound.mts";
 import { runChatExchanges, type ChatCapture } from "./gateway-chat-client.mts";
 import type { Result } from "./gateway-conformance-report.mts";
-import { command } from "./gateway-runtime.mts";
 import { startReplayServer } from "./replay.mts";
 
 const root = resolve(import.meta.dirname, "..");
+const gateway = resolve(root, "../../ai-gateway");
 const version = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).dependencies.openai;
 
-test("the official Go driver matches the fresh Chat acquisition through direct replay", async () => {
+test("the official Go driver matches the fresh Chat acquisition through direct replay", async t => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-chat-go-"));
-  const signal = AbortSignal.timeout(90_000);
   const driver = join(directory, "sdk-driver");
   const token = "direct-backend-key";
   try {
-    await command("go", ["build", "-mod=readonly", "-o", driver, "./test/conformance-driver"], {
-      cwd: resolve(root, "../../ai-gateway"), signal, timeout: 80_000,
-    });
+    await buildInboundGoDriver(gateway, driver, t.signal);
+    const signal = AbortSignal.any([t.signal, AbortSignal.timeout(90_000)]);
     for (const tc of discoverChatCases(join(root, "testdata/inbound"))) {
       const fixture = loadChatCase(tc, version);
       const expected = loadChatExpectation(fixture, version);

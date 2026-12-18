@@ -20,7 +20,7 @@ import { startReplayServer } from "./replay.mts";
 const root = resolve(import.meta.dirname, "../testdata/inbound");
 const deps = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).dependencies;
 const pins = { "openai-go": "go-test-pin", "openai-node": deps.openai, "anthropic-go": "go-test-pin", "anthropic-node": deps["@anthropic-ai/sdk"] };
-const [go, node] = inboundInventory(root, pins).filter(row => row.scenario === "openai-compatible/recorded/chat-text");
+const [go, node] = inboundInventory(root, pins).filter(row => row.driver !== "agent-http").filter(row => row.scenario === "openai-compatible/recorded/chat-text");
 const recording = loadChatCase(go.tc, pins["openai-node"]);
 const { nativeRequest: request, capture } = loadChatExpectation(recording, pins["openai-node"]);
 assert.ok(!Array.isArray(request) && !Array.isArray(capture));
@@ -295,7 +295,7 @@ test("a failed second Messages SDK turn retains the first capture and both diagn
 
 test("authentic parallel Chat replay rejects a mismatched result ID even when the SDK capture matches", () => {
   const row = inboundInventory(root, pins).find(row => row.scenario === "openai-compatible/recorded/chat-parallel-results");
-  assert.ok(row);
+  assert.ok(row && row.driver !== "agent-http");
   const recording = loadChatCase(row.tc, pins["openai-node"]);
   const expected = loadChatExpectation(recording, pins["openai-node"]);
   assert.ok(Array.isArray(expected.nativeRequest) && expected.nativeRequest.length === 2);
