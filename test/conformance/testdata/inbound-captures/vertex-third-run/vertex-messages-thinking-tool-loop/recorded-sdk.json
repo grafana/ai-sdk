@@ -1,0 +1,564 @@
+[
+  {
+    "request": {
+      "path": "/v1/projects/grafanalabs-dev/locations/us-east5/publishers/anthropic/models/claude-haiku-4-5@20251001:streamRawPredict",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"stream\":true,\"max_tokens\":1280,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024},\"tool_choice\":{\"type\":\"auto\",\"disable_parallel_tool_use\":true},\"tools\":[{\"name\":\"lookup_color\",\"description\":\"Look up the color of a fictional catalog object.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"item\":{\"type\":\"string\"}},\"required\":[\"item\"],\"additionalProperties\":false}}],\"messages\":[{\"role\":\"user\",\"content\":\"Only lookup_color knows the color of the paper kite. Use it once with item \\\"paper kite\\\" before answering.\"}],\"anthropic_version\":\"vertex-2023-10-16\"}"
+    },
+    "status": 200,
+    "events": [
+      {
+        "type": "message_start",
+        "message": {
+          "model": "claude-haiku-4-5-20251001",
+          "id": "msg_vrtx_011Ci9GqMsGARmXTp3Wj6faC",
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "thinking": "The user is asking me to use the lookup_color function with the item \"paper kite\" to find out its color, and then answer based on that result. Let me do that.",
+              "signature": "EocDCoUBCCQQAhgCKkCTFw6+hZNETeVQjAOUT4b2Fm6d47FhJ7NX/JjUYziDmTDBFzR6S/GUMAbcOaEZKGSuJwzRmRD2wP7SCNf5R8dcMhljbGF1ZGUtaGFpa3UtNC01LTIwMjUxMDAxOABCCHRoaW5raW5nWg0xMDQwNDA5MTA3NzI1qAGg65TZBhIMrrOndWJtV7sJS+K6GgxIJLX9rTbcUoRXesQiMNvnCM+75GNOIqTTs6oXyXEvizti0pIzixZUVKNs27+2U1NhY76fksGMmCbMY/ne7iquASaWGUbAtXBLoMCP1ptrXD6vn/Db4CXHoj/d3Z5TUf6kyUBdWK6DKtowtrCz/eYWzXJIDfYEXC0RTDLFUp/yiusO0RzJpDI+GLW5YaNvkbJnq7GsXaJe1cjo4ELBQy20NRVqus9aNE04Lw4EZ82TPc/07IfRPijipkwrSASmsolQNyPwIu0TxeSe1fydV7beeYr8PMpvz0DYWk3Hud2gKrz3U4kI2FR4GsWf7tNJpRgB"
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_vrtx_01LTF7rT6BUkwXKFLLr3BN6Q",
+              "name": "lookup_color",
+              "input": {
+                "item": "paper kite"
+              }
+            }
+          ],
+          "container": null,
+          "stop_reason": "tool_use",
+          "stop_sequence": null,
+          "stop_details": null,
+          "usage": {
+            "input_tokens": 416,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 0,
+              "ephemeral_1h_input_tokens": 0
+            },
+            "output_tokens": 93,
+            "speed": "standard",
+            "output_tokens_details": {
+              "thinking_tokens": 44
+            }
+          }
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "thinking",
+          "thinking": "",
+          "signature": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": "The user is asking me to"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " use the lookup"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": "_color function with"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " the item \"paper kite"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": "\" to find out"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " its"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " color,"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " and then answer"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " based"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " on that result"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": ". Let"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " me do"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " that"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": "."
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "signature_delta",
+          "signature": "EocDCoUBCCQQAhgCKkCTFw6+hZNETeVQjAOUT4b2Fm6d47FhJ7NX/JjUYziDmTDBFzR6S/GUMAbcOaEZKGSuJwzRmRD2wP7SCNf5R8dcMhljbGF1ZGUtaGFpa3UtNC01LTIwMjUxMDAxOABCCHRoaW5raW5nWg0xMDQwNDA5MTA3NzI1qAGg65TZBhIMrrOndWJtV7sJS+K6GgxIJLX9rTbcUoRXesQiMNvnCM+75GNOIqTTs6oXyXEvizti0pIzixZUVKNs27+2U1NhY76fksGMmCbMY/ne7iquASaWGUbAtXBLoMCP1ptrXD6vn/Db4CXHoj/d3Z5TUf6kyUBdWK6DKtowtrCz/eYWzXJIDfYEXC0RTDLFUp/yiusO0RzJpDI+GLW5YaNvkbJnq7GsXaJe1cjo4ELBQy20NRVqus9aNE04Lw4EZ82TPc/07IfRPijipkwrSASmsolQNyPwIu0TxeSe1fydV7beeYr8PMpvz0DYWk3Hud2gKrz3U4kI2FR4GsWf7tNJpRgB"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "content_block_start",
+        "index": 1,
+        "content_block": {
+          "type": "tool_use",
+          "id": "toolu_vrtx_01LTF7rT6BUkwXKFLLr3BN6Q",
+          "name": "lookup_color",
+          "input": {}
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{\"item\""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": ": \"pape"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "r kite\"}"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 1
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "tool_use",
+          "stop_sequence": null,
+          "stop_details": null,
+          "container": null
+        },
+        "usage": {
+          "input_tokens": 416,
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "output_tokens": 93,
+          "output_tokens_details": {
+            "thinking_tokens": 44
+          }
+        }
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "result": {
+      "model": "claude-haiku-4-5-20251001",
+      "id": "msg_vrtx_011Ci9GqMsGARmXTp3Wj6faC",
+      "type": "message",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "The user is asking me to use the lookup_color function with the item \"paper kite\" to find out its color, and then answer based on that result. Let me do that.",
+          "signature": "EocDCoUBCCQQAhgCKkCTFw6+hZNETeVQjAOUT4b2Fm6d47FhJ7NX/JjUYziDmTDBFzR6S/GUMAbcOaEZKGSuJwzRmRD2wP7SCNf5R8dcMhljbGF1ZGUtaGFpa3UtNC01LTIwMjUxMDAxOABCCHRoaW5raW5nWg0xMDQwNDA5MTA3NzI1qAGg65TZBhIMrrOndWJtV7sJS+K6GgxIJLX9rTbcUoRXesQiMNvnCM+75GNOIqTTs6oXyXEvizti0pIzixZUVKNs27+2U1NhY76fksGMmCbMY/ne7iquASaWGUbAtXBLoMCP1ptrXD6vn/Db4CXHoj/d3Z5TUf6kyUBdWK6DKtowtrCz/eYWzXJIDfYEXC0RTDLFUp/yiusO0RzJpDI+GLW5YaNvkbJnq7GsXaJe1cjo4ELBQy20NRVqus9aNE04Lw4EZ82TPc/07IfRPijipkwrSASmsolQNyPwIu0TxeSe1fydV7beeYr8PMpvz0DYWk3Hud2gKrz3U4kI2FR4GsWf7tNJpRgB"
+        },
+        {
+          "type": "tool_use",
+          "id": "toolu_vrtx_01LTF7rT6BUkwXKFLLr3BN6Q",
+          "name": "lookup_color",
+          "input": {
+            "item": "paper kite"
+          }
+        }
+      ],
+      "container": null,
+      "stop_reason": "tool_use",
+      "stop_sequence": null,
+      "stop_details": null,
+      "usage": {
+        "input_tokens": 416,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 0
+        },
+        "output_tokens": 93,
+        "speed": "standard",
+        "output_tokens_details": {
+          "thinking_tokens": 44
+        }
+      },
+      "parsed_output": null
+    }
+  },
+  {
+    "request": {
+      "path": "/v1/projects/grafanalabs-dev/locations/us-east5/publishers/anthropic/models/claude-haiku-4-5@20251001:streamRawPredict",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"stream\":true,\"max_tokens\":1280,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024},\"tool_choice\":{\"type\":\"auto\",\"disable_parallel_tool_use\":true},\"tools\":[{\"name\":\"lookup_color\",\"description\":\"Look up the color of a fictional catalog object.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"item\":{\"type\":\"string\"}},\"required\":[\"item\"],\"additionalProperties\":false}}],\"messages\":[{\"role\":\"user\",\"content\":\"Only lookup_color knows the color of the paper kite. Use it once with item \\\"paper kite\\\" before answering.\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"The user is asking me to use the lookup_color function with the item \\\"paper kite\\\" to find out its color, and then answer based on that result. Let me do that.\",\"signature\":\"EocDCoUBCCQQAhgCKkCTFw6+hZNETeVQjAOUT4b2Fm6d47FhJ7NX/JjUYziDmTDBFzR6S/GUMAbcOaEZKGSuJwzRmRD2wP7SCNf5R8dcMhljbGF1ZGUtaGFpa3UtNC01LTIwMjUxMDAxOABCCHRoaW5raW5nWg0xMDQwNDA5MTA3NzI1qAGg65TZBhIMrrOndWJtV7sJS+K6GgxIJLX9rTbcUoRXesQiMNvnCM+75GNOIqTTs6oXyXEvizti0pIzixZUVKNs27+2U1NhY76fksGMmCbMY/ne7iquASaWGUbAtXBLoMCP1ptrXD6vn/Db4CXHoj/d3Z5TUf6kyUBdWK6DKtowtrCz/eYWzXJIDfYEXC0RTDLFUp/yiusO0RzJpDI+GLW5YaNvkbJnq7GsXaJe1cjo4ELBQy20NRVqus9aNE04Lw4EZ82TPc/07IfRPijipkwrSASmsolQNyPwIu0TxeSe1fydV7beeYr8PMpvz0DYWk3Hud2gKrz3U4kI2FR4GsWf7tNJpRgB\"},{\"type\":\"tool_use\",\"id\":\"toolu_vrtx_01LTF7rT6BUkwXKFLLr3BN6Q\",\"name\":\"lookup_color\",\"input\":{\"item\":\"paper kite\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_vrtx_01LTF7rT6BUkwXKFLLr3BN6Q\",\"content\":\"{\\\"color\\\":\\\"blue\\\"}\"},{\"type\":\"text\",\"text\":\"Now give only the color from the tool result. Do not call the tool again.\"}]}],\"anthropic_version\":\"vertex-2023-10-16\"}"
+    },
+    "status": 200,
+    "events": [
+      {
+        "type": "message_start",
+        "message": {
+          "model": "claude-haiku-4-5-20251001",
+          "id": "msg_vrtx_011Ci9GqVLEFfXssnKq5uY98",
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "thinking": "The user is asking me to provide only the color from the tool result I already obtained. The tool returned that the color of the paper kite is \"blue\". I should simply state this color without calling the tool again.",
+              "signature": "EsADCoUBCCQQAhgCKkDlNRABdZko/EyY58j8f7dO1m+I6T8EamuoOsQZ6Lvxh3FYGan6f5c11NFsRSqLdlhnonihMMOX/oR7xkLd6YrvMhljbGF1ZGUtaGFpa3UtNC01LTIwMjUxMDAxOABCCHRoaW5raW5nWg0xMDQwNDA5MTA3NzI1qAGi65TZBhIM/Z0KGqsi6j1c2WC4Ggw3YrGx2Qd8j5hgjy0iMPb5rqNE9aOG30/gAEEGRtIgDyUrMPygKslDBvYkjdsCC42jauRXrIjrzNE1jUF6ayrnAWpmizaLXICUeQlBlWNg0jOFKVrP/FneEwtKzO+WoMDhncZc/3f2ag3BMERBRgcwTtyC8omijCVKvBSmLeF2kfx7kdjuB5G83QvBu2wKGjXWvsRjjcZfcVMk+i3AFyfRGutXQzIVCeI5XWJQNZVcluVVyI4eniShBwA6+aar8FTngDnfTGjhV9Ms4Rb5YuRXv/u2nqnnuBLtBSgKo2mbOxci2L6+EQ3m+A8IuxtCnq8XljBYbHz6tc0s+K9cP7gdbQFaA26HvDG5XyXm81SYsSm9CvMFWBFhS16vpDtMjINzKKuTkeV5xxgB"
+            },
+            {
+              "type": "text",
+              "text": "Blue"
+            }
+          ],
+          "container": null,
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "stop_details": null,
+          "usage": {
+            "input_tokens": 511,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 0,
+              "ephemeral_1h_input_tokens": 0
+            },
+            "output_tokens": 57,
+            "speed": "standard",
+            "output_tokens_details": {
+              "thinking_tokens": 50
+            }
+          }
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "thinking",
+          "thinking": "",
+          "signature": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": "The user is asking me to"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " provide"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " only the color from the tool"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " result I"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " already"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " obtained"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": ". The"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " tool returned that"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " the color of"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " the paper kite is \""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": "blue\". I should simply"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " state"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " this color"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " without calling the tool"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": " again."
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "signature_delta",
+          "signature": "EsADCoUBCCQQAhgCKkDlNRABdZko/EyY58j8f7dO1m+I6T8EamuoOsQZ6Lvxh3FYGan6f5c11NFsRSqLdlhnonihMMOX/oR7xkLd6YrvMhljbGF1ZGUtaGFpa3UtNC01LTIwMjUxMDAxOABCCHRoaW5raW5nWg0xMDQwNDA5MTA3NzI1qAGi65TZBhIM/Z0KGqsi6j1c2WC4Ggw3YrGx2Qd8j5hgjy0iMPb5rqNE9aOG30/gAEEGRtIgDyUrMPygKslDBvYkjdsCC42jauRXrIjrzNE1jUF6ayrnAWpmizaLXICUeQlBlWNg0jOFKVrP/FneEwtKzO+WoMDhncZc/3f2ag3BMERBRgcwTtyC8omijCVKvBSmLeF2kfx7kdjuB5G83QvBu2wKGjXWvsRjjcZfcVMk+i3AFyfRGutXQzIVCeI5XWJQNZVcluVVyI4eniShBwA6+aar8FTngDnfTGjhV9Ms4Rb5YuRXv/u2nqnnuBLtBSgKo2mbOxci2L6+EQ3m+A8IuxtCnq8XljBYbHz6tc0s+K9cP7gdbQFaA26HvDG5XyXm81SYsSm9CvMFWBFhS16vpDtMjINzKKuTkeV5xxgB"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "content_block_start",
+        "index": 1,
+        "content_block": {
+          "type": "text",
+          "text": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": {
+          "type": "text_delta",
+          "text": "Blue"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 1
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "stop_details": null,
+          "container": null
+        },
+        "usage": {
+          "input_tokens": 511,
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "output_tokens": 57,
+          "output_tokens_details": {
+            "thinking_tokens": 50
+          }
+        }
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "result": {
+      "model": "claude-haiku-4-5-20251001",
+      "id": "msg_vrtx_011Ci9GqVLEFfXssnKq5uY98",
+      "type": "message",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "The user is asking me to provide only the color from the tool result I already obtained. The tool returned that the color of the paper kite is \"blue\". I should simply state this color without calling the tool again.",
+          "signature": "EsADCoUBCCQQAhgCKkDlNRABdZko/EyY58j8f7dO1m+I6T8EamuoOsQZ6Lvxh3FYGan6f5c11NFsRSqLdlhnonihMMOX/oR7xkLd6YrvMhljbGF1ZGUtaGFpa3UtNC01LTIwMjUxMDAxOABCCHRoaW5raW5nWg0xMDQwNDA5MTA3NzI1qAGi65TZBhIM/Z0KGqsi6j1c2WC4Ggw3YrGx2Qd8j5hgjy0iMPb5rqNE9aOG30/gAEEGRtIgDyUrMPygKslDBvYkjdsCC42jauRXrIjrzNE1jUF6ayrnAWpmizaLXICUeQlBlWNg0jOFKVrP/FneEwtKzO+WoMDhncZc/3f2ag3BMERBRgcwTtyC8omijCVKvBSmLeF2kfx7kdjuB5G83QvBu2wKGjXWvsRjjcZfcVMk+i3AFyfRGutXQzIVCeI5XWJQNZVcluVVyI4eniShBwA6+aar8FTngDnfTGjhV9Ms4Rb5YuRXv/u2nqnnuBLtBSgKo2mbOxci2L6+EQ3m+A8IuxtCnq8XljBYbHz6tc0s+K9cP7gdbQFaA26HvDG5XyXm81SYsSm9CvMFWBFhS16vpDtMjINzKKuTkeV5xxgB"
+        },
+        {
+          "type": "text",
+          "text": "Blue"
+        }
+      ],
+      "container": null,
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "stop_details": null,
+      "usage": {
+        "input_tokens": 511,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 0
+        },
+        "output_tokens": 57,
+        "speed": "standard",
+        "output_tokens_details": {
+          "thinking_tokens": 50
+        }
+      },
+      "parsed_output": null
+    }
+  }
+]

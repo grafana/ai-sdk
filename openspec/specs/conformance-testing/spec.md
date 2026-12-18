@@ -1425,7 +1425,6 @@ Mounted Chat Completions and Messages streaming exchanges SHALL replay complete 
 - **WHEN** the Gateway or another transport layer buffers the whole response
 - **THEN** replay fails the streaming check rather than releasing the remaining events and accepting the final SDK result
 
-
 #### Scenario: Mounted OpenAI Responses startup
 - **WHEN** an OpenAI Responses capture replays through the mounted Gateway
 - **THEN** replay releases `response.created` and `response.in_progress` to satisfy the native provider's startup preflight, then holds before the first output event until the official client consumes an event
@@ -1509,3 +1508,10 @@ The existing mounted inbound conformance job SHALL replay enrolled capture bundl
 - **WHEN** the suite replays Responses output limits or encrypted reasoning continuation
 - **THEN** it verifies native requests, ordered output, terminal state and usage through the mounted route
 - **AND** Chat captures without matching Responses provider bytes use direct replay plus a mounted request-only rejection check with no native calls; a matched positive request control may contact the replay backend
+
+#### Scenario: Replay direct and mounted Vertex captures
+
+- **WHEN** the suite replays an enrolled Vertex case
+- **THEN** the direct Vertex SDK consumes preserved native responses and the mounted certified regional route uses the same replay transport
+- **AND** OAuth is supplied by an offline stub; replay checks the synthetic bearer without using or recording a live OAuth exchange
+- **AND** signed-thinking and cache gaps remain independently observable on Vertex, and translated tool loops use the genuine native observation as the reference

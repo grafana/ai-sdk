@@ -1,0 +1,372 @@
+[
+  {
+    "request": {
+      "path": "/v1/responses",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"model\":\"conformance\",\"stream\":true,\"store\":false,\"max_output_tokens\":128,\"input\":\"Call lookup_color once with item \\\"paper kite\\\". After receiving the result, answer with a short sentence naming the object and its color.\",\"tool_choice\":\"required\",\"parallel_tool_calls\":false,\"tools\":[{\"type\":\"function\",\"name\":\"lookup_color\",\"description\":\"Look up the color of a fictional catalog object.\",\"strict\":false,\"parameters\":{\"type\":\"object\",\"properties\":{\"item\":{\"type\":\"string\"}},\"required\":[\"item\"],\"additionalProperties\":false}}]}"
+    },
+    "status": 200,
+    "events": [
+      {
+        "type": "response.created",
+        "sequence_number": 0,
+        "response": {
+          "id": "resp_88e8372dda1d8a56561c19bad4271ed5",
+          "object": "response",
+          "created_at": 1797600682,
+          "status": "in_progress",
+          "model": "public/conformance",
+          "output": [],
+          "usage": null,
+          "error": null,
+          "incomplete_details": null
+        }
+      },
+      {
+        "type": "response.in_progress",
+        "sequence_number": 1,
+        "response": {
+          "id": "resp_88e8372dda1d8a56561c19bad4271ed5",
+          "object": "response",
+          "created_at": 1797600682,
+          "status": "in_progress",
+          "model": "public/conformance",
+          "output": [],
+          "usage": null,
+          "error": null,
+          "incomplete_details": null
+        }
+      },
+      {
+        "type": "response.output_item.added",
+        "sequence_number": 2,
+        "output_index": 0,
+        "item": {
+          "id": "fc_88e8372dda1d8a56561c19bad4271ed50",
+          "type": "function_call",
+          "status": "in_progress",
+          "call_id": "toolu_vrtx_01GMAo9kx7TGs6C3Gh3kr8uM",
+          "name": "lookup_color",
+          "arguments": ""
+        }
+      },
+      {
+        "type": "response.function_call_arguments.delta",
+        "sequence_number": 3,
+        "output_index": 0,
+        "item_id": "fc_88e8372dda1d8a56561c19bad4271ed50",
+        "delta": "{\"item\": \"paper kite"
+      },
+      {
+        "type": "response.function_call_arguments.delta",
+        "sequence_number": 4,
+        "output_index": 0,
+        "item_id": "fc_88e8372dda1d8a56561c19bad4271ed50",
+        "delta": "\"}"
+      },
+      {
+        "type": "response.function_call_arguments.done",
+        "sequence_number": 5,
+        "output_index": 0,
+        "item_id": "fc_88e8372dda1d8a56561c19bad4271ed50",
+        "name": "lookup_color",
+        "arguments": "{\"item\": \"paper kite\"}"
+      },
+      {
+        "type": "response.output_item.done",
+        "sequence_number": 6,
+        "output_index": 0,
+        "item": {
+          "id": "fc_88e8372dda1d8a56561c19bad4271ed50",
+          "type": "function_call",
+          "status": "completed",
+          "call_id": "toolu_vrtx_01GMAo9kx7TGs6C3Gh3kr8uM",
+          "name": "lookup_color",
+          "arguments": "{\"item\": \"paper kite\"}"
+        }
+      },
+      {
+        "type": "response.completed",
+        "sequence_number": 7,
+        "response": {
+          "id": "resp_88e8372dda1d8a56561c19bad4271ed5",
+          "object": "response",
+          "created_at": 1797600682,
+          "status": "completed",
+          "model": "public/conformance",
+          "output": [
+            {
+              "id": "fc_88e8372dda1d8a56561c19bad4271ed50",
+              "type": "function_call",
+              "status": "completed",
+              "call_id": "toolu_vrtx_01GMAo9kx7TGs6C3Gh3kr8uM",
+              "name": "lookup_color",
+              "arguments": "{\"item\": \"paper kite\"}"
+            }
+          ],
+          "usage": {
+            "input_tokens": 689,
+            "input_tokens_details": {
+              "cached_tokens": 0,
+              "cache_write_tokens": 0
+            },
+            "output_tokens": 31,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 720
+          },
+          "error": null,
+          "incomplete_details": null
+        }
+      }
+    ],
+    "result": {
+      "id": "resp_88e8372dda1d8a56561c19bad4271ed5",
+      "object": "response",
+      "created_at": 1797600682,
+      "status": "completed",
+      "model": "public/conformance",
+      "output": [
+        {
+          "id": "fc_88e8372dda1d8a56561c19bad4271ed50",
+          "type": "function_call",
+          "status": "completed",
+          "call_id": "toolu_vrtx_01GMAo9kx7TGs6C3Gh3kr8uM",
+          "name": "lookup_color",
+          "arguments": "{\"item\": \"paper kite\"}",
+          "parsed_arguments": null
+        }
+      ],
+      "usage": {
+        "input_tokens": 689,
+        "input_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 0
+        },
+        "output_tokens": 31,
+        "output_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "total_tokens": 720
+      },
+      "error": null,
+      "incomplete_details": null,
+      "output_text": "",
+      "output_parsed": null
+    }
+  },
+  {
+    "request": {
+      "path": "/v1/responses",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"model\":\"conformance\",\"stream\":true,\"store\":false,\"max_output_tokens\":128,\"input\":[{\"role\":\"user\",\"content\":\"Call lookup_color once with item \\\"paper kite\\\". After receiving the result, answer with a short sentence naming the object and its color.\"},{\"id\":\"fc_88e8372dda1d8a56561c19bad4271ed50\",\"type\":\"function_call\",\"status\":\"completed\",\"call_id\":\"toolu_vrtx_01GMAo9kx7TGs6C3Gh3kr8uM\",\"name\":\"lookup_color\",\"arguments\":\"{\\\"item\\\": \\\"paper kite\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"toolu_vrtx_01GMAo9kx7TGs6C3Gh3kr8uM\",\"output\":\"{\\\"color\\\":\\\"blue\\\"}\"}],\"tool_choice\":\"none\",\"parallel_tool_calls\":false,\"tools\":[{\"type\":\"function\",\"name\":\"lookup_color\",\"description\":\"Look up the color of a fictional catalog object.\",\"strict\":false,\"parameters\":{\"type\":\"object\",\"properties\":{\"item\":{\"type\":\"string\"}},\"required\":[\"item\"],\"additionalProperties\":false}}]}"
+    },
+    "status": 200,
+    "events": [
+      {
+        "type": "response.created",
+        "sequence_number": 0,
+        "response": {
+          "id": "resp_b0c28a90f24c8ee5ea7429be27d6eec9",
+          "object": "response",
+          "created_at": 1797600683,
+          "status": "in_progress",
+          "model": "public/conformance",
+          "output": [],
+          "usage": null,
+          "error": null,
+          "incomplete_details": null
+        }
+      },
+      {
+        "type": "response.in_progress",
+        "sequence_number": 1,
+        "response": {
+          "id": "resp_b0c28a90f24c8ee5ea7429be27d6eec9",
+          "object": "response",
+          "created_at": 1797600683,
+          "status": "in_progress",
+          "model": "public/conformance",
+          "output": [],
+          "usage": null,
+          "error": null,
+          "incomplete_details": null
+        }
+      },
+      {
+        "type": "response.output_item.added",
+        "sequence_number": 2,
+        "output_index": 0,
+        "item": {
+          "id": "msg_b0c28a90f24c8ee5ea7429be27d6eec90",
+          "type": "message",
+          "status": "in_progress",
+          "role": "assistant",
+          "content": []
+        }
+      },
+      {
+        "type": "response.content_part.added",
+        "sequence_number": 3,
+        "output_index": 0,
+        "item_id": "msg_b0c28a90f24c8ee5ea7429be27d6eec90",
+        "content_index": 0,
+        "part": {
+          "type": "output_text",
+          "text": "",
+          "annotations": []
+        }
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 4,
+        "output_index": 0,
+        "item_id": "msg_b0c28a90f24c8ee5ea7429be27d6eec90",
+        "content_index": 0,
+        "delta": "The paper",
+        "logprobs": []
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 5,
+        "output_index": 0,
+        "item_id": "msg_b0c28a90f24c8ee5ea7429be27d6eec90",
+        "content_index": 0,
+        "delta": " kite is blue",
+        "logprobs": []
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 6,
+        "output_index": 0,
+        "item_id": "msg_b0c28a90f24c8ee5ea7429be27d6eec90",
+        "content_index": 0,
+        "delta": ".",
+        "logprobs": []
+      },
+      {
+        "type": "response.output_text.done",
+        "sequence_number": 7,
+        "output_index": 0,
+        "item_id": "msg_b0c28a90f24c8ee5ea7429be27d6eec90",
+        "content_index": 0,
+        "text": "The paper kite is blue.",
+        "logprobs": []
+      },
+      {
+        "type": "response.content_part.done",
+        "sequence_number": 8,
+        "output_index": 0,
+        "item_id": "msg_b0c28a90f24c8ee5ea7429be27d6eec90",
+        "content_index": 0,
+        "part": {
+          "type": "output_text",
+          "text": "The paper kite is blue.",
+          "annotations": []
+        }
+      },
+      {
+        "type": "response.output_item.done",
+        "sequence_number": 9,
+        "output_index": 0,
+        "item": {
+          "id": "msg_b0c28a90f24c8ee5ea7429be27d6eec90",
+          "type": "message",
+          "status": "completed",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "The paper kite is blue.",
+              "annotations": []
+            }
+          ]
+        }
+      },
+      {
+        "type": "response.completed",
+        "sequence_number": 10,
+        "response": {
+          "id": "resp_b0c28a90f24c8ee5ea7429be27d6eec9",
+          "object": "response",
+          "created_at": 1797600683,
+          "status": "completed",
+          "model": "public/conformance",
+          "output": [
+            {
+              "id": "msg_b0c28a90f24c8ee5ea7429be27d6eec90",
+              "type": "message",
+              "status": "completed",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "output_text",
+                  "text": "The paper kite is blue.",
+                  "annotations": []
+                }
+              ]
+            }
+          ],
+          "usage": {
+            "input_tokens": 669,
+            "input_tokens_details": {
+              "cached_tokens": 0,
+              "cache_write_tokens": 0
+            },
+            "output_tokens": 10,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 679
+          },
+          "error": null,
+          "incomplete_details": null
+        }
+      }
+    ],
+    "result": {
+      "id": "resp_b0c28a90f24c8ee5ea7429be27d6eec9",
+      "object": "response",
+      "created_at": 1797600683,
+      "status": "completed",
+      "model": "public/conformance",
+      "output": [
+        {
+          "id": "msg_b0c28a90f24c8ee5ea7429be27d6eec90",
+          "type": "message",
+          "status": "completed",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "The paper kite is blue.",
+              "annotations": [],
+              "parsed": null
+            }
+          ]
+        }
+      ],
+      "usage": {
+        "input_tokens": 669,
+        "input_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 0
+        },
+        "output_tokens": 10,
+        "output_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "total_tokens": 679
+      },
+      "error": null,
+      "incomplete_details": null,
+      "output_text": "The paper kite is blue.",
+      "output_parsed": null
+    }
+  }
+]

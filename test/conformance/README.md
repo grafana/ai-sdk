@@ -526,6 +526,13 @@ bodyless acknowledgement only to close that request.
 For the local OpenAI Chat 400, error message, `param`, `code`, request-ID and
 rate-limit headers may differ under #1307; status and error type must match.
 
+The Vertex run adds direct official Vertex SDK witnesses for signed thinking
+and prompt caching, and mounted Chat and Responses tool loops. Offline replay
+uses an ephemeral test service account, a loopback OAuth stub, and the recorded
+regional native path. It verifies token use and native requests without replaying
+or retaining any live OAuth traffic. The two Messages cases pin the same specific
+#1302 and #1305 gaps independently on the Vertex backend.
+
 ## Structure
 
 ```text
