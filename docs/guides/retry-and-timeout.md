@@ -35,7 +35,7 @@ result := aisdk.StreamText(ctx, model,
 ```
 
 - `Total` limits the complete operation, including tool steps and retry delays.
-- `Step` limits one model call.
+- `Step` limits one step, including model calls, retries, and local tool execution.
 - `FirstChunk` limits how long each streaming step can wait for its first
   non-empty text, reasoning, tool-input delta, file, reasoning file, or tool
   call.
@@ -46,10 +46,12 @@ result := aisdk.StreamText(ctx, model,
 metadata, starts, ends, raw events, and empty deltas do not reset them. When the
 effective tool choice is `none`, the SDK withholds tool input and tool calls
 before checking these timeouts. Withheld events neither satisfy `FirstChunk`
-nor reset `Chunk`.
+nor reset `Chunk`. Finish, error, or stream closure clears these timers. If the
+provider sends more semantic output after a finish or error, `Chunk` can start
+again. Neither timer limits local tool execution after the provider stream closes.
 
-All four timeouts are disabled unless configured. Choose values from the
-calling endpoint's latency budget; the example values are illustrative.
+Timeouts are disabled unless configured. Choose values from the calling
+endpoint's latency budget; the example values are illustrative.
 
 Always pass the caller's context. Its cancellation or deadline composes with
 SDK timeouts and interrupts retry waits.
@@ -81,6 +83,35 @@ When migrating code that used `Err()` or a collecting call to detect every
 provider error event, use `StreamText` and inspect the error events or
 `OnError` instead. This does not replay the stream and does not change browser
 error handling. The default UI stream continues to mask provider diagnostics.
+
+## Bound local tool execution
+
+Set a default tool deadline and override it by exact tool name when tools have
+different latency budgets. For example, allow lookups two seconds but give
+report generation eight:
+
+```go
+aisdk.WithTimeout(aisdk.TimeoutConfig{
+	Tool: 2 * time.Second,
+	Tools: map[string]time.Duration{
+		"build_report": 8 * time.Second,
+	},
+})
+```
+
+Each local call gets its own deadline after it leaves the execution queue, even
+when resuming an approved call. A tool that returns a deadline error produces a
+normal tool error. Other tools and the model loop can continue. The caller's
+context and total or active step budget can still cancel the operation first.
+Calls resumed from approved history run before the first step, so no step
+budget applies yet.
+
+`TimeoutConfig` contains a map and is no longer comparable with `==` or usable
+as a map key. Use keyed struct literals and compare fields when needed.
+
+Tool cancellation is cooperative. Pass the supplied context to blocking calls
+and return its error when canceled. A tool that ignores the context can keep
+running and hold its slot until it returns; cancellation cannot undo side effects.
 
 ## Avoid stacked retries
 

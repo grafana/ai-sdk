@@ -963,26 +963,11 @@ func (r *StreamTextResult) processStep(
 	var outputTextMeta provider.ProviderMetadata
 	r.lastPartialJSON = ""
 
-	firstChunkTimeout := cfg.timeout.FirstChunk
-	var firstChunkTimer *time.Timer
-	if firstChunkTimeout > 0 {
-		firstChunkTimer = time.AfterFunc(firstChunkTimeout, opCancel)
-		defer func() {
-			if firstChunkTimer != nil {
-				firstChunkTimer.Stop()
-			}
-		}()
+	outputTimer := modelOutputTimer{cancel: opCancel}
+	if cfg.timeout.FirstChunk > 0 {
+		outputTimer.reset(cfg.timeout.FirstChunk)
 	}
-
-	chunkTimeout := cfg.timeout.Chunk
-	var chunkTimer *time.Timer
-	if chunkTimeout > 0 {
-		defer func() {
-			if chunkTimer != nil {
-				chunkTimer.Stop()
-			}
-		}()
-	}
+	defer outputTimer.stop()
 
 	// Read from provider stream with context cancellation support.
 loop:
@@ -1018,19 +1003,17 @@ loop:
 			step.Warnings = part.Warnings
 			continue
 		}
+		if part.Type == provider.PartFinish || part.Type == provider.PartError {
+			outputTimer.stop()
+		}
 		if isSemanticOutputStreamPart(part) {
-			hasOutput = true
-			if firstChunkTimer != nil {
-				firstChunkTimer.Stop()
-				firstChunkTimer = nil
-			}
-			if chunkTimeout > 0 {
-				if chunkTimer == nil {
-					chunkTimer = time.AfterFunc(chunkTimeout, opCancel)
-				} else {
-					chunkTimer.Reset(chunkTimeout)
+			if cfg.timeout.Chunk > 0 || (!hasOutput && cfg.timeout.FirstChunk > 0) {
+				outputTimer.reset(cfg.timeout.Chunk)
+				if ctx.Err() != nil {
+					break loop
 				}
 			}
+			hasOutput = true
 		}
 
 		if !started {
@@ -1418,6 +1401,7 @@ loop:
 		}
 	}
 
+	outputTimer.stop()
 	terminated := completed || pendingError != nil
 	partialCompleted := !terminated && ctx.Err() == nil && hasOutput
 	if cfg.output != nil && outputTextChunk.Len() > 0 && (completed || partialCompleted) {
@@ -1893,7 +1877,7 @@ func (r *StreamTextResult) executeTools(
 	}
 
 	outcomes := make([]toolExecOutcome, len(executable))
-	r.runToolsEmitOnCompletion(ctx, cfg, outcomes, func(i int, emit func(TextStreamPart) error) {
+	r.runToolsEmitOnCompletion(ctx, cfg, outcomes, func(i int, emit func(context.Context, TextStreamPart) error) {
 		et := executable[i]
 		r.executeSingleTool(ctx, step.StepNumber, step.Model, cfg, et.tc, et.tool, stepContext, currentMsgs, outcomes, i, emit)
 	})
@@ -1914,7 +1898,7 @@ func (r *StreamTextResult) executeTools(
 
 // runToolsEmitOnCompletion serializes tool events and OnChunk calls while
 // tools execute concurrently.
-func (r *StreamTextResult) runToolsEmitOnCompletion(ctx context.Context, cfg *streamConfig, outcomes []toolExecOutcome, exec func(int, func(TextStreamPart) error)) {
+func (r *StreamTextResult) runToolsEmitOnCompletion(ctx context.Context, cfg *streamConfig, outcomes []toolExecOutcome, exec func(int, func(context.Context, TextStreamPart) error)) {
 	workers := len(outcomes)
 	if cfg.toolCallConcurrency != nil {
 		workers = min(workers, *cfg.toolCallConcurrency)
@@ -1924,7 +1908,7 @@ func (r *StreamTextResult) runToolsEmitOnCompletion(ctx context.Context, cfg *st
 	}
 
 	events := make(chan TextStreamPart, len(outcomes))
-	emitPreliminary := func(part TextStreamPart) error {
+	emitPreliminary := func(ctx context.Context, part TextStreamPart) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -2000,6 +1984,39 @@ func (r *StreamTextResult) emitToolApprovalResponse(cfg *streamConfig, resp Tool
 	r.callOnChunk(cfg, tsp)
 }
 
+func runLocalTool(ctx context.Context, timeout TimeoutConfig, tc ToolCall, tool Tool, opts ToolExecutionOptions, emit func(context.Context, TextStreamPart) error) (json.RawMessage, error) {
+	budget, overridden := timeout.Tools[tc.ToolName]
+	if !overridden {
+		budget = timeout.Tool
+	}
+	if overridden || budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
+	if tool.ExecuteStream == nil {
+		return tool.Execute(ctx, tc.Input, opts)
+	}
+
+	var output json.RawMessage
+	err := tool.ExecuteStream(ctx, tc.Input, opts, func(value json.RawMessage) error {
+		preliminary := append(json.RawMessage(nil), value...)
+		if err := emit(ctx, StreamToolResult{
+			ToolCallID: tc.ToolCallID, ToolName: tc.ToolName, Input: tc.Input,
+			Output: preliminary, Preliminary: true, Dynamic: tc.Dynamic,
+			Title: tc.Title, ProviderMetadata: tc.ProviderMetadata,
+		}); err != nil {
+			return err
+		}
+		output = preliminary
+		return nil
+	})
+	if err == nil {
+		err = ctx.Err()
+	}
+	return output, err
+}
+
 func (r *StreamTextResult) executeSingleTool(
 	ctx context.Context,
 	stepNumber int,
@@ -2011,7 +2028,7 @@ func (r *StreamTextResult) executeSingleTool(
 	currentMsgs []provider.Message,
 	outcomes []toolExecOutcome,
 	index int,
-	emit func(TextStreamPart) error,
+	emit func(context.Context, TextStreamPart) error,
 ) {
 	if cfg.onToolCallStart != nil {
 		cfg.onToolCallStart(OnToolCallStartState{
@@ -2023,27 +2040,7 @@ func (r *StreamTextResult) executeSingleTool(
 
 	start := time.Now()
 	opts := ToolExecutionOptions{ToolCallID: tc.ToolCallID, Messages: slices.Clone(currentMsgs), Context: stepContext}
-	var output json.RawMessage
-	var err error
-	if tool.ExecuteStream != nil {
-		err = tool.ExecuteStream(ctx, tc.Input, opts, func(value json.RawMessage) error {
-			preliminary := append(json.RawMessage(nil), value...)
-			if emitErr := emit(StreamToolResult{
-				ToolCallID: tc.ToolCallID, ToolName: tc.ToolName, Input: tc.Input,
-				Output: preliminary, Preliminary: true, Dynamic: tc.Dynamic,
-				Title: tc.Title, ProviderMetadata: tc.ProviderMetadata,
-			}); emitErr != nil {
-				return emitErr
-			}
-			output = preliminary
-			return nil
-		})
-		if err == nil {
-			err = ctx.Err()
-		}
-	} else {
-		output, err = tool.Execute(ctx, tc.Input, opts)
-	}
+	output, err := runLocalTool(ctx, cfg.timeout, tc, tool, opts, emit)
 	durationMs := time.Since(start).Milliseconds()
 
 	if err != nil {
@@ -2344,7 +2341,7 @@ func (r *StreamTextResult) resolveToolApprovals(ctx context.Context, cfg *stream
 	})
 
 	outcomes := make([]toolExecOutcome, len(executable))
-	r.runToolsEmitOnCompletion(ctx, cfg, outcomes, func(i int, emit func(TextStreamPart) error) {
+	r.runToolsEmitOnCompletion(ctx, cfg, outcomes, func(i int, emit func(context.Context, TextStreamPart) error) {
 		et := executable[i]
 		r.executeSingleTool(ctx, approvalResumeStepNumber, StepModel{}, cfg, et.tc, et.tool, cfg.runtimeContext, msgs, outcomes, i, emit)
 	})
