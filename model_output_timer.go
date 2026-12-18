@@ -32,6 +32,18 @@ func (t *modelOutputTimer) reset(timeout time.Duration) {
 	}
 }
 
+func (t *modelOutputTimer) pause() time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now()
+	if t.deadline.IsZero() || t.expireIfDueLocked(now) {
+		return 0
+	}
+	remaining := t.deadline.Sub(now)
+	t.disarmLocked()
+	return remaining
+}
+
 func (t *modelOutputTimer) stop() {
 	t.mu.Lock()
 	defer t.mu.Unlock()

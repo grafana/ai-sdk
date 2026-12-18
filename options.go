@@ -102,6 +102,7 @@ type streamConfig struct {
 	baseConfig
 	onChunk                       func(OnChunkState)
 	onAbort                       func(OnAbortState)
+	transforms                    []StreamTextTransform
 	includeRawChunks              bool
 	parseOutputOnAllFinishes      bool
 	providerExecutedDenialResults bool
