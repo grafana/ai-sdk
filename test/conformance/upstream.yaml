@@ -403,6 +403,14 @@ knownGaps:
       check: stream part
       direction: upstream-only
       value: ping
+  - id: public-model-capability-catalogs
+    surface: provider-contract
+    status: intentional-deviation
+    description: Upstream exports per-model capability catalogs for Anthropic
+      and OpenAI and a provider-utils capability lookup. Go publishes only the
+      advisory ModelIDs lists and keeps capability classification internal to
+      request conversion. It does not add a per-model capability API without a
+      committed consumer (grafana/ai-sdk#1135).
   - id: realtime-model-surface
     surface: provider-contract
     status: gap
