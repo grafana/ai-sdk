@@ -34,6 +34,21 @@ test("ProviderWire admission isolates unsupported unary replay and malformed rou
   assert.match(unrouted.get(invalid) ?? "", /null/);
 });
 
+test("ProviderWire routes each selected index to its own provider lane", async () => {
+  const dir = join(import.meta.dirname, "../openai/recorded/simple-text");
+  const rows = Array.from({ length: 3 }, (_, index) => ({ ...row, provider: "openai", dir, id: `openai/${index}/go` }));
+  const { routes, unrouted } = await prepareWireRoutes(rows, new AbortController().signal, async providers => {
+    assert.deepEqual(providers, ["openai"]);
+    return { ports: { openai: 41300, "openai-1": 41301 } };
+  }, 2);
+  assert.equal(unrouted.size, 0);
+  assert.deepEqual([...routes.values()].map(({ route }) => route.instance), ["openai", "openai-1", "openai"]);
+  const [first, second, third] = [...routes.values()].map(({ route }) => route);
+  assert.notEqual(first.modelID, second.modelID);
+  assert.equal(first.modelID, third.modelID);
+  assert.equal(second.replayURL, "https://api.openai.com:4401/v1");
+});
+
 test("ProviderWire distinguishes absent native evidence, malformed SDK output, and uninvoked clients", async t => {
   const directory = mkdtempSync(join(tmpdir(), "gateway-wire-evidence-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

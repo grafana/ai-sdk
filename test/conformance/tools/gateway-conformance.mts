@@ -154,13 +154,14 @@ export async function runGatewayConformance(args: string[], signal: AbortSignal,
       try {
         const image = values["grafana-image"] ?? (process.env.GRAFANA_VERSION && `grafana/${process.env.GRAFANA_IMAGE ?? "grafana"}:${process.env.GRAFANA_VERSION}`);
         if (!image) throw new Error("set GRAFANA_VERSION or pass --grafana-image");
+        const platform = values["grafana-platform"] ?? process.env.GRAFANA_PLATFORM;
         let plugin = values["plugin-dir"] ?? process.env.AI_GATEWAY_PLUGIN_DIR;
         if (!plugin) {
-          await command("mise", ["run", "build-ai-gateway-plugin"], { cwd: repository, signal, timeout: 600_000 });
+          await command("env", [...(platform ? [`GRAFANA_PLATFORM=${platform}`] : []), "mise", "run", "build-ai-gateway-conformance-plugin"], { cwd: repository, signal, timeout: 600_000 });
           plugin = join(gateway, "dist");
         }
         const evidence = await runProviderWire(wireRows, {
-          pluginDirectory: resolve(caller, plugin), image, platform: values["grafana-platform"] ?? process.env.GRAFANA_PLATFORM, signal, protect,
+          pluginDirectory: resolve(caller, plugin), image, platform, signal, protect,
           save: (name, value) => save(`providerwire/${name}`, value),
           record: (row, metadata) => {
             report.laneEvidence.providerwire = metadata;

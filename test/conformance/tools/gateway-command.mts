@@ -58,6 +58,6 @@ export function command(file: string, args: string[], options: { cwd?: string; i
 }
 
 export function commandEnvironment(): NodeJS.ProcessEnv {
-  const env = Object.fromEntries(["PATH", "HOME", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "GOTOOLCHAIN", "GOCACHE", "GOMODCACHE"].flatMap(key => process.env[key] ? [[key, process.env[key]!]] : []));
+  const env = Object.fromEntries(["PATH", "HOME", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "GOTOOLCHAIN", "GOCACHE", "GOMODCACHE", "GOMAXPROCS"].flatMap(key => process.env[key] ? [[key, process.env[key]!]] : []));
   return { ...env, GOWORK: "off" };
 }

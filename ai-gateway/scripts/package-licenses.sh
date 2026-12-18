@@ -12,7 +12,13 @@ frontend_root=$repo_root
 dist=$gateway/dist
 revision=local-unverified
 source_revision='local-unverified: development build from an unverified working tree'
+arches=(amd64 arm64)
 
+if [[ "${1:-}" == --conformance-arch ]]; then
+  [[ $# == 2 && "$2" =~ ^(amd64|arm64)$ ]] || fail "expected one conformance architecture (amd64 or arm64)"
+  arches=("$2")
+  shift 2
+fi
 if (($#)); then
   oss=false
   go_dir=$PWD
@@ -55,7 +61,7 @@ copy_license_files() {
   [[ "$copied" == true ]] || fail "no license or notice files in $source"
 }
 
-for arch in amd64 arm64; do
+for arch in "${arches[@]}"; do
   output=$licenses/backend-linux_$arch
   mkdir -p "$output/modules"
   binary=$dist/${executable}_linux_$arch

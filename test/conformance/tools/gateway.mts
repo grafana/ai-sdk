@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parse } from "yaml";
 import { createSourceIdNormalizer, loadConfig, type TestCase } from "./common.mts";
+import { replayInstance, replayLaneCount } from "./gateway-lanes.mts";
 import { addRowErrors, discoverMatrix, inventoryErrors, invokeClient, measurePhase, parseComparisonErrors, runMatrix, summarize, type Execution, type Row, type RowResult, type RowTimings, type Stage } from "./gateway-matrix.mts";
 import { backendKey, buildModuleEvidence, command, route, routePrefix, StackError, startStack, type Route, type Stack } from "./gateway-runtime.mts";
 import { replayImage, startReplayStack } from "./gateway-replay-stack.mts";
@@ -31,7 +32,7 @@ async function main() {
   const output = resolve(values.output ?? join(root, "gateway-results"));
   mkdirSync(output, { recursive: true });
   for (const name of readdirSync(output)) {
-    if (/^(?:report\.json|summary\.md|stack-startup\.json|row-\d+\.json)$/.test(name)) rmSync(join(output, name));
+    if (/^(?:report\.json|summary\.md|stack-startup\.json|stack-logs\.json|row-\d+\.json)$/.test(name)) rmSync(join(output, name));
   }
   const secrets: string[] = [];
   const redact = (value: string) => redactReplaySecrets(value, secrets);
@@ -50,7 +51,7 @@ async function main() {
   try {
     const { rows } = discoverMatrix(root, { scenario, client });
     report.rows = rows.map(row => ({ ...row, outcome: "not-executed", stage: "harness", invoked: false, errors: ["runner did not complete"] }));
-    let completed = 0;
+    const indices = new Map(rows.map((row, index) => [row.id, index]));
     const checkpoint = (metadata: Record<string, unknown>) => {
       saveJSON("report.json", { ...report, metadata, errors: ["runner did not complete"] });
     };
@@ -59,7 +60,7 @@ async function main() {
       pluginDirectory: resolve(values["plugin-dir"]), image: values["grafana-image"], platform: values["grafana-platform"] ?? process.env.GRAFANA_PLATFORM, signal: controller.signal,
       save: saveJSON, protect: (...values) => { secrets.push(...values); },
       record: (row, metadata) => {
-        report.rows[completed++] = row;
+        report.rows[indices.get(row.id)!] = row;
         console.log(`${row.outcome}: ${row.id} (${row.stage})`);
         checkpoint(metadata);
       },
@@ -84,23 +85,27 @@ async function main() {
   if (report.errors.length || report.rows.some(row => row.outcome !== "passed")) process.exitCode = 1;
 }
 
-export async function prepareWireRoutes<R extends Row, B extends { ports: Record<string, number> }>(rows: readonly R[], signal: AbortSignal, startReplay: (providers: string[]) => Promise<B>) {
-  const prepared = new Map<R, { fixture: ReplayFixture; config: ReturnType<typeof loadConfig> }>();
+export async function prepareWireRoutes<R extends Row, B extends { ports: Record<string, number> }>(rows: readonly R[], signal: AbortSignal, startReplay: (providers: string[]) => Promise<B>, lanes = 1) {
+  const prepared = new Map<R, { fixture: ReplayFixture; config: ReturnType<typeof loadConfig>; lane: number }>();
   const routes = new Map<R, { route: Route; fixture: ReplayFixture }>();
   const unrouted = new Map<R, string>();
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     signal.throwIfAborted();
     try {
       replayAdapter(row.provider);
-      prepared.set(row, { fixture: loadReplayFixture(row), config: loadConfig(row.dir) });
+      prepared.set(row, { fixture: loadReplayFixture(row), config: loadConfig(row.dir), lane: index % lanes });
     } catch (error) { unrouted.set(row, String(error)); }
   }
   const providers = [...new Set([...prepared.keys()].map(row => row.provider))];
   const replay = providers.length ? await startReplay(providers) : undefined;
   if (replay) {
-    for (const [row, { fixture, config }] of prepared) {
-      try { routes.set(row, { fixture, route: route(row.id, row.provider, config, replay.ports[row.provider]) }); }
-      catch (error) { unrouted.set(row, String(error)); }
+    for (const [row, { fixture, config, lane }] of prepared) {
+      try {
+        const instance = replayInstance(row.provider, lane);
+        const port = replay.ports[instance];
+        if (!port) throw new Error(`missing ${instance} replay listener`);
+        routes.set(row, { fixture, route: route(row.id, row.provider, config, port, lane) });
+      } catch (error) { unrouted.set(row, String(error)); }
     }
   }
   return { routes, unrouted, replay };
@@ -118,6 +123,10 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
   const errors = inventoryErrors(rows);
   const metadata: Record<string, unknown> = {};
   if (errors.length) return { rows: [], errors, metadata };
+  const lanes = Math.min(rows.length, replayLaneCount());
+  const timings = { setupMs: 0, rowsMs: 0, cleanupMs: 0 };
+  Object.assign(metadata, { lanes, timings });
+  let phaseStarted = performance.now();
   const bedrockCredentials = bedrockReplayCredentials();
   const { AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN } = bedrockCredentials;
   const protectedValues: string[] = [];
@@ -152,7 +161,7 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
       metadata.replayImage = sidecar;
       binary = join(buildDirectory, "gateway-client");
       await command("go", ["build", "-mod=readonly", "-tags", "conformance", "-o", binary, "./cmd/gateway-client"], { cwd: root, timeout: 180_000, signal });
-      targets = await prepareWireRoutes(rows, signal, providers => startReplayStack({ image: sidecar, providers, credentials: bedrockCredentials, signal }));
+      targets = await prepareWireRoutes(rows, signal, providers => startReplayStack({ image: sidecar, providers, credentials: bedrockCredentials, signal, lanes }), lanes);
       replay = targets.replay;
       if (replay && targets.routes.size) {
         const boots: Stack["boots"] = [];
@@ -173,11 +182,13 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
         catch (saveError) { errors.push(`saving stack startup evidence: ${saveError}`); }
       }
     }
+    timings.setupMs = performance.now() - phaseStarted;
+    phaseStarted = performance.now();
     const running = stack;
     const backend = replay;
     const admitted = new Set(running?.admitted.map(r => r.rowID));
     run = await runMatrix<R, Stage>(rows, {
-      signal, stage: "harness", unavailable: () => unavailable, record: record && (row => record(row, metadata)),
+      signal, stage: "harness", lanes, unavailable: () => unavailable, record: record && (row => record(row, metadata)),
       attempt: async (row, execution, index) => {
         const target = targets?.routes.get(row);
         const rejection = running?.rejected.get(row.provider);
@@ -193,18 +204,18 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
           return {
             baseURL: `${running.url}${routePrefix}`, token: running.token, modelID: target.route.modelID,
             activate: async () => {
-              try { await backend.activate(row.provider, row.id, target.fixture); }
+              try { await backend.activate(target.route.instance, row.id, target.fixture); }
               catch (error) { unavailable = `replay activation did not complete for ${row.id}`; throw error; }
             },
             deactivate: async () => {
-              try { return await backend.deactivate(row.provider); }
+              try { return await backend.deactivate(target.route.instance); }
               catch (error) { unavailable = `replay deactivation did not complete for ${row.id}`; throw error; }
             },
           };
         }, protectedValues);
         const artifact = execution.artifact = `row-${index}.json`;
         const details: Record<string, unknown> = { route: target?.route, ...evidence, startupLogs: rejection?.evidence };
-        if (execution.invoked && running) {
+        if (!signal.aborted && execution.invoked && running && execution.errors.length) {
           try { details.gatewayLogs = await measurePhase(evidence.timings, "dockerLogsMs", () => running.logs(started, new Date())); }
           catch (error) { addRowErrors(execution, "harness", [`collecting gateway logs: ${error}`]); }
           if (execution.errors.length && !unavailable) {
@@ -218,8 +229,14 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
         return result => save(artifact, { result, ...details });
       },
     });
+    timings.rowsMs = performance.now() - phaseStarted;
   } finally {
+    phaseStarted = performance.now();
     if (stack) {
+      if (!signal.aborted) {
+        try { await save("stack-logs.json", { gatewayLogs: await stack.logs() }); }
+        catch (error) { errors.push(`collecting run logs: ${error}`); }
+      }
       try { await stack.close(); }
       catch (error) { errors.push(`gateway stack cleanup: ${error}`); }
     }
@@ -233,6 +250,7 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
       try { rmSync(buildDirectory, { recursive: true, force: true }); }
       catch (error) { errors.push(`build directory cleanup: ${error}`); }
     }
+    timings.cleanupMs = performance.now() - phaseStarted;
     if (signal.aborted) errors.push("gateway run canceled");
   }
   return { rows: run.rows, errors: [...run.errors, ...errors], metadata };

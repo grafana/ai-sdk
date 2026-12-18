@@ -245,7 +245,9 @@ AI_GATEWAY_PLUGIN_DIR=ai-gateway/dist SCENARIO=anthropic/recorded/simple-text \
 `GRAFANA_PLATFORM` optionally selects `linux/amd64` or `linux/arm64`; omit it
 to use the Docker daemon's platform. Docker Desktop may emulate the selected image
 if the pin has no native variant. The plugin package must come from the tested
-checkout and include the selected Linux backend. Locally built packages carry
+checkout and include the selected Linux backend. The replay task builds only
+that backend; the release package still builds both Linux architectures.
+Locally built packages carry
 an unverified package marker, not a release attestation; the report records it
 separately from the checkout revision and the staged backend hash.
 
@@ -259,7 +261,7 @@ The example explicitly selects the same Grafana architecture on both hosts.
 unset CLIENT GRAFANA_IMAGE
 export GRAFANA_VERSION="$(awk '/grafana_version:/ { sub(/^.*:-/, ""); sub(/}.*/, ""); print; exit }' ai-gateway/docker-compose.yaml)"
 export GRAFANA_PLATFORM=linux/amd64
-mise run build-ai-gateway-plugin || exit 1
+mise run build-ai-gateway-conformance-plugin || exit 1
 for provider in anthropic bedrock; do
   AI_GATEWAY_PLUGIN_DIR=ai-gateway/dist SCENARIO="$provider/recorded/simple-text" \
     GATEWAY_CONFORMANCE_OUTPUT="$PWD/test/conformance/gateway-results/$provider" \
@@ -276,16 +278,14 @@ networking, live provider access, or a full Desktop matrix.
 
 How a run works:
 
-1. Each provider type gets one replay listener in a shared Node sidecar and one
-   provider instance in the generated catalog, with one public model per
-   backend model, so the catalog stays small as fixtures are added. Instances
-   mirror the direct baseline's provider setup (structured outputs for
-   OpenAI-compatible), and each model admits only the Anthropic server-side
-   fallbacks and container skills its fixtures request.
-2. Rows run one at a time. Before a row runs, its provider's replay server is
-   bound to that row's fixture, and it is unbound when the row's client
-   finishes. Rows share no replay or tool state; a request outside its row is
-   refused and fails the run.
+1. Each lane gets one listener per provider type in a shared Node sidecar and
+   one provider instance per type in the catalog. Each instance has one public
+   model per backend model and mirrors the direct provider settings, including
+   structured outputs and the fixture's Anthropic fallback or skill allowances.
+2. Row `i` uses lane `i % N`. Set `GATEWAY_REPLAY_LANES` to an integer from 1 to 16
+   (default 6). Each lane binds one fixture until its row settles; lanes can
+   run concurrently but share no replay or tool state. An out-of-row request
+   is refused and fails the run. All discovered rows are still required.
 3. One Grafana container loads the plugin package with that catalog, the
    feature toggles from `ai-gateway/provisioning/grafana.ini`, a dummy backend
    key and `access_mode = self-hosted`. Grafana and the sidecar share a dedicated
@@ -311,7 +311,8 @@ Results are written to the ignored `test/conformance/gateway-results/` directory
   digest/modules, rejected providers,
   stages, outcomes, and infrastructure errors.
 - `row-*.json`: route, client capture, backend requests, comparison diffs, and
-  bounded, credential-redacted plugin logs for the row's time window.
+  bounded, credential-redacted plugin logs for failed invoked rows.
+- `stack-logs.json`: bounded logs collected once for the run.
 - `stack-startup.json`: only when the stack failed to start.
 
 A complete default run has two rows per discovered provider fixture. It does not
@@ -322,7 +323,9 @@ stack stops during the run, the remaining rows are reported as not executed.
 
 Bedrock replay uses the operator catalog's regional Converse route, with
 throwaway AWS session credentials and a local TLS proxy for the native runtime
-authority. The harness checks the SigV4 scope and session token before serving
+authority. Each lane has a distinct regional hostname; the shared proxy
+allows only the configured OpenAI and Bedrock lane destinations. The harness
+checks the SigV4 scope and session token before serving
 the unary JSON or validated AWS EventStream replay. Grafana forwards the
 isolated test container's environment to the Gateway plugin for this route;
 otherwise it filters out the AWS SDK credentials. The signer is checked against
@@ -354,6 +357,10 @@ CI runs direct and gateway conformance independently. The existing required
 even if one was skipped or failed. The gateway job builds the plugin package
 from the checkout and uses the same pinned Grafana image as the plugin
 end-to-end tests; it is not a prerequisite of plugin package validation.
+The amd64 package and inbound race binaries build concurrently within that job.
+The Vertex and harness checks run after the build barrier so their deadlines do
+not compete with the big compiles. The packaged and prebuilt inbound replays
+then run concurrently. The job reports build, check and replay times separately.
 Existing direct parity commands remain unchanged.
 
 For a single report covering ProviderWire and recorded inbound Chat and
