@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -62,16 +61,16 @@ func CloudIssuer(gcomRoot, gcomToken string, exchange authn.TokenExchangeConfig,
 		} else {
 			root, err = lookupStack(ctx, client, gcom, gcomToken, ns.StackID)
 			if err != nil {
-				return nil, err
+				return nil, atStep("lookup_stack", err)
 			}
 			stackURLs.Set(ns.StackID, root, stackURLTTL)
 		}
 		access, err := exchanger.Exchange(ctx, authn.TokenExchangeRequest{Namespace: namespace, Audiences: []string{"grafana"}})
 		if err != nil {
-			return nil, err
+			return nil, atStep("exchange_token", err)
 		}
 		if access.Token == "" {
-			return nil, errGrafanaResponse
+			return nil, atStep("exchange_token", errGrafanaResponse)
 		}
 		return newGrafanaClient(root, client, openapi.APIKeyAuth(accessTokenHeader, "header", access.Token)), nil
 	}, nil
@@ -91,7 +90,7 @@ func lookupStack(ctx context.Context, client *http.Client, root *url.URL, token 
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("coding agent keys: Grafana.com lookup returned %d", resp.StatusCode)
+		return nil, withStatus(errGrafanaResponse, resp.StatusCode)
 	}
 	var instance struct {
 		URL string `json:"url"`

@@ -574,8 +574,11 @@ interrupt an in-progress request.
 The Gateway owns the inference budget (`inference_request_budget`), 8 provider
 attempts per request (checked when the catalog loads, when request keys are
 decoded and when routing controls compose a chain), 16 MiB per decoded
-non-streamed provider response, and stream idle time and cleanup. An incoming
-deadline can only shorten the execution budget. Bedrock Converse and Mantle
+non-streamed provider response, and stream idle time and cleanup. Each streaming
+attempt has up to 10 seconds to receive provider response headers. Unary attempts
+have no separate header wait limit; the execution deadline covers headers and
+body reads across all attempts. An incoming deadline can only shorten the
+execution budget. Bedrock Converse and Mantle
 unary and error responses keep the body limit even if they claim a streaming
 media type. Successful ConverseStream responses are decoded incrementally and
 bounded by frame size and the call lifecycle. Successful Mantle streams use
