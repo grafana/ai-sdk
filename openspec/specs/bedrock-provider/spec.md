@@ -830,10 +830,9 @@ For `DoStream`, the provider SHALL decode the AWS Smithy event-stream binary res
 
 #### Scenario: Clean EOF before messageStop
 
-- **WHEN** the response body ends on a complete frame boundary before a `messageStop` event, including an empty body or a stream containing metadata only
-- **THEN** the channel emits exactly one final `PartError` carrying a retryable `*provider.APICallError` whose message states that the stream ended before `messageStop`
-- **AND** the channel closes without a `PartFinish` or a synthesized `PartToolCall` for an unclosed tool block
-- **AND** this intentionally differs from the registered `@ai-sdk/amazon-bedrock` 5.0.105 behavior, which emits a finish with `other` and an absent raw reason on clean EOF without `messageStop`
+- **WHEN** the response body ends cleanly on a complete frame boundary before a `messageStop` event and no stream error was emitted, including an empty body or a stream containing metadata only
+- **THEN** the channel emits exactly one final `PartFinish` with unified reason `interrupted`, no raw reason, and any accumulated usage or provider metadata
+- **AND** emitted text, reasoning, tool input and complete tool calls are preserved without a synthetic block end, unfinished tool call, or error
 
 #### Scenario: Clean EOF after messageStop
 
@@ -843,8 +842,14 @@ For `DoStream`, the provider SHALL decode the AWS Smithy event-stream binary res
 
 #### Scenario: Stream-level exception
 
-- **WHEN** the stream emits a frame whose `:exception-type` is `throttlingException`
-- **THEN** the channel receives a `PartError` carrying a `*provider.APICallError` with `IsRetryable = true`, and is then closed
+- **WHEN** the stream emits a frame whose `:exception-type` is `throttlingException` with a valid exception object
+- **THEN** the channel emits a retryable native `PartError`, followed by one finish with unified reason `error`, no raw reason, and disposition `native-failed-finish`, then closes
+
+#### Scenario: Malformed exception payload
+
+- **WHEN** a complete exception frame contains a malformed exception payload
+- **THEN** the channel emits a recoverable decode error rather than a native exception
+- **AND** a later `messageStop` retains its normal finish mapping; EOF without one does not report a clean interruption
 
 #### Scenario: Mid-stream transport failure
 
@@ -910,7 +915,7 @@ The provider's `Provider()` method SHALL return `"amazon-bedrock"`. Its `ModelID
 
 ### Requirement: Converse Claude models that reject forced tool use
 
-For Anthropic Bedrock IDs containing `claude-sonnet-5-5`, required choice SHALL become auto; named choice SHALL become auto with only the named tool; each SHALL warn unsupported `toolChoice`. JSON schema responses SHALL use native output in `auto` when the schema is representable, and otherwise the system JSON instruction instead of the forced JSON tool, including in `jsonTool` mode.
+For Anthropic Bedrock IDs for Claude Sonnet 5.5, Opus 5.5, Fable 5.1 and Fable 5.2, required choice SHALL become auto; named choice SHALL become auto with only the named tool; each SHALL warn unsupported `toolChoice`. JSON schema responses SHALL use native output in `auto` when the model supports native output and the schema is representable. Otherwise, including in `jsonTool` mode, the provider SHALL use the system JSON instruction instead of the forced JSON tool.
 
 #### Scenario: Required tool choice on Sonnet 5.5
 
@@ -927,6 +932,12 @@ For Anthropic Bedrock IDs containing `claude-sonnet-5-5`, required choice SHALL 
 
 - **WHEN** `global.anthropic.claude-sonnet-5-5` receives a JSON schema response with no caller tools and `structuredOutputMode` `jsonTool`
 - **THEN** the JSON schema instruction SHALL be injected into the system prompt and no `json` tool or forced tool choice SHALL be sent
+
+#### Scenario: JSON response on regional Opus 5.5 and Fable 5.1 or 5.2
+
+- **WHEN** regional Claude Opus 5.5, Fable 5.1 or Fable 5.2 receives a representable JSON response schema in auto mode
+- **THEN** Opus 5.5 SHALL use native output, and Fable 5.1 and Fable 5.2 SHALL use the system JSON instruction without a synthetic tool
+- **AND** in jsonTool mode all three SHALL use the system JSON instruction
 
 #### Scenario: between_tools effort limit
 
@@ -984,10 +995,10 @@ When deriving adaptive effort without an explicit effort override, the provider 
 - **WHEN** portable reasoning is `xhigh` without explicit effort on Claude Opus 4.7 or Claude Sonnet 4.6
 - **THEN** Opus 4.7 SHALL receive `xhigh` without a warning, and Sonnet 4.6 SHALL receive `high` with a compatibility warning
 
-#### Scenario: Fable 5.1, Fable 5.2 and Opus 5.5 retain the existing mapping
+#### Scenario: Fable 5.1, Fable 5.2 and Opus 5.5 effort mapping
 
 - **WHEN** portable reasoning is `xhigh` on Claude Fable 5.1, Fable 5.2 or Opus 5.5 without explicit effort
-- **THEN** Converse SHALL retain the existing mapping to `max` with a compatibility warning
+- **THEN** Converse SHALL send `xhigh` without a mapping warning
 
 ### Requirement: Converse explicit reasoning configuration merge
 
@@ -1041,15 +1052,10 @@ Portable `none` and explicit disabled config SHALL send `thinking: {type: "disab
 
 #### Scenario: Adaptive fallback from disabled thinking
 
-- **WHEN** base Claude Fable 5, including regional or versioned Bedrock IDs, is called with portable `none` or explicit `reasoningConfig.type = disabled`
+- **WHEN** Claude Fable 5, Fable 5.1, Fable 5.2 or Opus 5.5, including regional or versioned Bedrock IDs, is called with portable `none` or explicit `reasoningConfig.type = disabled`
 - **THEN** the request SHALL use adaptive thinking
 - **AND** for portable `none`, it SHALL preserve explicit provider effort or pass-through `output_config.effort` if present, preferring provider effort; otherwise it SHALL default to `low`
 - **AND** for explicit disabled thinking, it SHALL NOT invent a default effort
-
-#### Scenario: Fable 5.1, Fable 5.2 and Opus 5.5 retain disabled-field omission
-
-- **WHEN** Claude Fable 5.1, Fable 5.2 or Opus 5.5 is called with portable `none` or explicit `reasoningConfig.type = disabled`
-- **THEN** Converse SHALL omit the generated thinking object without applying a new warning or effort cap
 
 #### Scenario: Incompatible effort is capped at high
 

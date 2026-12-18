@@ -56,11 +56,26 @@ func WithCredentials(cp aws.CredentialsProvider) Option {
 // skips SigV4 unless [WithSigV4Only] is used. When unset, the constructor
 // falls back to the AWS_BEARER_TOKEN_BEDROCK environment variable.
 func WithBearerToken(token string) Option {
-	return func(m *model) { m.bearerToken = token }
+	return func(m *model) {
+		m.bearerToken, m.bearerTokenFunc = token, nil
+	}
+}
+
+// WithBearerTokenFunc replaces the static and environment bearer tokens with
+// a callback invoked on each request attempt unless [WithSigV4Only] is used.
+// A nil callback, an empty token, or a callback error fails the call before
+// sending the request. The callback may run concurrently.
+func WithBearerTokenFunc(resolve func(context.Context) (string, error)) Option {
+	if resolve == nil {
+		resolve = func(context.Context) (string, error) { return "", nil }
+	}
+	return func(m *model) {
+		m.bearerToken, m.bearerTokenFunc = "", resolve
+	}
 }
 
 // WithSigV4Only requires SigV4 even when bearer credentials are provided by
-// the environment or by [WithBearerToken], regardless of option order.
+// the environment or explicitly configured, regardless of option order.
 func WithSigV4Only() Option {
 	return func(m *model) { m.sigV4Only = true }
 }

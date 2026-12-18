@@ -26,6 +26,7 @@ type model struct {
 	modelID                        string
 	providerName                   string
 	apiKey                         string
+	apiKeyFunc                     func(context.Context) (string, error)
 	baseURL                        string
 	headers                        map[string]string
 	queryParams                    map[string]string
@@ -33,6 +34,7 @@ type model struct {
 	includeUsage                   bool
 	preserveChatCompletionMetadata bool
 	supportsStructuredOutputs      bool
+	supportsMultipartToolContent   bool
 	transformRequestBody           func(map[string]any, []provider.Warning) (map[string]any, []provider.Warning, error)
 	generateID                     func() string
 }

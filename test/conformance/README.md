@@ -587,23 +587,22 @@ does not satisfy a declared case.
 
 ## Mounted OpenAI Responses replay
 
-The required conformance workflow separately replays the [registered six
-Responses rows](tools/gateway-responses-ci-inventory.json): pinned official Go
+The required conformance workflow separately replays the [registered
+22 Responses rows](tools/gateway-responses-ci-inventory.json): pinned official Go
 and Node SDKs against native OpenAI fixtures directly and through the
 Gateway's authenticated public **namespace** route. This runs in the existing
 direct conformance job, in parallel with the Gateway conformance job. It runs
 on candidate-source PR, main, and merge-group CI, except positively classified
-docs-only PRs. The
-existing packaged ProviderWire and Chat/Messages inbound selections are
-unchanged. To select these rows locally:
+docs-only PRs. The existing packaged ProviderWire and Chat/Messages inbound
+selections are unchanged. To select these rows locally:
 
 ```bash
 mise run gateway-conformance -- --lane inbound --backend openai-responses
 mise run gateway-conformance -- --row inbound/tool-call/openai-responses/openai-node
 ```
 
-The text, two-turn tool, and structured JSON cases use the original
-`openai/recorded/` event payloads unchanged. They are Vercel adapter acquisitions:
+The selected cases use the original `openai/recorded/` event payloads
+unchanged. They are Vercel adapter acquisitions:
 legacy JSONL carries native events, not original HTTP/SSE bytes or a live
 acquisition by either official SDK. The runner uses the existing legacy replay
 framing. Each selected row observes the pinned SDK independently against direct
@@ -619,29 +618,41 @@ certificate explicitly. Only the Responses run builds the plugin with the
 existing `gatewaytest` trust hook for its native TLS connection; there is no
 production, global trust, or proxy change.
 
-A completed tool response supplies the actual SDK-observed call and ID for the
-next request; both the tool result and the native continuation are checked.
+Every continuation uses the calls observed by that SDK in the preceding turn
+and supplies one recorded application result per call ID. The harness checks
+the JSON at the SDK's HTTP send boundary against that request, then separately
+verifies the full native history. IDs must correlate within each
+stream; generated response and item IDs may differ between legs, but call IDs
+must match. The report records event order, Go typed deltas, Node text and
+argument snapshots, and completed usage (including cached, cache-write,
+reasoning, and total tokens). An independently bounded raw SSE capture checks
+the lifecycle and fields asserted here independently of Node SDK recovery.
 
-The report records native requests, event order and correlation, Go typed
-deltas, Node accumulated snapshots, and terminal payload/usage. Node's raw
-frames are also inspected with a bounded capture so SDK recovery cannot hide
-missing wire fields. The event checks describe this selected corpus, not all
-Responses item shapes. The runner also checks that anonymous, wrong-method,
-and disallowed-storage probes send no
-native request. A local platform test host is not a packaged Grafana deployment
-or a real Codex run. This inventory does not prove the model-catalog
-route, original HTTP timing, unary behavior, or live Responses access.
-The selected native tapes all terminate with `response.completed`. In
-particular, `structured-json-output-length` is not evidence of
-`response.incomplete`. The pinned upstream quota-error fixture and focused
-codec failure tests are separate evidence; neither is a mounted SDK failure
-result. Fresh official-client acquisition is required for an official live
-acquisition claim.
+| Legacy families | Successful mounted SDK evidence or boundary |
+| --- | --- |
+| `simple-text`, `tool-call` | Streamed text; one fragmented function call and its two-turn continuation. |
+| `parallel-tool-calls` | Two same-name sibling calls, distinct arguments/IDs/results and one continuation. The tape closes the first item before adding the second and carries one whole argument delta per call; interleaved and out-of-order native delivery are **unproven** here. |
+| `multi-tool-chain` | Three dependent calls with fragmented arguments, then text; the complete four-turn history binds every result to its originating call. |
+| `reasoning-text`, `reasoning-tool-use` | Summaries and text, plus an empty reasoning item before a tool call and subsequent reasoning and text. Mounted Responses omit encrypted reasoning and drop prior reasoning items from the backend input. Stateless OpenAI reasoning requests include `reasoning.encrypted_content` at the backend, even if the legacy snapshot omitted it. For the direct continuation, the tape's completed response rotates the opaque payload from the earlier `output_item.done` that the legacy snapshot used. The direct expectation verifies that rotation from the unchanged tape; artifacts redact the opaque payloads. |
+| `structured-json-output`, `structured-array-output`, `structured-choice-output` | Strict object, array wrapper (`elements`) and choice wrapper (`result`), checked against the native schemas. These are Responses payloads, not the Vercel API's unwrapped values. |
+| `structured-json-property-names`, `structured-json-raw-output` | Mounted schema with root and nested `propertyNames` projects to the pinned native schema without those keywords. The fixed keys already satisfy the regex; the tape does not independently prove regex enforcement. Also checks schema-less `json_object` separately. |
+| `structured-json-output-length` | Not selected: same strict object schema, no native output-token limit in the snapshot, and `response.completed` on the tape. It is not evidence of an incomplete stream. |
+| `code-interpreter`, `computer-call`, `web-search` | Refused by the codec contract: hosted tool types and their request options. Not executed as success cases. |
+| `prompt-cache-breakpoint`, `tool-result-inline-multipart` | Refused by the codec contract: the explicit cache setting and the result containing image and PDF parts. A string or a text-only list is a different result shape. |
 
-CI matches the exact registered IDs and per-row turn counts, and uploads
+The existing anonymous, wrong-method and disallowed-storage probes must still
+reach no native backend. This comparison does not prove original HTTP timing,
+other terminal states, unary behavior, the model-catalog route, a packaged
+deployment, a Codex run, or live Responses access. Imported upstream fixtures
+and codec-level checks (including the length-named successful input) remain
+separate evidence.
+
+CI matches the exact registered IDs, per-row turn counts, and recorded event
+order and fragments, and uploads
 `gateway-recorded-responses-<candidate-sha>-<attempt>`. Its `evidence.json`
 identifies the tested checkout, event, run and attempt, recorded-input digests,
-and the SDK/native and refusal checks. Only this allowlisted summary is
+and the per-leg SDK invocation, sent-request, native, and refusal checks.
+Only this allowlisted summary is
 uploaded, not SDK payloads, native request bodies, or process logs. An incomplete
 or failed run cannot satisfy the gate; failed runs may publish bounded diagnostics.
 

@@ -7,7 +7,8 @@ import { isDeepStrictEqual } from "node:util";
 import type { ResponseStreamEvent } from "openai/resources/responses/responses";
 import { parseRequestSnapshots } from "./common.mts";
 import { pinnedModule, runGatewayConformance } from "./gateway-conformance.mts";
-import { observeResponses, recordedResponsesOutcome } from "./gateway-responses-inbound.mts";
+import { redactResponsesEvidence, responsesNativeRequests } from "./gateway-responses-inbound.mts";
+import { observeResponses, recordedResponsesOutcome, recordedResponsesTrace, type ResponsesCapture, type ResponsesLeg } from "./gateway-responses-observation.mts";
 import { replayInputFiles } from "./replay.mts";
 
 const tools = import.meta.dirname;
@@ -70,13 +71,15 @@ function fixtureWitness(row: Inventory[number]) {
   const tapes = names.map(name => readFileSync(join(dir, name)));
   const inputs = names.map((name, i) => ({ name, sha256: createHash("sha256").update(tapes[i]).digest("hex") }));
   const outcomes = tapes.map(tape => {
-    const frame: ResponseStreamEvent = JSON.parse(tape.toString("utf8").trimEnd().split("\n").at(-1)!);
-    check(frame.type === "response.completed", `${row.id}: recorded stream did not complete`);
-    return recordedResponsesOutcome(frame.response);
+    const events: ResponseStreamEvent[] = tape.toString("utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+    const frame = events.at(-1);
+    check(frame?.type === "response.completed", `${row.id}: recorded stream did not complete`);
+    return { ...recordedResponsesOutcome(frame.response, "direct"), trace: recordedResponsesTrace(events) };
   });
   const snapshots = parseRequestSnapshots(readFileSync(join(dir, "expected-requests.jsonl"), "utf8"));
   check(snapshots.length === row.turns && snapshots.every(req => req.method === "POST" && req.path === "/v1/responses"), `${row.id}: unexpected recorded requests`);
-  return { inputs, snapshots, outcomes };
+  const bodies = snapshots.map(snapshot => ({ ...object(snapshot.body, `${row.id}: fixture request body missing`), store: false }));
+  return { inputs, snapshots, outcomes, nativeBodies: responsesNativeRequests(bodies, tapes) };
 }
 
 export function verifyResponsesEvidence({ report: rawReport, readRow, expected, revision }: {
@@ -130,54 +133,55 @@ export function verifyResponsesEvidence({ report: rawReport, readRow, expected, 
     seenArtifacts.add(name);
     const evidence = object(readRow(name), `${id}: invalid row artifact`);
     check(isDeepStrictEqual(evidence.result, result), `${id}: row artifact does not match report`);
-    const { inputs, snapshots, outcomes } = fixtureWitness(row);
+    const { inputs, snapshots, outcomes, nativeBodies } = fixtureWitness(row);
     check(isDeepStrictEqual(evidence.inputs, inputs), `${id}: recorded inputs do not match`);
     check(evidence.publicTransport === "https" && typeof evidence.publicPath === "string" &&
       /^\/apis\/aigateway\.ext\.grafana\.app\/v1alpha1\/namespaces\/[a-z0-9-]+\/v1\/responses$/.test(evidence.publicPath), `${id}: missing authenticated namespace HTTPS route evidence`);
     check(evidence.refusalNativeRequestCount === 0 && isDeepStrictEqual(evidence.refusals, refusals), `${id}: missing native-zero refusal evidence`);
 
-    function leg(name: "direct" | "mounted") {
+    function leg(name: ResponsesLeg) {
       const label = `${id}: ${name}`;
       const side = object(evidence[name], `${label} evidence missing`);
       const native = object(side.native, `${label} native evidence missing`);
-      const captures = list(side.captures, `${label} captures missing`).map(value => object(value, `${label} capture invalid`));
+      const captures = list(side.captures, `${label} captures missing`).map(value => object(value, `${label} capture invalid`) as unknown as ResponsesCapture);
       const requests = list(native.requests, `${label} requests missing`);
       check(side.transport === "https" && side.credentialMatched === true && side.sdkInvocations === turns && captures.length === turns &&
         native.requestCount === turns && empty(native.errors) && requests.length === turns, `${label} invocation, HTTPS, credential or request counts do not match`);
-      const sdk = captures.map(value => {
-        const capture = value as unknown as Parameters<typeof observeResponses>[0];
-        try { return observeResponses(capture, client); }
+      const requestChecks = list(side.sdkRequestChecks, `${label} SDK request checks missing`);
+      check(requestChecks.length === turns && requestChecks.every(result => result === true), `${label} SDK sent-request checks do not match`);
+      const sdk = captures.map(capture => {
+        try { return observeResponses(capture, client, name); }
         catch { throw new InvalidEvidence(`${label} invalid SDK stream evidence`); }
       });
       const observations = sdk.map((observation, turn) => {
         if (name === "mounted") {
-          const final = object(captures[turn].final, `${label} terminal response missing`);
-          check(final.model === "public/conformance", `${label} missing public model`);
+          check(captures[turn].final.model === "public/conformance", `${label} missing public model`);
         }
         const expectedRequest = snapshots[turn];
         const request = object(requests[turn], `${label} request missing`);
         const body = object(request.body, `${label} request body missing`);
         check(request.method === expectedRequest.method && request.path === expectedRequest.path &&
-          isDeepStrictEqual(body, { ...object(expectedRequest.body, `${label} fixture request body missing`), store: false }), `${label} native request differs from recording`);
-        const previous = captures[turn - 1];
-        const outputs = (turn > 0 ? list(body.input, `${label} missing tool continuation input`) : []).filter(item =>
-          object(item, `${label} invalid tool continuation input`).type === "function_call_output");
+          isDeepStrictEqual(body, redactResponsesEvidence(nativeBodies[name][turn])), `${label} native request differs from recording`);
         if (turn > 0) {
-          const previousItems = list(object(previous.final, `${label} previous terminal missing`).output, `${label} previous output missing`);
-          const callIDs = previousItems.map(item => object(item, `${label} previous output item invalid`))
-            .filter(item => item.type === "function_call").map(item => item.call_id);
-          check(callIDs.length > 0 && callIDs.every(callID => typeof callID === "string" && callID.length > 0 && outputs.some(item =>
-            object(item, `${label} tool output invalid`).call_id === callID)), `${label} tool result does not correlate with preceding SDK calls`);
+          const before = list(nativeBodies[name][turn - 1].input, `${label} missing previous input`);
+          const outputs = list(body.input, `${label} missing tool continuation input`).slice(before.length)
+            .map(item => object(item, `${label} invalid tool continuation input`))
+            .filter(item => item.type === "function_call_output");
+          const calls = captures[turn - 1].calls;
+          check(calls.length > 0 && isDeepStrictEqual(outputs.map(item => item.call_id), calls.map(call => call.call_id)),
+            `${label} tool result does not correlate with preceding SDK calls`);
         }
-        return { events: observation.events.length, interim: observation.interim.length, terminalStatus: "completed", toolContinuation: turn > 0 };
+        return { events: captures[turn].events.length, interim: captures[turn].interim.length,
+          functionCalls: observation.outcomes.filter(item => item.type === "function_call").length, sdkRequestMatched: true,
+          terminalStatus: "completed", toolContinuation: turn > 0 };
       });
       return { sdk, proof: { transport: "https", sdkInvocations: turns, nativeRequests: turns, credentialMatched: true, observations } };
     }
     const direct = leg("direct");
     const mounted = leg("mounted");
     check(isDeepStrictEqual(direct.sdk, mounted.sdk), `${id}: mounted SDK stream differs from direct SDK stream`);
-    for (const [turn, { events, interim, ...outcome }] of direct.sdk.entries()) {
-      check(isDeepStrictEqual(outcome, outcomes[turn]), `${id}: SDK terminal evidence differs from the recorded input`);
+    for (const [turn, outcome] of direct.sdk.entries()) {
+      check(isDeepStrictEqual(outcome, outcomes[turn]), `${id}: SDK stream evidence differs from the recorded input`);
     }
     return { id, client, clientVersion, outcome: "passed", invoked: true, fixtureSource: "vercel-adapter-native-jsonl", inputs, publicTransport: "https",
       direct: direct.proof, mounted: mounted.proof, refusals, refusalNativeRequestCount: 0 };

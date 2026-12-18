@@ -5,6 +5,7 @@ import { createModel } from "./direct-model.mts";
 import { generateAnthropicStreamParts } from "./anthropic-stream-parts.mts";
 import { generateAnthropicUnary } from "./anthropic-unary.mts";
 import { generateOpenAICompatibleToolArguments } from "./openai-compatible-tool-arguments.mts";
+import { generateOpenAICompatibleToolResults } from "./openai-compatible-tool-results.mts";
 import { generateAnthropicPromptConversion } from "./anthropic-prompt-conversion.mts";
 import { loadConfig, requiredOutputError, writeRequestSnapshots, type TestCase } from "./common.mts";
 import { discoverCases } from "./gateway-matrix.mts";
@@ -59,13 +60,16 @@ export async function generateExpected(tc: TestCase) {
 export async function main() {
   const index = process.argv.indexOf("--scenario");
   const filter = index === -1 ? undefined : process.argv[index + 1];
-  const matchesFilter = (generator: string) => !filter || generator.includes(filter);
-  const includeStreamParts = matchesFilter("anthropic-stream-parts");
-  const includeUnary = matchesFilter("anthropic-unary");
-  const includePromptConversion = matchesFilter("anthropic-prompt-conversion");
-  const includeCompatibleToolArguments = matchesFilter("openai-compatible-tool-arguments");
-  const cases = discoverCases(CONFORMANCE_ROOT).filter(tc => !filter || tc.name.includes(filter));
-  if (!cases.length && !includeStreamParts && !includeUnary && !includePromptConversion && !includeCompatibleToolArguments) throw new Error("No test cases found");
+  const matchesFilter = (name: string) => !filter || name.includes(filter);
+  const generators = ([
+    ["anthropic-stream-parts", generateAnthropicStreamParts],
+    ["anthropic-unary", generateAnthropicUnary],
+    ["anthropic-prompt-conversion", generateAnthropicPromptConversion],
+    ["openai-compatible-tool-arguments", generateOpenAICompatibleToolArguments],
+    ["openai-compatible-tool-results", generateOpenAICompatibleToolResults],
+  ] as const).filter(([name]) => matchesFilter(name));
+  const cases = discoverCases(CONFORMANCE_ROOT).filter(tc => matchesFilter(tc.name));
+  if (!cases.length && !generators.length) throw new Error("No test cases found");
   let errors = 0;
   for (const tc of cases) {
     console.log(`Generating: ${tc.name}`);
@@ -73,10 +77,7 @@ export async function main() {
     catch (error) { console.error(error); errors++; }
   }
   try {
-    if (includeStreamParts) await generateAnthropicStreamParts();
-    if (includeUnary) await generateAnthropicUnary();
-    if (includePromptConversion) await generateAnthropicPromptConversion();
-    if (includeCompatibleToolArguments) await generateOpenAICompatibleToolArguments();
+    for (const [, generate] of generators) await generate();
   } catch (error) {
     console.error(error);
     errors++;
