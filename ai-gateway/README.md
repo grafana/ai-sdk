@@ -526,7 +526,8 @@ user and gets the Gateway's `403 forbidden` error instead of Grafana's `401`.
 | 8 provider attempts per request: a model's primary and fallbacks, or the provider keys a request brings for the selected provider | Gateway |
 | 16 MiB per decoded non-streamed provider response; for Bedrock Converse and Mantle, also applies to every error response | Gateway |
 | 16 MiB per native Bedrock ConverseStream event frame | Bedrock adapter |
-| 10 seconds for a provider to send response headers; provider redirects are not followed | Gateway |
+| 10 seconds for a streaming provider call to receive response headers; unary calls use the inference request budget | Gateway |
+| Provider redirects are not followed | Gateway |
 | 30 seconds without activity in a stream | Gateway |
 | 64 KiB model catalog; 1,024 model IDs and aliases in total, 128 aliases and 7 fallbacks per model; 320 ASCII bytes per public model ID and alias; 2,048 bytes per `name`, `description`, `providerName`, each `provider` and `model` value and each `serverFallbacks.models` entry | Gateway, at startup |
 | The same model limits for `ModelCatalog` resources | Gateway, when a catalog is saved and each time a call uses it |
