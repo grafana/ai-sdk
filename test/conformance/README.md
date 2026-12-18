@@ -316,19 +316,20 @@ cases. It does not replace the direct Go replay, TypeScript harness and
 typecheck, Vertex replay, or recorded-expectation freshness checks.
 
 From the repository root, plan a matrix and run each one-based shard on the same
-clean revision. Use a separate output directory per shard. The number of shards
-can change without changing which cases run.
+clean revision. Use a separate output directory per shard and a fresh local run
+ID shared by the shards and merge. The shard count does not change which cases run.
 
 ```bash
 mise deps install --only test
 pnpm --filter @ai-sdk/conformance-tools exec tsx gateway-conformance-shards.mts plan
 # Run 1/5 through 5/5 if the plan chooses five shards:
 evidence=$(mktemp -d)
+run_id=$(basename "$evidence")
 mkdir "$evidence/shards"
 GRAFANA_VERSION=nightly@sha256:... mise run gateway-conformance -- \
-  --shard 1/5 --output "$evidence/shards/shard-1"
+  --shard 1/5 --run-id "$run_id" --output "$evidence/shards/shard-1"
 pnpm --filter @ai-sdk/conformance-tools exec tsx gateway-conformance-shards.mts merge \
-  --shards 5 --reports "$evidence/shards" --output "$evidence/merged.json"
+  --shards 5 --run-id "$run_id" --reports "$evidence/shards" --output "$evidence/merged.json"
 ```
 
 The merge rediscovers the inventory. It requires each shard's report and any

@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parse, stringify } from "yaml";
 import { loadConfig, parseRequestSnapshots } from "./common.mts";
 import { command } from "./gateway-command.mts";
+import { verifyChatReferenceVersion } from "./gateway-chat-client.mts";
 import { startPlatformHost } from "./gateway-platform-host.mts";
 import { checkResponsesReplayRequest } from "./gateway-responses-inbound.mts";
 import {
@@ -318,6 +319,7 @@ interface TerminalWorkload extends Pick<TerminalResult, "id" | "scenario" | "sou
 }
 
 export async function runResponsesTerminals(options: TerminalOptions, selected: readonly TerminalRow[] = terminalRows) {
+  if (selected.some(row => row.driver === "openai-node")) verifyChatReferenceVersion(options.pins["openai-node"]);
   const quota = loadQuota(dirname(options.tools));
   const report = await runTerminalGroup(options, nativeModel, function* () {
     for (const row of selected) {
