@@ -164,47 +164,66 @@ jobs:
           key: ${{ steps.lint-cache.outputs.cache-primary-key }}
 
   race:
-    needs: changes
-    if: ${{ !cancelled() }}
+    needs: [changes, race-shard]
+    if: ${{ always() }}
     runs-on: ubuntu-latest
+    steps:
+      - name: Report documentation-only selection
+        if: ${{ github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true' && needs.race-shard.result == 'skipped' }}
+        run: echo "Narrative documentation only; documentation lint remains required."
+      - name: Require all race shards
+        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' || needs.race-shard.result != 'skipped' }}
+        env:
+          RACE_RESULT: ${{ needs.race-shard.result }}
+        run: test "$RACE_RESULT" = success
+
+  race-shard:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true') }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [sdk, gateway-pkg, gateway-other, contracts]
     permissions:
       contents: read
     steps:
-      - name: Report documentation-only selection
-        if: ${{ github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true' }}
-        run: echo "Narrative documentation only; documentation lint remains required."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
           persist-credentials: false
 
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
           version: "2026.5.4"
           experimental: true
 
       - uses: ./.github/actions/cache-go
         id: go-cache
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
         with:
           build-flavor: race
+          build-shard: ${{ matrix.shard }}
 
-      - name: Test with the race detector
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+      - name: Check short race package coverage
+        if: ${{ matrix.shard == 'gateway-pkg' }}
         env:
           GOFLAGS: -tags=ci_separate_chat_completions_contract
-        run: mise run test-race
+        run: mise run test-race -- --check
+
+      - name: Test with the race detector
+        env:
+          GOFLAGS: -tags=ci_separate_chat_completions_contract
+          RACE_SHARD: ${{ matrix.shard }}
+        run: mise run test-race -- "$RACE_SHARD"
 
       - uses: ./.github/actions/restore-pnpm-store
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        if: ${{ matrix.shard == 'contracts' }}
 
       - name: Official Gateway Chat Completions command contracts
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        if: ${{ matrix.shard == 'contracts' }}
         run: mise run test-openai-chat-completions-adapter
 
       - name: Official Gateway Responses codec and route contracts
-        if: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true' }}
+        if: ${{ matrix.shard == 'contracts' }}
         run: mise run test-openai-responses-codec
 
       - name: Save Go build seed

@@ -181,17 +181,8 @@ go test -short ./...
 """
 
 [tasks.test-race]
-description = "Run short candidate-source tests with the race detector on the Gateway and its stream-path modules"
-run = """
-go test -race -short ./...
-(cd ai-gateway && GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" go test -race -short ./...)
-(cd providers/anthropic && go test -race -short ./...)
-(cd providers/openai && go test -race -short ./...)
-(cd providers/openai-compatible && go test -race -short ./...)
-(cd middleware/logger && go test -race -short ./...)
-(cd middleware/agentobservability && go test -race -short ./...)
-(cd middleware/prometheus && go test -race -short ./...)
-"""
+description = "Run short candidate-source tests with the race detector, optionally by shard"
+run = "python3 scripts/race_tests.py"
 
 [tasks.fmt]
 description = "Format all Go files"
@@ -577,7 +568,7 @@ pnpm --filter @ai-sdk/openai-chat-completions-adapter-contract test
 description = "Compare recorded OpenAI Responses inputs directly and through the codec, and drive the Gateway Responses route, with official OpenAI Go and TypeScript clients"
 run = """
 mise deps install --only test
-(cd ai-gateway && GOWORK=off GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" go test -race ./test/openai-responses-codec/...)
+(cd ai-gateway && GOWORK=off GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" go test -race -count=1 ./test/openai-responses-codec/...)
 pnpm --filter @ai-sdk/openai-responses-codec-contract typecheck
 pnpm --filter @ai-sdk/openai-responses-codec-contract test
 """

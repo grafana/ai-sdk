@@ -580,10 +580,11 @@ SDK's Go module dependency graph.
 - **CI caches:** On canonical `main`, `build-test` saves the Go module downloads
   from its ordinary successful checks on a manifest-keyed cache miss. The
   archive can be partial; Go resolves missing modules normally. Native, race,
-  plugin and lint analysis caches retain their separate weekly keys. Pull
-  requests do not write these Go or lint caches or wait for producers. The
-  race, module-resolution and parity-baseline jobs restore the shared pnpm
-  download store before the frozen workspace install; they do not save it.
+  plugin and lint analysis caches retain separate weekly keys, with one Go
+  build key per race shard. Pull requests do not write these Go or lint caches
+  or wait for producers. The Gateway contracts race shard, module-resolution
+  and parity-baseline jobs restore the shared pnpm download store before the
+  frozen workspace install; they do not save it.
 - **Gateway plugin:** Gateway builds the plugin backend in `ai-gateway/pkg`, the
   standard plugin backend root, from same-revision SDK source through the
   replacements in `ai-gateway/go.mod`. `mage -v buildPlugin` builds the Linux
@@ -596,9 +597,12 @@ SDK's Go module dependency graph.
   `mise run validate-ai-gateway-plugin` and the plugin test host suites. Eligible
   pushes keep the validated package, built from a clean checkout of the push
   revision, as a workflow artifact. Full Gateway Go source tests run in parallel
-  with the plugin build and checks. The required `race` job runs the official
-  OpenAI Go and TypeScript Chat Completions contracts once. They share a
-  race-enabled candidate Gateway and host; the Go stack-catalog cases use a
+  with the plugin build and checks. The required `race` check aggregates short
+  race tests across the SDK and Gateway shards and a separate Gateway contracts
+  shard. Each short-test package belongs to exactly one shard, and Go test
+  results are not reused. The contracts shard runs the official OpenAI Go and
+  TypeScript Chat Completions contracts once. They share a race-enabled
+  candidate Gateway and host; the Go stack-catalog cases use a
   separate test-only Gateway build with the same host. Run them locally with
   `mise run test-openai-chat-completions-adapter`. The `Validate AI Gateway plugin` check waits
   for both jobs to succeed before retaining the validated package; the build
