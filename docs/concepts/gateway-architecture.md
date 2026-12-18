@@ -942,6 +942,34 @@ before aggregation and disables exemplars. A periodic reader exports every
 30 seconds. Client completion releases the recording without flushing either
 shared exporter on the inference path.
 
+Each customer `MeterProvider` exports cumulative metrics with a fixed
+`service.name` of `grafana-ai-gateway` and a random UUID in `service.instance.id`.
+Only these two resource attributes leave the metrics exporter. Each provider
+keeps its ID through its final flush, so overlapping replicas and draining
+providers write separate series. A rollout or a new provider after idle eviction
+creates a new set of series for the combinations it observes.
+
+Grafana Cloud maps the service name to `job` and the writer UUID to `instance`.
+For a per-catalog call rate aggregated across writers, apply `rate` to each
+counter before summing. With Prometheus metric suffixes enabled, the following
+query includes both the earlier unlabeled series and the new writers during
+the first rollout.
+
+```promql
+sum by (gateway_catalog) (
+  rate(grafana_gateway_catalog_call_count_total[5m])
+)
+```
+
+**Sparse traffic.** A new writer can finish a burst before its first
+30-second export. If the first two samples are both 11, Prometheus sees
+no increase even though the writer handled 11 calls. With only one sample,
+`rate()` and `increase()` return no result for that series. This can happen
+again after a rollout or when a stack resumes after five minutes of inactivity.
+Summing rates across writers cannot recover those initial calls. When checking
+a quiet catalog, inspect the raw samples for each `instance` before treating
+a zero or missing rate as evidence of no traffic.
+
 The operator counter `grafana_ai_gateway_customer_recording_omissions_total`
 counts an omission at discovery or eligibility once per call with `signal="all"`. An eligible signal
 whose binding or lease cannot be acquired counts once under `generations` or
