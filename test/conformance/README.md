@@ -282,17 +282,19 @@ How a run works:
    one provider instance per type in the catalog. Each instance has one public
    model per backend model and mirrors the direct provider settings, including
    structured outputs and the fixture's Anthropic fallback or skill allowances.
-2. Row `i` uses lane `i % N`. Set `GATEWAY_REPLAY_LANES` to an integer from 1 to 16
-   (default 6). Each lane binds one fixture until its row settles; lanes can
-   run concurrently but share no replay or tool state. An out-of-row request
-   is refused and fails the run. All discovered rows are still required.
+2. Rows are assigned round-robin within each client so lanes mix TypeScript and
+   Go. Set `GATEWAY_REPLAY_LANES` to an integer from 1 to 16 (default 6). Each
+   lane binds one fixture until its row settles; lanes can run concurrently
+   but share no replay or tool state. An out-of-row request is refused and
+   fails the run. All discovered rows are still required.
 3. One Grafana container loads the plugin package with that catalog, the
    feature toggles from `ai-gateway/provisioning/grafana.ini`, a dummy backend
    key and `access_mode = self-hosted`. Grafana and the sidecar share a dedicated
    internal Docker network in isolated bridge mode and resolve each other by
    service name. No container publishes ports or receives a Docker socket. The
-   host runner uses Docker exec
-   for replay control and forwards a loopback-only TCP listener to Grafana.
+   host runner forwards loopback-only listeners to Grafana and replay control.
+   Control uses authenticated HTTP keep-alive with a credential unique to the
+   run. Each pooled connection uses one Docker exec tunnel, not one per command.
    Plugin preinstallation and update checks are disabled; no live model API is
    contacted.
 4. If the plugin rejects a provider type at startup (Grafana then exits), every

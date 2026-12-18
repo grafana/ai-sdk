@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parse } from "yaml";
 import { createSourceIdNormalizer, loadConfig, type TestCase } from "./common.mts";
-import { replayInstance, replayLaneCount } from "./gateway-lanes.mts";
+import { balanceReplayLanes, replayInstance, replayLaneCount } from "./gateway-lanes.mts";
 import { addRowErrors, discoverMatrix, inventoryErrors, invokeClient, measurePhase, parseComparisonErrors, runMatrix, summarize, type Execution, type Row, type RowResult, type RowTimings, type Stage } from "./gateway-matrix.mts";
 import { backendKey, buildModuleEvidence, command, route, routePrefix, StackError, startStack, type Route, type Stack } from "./gateway-runtime.mts";
 import { replayImage, startReplayStack } from "./gateway-replay-stack.mts";
@@ -85,7 +85,7 @@ async function main() {
   if (report.errors.length || report.rows.some(row => row.outcome !== "passed")) process.exitCode = 1;
 }
 
-export async function prepareWireRoutes<R extends Row, B extends { ports: Record<string, number> }>(rows: readonly R[], signal: AbortSignal, startReplay: (providers: string[]) => Promise<B>, lanes = 1) {
+export async function prepareWireRoutes<R extends Row, B extends { ports: Record<string, number> }>(rows: readonly R[], signal: AbortSignal, startReplay: (providers: string[]) => Promise<B>, assignments: readonly number[] = balanceReplayLanes(rows, 1)) {
   const prepared = new Map<R, { fixture: ReplayFixture; config: ReturnType<typeof loadConfig>; lane: number }>();
   const routes = new Map<R, { route: Route; fixture: ReplayFixture }>();
   const unrouted = new Map<R, string>();
@@ -93,7 +93,7 @@ export async function prepareWireRoutes<R extends Row, B extends { ports: Record
     signal.throwIfAborted();
     try {
       replayAdapter(row.provider);
-      prepared.set(row, { fixture: loadReplayFixture(row), config: loadConfig(row.dir), lane: index % lanes });
+      prepared.set(row, { fixture: loadReplayFixture(row), config: loadConfig(row.dir), lane: assignments[index] });
     } catch (error) { unrouted.set(row, String(error)); }
   }
   const providers = [...new Set([...prepared.keys()].map(row => row.provider))];
@@ -124,6 +124,7 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
   const metadata: Record<string, unknown> = {};
   if (errors.length) return { rows: [], errors, metadata };
   const lanes = Math.min(rows.length, replayLaneCount());
+  const assignments = balanceReplayLanes(rows, lanes);
   const timings = { setupMs: 0, rowsMs: 0, cleanupMs: 0 };
   Object.assign(metadata, { lanes, timings });
   let phaseStarted = performance.now();
@@ -161,7 +162,7 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
       metadata.replayImage = sidecar;
       binary = join(buildDirectory, "gateway-client");
       await command("go", ["build", "-mod=readonly", "-tags", "conformance", "-o", binary, "./cmd/gateway-client"], { cwd: root, timeout: 180_000, signal });
-      targets = await prepareWireRoutes(rows, signal, providers => startReplayStack({ image: sidecar, providers, credentials: bedrockCredentials, signal, lanes }), lanes);
+      targets = await prepareWireRoutes(rows, signal, providers => startReplayStack({ image: sidecar, providers, credentials: bedrockCredentials, signal, lanes, protect: trackSecrets }), assignments);
       replay = targets.replay;
       if (replay && targets.routes.size) {
         const boots: Stack["boots"] = [];
@@ -188,7 +189,7 @@ export async function runProviderWire<R extends Row>(rows: readonly R[], { plugi
     const backend = replay;
     const admitted = new Set(running?.admitted.map(r => r.rowID));
     run = await runMatrix<R, Stage>(rows, {
-      signal, stage: "harness", lanes, unavailable: () => unavailable, record: record && (row => record(row, metadata)),
+      signal, stage: "harness", lanes, assignments, unavailable: () => unavailable, record: record && (row => record(row, metadata)),
       attempt: async (row, execution, index) => {
         const target = targets?.routes.get(row);
         const rejection = running?.rejected.get(row.provider);

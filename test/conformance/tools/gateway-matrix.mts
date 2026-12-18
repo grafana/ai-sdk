@@ -112,10 +112,11 @@ export function invokeClient(execution: Pick<Execution<string>, "invoked">, file
 }
 
 export async function runMatrix<R extends { id: string }, S extends string>(rows: readonly R[], {
-  signal, stage, attempt, record, unavailable, lanes = 1,
+  signal, stage, attempt, record, unavailable, lanes = 1, assignments,
 }: {
   signal: AbortSignal;
   lanes?: number;
+  assignments?: readonly number[];
   stage: S;
   attempt: (row: R, execution: Execution<NoInfer<S>>, index: number) => Promise<((result: R & Execution<S>) => void | Promise<void>) | void>;
   record?: (result: R & Execution<NoInfer<S>>) => void | Promise<void>;
@@ -156,7 +157,7 @@ export async function runMatrix<R extends { id: string }, S extends string>(rows
         errors.push(recordFailure);
       }
     }
-  });
+  }, assignments);
   return { rows: results, errors: [...errors, ...reconcile(rows, results)] };
 }
 

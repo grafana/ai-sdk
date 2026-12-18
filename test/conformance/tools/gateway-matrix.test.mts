@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { test } from "node:test";
 import { runProviderWire } from "./gateway.mts";
+import { balanceReplayLanes } from "./gateway-lanes.mts";
 import { addRowErrors, discoverMatrix, invokeClient, parseComparisonErrors, reconcile, rowID, runMatrix, type RowResult, type RowTimings, type Stage } from "./gateway-matrix.mts";
 import { command } from "./gateway-runtime.mts";
 
@@ -125,13 +126,25 @@ test("the selected runner retains row identity and only the inner client spawn c
   assert.match(results[4].errors.join(), /canceled before invocation/);
 });
 
+test("all matrix lanes receive both Go and TypeScript rows", () => {
+  const { rows } = discoverMatrix(resolve(import.meta.dirname, ".."));
+  const lanes = 6;
+  const assignments = balanceReplayLanes(rows, lanes);
+  for (const client of ["typescript", "go"]) {
+    const counts = Array<number>(lanes).fill(0);
+    rows.forEach((row, index) => { if (row.client === client) counts[assignments[index]]++; });
+    assert.ok(Math.min(...counts) > 0, client);
+    assert.ok(Math.max(...counts) - Math.min(...counts) <= 1, client);
+  }
+});
+
 test("matrix reuses only the lane that finished and retains inventory order", { timeout: 5_000 }, async () => {
   const rows = Array.from({ length: 4 }, (_, index) => ({ id: String(index) }));
   const started = rows.map(() => Promise.withResolvers<void>());
   const release = rows.map(() => Promise.withResolvers<void>());
   const visited: number[] = [];
   const run = runMatrix(rows, {
-    lanes: 2, stage: "harness", signal: new AbortController().signal,
+    lanes: 2, assignments: [0, 1, 1, 0], stage: "harness", signal: new AbortController().signal,
     attempt: async (_row, execution, index) => {
       execution.invoked = true;
       visited.push(index);
@@ -142,8 +155,8 @@ test("matrix reuses only the lane that finished and retains inventory order", { 
   await Promise.all([started[0].promise, started[1].promise]);
   assert.deepEqual(visited, [0, 1]);
   release[1].resolve();
-  await started[3].promise;
-  assert.deepEqual(visited, [0, 1, 3]);
+  await started[2].promise;
+  assert.deepEqual(visited, [0, 1, 2]);
   for (const step of release) step.resolve();
   const results = await run;
   assert.deepEqual(results.errors, []);

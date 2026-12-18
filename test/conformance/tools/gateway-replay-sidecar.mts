@@ -1,7 +1,7 @@
-import { createServer, request } from "node:http";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { connect } from "node:net";
-import { existsSync } from "node:fs";
-import { setTimeout as delay } from "node:timers/promises";
 import { checkBedrockRequest, startNativeProviderProxy, type BedrockReplayCredentials } from "./gateway-native-replay.mts";
 import { nativeReplayAuthority, replayInstance } from "./gateway-lanes.mts";
 import { startReplayServer, type ReplayServer, type ReplaySession } from "./replay.mts";
@@ -15,8 +15,8 @@ export type ReplayCommand =
 export interface ReplayPorts { host: string; providers: Record<string, number>; proxy?: number }
 export interface ReplayFinish { stray: string[]; errors: string[] }
 
-const controlSocket = "/tmp/gateway-conformance-replay.sock";
-function serve(socketPath: string, host: string) {
+async function serve(port: number, host: string, token: string) {
+  if (!token) throw new Error("replay control requires a token");
   const replays = new Map<string, ReplayServer>();
   const sessions = new Map<string, ReplaySession>();
   let native: Awaited<ReturnType<typeof startNativeProviderProxy>> | undefined;
@@ -75,7 +75,22 @@ function serve(socketPath: string, host: string) {
     }
   };
 
-  const control = createServer(async (req, res) => {
+  const control = createServer({ keepAliveTimeout: 30_000 }, async (req, res) => {
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      req.resume();
+      res.writeHead(401, { Connection: "close" }).end("Unauthorized replay control request");
+      return;
+    }
+    if (req.url !== "/" || (req.method !== "POST" && req.method !== "GET")) {
+      req.resume();
+      res.writeHead(405).end();
+      return;
+    }
+    if (req.method === "GET") {
+      req.resume();
+      res.end("null");
+      return;
+    }
     try {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
@@ -85,24 +100,11 @@ function serve(socketPath: string, host: string) {
       res.writeHead(500).end(String(error));
     }
   });
-  control.listen(socketPath);
-}
-
-async function send(socketPath: string) {
-  for (let i = 0; i < 100 && !existsSync(socketPath); i++) await delay(50);
-  await new Promise<void>((resolve, reject) => {
-    const req = request({ socketPath, method: "POST", path: "/" }, res => {
-      res.on("error", reject);
-      if (res.statusCode === 200) res.pipe(process.stdout, { end: false });
-      else {
-        process.exitCode = 1;
-        res.pipe(process.stderr, { end: false });
-      }
-      res.on("end", resolve);
-    });
-    req.on("error", reject);
-    process.stdin.pipe(req);
-  });
+  control.listen(port, "127.0.0.1");
+  await once(control, "listening");
+  const address = control.address();
+  if (!address || typeof address === "string") throw new Error("replay control did not bind a port");
+  process.stdout.write(`${address.port}\n`);
 }
 
 function tunnel(target: string, port: number) {
@@ -113,10 +115,9 @@ function tunnel(target: string, port: number) {
   socket.pipe(process.stdout, { end: false });
 }
 
-const [operation, argument, port] = process.argv.slice(2);
+const [operation, argument, port, tokenFile] = process.argv.slice(2);
 switch (operation) {
-  case "serve": serve(port ?? controlSocket, argument ?? "127.0.0.1"); break;
-  case "send": await send(argument ?? controlSocket); break;
+  case "serve": await serve(Number(port), argument, readFileSync(tokenFile, "utf8")); break;
   case "tunnel": tunnel(argument, Number(port)); break;
   default: throw new Error(`unknown replay sidecar operation: ${operation}`);
 }

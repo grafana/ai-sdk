@@ -40,7 +40,7 @@ test("ProviderWire routes each selected index to its own provider lane", async (
   const { routes, unrouted } = await prepareWireRoutes(rows, new AbortController().signal, async providers => {
     assert.deepEqual(providers, ["openai"]);
     return { ports: { openai: 41300, "openai-1": 41301 } };
-  }, 2);
+  }, [0, 1, 0]);
   assert.equal(unrouted.size, 0);
   assert.deepEqual([...routes.values()].map(({ route }) => route.instance), ["openai", "openai-1", "openai"]);
   const [first, second, third] = [...routes.values()].map(({ route }) => route);
