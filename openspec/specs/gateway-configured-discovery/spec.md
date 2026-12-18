@@ -267,8 +267,12 @@ A catalog route's `config` SHALL preserve the parent catalog's explicitly listed
 - **THEN** discovery SHALL NOT add a row for that ID and SHALL preserve any listed route. The public-ID discovery check SHALL NOT restrict direct invocation
 
 #### Scenario: Anthropic model list of the same catalog
-- **WHEN** a caller with catalog access requests the catalog route's `v1/models`
-- **THEN** the Anthropic List Models response SHALL contain the IDs that `config` lists for the same catalog revision, plus an entry of its own for each alias, using this listing's admission, bounds and inventory cache rather than its own provider requests
+- **WHEN** a caller with catalog access requests the catalog route's `v1/models` with `anthropic-version`
+- **THEN** the paginated Anthropic response SHALL draw from the IDs that `config` lists for the same catalog revision, plus a separate entry for each alias, using the same listing admission, bounds and inventory cache
+
+#### Scenario: OpenAI model list of the same catalog
+- **WHEN** a caller with catalog access requests the catalog route's `v1/models` without `anthropic-version`
+- **THEN** the unpaginated OpenAI response SHALL draw from the same IDs and aliases, using the same listing admission, bounds and inventory cache
 
 #### Scenario: Qualified row projection
 - **WHEN** discovery adds a qualified selector
