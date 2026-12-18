@@ -134,7 +134,7 @@ func checkResponsesRefusals(t *testing.T, h *harness, url, model, otherModel str
 		{name: "previous response", fields: `,"previous_response_id":"private-response-sentinel"`, status: 400},
 		{name: "unknown field", fields: `,"private-unknown-field":{"api_key":"private-key-sentinel"}`, status: 400},
 		{name: "request credentials", fields: `,"providerOptions":{"gateway":{"byok":{"anthropic":[{"apiKey":"private-key-sentinel"}]}}}`, status: 400},
-		{name: "hosted tool", fields: `,"tools":[{"type":"web_search"}]`, status: 400},
+		{name: "hosted tool", fields: `,"tools":[{"type":"file_search"}]`, status: 400},
 		{name: "invalid output token limit", fields: `,"max_output_tokens":0`, status: 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
