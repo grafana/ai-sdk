@@ -1,0 +1,57 @@
+name: Restore a Gateway CI build
+description: Download and verify a same-attempt Gateway build before extracting it
+inputs:
+  artifact-name:
+    description: Name reported by the producer job
+    required: true
+  sha256:
+    description: SHA-256 of the archive reported by the producer job
+    required: true
+  kind:
+    description: Package or test helper archive
+    default: package
+outputs:
+  directory:
+    description: Absolute path of the verified extracted archive
+    value: ${{ steps.unpack.outputs.directory }}
+runs:
+  using: composite
+  steps:
+    - name: Require the build for this candidate attempt
+      id: identity
+      shell: bash
+      env:
+        ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        ARTIFACT_KIND: ${{ inputs.kind }}
+      run: |
+        case "$ARTIFACT_KIND" in
+          package) stem=gateway-ci-build ;;
+          test) stem=gateway-ci-test ;;
+          *) exit 2 ;;
+        esac
+        test "$ARTIFACT_NAME" = "$stem-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT" || {
+          echo 'The Gateway build comes from another attempt; re-run all jobs.' >&2
+          exit 1
+        }
+        printf 'stem=%s\n' "$stem" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ runner.temp }}/${{ steps.identity.outputs.stem }}-download
+
+    - name: Verify and unpack the build
+      id: unpack
+      shell: bash
+      env:
+        EXPECTED_SHA256: ${{ inputs.sha256 }}
+        ARCHIVE_STEM: ${{ steps.identity.outputs.stem }}
+      run: |
+        [[ "$ARCHIVE_STEM" == gateway-ci-build || "$ARCHIVE_STEM" == gateway-ci-test ]]
+        archive="$RUNNER_TEMP/$ARCHIVE_STEM-download/$ARCHIVE_STEM.tar"
+        [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+        printf '%s  %s\n' "$EXPECTED_SHA256" "$archive" | sha256sum -c -
+        directory="$RUNNER_TEMP/$ARCHIVE_STEM"
+        mkdir "$directory"
+        tar -C "$directory" -xf "$archive"
+        printf 'directory=%s\n' "$directory" >> "$GITHUB_OUTPUT"

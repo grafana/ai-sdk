@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -169,15 +169,31 @@ export async function runInbound(
       responsesTLS = await prepareResponsesReplayTLS(binaries, signal);
       metadata.buildMode = "race plugin/host; gatewaytest trust for loopback Responses replay; GOWORK=off";
     }
-    const started = performance.now();
-    await command("bash", ["scripts/build-command-contract.sh", binaries, ...(hasResponses ? ["--replay-tls"] : [])], { cwd: gateway, signal, timeout: 300_000 });
-    metadata.pluginHostBuildMs = performance.now() - started;
     const needsGo = !!requiredResponses || rows.some(row => row.driver.endsWith("-go"));
     const responsesGo = requiredResponses?.pins["openai-go"] ?? rows.find(row => row.inboundAPI === responsesAPI && row.driver === "openai-go")?.clientVersion;
-    if (needsGo) {
-      const driverStarted = performance.now();
-      await buildInboundGoDriver(gateway, driverFile, signal, !!responsesGo);
-      metadata.goDriverBuildMs = performance.now() - driverStarted;
+    const bundle = process.env.AI_GATEWAY_CI_TEST_DIR;
+    if (bundle) {
+      const source = join(bundle, "binaries");
+      const flavor = hasResponses ? "responses" : "legacy";
+      const receipt = JSON.parse(readFileSync(join(source, "build.json"), "utf8"));
+      const timings = receipt.timings?.[flavor];
+      assert.ok(receipt.replayReady === true && Number.isFinite(timings?.pluginHostBuildMs) && Number.isFinite(timings?.goDriverBuildMs), "missing candidate replay build receipt");
+      copyFileSync(join(source, flavor, "gateway"), join(binaries, "gateway"));
+      copyFileSync(join(source, "race-plugin-host"), join(binaries, "plugin-host"));
+      metadata.pluginHostBuildMs = timings.pluginHostBuildMs;
+      if (needsGo) {
+        copyFileSync(join(source, flavor, "sdk-driver"), driverFile);
+        metadata.goDriverBuildMs = timings.goDriverBuildMs;
+      }
+    } else {
+      const started = performance.now();
+      await command("bash", ["scripts/build-command-contract.sh", binaries, ...(hasResponses ? ["--replay-tls"] : [])], { cwd: gateway, signal, timeout: 300_000 });
+      metadata.pluginHostBuildMs = performance.now() - started;
+      if (needsGo) {
+        const driverStarted = performance.now();
+        await buildInboundGoDriver(gateway, driverFile, signal, !!responsesGo);
+        metadata.goDriverBuildMs = performance.now() - driverStarted;
+      }
     }
     const buildInfo = async (name: string) => buildModuleEvidence(await command("go", ["version", "-m", join(binaries, name)], { signal }));
     metadata.pluginBuildInfo = await buildInfo("gateway");
